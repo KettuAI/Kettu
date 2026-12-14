@@ -361,11 +361,9 @@ export const TOOLS: Tool[] = [
     name: 'read_artifact',
     title: 'Read artifact',
     description:
-      'Returns an artifact in this project, of its latest version or of the one asked for: its ' +
-      `title, its latest version (head), its files, and the text of one, ${ARTIFACT_ENTRY} (or a ` +
-      "typed artifact's content file) unless path names another. A long file comes in parts: " +
-      'read on from next_offset. Images and ' +
-      'other binary files are listed, not returned.',
+      `Reads an artifact (latest or given version): title, head version, file list, and text of ` +
+      `path (default ${ARTIFACT_ENTRY} or typed content file). Paginate long files via ` +
+      'next_offset; binaries are listed only.',
     inputSchema: object(
       {
         id: ID,
@@ -426,15 +424,11 @@ export const TOOLS: Tool[] = [
     name: 'update_artifact',
     title: 'Update artifact',
     description:
-      'Changes an artifact in this project as a new version from base_version, the version you ' +
-      'read; it is refused only when a file it writes changed since, and then you read that file ' +
-      'again. Give html to replace ' +
-      `${ARTIFACT_ENTRY}, files to add, replace or remove files, and edits to replace parts of ` +
-      'text files, and capabilities to change what the version declares; files you do not name ' +
-      'stay as they are, and when any part fails nothing changes. Each edit replaces old_text, ' +
-      'which must occur exactly once in its file as the files and edits before it left it. Or ' +
-      'give a title alone to rename it, which makes no version. For a canvas, canvas changes its ' +
-      'layout with operations (read_kettu_guide topic canvas).',
+      'Updates an artifact as a new version from base_version (refused on write conflict; ' +
+      `re-read first). Use html (replaces ${ARTIFACT_ENTRY}), files (add/replace/remove), edits ` +
+      '(each old_text must match once after prior files/edits), capabilities, or canvas ops ' +
+      '(topic canvas); unnamed files stay intact, atomic on failure. Title alone renames without ' +
+      'a new version.',
     inputSchema: object(
       {
         id: ID,

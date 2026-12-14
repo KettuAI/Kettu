@@ -2348,6 +2348,8 @@
         "acpStdioOnlyNoHttp": "Stdio only; adapter does not advertise HTTP MCP",
         "agyForkHistoryFallback": "Native fork at session end (agy 1.5.23+); earlier-message fork carries truncated context",
         "agyForkMinVersion": "Requires Antigravity CLI 1.5.23 or later",
+        "agyRewindMinVersion": "Requires Antigravity CLI 1.5.28 or later (native per-turn forking)",
+        "agyRewindViaFork": "Uses native per-turn session forking (requires agy 1.5.28+); file edits still use Kettu's turn undo",
         "clineModelRequestsOnly": "Session model requests are tracked; Usage page history is not wired yet",
         "clineSdkOnly": "Available in Cline SDK mode only (not on ACP fallback or compacted sessions)",
         "codexEstimatesOnly": "Skills and MCP definition estimates only; no full category breakdown",

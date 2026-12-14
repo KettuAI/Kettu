@@ -3759,6 +3759,10 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', {}))
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', { id: 'child-1' }))
     expectValidOutput(
+      'archive_completed_subsessions',
+      await t.call(caller, 'archive_completed_subsessions', {}),
+    )
+    expectValidOutput(
       'unarchive_session',
       await t.call(caller, 'unarchive_session', { id: 'child-archived' }),
     )
@@ -3780,6 +3784,13 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       await t.call(caller, 'mark_session_read', { id: 'missing-session' }),
     )
     expectValidOutput('start_session', await t.call(caller, 'start_session', { prompt: 'work' }))
+    expectValidOutput(
+      'start_session',
+      await t.call(caller, 'start_session', {
+        prompt: 'work',
+        replaces: ['child-1', 'missing-session'],
+      }),
+    )
     expectValidOutput(
       'read_session_history',
       await t.call(caller, 'read_session_history', { id: 'child-1' }),
@@ -6753,5 +6764,499 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(listedOffline.isError).toBe(true)
     expect(listedOffline.structuredContent).toMatchObject({ code: 'not_allowed' })
     expect(JSON.stringify(listedOffline.content)).toContain('currently offline')
+  })
+})
+
+describe('start_session replaces and archive_completed_subsessions (#5825)', () => {
+  const readyCodex: AgentStatus = {
+    id: 'codex',
+    name: 'Codex',
+    harnessId: 'codex',
+    harnessName: 'Codex',
+    state: 'ready',
+    signIn: 'signed-in',
+  } as unknown as AgentStatus
+
+  function buildHarness(opts: {
+    sessions: ToolSession[]
+    limits?: StartedSessionLimits
+    workById?: Record<string, RunningWork[]>
+    failStart?: boolean
+    dispatcher?: Partial<SessionDispatcher>
+  }) {
+    const map = new Map<string, ToolSession>(opts.sessions.map((s) => [s.id, { ...s }]))
+    const archivedIds: string[] = []
+    let nextNew = 0
+    const start = vi.fn<SessionToolsDeps['start']>(async (ownerId, params) => {
+      if (opts.failStart) throw new Error('start failed')
+      const id = `new-child-${++nextNew}`
+      map.set(id, {
+        ...session(id, ownerId),
+        title: params.title ?? id,
+        status: 'running',
+        archived: false,
+      })
+      return id
+    })
+    const archiveNow = vi.fn<SessionToolsDeps['archiveNow']>(async (id) => {
+      archivedIds.push(id)
+      const existing = map.get(id)
+      if (existing) existing.archived = true
+    })
+    const deps = {
+      info: (id: string) => map.get(id) ?? null,
+      list: () => [...map.values()],
+      listAll: () => [...map.values()],
+      started: (ownerId: string) => [...map.values()].filter((item) => item.startedBy === ownerId),
+      agents: () => [readyCodex],
+      agentOptions: () => null,
+      agentName: () => 'Codex',
+      name: (id: string) => map.get(id)?.title ?? id,
+      role: async () => null,
+      roles: async () => [],
+      limits: () => opts.limits ?? DEFAULT_STARTED_LIMITS,
+      carried: () => ({}),
+      mode: async () => ({ id: 'agent-full-access', name: 'Full access' }),
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope' as StartedScope,
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      work: (id: string) => opts.workById?.[id] ?? [],
+      start,
+      archiveNow,
+      archiveAfterTurn: vi.fn(),
+      usages: async () => [],
+      now: () => 1_700_000_000_000,
+      ...(opts.dispatcher ? { dispatcher: opts.dispatcher as SessionDispatcher } : {}),
+    } as unknown as SessionToolsDeps
+    return { tools: new SessionTools(deps), map, start, archiveNow, archivedIds }
+  }
+
+  it('auto-archives idle owned children named in start_session(replaces=...) and safely skips unsafe targets', async () => {
+    const { tools, archiveNow, archivedIds } = buildHarness({
+      sessions: [
+        { ...session('starter', null), status: 'running', origin: 'user' },
+        { ...session('child-idle-1', 'starter'), title: 'Old worker 1', status: 'ready' },
+        { ...session('child-idle-2', 'starter'), title: 'Old worker 2', status: 'closed' },
+        { ...session('child-running', 'starter'), title: 'Busy worker', status: 'running' },
+        { ...session('child-bg', 'starter'), title: 'BG worker', status: 'ready' },
+        { ...session('child-archived', 'starter'), status: 'ready', archived: true },
+        { ...session('user-other', null), title: 'User chat', status: 'ready', origin: 'user' },
+        {
+          ...session('bot-main', null),
+          title: 'Bot main',
+          status: 'ready',
+          origin: 'bot_main',
+        },
+      ],
+      workById: {
+        'child-bg': [work('child-bg', { tasks: ['dev server'] })],
+      },
+    })
+
+    // 1. Single string replaces auto-archives one idle child.
+    const single = await tools.call(caller, 'start_session', {
+      prompt: 'Retry step 1',
+      replaces: 'child-idle-1',
+    })
+    expect(single.isError).toBeUndefined()
+    expect(archivedIds).toEqual(['child-idle-1'])
+    expect(single.structuredContent).toMatchObject({
+      archived_replaced: [{ id: 'child-idle-1', title: 'Old worker 1' }],
+    })
+    const singleText = single.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n')
+    expect(singleText).toContain('Auto-archived replaced sub-session(s)')
+    expect(singleText).toContain('child-idle-1')
+
+    // 2. Array replaces deduplicates IDs, archives idle child, and skips running/bg/foreign/self/bot_main/archived/missing.
+    const batch = await tools.call(caller, 'start_session', {
+      prompt: 'Retry step 2',
+      replaces: [
+        'child-idle-2',
+        'child-idle-2',
+        'child-running',
+        'child-bg',
+        'user-other',
+        'starter',
+        'bot-main',
+        'child-archived',
+        'nonexistent-id',
+      ],
+    })
+    expect(batch.isError).toBeUndefined()
+    expect(archiveNow).toHaveBeenCalledTimes(2)
+    expect(archivedIds).toEqual(['child-idle-1', 'child-idle-2'])
+    expect(batch.structuredContent).toMatchObject({
+      archived_replaced: [{ id: 'child-idle-2', title: 'Old worker 2' }],
+      skipped_replaced: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'child-running',
+          reason: expect.stringContaining('still running'),
+        }),
+        expect.objectContaining({
+          id: 'child-bg',
+          reason: expect.stringContaining('running background work'),
+        }),
+        expect.objectContaining({
+          id: 'user-other',
+          reason: expect.stringContaining('not a sub-session'),
+        }),
+        expect.objectContaining({
+          id: 'starter',
+          reason: expect.stringContaining('calling session'),
+        }),
+        expect.objectContaining({ id: 'bot-main', reason: expect.stringContaining('Bot main') }),
+        expect.objectContaining({ id: 'child-archived', reason: 'already archived' }),
+        expect.objectContaining({ id: 'nonexistent-id', reason: 'not found' }),
+      ]),
+    })
+    const batchText = batch.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n')
+    expect(batchText).toContain('Skipped archiving replaced session(s)')
+  })
+
+  it('honors unarchived child limits with replaces and never archives replaced children if start fails', async () => {
+    const limit = { ...DEFAULT_STARTED_LIMITS, unarchived: 1 }
+
+    // 1. At cap (1/1), replacing the idle owned child succeeds and archives it.
+    const atCap = buildHarness({
+      sessions: [
+        { ...session('starter', null), status: 'running' },
+        { ...session('old-idle', 'starter'), status: 'ready', archived: false },
+      ],
+      limits: limit,
+    })
+    const ok = await atCap.tools.call(caller, 'start_session', {
+      prompt: 'Fresh attempt',
+      replaces: 'old-idle',
+    })
+    expect(ok.isError).toBeUndefined()
+    expect(atCap.archivedIds).toEqual(['old-idle'])
+
+    // 2. At cap (1/1), naming a running child or foreign session in replaces cannot bypass the limit.
+    const blocked = buildHarness({
+      sessions: [
+        { ...session('starter', null), status: 'running' },
+        { ...session('still-busy', 'starter'), status: 'running', archived: false },
+        { ...session('foreign-idle', null), status: 'ready', archived: false },
+      ],
+      limits: limit,
+    })
+    const denied = await blocked.tools.call(caller, 'start_session', {
+      prompt: 'Should fail limit',
+      replaces: ['still-busy', 'foreign-idle'],
+    })
+    expect(denied.isError).toBe(true)
+    expect(denied.structuredContent).toMatchObject({ code: 'limit' })
+    expect(blocked.archiveNow).not.toHaveBeenCalled()
+
+    // 3. When start itself fails, the old idle child is NOT archived.
+    const failedStart = buildHarness({
+      sessions: [
+        { ...session('starter', null), status: 'running' },
+        { ...session('keep-me', 'starter'), status: 'ready', archived: false },
+      ],
+      limits: limit,
+      failStart: true,
+    })
+    await expect(
+      failedStart.tools.call(caller, 'start_session', {
+        prompt: 'Will throw',
+        replaces: 'keep-me',
+      }),
+    ).rejects.toThrow('start failed')
+    expect(failedStart.archiveNow).not.toHaveBeenCalled()
+  })
+
+  it('validates replaces argument format on start_session', async () => {
+    const { tools } = buildHarness({
+      sessions: [{ ...session('starter', null), status: 'running' }],
+    })
+    for (const bad of [
+      '',
+      '   ',
+      [],
+      [''],
+      [123],
+      Array.from({ length: 51 }, (_, i) => `s-${i}`),
+    ]) {
+      const res = await tools.call(caller, 'start_session', { prompt: 'x', replaces: bad })
+      expect(res.isError).toBe(true)
+      expect(res.structuredContent).toMatchObject({ code: 'invalid' })
+    }
+  })
+
+  it('archives completed local sub-sessions in one call while protecting running, excluded, failed, and unrelated sessions', async () => {
+    const { tools, archivedIds } = buildHarness({
+      sessions: [
+        { ...session('starter', null), status: 'running', origin: 'user' },
+        { ...session('child-ready', 'starter'), title: 'Done A', status: 'ready' },
+        { ...session('child-closed', 'starter'), title: 'Done B', status: 'closed' },
+        { ...session('child-failed', 'starter'), title: 'Failed C', status: 'failed' },
+        { ...session('child-auth', 'starter'), title: 'Auth D', status: 'auth_required' },
+        { ...session('child-keep', 'starter'), title: 'Keep E', status: 'ready' },
+        { ...session('child-busy', 'starter'), title: 'Busy F', status: 'running' },
+        { ...session('child-bg', 'starter'), title: 'BG G', status: 'ready' },
+        { ...session('child-already', 'starter'), status: 'ready', archived: true },
+        { ...session('user-unrelated', null), title: 'User chat', status: 'ready', origin: 'user' },
+        { ...session('other-parent-child', 'other-root'), status: 'ready' },
+      ],
+      workById: {
+        'child-bg': [work('child-bg', { tasks: ['watcher'] })],
+      },
+    })
+
+    // First pass with include_failed: false and exclude: ['child-keep']
+    const pass1 = await tools.call(caller, 'archive_completed_subsessions', {
+      include_failed: false,
+      exclude: ['child-keep'],
+    })
+    expect(pass1.isError).toBeUndefined()
+    expect(archivedIds).toEqual(['child-ready', 'child-closed'])
+    expect(pass1.structuredContent).toEqual({
+      archived: [
+        { id: 'child-ready', title: 'Done A' },
+        { id: 'child-closed', title: 'Done B' },
+      ],
+      skipped: expect.arrayContaining([
+        expect.objectContaining({ id: 'child-failed', reason: 'failed (include_failed is false)' }),
+        expect.objectContaining({ id: 'child-auth', reason: 'failed (include_failed is false)' }),
+        expect.objectContaining({ id: 'child-keep', reason: 'excluded' }),
+        expect.objectContaining({ id: 'child-busy', reason: 'still running (running)' }),
+        expect.objectContaining({
+          id: 'child-bg',
+          reason: expect.stringContaining('running background work'),
+        }),
+      ]),
+    })
+    // Unrelated user sessions and other parents' children are never touched or listed.
+    expect(archivedIds).not.toContain('user-unrelated')
+    expect(archivedIds).not.toContain('other-parent-child')
+
+    // Second pass with default include_failed: true archives remaining failed/auth/kept idle children.
+    const pass2 = await tools.call(caller, 'archive_completed_subsessions', {})
+    expect(pass2.isError).toBeUndefined()
+    expect(archivedIds).toEqual([
+      'child-ready',
+      'child-closed',
+      'child-failed',
+      'child-auth',
+      'child-keep',
+    ])
+
+    // Leaf derived sub-sessions are refused.
+    const leafDenied = await tools.call(
+      { sessionId: 'child-busy', project: '/repo' },
+      'archive_completed_subsessions',
+      {},
+    )
+    expect(leafDenied.isError).toBe(true)
+    expect(leafDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+  })
+
+  it('supports start_session(replaces=...) and archive_completed_subsessions on a paired remote host', async () => {
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'host-remote',
+      name: 'Remote Box',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          ready: true,
+          mcp: true,
+          status: 'ready',
+        },
+      ],
+      load: null,
+    }
+    const remoteArchived: string[] = []
+    const ownedRemote = new Set(['rem-idle-1', 'rem-idle-2', 'rem-busy', 'rem-failed'])
+    const remoteList = [
+      {
+        id: 'rem-idle-1',
+        agentId: 'codex' as const,
+        projectPath: '/srv/app',
+        title: 'Remote Idle 1',
+        status: 'ready' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 2,
+        parentId: null,
+        origin: 'user' as const,
+        archived: false,
+      },
+      {
+        id: 'rem-idle-2',
+        agentId: 'codex' as const,
+        projectPath: '/srv/app',
+        title: 'Remote Idle 2',
+        status: 'closed' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 3,
+        parentId: null,
+        origin: 'user' as const,
+        archived: false,
+      },
+      {
+        id: 'rem-busy',
+        agentId: 'codex' as const,
+        projectPath: '/srv/app',
+        title: 'Remote Busy',
+        status: 'running' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 4,
+        parentId: null,
+        origin: 'user' as const,
+        archived: false,
+      },
+      {
+        id: 'rem-failed',
+        agentId: 'codex' as const,
+        projectPath: '/srv/app',
+        title: 'Remote Failed',
+        status: 'failed' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 5,
+        parentId: null,
+        origin: 'user' as const,
+        archived: false,
+      },
+      {
+        id: 'rem-foreign',
+        agentId: 'codex' as const,
+        projectPath: '/srv/app',
+        title: 'Remote User Chat',
+        status: 'ready' as const,
+        attention: 'none' as const,
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 6,
+        parentId: null,
+        origin: 'user' as const,
+        archived: false,
+      },
+    ]
+    const dispatcher = {
+      resolveHost: vi.fn(async () => remoteHost),
+      resolveProject: vi.fn((_host: HostBridgeTarget, project: string | null | undefined) => ({
+        path: project ?? '/srv/app',
+        name: 'app',
+      })),
+      isRemoteStartedBy: vi.fn((_ownerId: string, _hostId: string, id: string) =>
+        ownedRemote.has(id),
+      ),
+      remoteStartedCandidates: vi.fn(() => []),
+      listRemoteAgents: vi.fn(async () => ({
+        agents: [
+          {
+            id: 'codex' as const,
+            name: 'Codex',
+            harnessId: 'codex',
+            harnessName: 'Codex',
+            status: 'ready' as const,
+            offersFullAccess: true,
+            modes: [{ id: 'agent-full-access', name: 'Full access', description: 'Full' }],
+            models: null,
+            efforts: null,
+          },
+        ],
+        roles: [],
+      })),
+      startRemoteFromTool: vi.fn(async () => ({
+        summary: {
+          id: 'rem-new-1',
+          agentId: 'codex' as const,
+          projectPath: '/srv/app',
+          title: 'Remote New',
+          status: 'running' as const,
+          attention: 'none' as const,
+          permissionCount: 0,
+          createdAt: 10,
+          updatedAt: 10,
+          parentId: null,
+          origin: 'user' as const,
+          archivedAt: null,
+        },
+        mode: null,
+      })),
+      inspectRemoteSession: vi.fn(async (_hostId: string, sessionId: string) => {
+        const summary = remoteList.find((item) => item.id === sessionId)
+        if (!summary) throw new HostError('not_found', `Session ${sessionId} not found.`)
+        return {
+          summary: { ...summary, archivedAt: remoteArchived.includes(sessionId) ? 99 : null },
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+        }
+      }),
+      listRemoteSessions: vi.fn(async () =>
+        remoteList.map((item) => ({
+          ...item,
+          archivedAt: remoteArchived.includes(item.id) ? 99 : null,
+        })),
+      ),
+      archiveRemoteSession: vi.fn(async (_ownerId: string, _hostId: string, sessionId: string) => {
+        remoteArchived.push(sessionId)
+      }),
+    } as unknown as Partial<SessionDispatcher>
+
+    const { tools } = buildHarness({
+      sessions: [{ ...session('starter', null), status: 'running' }],
+      dispatcher,
+    })
+
+    const started = await tools.call(caller, 'start_session', {
+      host: 'Remote Box',
+      project: '/srv/app',
+      prompt: 'Run remote replacement',
+      replaces: ['rem-idle-1', 'rem-busy', 'rem-foreign'],
+    })
+    expect(started.isError).toBeUndefined()
+    expect(remoteArchived).toEqual(['rem-idle-1'])
+    expect(started.structuredContent).toMatchObject({
+      archived_replaced: [{ id: 'rem-idle-1', title: 'Remote Idle 1' }],
+      skipped_replaced: expect.arrayContaining([
+        expect.objectContaining({ id: 'rem-busy', reason: 'still running (running)' }),
+        expect.objectContaining({
+          id: 'rem-foreign',
+          reason: 'not a sub-session started by this session',
+        }),
+      ]),
+    })
+
+    const batch = await tools.call(caller, 'archive_completed_subsessions', {
+      host: 'Remote Box',
+      include_failed: false,
+    })
+    expect(batch.isError).toBeUndefined()
+    expect(remoteArchived).toEqual(['rem-idle-1', 'rem-idle-2'])
+    expect(batch.structuredContent).toEqual({
+      archived: [{ id: 'rem-idle-2', title: 'Remote Idle 2' }],
+      skipped: expect.arrayContaining([
+        expect.objectContaining({ id: 'rem-busy', reason: 'still running (running)' }),
+        expect.objectContaining({ id: 'rem-failed', reason: 'failed (include_failed is false)' }),
+      ]),
+    })
   })
 })

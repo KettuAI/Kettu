@@ -382,6 +382,14 @@ export interface RewindPoint {
   text: string
   /** 1-based, among the session's user messages up to it whose text holds the same. */
   occurrence: number
+  /** True when this prompt is the first user turn in the current underlying agent session. */
+  isFirst?: boolean
+  /**
+   * Native fork point of the latest completed agent reply before this prompt, for agents that
+   * rewind via per-turn `session/fork` (e.g. Antigravity 1.5.28+). Null when prior turns exist in
+   * the current underlying session without a native message anchor.
+   */
+  previousForkPoint?: ForkPoint | null
 }
 
 /** The agent's session an edit from a message carries on in. */

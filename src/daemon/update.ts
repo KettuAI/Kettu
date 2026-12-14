@@ -3,6 +3,7 @@
 // service at it. The script and the checksums it checks the package against are taken from a place
 // only with the release key's signature on both.
 
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { signedRelease, type SignedRelease } from './signed-release'
 
@@ -127,6 +128,18 @@ export interface UpdateDeps {
   foreground: boolean
   /** 安装脚本执行前的确认钩子（如检测到活跃终端/后台进程）；返回 false 时取消更新。 */
   beforeInstall?(latest: string): Promise<boolean>
+  /**
+   * Optional pre-downloader that fetches and verifies the daemon package archive with HTTP Range
+   * resume before handing it to `install.sh` via `KETTU_PACKAGE_FILE`.
+   */
+  downloadPackage?(input: {
+    version: string
+    fileName: string
+    expectedSha256: string
+    sources: readonly string[]
+  }): Promise<{ stageDir: string; filePath: string }>
+  platform?: NodeJS.Platform
+  arch?: string
   /** Runs the verified install script with `args` and `env` and resolves to its exit code. */
   install(script: string, args: string[], env: Record<string, string>): Promise<number>
   write(text: string): void
@@ -209,7 +222,7 @@ export async function update(deps: UpdateDeps): Promise<number> {
         path.dirname(deps.bundleDir),
     )
   }
-  const { version: latest, release } = await latestRelease(deps)
+  const { version: latest, release, source } = await latestRelease(deps)
   if (release === null) {
     deps.write(`The Kettu daemon ${deps.version} is up to date.\n`)
     return 0
@@ -218,15 +231,43 @@ export async function update(deps: UpdateDeps): Promise<number> {
     return 1
   }
   deps.write(`Updating the Kettu daemon from ${deps.version} to ${latest}\n`)
-  // The script tries the same places in the same order for the package alone, which it checks
-  // against the checksums verified here.
-  const code = await deps.install(
-    release.script,
-    ['--version', latest, ...(deps.service ? [] : ['--no-service'])],
-    { [CHECKSUMS_ENV]: release.checksums },
-  )
-  if (code === 0 && deps.foreground) {
-    deps.write(`The daemon running in the foreground runs ${latest} once you start it again.\n`)
+  let staged: { stageDir: string; filePath: string } | null = null
+  try {
+    if (deps.downloadPackage) {
+      const fileName = daemonPackageFile(
+        deps.platform ?? process.platform,
+        deps.arch ?? process.arch,
+      )
+      const expectedSha256 = checksumForFile(release.checksums, fileName)
+      if (expectedSha256) {
+        const orderedSources = source
+          ? [source, ...deps.releases.filter((item) => item !== source)]
+          : deps.releases
+        staged = await deps.downloadPackage({
+          version: latest,
+          fileName,
+          expectedSha256,
+          sources: orderedSources,
+        })
+      }
+    }
+    // The script tries the same places in the same order for the package alone, or verifies and
+    // installs the pre-downloaded package when KETTU_PACKAGE_FILE is provided.
+    const code = await deps.install(
+      release.script,
+      ['--version', latest, ...(deps.service ? [] : ['--no-service'])],
+      {
+        [CHECKSUMS_ENV]: release.checksums,
+        ...(staged ? { [PACKAGE_FILE_ENV]: staged.filePath } : {}),
+      },
+    )
+    if (code === 0 && deps.foreground) {
+      deps.write(`The daemon running in the foreground runs ${latest} once you start it again.\n`)
+    }
+    return code
+  } finally {
+    if (staged) {
+      await rm(staged.stageDir, { recursive: true, force: true }).catch(() => undefined)
+    }
   }
-  return code
 }

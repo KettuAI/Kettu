@@ -1,9 +1,13 @@
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   checksumForFile,
   CHECKSUMS_ENV,
   daemonPackageFile,
   DOWNLOADS,
+  PACKAGE_FILE_ENV,
   RELEASES,
   resolveReleaseSources,
   update,
@@ -176,5 +180,43 @@ describe('kettu update', () => {
         'kettu-daemon-linux-x64.tar.gz',
       ),
     ).toBeNull()
+  })
+
+  it('pre-downloads via downloadPackage, forwards KETTU_PACKAGE_FILE to install.sh, and cleans up stageDir (#5804)', async () => {
+    const stageDir = mkdtempSync(path.join(os.tmpdir(), 'kettu-cli-update-stage-'))
+    const filePath = path.join(stageDir, 'kettu-daemon-linux-x64.tar.gz')
+    writeFileSync(filePath, 'verified-archive')
+    const downloadedInputs: Array<{
+      version: string
+      fileName: string
+      expectedSha256: string
+      sources: readonly string[]
+    }> = []
+
+    const t = run({ [DOWNLOADS]: place(signed()) }, [DOWNLOADS, RELEASES], {
+      platform: 'linux',
+      arch: 'x64',
+      downloadPackage: async (input) => {
+        downloadedInputs.push(input)
+        return { stageDir, filePath }
+      },
+    })
+    await expect(t.done).resolves.toBe(0)
+    expect(downloadedInputs).toEqual([
+      {
+        version: '0.2.0',
+        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        expectedSha256: 'b'.repeat(64),
+        sources: [DOWNLOADS, RELEASES],
+      },
+    ])
+    expect(t.installs).toEqual([
+      {
+        script: SCRIPT,
+        args: ['--version', '0.2.0'],
+        env: { [CHECKSUMS_ENV]: SUMS, [PACKAGE_FILE_ENV]: filePath },
+      },
+    ])
+    expect(existsSync(stageDir)).toBe(false)
   })
 })

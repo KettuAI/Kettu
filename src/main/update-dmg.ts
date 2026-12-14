@@ -21,7 +21,7 @@ export interface DiskImage {
 export type DownloadFile = (
   url: string,
   destination: string,
-  options: { signal: AbortSignal; onProgress(percent: number): void },
+  options: { signal: AbortSignal; onProgress(percent: number): void; sha512?: string },
 ) => Promise<void>
 
 export interface DiskImageJob {
@@ -145,6 +145,7 @@ export async function downloadDiskImage(job: DiskImageJob): Promise<string> {
     try {
       await job.download(releaseFileUrl(source, job.version, image.name), partial, {
         signal: attempt.signal,
+        sha512: image.sha512,
         // Reset the stall timer only when progress actually advances; after 100% keep a bounded
         // finalization guard until the download stream resolves.
         onProgress: (percent) => {

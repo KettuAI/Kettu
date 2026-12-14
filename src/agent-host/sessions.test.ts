@@ -32902,4 +32902,150 @@ describe('multi-compaction forkCut and empty-answer request_user_input reconcili
     finishTurn()
     await sessions.shutdown()
   })
+
+  it('archiveCompletedSubsessions archives idle direct children while preserving running, excluded, and unrelated sessions (#5825)', async () => {
+    let finishBusy: () => void = () => {}
+    let nextId = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => ({
+        sessionId: `acp-batch-${++nextId}`,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'agent',
+            choices: [
+              { value: 'read-only', name: 'Read-only' },
+              { value: 'workspace-write', name: 'Workspace write' },
+              { value: 'agent', name: 'Agent' },
+              { value: 'agent-full-access', name: 'Full access' },
+            ],
+          },
+        ],
+      })),
+      setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) => [
+        {
+          id: optionId,
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          value,
+          choices: [
+            { value: 'read-only', name: 'Read-only' },
+            { value: 'workspace-write', name: 'Workspace write' },
+            { value: 'agent', name: 'Agent' },
+            { value: 'agent-full-access', name: 'Full access' },
+          ],
+        },
+      ],
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: vi.fn(async (_acpId: string, content: { type: string; text?: string }[]) => {
+        const text = content.find((c) => c.type === 'text')?.text ?? ''
+        if (text.includes('stay-busy')) {
+          await new Promise<void>((resolve) => {
+            finishBusy = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      }),
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const unrelated = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+
+    const doneChild = await sessions.startFromTool(parent.id, {
+      prompt: 'finish fast',
+      title: 'Done child',
+      options: {},
+      report: false,
+    })
+    const excludedChild = await sessions.startFromTool(parent.id, {
+      prompt: 'finish fast too',
+      title: 'Excluded child',
+      options: {},
+      report: false,
+    })
+    const busyChild = await sessions.startFromTool(parent.id, {
+      prompt: 'stay-busy',
+      title: 'Busy child',
+      options: {},
+      report: false,
+    })
+
+    await vi.waitFor(() => {
+      expect(sessions.summary(doneChild).status).toBe('ready')
+      expect(sessions.summary(excludedChild).status).toBe('ready')
+      expect(sessions.summary(busyChild).status).toBe('running')
+    })
+
+    const res = await sessions.archiveCompletedSubsessions(parent.id, {
+      excludeIds: [excludedChild],
+    })
+    expect(res.archived).toEqual([{ id: doneChild, title: 'Done child' }])
+    expect(res.skipped).toEqual(
+      expect.arrayContaining([
+        { id: excludedChild, title: 'Excluded child', reason: 'excluded' },
+        { id: busyChild, title: 'Busy child', reason: 'still running (running)' },
+      ]),
+    )
+    expect(sessions.summary(doneChild).archivedAt).not.toBeNull()
+    expect(sessions.summary(excludedChild).archivedAt).toBeNull()
+    expect(sessions.summary(busyChild).archivedAt).toBeNull()
+    expect(sessions.summary(unrelated.id).archivedAt).toBeNull()
+
+    finishBusy()
+    await sessions.shutdown()
+  })
 })

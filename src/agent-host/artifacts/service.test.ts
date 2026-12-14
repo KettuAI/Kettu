@@ -100,6 +100,7 @@ describe('the servers a session attaches with', () => {
       'get_session',
       'rename_session',
       'archive_session',
+      'archive_completed_subsessions',
       'unarchive_session',
       'mark_session_read',
       'start_session',
@@ -387,7 +388,12 @@ describe('what an agent reads before it searches its tools', () => {
     expect(tools.length).toBeGreaterThan(0)
     expect(tools.every((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)).toBe(true)
     expect(tools.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(['read_kettu_guide', 'list_skills', 'call_kettu_tool']),
+      expect.arrayContaining([
+        'read_kettu_guide',
+        'list_skills',
+        'archive_session',
+        'call_kettu_tool',
+      ]),
     )
   })
 
@@ -1635,6 +1641,8 @@ describe('MCP tool exposure by session role', () => {
         'get_session',
         'read_session_history',
         'list_sessions',
+        'archive_session',
+        'archive_completed_subsessions',
       ]),
     )
     expect(top.instructions).not.toContain('Session scope:')
@@ -1642,11 +1650,17 @@ describe('MCP tool exposure by session role', () => {
     // 2. Derived leaf session omits dispatch tools but explains why in MCP instructions & guide.
     const derived = await inspectSession('codex-derived', 'all')
     expect(derived.listed).toEqual(
-      expect.arrayContaining(['get_session', 'read_session_history', 'list_sessions']),
+      expect.arrayContaining([
+        'get_session',
+        'read_session_history',
+        'list_sessions',
+        'archive_session',
+      ]),
     )
     expect(derived.listed).not.toContain('start_session')
     expect(derived.listed).not.toContain('list_targets')
     expect(derived.listed).not.toContain('list_agents')
+    expect(derived.listed).not.toContain('archive_completed_subsessions')
     expect(derived.instructions).toContain('Session scope:')
     expect(derived.instructions).toContain('start_session')
     expect(derived.instructions).toContain('list_targets')

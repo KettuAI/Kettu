@@ -31088,10 +31088,13 @@ export class SessionManager {
     if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
     const entry = live.thread.byId[entryId] as Extract<ThreadEntry, { kind: 'user' }>
     const at = live.thread.order.indexOf(entryId)
+    const anchor = rewindForkAnchor(live.thread, live.record, at)
     const point: RewindPoint = {
       ref: entry.agentRef ?? null,
       text: promptLine(entry.content),
       occurrence: promptOccurrence(live.thread, at),
+      isFirst: anchor.isFirst,
+      previousForkPoint: anchor.previousForkPoint,
     }
     const suffixAt = (): PositionedEntry[] =>
       live.thread.order.slice(at).flatMap((id) => {
@@ -36818,6 +36821,74 @@ export class SessionManager {
   }
 
   /**
+   * Archives every idle/finished direct sub-session started by `parentId` without touching
+   * running sub-sessions, sessions with active background work, or unrelated user sessions.
+   */
+  async archiveCompletedSubsessions(
+    parentId: string,
+    options: { includeFailed?: boolean; excludeIds?: readonly string[]; by?: string } = {},
+  ): Promise<{
+    archived: Array<{ id: string; title: string }>
+    skipped: Array<{ id: string; title: string; reason: string }>
+  }> {
+    this.assertRegistered(parentId)
+    const includeFailed = options.includeFailed ?? true
+    const excluded = new Set(options.excludeIds ?? [])
+    const working: ReadonlySet<SessionStatus> = new Set([
+      'starting',
+      'running',
+      'awaiting_permission',
+    ])
+    const children = this.startedBy(parentId).filter(
+      (child) => child.startedBy === parentId && child.origin !== 'subagent' && !child.archived,
+    )
+    const archived: Array<{ id: string; title: string }> = []
+    const skipped: Array<{ id: string; title: string; reason: string }> = []
+
+    for (const child of children) {
+      const title = child.title ?? 'Untitled session'
+      if (excluded.has(child.id)) {
+        skipped.push({ id: child.id, title, reason: 'excluded' })
+        continue
+      }
+      if (child.origin === 'bot_main') {
+        skipped.push({ id: child.id, title, reason: 'bot main conversation' })
+        continue
+      }
+      if (working.has(child.status)) {
+        skipped.push({ id: child.id, title, reason: `still running (${child.status})` })
+        continue
+      }
+      if (!includeFailed && (child.status === 'failed' || child.status === 'auth_required')) {
+        skipped.push({ id: child.id, title, reason: 'failed' })
+        continue
+      }
+      const running = this.runningWork([child.id])
+      if (running.length > 0) {
+        skipped.push({ id: child.id, title, reason: 'has running background work' })
+        continue
+      }
+      try {
+        if (options.by) {
+          await this.archiveStarted(child.id, options.by)
+        } else {
+          await this.archive(child.id, true)
+          this.dropPendingReports(parentId, new Set([child.id]), null)
+        }
+        archived.push({ id: child.id, title })
+      } catch (error) {
+        skipped.push({
+          id: child.id,
+          title,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+
+    return { archived, skipped }
+  }
+
+  /**
    * Removes pending completion reports originating from `stoppedSessionIds` (scoped to `hostId`,
    * or local reports when null) waiting in `targetSessionId`'s inter-session channel or queue.
    */
@@ -42012,6 +42083,65 @@ export function forkSlice(
       (e) => e.kind === 'agent' && entryMessageId(e.id) !== null && e.markdown === entry.markdown,
     ).length
   return { entries, point: { messageId, text: entry.markdown, occurrence } }
+}
+
+/**
+ * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
+ * - When `at` is the first user turn in the current underlying agent session (including after
+ *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
+ * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
+ *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
+ */
+export function rewindForkAnchor(
+  thread: Pick<ThreadState, 'order' | 'byId'>,
+  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
+  at: number,
+): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
+  let sessionStart = lastSwitchAt(thread) + 1
+  for (let i = at - 1; i >= sessionStart; i--) {
+    if (isForkCarriedNotice(thread.byId[thread.order[i]!])) {
+      sessionStart = i + 1
+      break
+    }
+  }
+  if (record.carried) {
+    const { entryId, carry } = record.carried
+    if (carry.entryId === RECOVERED_CARRY_ID || forkCarryNoticeId(carry) !== null) {
+      const carriedIdx = thread.order.indexOf(entryId)
+      if (carriedIdx >= 0 && carriedIdx <= at) {
+        sessionStart = Math.max(sessionStart, carriedIdx)
+      }
+    }
+  }
+  let prevUserAt = -1
+  for (let i = at - 1; i >= sessionStart; i--) {
+    const item = thread.byId[thread.order[i]!]
+    if (item?.kind === 'user' && !item.steered) {
+      prevUserAt = i
+      break
+    }
+  }
+  if (prevUserAt < 0) {
+    return { isFirst: true, previousForkPoint: null }
+  }
+  let replyId: string | null = null
+  for (let i = at - 1; i > prevUserAt; i--) {
+    const id = thread.order[i]!
+    const item = thread.byId[id]
+    if (item?.kind === 'agent') {
+      replyId = id
+      break
+    }
+  }
+  if (replyId === null) {
+    return { isFirst: false, previousForkPoint: null }
+  }
+  try {
+    const sliced = forkSlice(thread, replyId, true, sessionStart)
+    return { isFirst: false, previousForkPoint: sliced?.point ?? null }
+  } catch {
+    return { isFirst: false, previousForkPoint: null }
+  }
 }
 
 /**

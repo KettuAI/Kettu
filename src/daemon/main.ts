@@ -55,6 +55,7 @@ import {
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
+import { downloadVerifiedPackage } from './package-download'
 import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
@@ -1159,18 +1160,30 @@ async function run(
         process.platform === 'darwin' ? 'darwin' : 'linux',
         ownRelayUrl ? { ownRelayUrl } : undefined,
       )
+      const ua = daemonUserAgent(version, process.platform, process.arch)
+      const fetchFn = ((input, init) => updateFetch(String(input), init ?? {})) as typeof fetch
       return update({
         version,
         bundleDir: __dirname,
         releases,
-        userAgent: daemonUserAgent(version, process.platform, process.arch),
-        fetch: ((input, init) => updateFetch(String(input), init ?? {})) as typeof fetch,
+        userAgent: ua,
+        fetch: fetchFn,
         service: serviceInstalled,
         foreground: running !== null && !running.service,
         beforeInstall:
           serviceInstalled && running?.service
             ? () => confirmServiceRestart(socket, running, 'update', command.force)
             : undefined,
+        downloadPackage: ({ version: targetVersion, fileName, expectedSha256, sources }) =>
+          downloadVerifiedPackage({
+            version: targetVersion,
+            fileName,
+            expectedSha256,
+            sources,
+            userAgent: ua,
+            fetch: fetchFn,
+            onLog: (message) => out(`${message}\n`),
+          }),
         install: (script, args, env) =>
           runInstallScript(
             script,

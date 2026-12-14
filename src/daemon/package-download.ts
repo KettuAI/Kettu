@@ -1,84 +1,106 @@
-// 守护进程安装包分阶段下载器：
-// 在 Node 端复用 proxiedFetch 流式下载安装包并同步计算 SHA-256，支持建连超时、停滞超时与
-// 有备用源时的低速慢源自动切换；校验完整后原子落盘，任意失败或取消均立即清理临时文件与目录。
+// Daemon package downloader with HTTP Range resume:
+// Streams release packages via Node fetch with connect/stall/slow-source timeouts, preserves
+// partial downloads across retries and source switches using a stable resume cache, validates
+// 206 Content-Range / 200 / 416 responses safely, and requires full-file SHA-256 verification
+// before atomically moving the package into an exclusive staging directory.
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, open, rename, rm, type FileHandle } from 'node:fs/promises'
+import { mkdtemp, open, rm, rmdir, stat, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import {
+  buildRangeHeaders,
+  DAEMON_RESUME_DIR_NAME,
+  DEFAULT_PART_TTL_MS,
+  evaluateRangeResponse,
+  hashFile,
+  moveFile,
+  prepareResumePart,
+  readPartMeta,
+  removePartEntry,
+  writePartMeta,
+  type PartResumeMeta,
+} from '../main/update-range-resume'
 
-/** 暂存安装包目录前缀（与清理逻辑共享）。 */
+/** Prefix for exclusive staging directories holding verified packages (shared with cleanup). */
 export const STAGE_DIR_PREFIX = 'kettu-daemon-stage-'
+
+/** Subdirectory under tmpDir storing resumable partial downloads and metadata. */
+export const RESUME_CACHE_DIR_NAME = DAEMON_RESUME_DIR_NAME
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_STALL_TIMEOUT_MS = 15_000
 const DEFAULT_SLOW_SOURCE_WINDOW_MS = 15_000
-/** 存在备用源时触发慢源切换的最低吞吐量阈值（64 KB/s）。 */
+/** Minimum throughput threshold (64 KB/s) before switching to a backup source. */
 const DEFAULT_MIN_BYTES_PER_SECOND = 64 * 1024
-/** 单包体积硬上限（512 MiB），防止异常响应耗尽磁盘。 */
+/** Hard package size limit (512 MiB) to protect disk space against malformed responses. */
 const DEFAULT_MAX_PACKAGE_BYTES = 512 * 1024 * 1024
-/** 缺少 Content-Length 时用于渐进估算进度的参考尺度（40 MiB）。 */
+/** Scale factor (40 MiB) for estimating progress when Content-Length is absent. */
 const UNKNOWN_TOTAL_SCALE_BYTES = 40 * 1024 * 1024
 
 export interface PackageDownloadProgress {
-  /** 已接收字节数。 */
+  /** Cumulative bytes received (including resumed prefix). */
   received: number
-  /** 响应头声明的总字节数；缺失时为 null。 */
+  /** Total expected bytes from Content-Length / Content-Range, or null if unknown. */
   total: number | null
-  /** 归一化后的百分比（0..100）。 */
+  /** Normalized progress percentage (0..100). */
   percent: number
-  /** 当前正在尝试的下载源 URL。 */
+  /** Current download source URL. */
   source: string
 }
 
 export interface DownloadPackageOptions {
-  /** 目标版本号（不含前缀 v）。 */
+  /** Target release version without a leading `v`. */
   version: string
-  /** 安装包文件名，如 kettu-daemon-linux-x64.tar.gz。 */
+  /** Package archive file name, e.g. `kettu-daemon-linux-x64.tar.gz`. */
   fileName: string
-  /** 已验签 checksums 中的 64 位十六进制 SHA-256 期望值。 */
+  /** 64-character hex SHA-256 checksum from verified checksums. */
   expectedSha256: string
-  /** 按优先级排序的候选下载源列表。 */
+  /** Candidate download sources ordered by priority. */
   sources: readonly string[]
   userAgent: string
   fetch: typeof fetch
-  /** 暂存目录的父目录，默认 os.tmpdir()。 */
+  /** Parent directory for staging directories (defaults to `os.tmpdir()`). */
   tmpDir?: string
-  /** 外部取消信号（用户取消或守护进程停止）。 */
+  /** Directory holding resumable `.part` files (defaults to `<tmpDir>/kettu-daemon-resume`). */
+  resumeDir?: string
+  /** Retention period for incomplete `.part` files in milliseconds (defaults to 7 days). */
+  partTtlMs?: number
+  /** External abort signal (user cancel or daemon shutdown). */
   signal?: AbortSignal
-  /** 建连与首包响应头超时（毫秒）。 */
+  /** Connection and response-header timeout in milliseconds. */
   connectTimeoutMs?: number
-  /** 连续无新字节到达的停滞超时（毫秒）。 */
+  /** Stall timeout when no new bytes arrive (milliseconds). */
   stallTimeoutMs?: number
-  /** 存在备用源时的低速吞吐检测窗口（毫秒）。 */
+  /** Sliding throughput window when backup sources exist (milliseconds). */
   slowSourceWindowMs?: number
-  /** 存在备用源时的最低吞吐量阈值（字节/秒）。 */
+  /** Minimum throughput threshold when backup sources exist (bytes/sec). */
   minBytesPerSecond?: number
-  /** 安装包体积硬上限（字节）。 */
+  /** Hard package size ceiling in bytes. */
   maxBytes?: number
-  /** 下载进度回调。 */
+  /** Progress callback. */
   onProgress?: (progress: PackageDownloadProgress) => void
-  /** 日志输出回调。 */
+  /** Diagnostic log callback. */
   onLog?: (message: string) => void
-  /** 时钟函数，供测试注入。 */
+  /** Clock function for deterministic tests. */
   now?: () => number
 }
 
 export interface DownloadedPackage {
-  /** 独占暂存目录路径（调用方移交或废弃后负责清理）。 */
+  /** Exclusive staging directory path (caller cleans up after installing or discarding). */
   stageDir: string
-  /** 已校验通过的完整安装包文件路径。 */
+  /** Path to the verified complete package archive inside `stageDir`. */
   filePath: string
-  /** 实际下载成功的源 URL。 */
+  /** Source URL that completed the download. */
   source: string
-  /** 安装包实际字节数。 */
+  /** Verified package size in bytes. */
   bytes: number
-  /** 校验通过的小写 SHA-256 摘要。 */
+  /** Verified lowercase hex SHA-256 digest. */
   sha256: string
 }
 
-/** 安装包下载、超时、完整性或校验失败错误。 */
+/** Package download, timeout, integrity, or verification failure. */
 export class PackageDownloadError extends Error {
   constructor(message: string) {
     super(message)
@@ -86,11 +108,19 @@ export class PackageDownloadError extends Error {
   }
 }
 
-/** 内部错误：标记当前源因吞吐持续低于阈值而主动切走，可在全部高速源失败后作为最后兜底重试。 */
+/** Internal error marking a slow-source switch that can still be retried as a last fallback. */
 class SlowSourceError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'SlowSourceError'
+  }
+}
+
+/** Internal error signalling that the `.part` file was corrupted and must be deleted. */
+class CorruptPartError extends PackageDownloadError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CorruptPartError'
   }
 }
 
@@ -102,13 +132,6 @@ function formatRate(bytesPerSecond: number): string {
   if (bytesPerSecond < 1024) return `${Math.round(bytesPerSecond)} B/s`
   if (bytesPerSecond < 1024 * 1024) return `${(bytesPerSecond / 1024).toFixed(1)} KB/s`
   return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
-}
-
-function parseContentLength(headers: Headers): number | null {
-  const raw = headers.get('content-length')?.trim()
-  if (!raw || !/^\d+$/.test(raw)) return null
-  const value = Number(raw)
-  return Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
 function computePercent(received: number, total: number | null): number {
@@ -137,7 +160,7 @@ function packageUrl(source: string, version: string, fileName: string): string {
 
 type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
 
-/** 安全等待响应体读取或 AbortSignal 中止，防止底层自定义流忽略 fetch signal 导致永久卡死。 */
+/** Awaits a stream read or AbortSignal abort so custom streams ignoring fetch signal cannot hang. */
 function readChunkOrAbort(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   signal: AbortSignal,
@@ -167,10 +190,36 @@ function readChunkOrAbort(
   })
 }
 
+async function currentResumeState(
+  partPath: string,
+  metaPath: string,
+  spec: { version: string; fileName: string; expectedSha256: string; maxBytes: number },
+): Promise<{ offset: number; meta: PartResumeMeta | null }> {
+  const meta = await readPartMeta(metaPath)
+  const st = await stat(partPath).catch(() => null)
+  if (
+    !meta ||
+    !st ||
+    !st.isFile() ||
+    st.size <= 0 ||
+    st.size > spec.maxBytes ||
+    meta.version !== spec.version ||
+    meta.fileName !== spec.fileName ||
+    meta.expectedHash !== spec.expectedSha256 ||
+    (meta.totalLength !== null && st.size >= meta.totalLength)
+  ) {
+    return { offset: 0, meta: null }
+  }
+  return { offset: st.size, meta }
+}
+
 interface SingleAttemptOptions {
   source: string
   url: string
+  version: string
+  fileName: string
   partPath: string
+  metaPath: string
   expectedSha256: string
   userAgent: string
   fetch: typeof fetch
@@ -182,6 +231,7 @@ interface SingleAttemptOptions {
   enforceSlowThreshold: boolean
   maxBytes: number
   onProgress?: (progress: PackageDownloadProgress) => void
+  onLog?: (message: string) => void
   now: () => number
 }
 
@@ -191,7 +241,10 @@ async function downloadFromSingleSource(
   const {
     source,
     url,
+    version,
+    fileName,
     partPath,
+    metaPath,
     expectedSha256,
     userAgent,
     fetch: doFetch,
@@ -203,214 +256,321 @@ async function downloadFromSingleSource(
     enforceSlowThreshold,
     maxBytes,
     onProgress,
+    onLog,
     now,
   } = options
 
-  await rm(partPath, { force: true }).catch(() => {})
+  let forceFullRestart = false
 
-  const attemptAbort = new AbortController()
-  const onExternalAbort = (): void => {
-    attemptAbort.abort(externalSignal?.reason ?? new Error('Download cancelled'))
-  }
-  if (externalSignal) {
-    if (externalSignal.aborted) onExternalAbort()
-    else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
-  }
-
-  let connectTimer: ReturnType<typeof setTimeout> | null = null
-  let stallTimer: ReturnType<typeof setTimeout> | null = null
-  let slowTimer: ReturnType<typeof setTimeout> | null = null
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
-  let handle: FileHandle | null = null
-
-  const clearTimers = (): void => {
-    if (connectTimer) {
-      clearTimeout(connectTimer)
-      connectTimer = null
-    }
-    if (stallTimer) {
-      clearTimeout(stallTimer)
-      stallTimer = null
-    }
-    if (slowTimer) {
-      clearTimeout(slowTimer)
-      slowTimer = null
-    }
-  }
-
-  try {
-    connectTimer = setTimeout(() => {
-      attemptAbort.abort(
-        new PackageDownloadError(`Timed out connecting to ${url} after ${connectTimeoutMs}ms`),
-      )
-    }, connectTimeoutMs)
-    connectTimer.unref?.()
-
-    const response = await doFetch(url, {
-      headers: { 'User-Agent': userAgent },
-      signal: attemptAbort.signal,
-    })
-
-    if (connectTimer) {
-      clearTimeout(connectTimer)
-      connectTimer = null
+  for (let pass = 0; pass < 2; pass++) {
+    const existing = forceFullRestart
+      ? { offset: 0, meta: null }
+      : await currentResumeState(partPath, metaPath, {
+          version,
+          fileName,
+          expectedSha256,
+          maxBytes,
+        })
+    const sentRange = existing.offset > 0
+    const headers: Record<string, string> = {
+      'User-Agent': userAgent,
+      ...buildRangeHeaders({ offset: existing.offset, meta: existing.meta, url }),
     }
 
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {})
-      throw new PackageDownloadError(`Could not download ${url}: it answered ${response.status}`)
+    const attemptAbort = new AbortController()
+    const onExternalAbort = (): void => {
+      attemptAbort.abort(externalSignal?.reason ?? new Error('Download cancelled'))
     }
-    if (!response.body) {
-      throw new PackageDownloadError(`Could not download ${url}: it answered with nothing`)
-    }
-
-    const total = parseContentLength(response.headers)
-    if (total !== null && total > maxBytes) {
-      await response.body.cancel().catch(() => {})
-      throw new PackageDownloadError(
-        `Could not download ${url}: package size ${total} exceeds limit ${maxBytes}`,
-      )
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort()
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
     }
 
-    handle = await open(partPath, 'w', 0o600)
-    reader = response.body.getReader()
-    const hash = createHash('sha256')
-    let bytes = 0
-    let windowStart = now()
-    let windowBytes = 0
+    let connectTimer: ReturnType<typeof setTimeout> | null = null
+    let stallTimer: ReturnType<typeof setTimeout> | null = null
+    let slowTimer: ReturnType<typeof setTimeout> | null = null
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+    let handle: FileHandle | null = null
+    let activeMeta: PartResumeMeta | null = existing.meta
+    let wroteBytes = existing.offset
 
-    const armStallTimer = (): void => {
-      if (stallTimer) clearTimeout(stallTimer)
-      stallTimer = setTimeout(() => {
+    const clearTimers = (): void => {
+      if (connectTimer) {
+        clearTimeout(connectTimer)
+        connectTimer = null
+      }
+      if (stallTimer) {
+        clearTimeout(stallTimer)
+        stallTimer = null
+      }
+      if (slowTimer) {
+        clearTimeout(slowTimer)
+        slowTimer = null
+      }
+    }
+
+    try {
+      connectTimer = setTimeout(() => {
         attemptAbort.abort(
-          new PackageDownloadError(
-            `Download stalled on ${source} (no data for ${stallTimeoutMs}ms)`,
-          ),
+          new PackageDownloadError(`Timed out connecting to ${url} after ${connectTimeoutMs}ms`),
         )
-      }, stallTimeoutMs)
-      stallTimer.unref?.()
-    }
+      }, connectTimeoutMs)
+      connectTimer.unref?.()
 
-    const armSlowTimer = (): void => {
-      if (!enforceSlowThreshold) return
-      if (slowTimer) clearTimeout(slowTimer)
-      slowTimer = setTimeout(() => {
-        const elapsedMs = Math.max(1, now() - windowStart)
-        const rate = (windowBytes * 1000) / elapsedMs
-        if (rate < minBytesPerSecond) {
-          attemptAbort.abort(
-            new SlowSourceError(
-              `Slow download on ${source} (${formatRate(rate)} < ${formatRate(minBytesPerSecond)})`,
-            ),
-          )
-          return
+      const response = await doFetch(url, {
+        headers,
+        signal: attemptAbort.signal,
+      })
+
+      if (connectTimer) {
+        clearTimeout(connectTimer)
+        connectTimer = null
+      }
+
+      const decision = evaluateRangeResponse({
+        status: response.status,
+        sentRange,
+        expectedOffset: existing.offset,
+        expectedTotal: existing.meta?.totalLength ?? null,
+        contentRange: response.headers.get('content-range'),
+        contentLength: response.headers.get('content-length'),
+        etag: response.headers.get('etag'),
+        maxBytes,
+      })
+
+      if (decision.kind === 'retry_from_zero') {
+        await response.body?.cancel().catch(() => {})
+        await removePartEntry(partPath, metaPath)
+        if (!forceFullRestart) {
+          onLog?.(`Range resume rejected (${decision.reason}) on ${source}; restarting from byte 0`)
+          forceFullRestart = true
+          continue
         }
-        // 本窗口吞吐达标，重置滑动窗口继续监测后续降速。
-        windowStart = now()
-        windowBytes = 0
-        armSlowTimer()
-      }, slowSourceWindowMs)
-      slowTimer.unref?.()
-    }
-
-    armStallTimer()
-    armSlowTimer()
-    onProgress?.({ received: 0, total, percent: 0, source })
-
-    for (;;) {
-      const { done, value } = await readChunkOrAbort(reader, attemptAbort.signal)
-      if (done) break
-      if (!value || value.byteLength === 0) continue
-
-      bytes += value.byteLength
-      if (bytes > maxBytes) {
-        await reader.cancel().catch(() => {})
-        throw new PackageDownloadError(
-          `Could not download ${url}: package exceeded limit of ${maxBytes} bytes`,
+        throw new CorruptPartError(
+          `Could not download ${url}: range resume failed (${decision.reason})`,
         )
       }
 
-      windowBytes += value.byteLength
-      armStallTimer()
+      if (decision.kind === 'exceeds_limit') {
+        await response.body?.cancel().catch(() => {})
+        throw new CorruptPartError(
+          `Could not download ${url}: package size ${decision.total} exceeds limit ${maxBytes}`,
+        )
+      }
 
-      if (enforceSlowThreshold) {
-        const elapsedMs = now() - windowStart
-        if (elapsedMs >= slowSourceWindowMs) {
-          const rate = (windowBytes * 1000) / Math.max(1, elapsedMs)
+      if (decision.kind === 'http_error') {
+        await response.body?.cancel().catch(() => {})
+        throw new PackageDownloadError(`Could not download ${url}: it answered ${decision.status}`)
+      }
+
+      if (!response.body) {
+        throw new PackageDownloadError(`Could not download ${url}: it answered with nothing`)
+      }
+
+      const isAppend = decision.kind === 'append'
+      const resumedFrom = isAppend ? existing.offset : 0
+      const total = decision.total
+
+      if (sentRange && !isAppend) {
+        onLog?.(`${source} returned 200 OK for Range request; restarting download from byte 0`)
+      }
+
+      if (isAppend) {
+        handle = await open(partPath, 'r+', 0o600)
+        await handle.truncate(resumedFrom)
+      } else {
+        handle = await open(partPath, 'w', 0o600)
+      }
+
+      activeMeta = {
+        version,
+        fileName,
+        expectedHash: expectedSha256,
+        hashAlgorithm: 'sha256',
+        hashEncoding: 'hex',
+        totalLength: total,
+        etag:
+          decision.etag ??
+          (isAppend && existing.meta?.sourceUrl === url ? existing.meta.etag : null),
+        sourceUrl: url,
+        updatedAt: now(),
+      }
+      await writePartMeta(metaPath, activeMeta)
+
+      reader = response.body.getReader()
+      const incrementalHash = resumedFrom === 0 ? createHash('sha256') : null
+      let bytes = resumedFrom
+      wroteBytes = resumedFrom
+      let windowStart = now()
+      let windowBytes = 0
+
+      const armStallTimer = (): void => {
+        if (stallTimer) clearTimeout(stallTimer)
+        stallTimer = setTimeout(() => {
+          attemptAbort.abort(
+            new PackageDownloadError(
+              `Download stalled on ${source} (no data for ${stallTimeoutMs}ms)`,
+            ),
+          )
+        }, stallTimeoutMs)
+        stallTimer.unref?.()
+      }
+
+      const armSlowTimer = (): void => {
+        if (!enforceSlowThreshold) return
+        if (slowTimer) clearTimeout(slowTimer)
+        slowTimer = setTimeout(() => {
+          const elapsedMs = Math.max(1, now() - windowStart)
+          const rate = (windowBytes * 1000) / elapsedMs
           if (rate < minBytesPerSecond) {
-            throw new SlowSourceError(
-              `Slow download on ${source} (${formatRate(rate)} < ${formatRate(minBytesPerSecond)})`,
+            attemptAbort.abort(
+              new SlowSourceError(
+                `Slow download on ${source} (${formatRate(rate)} < ${formatRate(minBytesPerSecond)})`,
+              ),
             )
+            return
           }
+          // Window throughput met threshold; reset sliding window for continued monitoring.
           windowStart = now()
           windowBytes = 0
           armSlowTimer()
-        }
+        }, slowSourceWindowMs)
+        slowTimer.unref?.()
       }
 
-      hash.update(value)
-      await handle.write(value)
+      armStallTimer()
+      armSlowTimer()
       onProgress?.({
         received: bytes,
         total,
         percent: computePercent(bytes, total),
         source,
       })
-    }
 
-    clearTimers()
+      for (;;) {
+        const { done, value } = await readChunkOrAbort(reader, attemptAbort.signal)
+        if (done) break
+        if (!value || value.byteLength === 0) continue
 
-    if (bytes === 0) {
-      throw new PackageDownloadError(`Could not download ${url}: empty package archive`)
-    }
-    if (total !== null && bytes !== total) {
-      throw new PackageDownloadError(
-        `Incomplete download from ${url}: received ${bytes} of ${total} bytes`,
-      )
-    }
+        if (bytes + value.byteLength > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new CorruptPartError(
+            `Could not download ${url}: package exceeded limit of ${maxBytes} bytes`,
+          )
+        }
 
-    const actualSha256 = hash.digest('hex')
-    if (actualSha256 !== expectedSha256) {
-      throw new PackageDownloadError(
-        `Checksum mismatch for ${url}: expected ${expectedSha256}, got ${actualSha256}`,
-      )
-    }
+        await handle.write(value, 0, value.byteLength, bytes)
+        bytes += value.byteLength
+        wroteBytes = bytes
+        windowBytes += value.byteLength
+        armStallTimer()
 
-    await handle.close()
-    handle = null
-    onProgress?.({ received: bytes, total: total ?? bytes, percent: 100, source })
-    return { bytes, sha256: actualSha256 }
-  } catch (error) {
-    if (reader) {
-      await reader.cancel().catch(() => {})
-    }
-    if (handle) {
-      await handle.close().catch(() => {})
+        if (enforceSlowThreshold) {
+          const elapsedMs = now() - windowStart
+          if (elapsedMs >= slowSourceWindowMs) {
+            const rate = (windowBytes * 1000) / Math.max(1, elapsedMs)
+            if (rate < minBytesPerSecond) {
+              throw new SlowSourceError(
+                `Slow download on ${source} (${formatRate(rate)} < ${formatRate(minBytesPerSecond)})`,
+              )
+            }
+            windowStart = now()
+            windowBytes = 0
+            armSlowTimer()
+          }
+        }
+
+        incrementalHash?.update(value)
+        onProgress?.({
+          received: bytes,
+          total,
+          percent: computePercent(bytes, total),
+          source,
+        })
+      }
+
+      clearTimers()
+      await handle.close()
       handle = null
-    }
-    await rm(partPath, { force: true }).catch(() => {})
-    if (externalSignal?.aborted) throw externalSignal.reason
-    if (attemptAbort.signal.aborted && attemptAbort.signal.reason instanceof Error) {
-      throw attemptAbort.signal.reason
-    }
-    if (error instanceof SlowSourceError || error instanceof PackageDownloadError) {
-      throw error
-    }
-    throw new PackageDownloadError(`Could not download ${url}: ${errorMessage(error)}`)
-  } finally {
-    clearTimers()
-    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
-    if (handle) {
-      await handle.close().catch(() => {})
+
+      if (bytes === 0) {
+        throw new CorruptPartError(`Could not download ${url}: empty package archive`)
+      }
+      if (total !== null && bytes > total) {
+        throw new CorruptPartError(
+          `Corrupted download from ${url}: received ${bytes} bytes exceeding declared ${total}`,
+        )
+      }
+      if (total !== null && bytes < total) {
+        // Partial stream ended early: keep `.part` + metadata so retry or backup source can resume.
+        await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(() => {})
+        throw new PackageDownloadError(
+          `Incomplete download from ${url}: received ${bytes} of ${total} bytes`,
+        )
+      }
+
+      const actualSha256 = incrementalHash
+        ? incrementalHash.digest('hex')
+        : await hashFile(partPath, 'sha256', 'hex')
+      if (actualSha256 !== expectedSha256) {
+        await removePartEntry(partPath, metaPath)
+        if (resumedFrom > 0 && !forceFullRestart) {
+          onLog?.(
+            `Checksum mismatch after resuming ${fileName} on ${source}; discarding .part and restarting from byte 0`,
+          )
+          forceFullRestart = true
+          continue
+        }
+        throw new CorruptPartError(
+          `Checksum mismatch for ${url}: expected ${expectedSha256}, got ${actualSha256}`,
+        )
+      }
+
+      onProgress?.({ received: bytes, total: total ?? bytes, percent: 100, source })
+      return { bytes, sha256: actualSha256 }
+    } catch (error) {
+      if (reader) {
+        await reader.cancel().catch(() => {})
+      }
+      if (handle) {
+        await handle.close().catch(() => {})
+        handle = null
+      }
+      if (error instanceof CorruptPartError) {
+        await removePartEntry(partPath, metaPath)
+      } else if (wroteBytes > 0 && activeMeta) {
+        await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(() => {})
+      } else if (wroteBytes === 0) {
+        await removePartEntry(partPath, metaPath)
+      }
+      if (externalSignal?.aborted) throw externalSignal.reason
+      if (attemptAbort.signal.aborted && attemptAbort.signal.reason instanceof Error) {
+        throw attemptAbort.signal.reason
+      }
+      if (error instanceof SlowSourceError || error instanceof PackageDownloadError) {
+        throw error
+      }
+      throw new PackageDownloadError(`Could not download ${url}: ${errorMessage(error)}`)
+    } finally {
+      clearTimers()
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
+      if (handle) {
+        await handle.close().catch(() => {})
+      }
     }
   }
+
+  throw new PackageDownloadError(`Could not download ${url}`)
 }
 
 /**
- * 按优先级从候选下载源完整下载守护进程安装包并进行 SHA-256 完整性校验：
- * - 建连超时、停滞超时或存在备用源时的低速慢源均自动切源；
- * - 若所有高速源均不可达，会对先前因慢速跳过的源执行最后一次不限低速的兜底尝试；
- * - 校验通过后原子 rename 为最终文件；任意失败、超时或取消均立即清理暂存目录不留残片。
+ * Downloads a verified daemon package archive across prioritized sources with HTTP Range resume:
+ * - Reuses incomplete `.part` files keyed by `(version, fileName, expectedSha256)` across retries
+ *   and source switches while cleaning up expired or cross-version `.part` leftovers;
+ * - Falls back automatically to a clean byte-0 download on `200`, `416`, `Content-Range` mismatch,
+ *   or checksum mismatch on a resumed partial file;
+ * - Moves the verified archive atomically into an exclusive staging directory only after full
+ *   SHA-256 verification succeeds.
  */
 export async function downloadVerifiedPackage(
   options: DownloadPackageOptions,
@@ -433,10 +593,46 @@ export async function downloadVerifiedPackage(
   const minBytesPerSecond = options.minBytesPerSecond ?? DEFAULT_MIN_BYTES_PER_SECOND
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_PACKAGE_BYTES
   const now = options.now ?? (() => Date.now())
+  const tmpRoot = options.tmpDir ?? os.tmpdir()
+  const resumeDir = options.resumeDir ?? path.join(tmpRoot, RESUME_CACHE_DIR_NAME)
 
-  const stageDir = await mkdtemp(path.join(options.tmpDir ?? os.tmpdir(), STAGE_DIR_PREFIX))
-  const partPath = path.join(stageDir, `${options.fileName}.part`)
-  const finalPath = path.join(stageDir, options.fileName)
+  const prepared = await prepareResumePart(resumeDir, {
+    version: options.version,
+    fileName: options.fileName,
+    expectedHash: expectedSha256,
+    hashAlgorithm: 'sha256',
+    hashEncoding: 'hex',
+    maxBytes,
+    now: now(),
+    ttlMs: options.partTtlMs ?? DEFAULT_PART_TTL_MS,
+  })
+
+  if (prepared.alreadyVerified) {
+    const stageDir = await mkdtemp(path.join(tmpRoot, STAGE_DIR_PREFIX))
+    const finalPath = path.join(stageDir, options.fileName)
+    try {
+      await moveFile(prepared.partPath, finalPath)
+      await rm(prepared.metaPath, { force: true }).catch(() => {})
+      await rmdir(resumeDir).catch(() => {})
+      const source = sources[0]!
+      options.onProgress?.({
+        received: prepared.offset,
+        total: prepared.offset,
+        percent: 100,
+        source,
+      })
+      return {
+        stageDir,
+        filePath: finalPath,
+        source,
+        bytes: prepared.offset,
+        sha256: expectedSha256,
+      }
+    } catch (error) {
+      await rm(stageDir, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
+  }
 
   const queue: { source: string; allowSlowFallback: boolean }[] = sources.map((source) => ({
     source,
@@ -458,7 +654,10 @@ export async function downloadVerifiedPackage(
         const result = await downloadFromSingleSource({
           source: current.source,
           url,
-          partPath,
+          version: options.version,
+          fileName: options.fileName,
+          partPath: prepared.partPath,
+          metaPath: prepared.metaPath,
           expectedSha256,
           userAgent: options.userAgent,
           fetch: options.fetch,
@@ -470,9 +669,20 @@ export async function downloadVerifiedPackage(
           enforceSlowThreshold,
           maxBytes,
           onProgress: options.onProgress,
+          onLog: options.onLog,
           now,
         })
-        await rename(partPath, finalPath)
+
+        const stageDir = await mkdtemp(path.join(tmpRoot, STAGE_DIR_PREFIX))
+        const finalPath = path.join(stageDir, options.fileName)
+        try {
+          await moveFile(prepared.partPath, finalPath)
+          await rm(prepared.metaPath, { force: true }).catch(() => {})
+          await rmdir(resumeDir).catch(() => {})
+        } catch (moveError) {
+          await rm(stageDir, { recursive: true, force: true }).catch(() => {})
+          throw moveError
+        }
         return {
           stageDir,
           filePath: finalPath,
@@ -491,7 +701,7 @@ export async function downloadVerifiedPackage(
         if (nextSource) {
           options.onLog?.(`${detail}; switching to ${nextSource}`)
         } else if (slowFallbacks.length > 0) {
-          // 其余高速源全部失败时，将先前因低速切走的源作为最后兜底重试（不再启用低速阈值）。
+          // Retry previously skipped slow sources without speed limits when all fast sources fail.
           const fallback = slowFallbacks.shift()!
           queue.push(fallback)
           options.onLog?.(`${detail}; retrying slow source ${fallback.source} without speed limit`)
@@ -503,8 +713,8 @@ export async function downloadVerifiedPackage(
     throw new PackageDownloadError(
       `Could not download ${options.fileName} for ${options.version}: ${failures.join('; ')}`,
     )
-  } catch (error) {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => {})
-    throw error
+  } finally {
+    // Only succeeds if resumeDir is completely empty (preserves any valid partial `.part`).
+    await rmdir(resumeDir).catch(() => {})
   }
 }

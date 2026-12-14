@@ -3327,6 +3327,17 @@ export interface HostContract {
    * own until it is restored; without it, its whole tree is archived.
    */
   'sessions.archive': { params: { sessionId: string; subSessions?: boolean }; result: void }
+  /**
+   * Archives all idle/completed direct sub-sessions started by `sessionId` without affecting
+   * running sub-sessions or unrelated user sessions.
+   */
+  'sessions.archiveCompletedSubsessions': {
+    params: { sessionId: string; includeFailed?: boolean; excludeIds?: string[] }
+    result: {
+      archived: Array<{ id: string; title: string }>
+      skipped: Array<{ id: string; title: string; reason: string }>
+    }
+  }
   'sessions.unarchive': { params: { sessionId: string }; result: void }
   // unread false: seen, as showing it would mark it.
   'sessions.markUnread': { params: { sessionId: string; unread: boolean }; result: void }
@@ -4469,6 +4480,7 @@ export const HOST_METHODS = [
   'sessions.close',
   'sessions.pin',
   'sessions.archive',
+  'sessions.archiveCompletedSubsessions',
   'sessions.unarchive',
   'sessions.markUnread',
   'sessions.dismissReference',
