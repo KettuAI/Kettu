@@ -46,9 +46,23 @@ export const ToolCard = memo(function ToolCard({
 }: ToolCardProps) {
   const { t } = useTranslation(['session', 'bots'])
   const entry = useEntry(sessionId, entryId, 'tool')
-  const summary = useSessionsStore((s) => s.byId[sessionId])
-  const botWork = isBotWorkSession(summary)
-  const botId = botWork ? (summary?.bot?.botId ?? null) : null
+  const botWork = useSessionsStore((s) => isBotWorkSession(s.byId[sessionId]))
+  const botId = useSessionsStore((s) => {
+    const sum = s.byId[sessionId]
+    return isBotWorkSession(sum) ? (sum?.bot?.botId ?? null) : null
+  })
+  const summaryBotName = useSessionsStore((s) => {
+    const sum = s.byId[sessionId]
+    return isBotWorkSession(sum) ? (sum?.bot?.botName ?? null) : null
+  })
+  const summaryAgentId = useSessionsStore((s) => {
+    const sum = s.byId[sessionId]
+    return isBotWorkSession(sum) ? (sum?.agentId ?? null) : null
+  })
+  const workHostId = useSessionsStore((s) => {
+    const sum = s.byId[sessionId]
+    return isBotWorkSession(sum) ? hostOfPath(sum?.projectPath ?? '') : null
+  })
   const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
   const workRequest = useBotsStore((s) =>
     botId ? findBotWorkRequest(s.requestsById, sessionId) : undefined,
@@ -57,7 +71,6 @@ export const ToolCard = memo(function ToolCard({
   const botHomeHostId = useBotsStore((s) =>
     workRequest ? (s.homes[workRequest.botId] ?? null) : undefined,
   )
-  const workHostId = hostOfPath(summary?.projectPath ?? '')
   const botWorkDisplay = useMemo(
     () =>
       botWork
@@ -89,7 +102,7 @@ export const ToolCard = memo(function ToolCard({
   // 仍在由 Bot 自主处理（尚未上报给用户）或已审批排队等待槽位时，保持展示处理中状态条；
   // 已上报待用户审批时，直接复用下方原生权限/计划/表单/问答卡就地渲染。
   if (permission && botWork && !showInlinePermission) {
-    const botName = bot?.name ?? summary?.bot?.botName ?? t('bots:work.botFallback')
+    const botName = bot?.name ?? summaryBotName ?? t('bots:work.botFallback')
     return (
       <div ref={ref} data-entry-id={entryId} className={cn('ks-bar', animation)}>
         <TurnDots phase="working" className="size-3.5 shrink-0 text-(--thread-fox)" />
@@ -112,7 +125,7 @@ export const ToolCard = memo(function ToolCard({
       className: animation,
     }
     const workQuestionOverride = botWork
-      ? { agentIdOverride: summary?.agentId ?? null, hostIdOverride: workHostId }
+      ? { agentIdOverride: summaryAgentId, hostIdOverride: workHostId }
       : {}
     if (permission.plan) return <PlanCard key={permission.requestId} {...props} />
     if (permission.elicitation) {

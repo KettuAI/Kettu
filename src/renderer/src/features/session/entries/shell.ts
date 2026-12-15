@@ -4,6 +4,33 @@ import type { HarnessId } from '@shared/agents'
 import type { AnyToolContent, ToolEntry } from '@shared/thread'
 
 const FENCED = /^(`{3,})[^\n`]*\n(?:([\s\S]*?)\n)?\1$/
+const NON_WS = /\S/
+const WS_CHAR = /\s/
+
+function isJsWhitespace(text: string, index: number): boolean {
+  const code = text.charCodeAt(index)
+  if (code === 32 || (code >= 9 && code <= 13)) return true
+  if (code < 128) return false
+  return WS_CHAR.test(text[index]!)
+}
+
+function firstNonWsIndex(text: string, from = 0): number {
+  if (from === 0) {
+    const match = NON_WS.exec(text)
+    return match ? match.index : -1
+  }
+  for (let i = from; i < text.length; i++) {
+    if (!isJsWhitespace(text, i)) return i
+  }
+  return -1
+}
+
+function lastNonWsIndex(text: string): number {
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (!isJsWhitespace(text, i)) return i
+  }
+  return -1
+}
 
 function toLf(text: string): string {
   return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
@@ -15,7 +42,9 @@ function toLf(text: string): string {
  * multi-block or raw Markdown output stays intact instead of losing outer backticks.
  */
 function unwrapFencedBlock(text: string): string | null {
-  const match = FENCED.exec(text.trim())
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return null
+  const match = FENCED.exec(trimmed)
   if (!match) return null
   const [, fence, body = ''] = match
   // 逐行原地扫描，避免对大块命令输出做 split('\n') 分配海量短字符串数组。
@@ -45,15 +74,107 @@ function normalizeCommandText(command: string): string {
  */
 export function isCommandEcho(item: AnyToolContent, command: string | null | undefined): boolean {
   if (item.type !== 'markdown' || !command) return false
+  const raw = item.markdown
+  const start = firstNonWsIndex(raw)
+  if (start < 0) return false
+  const first = raw[start]!
+  if (first !== '`' && first !== '$') return false
+  if (first === '`') {
+    let ticks = start
+    while (ticks < raw.length && raw.charCodeAt(ticks) === 96) ticks++
+    const fenceLen = ticks - start
+    const afterTicks = firstNonWsIndex(raw, ticks)
+    if (afterTicks < 0) return false
+    if (fenceLen >= 3) {
+      let nl = -1
+      for (let i = ticks; i < raw.length; i++) {
+        const c = raw.charCodeAt(i)
+        if (c === 10 || c === 13) {
+          nl = i
+          break
+        }
+      }
+      if (nl >= 0) {
+        const bodyFirst = firstNonWsIndex(raw, nl + 1)
+        const bodyChar = bodyFirst >= 0 ? raw[bodyFirst] : ''
+        // Neither a fenced echo body nor inline backtick syntax can match if neither begins with ` or $.
+        if (bodyChar !== '`' && bodyChar !== '$' && raw[afterTicks] !== '$') return false
+      } else if (raw[afterTicks] !== '$') {
+        return false
+      }
+    } else if (raw[afterTicks] !== '$') {
+      return false
+    }
+  }
   const cmd = normalizeCommandText(command)
   if (cmd === '') return false
-  const normalized = toLf(item.markdown)
+  if (first === '$') {
+    const afterDollar = firstNonWsIndex(raw, start + 1)
+    if (afterDollar < 0) return false
+    const end = lastNonWsIndex(raw)
+    if (end - afterDollar + 1 > cmd.length * 2) return false
+  }
+  const normalized = toLf(raw)
   const text = (unwrapFencedBlock(normalized) ?? normalized).trim()
   if (text === `\`$ ${cmd}\``) return true
   const prompt = /^\$\s+([\s\S]+)$/.exec(text)
   if (prompt !== null && prompt[1]!.trim() === cmd) return true
   const inline = /^(`+)\s*\$\s+([\s\S]+?)\s*\1$/.exec(text)
   return inline !== null && inline[2]!.trim() === cmd
+}
+
+function isEmptyFencedBlock(text: string, start: number): boolean {
+  let ticks = start
+  while (ticks < text.length && text.charCodeAt(ticks) === 96) ticks++
+  const fenceLen = ticks - start
+  if (fenceLen < 3) return false
+  let nl = -1
+  for (let i = ticks; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 96) return false
+    if (c === 10 || c === 13) {
+      nl = i
+      break
+    }
+  }
+  if (nl < 0) return false
+  const bodyStart = text.charCodeAt(nl) === 13 && text.charCodeAt(nl + 1) === 10 ? nl + 2 : nl + 1
+  const end = lastNonWsIndex(text)
+  const closingStart = end - fenceLen + 1
+  if (closingStart < bodyStart) return false
+  for (let i = closingStart; i <= end; i++) {
+    if (text.charCodeAt(i) !== 96) return false
+  }
+  if (closingStart > bodyStart) {
+    const beforeClose = text.charCodeAt(closingStart - 1)
+    if (beforeClose !== 10 && beforeClose !== 13) return false
+  }
+  for (let i = bodyStart; i < closingStart; i++) {
+    if (!isJsWhitespace(text, i)) return false
+  }
+  return true
+}
+
+/**
+ * Whether a command tool's content has any non-echo output or non-markdown item to show,
+ * short-circuiting at the first qualifying item without copying or merging full output.
+ */
+export function hasCommandContent(
+  content: readonly AnyToolContent[],
+  command?: string | null,
+): boolean {
+  for (let index = 0; index < content.length; index++) {
+    const item = content[index]!
+    if (item.type !== 'markdown') return true
+    const start = firstNonWsIndex(item.markdown)
+    if (start < 0) continue
+    const first = item.markdown[start]!
+    if (first !== '`' && first !== '$') return true
+    if (isCommandEcho(item, command)) continue
+    if (first === '$') return true
+    if (!isEmptyFencedBlock(item.markdown, start)) return true
+  }
+  return false
 }
 
 /** A remaining tool content item paired with its original index in `entry.content`. */

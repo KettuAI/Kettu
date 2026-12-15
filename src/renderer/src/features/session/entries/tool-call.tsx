@@ -6,7 +6,13 @@ import {
   type FileAccessOutcome,
 } from '@shared/file-access'
 import { KETTU_SERVER, mcpCallsOf } from '@shared/mcp-call'
-import { isMemoryStep, toolContentItems, type ThreadEntry, type ToolEntry } from '@shared/thread'
+import {
+  isMemoryStep,
+  toolContentItems,
+  type ThreadEntry,
+  type ThreadState,
+  type ToolEntry,
+} from '@shared/thread'
 import { ToolCallCard, type ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { BrandIcon } from '@renderer/components/brand'
 import { cn } from '@renderer/lib/utils'
@@ -105,6 +111,40 @@ function parseFileAccessResult(entry: ToolEntry): {
   return null
 }
 
+interface FileAccessToolIndex {
+  byAfter: Map<string, string>
+  fallbackByTool: Map<string, string>
+}
+
+// Links each tool call to its tool-sourced `file_access` entry once per `order` reference.
+const fileAccessToolIndexes = new WeakMap<readonly string[], FileAccessToolIndex>()
+
+function fileAccessToolIndex(state: ThreadState): FileAccessToolIndex {
+  let index = fileAccessToolIndexes.get(state.order)
+  if (!index) {
+    const byAfter = new Map<string, string>()
+    const fallbackByTool = new Map<string, string>()
+    for (let i = 0; i < state.order.length; i++) {
+      const id = state.order[i]!
+      const item = state.byId[id]
+      if (item?.kind !== 'file_access' || item.source !== 'tool') continue
+      if (item.after && !byAfter.has(item.after)) {
+        byAfter.set(item.after, id)
+      }
+      for (let j = i - 1; j >= Math.max(0, i - 3); j--) {
+        const prevId = state.order[j]!
+        const prev = state.byId[prevId]
+        if (!prev) continue
+        if (prev.kind === 'user') break
+        if (!fallbackByTool.has(prevId)) fallbackByTool.set(prevId, id)
+      }
+    }
+    index = { byAfter, fallbackByTool }
+    fileAccessToolIndexes.set(state.order, index)
+  }
+  return index
+}
+
 /** Resolves the settled outcome pill for a `request_file_access` tool row, if settled. */
 function useFileAccessRowResult(
   sessionId: string,
@@ -119,24 +159,11 @@ function useFileAccessRowResult(
     if (!enabled) return null
     const state = s.replicas[sessionId]?.state
     if (!state) return null
-    const idx = state.order.indexOf(entry.id)
-    for (const id of state.order) {
-      const item = state.byId[id]
-      if (item?.kind === 'file_access' && item.source === 'tool' && item.after === entry.id) {
-        return item.outcome !== null ? item : null
-      }
-    }
-    if (idx >= 0) {
-      for (let i = idx + 1; i < Math.min(state.order.length, idx + 4); i++) {
-        const next = state.byId[state.order[i]!]
-        if (!next) continue
-        if (next.kind === 'user') break
-        if (next.kind === 'file_access' && next.source === 'tool') {
-          return next.outcome !== null ? next : null
-        }
-      }
-    }
-    return null
+    const index = fileAccessToolIndex(state)
+    const matchedId = index.byAfter.get(entry.id) ?? index.fallbackByTool.get(entry.id)
+    if (!matchedId) return null
+    const item = state.byId[matchedId]
+    return item?.kind === 'file_access' && item.outcome !== null ? item : null
   })
   if (!enabled || entry.kind !== 'tool') return null
   if (linked && linked.outcome !== null) {

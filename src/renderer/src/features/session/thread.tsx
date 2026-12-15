@@ -379,17 +379,26 @@ function useShownFrom(
   first: number,
   defaultStart: number,
 ): { shownFrom: number; showFrom: (index: number) => void } {
-  const positions = useMemo(() => new Map(order.map((id, i) => [id, i])), [order])
   const [from, setFrom] = useState(() => entryFrom(items, Math.min(first, defaultStart)))
-  let shownFrom = defaultStart
-  const start = from === null ? undefined : positions.get(from)
-  if (start !== undefined) {
-    shownFrom = items.findIndex((item) => {
-      const id = firstEntryOf(item)
-      return id !== null && positions.get(id)! >= start
-    })
-    if (shownFrom < 0) shownFrom = items.length
-  }
+  const shownFrom = useMemo(() => {
+    if (from === null) return defaultStart
+    const start = order.indexOf(from)
+    if (start < 0) return defaultStart
+    for (let i = 0; i < items.length; i++) {
+      if (firstEntryOf(items[i]) === from) return i
+    }
+    let cursor = 0
+    for (let i = 0; i < items.length; i++) {
+      const id = firstEntryOf(items[i])
+      if (id === null) continue
+      const pos = order.indexOf(id, cursor)
+      if (pos >= 0) {
+        cursor = pos
+        if (pos >= start) return i
+      }
+    }
+    return items.length
+  }, [from, order, items, defaultStart])
   const showFrom = useCallback((index: number) => setFrom(entryFrom(items, index)), [items])
   return { shownFrom, showFrom }
 }
@@ -815,6 +824,13 @@ export const Thread = memo(function Thread({
   // Measured outer height per item key, recorded right before an off-screen item is evicted so
   // placeholders preserve exact scroll height without scanning the whole column during scrolling.
   const measuredHeights = useRef(new Map<string, number>())
+  useEffect(() => {
+    const map = measuredHeights.current
+    if (map.size === 0) return
+    for (const key of map.keys()) {
+      if (!keyToIndex.has(key)) map.delete(key)
+    }
+  }, [keyToIndex])
   const [windowState, setWindowState] = useState<{
     start: number
     end: number
@@ -905,7 +921,7 @@ export const Thread = memo(function Thread({
       const mountedAboveGap = Math.max(0, gapBoundsRef.current.start - shownFrom)
       if (mountedAboveGap <= windowConfig.windowThreshold) return
       measureBeforeEvict(column, next.start, next.end, windowStateRef.current)
-      const heights = new Map(measuredHeights.current)
+      const heights = measuredHeights.current
       startTransition(() => {
         setGap(null)
         setWindowState({ start: next.start, end: next.end, heights })
@@ -914,7 +930,7 @@ export const Thread = memo(function Thread({
     }
 
     measureBeforeEvict(column, next.start, next.end, windowStateRef.current)
-    const heights = new Map(measuredHeights.current)
+    const heights = measuredHeights.current
     startTransition(() => setWindowState({ start: next.start, end: next.end, heights }))
   }, [
     items.length,
@@ -976,7 +992,7 @@ export const Thread = memo(function Thread({
           } else if (decision.kind === 'clear') {
             startTransition(() => setGap(null))
           } else if (decision.kind === 'window') {
-            const heights = new Map(measuredHeights.current)
+            const heights = measuredHeights.current
             startTransition(() => {
               setGap(null)
               setWindowState({ start: decision.start, end: decision.end, heights })
@@ -1005,7 +1021,7 @@ export const Thread = memo(function Thread({
           if (next.start > prev.start || next.end < prev.end) {
             measureBeforeEvict(column, next.start, next.end, prev)
           }
-          const heights = new Map(measuredHeights.current)
+          const heights = measuredHeights.current
           startTransition(() => setWindowState({ start: next.start, end: next.end, heights }))
         }
       }

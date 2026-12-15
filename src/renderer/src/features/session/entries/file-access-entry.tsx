@@ -30,7 +30,7 @@ import {
   type FileAccessCopiedFile,
   type FileAccessOutcome,
 } from '@shared/file-access'
-import type { FileAccessEntry as FileAccessEntryModel, ThreadEntry } from '@shared/thread'
+import type { FileAccessEntry as FileAccessEntryModel, ThreadState } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -297,22 +297,37 @@ function FileRow({ rawPath, homeDir }: { rawPath: string; homeDir: string }) {
 
 /** Returns true when a sibling `request_file_access` tool row already renders the settled badge. */
 function hasMatchingToolRow(
-  entries: readonly (ThreadEntry | undefined)[],
+  state: ThreadState,
   entry: FileAccessEntryModel,
-): boolean {
-  if (entry.source !== 'tool') return false
+  idxCache: { order: readonly string[]; entryId: string; idx: number } | null,
+): {
+  matched: boolean
+  nextCache: { order: readonly string[]; entryId: string; idx: number } | null
+} {
+  if (entry.source !== 'tool') return { matched: false, nextCache: idxCache }
   if (entry.after) {
-    const anchor = entries.find((item) => item?.id === entry.after)
-    if (anchor?.kind === 'tool' && anchor.title.includes(FILE_ACCESS_TOOL)) return true
+    const anchor = state.byId[entry.after]
+    if (anchor?.kind === 'tool' && anchor.title.includes(FILE_ACCESS_TOOL)) {
+      return { matched: true, nextCache: idxCache }
+    }
   }
-  const idx = entries.findIndex((item) => item?.id === entry.id)
+  let nextCache = idxCache
+  let idx: number
+  if (idxCache && idxCache.order === state.order && idxCache.entryId === entry.id) {
+    idx = idxCache.idx
+  } else {
+    idx = state.order.indexOf(entry.id)
+    nextCache = { order: state.order, entryId: entry.id, idx }
+  }
   for (let i = idx - 1; i >= Math.max(0, idx - 4); i--) {
-    const prev = entries[i]
+    const prev = state.byId[state.order[i]!]
     if (!prev) continue
     if (prev.kind === 'user') break
-    if (prev.kind === 'tool' && prev.title.includes(FILE_ACCESS_TOOL)) return true
+    if (prev.kind === 'tool' && prev.title.includes(FILE_ACCESS_TOOL)) {
+      return { matched: true, nextCache }
+    }
   }
-  return false
+  return { matched: false, nextCache }
 }
 
 function cardTitle(
@@ -384,13 +399,17 @@ export const FileAccessEntry = memo(function FileAccessEntry({
   const modeName = useSessionModeName(sessionId)
   const otherRunning = useOtherRunningSessionsCount(sessionId)
 
+  const orderIndexCache = useRef<{
+    order: readonly string[]
+    entryId: string
+    idx: number
+  } | null>(null)
   const hasToolRow = useThreadsStore((s) => {
     const state = s.replicas[sessionId]?.state
     if (!state || !entry || entry.outcome === null || entry.source !== 'tool') return false
-    return hasMatchingToolRow(
-      state.order.map((id) => state.byId[id]),
-      entry,
-    )
+    const { matched, nextCache } = hasMatchingToolRow(state, entry, orderIndexCache.current)
+    orderIndexCache.current = nextCache
+    return matched
   })
 
   const [phase, setPhase] = useState<SetupPhase>('choice')

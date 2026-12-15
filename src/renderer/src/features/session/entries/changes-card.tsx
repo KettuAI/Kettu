@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   Book02Icon,
@@ -15,7 +15,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ProjectRepository } from '@shared/agent-host'
-import { isDiffContentItem, toolContentItems, type ToolEntry } from '@shared/thread'
+import {
+  isDiffContentItem,
+  toolContentItems,
+  type ThreadEntry,
+  type ToolEntry,
+} from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -91,25 +96,65 @@ function byChangedLines(changes: TurnChange[]): TurnChange[] {
     .map(({ change }) => change)
 }
 
+const EMPTY_ENTRIES: (ThreadEntry | undefined)[] = []
+const EMPTY_STRINGS: string[] = []
+
+function useToolEntries(
+  sessionId: string,
+  toolIds: readonly string[],
+): (ThreadEntry | undefined)[] {
+  const cache = useRef<{
+    sessionId: string
+    toolIds: readonly string[]
+    entries: (ThreadEntry | undefined)[]
+  } | null>(null)
+  return useThreadsStore((s) => {
+    if (toolIds.length === 0) return EMPTY_ENTRIES
+    const byId = s.replicas[sessionId]?.state?.byId
+    const prev = cache.current
+    if (prev && prev.sessionId === sessionId && prev.toolIds.length === toolIds.length) {
+      let same = true
+      for (let i = 0; i < toolIds.length; i++) {
+        const id = toolIds[i]!
+        if (prev.toolIds[i] !== id || prev.entries[i] !== byId?.[id]) {
+          same = false
+          break
+        }
+      }
+      if (same) return prev.entries
+    }
+    const entries = toolIds.map((id) => byId?.[id])
+    cache.current = { sessionId, toolIds, entries }
+    return entries
+  })
+}
+
+interface ChangesCardProps {
+  sessionId: string
+  projectPath: string
+  toolIds: string[]
+  className?: string
+}
+
+function sameChangesCardProps(a: ChangesCardProps, b: ChangesCardProps): boolean {
+  return (
+    a.sessionId === b.sessionId &&
+    a.projectPath === b.projectPath &&
+    a.className === b.className &&
+    a.toolIds.length === b.toolIds.length &&
+    a.toolIds.every((id, i) => id === b.toolIds[i])
+  )
+}
+
 /** A turn's recorded diffs, with repository actions for its current worktree. */
 export const ChangesCard = memo(function ChangesCard({
   sessionId,
   projectPath,
   toolIds,
   className,
-}: {
-  sessionId: string
-  projectPath: string
-  toolIds: string[]
-  className?: string
-}) {
+}: ChangesCardProps) {
   const { t } = useTranslation('session')
-  const entries = useThreadsStore(
-    useShallow((s) => {
-      const byId = s.replicas[sessionId]?.state?.byId
-      return toolIds.map((id) => byId?.[id])
-    }),
-  )
+  const entries = useToolEntries(sessionId, toolIds)
   const sessionStatus = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.status)
   const changes = useMemo(() => turnChanges(entries), [entries])
   const all = useMemo(() => changes.flatMap((change) => change.diffs), [changes])
@@ -124,13 +169,29 @@ export const ChangesCard = memo(function ChangesCard({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoneLocally, setUndoneLocally] = useState(false)
-  const summary = useSessionsStore((s) => s.byId[sessionId])
-  const botWork = useBotWorkReadOnly(summary)
+  const origin = useSessionsStore((s) => s.byId[sessionId]?.origin)
+  const botId = useSessionsStore((s) => s.byId[sessionId]?.bot?.botId ?? null)
+  const botRole = useSessionsStore((s) => s.byId[sessionId]?.bot?.role)
+  const botVisibility = useSessionsStore((s) => s.byId[sessionId]?.bot?.visibility)
+  const botSummary = useMemo(
+    () =>
+      origin === 'bot_work'
+        ? {
+            origin,
+            bot:
+              botId !== null && botRole !== undefined
+                ? { botId, role: botRole, visibility: botVisibility }
+                : null,
+          }
+        : null,
+    [origin, botId, botRole, botVisibility],
+  )
+  const botWork = useBotWorkReadOnly(botSummary)
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
   const activeBotId = useViewStore((s) =>
-    s.main.kind === 'bot' ? s.main.botId : (s.botPagePanel?.botId ?? summary?.bot?.botId ?? null),
+    s.main.kind === 'bot' ? s.main.botId : (s.botPagePanel?.botId ?? botId),
   )
   const allProjects = useProjectsStore((s) => s.projects)
   const canCommitRepo = (repoRoot: string | null): boolean => {
@@ -147,22 +208,46 @@ export const ChangesCard = memo(function ChangesCard({
       ) !== null
     )
   }
-  const worktree = summary?.worktree
-  const worktreeRepos = worktree?.repositories
+  const hasWorktree = useSessionsStore((s) => Boolean(s.byId[sessionId]?.worktree))
+  const worktreePath = useSessionsStore((s) => s.byId[sessionId]?.worktree?.path ?? null)
+  const worktreeCwd = useSessionsStore((s) => s.byId[sessionId]?.worktree?.cwd ?? null)
+  const worktreeBranch = useSessionsStore((s) => s.byId[sessionId]?.worktree?.branch ?? null)
+  const worktreeRepoPathsKey = useSessionsStore(
+    (s) => s.byId[sessionId]?.worktree?.repositories?.map((entry) => entry.path).join('\0') ?? '',
+  )
+  const projectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
+  const rawFoldersKey = useSessionsStore((s) => {
+    const folders = s.byId[sessionId]?.folders
+    if (folders === undefined) return null
+    return folders.length === 0 ? '' : `\0${folders.join('\0')}`
+  })
+  const worktreeRepos = useMemo(
+    () =>
+      worktreeRepoPathsKey ? worktreeRepoPathsKey.split('\0').map((path) => ({ path })) : undefined,
+    [worktreeRepoPathsKey],
+  )
   const isTaskFolderWorktree = Boolean(worktreeRepos && worktreeRepos.length > 0)
   const ownerProject = useProjectsStore((s) =>
-    worktree ? undefined : findProjectForRepoPath(s.projects, summary?.projectOwner ?? projectPath),
+    hasWorktree ? undefined : findProjectForRepoPath(s.projects, projectOwner ?? projectPath),
   )
-  const rawFolders = summary?.folders
+  const rawFolders = useMemo(
+    () =>
+      rawFoldersKey === null
+        ? undefined
+        : rawFoldersKey === ''
+          ? EMPTY_STRINGS
+          : rawFoldersKey.slice(1).split('\0'),
+    [rawFoldersKey],
+  )
   const sessionFolders = useMemo(() => {
-    if (!worktree) return rawFolders
+    if (!hasWorktree) return rawFolders
     if (!worktreeRepos || worktreeRepos.length === 0) return undefined
-    const cwd = worktree.cwd ?? worktree.path
-    return [cwd, ...worktreeRepos.map((entry) => entry.path)]
-  }, [worktree, rawFolders, worktreeRepos])
+    const cwd = worktreeCwd ?? worktreePath
+    return cwd ? [cwd, ...worktreeRepos.map((entry) => entry.path)] : undefined
+  }, [hasWorktree, rawFolders, worktreeRepos, worktreeCwd, worktreePath])
   const ownerRepos = ownerProject?.repositories
   const projectRepositories = useMemo((): readonly ProjectRepository[] | undefined => {
-    if (!worktree) return ownerRepos
+    if (!hasWorktree) return ownerRepos
     if (!worktreeRepos || worktreeRepos.length === 0) return undefined
     return worktreeRepos.map((entry) => ({
       path: entry.path,
@@ -170,12 +255,12 @@ export const ChangesCard = memo(function ChangesCard({
       git: true,
       source: 'discovered',
     }))
-  }, [worktree, ownerRepos, worktreeRepos])
+  }, [hasWorktree, ownerRepos, worktreeRepos])
   const repoSummaries = useGitStore((s) => {
-    if (isTaskFolderWorktree && worktree?.path) {
-      return s.repositories[worktree.path]
+    if (isTaskFolderWorktree && worktreePath) {
+      return s.repositories[worktreePath]
     }
-    return ownerProject && !worktree ? s.repositories[ownerProject.path] : undefined
+    return ownerProject && !hasWorktree ? s.repositories[ownerProject.path] : undefined
   })
   const statusKeys = useMemo(() => {
     const keys = new Set<string>([projectPath])
@@ -199,11 +284,11 @@ export const ChangesCard = memo(function ChangesCard({
     (): Record<string, GitStatusHint> =>
       buildGitStatusHints(
         liveStatuses,
-        isTaskFolderWorktree && worktree
-          ? { branch: worktree.branch || null, repositories: worktreeRepos ?? [] }
+        isTaskFolderWorktree && hasWorktree
+          ? { branch: worktreeBranch || null, repositories: worktreeRepos ?? [] }
           : null,
       ),
-    [liveStatuses, isTaskFolderWorktree, worktree, worktreeRepos],
+    [liveStatuses, isTaskFolderWorktree, hasWorktree, worktreeBranch, worktreeRepos],
   )
   const root = statusHints[projectPath]?.root ?? null
   const gitDeleted = useDeletedGitPaths(projectPath)
@@ -530,7 +615,7 @@ export const ChangesCard = memo(function ChangesCard({
       )}
     </section>
   )
-})
+}, sameChangesCardProps)
 
 function ChangeGroupSection({
   group,

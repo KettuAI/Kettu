@@ -211,6 +211,35 @@ function changedFiles(toolIds: string[], byId: Record<string, ThreadEntry>): num
 // By entry, which a change replaces, so the thread's renders scan each message once.
 const agentHeights = new WeakMap<ThreadEntry, number>()
 
+const MAX_REPLY_FILES_CACHE = 2048
+const replyFilesCache = new Map<
+  string,
+  { firstEntry: ThreadEntry | undefined; lastEntry: ThreadEntry | undefined; files: number }
+>()
+
+function cachedReplyChangedFiles(
+  itemKey: string,
+  toolIds: string[],
+  byId: Record<string, ThreadEntry>,
+): number {
+  const count = toolIds.length
+  if (count === 0) return 0
+  const firstEntry = byId[toolIds[0]!]
+  const lastEntry = count === 1 ? firstEntry : byId[toolIds[count - 1]!]
+  const cacheKey = `${itemKey}\0${count}`
+  const cached = replyFilesCache.get(cacheKey)
+  if (cached && cached.firstEntry === firstEntry && cached.lastEntry === lastEntry) {
+    return cached.files
+  }
+  const files = changedFiles(toolIds, byId)
+  if (!replyFilesCache.has(cacheKey) && replyFilesCache.size >= MAX_REPLY_FILES_CACHE) {
+    const oldest = replyFilesCache.keys().next().value
+    if (oldest !== undefined) replyFilesCache.delete(oldest)
+  }
+  replyFilesCache.set(cacheKey, { firstEntry, lastEntry, files })
+  return files
+}
+
 /**
  * The height an item is laid out at until it renders: from its content where that varies, an
  * agent's message and a reply with its changes card, else the shortest its kind renders at,
@@ -222,7 +251,7 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
   if (item.type === 'turn_steps') return 32
   if (item.type === 'group' || item.type === 'status') return 24
   if (item.type === 'reply') {
-    const files = byId ? changedFiles(item.toolIds, byId) : 0
+    const files = byId ? cachedReplyChangedFiles(item.key, item.toolIds, byId) : 0
     const end = item.endId ? byId?.[item.endId] : undefined
     const ending = end?.kind === 'turn_end' && end.stopReason !== 'end_turn' ? ENDING_PX : 0
     if (files === 0) return FOOTER_PX + ending
