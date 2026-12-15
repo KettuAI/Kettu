@@ -60,7 +60,7 @@ import {
   isOwnRelayId,
   isRelayHostId,
   isRelayRoutingMode,
-  parseRelayGroups,
+  parseAccountRelayGroups,
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
@@ -1708,7 +1708,7 @@ export function startRemoteHost(
       communityEnabled = hasExplicitPools
         ? message.relay.communityEnabled === true
         : message.relay.enabled === true
-      relayGroupsFromMain = parseRelayGroups(message.relay.relayGroups) ?? null
+      relayGroupsFromMain = parseAccountRelayGroups(message.relay.relayGroups) ?? null
       relayMode = isRelayRoutingMode(message.relay.mode)
         ? message.relay.mode
         : !hasExplicitPools && communityEnabled && ownRelays.length === 1
@@ -1923,7 +1923,7 @@ export function startRemoteHost(
           communityEnabled = message.enabled === true
         }
         if (message.relayGroups !== undefined) {
-          relayGroupsFromMain = parseRelayGroups(message.relayGroups) ?? null
+          relayGroupsFromMain = parseAccountRelayGroups(message.relayGroups) ?? null
         }
         if (isRelayRoutingMode(message.mode)) {
           relayMode = message.mode

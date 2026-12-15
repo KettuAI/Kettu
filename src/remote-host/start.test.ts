@@ -588,4 +588,50 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       setActivitySpy.mockRestore()
     }
   })
+
+  it('ignores empty relayGroups from main so kr1 official entitlements still activate officialSwitch', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = signedRegionsList([
+      {
+        id: 'off-1',
+        url: OFFICIAL_NODE,
+        group: 'official',
+        name: 'Official 1',
+        country: 'US',
+        state: 'active',
+      },
+    ])
+    const officialRelayToken = makeRelayToken(['official', 'community'])
+
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.accounts.set(officialRelayToken, 'acct-1')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        relays.relay(OFFICIAL_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+      },
+      relayInit: {
+        officialEnabled: true,
+        communityEnabled: false,
+        relayGroups: [],
+      },
+    })
+
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: officialRelayToken })
+    await expect
+      .poll(() => harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId), {
+        timeout: 10_000,
+      })
+      .toBe(true)
+
+    // A later remote-host:relay message with empty relayGroups must not downgrade the kr1 entitlement.
+    harness.send({
+      type: 'remote-host:relay',
+      enabled: true,
+      officialEnabled: true,
+      communityEnabled: false,
+      relayGroups: [],
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId)).toBe(true)
+  })
 })

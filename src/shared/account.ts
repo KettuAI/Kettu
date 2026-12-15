@@ -84,7 +84,7 @@ export type AccountStatus =
       pointsUrl: string
       /** The sign-in is kept without the system's encryption, as on Linux without a keyring. */
       plainText: boolean
-      /** Cloud relay pools this account is entitled to use (`'community'` by default while signed in). */
+      /** Cloud relay pools this account is entitled to use; omitted while unknown. */
       relayGroups?: RelayGroup[]
       /** Reason the last account refresh failed, omitted when healthy. */
       refreshProblem?: AccountRefreshProblem

@@ -5,6 +5,7 @@
 // renderer never sees either.
 
 import {
+  parseAccountRelayGroups,
   parseRelayInfo,
   relayInfoPath,
   relayTokenGroups,
@@ -123,7 +124,7 @@ export class RelayToken {
   /** Cloud relay groups reported by the latest relay token, or null when unknown/signed out. */
   relayGroups(): RelayGroup[] | null {
     if (!this.relay) return null
-    return this.relay.relayGroups ?? relayTokenGroups(this.relay.token)
+    return parseAccountRelayGroups(this.relay.relayGroups) ?? relayTokenGroups(this.relay.token)
   }
 
   /** The sign-in or what uses the relay changed: reads tokens now, or hands on none. */
