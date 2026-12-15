@@ -1,14 +1,19 @@
-import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
+  betaLatestFileUrl,
   BUILT_IN_SOURCES,
   GITHUB_SOURCE,
+  highestGitHubReleaseVersion,
   parseSourceList,
   RELEASE_KEYS,
+  resolveChannelTarget,
+  rolloutBucket,
   SOURCES_KEYS,
   verifySourceList,
   verifyUpdateFile,
   withGitHubLast,
+  type ReleaseChannelsPolicy,
 } from './update-sources'
 
 function keyPair(): { privateKey: KeyObject; raw: string } {
@@ -246,5 +251,208 @@ describe('the source list', () => {
     expect(verifySourceList(envelope, 0, [sources.raw]).ok).toBe(true)
     expect(verifySourceList(envelope, 0, [stranger.raw]).ok).toBe(false)
     expect(verifySourceList(null, 0, [sources.raw]).ok).toBe(false)
+  })
+
+  it('validates optional signed channels policy and keeps backwards compatibility when absent', () => {
+    const withoutChannels = read(LIST)
+    expect(withoutChannels.ok).toBe(true)
+    if (withoutChannels.ok) expect(withoutChannels.list.channels).toBeUndefined()
+
+    const channels: ReleaseChannelsPolicy = {
+      stable: {
+        version: '0.2.0',
+        fallbackVersion: '0.1.9',
+        rolloutPercent: 25,
+        paused: false,
+      },
+      beta: {
+        version: '0.2.1',
+        paused: false,
+      },
+      blockedVersions: ['0.1.8', '0.1.7'],
+    }
+    const valid = read({ ...LIST, channels })
+    expect(valid.ok).toBe(true)
+    if (valid.ok) expect(valid.list.channels).toEqual(channels)
+
+    const nullable = read({
+      ...LIST,
+      channels: {
+        stable: { version: null, fallbackVersion: null, rolloutPercent: 0, paused: true },
+        beta: { version: null, paused: true },
+        blockedVersions: [],
+      },
+    })
+    expect(nullable.ok).toBe(true)
+
+    const maxBlocked = Array.from({ length: 32 }, (_, i) => `0.1.${i}`)
+    expect(read({ ...LIST, channels: { ...channels, blockedVersions: maxBlocked } }).ok).toBe(true)
+    const tooManyBlocked = Array.from({ length: 33 }, (_, i) => `0.1.${i}`)
+    expect(read({ ...LIST, channels: { ...channels, blockedVersions: tooManyBlocked } }).ok).toBe(
+      false,
+    )
+
+    for (const badChannels of [
+      null,
+      'stable',
+      [],
+      { ...channels, stable: null },
+      { ...channels, beta: null },
+      { ...channels, stable: { ...channels.stable, version: 'v0.2.0' } },
+      { ...channels, stable: { ...channels.stable, version: '0.2.0-beta.1' } },
+      { ...channels, stable: { ...channels.stable, fallbackVersion: '0.1' } },
+      { ...channels, stable: { ...channels.stable, rolloutPercent: -1 } },
+      { ...channels, stable: { ...channels.stable, rolloutPercent: 101 } },
+      { ...channels, stable: { ...channels.stable, rolloutPercent: 12.5 } },
+      { ...channels, stable: { ...channels.stable, rolloutPercent: '50' } },
+      { ...channels, stable: { ...channels.stable, paused: 'no' } },
+      { ...channels, beta: { ...channels.beta, version: 'invalid' } },
+      { ...channels, beta: { ...channels.beta, paused: 0 } },
+      { ...channels, blockedVersions: '0.1.8' },
+      { ...channels, blockedVersions: ['v0.1.8'] },
+      { ...channels, blockedVersions: [123] },
+    ]) {
+      expect(read({ ...LIST, channels: badChannels }).ok, JSON.stringify(badChannels)).toBe(false)
+    }
+  })
+})
+
+describe('release channels, local staged rollout and circuit-breaker', () => {
+  it('formats betaLatestFileUrl with URL-encoded asset name', () => {
+    expect(
+      betaLatestFileUrl({ id: 'kettu', url: 'https://download.kettu.sh' }, 'latest-mac.yml'),
+    ).toBe('https://download.kettu.sh/beta/latest/download/latest-mac.yml')
+  })
+
+  it('computes deterministic rollout buckets matching sha256(seed:version).readUInt32BE(0) % 100', () => {
+    const seed = '0123456789abcdef0123456789abcdef'
+    const version = '0.2.0'
+    const expected =
+      createHash('sha256').update(`${seed}:${version}`, 'utf8').digest().readUInt32BE(0) % 100
+    expect(rolloutBucket(seed, version)).toBe(expected)
+    expect(rolloutBucket(seed, version)).toBe(rolloutBucket(seed, version))
+    expect(rolloutBucket(seed, version)).toBeGreaterThanOrEqual(0)
+    expect(rolloutBucket(seed, version)).toBeLessThan(100)
+  })
+
+  it('resolves stable rollout boundaries, manual bypass, pauses, and blocked versions', () => {
+    const seed = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const bucket = rolloutBucket(seed, '0.2.0')
+    const base: ReleaseChannelsPolicy = {
+      stable: {
+        version: '0.2.0',
+        fallbackVersion: '0.1.9',
+        rolloutPercent: bucket,
+        paused: false,
+      },
+      beta: { version: '0.2.1', paused: false },
+      blockedVersions: [],
+    }
+
+    // Auto check at bucket == rolloutPercent is outside the rollout; falls back to fallbackVersion.
+    expect(resolveChannelTarget(base, { channel: 'stable', seed, manual: false })).toBe('0.1.9')
+    // Auto check at bucket < rolloutPercent receives the new release.
+    expect(
+      resolveChannelTarget(
+        { ...base, stable: { ...base.stable, rolloutPercent: bucket + 1 } },
+        { channel: 'stable', seed, manual: false },
+      ),
+    ).toBe('0.2.0')
+    // Rollout 0% never delivers automatically, but manual check bypasses bucketing.
+    const zeroRollout: ReleaseChannelsPolicy = {
+      ...base,
+      stable: { ...base.stable, rolloutPercent: 0 },
+    }
+    expect(resolveChannelTarget(zeroRollout, { channel: 'stable', seed, manual: false })).toBe(
+      '0.1.9',
+    )
+    expect(resolveChannelTarget(zeroRollout, { channel: 'stable', seed, manual: true })).toBe(
+      '0.2.0',
+    )
+
+    // Paused stable release cannot be bypassed even by manual checks.
+    const paused: ReleaseChannelsPolicy = {
+      ...base,
+      stable: { ...base.stable, rolloutPercent: 100, paused: true },
+    }
+    expect(resolveChannelTarget(paused, { channel: 'stable', seed, manual: false })).toBe('0.1.9')
+    expect(resolveChannelTarget(paused, { channel: 'stable', seed, manual: true })).toBe('0.1.9')
+
+    // Blocked primary falls back to unblocked fallback for both auto and manual checks.
+    const blockedPrimary: ReleaseChannelsPolicy = {
+      ...base,
+      stable: { ...base.stable, rolloutPercent: 100 },
+      blockedVersions: ['0.2.0'],
+    }
+    expect(resolveChannelTarget(blockedPrimary, { channel: 'stable', seed, manual: false })).toBe(
+      '0.1.9',
+    )
+    expect(resolveChannelTarget(blockedPrimary, { channel: 'stable', seed, manual: true })).toBe(
+      '0.1.9',
+    )
+
+    // When both primary and fallback are blocked, returns null.
+    const allBlocked: ReleaseChannelsPolicy = {
+      ...blockedPrimary,
+      blockedVersions: ['0.2.0', '0.1.9'],
+    }
+    expect(resolveChannelTarget(allBlocked, { channel: 'stable', seed, manual: true })).toBeNull()
+  })
+
+  it('resolves beta channel to the highest eligible semver across beta and stable', () => {
+    const seed = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const policy: ReleaseChannelsPolicy = {
+      stable: { version: '0.2.0', fallbackVersion: '0.1.9', rolloutPercent: 5, paused: false },
+      beta: { version: '0.2.1', paused: false },
+      blockedVersions: [],
+    }
+    expect(resolveChannelTarget(policy, { channel: 'beta', seed, manual: false })).toBe('0.2.1')
+
+    // When stable is newer than beta, beta channel takes the newer stable release.
+    expect(
+      resolveChannelTarget(
+        { ...policy, stable: { ...policy.stable, version: '0.2.2' } },
+        { channel: 'beta', seed, manual: false },
+      ),
+    ).toBe('0.2.2')
+
+    // When beta is paused or blocked, falls back to eligible stable.
+    expect(
+      resolveChannelTarget(
+        { ...policy, beta: { version: '0.2.1', paused: true } },
+        { channel: 'beta', seed, manual: true },
+      ),
+    ).toBe('0.2.0')
+    expect(
+      resolveChannelTarget(
+        { ...policy, blockedVersions: ['0.2.1'] },
+        { channel: 'beta', seed, manual: true },
+      ),
+    ).toBe('0.2.0')
+
+    // When beta is paused and stable is paused, falls back to stable.fallbackVersion.
+    expect(
+      resolveChannelTarget(
+        {
+          ...policy,
+          stable: { ...policy.stable, paused: true },
+          beta: { ...policy.beta, paused: true },
+        },
+        { channel: 'beta', seed, manual: true },
+      ),
+    ).toBe('0.1.9')
+  })
+
+  it('picks the highest non-draft X.Y.Z release from GitHub API payload including prereleases', () => {
+    expect(
+      highestGitHubReleaseVersion([
+        { tag_name: 'v0.2.5', draft: true, prerelease: true },
+        { tag_name: 'v0.2.3-beta.1', draft: false, prerelease: true },
+        { tag_name: 'v0.2.1', draft: false, prerelease: false },
+        { tag_name: 'v0.2.2', draft: false, prerelease: true },
+        { tag_name: 'v0.1.9', draft: false, prerelease: false },
+      ]),
+    ).toBe('0.2.2')
+    expect(highestGitHubReleaseVersion([{ tag_name: 'v0.2.5', draft: true }])).toBeNull()
   })
 })

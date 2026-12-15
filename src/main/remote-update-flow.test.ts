@@ -174,7 +174,12 @@ function makeAppState(): AppStateStore {
       updateSources: null,
       notifiedUpdate: null,
       askedClients: [],
+      windowsPinnedAppId: null,
+      rolloutSeed: '0123456789abcdef0123456789abcdef',
+      versionActiveMinutes: null,
+      dismissedBetaPromptVersion: null,
     }),
+    ensureRolloutSeed: () => '0123456789abcdef0123456789abcdef',
     update: vi.fn(),
   } as unknown as AppStateStore
 }
@@ -1535,5 +1540,44 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('tracks status.channel, checks automatically on stable -> beta switch, and never downgrades on beta -> stable', async () => {
+    let currentSettings = makeSettings()
+    const updater = new Updater({
+      appState: makeAppState(),
+      settings: () => currentSettings,
+      requestRestart: () => false,
+      waitableSessions: async () => 0,
+      requestMove: () => {},
+    })
+
+    expect(updater.getStatus().channel).toBe('stable')
+
+    // Switching stable -> beta updates status.channel and triggers a check immediately.
+    currentSettings = {
+      ...currentSettings,
+      updates: { ...currentSettings.updates, channel: 'beta' },
+    }
+    updater.settingsChanged(currentSettings, new Set(['updates']))
+    await vi.waitFor(() => {
+      expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(1)
+    })
+
+    expect(updater.getStatus().channel).toBe('beta')
+    expect(mockState.autoUpdater).not.toBeNull()
+    expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
+
+    // Switching beta -> stable updates status.channel without triggering a downgrade check.
+    currentSettings = {
+      ...currentSettings,
+      updates: { ...currentSettings.updates, channel: 'stable' },
+    }
+    updater.settingsChanged(currentSettings, new Set(['updates']))
+    await flushMicrotasks()
+
+    expect(updater.getStatus().channel).toBe('stable')
+    expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
+    expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(1)
   })
 })

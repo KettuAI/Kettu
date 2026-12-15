@@ -206,6 +206,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   'usage.indicators',
   'updates.automatic',
   'updates.source',
+  // Note: updates.channel stays machine-local so opting one computer into beta never switches
+  // other synced computers away from stable.
   'updates.autoUpdateSafeExtensions',
   'memory.providers',
 ] as const

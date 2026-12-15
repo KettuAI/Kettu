@@ -10,17 +10,23 @@ import type {
   UpdateInfo,
 } from 'electron-updater'
 import type { ProviderRuntimeOptions } from 'electron-updater/out/providers/Provider'
+import { GITHUB_RELEASES_LIST_API_URL, type UpdateChannel } from '@shared/updates'
 import { parse } from 'yaml'
 import { t, tEnglish } from './i18n'
 import type { Logger } from './log'
+import { readBody } from './read-body'
+import { normalizeEtag } from './release-notes-cache'
 import type { DownloadFile } from './update-dmg'
 import { compareVersions, errorMessage } from './update-state'
 import {
+  betaLatestFileUrl,
   BUILT_IN_SOURCES,
   GITHUB_SOURCE,
+  highestGitHubReleaseVersion,
   latestFileUrl,
   parseSourceList,
   releaseFileUrl,
+  resolveChannelTarget,
   SOURCES_URL,
   SourceRun,
   SourcesFailed,
@@ -34,6 +40,8 @@ import {
 
 // An update file or the source list is a few kilobytes.
 const MAX_SMALL_FILE = 256 * 1024
+const MAX_GITHUB_RELEASES_BODY = 1024 * 1024
+const GITHUB_BETA_RELEASES_URL = `${GITHUB_RELEASES_LIST_API_URL}?per_page=10`
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/
 
 export interface FeedDeps {
@@ -43,11 +51,17 @@ export interface FeedDeps {
   log: Logger
   /** GitHub only, as chosen or because Kettu's services are off. */
   choice(): SourceChoice
+  /** Active release channel (`'stable'` or `'beta'`); defaults to `'stable'` when omitted. */
+  channel?(): UpdateChannel
+  /** Machine-local random seed for staged rollout bucketing, never transmitted. */
+  rolloutSeed?(): string
   /** True while running an explicit user check that inspects all sources for the newest version. */
   manual?(): boolean
   /** Version already downloaded and waiting for restart, if any. */
   readyVersion?(): string | null
   now?(): number
+  /** Proxy-aware fetch used for conditional-ETag GitHub Releases discovery in beta mode. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>
   cachedList(): SignedSourceList | null
   saveList(list: SignedSourceList): void
   /** A check found the update on `run.current`; downloads start there. */
@@ -119,6 +133,16 @@ function readUpdateInfo(file: Buffer, name: string): UpdateInfo {
   return info as UpdateInfo
 }
 
+function noUpdateInfo(version: string): UpdateInfo {
+  return {
+    version,
+    files: [],
+    path: '',
+    sha512: '',
+    releaseDate: '',
+  }
+}
+
 /** A provider class on electron-updater's base, which only loads with it. */
 export function sourcesProvider(
   Base: typeof Provider,
@@ -127,6 +151,7 @@ export function sourcesProvider(
 ) {
   const { log } = deps
   let verified: { signed: SignedSourceList; list: SourceList } | null = null
+  let githubBetaCache: { etag: string | null; version: string | null } | null = null
 
   /** The list kept from an earlier check, checked again as it was when it came. */
   function cached(): SourceList {
@@ -177,8 +202,16 @@ export function sourcesProvider(
     }
 
     override async getLatestVersion(): Promise<UpdateInfo> {
-      const { sources, list } = await this.sources()
+      const choice = deps.choice()
+      const channel = deps.channel?.() ?? 'stable'
+      const { sources, list } = await this.sources(choice)
       const name = `${this.getDefaultChannelName()}.yml`
+      const timeoutMs = list.connectTimeoutSeconds * 1000
+
+      if (choice !== 'github' && list.channels) {
+        return this.getChannelPolicyVersion(sources, list, channel, name, timeoutMs)
+      }
+
       const ready = deps.readyVersion?.()
       const floor = ready && compareVersions(ready, deps.current) > 0 ? ready : deps.current
       let failure: SourceError | null = null
@@ -186,7 +219,17 @@ export function sourcesProvider(
       let best: { info: UpdateInfo; index: number } | null = null
       for (const [index, source] of sources.entries()) {
         try {
-          const info = await this.readUpdateFile(source, name, list.connectTimeoutSeconds * 1000)
+          const info =
+            channel === 'beta'
+              ? source === GITHUB_SOURCE
+                ? await this.readGitHubBetaUpdateFile(name, timeoutMs)
+                : await this.readUpdateFile(
+                    source,
+                    name,
+                    timeoutMs,
+                    betaLatestFileUrl(source, name),
+                  )
+              : await this.readUpdateFile(source, name, timeoutMs)
           const next = sources[index + 1]
           // A signed file of an older release is real but stale, as a lagging source serves.
           if (compareVersions(info.version, deps.current) < 0) {
@@ -250,9 +293,11 @@ export function sourcesProvider(
     }
 
     /** GitHub alone, or the latest signed list from the service, else the kept or built-in one. */
-    private async sources(): Promise<{ sources: UpdateSource[]; list: SourceList }> {
+    private async sources(
+      choice: SourceChoice,
+    ): Promise<{ sources: UpdateSource[]; list: SourceList }> {
       const kept = cached()
-      if (deps.choice() === 'github') return { sources: [GITHUB_SOURCE], list: kept }
+      if (choice === 'github') return { sources: [GITHUB_SOURCE], list: kept }
       let list = kept
       try {
         const body = await this.fetchSmall(SOURCES_URL, kept.connectTimeoutSeconds * 1000, {
@@ -280,6 +325,157 @@ export function sourcesProvider(
     }
 
     /**
+     * Resolves an update under a signed `channels` policy: computes the local target version and
+     * reads that exact pinned version across configured sources without ever falling through to
+     * GitHub's `/latest` feed.
+     */
+    private async getChannelPolicyVersion(
+      sources: readonly UpdateSource[],
+      list: SourceList,
+      channel: UpdateChannel,
+      name: string,
+      timeoutMs: number,
+    ): Promise<UpdateInfo> {
+      const targetVersion = resolveChannelTarget(list.channels!, {
+        channel,
+        seed: deps.rolloutSeed?.() ?? '',
+        manual: deps.manual?.() ?? false,
+      })
+      if (!targetVersion || compareVersions(targetVersion, deps.current) <= 0) {
+        log.info(
+          targetVersion
+            ? `Channel policy (${channel}) targets ${targetVersion}, not newer than ${deps.current}`
+            : `Channel policy (${channel}) offers no eligible release for ${deps.current}`,
+        )
+        return noUpdateInfo(deps.current)
+      }
+      let failure: SourceError | null = null
+      for (const [index, source] of sources.entries()) {
+        try {
+          const info = await this.readReleaseUpdateFile(source, targetVersion, name, timeoutMs)
+          log.info(
+            `Checked ${name} for ${channel} target ${targetVersion} on ${source.id} (${source.url})`,
+          )
+          deps.checked(new SourceRun(sources, index, list.stallSeconds * 1000))
+          return info
+        } catch (error) {
+          failure =
+            error instanceof SourceError ? error : new SourceError(errorMessage(error), true)
+          const next = sources[index + 1]
+          log.warn(
+            `Could not read ${targetVersion} on ${source.id}: ${failure.log}` +
+              (next ? `; trying ${next.id}` : '; no source is left'),
+          )
+        }
+      }
+      throw new SourcesFailed(
+        failure?.message ?? t('updates.noSource'),
+        false,
+        failure?.log ?? tEnglish('updates.noSource'),
+      )
+    }
+
+    /**
+     * Reads and verifies an exact pinned release version's update file from `source`, checking
+     * both the Ed25519 release signature and that the payload names `version`.
+     */
+    private async readReleaseUpdateFile(
+      source: UpdateSource,
+      version: string,
+      name: string,
+      timeoutMs: number,
+    ): Promise<UpdateInfo> {
+      const file = await this.fetchSmall(releaseFileUrl(source, version, name), timeoutMs)
+      const signature = await this.fetchSmall(
+        releaseFileUrl(source, version, `${name}.sig`),
+        timeoutMs,
+      )
+      if (!verifyUpdateFile(name, file, signature)) {
+        throw sourceError('updates.notSigned', { name }, true)
+      }
+      const info = readUpdateInfo(file, name)
+      if (info.version !== version) {
+        throw sourceError('updates.versionMismatch', { name, version, named: info.version }, true)
+      }
+      if (!Array.isArray(info.files) || info.files.length === 0 || !info.files.every(isFileInfo)) {
+        throw sourceError('updates.noFiles', { name }, true)
+      }
+      return info
+    }
+
+    /**
+     * Discovers the newest non-draft X.Y.Z release (including prereleases) from GitHub's read-only
+     * Releases API with conditional `If-None-Match` ETag caching, then verifies its signed file.
+     */
+    private async readGitHubBetaUpdateFile(name: string, timeoutMs: number): Promise<UpdateInfo> {
+      const version = await this.discoverGitHubBetaVersion(timeoutMs)
+      if (!version) throw sourceError('updates.noVersion', { name }, true)
+      return this.readReleaseUpdateFile(GITHUB_SOURCE, version, name, timeoutMs)
+    }
+
+    private async discoverGitHubBetaVersion(timeoutMs: number): Promise<string | null> {
+      const fetcher = deps.fetch ?? ((target, init) => fetch(target, init))
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': deps.userAgent,
+        'X-GitHub-Api-Version': '2022-11-28',
+      }
+      if (githubBetaCache?.etag) {
+        headers['If-None-Match'] = githubBetaCache.etag
+      }
+      let response: Response
+      try {
+        response = await fetcher(GITHUB_BETA_RELEASES_URL, {
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.name === 'TimeoutError' || error.name === 'AbortError')
+        ) {
+          throw sourceError(
+            'updates.noAnswer',
+            { url: GITHUB_BETA_RELEASES_URL, seconds: timeoutMs / 1000 },
+            false,
+          )
+        }
+        throw new SourceError(errorMessage(error), false)
+      }
+      if (response.status === 304 && githubBetaCache) {
+        void response.body?.cancel()
+        const nextEtag = normalizeEtag(response.headers.get('etag'))
+        if (nextEtag) {
+          githubBetaCache = { ...githubBetaCache, etag: nextEtag }
+        }
+        return githubBetaCache.version
+      }
+      if (!response.ok) {
+        void response.body?.cancel()
+        throw new SourceError(`GitHub releases API answered HTTP ${response.status}`, true)
+      }
+      const bytes = await readBody(response, MAX_GITHUB_RELEASES_BODY)
+      if (!bytes) {
+        throw sourceError('updates.tooLarge', { url: GITHUB_BETA_RELEASES_URL }, true)
+      }
+      let payload: unknown
+      try {
+        payload = JSON.parse(bytes.toString('utf8'))
+      } catch {
+        throw new SourceError('GitHub releases API returned invalid JSON', true)
+      }
+      if (!Array.isArray(payload)) {
+        throw new SourceError('GitHub releases API returned invalid JSON', true)
+      }
+      const highest = highestGitHubReleaseVersion(payload)
+      githubBetaCache = {
+        etag: normalizeEtag(response.headers.get('etag')),
+        version: highest,
+      }
+      return highest
+    }
+
+    /**
      * The latest update file, with the signature of the version it names: the latest release can
      * change between two reads, which that version's own copy of the file does not.
      */
@@ -287,8 +483,9 @@ export function sourcesProvider(
       source: UpdateSource,
       name: string,
       timeoutMs: number,
+      feedUrl: string = latestFileUrl(source, name),
     ): Promise<UpdateInfo> {
-      let file = await this.fetchSmall(latestFileUrl(source, name), timeoutMs, { noCache: true })
+      let file = await this.fetchSmall(feedUrl, timeoutMs, { noCache: true })
       // Read before it is verified only for the version, which names the signature to fetch.
       const { version } = readUpdateInfo(file, name)
       const signature = await this.fetchSmall(

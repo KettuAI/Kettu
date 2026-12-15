@@ -104,6 +104,7 @@ import {
   type SettingsFile,
   type SettingsPatch,
   type TerminalSettings,
+  UPDATE_CHANNELS,
   USER_FONT_KEYS,
   ZOOM_LEVELS,
 } from '@shared/settings'
@@ -754,6 +755,7 @@ const SECTION_FIELDS = {
   updates: {
     automatic: oneOf('download', 'restart', 'notify', 'off'),
     source: oneOf('auto', 'github'),
+    channel: oneOf(...UPDATE_CHANNELS),
     autoUpdateSafeExtensions: isBoolean,
   },
   privacy: { hideAccount: isBoolean },

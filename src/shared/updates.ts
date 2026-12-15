@@ -3,6 +3,9 @@
 import type { BusySession, BusyTerminal } from './host-control'
 import type { Locale } from './locale'
 
+export const UPDATE_CHANNELS = ['stable', 'beta'] as const
+export type UpdateChannel = (typeof UPDATE_CHANNELS)[number]
+
 export type UpdateState =
   | { kind: 'off'; reason: 'development' | 'unsupported' }
   | { kind: 'idle'; checkedAt: number | null } // up to date, or not checked yet
@@ -176,6 +179,8 @@ export interface UpdateStatus {
   hostConfirmation?: UpdateHostConfirmation | null
   /** Present when an update or restart operation ended in cancellation or failure. */
   outcome?: UpdateOutcome | null
+  /** Active update channel (`'stable'` or `'beta'`); absent from older hosts. */
+  channel?: UpdateChannel
   /** Download progress percentage (0-100) while downloading, null otherwise. */
   progress?: number | null
 }
