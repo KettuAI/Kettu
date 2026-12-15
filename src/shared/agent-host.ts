@@ -331,6 +331,8 @@ import type {
   ApprovedWorkflow,
   SessionTaskRef,
   WorkflowAddSource,
+  WorkflowPlanParams,
+  WorkflowPlanResult,
   WorkflowSaveParams,
   WorkflowSaveResult,
   WireWorkflowEntry,
@@ -2772,6 +2774,8 @@ export interface HostContract {
   'workflows.add': { params: WorkflowAddSource; result: WireWorkflowEntry }
   // Creates or updates a user-authored workflow YAML from the editor and optionally approves it.
   'workflows.save': { params: WorkflowSaveParams; result: WorkflowSaveResult }
+  // Generates or refines a format: 2 workflow YAML in place for Stage 1 planning.
+  'workflows.plan': { params: WorkflowPlanParams; result: WorkflowPlanResult }
   // Reads a GitHub workflow again; a changed file waits for approval again.
   'workflows.update': {
     params: { workflowId: string }
@@ -4705,6 +4709,7 @@ export const HOST_METHODS = [
   'workflows.read',
   'workflows.add',
   'workflows.save',
+  'workflows.plan',
   'workflows.update',
   'workflows.approve',
   'workflows.remove',

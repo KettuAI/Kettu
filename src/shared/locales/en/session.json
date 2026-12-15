@@ -1644,7 +1644,31 @@
       "stepFixedOption": "Pin model",
       "stepAutoWithHint": "Model selection hint: {{hint}}",
       "stepAutoNoHint": "The handing-off agent selects the best model from your prompt complexity and remaining limits.",
-      "stepFixedAgentLabel": "Pinned agent & model:"
+      "stepFixedAgentLabel": "Pinned agent & model:",
+      "executionSettings": "Settings",
+      "executionSettingsTitle": "Execution settings",
+      "executionSettingsHint": "Optional overrides for this run — defaults work out of the box.",
+      "autoTrayLabel": "Auto",
+      "autoTrayHint": "Agents pick the best model for each step automatically. Click to adjust.",
+      "autoApproveNotice": "Approves automatically when started",
+      "autoInstallNotice": "Installs & approves automatically when started",
+      "aiPlanTitle": "Plan a workflow in place",
+      "aiPlanInputPlaceholder": "Describe the steps you want (e.g. brief input, collaborative design, parallel build & test, final review)…",
+      "aiPlanButton": "Plan workflow",
+      "aiPlanning": "Planning workflow…",
+      "aiRefinePlaceholder": "Ask AI to refine steps (e.g. add a human input step, run tests in parallel)…",
+      "aiRefineButton": "Refine",
+      "aiRegenerate": "Reset draft",
+      "aiOpenInEditor": "Edit in DAG editor",
+      "aiDraftReadyHint": "Blueprint ready — enter your task below and click Start to run.",
+      "aiDraftCapMeta": "Planned · {{count}} steps",
+      "startRun": "Start",
+      "mode": {
+        "auto": "Auto",
+        "input": "Input",
+        "collab": "Collab",
+        "review": "Review"
+      }
     }
   },
   "signIn": {

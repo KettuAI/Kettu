@@ -21,9 +21,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  MAX_STEP_INPUT_CHOICES,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
-  type HandIn,
+  STEP_PREFIX_CHARS,
+  WORKFLOW_SHORT_NAME_CHARS,
+  type StepInputConfig,
+  type StepMode,
+  type StepOutput,
   type TaskEnd,
   type WireWorkflowEntry,
   type Workflow,
@@ -58,7 +63,9 @@ export interface StepInspectorProps {
   step: WorkflowAstStep | null
   allSteps: WorkflowAstStep[]
   workflow: Workflow | null
+  workflowFormat: number | null
   workflowName: string
+  workflowShortName: string
   workflowDescription: string
   workflowWhen: string
   globalSendBackLimit: number
@@ -75,9 +82,23 @@ export interface StepInspectorProps {
   disabled?: boolean
   onPatchStep: (patch: Partial<WorkflowAstStep>) => void
   onPatchMeta: (patch: WorkflowAstMetaPatch) => void
+  onUpgradeToV2?: () => void
   onSaveAsCopy: () => void
   onCopyYaml: () => void
   onClose?: () => void
+}
+
+function stepModeDescKey(
+  mode: StepMode,
+):
+  | 'editor.modeAutoDesc'
+  | 'editor.modeInputDesc'
+  | 'editor.modeCollabDesc'
+  | 'editor.modeReviewDesc' {
+  if (mode === 'input') return 'editor.modeInputDesc'
+  if (mode === 'collab') return 'editor.modeCollabDesc'
+  if (mode === 'review') return 'editor.modeReviewDesc'
+  return 'editor.modeAutoDesc'
 }
 
 function stepIdErrorKey(
@@ -99,7 +120,9 @@ export function StepInspector({
   step,
   allSteps,
   workflow,
+  workflowFormat,
   workflowName,
+  workflowShortName,
   workflowDescription,
   workflowWhen,
   globalSendBackLimit,
@@ -116,6 +139,7 @@ export function StepInspector({
   disabled = false,
   onPatchStep,
   onPatchMeta,
+  onUpgradeToV2,
   onSaveAsCopy,
   onCopyYaml,
   onClose,
@@ -123,6 +147,7 @@ export function StepInspector({
   const { t } = useTranslation('tasks')
   const [mcpInput, setMcpInput] = useState('')
   const [skillInput, setSkillInput] = useState('')
+  const [choiceInput, setChoiceInput] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
   // 用关联 stepId 的草稿对象替代 useEffect 同步，避免 React 19 effect-setState 警告并防止输入中途断链/吞空格。
@@ -269,9 +294,33 @@ export function StepInspector({
     })
   }
 
+  const patchInputConfig = (patch: Partial<StepInputConfig>) => {
+    if (!step) return
+    const next: StepInputConfig = {
+      ...(step.input ?? {}),
+      ...patch,
+    }
+    onPatchStep({ input: next })
+  }
+
+  const addChoiceTag = (raw: string) => {
+    if (!step) return
+    const val = raw.trim()
+    if (!val) return
+    const existing = step.input?.choices ?? []
+    if (existing.includes(val) || existing.length >= MAX_STEP_INPUT_CHOICES) return
+    patchInputConfig({ choices: [...existing, val] })
+    setChoiceInput('')
+  }
+
+  const removeChoiceTag = (val: string) => {
+    if (!step) return
+    const next = (step.input?.choices ?? []).filter((x) => x !== val)
+    patchInputConfig({ choices: next.length > 0 ? next : undefined })
+  }
+
   const advancedCount = step
     ? (step.hint.trim() ? 1 : 0) +
-      (step.youReview ? 1 : 0) +
       (step.reviewOf.length > 0 ? 1 : 0) +
       (step.role.trim() ? 1 : 0) +
       (step.host.trim() ? 1 : 0) +
@@ -373,41 +422,156 @@ export function StepInspector({
                 ) : null}
               </div>
 
-              {/* 人工决策开关 */}
-              <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-2">
-                <div>
-                  <div className="text-meta font-medium text-primary">
-                    {t('editor.byYouToggle')}
-                  </div>
-                  <div className="text-small text-tertiary">{t('editor.byYouDesc')}</div>
-                </div>
-                <Switch
-                  size="sm"
-                  checked={step.by === 'you'}
-                  onCheckedChange={(checked) => onPatchStep({ by: checked ? 'you' : 'agent' })}
+              {/* Optional node prefix for sidebar & flat-view headers */}
+              <label className="flex flex-col gap-1">
+                <span className="text-small font-medium text-tertiary">
+                  {t('editor.stepPrefixLabel')}
+                </span>
+                <input
+                  type="text"
+                  maxLength={STEP_PREFIX_CHARS}
+                  value={step.prefix}
+                  placeholder={t('editor.stepPrefixPlaceholder', {
+                    fallback: `${String(stepIndex + 1).padStart(2, '0')} ${step.name || step.id}`,
+                  })}
+                  onChange={(e) => onPatchStep({ prefix: e.target.value })}
+                  className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
                 />
+              </label>
+
+              {/* Step mode (format: 2 first-class 4-way selector) */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-small font-medium text-tertiary">
+                  {t('editor.stepModeLabel')}
+                </span>
+                <SegmentedControl<StepMode>
+                  aria-label={t('editor.stepModeLabel')}
+                  variant="tray"
+                  size="sm"
+                  value={step.mode}
+                  onChange={(mode) => onPatchStep({ mode })}
+                  options={[
+                    { value: 'auto', label: t('editor.modeAuto') },
+                    { value: 'input', label: t('editor.modeInput') },
+                    { value: 'collab', label: t('editor.modeCollab') },
+                    { value: 'review', label: t('editor.modeReview') },
+                  ]}
+                />
+                <p className="text-small leading-relaxed text-tertiary">
+                  {t(stepModeDescKey(step.mode))}
+                </p>
               </div>
 
-              {/* 交付产物 */}
-              {step.by !== 'you' && (
+              {/* Output kind for agent steps */}
+              {step.mode !== 'input' && (
                 <label className="flex flex-col gap-1">
-                  <span className="text-small font-medium text-tertiary">{t('editor.handIn')}</span>
+                  <span className="text-small font-medium text-tertiary">
+                    {t('editor.outputLabel')}
+                  </span>
                   <select
-                    value={step.handIn}
-                    onChange={(e) => onPatchStep({ handIn: e.target.value as HandIn })}
+                    value={step.output}
+                    onChange={(e) => onPatchStep({ output: e.target.value as StepOutput })}
                     className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
                   >
-                    <option value="document">{t('editor.handInDocument')}</option>
-                    <option value="note">{t('editor.handInNote')}</option>
-                    <option value="outcome">{t('editor.handInOutcome')}</option>
+                    <option value="note">{t('editor.outputNote')}</option>
+                    <option value="document">{t('editor.outputDocument')}</option>
                   </select>
                 </label>
+              )}
+
+              {/* User input widget options for `mode: 'input'` */}
+              {step.mode === 'input' && (
+                <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
+                  <span className="text-small font-semibold text-primary">
+                    {t('editor.inputConfigTitle')}
+                  </span>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-small text-tertiary">
+                      {t('editor.inputPlaceholderLabel')}
+                    </span>
+                    <input
+                      type="text"
+                      value={step.input?.placeholder ?? ''}
+                      placeholder={t('editor.inputPlaceholderHint')}
+                      onChange={(e) =>
+                        patchInputConfig({ placeholder: e.target.value || undefined })
+                      }
+                      className="h-8 rounded-lg bg-subtle px-2.5 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                    />
+                  </label>
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-2.5 py-2">
+                    <span className="text-small text-primary">
+                      {t('editor.inputAllowAttachments')}
+                    </span>
+                    <Switch
+                      size="sm"
+                      checked={step.input?.allowAttachments !== false}
+                      onCheckedChange={(checked) => patchInputConfig({ allowAttachments: checked })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-2.5 py-2">
+                    <span className="text-small text-primary">{t('editor.inputRequired')}</span>
+                    <Switch
+                      size="sm"
+                      checked={step.input?.required !== false}
+                      onCheckedChange={(checked) => patchInputConfig({ required: checked })}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-small text-tertiary">
+                      {t('editor.inputChoicesLabel')}
+                    </span>
+                    {(step.input?.choices?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {step.input?.choices?.map((choice) => (
+                          <span
+                            key={choice}
+                            className="inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-[11px] text-primary"
+                          >
+                            <span>{choice}</span>
+                            <button
+                              type="button"
+                              onClick={() => removeChoiceTag(choice)}
+                              className="text-tertiary hover:text-danger"
+                            >
+                              <Glyph icon={Cancel01Icon} size={10} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={choiceInput}
+                        placeholder={t('editor.inputChoicesPlaceholder')}
+                        onChange={(e) => setChoiceInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            addChoiceTag(choiceInput)
+                          }
+                        }}
+                        className="h-7.5 min-w-0 flex-1 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                      />
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!choiceInput.trim()}
+                        onClick={() => addChoiceTag(choiceInput)}
+                      >
+                        {t('editor.addTag')}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
               )}
 
               {/* 步骤提示词 */}
               <label className="flex flex-col gap-1">
                 <span className="text-small font-medium text-tertiary">
-                  {step.by === 'you' ? t('editor.promptLabelHuman') : t('editor.promptLabel')}
+                  {step.mode === 'input' ? t('editor.promptLabelHuman') : t('editor.promptLabel')}
                 </span>
                 <textarea
                   rows={4}
@@ -587,8 +751,8 @@ export function StepInspector({
                 </div>
               </div>
 
-              {/* 可折叠高级配置区：模型偏好提示、人工审阅与交叉审查、工具/角色、跨主机 */}
-              {step.by !== 'you' && (
+              {/* 可折叠高级配置区：模型偏好提示、交叉审查、工具/角色、跨主机 */}
+              {step.mode !== 'input' && (
                 <div className="shrink-0 overflow-hidden rounded-xl bg-surface shadow-(--thread-card-shadow)">
                   <button
                     type="button"
@@ -653,61 +817,43 @@ export function StepInspector({
                         </div>
                       </div>
 
-                      {/* 审阅卡点与交叉审查 */}
-                      <div className="flex flex-col gap-2 border-t border-(--border-subtle) pt-3">
-                        <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-3 py-2">
-                          <div>
-                            <div className="text-meta font-medium text-primary">
-                              {t('editor.youReviewToggle')}
-                            </div>
-                            <div className="text-small text-tertiary">
-                              {t('editor.youReviewDesc')}
-                            </div>
+                      {/* 交叉审查 */}
+                      {otherSteps.filter((s) => s.mode !== 'input').length > 0 && (
+                        <div className="flex flex-col gap-1.5 border-t border-(--border-subtle) pt-3">
+                          <span className="text-small font-medium text-tertiary">
+                            {t('editor.reviewOfLabel')}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {otherSteps
+                              .filter((s) => s.mode !== 'input')
+                              .map((other) => {
+                                const on = step.reviewOf.includes(other.id)
+                                return (
+                                  <button
+                                    key={other.id}
+                                    type="button"
+                                    onClick={() =>
+                                      onPatchStep({
+                                        reviewOf: on
+                                          ? step.reviewOf.filter((id) => id !== other.id)
+                                          : [...step.reviewOf, other.id],
+                                      })
+                                    }
+                                    className={cn(
+                                      'inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-small transition-colors',
+                                      on
+                                        ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
+                                        : 'bg-subtle text-secondary hover:text-primary',
+                                    )}
+                                  >
+                                    {on && <Glyph icon={CheckmarkCircle02Icon} size={11} />}
+                                    <span>{other.name || other.id}</span>
+                                  </button>
+                                )
+                              })}
                           </div>
-                          <Switch
-                            size="sm"
-                            checked={step.youReview}
-                            onCheckedChange={(checked) => onPatchStep({ youReview: checked })}
-                          />
                         </div>
-
-                        {otherSteps.filter((s) => s.by !== 'you').length > 0 && (
-                          <div className="flex flex-col gap-1.5">
-                            <span className="text-small font-medium text-tertiary">
-                              {t('editor.reviewOfLabel')}
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {otherSteps
-                                .filter((s) => s.by !== 'you')
-                                .map((other) => {
-                                  const on = step.reviewOf.includes(other.id)
-                                  return (
-                                    <button
-                                      key={other.id}
-                                      type="button"
-                                      onClick={() =>
-                                        onPatchStep({
-                                          reviewOf: on
-                                            ? step.reviewOf.filter((id) => id !== other.id)
-                                            : [...step.reviewOf, other.id],
-                                        })
-                                      }
-                                      className={cn(
-                                        'inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-small transition-colors',
-                                        on
-                                          ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
-                                          : 'bg-subtle text-secondary hover:text-primary',
-                                      )}
-                                    >
-                                      {on && <Glyph icon={CheckmarkCircle02Icon} size={11} />}
-                                      <span>{other.name || other.id}</span>
-                                    </button>
-                                  )
-                                })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                      )}
 
                       {/* 工具与角色声明 */}
                       <div className="flex flex-col gap-2.5 border-t border-(--border-subtle) pt-3">
@@ -918,6 +1064,20 @@ export function StepInspector({
 
               <label className="flex flex-col gap-1">
                 <span className="text-small font-medium text-tertiary">
+                  {t('editor.shortNameLabel')}
+                </span>
+                <input
+                  type="text"
+                  maxLength={WORKFLOW_SHORT_NAME_CHARS}
+                  value={workflowShortName}
+                  placeholder={t('editor.shortNamePlaceholder')}
+                  onChange={(e) => onPatchMeta({ shortName: e.target.value })}
+                  className="h-8 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-meta text-primary shadow-(--thread-card-shadow) outline-none focus:border-(--focus) focus:ring-[2px] focus:ring-(--control-on-tint)"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-small font-medium text-tertiary">
                   {t('editor.workflowDescLabel')}
                 </span>
                 <textarea
@@ -1091,6 +1251,18 @@ export function StepInspector({
                 )}
 
                 <div className="flex flex-wrap gap-1.5">
+                  {workflowFormat !== null && (
+                    <span
+                      className={cn(
+                        'rounded-md px-2 py-0.5 font-mono text-[11px]',
+                        workflowFormat === 2
+                          ? 'bg-(--control-on-tint) font-medium text-(--control-on)'
+                          : 'bg-subtle text-secondary',
+                      )}
+                    >
+                      {t('editor.formatBadge', { format: workflowFormat })}
+                    </span>
+                  )}
                   {localesCount > 0 && (
                     <span className="rounded-md bg-subtle px-2 py-0.5 text-[11px] text-secondary">
                       {t('editor.preservedLocales', { count: localesCount })}
@@ -1107,6 +1279,20 @@ export function StepInspector({
                     </span>
                   )}
                 </div>
+
+                {workflowFormat === 1 && onUpgradeToV2 && (
+                  <div className="flex flex-col gap-1.5 rounded-lg bg-subtle px-2.5 py-2">
+                    <p className="text-[11px] leading-relaxed text-secondary">
+                      {t('editor.upgradeToV2Hint')}
+                    </p>
+                    <div>
+                      <Button size="xs" variant="outline" onClick={onUpgradeToV2}>
+                        <Glyph icon={SparklesIcon} size={11} />
+                        <span>{t('editor.upgradeToV2')}</span>
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-2 pt-0.5">
                   <Button

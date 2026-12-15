@@ -3778,6 +3778,29 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['workflows.save']({ workflowId: '../bad', text: 'format: 1' }))
     rejects(() => posix['workflows.save']({ text: 123 }))
+    expect(
+      posix['workflows.plan']({
+        prompt: 'Plan a 3-step release workflow',
+        currentYaml: 'format: 2\nname: Demo\nsteps: []\n',
+        history: [{ role: 'user', text: 'Add review' }],
+        prefs: { addReview: true, allowParallel: false },
+        language: 'zh-CN',
+        projectPath: '/repo',
+        agentId: 'codex',
+      }),
+    ).toEqual({
+      prompt: 'Plan a 3-step release workflow',
+      currentYaml: 'format: 2\nname: Demo\nsteps: []\n',
+      history: [{ role: 'user', text: 'Add review' }],
+      prefs: { addReview: true, allowParallel: false },
+      language: 'zh-CN',
+      projectPath: '/repo',
+      agentId: 'codex',
+    })
+    rejects(() => posix['workflows.plan']({ prompt: '   ' }))
+    rejects(() =>
+      posix['workflows.plan']({ prompt: 'Plan', history: [{ role: 'system', text: 'x' }] }),
+    )
 
     const started = posix['tasks.start']({
       projectPath: '/repo',

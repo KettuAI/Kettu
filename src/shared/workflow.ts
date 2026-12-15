@@ -414,6 +414,33 @@ export interface WorkflowSaveResult {
   problems: WorkflowProblem[]
 }
 
+export interface WorkflowPlanHistoryItem {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export interface WorkflowPlanPrefs {
+  addReview?: boolean
+  allowParallel?: boolean
+}
+
+export interface WorkflowPlanParams {
+  prompt: string
+  currentYaml?: string
+  history?: WorkflowPlanHistoryItem[]
+  prefs?: WorkflowPlanPrefs
+  language?: string
+  projectPath?: string
+  agentId?: AgentId
+}
+
+export interface WorkflowPlanResult {
+  yaml: string
+  workflow: Workflow | null
+  summary: string
+  problems: WorkflowProblem[]
+}
+
 // Tasks.
 
 export type TaskStatus = 'running' | 'done' | 'dropped' | 'cancelled'
