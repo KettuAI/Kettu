@@ -233,13 +233,15 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
 - By default \`request_decision\` returns \`{ id, status: "waiting" }\` right away so you can end your turn or continue independent work; once the user picks, Kettu sends their choice, its \`then\` action, and any note back to wake this session. Pass \`wait: true\` only when this turn must block for the answer (up to 10 minutes).
 - Pass \`id\` to post a revised version (v2+) when the user asks for another version, or \`id\` with \`withdraw: true\` if the choice is no longer needed.
 
-## Posting non-blocking inbox messages (\`post_inbox\`)
+## Posting non-blocking items to Overview (\`post_inbox\`)
 
-Use \`post_inbox\` when you want to surface a structured update in the user's Inbox without blocking your turn or triggering an approval badge:
-- \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`.
-- \`default_chosen\`: you chose a sensible default (\`recommended: true\`) and kept working, while offering alternatives (\`options\`, optionally with \`preview\`, \`pros\`, \`cons\`) so the user can keep the default silently or switch.
-- \`report\`: a completion summary with \`facts\` (e.g. PR, diff stats, checks) and \`artifacts\`. Kettu auto-generates a \`report\` at turn end for substantive work if you did not post one during that turn.
-- \`failed\`: a non-blocking failure report with optional recovery \`options\` (\`pros\` / \`cons\`).
+Use \`post_inbox\` to surface a structured, non-blocking item in the review queue of the sidebar's **Overview** page (Chinese UI: "总览"; distinct from Settings › Remote Access › File Inbox / 文件收件箱) without blocking your turn or inflating the approval badge:
+- **Never** call \`post_inbox\` after an ordinary turn to send routine progress recaps ("finished" or "updated N files")—normal completions already surface via the sidebar unread indicator and the Activity feed.
+- Call \`post_inbox\` only when human attention, sign-off, or a decision is genuinely needed:
+  - \`hand_off\`: an external step only the user can complete (e.g. submitting a build or confirming a third-party action), with optional \`link\` (\`http://\` or \`https://\`), \`suggestions\` quick replies, and \`context\`.
+  - \`default_chosen\`: you chose a sensible default (\`recommended: true\`) and kept working, while offering alternatives (\`options\`, optionally with \`preview\`, \`pros\`, \`cons\`) so the user can keep the default silently or switch.
+  - \`report\`: an explicit request for the user to review or accept a major deliverable (with \`facts\` and \`artifacts\`), never an automatic or routine progress notification.
+  - \`failed\`: a non-blocking failure recovery item from unattended work, with optional recovery \`options\` (\`pros\` / \`cons\`).
 - \`post_inbox\` always returns \`{ id, status: "open" }\` right away. Kettu only wakes this session if the user sends a reply, switches away from the recommended default, picks a recovery option, or approves a follow-up action.
 
 ## Tidying up
@@ -675,7 +677,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     topic: 'sessions',
     description: () =>
       'Hand work to another Kettu session or agent (a review, parallel task, or follow-up), ' +
-      'post a non-blocking inbox update with post_inbox, or ask the user to pick between 2-4 ' +
+      'post a non-blocking review item to Overview with post_inbox, or ask the user to pick between 2-4 ' +
       'visual options with request_decision. Load after a substantial change too, to offer a review.',
     body: sessions,
   },

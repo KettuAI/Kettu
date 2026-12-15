@@ -596,6 +596,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agentInbox.later': HOST_MS,
   'agentInbox.reopen': HOST_MS,
   'agentInbox.archive': HOST_MS,
+  'agentInbox.archiveReports': HOST_MS,
   'sessions.answerSshAccess': AGENT_MS,
   'sessions.answerSshExec': AGENT_MS,
   'sessions.answerSshRollout': AGENT_MS,

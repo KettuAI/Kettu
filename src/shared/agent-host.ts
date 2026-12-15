@@ -62,7 +62,13 @@ import type {
 } from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
-import type { AgentInboxAnswer, AgentInboxItem, AgentInboxListStatus } from './agent-inbox'
+import type {
+  AgentInboxAnswer,
+  AgentInboxArchiveReportsParams,
+  AgentInboxArchiveReportsResult,
+  AgentInboxItem,
+  AgentInboxListStatus,
+} from './agent-inbox'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -3969,6 +3975,10 @@ export interface HostContract {
     params: { id: string }
     result: { item: AgentInboxItem }
   }
+  'agentInbox.archiveReports': {
+    params: AgentInboxArchiveReportsParams
+    result: AgentInboxArchiveReportsResult
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -4848,6 +4858,7 @@ export const HOST_METHODS = [
   'agentInbox.later',
   'agentInbox.reopen',
   'agentInbox.archive',
+  'agentInbox.archiveReports',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
