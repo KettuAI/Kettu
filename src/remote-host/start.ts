@@ -390,7 +390,9 @@ export function startRemoteHost(
         }
       : null
   const dataLaneRouter = new DataLaneRouter()
-  const windowEvents = new DirectWindowEvents()
+  const windowEvents = new DirectWindowEvents({
+    forwardRequest: (hostId, message) => client?.sendDirectRequest(hostId, message) ?? false,
+  })
   let hostName = ''
   let systemName = ''
   // 已配对设备默认允许使用终端，握手时始终向客户端同步该状态

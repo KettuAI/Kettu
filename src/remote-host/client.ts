@@ -759,6 +759,7 @@ const OWN: ReadonlySet<unknown> = new Set([
   'terminal',
   'relay.regions',
   'relay.own',
+  'direct-session-learned',
 ])
 
 /** The connection to one known host, tried again with backoff until it is forgotten. */
@@ -1004,6 +1005,16 @@ class HostLink {
     if (answer.type === 'response') return { result: answer.result }
     const code = (answer.error as { code?: unknown } | undefined)?.code
     return { error: typeof code === 'string' ? code : 'internal' }
+  }
+
+  /**
+   * Forwards a direct renderer window RPC request on this host's active or resumable session.
+   * Returns false when the host has no open session.
+   */
+  sendDirectRequest(message: Record<string, unknown>): boolean {
+    if (this.closed || (!this.session?.open && this.resumeToken === null)) return false
+    this.requests.request(message)
+    return true
   }
 
   /** A port on this computer that reaches `forward` on the host; null without its session. */
@@ -5512,6 +5523,15 @@ export class HostClient {
     if (!this.options.hosts.update(id, { displayName: next })) return false
     this.options.changed()
     return true
+  }
+
+  /** Forwards a direct renderer window RPC request to an active or resumable host link. */
+  sendDirectRequest(
+    hostId: string,
+    message: { type: 'request'; id: number; method: string; params: unknown },
+  ): boolean {
+    if (this.stopped) return false
+    return this.links.get(hostId)?.sendDirectRequest(message) ?? false
   }
 
   /** A port on this computer that reaches a dev server on a host; null when none can. */
