@@ -58,6 +58,7 @@ import {
   type RemoteDesktopIndicatorState,
   type RemoteDesktopInputEvent,
   type RemoteDesktopMode,
+  type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
   type RemoteDesktopQuality,
@@ -73,6 +74,14 @@ import {
   type RemoteDesktopPluginState,
   type RemoteDesktopPluginViewerStreams,
 } from './plugin-bridge'
+import {
+  inspectMacDisplayState,
+  wakeMacDisplay,
+  type DisplaySleepBlocker,
+  type DisplayStateInspector,
+  type DisplayWaker,
+  type MacDisplayPowerState,
+} from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
 
 /** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
@@ -122,6 +131,14 @@ export interface RemoteDesktopHostServiceDeps {
   onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null) => void
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
+  /** Injectable macOS display wake callback used when 0 active displays are reported. */
+  wakeDisplay?: DisplayWaker
+  /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
+  inspectDisplayState?: DisplayStateInspector
+  /** Session-scoped assertion preventing idle display sleep while viewers are actively streaming. */
+  displaySleepBlocker?: DisplaySleepBlocker
+  /** Retry intervals (ms) between `rd.probe` polls after waking a sleeping macOS display. */
+  wakeRetryDelaysMs?: readonly number[]
   /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
   bridge?: RemoteDesktopPluginBridge
   /** Optional override for `caller.kind = 'agent'` on-demand frame capture timeout (tests). */
@@ -225,6 +242,21 @@ interface AgentVisionSession {
 const DEFAULT_AGENT_FRAME_TIMEOUT_MS = 8_000
 const DEFAULT_AGENT_IDLE_RELEASE_MS = 2 * 60_000
 const MAX_AGENT_SNAPSHOT_BYTES = 3_145_728
+const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500, 600, 700]
+const DISPLAY_ASLEEP_NOTICE_MESSAGE = 'Host display is asleep and could not be woken.'
+const NO_ACTIVE_DISPLAY_NOTICE_MESSAGE = 'No active display is available on the host computer.'
+
+interface MacDisplayWakeResult {
+  displays: RemoteDesktopDisplay[]
+  displayState: MacDisplayPowerState
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
 
 function agentSessionKey(deviceId: string, sourceSessionId: string): string {
   return `${deviceId}:${sourceSessionId}`
@@ -304,6 +336,10 @@ export class RemoteDesktopHostService {
   private readonly bridge: RemoteDesktopPluginBridge
   private readonly ownsBridge: boolean
   private readonly lockScreen: ScreenLocker
+  private readonly wakeDisplay: DisplayWaker
+  private readonly inspectDisplayState: DisplayStateInspector
+  private readonly displaySleepBlocker: DisplaySleepBlocker | null
+  private readonly wakeRetryDelaysMs: readonly number[]
 
   private readonly ports = new Set<ClientPortEntry>()
   private readonly viewers = new Map<string, ViewerRecord>()
@@ -319,6 +355,8 @@ export class RemoteDesktopHostService {
   private pluginState: RemoteDesktopPluginState
   private hasProbedState: boolean
   private initialProbeInFlight: Promise<boolean> | null = null
+  private displayWakeInFlight: Promise<MacDisplayWakeResult> | null = null
+  private displaySleepBlockerId: number | null = null
   private probeEpoch = 0
   private lastIndicatorJson: string | null = null
   private unsubBridgeState: (() => void) | null = null
@@ -329,6 +367,13 @@ export class RemoteDesktopHostService {
     this.platform = deps.platform ?? process.platform
     this.log = deps.log ?? SILENT_LOG
     this.lockScreen = deps.lockScreen ?? (() => lockHostScreen(this.platform))
+    this.wakeDisplay = deps.wakeDisplay ?? (() => wakeMacDisplay({ platform: this.platform }))
+    this.inspectDisplayState =
+      deps.inspectDisplayState ??
+      ((activeDisplayCount?: number) =>
+        inspectMacDisplayState({ platform: this.platform, activeDisplayCount }))
+    this.displaySleepBlocker = deps.displaySleepBlocker ?? null
+    this.wakeRetryDelaysMs = deps.wakeRetryDelaysMs ?? DEFAULT_MAC_WAKE_RETRY_DELAYS_MS
     this.agentControls = new SurfaceControls({
       changed: () => {
         this.syncIndicator()
@@ -388,6 +433,7 @@ export class RemoteDesktopHostService {
         if (!installed || !enabled) {
           this.probeEpoch++
           this.initialProbeInFlight = null
+          this.displayWakeInFlight = null
           await this.disconnectAll('plugin_stopped')
           await this.bridge.stop()
           this.hasProbedState = this.bridge.state.version !== null
@@ -399,6 +445,7 @@ export class RemoteDesktopHostService {
       restart: async ({ installed, enabled, binaryPath }) => {
         this.probeEpoch++
         this.initialProbeInFlight = null
+        this.displayWakeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
         this.hasProbedState = this.bridge.state.version !== null
@@ -410,6 +457,7 @@ export class RemoteDesktopHostService {
       stop: async () => {
         this.probeEpoch++
         this.initialProbeInFlight = null
+        this.displayWakeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
         this.hasProbedState = this.bridge.state.version !== null
@@ -417,6 +465,7 @@ export class RemoteDesktopHostService {
       onUninstall: async () => {
         this.probeEpoch++
         this.initialProbeInFlight = null
+        this.displayWakeInFlight = null
         await this.disconnectAll('plugin_stopped')
         await this.bridge.stop()
         this.hasProbedState = this.bridge.state.version !== null
@@ -609,6 +658,7 @@ export class RemoteDesktopHostService {
       return agentFailure('invalid', error instanceof Error ? error.message : String(error))
     }
 
+    const wasAlreadyRunning = this.bridge.runState.state === 'running'
     let pluginState: RemoteDesktopPluginState
     try {
       pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
@@ -635,6 +685,32 @@ export class RemoteDesktopHostService {
 
     let session = this.agentSessions.get(key)
     let viewer = session ? this.viewers.get(session.viewerId) : undefined
+
+    if (
+      this.platform === 'darwin' &&
+      !(parsed.tool === 'computer_screen_act' && parsed.action === 'ask_user')
+    ) {
+      const needsFreshProbe = wasAlreadyRunning && (!viewer || viewer.closing || viewer.paused)
+      const wake = await this.ensureMacDisplaysAwake({ forceProbe: needsFreshProbe })
+      const freshPerms = this.effectivePermissions()
+      if (!freshPerms.screenRecording || !freshPerms.accessibility) {
+        const missing: string[] = []
+        if (!freshPerms.screenRecording) missing.push('Screen Recording')
+        if (!freshPerms.accessibility) missing.push('Accessibility')
+        return agentFailure(
+          'unavailable',
+          `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
+        )
+      }
+      if (wake.displays.length === 0) {
+        return agentFailure(
+          'unavailable',
+          wake.displayState === 'asleep'
+            ? `Display on “${hostLabel}” is asleep and could not be woken.`
+            : `No active display is available on “${hostLabel}”.`,
+        )
+      }
+    }
 
     if (!session || !viewer || viewer.closing) {
       // Shared single-controller mutex: never steal control from an active human viewer or another Agent.
@@ -1144,6 +1220,7 @@ export class RemoteDesktopHostService {
     }
 
     await this.bridge.disconnectAll().catch(() => {})
+    this.syncDisplaySleepBlocker()
     this.syncIndicator()
     this.broadcastStatus()
 
@@ -1158,7 +1235,9 @@ export class RemoteDesktopHostService {
     this.disposed = true
     this.probeEpoch++
     this.initialProbeInFlight = null
+    this.displayWakeInFlight = null
     await this.disconnectAll('plugin_stopped')
+    this.syncDisplaySleepBlocker()
     this.unsubBridgeState?.()
     this.unsubBridgeRunState?.()
     if (this.ownsBridge && this.bridge instanceof LocalRemoteDesktopPluginBridge) {
@@ -1288,9 +1367,19 @@ export class RemoteDesktopHostService {
           })
         }
         const viewer = this.requireOwnedViewer(caller, viewerId)
+        const wasPaused = viewer.paused
+        const hadOtherUnpaused = this.hasActiveUnpausedViewer(viewer.viewerId)
         viewer.paused = record.paused
+        this.syncDisplaySleepBlocker()
         if (record.paused && viewer.mode === 'control') {
           await this.releaseLegacyTrackedKeys(viewer)
+        } else if (
+          wasPaused &&
+          !record.paused &&
+          this.platform === 'darwin' &&
+          (!hadOtherUnpaused || this.pluginState.displays.length === 0)
+        ) {
+          await this.ensureMacDisplaysAwake({ forceProbe: true })
         }
         await viewer.pluginStreams.sendControl({
           type: 'video.pause',
@@ -1683,9 +1772,19 @@ export class RemoteDesktopHostService {
         break
       }
       case 'video.pause': {
+        const wasPaused = viewer.paused
+        const hadOtherUnpaused = this.hasActiveUnpausedViewer(viewer.viewerId)
         viewer.paused = parsed.paused
+        this.syncDisplaySleepBlocker()
         if (parsed.paused && viewer.mode === 'control') {
           await this.releaseLegacyTrackedKeys(viewer)
+        } else if (
+          wasPaused &&
+          !parsed.paused &&
+          this.platform === 'darwin' &&
+          (!hadOtherUnpaused || this.pluginState.displays.length === 0)
+        ) {
+          await this.ensureMacDisplaysAwake({ forceProbe: true })
         }
         await viewer.pluginStreams
           .sendControl({ type: 'video.pause', paused: parsed.paused })
@@ -1747,6 +1846,12 @@ export class RemoteDesktopHostService {
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
     this.pluginState = await this.bridge.probe()
     this.hasProbedState = true
+    if (this.platform === 'darwin') {
+      const perms = this.effectivePermissions()
+      if (perms.screenRecording && perms.accessibility && this.pluginState.displays.length === 0) {
+        await this.ensureMacDisplaysAwake({ forceProbe: false })
+      }
+    }
     this.broadcastStatus()
     return this.getStatus()
   }
@@ -1782,6 +1887,7 @@ export class RemoteDesktopHostService {
   ): Promise<RemoteDesktopOpenResult> {
     const plugin = this.assertHostReadyForStreaming()
     const settings = this.deps.getSettings()
+    const wasAlreadyRunning = this.bridge.runState.state === 'running'
 
     const pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
     this.pluginState = pluginState
@@ -1793,6 +1899,20 @@ export class RemoteDesktopHostService {
         message:
           'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
       })
+    }
+
+    if (this.platform === 'darwin') {
+      await this.ensureMacDisplaysAwake({
+        forceProbe: wasAlreadyRunning && this.viewers.size === 0,
+      })
+      const freshPerms = this.effectivePermissions()
+      if (!freshPerms.screenRecording || !freshPerms.accessibility) {
+        throw new PortRequestError({
+          code: 'forbidden',
+          message:
+            'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
+        })
+      }
     }
 
     const requestedMode: RemoteDesktopMode = isRemoteDesktopMode(params.mode)
@@ -1888,6 +2008,7 @@ export class RemoteDesktopHostService {
 
     this.viewers.set(viewerId, viewer)
     portEntry?.viewerIds.add(viewerId)
+    this.syncDisplaySleepBlocker()
 
     if (demotedPrevious) {
       demotedPrevious.mode = 'view'
@@ -2131,13 +2252,11 @@ export class RemoteDesktopHostService {
           break
 
         case 'notice':
-          this.emitToViewer(viewer, {
-            type: 'remoteDesktop.notice',
-            viewerId: viewer.viewerId,
-            code: msg.code,
-            message: msg.message,
-          })
-          this.sendDataLaneControl(viewer, msg)
+          if (msg.code === 'permission_lost' && this.platform === 'darwin') {
+            void this.handleMacPermissionLostNotice(viewer, msg.message)
+          } else {
+            this.emitNoticeToViewer(viewer, msg.code, msg.message)
+          }
           break
 
         case 'session.stats': {
@@ -2440,6 +2559,7 @@ export class RemoteDesktopHostService {
       await this.bridge.disconnectAll().catch(() => {})
     }
 
+    this.syncDisplaySleepBlocker()
     this.syncIndicator()
     this.broadcastStatus()
 
@@ -2739,6 +2859,7 @@ export class RemoteDesktopHostService {
     })
 
     viewer.paused = false
+    this.syncDisplaySleepBlocker()
     try {
       await viewer.pluginStreams.sendControl({ type: 'video.pause', paused: false })
       await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' })
@@ -2752,6 +2873,7 @@ export class RemoteDesktopHostService {
       return packet
     } finally {
       viewer.paused = true
+      this.syncDisplaySleepBlocker()
       if (!viewer.closing) {
         await viewer.pluginStreams
           .sendControl({ type: 'video.pause', paused: true })
@@ -2917,6 +3039,201 @@ export class RemoteDesktopHostService {
           event: { kind: 'key', code, action: 'up', modifiers: [] },
         })
         .catch(() => {})
+    }
+  }
+
+  private hasActiveUnpausedViewer(excludeViewerId?: string): boolean {
+    for (const viewer of this.viewers.values()) {
+      if (excludeViewerId && viewer.viewerId === excludeViewerId) continue
+      if (!viewer.closing && !viewer.paused) return true
+    }
+    return false
+  }
+
+  private syncDisplaySleepBlocker(): void {
+    if (!this.displaySleepBlocker) return
+    const shouldHold = !this.disposed && this.hasActiveUnpausedViewer()
+    if (shouldHold) {
+      if (this.displaySleepBlockerId === null) {
+        try {
+          this.displaySleepBlockerId = this.displaySleepBlocker.start()
+        } catch {
+          // Never fail viewer streaming if the OS power-save assertion cannot be acquired.
+        }
+      }
+      return
+    }
+    if (this.displaySleepBlockerId !== null) {
+      const id = this.displaySleepBlockerId
+      this.displaySleepBlockerId = null
+      try {
+        if (!this.displaySleepBlocker.isStarted || this.displaySleepBlocker.isStarted(id)) {
+          this.displaySleepBlocker.stop(id)
+        }
+      } catch {
+        // Ignore power-save release failures during teardown.
+      }
+    }
+  }
+
+  /**
+   * Ensures at least one macOS display is active before starting or resuming capture.
+   * When permissions are granted and `rd.probe` reports 0 active displays, wakes sleeping displays
+   * via user-activity assertion and performs bounded `rd.probe` retries without unlocking the Mac.
+   */
+  private async ensureMacDisplaysAwake(options: {
+    forceProbe: boolean
+  }): Promise<MacDisplayWakeResult> {
+    if (this.platform !== 'darwin' || this.disposed) {
+      return {
+        displays: this.pluginState.displays,
+        displayState: this.pluginState.displays.length > 0 ? 'active' : 'unknown',
+      }
+    }
+    if (this.displayWakeInFlight) {
+      return this.displayWakeInFlight
+    }
+
+    const epoch = this.probeEpoch
+    const run = (async (): Promise<MacDisplayWakeResult> => {
+      if (options.forceProbe) {
+        const probed = await this.bridge.probe().catch(() => null)
+        if (this.disposed || this.probeEpoch !== epoch) {
+          return { displays: this.pluginState.displays, displayState: 'unknown' }
+        }
+        if (probed) {
+          this.pluginState = probed
+          this.hasProbedState = true
+        }
+      }
+
+      const perms = this.effectivePermissions()
+      if (!perms.screenRecording || !perms.accessibility) {
+        return {
+          displays: this.pluginState.displays,
+          displayState: this.pluginState.displays.length > 0 ? 'active' : 'unknown',
+        }
+      }
+      if (this.pluginState.displays.length > 0) {
+        return { displays: this.pluginState.displays, displayState: 'active' }
+      }
+
+      this.log.info(
+        'macOS host reported 0 active displays with permissions granted; waking display and retrying probe',
+      )
+      await Promise.resolve(this.wakeDisplay()).catch(() => false)
+
+      for (const delayMs of this.wakeRetryDelaysMs) {
+        if (this.disposed || this.probeEpoch !== epoch) {
+          return { displays: this.pluginState.displays, displayState: 'unknown' }
+        }
+        if (delayMs > 0) {
+          await sleep(delayMs)
+        }
+        if (this.disposed || this.probeEpoch !== epoch) {
+          return { displays: this.pluginState.displays, displayState: 'unknown' }
+        }
+        const retried = await this.bridge.probe().catch(() => null)
+        if (!retried) continue
+        this.pluginState = retried
+        this.hasProbedState = true
+        if (retried.displays.length > 0) {
+          this.broadcastStatus()
+          this.log.info(`macOS host display woke with ${retried.displays.length} active display(s)`)
+          return { displays: retried.displays, displayState: 'active' }
+        }
+        if (!retried.permissions.screenRecording || !retried.permissions.accessibility) {
+          this.broadcastStatus()
+          return { displays: [], displayState: 'unknown' }
+        }
+      }
+
+      const displayState = await Promise.resolve(this.inspectDisplayState(0)).catch(
+        () => 'unknown' as const,
+      )
+      this.broadcastStatus()
+      this.log.warn(
+        `macOS host still has 0 active displays after wake attempt (state=${displayState})`,
+      )
+      return { displays: [], displayState }
+    })().finally(() => {
+      if (this.displayWakeInFlight === run) {
+        this.displayWakeInFlight = null
+      }
+    })
+
+    this.displayWakeInFlight = run
+    return run
+  }
+
+  /**
+   * Re-probes macOS TCC permissions and active displays when the plugin emits `permission_lost`.
+   * Reclassifies 0-active-display failures with intact TCC permissions to `display_asleep` or
+   * `no_active_display` so viewers do not display a false permission-revoked banner.
+   */
+  private async handleMacPermissionLostNotice(
+    viewer: ViewerRecord,
+    originalMessage: string,
+  ): Promise<void> {
+    const beforeJson = JSON.stringify(this.pluginState)
+    const freshState = await this.bridge.probe().catch(() => this.pluginState)
+    if (this.disposed || viewer.closing) return
+    this.pluginState = freshState
+    if (freshState.version !== null) {
+      this.hasProbedState = true
+    }
+    if (JSON.stringify(freshState) !== beforeJson) {
+      this.broadcastStatus()
+    }
+
+    const permsOk = freshState.permissions.screenRecording && freshState.permissions.accessibility
+    if (permsOk && freshState.displays.length === 0) {
+      const displayState = await Promise.resolve(this.inspectDisplayState(0)).catch(
+        () => 'unknown' as const,
+      )
+      if (this.disposed || viewer.closing) return
+      const code: RemoteDesktopNoticeCode =
+        displayState === 'asleep' ? 'display_asleep' : 'no_active_display'
+      const message =
+        displayState === 'asleep' ? DISPLAY_ASLEEP_NOTICE_MESSAGE : NO_ACTIVE_DISPLAY_NOTICE_MESSAGE
+      this.log.warn(
+        `Reclassified macOS plugin permission_lost notice to ${code} (permissions intact, 0 active displays, state=${displayState})`,
+      )
+      this.emitNoticeToViewer(viewer, code, message)
+      this.rejectAgentFrameWaiters(viewer.viewerId, message)
+      return
+    }
+
+    this.emitNoticeToViewer(viewer, 'permission_lost', originalMessage)
+    this.rejectAgentFrameWaiters(viewer.viewerId, originalMessage)
+  }
+
+  private emitNoticeToViewer(
+    viewer: ViewerRecord,
+    code: RemoteDesktopNoticeCode,
+    message: string,
+  ): void {
+    this.emitToViewer(viewer, {
+      type: 'remoteDesktop.notice',
+      viewerId: viewer.viewerId,
+      code,
+      message,
+    })
+    this.sendDataLaneControl(viewer, {
+      type: 'notice',
+      code,
+      message,
+    })
+  }
+
+  private rejectAgentFrameWaiters(viewerId: string, message: string): void {
+    const agentSession = this.agentByViewerId.get(viewerId)
+    if (!agentSession || agentSession.frameWaiters.size === 0) return
+    const waiters = [...agentSession.frameWaiters]
+    agentSession.frameWaiters.clear()
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error(message))
     }
   }
 

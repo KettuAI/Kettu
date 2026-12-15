@@ -14,14 +14,27 @@ import {
   writeLog,
 } from '@shared/log/process-log'
 import { createLogger } from './log'
+import { readPendingUpdateVersion, updaterCacheDir } from './update-cache'
+import {
+  clearUpdateHandoff,
+  evaluatePriorVersionRelaunchGuard,
+  isHandoffWithinWindow,
+  parseRunningMarkerVersion,
+  readUpdateHandoff,
+  shouldSuppressStaleRunningMarker,
+  UPDATE_HANDOFF_TTL_MS,
+  type PriorVersionRelaunchDecision,
+  type UpdateHandoffMarker,
+} from './update-handoff'
 import { compareVersions } from './update-state'
+
+export { parseRunningMarkerVersion }
 
 const log = createLogger('app')
 
 const MAX_DUMPS = 10
 const DUMP_AGE_MS = 14 * 24 * 60 * 60 * 1000
 const RUNNING_MARKER = 'running'
-const UPDATED_ARG = '--updated'
 
 let verboseRun = false
 // A debug run logs at the debug level, without the detailed records.
@@ -36,6 +49,7 @@ let quitCleanly = false
 // Set between Windows WM_QUERYENDSESSION and either WM_ENDSESSION(TRUE) or cancellation.
 let sessionEndingPending = false
 let runningMarker: string | null = null
+let runningMarkedPromise: Promise<void> | null = null
 let exitListenerAttached = false
 
 /** Encodes the current process id and app version into the running marker file. */
@@ -43,29 +57,57 @@ export function formatRunningMarker(pid: number, version: string): string {
   return `${pid}\n${version}`
 }
 
-/** Parses the app version recorded in a running marker, or null for legacy PID-only markers. */
-export function parseRunningMarkerVersion(content: string): string | null {
-  const lines = content
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-  return lines.length >= 2 ? lines[1] : null
-}
-
 /**
  * Whether a leftover running marker belongs to an older version that the NSIS updater terminated
- * while installing this newer release. Same-version markers and launches without `--updated` are
- * never ignored so real crashes are still reported.
+ * while installing this newer release. Same-version markers are never ignored so real crashes are
+ * still reported.
  */
 export function isStaleUpdateMarker(
   content: string,
   currentVersion: string,
   argv: readonly string[],
+  context?: {
+    handoff?: UpdateHandoffMarker | null
+    pendingCacheVersion?: string | null
+    now?: number
+  },
 ): boolean {
-  if (!argv.includes(UPDATED_ARG)) return false
-  const previousVersion = parseRunningMarkerVersion(content)
-  if (previousVersion === null) return true
-  return compareVersions(previousVersion, currentVersion) < 0
+  return shouldSuppressStaleRunningMarker({
+    markerContent: content,
+    currentVersion,
+    argv,
+    handoff: context?.handoff,
+    pendingCacheVersion: context?.pendingCacheVersion,
+    now: context?.now,
+  }).suppress
+}
+
+/**
+ * On Windows, guards against relaunching the prior binary while an NSIS silent update to a newer
+ * version is actively installing. Returns `'defer-exit'` only when the installer process is
+ * positively confirmed alive so a cancelled or failed update never blocks reopening Kettu.
+ */
+export async function checkWindowsUpdateRelaunchGuard(): Promise<PriorVersionRelaunchDecision> {
+  if (process.platform !== 'win32') {
+    return { action: 'continue', clearHandoff: false }
+  }
+  const userDataDir = app.getPath('userData')
+  const handoff = await readUpdateHandoff(userDataDir)
+  const decision = await evaluatePriorVersionRelaunchGuard({
+    platform: process.platform,
+    currentVersion: app.getVersion(),
+    handoff,
+  })
+  if (decision.action === 'continue' && decision.clearHandoff) {
+    await clearUpdateHandoff(userDataDir)
+  }
+  return decision
+}
+
+/** Waits until `markRunning()` has inspected the prior running marker and pending update cache. */
+export async function waitForRunningMarked(): Promise<void> {
+  if (!runningMarkedPromise) return
+  await runningMarkedPromise.catch(() => undefined)
 }
 
 function removeRunningMarkerSync(): void {
@@ -154,36 +196,65 @@ export function openAppLog(ownUserData: string | null, debug: boolean): void {
 
 /** Remembers whether the last run ended without quitting, and marks this one as running. */
 export async function markRunning(argv: readonly string[] = process.argv): Promise<void> {
-  const marker = join(app.getPath('userData'), RUNNING_MARKER)
-  runningMarker = marker
-  const stat = await fs.stat(marker).catch(() => null)
-  if (stat) {
-    const content = await fs.readFile(marker, 'utf8').catch(() => '')
-    if (isStaleUpdateMarker(content, app.getVersion(), argv)) {
-      log.info('Ignoring running marker left by previous version during update', {
-        since: new Date(stat.mtimeMs).toISOString(),
+  const run = (async (): Promise<void> => {
+    const userDataDir = app.getPath('userData')
+    const currentVersion = app.getVersion()
+    const marker = join(userDataDir, RUNNING_MARKER)
+    runningMarker = marker
+    const [stat, handoff] = await Promise.all([
+      fs.stat(marker).catch(() => null),
+      readUpdateHandoff(userDataDir),
+    ])
+    const now = Date.now()
+    if (stat) {
+      const [content, pendingCacheVersion] = await Promise.all([
+        fs.readFile(marker, 'utf8').catch(() => ''),
+        readPendingUpdateVersion(updaterCacheDir(process.platform)),
+      ])
+      const stale = shouldSuppressStaleRunningMarker({
+        markerContent: content,
+        currentVersion,
+        argv,
+        handoff,
+        pendingCacheVersion,
+        now,
       })
-    } else {
-      lastExit = stat.mtimeMs
-      log.warn('The last run ended unexpectedly', { since: new Date(stat.mtimeMs).toISOString() })
+      if (stale.suppress) {
+        log.info('Ignoring running marker left by previous version during update', {
+          since: new Date(stat.mtimeMs).toISOString(),
+          reason: stale.reason,
+        })
+      } else {
+        lastExit = stat.mtimeMs
+        log.warn('The last run ended unexpectedly', { since: new Date(stat.mtimeMs).toISOString() })
+      }
     }
-  }
-  if (quitCleanly || sessionEndingPending) {
-    removeRunningMarkerSync()
-    return
-  }
-  await fs.writeFile(marker, formatRunningMarker(process.pid, app.getVersion()))
-  if (quitCleanly || sessionEndingPending) {
-    removeRunningMarkerSync()
-    return
-  }
-  if (!exitListenerAttached) {
-    exitListenerAttached = true
-    // Fallback cleanup at process exit in case anything still needs a final synchronous removal.
-    process.once('exit', () => {
-      if (quitCleanly) removeRunningMarkerSync()
-    })
-  }
+    if (
+      handoff &&
+      (!(compareVersions(currentVersion, handoff.toVersion) < 0) ||
+        !isHandoffWithinWindow(handoff, now, UPDATE_HANDOFF_TTL_MS))
+    ) {
+      await clearUpdateHandoff(userDataDir)
+    }
+    if (quitCleanly || sessionEndingPending) {
+      removeRunningMarkerSync()
+      return
+    }
+    await fs.writeFile(marker, formatRunningMarker(process.pid, currentVersion))
+    if (quitCleanly || sessionEndingPending) {
+      removeRunningMarkerSync()
+      return
+    }
+    if (!exitListenerAttached) {
+      exitListenerAttached = true
+      // Fallback cleanup at process exit in case anything still needs a final synchronous removal.
+      process.once('exit', () => {
+        if (quitCleanly) removeRunningMarkerSync()
+      })
+    }
+  })()
+  runningMarkedPromise = run
+  return run
 }
 
 /** When the last run ended unexpectedly, as far as this run knows; null after a clean quit. */

@@ -9,6 +9,7 @@ import {
   MessageChannelMain,
   nativeTheme,
   powerMonitor,
+  powerSaveBlocker,
   protocol,
   safeStorage,
   session,
@@ -273,12 +274,14 @@ import { devUserDataPath } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
+  checkWindowsUpdateRelaunchGuard,
   clearVerboseRecords,
   logsFolder,
   markCleanExit,
   markPendingSessionEnd,
   markRunning,
   openAppLog,
+  waitForRunningMarked,
   watchConsole,
   watchProcesses,
 } from './app-log'
@@ -393,6 +396,17 @@ async function start(): Promise<void> {
   })
 
   await app.whenReady()
+  const relaunchGuard = await checkWindowsUpdateRelaunchGuard()
+  if (relaunchGuard.action === 'defer-exit') {
+    log.info('Deferring relaunch while Windows update installer is active', {
+      currentVersion: app.getVersion(),
+      targetVersion: relaunchGuard.toVersion,
+      reason: relaunchGuard.reason,
+    })
+    markCleanExit()
+    app.quit()
+    return
+  }
   registerKettuProtocolClient(app, log)
   watchProcesses()
   void markRunning().catch((error: unknown) => log.error('Could not mark the run', error))
@@ -1224,6 +1238,11 @@ async function start(): Promise<void> {
       agentHost.computerControl(sessionId, 'take-over')
     },
     onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    displaySleepBlocker: {
+      start: () => powerSaveBlocker.start('prevent-display-sleep'),
+      stop: (id) => powerSaveBlocker.stop(id),
+      isStarted: (id) => powerSaveBlocker.isStarted(id),
+    },
     socketDir: join(app.getPath('userData'), 'native-plugins', '.sockets'),
     log: createLogger('remote-desktop'),
   })
@@ -2669,6 +2688,8 @@ async function start(): Promise<void> {
     cancelPendingUpdateConfirmation: (requestId, code) =>
       quit?.cancelPendingUpdate(requestId, code) ?? false,
     flushRemoteEvents: () => remoteHost.flushEvents(1500),
+    userDataDir: userDataPath,
+    beforeCacheCleanup: waitForRunningMarked,
     releaseNotesCachePath: join(userDataPath, RELEASE_NOTES_CACHE_FILE),
     fetchReleaseNotes: async (url, init) => {
       await releaseNotesProxy
@@ -2761,6 +2782,7 @@ async function start(): Promise<void> {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       windowsSessionEnd?.stop()
+      updater.recordPendingQuitInstall()
       markCleanExit()
     },
     installUpdate: () => updater.installNow(),

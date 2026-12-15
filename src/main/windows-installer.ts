@@ -33,7 +33,7 @@ export interface WindowsInstallOptions {
 }
 
 export type WindowsInstallResult =
-  | { kind: 'launched'; elevated: boolean }
+  | { kind: 'launched'; elevated: boolean; pid?: number }
   | { kind: 'cancelled'; code: 'host_confirmation_cancelled'; exitCode?: number; message: string }
   | {
       kind: 'failed'
@@ -284,7 +284,12 @@ function runDirect(
 
     child.once('spawn', () => {
       child.unref()
-      finish({ kind: 'launched', elevated: false })
+      const pid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : undefined
+      finish(
+        pid !== undefined
+          ? { kind: 'launched', elevated: false, pid }
+          : { kind: 'launched', elevated: false },
+      )
     })
   })
 }
