@@ -373,12 +373,8 @@ export function startRemoteHost(
     `${own.id ?? 'default'}\0${own.url}\0${own.pin ?? ''}`
   const ownTargetKey = (own: OwnRelayInit): string =>
     JSON.stringify({ id: own.id ?? 'default', url: own.url, pin: own.pin, key: own.key })
-  const officialTarget = (): string =>
-    JSON.stringify(
-      officialEnabled && effectiveRelayGroups().includes('official') ? (relayUrl ?? 'kettu') : null,
-    )
-  const communityTarget = (): string =>
-    JSON.stringify(communityEnabled ? (relayUrl ?? 'kettu') : null)
+  const officialTarget = (): string => JSON.stringify(officialPoolActive() ? relayUrl : null)
+  const communityTarget = (): string => JSON.stringify(communityPoolActive() ? relayUrl : null)
   const ownTargets = (): string =>
     JSON.stringify(
       ownRelays.map((entry) => ({ id: entry.id, url: entry.url, pin: entry.pin, key: entry.key })),
@@ -1293,11 +1289,8 @@ export function startRemoteHost(
     const loopback =
       sshPort === undefined ? null : await LoopbackListener.start(server, sshPort, log)
     server.startSweeping()
-    officialSwitch.set(
-      officialEnabled && relayUrl !== null && effectiveRelayGroups().includes('official'),
-      relayCredential(),
-    )
-    communitySwitch.set(communityEnabled && relayUrl !== null, relayCredential())
+    officialSwitch.set(officialPoolActive(), relayCredential())
+    communitySwitch.set(communityPoolActive(), relayCredential())
     syncOwnSwitches()
     officialFor = officialTarget()
     communityFor = communityTarget()
@@ -1447,11 +1440,8 @@ export function startRemoteHost(
           if (targetOfficial !== officialFor) current.officialSwitch.stop()
           if (targetCommunity !== communityFor) current.communitySwitch.stop()
         }
-        current.officialSwitch.set(
-          officialEnabled && relayUrl !== null && effectiveRelayGroups().includes('official'),
-          relayCredential(),
-        )
-        current.communitySwitch.set(communityEnabled && relayUrl !== null, relayCredential())
+        current.officialSwitch.set(officialPoolActive(), relayCredential())
+        current.communitySwitch.set(communityPoolActive(), relayCredential())
         current.syncOwnSwitches()
         officialFor = officialTarget()
         communityFor = communityTarget()
@@ -1690,9 +1680,13 @@ export function startRemoteHost(
         ? message.relay.regions.filter((id): id is string => typeof id === 'string')
         : null
       relayPreference = serializeRelayPreference(parseRelayPreference(message.relay.preference))
-      relayToken = typeof message.relay.token === 'string' ? message.relay.token : null
+      relayToken =
+        typeof message.relay.token === 'string' && message.relay.token.length > 0
+          ? message.relay.token
+          : null
       const relayOnly = message.relay.relayToken
-      relayOnlyToken = relayToken && typeof relayOnly === 'string' ? relayOnly : null
+      relayOnlyToken =
+        relayToken && typeof relayOnly === 'string' && relayOnly.length > 0 ? relayOnly : null
       regions = await loadRegions(message, relayUrl)
     }
     // Without its own key the app still serves devices, and the other way round.
@@ -1952,8 +1946,12 @@ export function startRemoteHost(
         const had = relayCredential()
         const hadOfficial = officialPoolActive()
         const hadCommunity = communityPoolActive()
-        relayToken = typeof message.token === 'string' ? message.token : null
-        relayOnlyToken = relayToken && typeof message.relay === 'string' ? message.relay : null
+        relayToken =
+          typeof message.token === 'string' && message.token.length > 0 ? message.token : null
+        relayOnlyToken =
+          relayToken && typeof message.relay === 'string' && message.relay.length > 0
+            ? message.relay
+            : null
         const now = relayCredential()
         const nowOfficial = officialPoolActive()
         const nowCommunity = communityPoolActive()
@@ -1962,21 +1960,21 @@ export function startRemoteHost(
           hadOfficial !== nowOfficial || hadCommunity !== nowCommunity
         withRunning(() => regions?.update())
         withServing((current) => {
-          if (hadOfficial !== nowOfficial) {
-            current.officialSwitch.set(nowOfficial, now)
-          } else {
-            current.officialSwitch.current?.setToken(nowOfficial ? now : null)
-          }
-          if (hadCommunity !== nowCommunity) {
-            current.communitySwitch.set(nowCommunity, now)
-          } else {
-            current.communitySwitch.current?.setToken(nowCommunity ? now : null)
-          }
+          const credential = relayCredential()
+          const officialActive = officialPoolActive()
+          const communityActive = communityPoolActive()
+          current.officialSwitch.set(officialActive, credential)
+          current.communitySwitch.set(communityActive, credential)
           officialFor = officialTarget()
           communityFor = communityTarget()
           applyDiscovery(current)
-          if (cloudAvailabilityChanged && (ownRelays.length > 0 || nowOfficial || nowCommunity)) {
-            void current.server.relayMoved(nextRelay(current))
+          if (cloudAvailabilityChanged) {
+            current.server.ownRelayChanged()
+            current.server.options.changed()
+            notifyRelayNodes()
+            if (ownRelays.length > 0 || officialActive || communityActive) {
+              void current.server.relayMoved(nextRelay(current))
+            }
           }
         })
         // Hosts not reached for want of a sign-in (or after a stale token was refused) are tried now.
