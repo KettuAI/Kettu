@@ -1190,6 +1190,7 @@ export class PluginsService {
     before: PluginRecord | undefined,
     keep: boolean,
   ): Promise<PluginRecord> {
+    const was = before ? await this.snapshot(before) : null
     const dir = `v-${randomBytes(6).toString('hex')}`
     await this.writePackage(this.packageDir({ id, dir }), fetched.pkg.files)
     const file = await this.load()
@@ -1216,7 +1217,6 @@ export class PluginsService {
       status: null,
       toolAgents: 'all',
     }
-    const was = before ? { dir: before.dir, contents: before.contents } : null
     try {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
@@ -1245,15 +1245,64 @@ export class PluginsService {
     return record
   }
 
+  /** Captures a plugin's package pointer and per-item user settings before an update mutates them. */
+  private async snapshot(record: PluginRecord): Promise<{
+    dir: string
+    contents: PluginContents
+    skills: Map<string, MarketSkill>
+    servers: Map<string, MarketServer>
+    wasOn: string[]
+    channelKinds: Record<string, PluginNoticeKind[]>
+  }> {
+    const settings = await this.deps.settings()
+    const prefix = `plugin:${record.id}:`
+    const keptSkills = new Set(record.kept.skills)
+    const keptServers = new Set(record.kept.servers)
+    const skills = new Map<string, MarketSkill>()
+    for (const item of settings.skills) {
+      if (!keptSkills.has(item.id) && !item.id.startsWith(prefix)) continue
+      skills.set(item.id, {
+        ...item,
+        agents: item.agents === 'all' ? 'all' : [...item.agents],
+      })
+    }
+    const servers = new Map<string, MarketServer>()
+    for (const item of settings.servers) {
+      if (!keptServers.has(item.id) && !item.id.startsWith(prefix)) continue
+      servers.set(item.id, {
+        ...item,
+        agents: item.agents === 'all' ? 'all' : [...item.agents],
+      })
+    }
+    const channelKinds = Object.fromEntries(
+      Object.entries(record.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
+    )
+    return {
+      dir: record.dir,
+      contents: record.contents,
+      skills,
+      servers,
+      wasOn: [...record.wasOn],
+      channelKinds,
+    }
+  }
+
   /** After a failed change: the version before is applied again, or a first install removed. */
   private async undo(
     record: PluginRecord,
-    was: { dir: string; contents: PluginContents } | null,
+    was: {
+      dir: string
+      contents: PluginContents
+      skills: Map<string, MarketSkill>
+      servers: Map<string, MarketServer>
+      wasOn: string[]
+      channelKinds: Record<string, PluginNoticeKind[]>
+    } | null,
   ): Promise<void> {
     try {
       if (was) {
         const files = await readPackageFolder(this.packageDir({ id: record.id, dir: was.dir }))
-        await this.apply(record, readPackage(files, this.deps.appVersion), was.dir)
+        await this.apply(record, readPackage(files, this.deps.appVersion), was.dir, was)
         return
       }
       await this.deps.editSettings({
@@ -1273,7 +1322,17 @@ export class PluginsService {
    * workflows in the library; what the package no longer holds goes. A skill whose name is
    * taken stays out until a later change finds the name free.
    */
-  private async apply(record: PluginRecord, pkg: PluginPackage, dir: string): Promise<void> {
+  private async apply(
+    record: PluginRecord,
+    pkg: PluginPackage,
+    dir: string,
+    restore?: {
+      skills: Map<string, MarketSkill>
+      servers: Map<string, MarketServer>
+      wasOn: string[]
+      channelKinds: Record<string, PluginNoticeKind[]>
+    },
+  ): Promise<void> {
     const { id } = record
     const root = this.packageDir({ id, dir })
     const data = this.dataDir(id)
@@ -1292,7 +1351,7 @@ export class PluginsService {
         .filter((file) => file.path.startsWith(prefix))
         .map((file) => ({ ...file, path: file.path.slice(prefix.length) }))
       await this.deps.keepSkill(itemId, skill.name, files)
-      const kept = settings.skills.find((item) => item.id === itemId)
+      const kept = restore?.skills.get(itemId) ?? settings.skills.find((item) => item.id === itemId)
       if (!kept) added.push(itemId)
       skills.push({
         id: itemId,
@@ -1301,7 +1360,7 @@ export class PluginsService {
         source: 'plugin',
         origin: contents.name,
         version: contents.version,
-        agents: kept?.agents ?? 'all',
+        agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
       })
     }
@@ -1309,7 +1368,8 @@ export class PluginsService {
     const others = settings.servers.filter((item) => !record.kept.servers.includes(item.id))
     for (const portable of pkg.servers) {
       const itemId = pluginItemId(id, portable.name)
-      const kept = settings.servers.find((item) => item.id === itemId)
+      const kept =
+        restore?.servers.get(itemId) ?? settings.servers.find((item) => item.id === itemId)
       if (!kept) added.push(itemId)
       servers.push({
         id: itemId,
@@ -1318,7 +1378,7 @@ export class PluginsService {
         source: 'plugin',
         version: contents.version,
         spec: serverSpec(portable, root, data),
-        agents: kept?.agents ?? 'all',
+        agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
       })
     }
@@ -1351,18 +1411,25 @@ export class PluginsService {
     record.kept.workflows = workflows
     record.dir = dir
     record.contents = contents
-    // A channel the new version no longer declares takes its picks with it.
-    for (const channel of Object.keys(record.channelKinds)) {
-      if (!(contents.channels ?? []).some((item) => item.id === channel)) {
-        delete record.channelKinds[channel]
+    if (restore) {
+      record.channelKinds = Object.fromEntries(
+        Object.entries(restore.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
+      )
+      record.wasOn = [...restore.wasOn]
+    } else {
+      // A channel the new version no longer declares takes its picks with it.
+      for (const channel of Object.keys(record.channelKinds)) {
+        if (!(contents.channels ?? []).some((item) => item.id === channel)) {
+          delete record.channelKinds[channel]
+        }
       }
+      record.wasOn = [
+        ...record.wasOn.filter((itemId) =>
+          [...record.kept.skills, ...record.kept.servers].includes(itemId),
+        ),
+        ...(record.enabled ? [] : added),
+      ]
     }
-    record.wasOn = [
-      ...record.wasOn.filter((itemId) =>
-        [...record.kept.skills, ...record.kept.servers].includes(itemId),
-      ),
-      ...(record.enabled ? [] : added),
-    ]
   }
 
   /** A source's package, read and checked. */
