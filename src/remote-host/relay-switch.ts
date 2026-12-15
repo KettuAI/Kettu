@@ -14,10 +14,13 @@ export class RelaySwitch {
     return this.relay
   }
 
-  /** Starts a new relay with the token when it turns on; stops it, timers and all, when off. */
+  /** Starts a new relay with the token when it turns on, updates its token when already on, and stops it when off. */
   set(enabled: boolean, token: string | null): void {
     if (!enabled) return this.stop()
-    if (this.relay) return
+    if (this.relay) {
+      this.relay.setToken(token)
+      return
+    }
     this.relay = this.make()
     this.relay?.start()
     this.relay?.setToken(token)
