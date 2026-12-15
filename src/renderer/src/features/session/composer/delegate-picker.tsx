@@ -20,6 +20,7 @@ import { useTranslation } from 'react-i18next'
 import type { DelegateAgentsResult, DelegateTargetAgent } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -378,8 +379,9 @@ export function DelegateAgentPickerPopover({
                   role="listbox"
                   id={listId}
                   aria-label={t('delegation.pickerTitle')}
-                  className="min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
+                  className="relative isolate min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
                 >
+                  <GlideHighlight className="-z-1" />
                   {rows.map((agent, index) => {
                     const selectable = isSelectableDelegateAgent(agent)
                     const highlighted = index === active && selectable
@@ -402,7 +404,7 @@ export function DelegateAgentPickerPopover({
                         }}
                         onClick={() => choose(agent)}
                         className={cn(
-                          'flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none data-highlighted:bg-selected',
+                          'flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none',
                           !selectable && 'opacity-50',
                         )}
                       >

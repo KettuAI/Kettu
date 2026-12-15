@@ -1,7 +1,7 @@
 // A Bot's grants as rows of a settings card, and the popover that adds more: shared by New Bot
 // and the Access section of Bot Settings.
 
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -35,6 +35,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { Pill, Segmented } from '@renderer/features/settings/controls'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
+import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
@@ -428,6 +429,20 @@ function AddGrantPanel({
   const [level, setLevel] = useState<BotGrantLevel>(startLevel)
   const [sshLevel, setSshLevel] = useState<BotSshGrantLevel>('read')
   const [folderOpen, setFolderOpen] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list || !supportsFineHover()) return
+    return attachGlideFill(list, {
+      resolve: (target) => {
+        const row = target.closest('.kbg-pick')
+        if (row && list.contains(row)) return row.matches(':disabled') ? null : row
+        if (target.closest('.kbg-group__head, .kbg-pop__empty, .kbg-pop__none')) return null
+        return undefined
+      },
+      followFocus: true,
+    })
+  }, [])
   const needle = query.trim().toLowerCase()
 
   const toggle = (pick: Pick) => {
@@ -508,7 +523,7 @@ function AddGrantPanel({
           onChange={(e) => setQuery(e.target.value)}
         />
       </label>
-      <div className="kbg-pop__list">
+      <div ref={listRef} className="kbg-pop__list">
         {tab === 'projects' ? (
           <>
             {hosts.map((host) => {

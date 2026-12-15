@@ -54,6 +54,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { glide } from '@renderer/lib/motion'
@@ -684,7 +685,10 @@ function Home({
       {where === 'local' ? (
         <>
           {status && (
-            <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
+            <div
+              ref={attachWorktreeRowsGlide}
+              className="relative isolate mt-1.5 overflow-hidden rounded-lg shadow-card [--glide-fill-bg:var(--bg-hover)]"
+            >
               <Row
                 label={t('worktree.branch')}
                 dataSlot="local-branch-row"
@@ -741,7 +745,10 @@ function Home({
               className="mt-1.5"
             />
           )}
-          <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
+          <div
+            ref={attachWorktreeRowsGlide}
+            className="relative isolate mt-1.5 overflow-hidden rounded-lg shadow-card [--glide-fill-bg:var(--bg-hover)]"
+          >
             {hasBaseTarget && (
               <Row
                 label={t('worktree.basedOn')}
@@ -763,6 +770,7 @@ function Home({
             )}
             <Row
               label={t('worktree.branch')}
+              dataSlot="worktree-name-row"
               onClick={() => onPage('name')}
               divided={hasBaseTarget}
             >
@@ -851,6 +859,32 @@ function TruncatedTooltipText({
   )
 }
 
+const WORKTREE_REPO_LIST_GLIDE: GlideFillOptions = {
+  resolve: (target) => target.closest('[data-slot="worktree-repo-row"]') ?? undefined,
+  followFocus: true,
+}
+
+const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest(
+      '[data-slot="local-branch-row"], [data-slot="worktree-base-row"], [data-slot="worktree-name-row"]',
+    )
+    if (row) return row.matches(':disabled') ? null : row
+    return undefined
+  },
+  followFocus: true,
+}
+
+function attachWorktreeRepoListGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, WORKTREE_REPO_LIST_GLIDE)
+}
+
+function attachWorktreeRowsGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, WORKTREE_ROWS_GLIDE)
+}
+
 /** Shared multi-repository checklist used by WorktreeMenu and workflow suggestion cards. */
 export function WorktreeRepoChecklist({
   candidates,
@@ -897,7 +931,10 @@ export function WorktreeRepoChecklist({
           </span>
         </span>
       </div>
-      <div className="max-h-44 overflow-y-auto overscroll-contain p-1">
+      <div
+        ref={attachWorktreeRepoListGlide}
+        className="relative isolate max-h-44 overflow-x-hidden overflow-y-auto overscroll-contain p-1 [--glide-fill-bg:var(--bg-hover)]"
+      >
         {candidates.map((repo) => {
           const checked = selectedRepos.some((item) => sameRepoPath(item, repo.path))
           return (

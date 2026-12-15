@@ -644,6 +644,9 @@
   --ui-face: var(--user-ui-face, var(--theme-ui-face));
   --prose-face: var(--user-prose-face, var(--theme-prose-face));
   --code-face: var(--user-code-face, var(--theme-code-face));
+  /* Bridge affectUI font hooks to the app's interface and monospace faces. */
+  --aui-font: var(--font-sans);
+  --aui-font-mono: var(--font-mono);
   /* Inter's single-storey a, where its files keep that variant: the bundled subsets do not, so
      it draws Inter's default a. Another face keeps its own letters. */
   --ui-features: 'cv11';

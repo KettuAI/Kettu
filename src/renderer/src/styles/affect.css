@@ -2066,8 +2066,8 @@ li[data-row-exit='dust'] > * {
   border-radius: var(--radius-card);
 }
 .kettu-account .ui-pmc__item {
-  height: 30px;
-  border-radius: calc(var(--radius) * 7 / 6);
+  height: var(--sidebar-row-height);
+  border-radius: var(--sidebar-item-radius);
 }
 .kettu-account .ui-pmc__check {
   width: 14px;
@@ -13294,6 +13294,49 @@ button.kettu-ctx__part-row:focus-visible {
   [role='option']:is([data-selected], [aria-selected='true']) {
   font-weight: var(--weight-medium);
   color: var(--composer-ink);
+}
+
+/* All affectUI components inherit the app's UI font stack (including Platform Chinese weight
+   pinning and user/theme font overrides) instead of hardcoded Inter fallbacks. Doubled classes
+   outrank each component's own style block injected after this sheet. */
+.ui-pmc.ui-pmc,
+.ui-cmc.ui-cmc,
+.ui-fmc.ui-fmc,
+.ui-drpc.ui-drpc,
+.ui-mdpc.ui-mdpc,
+.ui-ccc.ui-ccc,
+.ui-segc.ui-segc,
+.ui-buttonc.ui-buttonc,
+.ui-apc.ui-apc,
+.ui-prc.ui-prc,
+.ui-xcc.ui-xcc,
+.ui-tcc-group.ui-tcc-group,
+.ui-ansc.ui-ansc,
+.ui-mac.ui-mac,
+.ui-sgc.ui-sgc,
+.ui-stc.ui-stc,
+.ui-thinkc.ui-thinkc,
+.ui-cwc.ui-cwc,
+.ui-agc.ui-agc,
+.ui-ts.ui-ts,
+.ui-tfc.ui-tfc,
+.ui-tvc.ui-tvc,
+.ui-alc.ui-alc,
+.ui-atrc.ui-atrc,
+.ui-crsc.ui-crsc {
+  font-family: var(--font-sans);
+}
+.ui-as.ui-as,
+.ui-as.ui-as .ui-as-side__item,
+.ui-as.ui-as .ui-as-menu__item,
+.ui-as.ui-as .ui-as-menu__empty,
+.ui-pmc.ui-pmc,
+.ui-cmc.ui-cmc,
+.ui-fmc.ui-fmc,
+.ui-drpc.ui-drpc,
+.ui-mdpc.ui-mdpc,
+.ui-ccc.ui-ccc {
+  font-size: var(--ui-size);
 }
 
 /* The built-in theme's menus and palettes draw the text of their items in the primary text, the

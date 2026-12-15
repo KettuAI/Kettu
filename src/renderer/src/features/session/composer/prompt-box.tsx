@@ -29,6 +29,7 @@ import {
 } from '@shared/mention-menu'
 import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -1283,7 +1284,7 @@ export const PromptBox = memo(function PromptBox({
                       : undefined
                   }
                   className={cn(
-                    'min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain',
+                    'relative isolate min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain',
                     // The names share a column, so every description starts on one line.
                     showing === 'slash' &&
                       'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
@@ -1293,6 +1294,7 @@ export const PromptBox = memo(function PromptBox({
                       'hidden',
                   )}
                 >
+                  <GlideHighlight className="-z-1 rounded-md" />
                   {listing && mentionLayout && (
                     <>
                       {mentionLayout.showSessionsGroup && (
@@ -1362,7 +1364,7 @@ export const PromptBox = memo(function PromptBox({
                                 onMouseDown={(event) => event.preventDefault()}
                                 onMouseMove={() => highlightRow(index)}
                                 onClick={() => chooseBot(row)}
-                                className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+                                className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none"
                               >
                                 <BotAvatar
                                   avatar={row.bot.avatar}
@@ -1696,7 +1698,7 @@ function SlashItem({
       onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onHighlight}
       onClick={onChoose}
-      className="col-span-3 grid h-8 cursor-default grid-cols-subgrid items-center gap-x-5 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className="col-span-3 grid h-8 cursor-default grid-cols-subgrid items-center gap-x-5 rounded-md px-2 text-menu outline-none select-none"
     >
       <span className="flex min-w-0 items-center gap-1.5 font-medium text-primary">
         {isSwarmEntry ? (
