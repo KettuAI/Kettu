@@ -475,20 +475,21 @@ export async function sendRemoteBotSession(params: {
 }): Promise<BotRemoteAnswer> {
   const { call, callHost } = params
   try {
-    await callHost(call.hostId, 'sessions.toolSend', {
+    const delivery = await callHost(call.hostId, 'sessions.toolSend', {
       sessionId: call.sessionId,
       text: call.text,
       ...(call.from ? { from: call.from } : {}),
-      now: false,
+      now: call.now === true,
     })
+    return { ok: true, data: delivery ?? null }
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error
     await callHost(call.hostId, 'sessions.queue', {
       sessionId: call.sessionId,
       content: [{ type: 'text', text: call.text }],
     })
+    return { ok: true, data: null }
   }
-  return { ok: true, data: null }
 }
 
 /** Archives a remote Bot work session through the tool RPC, falling back on older hosts. */

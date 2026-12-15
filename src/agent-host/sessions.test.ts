@@ -31179,6 +31179,67 @@ describe('lazy archived sessions metadata, bots, and multi-folder projects', () 
       'arch-bot-main-full',
     ])
   })
+
+  it('counts archived workflow steps, routine runs, and child sub-sessions immediately in archivedSessionCount (#6056)', async () => {
+    const repo = path.join(dir, 'repo-6056')
+    await mkdir(repo, { recursive: true })
+
+    const base = {
+      agentId: 'codex' as const,
+      acpSessionId: 'acp-6056',
+      projectPath: repo,
+      title: null,
+      parentId: null,
+      lastViewedAt: null,
+      description: null,
+      branch: null,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    }
+    const records: SessionRecord[] = [
+      { ...base, id: 'pre-archived', origin: 'user', archivedAt: 1_500 },
+      { ...base, id: 'wf-step-1', origin: 'task', title: 'Step 1' },
+      { ...base, id: 'wf-step-2', origin: 'task', title: 'Step 2' },
+      { ...base, id: 'routine-1', origin: 'routine', title: 'Nightly' },
+      { ...base, id: 'parent-1', origin: 'user', title: 'Parent' },
+      { ...base, id: 'child-solo', origin: 'user', parentId: 'parent-1', title: 'Solo child' },
+      { ...base, id: 'child-with-parent', origin: 'user', parentId: 'parent-1', title: 'Nested' },
+      { ...base, id: 'subagent-1', origin: 'subagent', parentId: 'parent-1', title: 'Subagent' },
+      {
+        ...base,
+        id: 'empty-bot-main',
+        origin: 'bot_main',
+        archivedAt: 1_600,
+        bot: { botId: 'b1', role: 'main', botName: 'Helper', botHandle: 'helper' },
+      },
+    ]
+
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: records })
+    await store.flush()
+
+    const { sessions } = manager()
+    await sessions.load()
+
+    // Initial count includes only pre-archived (excludes empty bot_main and unarchived sessions).
+    expect(sessions.archivedSessionCount()).toBe(1)
+
+    // Archiving workflow steps, a routine run, and an individual child increments immediately.
+    await sessions.archive('wf-step-1')
+    await sessions.archive('wf-step-2')
+    await sessions.archive('routine-1')
+    await sessions.archive('child-solo')
+    expect(sessions.archivedSessionCount()).toBe(5)
+
+    // Archiving parent with its remaining subtree counts both parent and nested user child,
+    // while continuing to exclude internal subagents.
+    await sessions.archive('parent-1', true)
+    expect(sessions.archivedSessionCount()).toBe(7)
+
+    // Unarchiving a workflow step immediately decrements the count.
+    await sessions.unarchive('wf-step-1')
+    expect(sessions.archivedSessionCount()).toBe(6)
+  })
 })
 
 describe('outside-session follow interval and window focus (#5571)', () => {
