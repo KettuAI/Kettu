@@ -2,10 +2,10 @@
 // opens it, and keeps the icon its page names; a link to a site never opened takes its icon from
 // Google's favicon service. Both load through the browser's own partition, without cookies.
 
-import { BlockList, isIPv4, isIPv6 } from 'node:net'
 import { join } from 'node:path'
 import { parse } from 'tldts'
 import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
+import { classifyHost, isPrivateNetworkHost } from '@shared/network-host'
 import { JsonFileWriter, readJsonFile } from '../json-file'
 import { createLogger, describeError } from '../log'
 import { readBody } from '../read-body'
@@ -26,6 +26,11 @@ const RETRY_MAX_MS = 10 * 60_000
 
 const TIMEOUT_MS = 10_000
 const WRITE_DELAY_MS = 2_000
+/** Maximum 3xx redirect hops followed while loading a site icon. */
+export const MAX_ICON_REDIRECTS = 5
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
+// eslint-disable-next-line no-control-regex -- reject control characters in Location headers
+const HEADER_CONTROL_RE = /[\u0000-\u001f\u007f]/
 // Percent-encoding takes up to three characters a byte, so no fit icon's address is longer.
 const MAX_DATA_URL_LENGTH = MAX_ICON_BYTES * 3 + 256
 const IMAGE_TYPE = /^image\/[a-z0-9.+-]+$/
@@ -63,24 +68,30 @@ export interface SiteIconsDeps {
   changed(event: SiteIconEvent): void
 }
 
-const PRIVATE_NETWORKS = new BlockList()
-PRIVATE_NETWORKS.addAddress('0.0.0.0')
-PRIVATE_NETWORKS.addSubnet('127.0.0.0', 8)
-PRIVATE_NETWORKS.addSubnet('10.0.0.0', 8)
-PRIVATE_NETWORKS.addSubnet('172.16.0.0', 12)
-PRIVATE_NETWORKS.addSubnet('192.168.0.0', 16)
-PRIVATE_NETWORKS.addSubnet('169.254.0.0', 16)
-PRIVATE_NETWORKS.addAddress('::', 'ipv6')
-PRIVATE_NETWORKS.addAddress('::1', 'ipv6')
-PRIVATE_NETWORKS.addSubnet('fc00::', 7, 'ipv6')
-PRIVATE_NETWORKS.addSubnet('fe80::', 10, 'ipv6')
-
 /** Whether a URL's host is this computer or on a private network, by its name or address. */
 function isPrivateHost(url: URL): boolean {
-  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (host === 'localhost' || host.endsWith('.localhost')) return true
-  if (isIPv4(host)) return PRIVATE_NETWORKS.check(host, 'ipv4')
-  return isIPv6(host) && PRIVATE_NETWORKS.check(host, 'ipv6')
+  return isPrivateNetworkHost(url.hostname)
+}
+
+/** Whether a favicon or redirect target URL is allowed for a non-local page (fail-closed). */
+function isPublicIconTarget(url: URL): boolean {
+  const { kind } = classifyHost(url.hostname)
+  return kind === 'public' || kind === 'hostname'
+}
+
+/** Resolves and validates a 3xx redirect `Location` header against the SSRF boundary. */
+function resolveRedirectUrl(
+  currentUrl: string,
+  location: string,
+  allowPrivate: boolean,
+): string | null {
+  const trimmed = location.trim()
+  if (trimmed.length === 0 || HEADER_CONTROL_RE.test(trimmed)) return null
+  const next = URL.parse(trimmed, currentUrl)
+  if (next === null) return null
+  if (next.protocol !== 'http:' && next.protocol !== 'https:') return null
+  if (!allowPrivate && !isPublicIconTarget(next)) return null
+  return next.href
 }
 
 /**
@@ -95,7 +106,7 @@ export function pickFavicon(favicons: readonly unknown[], pageUrl: string): stri
     const url = URL.parse(favicon)
     if (url?.protocol === 'data:') return favicon
     if (url?.protocol !== 'http:' && url?.protocol !== 'https:') continue
-    if (local || !isPrivateHost(url)) return favicon
+    if (local || isPublicIconTarget(url)) return favicon
   }
   return null
 }
@@ -384,7 +395,9 @@ export class SiteIcons {
     }
     const current = { source, controller: new AbortController() }
     loading.current = current
-    const icon = await this.fetchIcon(source, current.controller.signal)
+    const originUrl = URL.parse(origin)
+    const allowPrivate = originUrl !== null && isPrivateHost(originUrl)
+    const icon = await this.fetchIcon(source, current.controller.signal, allowPrivate)
     if (loading.current !== current) return
     loading.current = null
     this.keep(origin, source, icon)
@@ -412,7 +425,7 @@ export class SiteIcons {
     const failure = this.failed.get(source)
     if (failure && Date.now() - failure.at < retryDelay(failure.count)) return null
     const load = (async () => {
-      const icon = await this.fetchIcon(source, new AbortController().signal)
+      const icon = await this.fetchIcon(source, new AbortController().signal, false)
       if (this.generation !== gen) return null
       if (icon === null) {
         this.failed.set(source, { at: Date.now(), count: (failure?.count ?? 0) + 1 })
@@ -430,14 +443,46 @@ export class SiteIcons {
     }
   }
 
-  private async fetchIcon(url: string, signal: AbortSignal): Promise<string | null> {
+  private async fetchIcon(
+    url: string,
+    signal: AbortSignal,
+    allowPrivate: boolean,
+  ): Promise<string | null> {
+    const initial = URL.parse(url)
+    if (
+      initial === null ||
+      (initial.protocol !== 'http:' && initial.protocol !== 'https:') ||
+      (!allowPrivate && !isPublicIconTarget(initial))
+    ) {
+      return null
+    }
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])
+    let currentUrl = initial.href
+    const visited = new Set<string>([currentUrl])
     try {
-      const response = await this.deps.fetch(url, {
-        // A page names any address as its icon; cookies would make that a signed-in request.
-        credentials: 'omit',
-        cache: 'force-cache',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
-      })
+      let response: Response | null = null
+      for (let redirects = 0; ; redirects++) {
+        if (requestSignal.aborted) return null
+        // Handle 3xx hops manually so every redirect target is checked against the SSRF guard.
+        const hop = await this.deps.fetch(currentUrl, {
+          // A page names any address as its icon; cookies would make that a signed-in request.
+          credentials: 'omit',
+          cache: 'force-cache',
+          redirect: 'manual',
+          signal: requestSignal,
+        })
+        if (!REDIRECT_STATUSES.has(hop.status)) {
+          response = hop
+          break
+        }
+        const location = hop.headers.get('location')
+        void hop.body?.cancel()
+        if (redirects >= MAX_ICON_REDIRECTS || location === null) return null
+        const nextUrl = resolveRedirectUrl(currentUrl, location, allowPrivate)
+        if (nextUrl === null || visited.has(nextUrl)) return null
+        visited.add(nextUrl)
+        currentUrl = nextUrl
+      }
       const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
       if (!response.ok || !IMAGE_TYPE.test(type)) {
         void response.body?.cancel()
