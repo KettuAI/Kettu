@@ -312,7 +312,7 @@ function BotsSectionHeader({
 /**
  * 单主机视图下位于项目列表上方的 Bots 分区：支持折叠、对齐 Pinned 的悬停行尺寸菜单（含右键）及新建 Bot。
  */
-export function BotsGroup({
+export const BotsGroup = memo(function BotsGroup({
   hostId = null,
   away = false,
 }: {
@@ -343,15 +343,21 @@ export function BotsGroup({
       {open && <BotList hostId={hostId} away={away} />}
     </section>
   )
-}
+})
 
 /** A host's Bots under its heading in the all-hosts view, with no heading of their own. */
-export function HostBots({ hostId, away }: { hostId: string | null; away: boolean }) {
+export const HostBots = memo(function HostBots({
+  hostId,
+  away,
+}: {
+  hostId: string | null
+  away: boolean
+}) {
   const loaded = useBotsStore((s) => s.loaded)
   const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
   if (!loaded || botCount === 0) return null
   return <BotList hostId={hostId} away={away} />
-}
+})
 
 /** 单台电脑下的 Bot 列表，支持拖拽排序。 */
 function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
@@ -416,21 +422,20 @@ const BotRow = memo(function BotRow({
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
-  const activeSessionId = useViewStore((s) =>
-    !s.settings.open && s.main.kind === 'session' ? s.main.sessionId : null,
-  )
-  const viewingOwnWork = useSessionsStore((s) => {
-    if (!activeSessionId) return false
-    const active = s.byId[activeSessionId]
+  const currentByView = useViewStore((s) => {
+    if (s.settings.open) return false
+    if (s.main.kind === 'bot' || s.main.kind === 'bot-edit') return s.main.botId === bot.id
+    if (s.main.kind !== 'session') return false
+    const active = useSessionsStore.getState().byId[s.main.sessionId]
     return active?.origin === 'bot_work' && active.bot?.botId === bot.id
   })
-  const current =
-    useViewStore(
-      (s) =>
-        !s.settings.open &&
-        ((s.main.kind === 'bot' && s.main.botId === bot.id) ||
-          (s.main.kind === 'bot-edit' && s.main.botId === bot.id)),
-    ) || viewingOwnWork
+  const viewingOwnWork = useSessionsStore((s) => {
+    const view = useViewStore.getState()
+    if (view.settings.open || view.main.kind !== 'session') return false
+    const active = s.byId[view.main.sessionId]
+    return active?.origin === 'bot_work' && active.bot?.botId === bot.id
+  })
+  const current = currentByView || viewingOwnWork
   const viewing = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'bot' && s.main.botId === bot.id,
   )

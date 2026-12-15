@@ -82,6 +82,7 @@ import { sessionPullRequests } from './session-prs'
 import { WorktreeRowMark } from '@renderer/features/session/worktree/worktree-tag'
 import { PrBadge } from './pr-badge'
 import { SubagentBadge } from './subagent-badge'
+import { useIsSessionTabStop } from './tab-stop-store'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 
@@ -107,7 +108,7 @@ const BADGE_SUBAGENT = 4
 
 export const SessionRow = memo(function SessionRow({
   node,
-  tabStopId,
+  tabStopDisabled = false,
   showHost = false,
   context,
   contextIcon,
@@ -120,8 +121,8 @@ export const SessionRow = memo(function SessionRow({
   sortGroupKey,
 }: {
   node: SessionNode
-  /** The id of the list's one Tab stop, which the row it names takes. */
-  tabStopId: string | null
+  /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
+  tabStopDisabled?: boolean
   /** The row ends with its host's name, as in a list across the hosts. */
   showHost?: boolean
   /** 标题下方的次要上下文行（如活动视图中的项目、Bot 来源与主机信息）。 */
@@ -216,7 +217,7 @@ export const SessionRow = memo(function SessionRow({
           pane.view.sessionId === summary.id,
       ),
   )
-  const tabStop = tabStopId === summary.id
+  const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
   // A row picked alone shows it, though its menu still acts on it alone.
   const marked = useSessionSelection((s) => s.ids.includes(summary.id))
@@ -904,7 +905,7 @@ export const SessionRow = memo(function SessionRow({
               <SessionRow
                 key={child.summary.id}
                 node={child}
-                tabStopId={tabStopId}
+                tabStopDisabled={tabStopDisabled}
                 onOpen={onOpen}
                 indent={indent}
                 branch={i === children.length - 1 ? 'last' : 'middle'}
