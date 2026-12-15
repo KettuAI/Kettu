@@ -45,9 +45,9 @@ async function scrcpyServer() {
   console.log(`scrcpy-server: v${SCRCPY_VERSION} checked and saved`)
 }
 
-function build(helper) {
+function build(helper, destination = out) {
   const script = path.join(root, 'native', helper, 'build.mjs')
-  const result = spawnSync(process.execPath, [script, out], { stdio: 'inherit' })
+  const result = spawnSync(process.execPath, [script, destination], { stdio: 'inherit' })
   if (result.status !== 0) throw new Error(`${helper}: build failed`)
 }
 
@@ -68,4 +68,5 @@ try {
 if (process.platform === 'darwin') {
   build('ios-usb-capture')
   build('ios-device')
+  build('dock-tile-plugin', path.join(path.dirname(out), 'dock-tile'))
 }

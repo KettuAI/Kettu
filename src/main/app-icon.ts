@@ -3,11 +3,13 @@
 // without modifying signed application bundles on disk.
 
 import { existsSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import {
   app,
   nativeImage,
   shell,
+  systemPreferences,
   type AppDetailsOptions,
   type BrowserWindow,
   type NativeImage,
@@ -20,6 +22,92 @@ const log = createLogger('app-icon')
 
 // Must match appId in electron-builder.yml so Windows groups taskbar entries and notifications.
 export const APP_USER_MODEL_ID = 'sh.kettu.app'
+
+// State file and distributed notification shared with Contents/PlugIns/KettuDockTile.docktileplugin.
+export const MAC_DOCK_ICON_FILE = 'dock-icon.json'
+export const MAC_DOCK_ICON_CHANGED_NOTIFICATION = 'sh.kettu.app.dock-icon-changed'
+
+export interface MacDockIconState {
+  icon: AppIcon
+  themeIconPath: string | null
+}
+
+/** Serializes the persisted macOS Dock tile state read by KettuDockTile.docktileplugin. */
+export function serializeMacDockIconState(state: MacDockIconState): string {
+  return state.themeIconPath
+    ? `${JSON.stringify({ icon: state.icon, themeIconPath: state.themeIconPath })}\n`
+    : `${JSON.stringify({ icon: state.icon })}\n`
+}
+
+interface MacDockIconSyncHandle {
+  sync: (state: MacDockIconState) => void
+  flush: () => Promise<void>
+}
+
+function createMacDockIconSync(
+  filePath: string,
+  notify: () => void,
+  warn: (message: string) => void,
+): MacDockIconSyncHandle {
+  let pending: MacDockIconState | null = null
+  let inFlight: Promise<void> | null = null
+  let writeSeq = 0
+
+  const writeOne = async (state: MacDockIconState): Promise<void> => {
+    const payload = serializeMacDockIconState(state)
+    let existing: string | null = null
+    try {
+      existing = await readFile(filePath, 'utf8')
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') {
+        const message = error instanceof Error ? error.message : String(error)
+        warn(`Could not read macOS Dock icon state at ${filePath}: ${message}`)
+      }
+    }
+
+    const isDefault =
+      state.icon === DEFAULT_SETTINGS.appearance.appIcon && state.themeIconPath === null
+    if (existing === null && isDefault) return
+    if (existing === payload) return
+
+    const dir = dirname(filePath)
+    const tempPath = join(dir, `.${MAC_DOCK_ICON_FILE}.tmp.${process.pid}.${++writeSeq}`)
+    try {
+      await mkdir(dir, { recursive: true })
+      await writeFile(tempPath, payload, 'utf8')
+      await rename(tempPath, filePath)
+      notify()
+    } catch (error: unknown) {
+      await unlink(tempPath).catch(() => {})
+      const message = error instanceof Error ? error.message : String(error)
+      warn(`Could not persist macOS Dock icon state to ${filePath}: ${message}`)
+    }
+  }
+
+  const drain = async (): Promise<void> => {
+    while (pending !== null) {
+      const next = pending
+      pending = null
+      await writeOne(next)
+    }
+  }
+
+  return {
+    sync: (state) => {
+      pending = state
+      if (inFlight !== null) return
+      inFlight = drain().finally(() => {
+        inFlight = null
+      })
+    },
+    flush: async () => {
+      while (inFlight !== null) {
+        await inFlight
+      }
+    },
+  }
+}
 
 export interface AppIconPaths {
   isPackaged: boolean
@@ -261,6 +349,8 @@ export interface AppIconDeps {
   appName?: string
   execPath?: string
   syncWindowsShortcuts?: (icon: AppIcon, icoPath: string | null) => WindowsShortcutSyncResult
+  syncMacDockPlugin?: (state: MacDockIconState) => void
+  flushMacDockPlugin?: () => Promise<void>
   onWindowTaskbarChanged?: (window: WindowIconTarget) => void
   warn: (message: string) => void
 }
@@ -281,6 +371,7 @@ export class AppIconController {
   private themeIconCache: { path: string; image: NativeImage } | null = null
   private appliedState: { icon: AppIcon; themeIconPath: string | null } | null = null
   private lastSyncedShortcut: { icon: AppIcon; icoPath: string | null } | null = null
+  private lastSyncedMacDock: MacDockIconState | null = null
   private dockCustomized = false
   private pinnedAppId: string | null = null
   private readonly cache = new Map<string, NativeImage>()
@@ -347,6 +438,7 @@ export class AppIconController {
       if (themeImage) {
         this.deps.setDockIcon(themeImage)
         this.dockCustomized = true
+        this.syncMacDockPluginIfNeeded({ icon, themeIconPath: this.themeIconPath })
         return
       }
       if (icon === 'kettu' && this.deps.isPackaged) {
@@ -356,12 +448,14 @@ export class AppIconController {
           this.deps.setDockIcon(this.deps.createEmptyImage())
           this.dockCustomized = false
         }
+        this.syncMacDockPluginIfNeeded({ icon: 'kettu', themeIconPath: null })
         return
       }
       const loaded = this.loadWithFallback(icon)
       if (!loaded) return
       this.deps.setDockIcon(loaded.image)
       this.dockCustomized = loaded.icon !== 'kettu' || !this.deps.isPackaged
+      this.syncMacDockPluginIfNeeded({ icon: loaded.icon, themeIconPath: null })
       return
     }
 
@@ -421,6 +515,24 @@ export class AppIconController {
         this.deps.onWindowTaskbarChanged?.(window)
       }
     }
+  }
+
+  /** Waits for any in-flight macOS Dock tile state write to finish before quitting. */
+  flush(): Promise<void> {
+    return this.deps.flushMacDockPlugin?.() ?? Promise.resolve()
+  }
+
+  private syncMacDockPluginIfNeeded(state: MacDockIconState): void {
+    if (!this.deps.isPackaged || !this.deps.syncMacDockPlugin) return
+    if (
+      this.lastSyncedMacDock !== null &&
+      this.lastSyncedMacDock.icon === state.icon &&
+      this.lastSyncedMacDock.themeIconPath === state.themeIconPath
+    ) {
+      return
+    }
+    this.lastSyncedMacDock = state
+    this.deps.syncMacDockPlugin(state)
   }
 
   private syncWindowsShortcutsIfNeeded(effectiveIcon: AppIcon, icoPath: string | null): boolean {
@@ -572,6 +684,21 @@ export function initAppIcon<T extends WindowIconTarget>(
 ): AppIconController {
   const baseAppId = options?.appUserModelId ?? APP_USER_MODEL_ID
   const onWindowTaskbarChanged = options?.onWindowTaskbarChanged
+  const macDockSync =
+    process.platform === 'darwin' && app.isPackaged
+      ? createMacDockIconSync(
+          join(app.getPath('userData'), MAC_DOCK_ICON_FILE),
+          () => {
+            try {
+              systemPreferences.postNotification(MAC_DOCK_ICON_CHANGED_NOTIFICATION, {}, true)
+            } catch (error: unknown) {
+              const message = error instanceof Error ? error.message : String(error)
+              log.warn(`Could not notify macOS Dock tile plug-in: ${message}`)
+            }
+          },
+          (message) => log.warn(message),
+        )
+      : null
   controller = new AppIconController({
     platform: process.platform,
     isPackaged: app.isPackaged,
@@ -585,6 +712,8 @@ export function initAppIcon<T extends WindowIconTarget>(
     appUserModelId: baseAppId,
     appName: app.name,
     execPath: process.execPath,
+    syncMacDockPlugin: macDockSync ? (state) => macDockSync.sync(state) : undefined,
+    flushMacDockPlugin: macDockSync ? () => macDockSync.flush() : undefined,
     syncWindowsShortcuts: (icon, icoPath) =>
       syncWindowsShortcuts(icon, icoPath, {
         execPath: process.execPath,
@@ -624,4 +753,8 @@ export function currentWindowIcon(): NativeImage | null {
 
 export function applyWindowAppIcon(window: WindowIconTarget): void {
   controller?.applyToWindow(window)
+}
+
+export function flushAppIconSync(): Promise<void> {
+  return controller?.flush() ?? Promise.resolve()
 }
