@@ -186,7 +186,9 @@ export interface WorkflowProblem {
 // The library.
 
 /** How a workflow came into the user's library. */
-export type WorkflowSource = 'github' | 'file' | 'agent' | 'user' | 'community' | 'plugin'
+export const WORKFLOW_SOURCES = ['github', 'file', 'agent', 'user', 'community', 'plugin'] as const
+
+export type WorkflowSource = (typeof WORKFLOW_SOURCES)[number]
 
 export type WorkflowOrigin =
   | { kind: 'github'; url: string } // the file's page or raw URL as given
