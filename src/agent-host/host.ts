@@ -1203,12 +1203,20 @@ export class AgentHost {
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
     }),
-    onStatus: (statuses) => {
+    onStatus: (statuses, dropped = []) => {
+      const active = new Set<string>()
       for (const st of statuses) {
-        if (st.state !== 'active') {
+        if (st.state === 'active') {
+          active.add(st.id)
+        } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
         }
+      }
+      for (const id of dropped) {
+        if (active.has(id)) continue
+        this.pluginWebSockets.closeAll(id)
+        this.pluginFiles.clear(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.

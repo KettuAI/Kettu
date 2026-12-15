@@ -63,9 +63,12 @@ export class PluginManager {
     const entry = this.entry(plugin.id)
     if (entry.disabled) throw this.disabledError()
     if (entry.environment) return
-    entry.loading ??= this.load(plugin, entry).finally(() => {
-      entry.loading = null
-    })
+    if (!entry.loading) {
+      const loading = this.load(plugin, entry).finally(() => {
+        if (entry.loading === loading) entry.loading = null
+      })
+      entry.loading = loading
+    }
     await entry.loading
   }
 
@@ -166,6 +169,7 @@ export class PluginManager {
 
   private unload(entry: Entry): void {
     entry.generation++
+    entry.loading = null
     entry.environment?.dispose()
     entry.environment = null
   }
