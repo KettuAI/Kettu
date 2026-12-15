@@ -128,7 +128,7 @@ export function FileTabBar({
   const requestClose = useCallback(
     (tab: FileDocTab) => {
       const open = useFilesStore.getState().open[projectPath]?.find((f) => f.path === tab.id)
-      if (open?.dirty && !open.changedOnDisk && !open.agent) {
+      if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
         void autoSaveFile(projectPath, tab.id).then((saved) => {
           if (saved) closeFileTab(panel, projectPath, tab.id)
           else if (!asksBeforeClose(panel, projectPath, tab.id)) {
@@ -146,18 +146,23 @@ export function FileTabBar({
 
   const closeBatch = useCallback(
     (targets: readonly FileDocTab[]) => {
-      const dirtyPaths = new Set(
-        (useFilesStore.getState().open[projectPath] ?? [])
-          .filter((f) => f.dirty && f.changedOnDisk)
-          .map((f) => f.path),
+      const openByPath = new Map(
+        (useFilesStore.getState().open[projectPath] ?? []).map((f) => [f.path, f]),
       )
-      const closable = targets.filter((tab) => !dirtyPaths.has(tab.id))
-      for (const tab of closable) void autoSaveFile(projectPath, tab.id)
-      closeFileTabs(
-        panel,
-        projectPath,
-        closable.map((tab) => tab.id),
-      )
+      const immediate: string[] = []
+      const pendingSave: FileDocTab[] = []
+      for (const tab of targets) {
+        const open = openByPath.get(tab.id)
+        if (open?.dirty && open.changedOnDisk) continue
+        if ((open?.dirty || open?.saving) && !open.agent) pendingSave.push(tab)
+        else immediate.push(tab.id)
+      }
+      if (immediate.length > 0) closeFileTabs(panel, projectPath, immediate)
+      for (const tab of pendingSave) {
+        void autoSaveFile(projectPath, tab.id).then((saved) => {
+          if (saved) closeFileTab(panel, projectPath, tab.id)
+        })
+      }
     },
     [panel, projectPath],
   )

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ManagedSshServer, SshVaultSnapshot } from '@shared/ssh-vault'
+import { SshExecAbortedError } from './client-pool'
 import {
   SSH_EXEC,
   SSH_REQUEST_ACCESS,
@@ -8,6 +9,19 @@ import {
   type SshAccessAnswer,
   type SshExecAnswer,
 } from './tools'
+
+const STANDARD_SERVER: ManagedSshServer = {
+  id: 'std-1',
+  alias: 'stage-web-01',
+  host: '10.0.0.11',
+  port: 22,
+  username: 'ops',
+  groups: ['stage'],
+  tier: 'standard',
+  note: '',
+  hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:stage', verifiedAt: 1 },
+  updatedAt: 1,
+}
 
 const PROD_SERVER: ManagedSshServer = {
   id: 'prod-1',
@@ -24,7 +38,7 @@ const PROD_SERVER: ManagedSshServer = {
 
 const VAULT: SshVaultSnapshot = {
   enabled: true,
-  servers: [PROD_SERVER],
+  servers: [PROD_SERVER, STANDARD_SERVER],
   credentials: [],
   plainTextSecrets: false,
 }
@@ -302,6 +316,299 @@ describe('SshTools approval wait and late-answer contract', () => {
     await vi.waitFor(() => expect(h.told).toHaveLength(1))
     expect(h.tools.leases.hasAccess('s-access', [PROD_SERVER.id], 'exec')).toBe(true)
     expect(h.told[0]!.text).toContain('Granted exec SSH access')
+    h.tools.disconnectAll()
+  })
+
+  it('keeps an approved long-running ssh_exec alive past abortTurn, reports running_in_background, and honors timeoutSec > 60s', async () => {
+    vi.useFakeTimers()
+    const h = createHarness({ waitMs: 20_000 })
+    const caller = { sessionId: 's-long' } as never
+    h.tools.leases.grant({
+      sessionId: 's-long',
+      agentName: 'agy',
+      servers: [PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Host',
+    })
+
+    let observedSignal: AbortSignal | undefined
+    let observedTimeoutSec: number | undefined
+    let observedSurviveTurnEnd: boolean | undefined
+    let finishRemote: (() => void) | null = null
+    h.execSpy.mockImplementation((req) => {
+      observedSignal = req.signal
+      observedTimeoutSec = req.timeoutSec
+      observedSurviveTurnEnd = req.surviveTurnEnd
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          resolve({
+            exitCode: 0,
+            stdout: 'apt-get install completed\n',
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            remoteStarted: true,
+            durationMs: 120_000,
+          })
+        }, 120_000)
+        req.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer)
+            reject(new SshExecAbortedError({ remoteStarted: true, alias: req.server.alias }))
+          },
+          { once: true },
+        )
+        finishRemote = () => {
+          clearTimeout(timer)
+          resolve({
+            exitCode: 0,
+            stdout: 'apt-get install completed\n',
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            remoteStarted: true,
+            durationMs: 120_000,
+          })
+        }
+      })
+    })
+    const disconnectSpy = vi.spyOn(h.tools.pool, 'disconnectSession')
+
+    // T=0s: initial call opens approval card and returns pending at 20s.
+    const call1 = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'apt-get install -y nginx', timeoutSec: 300 },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(20_000)
+    const pending = await call1
+    expect(pending.structuredContent).toMatchObject({ status: 'pending', executed: false })
+
+    // T=20s: agent retries while user clicks Allow at T=25s; command starts running for 120s.
+    const call2 = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'apt-get install -y nginx', timeoutSec: 300 },
+      caller,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    h.answerExec({ decision: 'run', canary: false })
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    // T=40s: waitMs elapses while remote command is actively running -> reports running_in_background.
+    const running = await call2
+    expect(running.isError).toBeUndefined()
+    expect(running.structuredContent).toMatchObject({
+      status: 'running_in_background',
+      approved: true,
+      executed: true,
+      running: true,
+      remoteStarted: true,
+      timeoutSec: 300,
+      actionRequired: 'retry_same_args',
+    })
+    expect((running.content[0] as { text: string }).text).toContain('currently running')
+    expect((running.content[0] as { text: string }).text).toContain('do NOT start a duplicate')
+    expect(observedTimeoutSec).toBe(300)
+    expect(observedSurviveTurnEnd).toBe(true)
+
+    // T=42s and T=80s: agent ends turns while approved command is still running -> NOT aborted!
+    h.tools.abortTurn('s-long')
+    expect(disconnectSpy).toHaveBeenCalledWith('s-long', { keepHeld: true })
+    expect(observedSignal?.aborted).toBe(false)
+    expect(h.told).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(40_000)
+    h.tools.abortTurn('s-long')
+    expect(observedSignal?.aborted).toBe(false)
+    expect(h.told).toEqual([])
+
+    // T=145s (120s after approval, well past 60s and within timeoutSec: 300): command completes.
+    await vi.advanceTimersByTimeAsync(65_000)
+    await vi.waitFor(() => expect(h.told).toHaveLength(1))
+    expect(h.told[0]!.text).toContain('1/1 succeeded')
+    expect(h.told[0]!.text).toContain('apt-get install completed')
+    expect(h.told[0]!.text).not.toContain('Cancelled')
+    expect(finishRemote).not.toBeNull()
+    h.tools.disconnectAll()
+  })
+
+  it('distinguishes denied, pre-launch cancelled, timed_out, aborted_after_launch, and disconnected_after_launch', async () => {
+    const h = createHarness({ waitMs: 500 })
+    const caller = { sessionId: 's-states' } as never
+    h.tools.leases.grant({
+      sessionId: 's-states',
+      agentName: 'agy',
+      servers: [PROD_SERVER, STANDARD_SERVER],
+      level: 'exec',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Host',
+    })
+
+    // 1. User denial -> denied, executed: false, remoteStarted: false.
+    const denyCall = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'systemctl restart nginx' },
+      caller,
+    )
+    await vi.waitFor(() => expect(h.execAsks).toHaveLength(1))
+    h.answerExec({ decision: 'deny' })
+    const denied = await denyCall
+    expect(denied.isError).toBe(true)
+    expect(denied.structuredContent).toMatchObject({
+      status: 'denied',
+      executed: false,
+      remoteStarted: false,
+      maybeStillRunning: false,
+    })
+
+    // 2. Pre-launch cancellation -> cancelled, remoteStarted: false, maybeStillRunning: false.
+    let preCancelStarted!: () => void
+    const preCancelReady = new Promise<void>((resolve) => {
+      preCancelStarted = resolve
+    })
+    h.execSpy.mockImplementationOnce(
+      (req) =>
+        new Promise((_resolve, reject) => {
+          preCancelStarted()
+          req.signal?.addEventListener(
+            'abort',
+            () => reject(new SshExecAbortedError({ remoteStarted: false })),
+            { once: true },
+          )
+        }),
+    )
+    const preCancelCall = h.tools.call(
+      SSH_EXEC,
+      { servers: ['stage-web-01'], command: 'echo hi', timeoutSec: 120 },
+      caller,
+    )
+    await preCancelReady
+    h.tools.abortTurn('s-states')
+    const preCancelled = await preCancelCall
+    expect(preCancelled.structuredContent).toMatchObject({
+      status: 'cancelled',
+      remoteStarted: false,
+      maybeStillRunning: false,
+    })
+    expect((preCancelled.content[0] as { text: string }).text).toContain(
+      'Cancelled before remote execution',
+    )
+
+    // 3. Execution timeout -> timed_out, remoteStarted: true, maybeStillRunning: true.
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: null,
+      stdout: 'Reading package lists...\n',
+      stderr: '',
+      truncated: false,
+      timedOut: true,
+      remoteStarted: true,
+      durationMs: 300_000,
+    })
+    const timedOutCall = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'apt-get upgrade -y', timeoutSec: 300 },
+      caller,
+    )
+    await vi.waitFor(() => expect(h.execAsks).toHaveLength(2))
+    h.answerExec({ decision: 'run', canary: false })
+    const timedOut = await timedOutCall
+    expect(timedOut.structuredContent).toMatchObject({
+      status: 'timed_out',
+      remoteStarted: true,
+      maybeStillRunning: true,
+      timedOut: 1,
+    })
+    expect((timedOut.content[0] as { text: string }).text).toContain('Timed out after 300s')
+    expect((timedOut.content[0] as { text: string }).text).toContain('may still be running')
+    const timedOutSettled = h.execUpdates.at(-1)?.changes.outcome as {
+      kind?: string
+      nodes?: { status: string; error?: string }[]
+    }
+    expect(timedOutSettled.kind).toBe('done')
+    expect(timedOutSettled.nodes?.[0]?.status).toBe('timeout')
+    expect(timedOutSettled.nodes?.[0]?.error).toContain('may still be running')
+
+    // 4. Post-launch abort -> aborted_after_launch (NOT cancelled!), preserves partial stdout.
+    let postAbortStarted!: () => void
+    const postAbortReady = new Promise<void>((resolve) => {
+      postAbortStarted = resolve
+    })
+    h.execSpy.mockImplementationOnce(
+      (req) =>
+        new Promise((_resolve, reject) => {
+          postAbortStarted()
+          req.signal?.addEventListener(
+            'abort',
+            () =>
+              reject(
+                new SshExecAbortedError({
+                  remoteStarted: true,
+                  alias: req.server.alias,
+                  stdout: 'Setting up nginx...\n',
+                  stderr: '',
+                  durationMs: 42_000,
+                }),
+              ),
+            { once: true },
+          )
+        }),
+    )
+    const postAbortCall = h.tools.call(
+      SSH_EXEC,
+      { servers: ['stage-web-01'], command: 'sleep 120', timeoutSec: 300 },
+      caller,
+    )
+    await postAbortReady
+    h.tools.abortTurn('s-states')
+    const postAborted = await postAbortCall
+    expect(postAborted.structuredContent).toMatchObject({
+      status: 'aborted_after_launch',
+      remoteStarted: true,
+      maybeStillRunning: true,
+      abortedAfterLaunch: 1,
+    })
+    expect((postAborted.content[0] as { text: string }).text).toContain('may still be running')
+    expect((postAborted.content[0] as { text: string }).text).not.toMatch(/^Cancelled:/i)
+    const abortedResults = (
+      postAborted.structuredContent as { results: { stdout?: string; status: string }[] }
+    ).results
+    expect(abortedResults[0]?.stdout).toBe('Setting up nginx...\n')
+    expect(abortedResults[0]?.status).toBe('failed')
+
+    // 5. Mid-command channel drop -> disconnected_after_launch, preserves partial stdout.
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: null,
+      stdout: 'Unpacking package...\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      remoteStarted: true,
+      disconnectedAfterLaunch: true,
+      durationMs: 18_000,
+    })
+    const droppedCall = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01'], command: 'dpkg --configure -a', timeoutSec: 300 },
+      caller,
+    )
+    await vi.waitFor(() => expect(h.execAsks).toHaveLength(3))
+    h.answerExec({ decision: 'run', canary: false })
+    const dropped = await droppedCall
+    expect(dropped.structuredContent).toMatchObject({
+      status: 'disconnected_after_launch',
+      remoteStarted: true,
+      maybeStillRunning: true,
+      disconnectedAfterLaunch: 1,
+    })
+    expect((dropped.content[0] as { text: string }).text).toContain('may still be running')
+    const droppedResults = (
+      dropped.structuredContent as { results: { stdout?: string; error?: string }[] }
+    ).results
+    expect(droppedResults[0]?.stdout).toBe('Unpacking package...\n')
+    expect(droppedResults[0]?.error).toContain('may still be running')
+
     h.tools.disconnectAll()
   })
 })

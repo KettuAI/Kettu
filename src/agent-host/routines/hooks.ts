@@ -59,6 +59,8 @@ export interface RoutineSessionStart {
   worktreeText?: string
   /** The Bot the run works for, so it gets the Bot's memory and grants. */
   bot?: BotSessionRef
+  /** Aborted if the routine run is cancelled, timed out, or deleted before its first prompt runs. */
+  signal?: AbortSignal
 }
 
 /** What the routines manager needs of the sessions manager. */

@@ -2990,7 +2990,8 @@ export class ClaudeConnection implements AgentConnection {
     input: Record<string, unknown>,
     permission: ToolPermissionContext,
   ): Promise<PermissionResult> {
-    if (toolName === 'AskUserQuestion') return this.askQuestions(session, target, input, permission)
+    if (toolName === 'AskUserQuestion')
+      return this.askQuestions(session, target, targetId, input, permission)
     const plan = toolName === 'ExitPlanMode'
     const options = permissionOptions(
       toolName,
@@ -3065,6 +3066,7 @@ export class ClaudeConnection implements AgentConnection {
   private async askQuestions(
     session: Session,
     target: SessionTarget,
+    targetId: string,
     input: Record<string, unknown>,
     permission: ToolPermissionContext,
   ): Promise<PermissionResult> {
@@ -3073,7 +3075,7 @@ export class ClaudeConnection implements AgentConnection {
     if (!questions) return { behavior: 'deny', message: QUESTION_UNREADABLE, toolUseID }
     const block = { type: 'tool_use' as const, id: toolUseID, name: 'AskUserQuestion', input }
     const ctx = target.context()
-    const output = session.mapper.permissionTool(ctx, block, session.id)
+    const output = session.mapper.permissionTool(ctx, block, targetId)
     const entryId = toolEntryId(ctx, toolUseID)
     let answer: PermissionAnswer
     try {

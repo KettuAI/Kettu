@@ -1005,7 +1005,7 @@ export function SurfaceTabs({
             const open = useFilesStore
               .getState()
               .open[projectPath]?.find((f) => f.path === activeFile.id)
-            if (open?.dirty && !open.changedOnDisk && !open.agent) {
+            if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
               void autoSaveFile(projectPath, activeFile.id).then((saved) => {
                 if (saved) closeFileTab(panel, projectPath, activeFile.id)
                 else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {

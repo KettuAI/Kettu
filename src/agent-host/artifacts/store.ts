@@ -197,6 +197,8 @@ export class ArtifactStore {
   /** The canvas documents clients are working on, with their changes not yet in a version. */
   readonly canvases: LiveCanvases
   private readonly compared = new Map<string, Promise<ArtifactChanges | null>>()
+  /** Highest version notified per artifact so delayed post-write work never sends older versions. */
+  private readonly notifiedVersion = new Map<string, number>()
   private currentAccountId: string | null
 
   constructor(private readonly deps: ArtifactStoreDeps) {
@@ -223,6 +225,7 @@ export class ArtifactStore {
     if (accountId === this.currentAccountId) return
     this.currentAccountId = accountId
     this.compared.clear()
+    this.notifiedVersion.clear()
     const watched = [...this.watches.keys()]
     this.watches.clear()
     this.views.clear()
@@ -583,6 +586,9 @@ export class ArtifactStore {
 
   private versioned(id: string, version: number): void {
     this.deps.changed()
+    const highest = this.notifiedVersion.get(id) ?? 0
+    if (version <= highest) return
+    this.notifiedVersion.set(id, version)
     const ports = this.watches.get(id)
     if (ports) this.deps.version(ports.keys(), id, version)
     this.canvases.versioned(id)
@@ -624,12 +630,14 @@ export class ArtifactStore {
     id: string,
     { project }: Reach = {},
   ): Promise<{ deletedAt: number; purgeAt: number }> {
-    const { deletedAt, changed } = await this.call('delete', {
-      id,
-      project: project ?? null,
-      accountId: this.currentAccountId,
-      at: this.now(),
-    })
+    const { deletedAt, changed } = await this.canvases.beforeDelete(id, project, () =>
+      this.call('delete', {
+        id,
+        project: project ?? null,
+        accountId: this.currentAccountId,
+        at: this.now(),
+      }),
+    )
     if (changed) this.deps.changed()
     return { deletedAt, purgeAt: deletedAt + ARTIFACT_KEEP_DELETED_MS }
   }
@@ -643,7 +651,20 @@ export class ArtifactStore {
   /** Removes an artifact in Recently deleted for good; the user's alone. */
   async erase(id: string): Promise<void> {
     await this.call('erase', { id, accountId: this.currentAccountId })
+    this.notifiedVersion.delete(id)
+    await this.canvases.discard(id)
     this.deps.changed()
+  }
+
+  /** Refuses a write to an artifact that is in Recently deleted. */
+  refuseDeleted(found: FoundVersion): void {
+    if (found.artifact.deletedAt === null) return
+    throw new ArtifactError(
+      'deleted',
+      t('artifacts.deleted', { id: found.artifact.id }),
+      { version: found.artifact.head, deleted: true },
+      tEnglish('artifacts.deleted', { id: found.artifact.id }),
+    )
   }
 
   // Comments.
@@ -860,14 +881,7 @@ export class ArtifactStore {
     change: ElementChange
   }): Promise<{ version: number }> {
     const found = await this.get(input.id)
-    if (found.artifact.deletedAt !== null) {
-      throw new ArtifactError(
-        'deleted',
-        t('artifacts.deleted', { id: input.id }),
-        { version: found.artifact.head, deleted: true },
-        tEnglish('artifacts.deleted', { id: input.id }),
-      )
-    }
+    this.refuseDeleted(found)
     // The latest version's file: the write lands there unless the file changed since the base.
     const file = found.files.find((f) => f.path === input.path)
     if (!file || !isHtmlPath(file.path)) {
@@ -923,14 +937,7 @@ export class ArtifactStore {
     values: Record<string, ParamValue>
   }): Promise<{ version: number }> {
     const found = await this.get(input.id)
-    if (found.artifact.deletedAt !== null) {
-      throw new ArtifactError(
-        'deleted',
-        t('artifacts.deleted', { id: input.id }),
-        { version: found.artifact.head, deleted: true },
-        tEnglish('artifacts.deleted', { id: input.id }),
-      )
-    }
+    this.refuseDeleted(found)
     const file = found.files.find((f) => f.path === input.path)
     if (!file || !isHtmlPath(file.path)) {
       throw new HostError(

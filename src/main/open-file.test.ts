@@ -239,4 +239,76 @@ describe('openLocalFile', () => {
       }),
     ).rejects.toThrow(/schema\.sql.*Launch Services failed/)
   })
+
+  it('normalizes legacy /C:/... and /C%3A/... Windows paths while still rejecting executables, NULs, and file URIs', async () => {
+    const opened: string[] = []
+    const statFn = vi.fn(async () => ({
+      isFile: () => true,
+      isDirectory: () => false,
+      mode: 0o666,
+    }))
+    const realpathFn = vi.fn(async (p: string) => p)
+    const openPathFn = vi.fn(async (p: string) => {
+      opened.push(p)
+      return ''
+    })
+
+    await openLocalFile('/C:/Users/Administrator/.gemini/rules/AGENTS.md', {
+      platform: 'win32',
+      stat: statFn,
+      realpath: realpathFn,
+      openPath: openPathFn,
+    })
+    await openLocalFile('/c%3A/Users/Administrator/My%20Docs/notes.md', {
+      platform: 'win32',
+      stat: statFn,
+      realpath: realpathFn,
+      openPath: openPathFn,
+    })
+
+    expect(opened).toEqual([
+      'C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md',
+      'C:\\Users\\Administrator\\My Docs\\notes.md',
+    ])
+
+    openPathFn.mockClear()
+    await expect(
+      openLocalFile('/C:/Work/index.js', {
+        platform: 'win32',
+        stat: statFn,
+        realpath: realpathFn,
+        openPath: openPathFn,
+      }),
+    ).rejects.toThrow(/executable/i)
+    await expect(
+      openLocalFile('/C:/Work/bad%00.md', {
+        platform: 'win32',
+        stat: statFn,
+        realpath: realpathFn,
+        openPath: openPathFn,
+      }),
+    ).rejects.toThrow(/NUL/i)
+    await expect(
+      openLocalFile('file:///C:/Users/Administrator/AGENTS.md', {
+        platform: 'win32',
+        stat: statFn,
+        realpath: realpathFn,
+        openPath: openPathFn,
+      }),
+    ).rejects.toThrow(/local absolute path/i)
+    expect(openPathFn).not.toHaveBeenCalled()
+
+    // POSIX platforms must not rewrite leading-slash paths.
+    const posixOpened: string[] = []
+    await openLocalFile('/C:/literal/posix.md', {
+      platform: 'darwin',
+      stat: async () => ({ isFile: () => true, isDirectory: () => false, mode: 0o644 }),
+      realpath: async (p) => p,
+      openPath: async (p) => {
+        posixOpened.push(p)
+        return ''
+      },
+    })
+    expect(posixOpened).toEqual(['/C:/literal/posix.md'])
+  })
 })

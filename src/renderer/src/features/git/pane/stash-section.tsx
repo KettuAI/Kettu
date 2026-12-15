@@ -135,6 +135,7 @@ export function StashSection({
       await runStep(projectPath, {
         kind: kind === 'apply' ? 'stashApply' : 'stashPop',
         ref: entry.ref,
+        oid: entry.oid,
       })
       stashes.refresh()
     } finally {

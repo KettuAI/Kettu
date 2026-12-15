@@ -10,11 +10,14 @@ import {
   type HarnessId,
 } from '@shared/agents'
 import type { Bot, BotAvatar } from '@shared/bots'
-import type {
-  HostSyncInstalledPlugin,
-  HostSyncMemoryEntry,
-  HostSyncProjectMetaItem,
-  SyncUnavailableScope,
+import {
+  disambiguatedPortableProjectKey,
+  normalizePortableProjectLabel,
+  normalizePortableRepoId,
+  type HostSyncInstalledPlugin,
+  type HostSyncMemoryEntry,
+  type HostSyncProjectMetaItem,
+  type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import {
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
@@ -1838,16 +1841,74 @@ export function exportPortableWorkspace(
     }
   }
 
+  // Detect projectKey collisions across distinct projects (e.g. direct export callers without
+  // AgentHostSyncBridge disambiguation) so sibling projects never overwrite each other.
+  const projectDiscriminatorsByKey = new Map<string, Set<string>>()
+  const discriminatorOfProjectEntry = (entry: {
+    repoId?: string | null
+    projectName?: string | null
+    name?: string | null
+  }): string | null => {
+    const repoId = entry.repoId ? normalizePortableRepoId(entry.repoId) : null
+    if (repoId) return `repo:${repoId}`
+    const normalizedName = normalizePortableProjectLabel(entry.projectName ?? entry.name ?? '')
+    return normalizedName ? `name:${normalizedName}` : null
+  }
+  const registerProjectKeyDiscriminator = (rawKey: string, disc: string | null): void => {
+    if (!disc) return
+    let set = projectDiscriminatorsByKey.get(rawKey)
+    if (!set) {
+      set = new Set<string>()
+      projectDiscriminatorsByKey.set(rawKey, set)
+    }
+    set.add(disc)
+  }
+  for (const entry of input.memories ?? []) {
+    if (!entry || entry.layer !== 'project' || typeof entry.id !== 'string' || !entry.id.trim()) {
+      continue
+    }
+    registerProjectKeyDiscriminator(
+      entry.projectKey || 'default',
+      discriminatorOfProjectEntry(entry),
+    )
+  }
+  for (const meta of input.tasksBoard ?? []) {
+    if (!meta.key) continue
+    registerProjectKeyDiscriminator(meta.key, discriminatorOfProjectEntry(meta))
+  }
+  const collidingProjectKeys = new Set<string>()
+  for (const [key, discs] of projectDiscriminatorsByKey) {
+    if (discs.size > 1) collidingProjectKeys.add(key)
+  }
+  const resolveExportedProjectKey = (
+    rawKey: string,
+    folderName: string | null | undefined,
+    disc: string | null,
+  ): string => {
+    if (!collidingProjectKeys.has(rawKey) || !disc) return rawKey
+    return disambiguatedPortableProjectKey(folderName || rawKey, disc) || rawKey
+  }
+
   // 9. memory 域（Global / Project / Bot 三层跨机记忆）
   const memory: Record<string, PortableMemoryItem> = {}
   for (const entry of input.memories ?? []) {
     if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) continue
+    if (entry.layer === 'project') {
+      const rawKey = entry.projectKey || 'default'
+      const resolvedKey = resolveExportedProjectKey(
+        rawKey,
+        entry.folderName,
+        discriminatorOfProjectEntry(entry),
+      )
+      const cloned = cloneJson(entry)
+      if (resolvedKey !== rawKey) cloned.projectKey = resolvedKey
+      memory[`project:${resolvedKey}:${entry.id}`] = cloned
+      continue
+    }
     const itemId =
       entry.layer === 'global'
         ? `global:${entry.id}`
-        : entry.layer === 'project'
-          ? `project:${entry.projectKey || 'default'}:${entry.id}`
-          : `bot:${entry.botId || 'default'}:${entry.id}`
+        : `bot:${entry.botId || 'default'}:${entry.id}`
     memory[itemId] = cloneJson(entry)
   }
 
@@ -1962,7 +2023,14 @@ export function exportPortableWorkspace(
   const tasksBoard: Record<string, PortableTasksBoardItem> = {}
   for (const meta of input.tasksBoard ?? []) {
     if (!meta.key) continue
-    tasksBoard[`project:${meta.key}`] = cloneJson(meta)
+    const resolvedKey = resolveExportedProjectKey(
+      meta.key,
+      meta.folderName,
+      discriminatorOfProjectEntry(meta),
+    )
+    const cloned = cloneJson(meta)
+    if (resolvedKey !== meta.key) cloned.key = resolvedKey
+    tasksBoard[`project:${resolvedKey}`] = cloned
   }
 
   // 13. client-prefs 域（跨端轻量 UI 偏好，供 Web/移动端单对象快速解密读取）

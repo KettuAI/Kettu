@@ -244,7 +244,7 @@ export class HostedAccount {
       if (!token || !this.stored) return this.status()
       try {
         const me = await this.api.me(token)
-        if (this.stored) await this.keep(this.stored.refreshToken, me)
+        if (this.stored) await this.updateProfile(me)
         return this.status()
       } catch (error) {
         // An access token the service no longer takes, as once the client was signed out from the
@@ -271,10 +271,10 @@ export class HostedAccount {
 
   private async ensureAccessToken(refused: string | null): Promise<string | null> {
     if (!this.stored) return null
-    if (this.access && this.access.token !== refused && this.access.expiresAt > this.now()) {
-      return this.access.token
-    }
     if (!this.refreshing) {
+      if (this.access && this.access.token !== refused && this.access.expiresAt > this.now()) {
+        return this.access.token
+      }
       const run = (async () => {
         try {
           return await this.refresh(refused)
@@ -357,24 +357,48 @@ export class HostedAccount {
       }
       const abort = new AbortController()
       this.refreshBackoffAbort = abort
-      let tokens: TokenSet
+      let latest = kept
+      let tokens: TokenSet | null
       try {
-        tokens = await retryRefresh(() => this.api.refresh(WEB_CLIENT, kept.refreshToken), {
-          delaysMs: this.options.refreshRetryDelaysMs,
-          windowMs: this.options.refreshRetryWindowMs,
-          now: this.now,
-          signal: abort.signal,
-        })
+        tokens = await retryRefresh(
+          async () => {
+            const current = await this.read()
+            if (!current) return null
+            latest = current
+            return this.api.refresh(WEB_CLIENT, current.refreshToken)
+          },
+          {
+            delaysMs: this.options.refreshRetryDelaysMs,
+            windowMs: this.options.refreshRetryWindowMs,
+            now: this.now,
+            signal: abort.signal,
+          },
+        )
       } finally {
         if (this.refreshBackoffAbort === abort) this.refreshBackoffAbort = null
       }
+      if (!tokens) {
+        this.stored = null
+        this.access = null
+        this.emit()
+        return null
+      }
       // Persist the rotated refresh token to storage before updating in-memory access state or
       // releasing the lock, so concurrent callers and reloads never reuse the old refresh token.
-      const next: Stored = { ...kept, refreshToken: tokens.refreshToken }
+      const next: Stored = { ...latest, refreshToken: tokens.refreshToken }
       await this.env.record.put(next)
       this.stored = next
       this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
       return tokens.accessToken
+    })
+  }
+
+  /** Persists fresh `/api/v1/me` profile fields while preserving any refresh token rotated by another tab. */
+  private async updateProfile(me: Me): Promise<void> {
+    await this.env.lock(async () => {
+      const kept = await this.read()
+      if (!kept || !this.stored || kept.profile.id !== me.account.id) return
+      await this.keep(kept.refreshToken, me)
     })
   }
 

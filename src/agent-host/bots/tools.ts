@@ -67,6 +67,7 @@ import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
+import { resolveBotAgentSwitchSelection } from './agent-switch'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
 
 export const LIST_BOTS = 'list_bots'
@@ -261,7 +262,10 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     type: 'string',
     description:
       'Agent id from list_agents for the Bot main conversation. Any enabled agent with MCP ' +
-      'support is allowed; defaults to the calling session agent on create.',
+      'support is allowed; defaults to the calling session agent on create. On update, switching ' +
+      'between accounts on the same harness preserves compatible model and effort unless ' +
+      'explicitly overridden (pass null to clear); switching harnesses or to an incompatible ' +
+      'model/effort resets omitted fields to default.',
   },
   model: {
     type: ['string', 'null'],
@@ -810,6 +814,11 @@ export interface BotToolsDeps {
   checkCreate?(draft: BotDraft): Promise<void>
   /** Throws what `update` would refuse, so no card asks for a change that cannot be made. */
   checkUpdate?(botId: string, changes: BotChanges): Promise<void>
+  /** Resolves effective model and effort when proposing an agent switch on a Bot. */
+  resolveAgentSwitch?(
+    current: Pick<BotView, 'agentId' | 'model' | 'effort'>,
+    changes: Pick<BotChanges, 'agentId' | 'model' | 'effort'>,
+  ): { model: string | null; effort: string | null }
   delete(botId: string): Promise<void>
   inspectTargetAccess?(params: {
     botId: string
@@ -1046,6 +1055,22 @@ function legacyCardFields(
         ? { level: 'read', web: true }
         : scopeOfLevel(high === 'full' ? 'commands' : high),
   }
+}
+
+function agentSwitchResetNote(
+  existing: Pick<BotView, 'model' | 'effort'>,
+  changes: Pick<BotChanges, 'agentId' | 'model' | 'effort'>,
+  updated: Pick<BotView, 'model' | 'effort'>,
+): string {
+  if (changes.agentId === undefined) return ''
+  const resets: string[] = []
+  if (changes.model === undefined && existing.model !== null && updated.model === null) {
+    resets.push('model -> default')
+  }
+  if (changes.effort === undefined && existing.effort !== null && updated.effort === null) {
+    resets.push('effort -> default')
+  }
+  return resets.length > 0 ? ` Reset incompatible settings: ${resets.join(', ')}.` : ''
 }
 
 function toCardFields(view: BotView): BotCardFields {
@@ -2643,6 +2668,15 @@ export class BotTools {
     if (this.deps.checkUpdate) await this.deps.checkUpdate(existing.id, changes)
     const changedFields = Object.keys(changes).filter((k) => k !== 'expectedRoleHash')
     const onlyRoleEdit = changedFields.length === 1 && changes.roleMarkdown !== undefined
+    const switched =
+      changes.agentId !== undefined
+        ? (this.deps.resolveAgentSwitch?.(existing, changes) ??
+          resolveBotAgentSwitchSelection({
+            current: existing,
+            changes,
+            targetOptions: null,
+          }))
+        : null
     const nextFields: BotCardFields = {
       ...before,
       ...(changes.name !== undefined ? { name: changes.name } : {}),
@@ -2650,8 +2684,12 @@ export class BotTools {
       ...(changes.description !== undefined ? { description: changes.description } : {}),
       ...(changes.avatar !== undefined ? { avatar: changes.avatar } : {}),
       ...(changes.agentId !== undefined ? { agentId: changes.agentId } : {}),
-      ...(changes.model !== undefined ? { model: changes.model } : {}),
-      ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
+      ...(switched !== null
+        ? { model: switched.model, effort: switched.effort }
+        : {
+            ...(changes.model !== undefined ? { model: changes.model } : {}),
+            ...(changes.effort !== undefined ? { effort: changes.effort } : {}),
+          }),
       ...(changes.grants !== undefined ? legacyCardFields(changes.grants) : {}),
       ...(changes.limits !== undefined
         ? { limits: normalizeBotLimits({ ...existing.limits, ...changes.limits }) }
@@ -2683,7 +2721,8 @@ export class BotTools {
         botId: updated.id,
         botName: updated.name,
       })
-      return okResult(`Updated Bot "${updated.name}" (@${updated.handle}) directly.`, {
+      const resetNote = agentSwitchResetNote(existing, changes, updated)
+      return okResult(`Updated Bot "${updated.name}" (@${updated.handle}) directly.${resetNote}`, {
         bot: updated,
         appliedDirectly: true,
       })
@@ -2692,9 +2731,10 @@ export class BotTools {
       ask,
       apply: async () => {
         const updated = await this.deps.update(existing.id, changes)
+        const resetNote = agentSwitchResetNote(existing, changes, updated)
         return {
           botId: updated.id,
-          text: `Updated Bot "${updated.name}" (@${updated.handle}).`,
+          text: `Updated Bot "${updated.name}" (@${updated.handle}).${resetNote}`,
           data: { bot: updated },
         }
       },

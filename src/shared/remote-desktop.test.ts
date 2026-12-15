@@ -11,7 +11,9 @@ import {
   isRemoteDesktopMethod,
   isRemoteDesktopRemoteMethod,
   normalizeRemoteDesktopCoords,
+  parseRemoteDesktopViewerControl,
   planRemoteDesktopKeyEvent,
+  pluginSupportsRemoteDesktopInputReleaseAll,
   REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
   REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES,
   REMOTE_DESKTOP_MAX_TEXT_BYTES,
@@ -21,6 +23,7 @@ import {
   REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION,
   RemoteDesktopControlDecoder,
   RemoteDesktopFrameKindByte,
+  RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
   RemoteDesktopVideoStreamDecoder,
   sanitizeRemoteDesktopInputEvent,
@@ -255,11 +258,63 @@ describe('remote-desktop protocol codecs & validators', () => {
     ).toBeNull()
   })
 
-  it('exposes remoteDesktop.requestKeyframe as a paired remote method (not local-only)', () => {
-    expect(isRemoteDesktopRemoteMethod('remoteDesktop.requestKeyframe')).toBe(true)
-    expect(isRemoteDesktopMethod('remoteDesktop.requestKeyframe')).toBe(true)
-    expect(isRemoteDesktopLocalMethod('remoteDesktop.requestKeyframe')).toBe(false)
-    expect(isOtherHostMethod('remoteDesktop.requestKeyframe')).toBe(true)
+  it('exposes remoteDesktop.requestKeyframe and remoteDesktop.releaseAll as paired remote methods (not local-only)', () => {
+    for (const method of ['remoteDesktop.requestKeyframe', 'remoteDesktop.releaseAll']) {
+      expect(isRemoteDesktopRemoteMethod(method)).toBe(true)
+      expect(isRemoteDesktopMethod(method)).toBe(true)
+      expect(isRemoteDesktopLocalMethod(method)).toBe(false)
+      expect(isOtherHostMethod(method)).toBe(true)
+    }
+  })
+
+  it('parses viewer-to-host rd/control messages including input.releaseAll and gates legacy plugin versions', () => {
+    expect(parseRemoteDesktopViewerControl({ type: 'input.releaseAll' })).toEqual({
+      type: 'input.releaseAll',
+    })
+    expect(
+      parseRemoteDesktopViewerControl({
+        type: 'input',
+        event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
+      }),
+    ).toEqual({
+      type: 'input',
+      event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
+    })
+    expect(
+      parseRemoteDesktopViewerControl({ type: 'input', event: { kind: 'key', code: '' } }),
+    ).toBeNull()
+    expect(parseRemoteDesktopViewerControl({ type: 'unknown.control' })).toBeNull()
+    expect(parseRemoteDesktopViewerControl(null)).toBeNull()
+    expect(
+      parseRemoteDesktopViewerControl({
+        type: 'video.ack',
+        seq: 7,
+        recvAtUs: 1234,
+        bytes: 512,
+        decodeMs: 2.5,
+      }),
+    ).toEqual({
+      type: 'video.ack',
+      seq: 7,
+      recvAtUs: 1234,
+      bytes: 512,
+      decodeMs: 2.5,
+    })
+    expect(parseRemoteDesktopViewerControl({ type: 'video.ack', seq: -1 })).toBeNull()
+
+    // Older plugin binaries (<= 1.1.0) reject unknown control variants and cancel the stream.
+    expect(pluginSupportsRemoteDesktopInputReleaseAll(null)).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll(undefined)).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('')).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('dev')).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('1.0.0')).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('1.0.1')).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('1.1.0')).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('1.1.0-rc.1')).toBe(false)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('1.1.1-rc.1')).toBe(true)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('1.1.1')).toBe(true)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('1.2.0')).toBe(true)
+    expect(pluginSupportsRemoteDesktopInputReleaseAll('2.0.0')).toBe(true)
   })
 
   it('buffers pre-open H.264 config and key frames arriving before open resolves and replays matching events in order', () => {
@@ -508,6 +563,253 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(
       planRemoteDesktopKeyEvent('down', plainKey, { mode: 'view', captureShortcuts: true }),
     ).toEqual({ event: null, intercept: false })
+  })
+
+  it('does not leak standalone Control/Meta/Alt modifiers or OS switch combos when captureShortcuts is false while preserving Shift and typing', () => {
+    const base = {
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+    }
+
+    // Standalone OS-shortcut modifiers are ignored (not intercepted or forwarded) when captureShortcuts is off.
+    const uncapturedMods = [
+      { code: 'ControlLeft', ctrlKey: true },
+      { code: 'ControlRight', ctrlKey: true },
+      { code: 'MetaLeft', metaKey: true },
+      { code: 'MetaRight', metaKey: true },
+      { code: 'OSLeft', metaKey: true },
+      { code: 'OSRight', metaKey: true },
+      { code: 'AltLeft', altKey: true },
+      { code: 'AltRight', altKey: true },
+    ]
+    for (const mod of uncapturedMods) {
+      expect(
+        planRemoteDesktopKeyEvent(
+          'down',
+          { ...base, ...mod },
+          { mode: 'control', captureShortcuts: false },
+        ),
+      ).toEqual({ event: null, intercept: false })
+      expect(
+        planRemoteDesktopKeyEvent(
+          'up',
+          { ...base, code: mod.code },
+          { mode: 'control', captureShortcuts: false },
+        ),
+      ).toEqual({ event: null, intercept: false })
+
+      // Explicit captureShortcuts=true forwards and intercepts standalone system modifiers normally.
+      expect(
+        planRemoteDesktopKeyEvent(
+          'down',
+          { ...base, ...mod },
+          { mode: 'control', captureShortcuts: true },
+        ),
+      ).toMatchObject({
+        event: { kind: 'key', code: mod.code, action: 'down' },
+        intercept: true,
+      })
+      expect(
+        planRemoteDesktopKeyEvent(
+          'up',
+          { ...base, code: mod.code },
+          { mode: 'control', captureShortcuts: true },
+        ),
+      ).toEqual({
+        event: { kind: 'key', code: mod.code, action: 'up', modifiers: [] },
+        intercept: false,
+      })
+    }
+
+    // Alt+Tab and Cmd+Tab bypass forwarding when captureShortcuts is off, but forward when on.
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...base, code: 'Tab', altKey: true },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({ event: null, intercept: false })
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...base, code: 'Tab', metaKey: true },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({ event: null, intercept: false })
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...base, code: 'Tab', altKey: true },
+        { mode: 'control', captureShortcuts: true },
+      ),
+    ).toEqual({
+      event: { kind: 'key', code: 'Tab', action: 'down', modifiers: ['alt'] },
+      intercept: true,
+    })
+
+    // Shift typing and standalone Shift (used for IME toggle on Windows) still forward cleanly.
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...base, code: 'ShiftLeft', shiftKey: true },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({
+      event: { kind: 'key', code: 'ShiftLeft', action: 'down', modifiers: ['shift'] },
+      intercept: false,
+    })
+    expect(
+      planRemoteDesktopKeyEvent(
+        'down',
+        { ...base, code: 'KeyA', shiftKey: true },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({
+      event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: ['shift'] },
+      intercept: false,
+    })
+    expect(
+      planRemoteDesktopKeyEvent(
+        'up',
+        { ...base, code: 'ShiftLeft', shiftKey: false },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({
+      event: { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: [] },
+      intercept: false,
+    })
+  })
+
+  it('tracks pressed keys, suppresses orphan keyups, heals swallowed modifier keyups, and releases in reverse order', () => {
+    const tracker = new RemoteDesktopKeyTracker()
+    const base = {
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+    }
+
+    // 1. Uncaptured Cmd+V: neither MetaLeft nor KeyV is sent on down, nor leaked on up even if Meta lifts first.
+    expect(
+      tracker.plan(
+        'down',
+        { ...base, code: 'MetaLeft', metaKey: true },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({ events: [], intercept: false })
+    expect(
+      tracker.plan(
+        'down',
+        { ...base, code: 'KeyV', metaKey: true },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({ events: [], intercept: false })
+    expect(
+      tracker.plan(
+        'up',
+        { ...base, code: 'MetaLeft', metaKey: false },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({ events: [], intercept: false })
+    expect(
+      tracker.plan(
+        'up',
+        { ...base, code: 'KeyV', metaKey: false },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({ events: [], intercept: false })
+    expect(tracker.size).toBe(0)
+
+    // 2. Captured MetaLeft + KeyC: repeat MetaLeft down is deduplicated, regular key repeat still emits.
+    expect(
+      tracker.plan(
+        'down',
+        { ...base, code: 'MetaLeft', metaKey: true },
+        { mode: 'control', captureShortcuts: true },
+      ),
+    ).toEqual({
+      events: [{ kind: 'key', code: 'MetaLeft', action: 'down', modifiers: ['meta'] }],
+      intercept: true,
+    })
+    expect(
+      tracker.plan(
+        'down',
+        { ...base, code: 'MetaLeft', metaKey: true },
+        { mode: 'control', captureShortcuts: true },
+      ),
+    ).toEqual({ events: [], intercept: true })
+    expect(
+      tracker.plan('down', { ...base, code: 'KeyA' }, { mode: 'control', captureShortcuts: true }),
+    ).toEqual({
+      // Because metaKey became false on KeyA down (swallowed MetaLeft keyup), tracker heals MetaLeft first!
+      events: [
+        { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] },
+        { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
+      ],
+      intercept: true,
+    })
+    // Auto-repeat on regular key still forwards.
+    expect(
+      tracker.plan('down', { ...base, code: 'KeyA' }, { mode: 'control', captureShortcuts: true }),
+    ).toEqual({
+      events: [{ kind: 'key', code: 'KeyA', action: 'down', modifiers: [] }],
+      intercept: true,
+    })
+
+    // 3. Releasing a key whose captureShortcuts toggled off mid-hold still emits its matching up.
+    expect(
+      tracker.plan(
+        'down',
+        { ...base, code: 'ControlLeft', ctrlKey: true },
+        { mode: 'control', captureShortcuts: true },
+      ),
+    ).toEqual({
+      events: [{ kind: 'key', code: 'ControlLeft', action: 'down', modifiers: ['ctrl'] }],
+      intercept: true,
+    })
+    expect(
+      tracker.plan(
+        'up',
+        { ...base, code: 'ControlLeft', ctrlKey: false },
+        { mode: 'control', captureShortcuts: false },
+      ),
+    ).toEqual({
+      events: [{ kind: 'key', code: 'ControlLeft', action: 'up', modifiers: [] }],
+      intercept: false,
+    })
+
+    // 4. Pointer modifier reconciliation heals a stale ShiftLeft whose keyup was dropped.
+    tracker.plan(
+      'down',
+      { ...base, code: 'ShiftLeft', shiftKey: true },
+      { mode: 'control', captureShortcuts: false },
+    )
+    expect(tracker.reconcileModifiers({ ...base, shiftKey: false })).toEqual([
+      { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: [] },
+    ])
+
+    // 5. releaseAll drains remaining keys in reverse press order and is idempotent.
+    tracker.plan(
+      'down',
+      { ...base, code: 'ShiftLeft', shiftKey: true },
+      { mode: 'control', captureShortcuts: false },
+    )
+    tracker.plan(
+      'down',
+      { ...base, code: 'KeyB', shiftKey: true },
+      { mode: 'control', captureShortcuts: false },
+    )
+    expect(tracker.releaseAll()).toEqual([
+      { kind: 'key', code: 'KeyB', action: 'up', modifiers: [] },
+      { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: [] },
+      { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] },
+    ])
+    expect(tracker.releaseAll()).toEqual([])
+    expect(tracker.size).toBe(0)
   })
 
   it('scales viewport proportionally via contain for both upscaled smooth frames and downscaled native frames', () => {

@@ -45,7 +45,12 @@ import type {
   SshExecOutcome,
 } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
-import { SshClientPool, SshHostKeyMismatchError, SshUnverifiedHostError } from './client-pool'
+import {
+  SshClientPool,
+  SshExecAbortedError,
+  SshHostKeyMismatchError,
+  SshUnverifiedHostError,
+} from './client-pool'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
 import {
   parseRemoteListeningPortsOutput,
@@ -199,7 +204,12 @@ export const SSH_TOOLS: Tool[] = [
       'required and the user has not answered within ~20s, returns status "pending" (the command ' +
       'has NOT executed yet): call again with the exact same arguments to keep waiting without ' +
       'opening a second card, and do not skip ahead assuming it ran; if your turn ends first, ' +
-      'the approval card stays open and Kettu will notify you once the user answers.',
+      'the approval card stays open and Kettu will notify you once the user answers. Once ' +
+      'approved, long-running commands honor timeoutSec across turn boundaries and return status ' +
+      '"running_in_background" if still executing after ~20s — do not start a duplicate command; ' +
+      'call again with the exact same arguments or wait for Kettu to notify you when it finishes. ' +
+      'If waiting times out (status "timed_out") or the SSH channel drops after launch, check ' +
+      'remote process and lock state before retrying.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -438,11 +448,34 @@ export interface BotSshGrant {
   level: SshAccessLevel
 }
 
+type PendingJobStage = 'awaiting_approval' | 'running' | 'awaiting_rollout'
+
+type NodeTermination =
+  | 'ok'
+  | 'failed'
+  | 'timed_out'
+  | 'cancelled'
+  | 'aborted_after_launch'
+  | 'disconnected_after_launch'
+  | 'skipped'
+
+interface NodeExecResult {
+  node: SshExecNodeOutcome
+  remoteStarted: boolean
+  maybeStillRunning: boolean
+  termination: NodeTermination
+}
+
 interface PendingJob {
   key: string
   sessionId: string
   kindLabel: string
   summaryLabel: string
+  stage: PendingJobStage
+  servers?: readonly string[]
+  timeoutSec?: number
+  startedRunningAt?: number
+  canaryAlias?: string
   promise: Promise<CallToolResult>
   turn: number
   waiting: number
@@ -450,6 +483,11 @@ interface PendingJob {
   silent: boolean
   told: boolean
 }
+
+type SetPendingJobStage = (
+  stage: PendingJobStage,
+  extra?: { startedRunningAt?: number; canaryAlias?: string },
+) => void
 
 function formatJobOutcome(result: CallToolResult): string {
   const text = result.content
@@ -534,7 +572,10 @@ export class SshTools {
   readonly leases: SshLeaseManager
   readonly portForwards: SshPortForwardManager
   private readonly pendingJobs = new Map<string, PendingJob>()
-  private readonly sessionAborts = new Map<string, Set<AbortController>>()
+  /** Turn-scoped aborts for direct (non-card) ssh_exec calls; aborted on turn end. */
+  private readonly turnAborts = new Map<string, Set<AbortController>>()
+  /** Session-scoped aborts for user-approved segmented ssh_exec jobs; survive normal turn ends. */
+  private readonly approvedAborts = new Map<string, Set<AbortController>>()
   private readonly waitMs: number
 
   constructor(private readonly deps: SshToolsDeps) {
@@ -584,10 +625,14 @@ export class SshTools {
 
   /** Called when the master toggle is turned off or the host shuts down. */
   disconnectAll(): void {
-    for (const controllers of this.sessionAborts.values()) {
+    for (const controllers of this.turnAborts.values()) {
       for (const ac of controllers) ac.abort()
     }
-    this.sessionAborts.clear()
+    this.turnAborts.clear()
+    for (const controllers of this.approvedAborts.values()) {
+      for (const ac of controllers) ac.abort()
+    }
+    this.approvedAborts.clear()
     for (const job of this.pendingJobs.values()) job.silent = true
     this.pendingJobs.clear()
     this.portForwards.stopAll()
@@ -596,15 +641,16 @@ export class SshTools {
   }
 
   /**
-   * 在单轮对话结束时调用：中止在途 `ssh_exec` 命令并释放无隧道占用的连接，
-   * 保留仍处于有效租约内的活跃端口转发隧道；同时保留待审批卡片任务，
-   * 待用户后续作答后将结果回报给会话。
+   * Called at the end of a turn: aborts turn-scoped direct `ssh_exec` calls and releases idle
+   * connections, while preserving active port forwards, unanswered approval cards, and already
+   * user-approved `ssh_exec` commands so they honor their requested `timeoutSec` and report back
+   * to the session once finished.
    */
   abortTurn(sessionId: string): void {
-    const controllers = this.sessionAborts.get(sessionId)
+    const controllers = this.turnAborts.get(sessionId)
     if (controllers) {
       for (const ac of controllers) ac.abort()
-      this.sessionAborts.delete(sessionId)
+      this.turnAborts.delete(sessionId)
     }
     this.pool.disconnectSession(sessionId, { keepHeld: true })
     for (const job of [...this.pendingJobs.values()]) {
@@ -621,10 +667,15 @@ export class SshTools {
 
   /** Called when a session stops permanently, archives, or is deleted. */
   abortSession(sessionId: string): void {
-    const controllers = this.sessionAborts.get(sessionId)
-    if (controllers) {
-      for (const ac of controllers) ac.abort()
-      this.sessionAborts.delete(sessionId)
+    const turnControllers = this.turnAborts.get(sessionId)
+    if (turnControllers) {
+      for (const ac of turnControllers) ac.abort()
+      this.turnAborts.delete(sessionId)
+    }
+    const approvedControllers = this.approvedAborts.get(sessionId)
+    if (approvedControllers) {
+      for (const ac of approvedControllers) ac.abort()
+      this.approvedAborts.delete(sessionId)
     }
     for (const job of [...this.pendingJobs.values()]) {
       if (job.sessionId !== sessionId) continue
@@ -1249,8 +1300,10 @@ export class SshTools {
         sessionId: caller.sessionId,
         kindLabel: 'SSH execution approval',
         summaryLabel: `SSH command on ${matched.map((s) => s.alias).join(', ')}`,
+        servers: matched.map((s) => s.alias),
+        timeoutSec,
       },
-      async () => {
+      async (setStage) => {
         const asked = this.deps.askExec(caller.sessionId, draft)
         if (!asked) return failed('This session cannot display an SSH execution approval card.')
 
@@ -1273,13 +1326,19 @@ export class SshTools {
               : kind === 'ended'
                 ? 'SSH execution approval ended before confirmation.'
                 : 'User denied the SSH command.',
-            { status: kind },
+            {
+              status: kind,
+              executed: false,
+              remoteStarted: false,
+              maybeStillRunning: false,
+            },
           )
         }
 
         const approver = deviceLabel(answer.device, this.deps.hostName())
         const useCanary = answer.canary && matched.length > 1
         if (!useCanary) {
+          setStage('running', { startedRunningAt: Date.now() })
           return this.executeTargets({
             sessionId: caller.sessionId,
             agentName: sessionInfo.agentName,
@@ -1291,6 +1350,7 @@ export class SshTools {
             timeoutSec,
             approvedByDevice: approver,
             device: answer.device,
+            surviveTurnEnd: true,
           })
         }
 
@@ -1298,23 +1358,65 @@ export class SshTools {
         const canaryServer = matched.find((s) => s.alias === answer.canaryAlias) ?? matched[0]!
         const remaining = matched.filter((s) => s.id !== canaryServer.id)
         const startedAt = Date.now()
+        setStage('running', { startedRunningAt: startedAt, canaryAlias: canaryServer.alias })
         this.deps.updateExec(caller.sessionId, asked.entryId, {
           phase: 'canary_running',
           progress: { completed: 0, total: matched.length, currentAlias: canaryServer.alias },
           device: answer.device,
         })
 
-        const canaryNode = await this.execSingleNode({
-          sessionId: caller.sessionId,
-          agentName: sessionInfo.agentName,
-          server: canaryServer,
-          snap,
-          command,
-          cwd,
-          timeoutSec,
-        })
+        const canaryAc = new AbortController()
+        this.trackAbort(caller.sessionId, canaryAc, 'approved')
+        let canaryResult: NodeExecResult
+        try {
+          canaryResult = await this.execSingleNode({
+            sessionId: caller.sessionId,
+            agentName: sessionInfo.agentName,
+            server: canaryServer,
+            snap,
+            command,
+            cwd,
+            timeoutSec,
+            signal: canaryAc.signal,
+            surviveTurnEnd: true,
+          })
+        } finally {
+          this.untrackAbort(caller.sessionId, canaryAc, 'approved')
+        }
+        const canaryNode = canaryResult.node
+
+        if (canaryAc.signal.aborted) {
+          const cancelledRemaining: NodeExecResult[] = remaining.map((s) => ({
+            node: {
+              serverId: s.id,
+              alias: s.alias,
+              status: 'cancelled',
+              exitCode: null,
+              durationMs: 0,
+              error: 'SSH execution was cancelled before starting on the remote host.',
+            },
+            remoteStarted: false,
+            maybeStillRunning: false,
+            termination: 'cancelled',
+          }))
+          return this.finalizeTargetResults({
+            sessionId: caller.sessionId,
+            agentName: sessionInfo.agentName,
+            entryId: asked.entryId,
+            servers: matched,
+            allResults: [canaryResult, ...cancelledRemaining],
+            startedAt,
+            command,
+            timeoutSec,
+            approvedByDevice: approver,
+            device: answer.device,
+            aborted: true,
+            trippedAt: canaryNode.status === 'ok' ? undefined : canaryServer.alias,
+          })
+        }
 
         // Stage 2: present Card 3 with actual canary output and wait for Continue / Stop.
+        setStage('awaiting_rollout', { canaryAlias: canaryServer.alias })
         this.deps.updateExec(caller.sessionId, asked.entryId, {
           phase: 'pending_rollout',
           canaryResult: canaryNode,
@@ -1355,17 +1457,24 @@ export class SshTools {
           return reply(
             `Canary finished on ${canaryNode.alias} (status: ${canaryNode.status}, exit ${canaryNode.exitCode ?? 'null'}). ` +
               `Rollout stopped before remaining ${remaining.length} server(s).`,
-            { status: 'canary_stopped', canary: canaryNode, results: allNodes },
+            {
+              status: 'canary_stopped',
+              remoteStarted: canaryResult.remoteStarted,
+              maybeStillRunning: canaryResult.maybeStillRunning,
+              canary: canaryNode,
+              results: allNodes,
+            },
           )
         }
 
         // Stage 3: roll out to remaining servers with bounded concurrency and circuit breaker.
+        setStage('running', { startedRunningAt: Date.now() })
         return this.executeTargets({
           sessionId: caller.sessionId,
           agentName: sessionInfo.agentName,
           entryId: asked.entryId,
           servers: remaining,
-          priorNodes: [canaryNode],
+          priorResults: [canaryResult],
           startedAt,
           snap,
           command,
@@ -1373,6 +1482,7 @@ export class SshTools {
           timeoutSec,
           approvedByDevice: deviceLabel(rollout.device ?? answer.device, this.deps.hostName()),
           device: rollout.device ?? answer.device,
+          surviveTurnEnd: true,
         })
       },
     )
@@ -1383,7 +1493,7 @@ export class SshTools {
     agentName: string
     entryId: string | null
     servers: readonly ManagedSshServer[]
-    priorNodes?: readonly SshExecNodeOutcome[]
+    priorResults?: readonly NodeExecResult[]
     startedAt?: number
     snap: SessionVault
     command: string
@@ -1391,16 +1501,18 @@ export class SshTools {
     timeoutSec: number
     approvedByDevice: string
     device?: FromDevice
+    surviveTurnEnd?: boolean
   }): Promise<CallToolResult> {
     const startedAt = options.startedAt ?? Date.now()
-    const prior = [...(options.priorNodes ?? [])]
+    const prior = [...(options.priorResults ?? [])]
     const total = prior.length + options.servers.length
-    const results: (SshExecNodeOutcome | undefined)[] = new Array(options.servers.length)
+    const results: (NodeExecResult | undefined)[] = new Array(options.servers.length)
     let nextIndex = 0
     let completed = prior.length
     let trippedAt: string | undefined
     const ac = new AbortController()
-    this.trackAbort(options.sessionId, ac)
+    const abortScope = options.surviveTurnEnd ? 'approved' : 'turn'
+    this.trackAbort(options.sessionId, ac, abortScope)
 
     if (options.entryId) {
       this.deps.updateExec(options.sessionId, options.entryId, {
@@ -1415,7 +1527,7 @@ export class SshTools {
         if (trippedAt || ac.signal.aborted) break
         const idx = nextIndex++
         const server = options.servers[idx]!
-        const node = await this.execSingleNode({
+        const res = await this.execSingleNode({
           sessionId: options.sessionId,
           agentName: options.agentName,
           server,
@@ -1424,10 +1536,11 @@ export class SshTools {
           cwd: options.cwd,
           timeoutSec: options.timeoutSec,
           signal: ac.signal,
+          surviveTurnEnd: options.surviveTurnEnd,
         })
-        results[idx] = node
+        results[idx] = res
         completed++
-        if (node.status !== 'ok' && !trippedAt) {
+        if (res.node.status !== 'ok' && !trippedAt) {
           trippedAt = server.alias
         }
         if (options.entryId) {
@@ -1443,37 +1556,91 @@ export class SshTools {
       const concurrency = Math.min(MAX_SSH_BATCH_CONCURRENCY, Math.max(1, options.servers.length))
       await Promise.all(Array.from({ length: concurrency }, worker))
     } finally {
-      this.untrackAbort(options.sessionId, ac)
+      this.untrackAbort(options.sessionId, ac, abortScope)
     }
 
-    const finalBatch: SshExecNodeOutcome[] = options.servers.map(
+    const finalBatch: NodeExecResult[] = options.servers.map(
       (server, idx) =>
         results[idx] ?? {
-          serverId: server.id,
-          alias: server.alias,
-          status: ac.signal.aborted ? 'cancelled' : 'skipped',
-          exitCode: null,
-          durationMs: 0,
+          node: {
+            serverId: server.id,
+            alias: server.alias,
+            status: ac.signal.aborted ? 'cancelled' : 'skipped',
+            exitCode: null,
+            durationMs: 0,
+            ...(ac.signal.aborted
+              ? { error: 'SSH execution was cancelled before starting on the remote host.' }
+              : {}),
+          },
+          remoteStarted: false,
+          maybeStillRunning: false,
+          termination: ac.signal.aborted ? 'cancelled' : 'skipped',
         },
     )
-    const allNodes = [...prior, ...finalBatch]
+    return this.finalizeTargetResults({
+      sessionId: options.sessionId,
+      agentName: options.agentName,
+      entryId: options.entryId,
+      servers: options.servers,
+      allResults: [...prior, ...finalBatch],
+      startedAt,
+      command: options.command,
+      timeoutSec: options.timeoutSec,
+      approvedByDevice: options.approvedByDevice,
+      device: options.device,
+      aborted: ac.signal.aborted,
+      trippedAt,
+    })
+  }
+
+  private finalizeTargetResults(options: {
+    sessionId: string
+    agentName: string
+    entryId: string | null
+    servers: readonly ManagedSshServer[]
+    allResults: readonly NodeExecResult[]
+    startedAt: number
+    command: string
+    timeoutSec: number
+    approvedByDevice: string
+    device?: FromDevice
+    aborted: boolean
+    trippedAt?: string
+  }): CallToolResult {
+    const allNodes = options.allResults.map((r) => r.node)
+    const total = allNodes.length
     const succeeded = allNodes.filter((n) => n.status === 'ok').length
     const failedCount = allNodes.filter(
       (n) => n.status === 'failed' || n.status === 'timeout',
     ).length
     const skippedCount = allNodes.filter((n) => n.status === 'skipped').length
-    const durationMs = Date.now() - startedAt
+    const timedOutNodes = options.allResults.filter((r) => r.termination === 'timed_out')
+    const abortedAfterLaunchNodes = options.allResults.filter(
+      (r) => r.termination === 'aborted_after_launch',
+    )
+    const disconnectedNodes = options.allResults.filter(
+      (r) => r.termination === 'disconnected_after_launch',
+    )
+    const anyRemoteStarted = options.allResults.some((r) => r.remoteStarted)
+    const anyMaybeStillRunning = options.allResults.some((r) => r.maybeStillRunning)
+    const durationMs = Date.now() - options.startedAt
 
-    const kind: Extract<SshExecOutcome, { nodes: SshExecNodeOutcome[] }>['kind'] = ac.signal.aborted
-      ? 'cancelled'
-      : trippedAt && skippedCount > 0
-        ? 'stopped_on_error'
-        : 'done'
+    // Keep persisted SshExecOutcome compatible with existing thread renderers: only use
+    // 'cancelled' when execution was aborted before any remote command was left running.
+    const threadKind: Extract<SshExecOutcome, { nodes: SshExecNodeOutcome[] }>['kind'] =
+      options.aborted &&
+      abortedAfterLaunchNodes.length === 0 &&
+      disconnectedNodes.length === 0 &&
+      timedOutNodes.length === 0
+        ? 'cancelled'
+        : options.trippedAt && skippedCount > 0
+          ? 'stopped_on_error'
+          : 'done'
 
     const outcome: SshExecOutcome = {
-      kind,
+      kind: threadKind,
       nodes: allNodes,
-      ...(trippedAt ? { stoppedAtAlias: trippedAt } : {}),
+      ...(options.trippedAt ? { stoppedAtAlias: options.trippedAt } : {}),
       durationMs,
     }
 
@@ -1485,12 +1652,37 @@ export class SshTools {
       })
     }
 
+    const toolStatus =
+      abortedAfterLaunchNodes.length > 0
+        ? 'aborted_after_launch'
+        : disconnectedNodes.length > 0
+          ? 'disconnected_after_launch'
+          : timedOutNodes.length > 0
+            ? 'timed_out'
+            : options.aborted
+              ? 'cancelled'
+              : options.trippedAt && skippedCount > 0
+                ? 'stopped_on_error'
+                : 'done'
+
+    const hostList = (items: readonly NodeExecResult[]): string =>
+      items.map((item) => item.node.alias).join(', ')
+
     const summary =
-      kind === 'stopped_on_error'
-        ? `Stopped at ${trippedAt}: ${succeeded} ok, ${failedCount} failed, ${skippedCount} skipped`
-        : kind === 'cancelled'
-          ? `Cancelled: ${succeeded}/${total} completed`
-          : `${succeeded}/${total} succeeded (${(durationMs / 1000).toFixed(1)}s)`
+      toolStatus === 'aborted_after_launch'
+        ? `SSH wait aborted after remote command started on ${hostList(abortedAfterLaunchNodes)}: ${succeeded}/${total} completed. ` +
+          'The remote command may still be running — verify remote process and lock state before retrying.'
+        : toolStatus === 'disconnected_after_launch'
+          ? `SSH channel closed while remote command was running on ${hostList(disconnectedNodes)}: ${succeeded}/${total} completed. ` +
+            'The remote command was already started and may still be running — verify remote process and lock state before retrying.'
+          : toolStatus === 'timed_out'
+            ? `Timed out after ${options.timeoutSec}s on ${hostList(timedOutNodes)}: ${succeeded}/${total} completed. ` +
+              'The remote command was already started and may still be running — verify remote process and lock state before retrying.'
+            : toolStatus === 'stopped_on_error'
+              ? `Stopped at ${options.trippedAt}: ${succeeded} ok, ${failedCount} failed, ${skippedCount} skipped`
+              : toolStatus === 'cancelled'
+                ? `Cancelled before remote execution: ${succeeded}/${total} completed`
+                : `${succeeded}/${total} succeeded (${(durationMs / 1000).toFixed(1)}s)`
 
     this.recordExecAudit(
       options.sessionId,
@@ -1500,17 +1692,29 @@ export class SshTools {
       allNodes,
       summary,
       options.approvedByDevice,
-      failedCount === 0 && !ac.signal.aborted,
+      failedCount === 0 && !options.aborted && !anyMaybeStillRunning,
     )
 
+    const enrichedResults = options.allResults.map((r) => ({
+      ...r.node,
+      remoteStarted: r.remoteStarted,
+      maybeStillRunning: r.maybeStillRunning,
+      termination: r.termination,
+    }))
+
     return reply(summary, {
-      status: kind,
+      status: toolStatus,
+      remoteStarted: anyRemoteStarted,
+      maybeStillRunning: anyMaybeStillRunning,
+      timedOut: timedOutNodes.length,
+      abortedAfterLaunch: abortedAfterLaunchNodes.length,
+      disconnectedAfterLaunch: disconnectedNodes.length,
       succeeded,
       failed: failedCount,
       skipped: skippedCount,
-      stoppedAtAlias: trippedAt ?? null,
+      stoppedAtAlias: options.trippedAt ?? null,
       durationMs,
-      results: allNodes,
+      results: enrichedResults,
     })
   }
 
@@ -1523,7 +1727,8 @@ export class SshTools {
     cwd?: string
     timeoutSec: number
     signal?: AbortSignal
-  }): Promise<SshExecNodeOutcome> {
+    surviveTurnEnd?: boolean
+  }): Promise<NodeExecResult> {
     const startedAt = Date.now()
     try {
       const out = await this.pool.exec({
@@ -1536,27 +1741,114 @@ export class SshTools {
         cwd: options.cwd,
         timeoutSec: options.timeoutSec,
         signal: options.signal,
+        surviveTurnEnd: options.surviveTurnEnd,
       })
-      const ok = !out.timedOut && out.exitCode === 0
+      if (out.timedOut) {
+        return {
+          node: {
+            serverId: options.server.id,
+            alias: options.server.alias,
+            status: 'timeout',
+            exitCode: null,
+            durationMs: out.durationMs,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            truncated: out.truncated,
+            error:
+              `Timed out after ${options.timeoutSec}s. The command was already started on ${options.server.alias} ` +
+              'and may still be running on the remote host; check remote process and lock state before retrying.',
+          },
+          remoteStarted: true,
+          maybeStillRunning: true,
+          termination: 'timed_out',
+        }
+      }
+      if (out.disconnectedAfterLaunch) {
+        const detail = out.transportError ? ` (${out.transportError})` : ''
+        return {
+          node: {
+            serverId: options.server.id,
+            alias: options.server.alias,
+            status: 'failed',
+            exitCode: null,
+            durationMs: out.durationMs,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            truncated: out.truncated,
+            error:
+              `SSH channel closed before remote exit status was confirmed${detail}. ` +
+              `The command was already started on ${options.server.alias} and may still be running; ` +
+              'check remote process and lock state before retrying.',
+          },
+          remoteStarted: true,
+          maybeStillRunning: true,
+          termination: 'disconnected_after_launch',
+        }
+      }
+      const ok = out.exitCode === 0
       return {
-        serverId: options.server.id,
-        alias: options.server.alias,
-        status: out.timedOut ? 'timeout' : ok ? 'ok' : 'failed',
-        exitCode: out.exitCode,
-        durationMs: out.durationMs,
-        stdout: out.stdout,
-        stderr: out.stderr,
-        truncated: out.truncated,
+        node: {
+          serverId: options.server.id,
+          alias: options.server.alias,
+          status: ok ? 'ok' : 'failed',
+          exitCode: out.exitCode,
+          durationMs: out.durationMs,
+          stdout: out.stdout,
+          stderr: out.stderr,
+          truncated: out.truncated,
+        },
+        remoteStarted: out.remoteStarted ?? true,
+        maybeStillRunning: false,
+        termination: ok ? 'ok' : 'failed',
       }
     } catch (error) {
+      if (error instanceof SshExecAbortedError) {
+        if (error.remoteStarted) {
+          return {
+            node: {
+              serverId: options.server.id,
+              alias: options.server.alias,
+              status: 'failed',
+              exitCode: null,
+              durationMs: error.durationMs || Date.now() - startedAt,
+              stdout: error.stdout,
+              stderr: error.stderr,
+              truncated: error.truncated,
+              error: error.message,
+            },
+            remoteStarted: true,
+            maybeStillRunning: true,
+            termination: 'aborted_after_launch',
+          }
+        }
+        return {
+          node: {
+            serverId: options.server.id,
+            alias: options.server.alias,
+            status: 'cancelled',
+            exitCode: null,
+            durationMs: error.durationMs || Date.now() - startedAt,
+            error: error.message,
+          },
+          remoteStarted: false,
+          maybeStillRunning: false,
+          termination: 'cancelled',
+        }
+      }
       this.handleConnectionError(error, options.sessionId, options.agentName)
+      const aborted = Boolean(options.signal?.aborted)
       return {
-        serverId: options.server.id,
-        alias: options.server.alias,
-        status: options.signal?.aborted ? 'cancelled' : 'failed',
-        exitCode: null,
-        durationMs: Date.now() - startedAt,
-        error: error instanceof Error ? error.message : String(error),
+        node: {
+          serverId: options.server.id,
+          alias: options.server.alias,
+          status: aborted ? 'cancelled' : 'failed',
+          exitCode: null,
+          durationMs: Date.now() - startedAt,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        remoteStarted: false,
+        maybeStillRunning: false,
+        termination: aborted ? 'cancelled' : 'failed',
       }
     }
   }
@@ -1644,8 +1936,15 @@ export class SshTools {
    * outcome back to the session once the user responds.
    */
   private async runSegmentedJob(
-    meta: { key: string; sessionId: string; kindLabel: string; summaryLabel: string },
-    run: () => Promise<CallToolResult>,
+    meta: {
+      key: string
+      sessionId: string
+      kindLabel: string
+      summaryLabel: string
+      servers?: readonly string[]
+      timeoutSec?: number
+    },
+    run: (setStage: SetPendingJobStage) => Promise<CallToolResult>,
   ): Promise<CallToolResult> {
     let job = this.pendingJobs.get(meta.key)
     if (!job) {
@@ -1654,6 +1953,9 @@ export class SshTools {
         sessionId: meta.sessionId,
         kindLabel: meta.kindLabel,
         summaryLabel: meta.summaryLabel,
+        stage: 'awaiting_approval',
+        ...(meta.servers ? { servers: meta.servers } : {}),
+        ...(meta.timeoutSec !== undefined ? { timeoutSec: meta.timeoutSec } : {}),
         promise: null!,
         turn: 0,
         waiting: 0,
@@ -1661,7 +1963,16 @@ export class SshTools {
         silent: false,
         told: false,
       }
-      created.promise = run().then((result) => {
+      const setStage: SetPendingJobStage = (stage, extra) => {
+        created.stage = stage
+        if (extra?.startedRunningAt !== undefined) {
+          created.startedRunningAt = extra.startedRunningAt
+        }
+        if (extra?.canaryAlias !== undefined) {
+          created.canaryAlias = extra.canaryAlias
+        }
+      }
+      created.promise = run(setStage).then((result) => {
         const status = (result.structuredContent as { status?: unknown } | undefined)?.status
         if (status === 'ended' || status === 'expired') {
           created.silent = true
@@ -1687,6 +1998,47 @@ export class SshTools {
     try {
       const race = await Promise.race([job.promise, timeout])
       if (race === 'pending') {
+        if (job.stage === 'running') {
+          const elapsedSec = Math.max(
+            0,
+            Math.round((Date.now() - (job.startedRunningAt ?? Date.now())) / 1000),
+          )
+          const serverNote =
+            job.servers && job.servers.length > 0 ? ` on ${job.servers.join(', ')}` : ''
+          const timeoutNote = job.timeoutSec !== undefined ? ` (timeout ${job.timeoutSec}s)` : ''
+          return reply(
+            `The user approved this SSH command and it is currently running${serverNote} ` +
+              `(${elapsedSec}s elapsed${timeoutNote}). The remote command has ALREADY started — ` +
+              'do NOT start a duplicate command or retry with different arguments. ' +
+              'Call this tool again with the exact same arguments to continue waiting, ' +
+              'or end your turn and Kettu will keep it running and notify you once it completes.',
+            {
+              status: 'running_in_background',
+              approved: true,
+              executed: true,
+              running: true,
+              remoteStarted: true,
+              elapsedSec,
+              ...(job.timeoutSec !== undefined ? { timeoutSec: job.timeoutSec } : {}),
+              ...(job.servers ? { servers: job.servers } : {}),
+              actionRequired: 'retry_same_args',
+            },
+          )
+        }
+        if (job.stage === 'awaiting_rollout') {
+          return reply(
+            `Canary execution finished on ${job.canaryAlias ?? 'the canary server'}, and Kettu is waiting for the user to confirm rollout to the remaining server(s). ` +
+              'Do NOT re-run the command. Call this tool again with the exact same arguments to continue waiting, ' +
+              'or end your turn and Kettu will notify you once the user responds.',
+            {
+              status: 'pending_rollout',
+              approved: true,
+              executed: true,
+              remoteStarted: true,
+              actionRequired: 'retry_same_args',
+            },
+          )
+        }
         return reply(
           `Still waiting for the user to answer the ${job.kindLabel} card — this action has NOT been approved or executed yet. ` +
             'Do NOT skip this step or move on to subsequent commands assuming it succeeded or failed. ' +
@@ -1732,20 +2084,22 @@ export class SshTools {
     )
   }
 
-  private trackAbort(sessionId: string, ac: AbortController): void {
-    let set = this.sessionAborts.get(sessionId)
+  private trackAbort(sessionId: string, ac: AbortController, scope: 'turn' | 'approved'): void {
+    const map = scope === 'approved' ? this.approvedAborts : this.turnAborts
+    let set = map.get(sessionId)
     if (!set) {
       set = new Set()
-      this.sessionAborts.set(sessionId, set)
+      map.set(sessionId, set)
     }
     set.add(ac)
   }
 
-  private untrackAbort(sessionId: string, ac: AbortController): void {
-    const set = this.sessionAborts.get(sessionId)
+  private untrackAbort(sessionId: string, ac: AbortController, scope: 'turn' | 'approved'): void {
+    const map = scope === 'approved' ? this.approvedAborts : this.turnAborts
+    const set = map.get(sessionId)
     if (!set) return
     set.delete(ac)
-    if (set.size === 0) this.sessionAborts.delete(sessionId)
+    if (set.size === 0) map.delete(sessionId)
   }
 
   /** 探测目标托管 SSH 服务器的活跃 TCP LISTEN 监听端口（自动兼容 Linux 与 macOS）。 */

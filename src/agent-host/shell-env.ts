@@ -25,6 +25,11 @@ import {
 } from './find-command'
 import { t, translate, type HostMessage } from './i18n'
 import { runTool } from './process-tree'
+import {
+  withPosixToolchainPaths,
+  type NpmGlobalPrefixReader,
+  type PosixToolchainFs,
+} from './posix-toolchain-path'
 import { quotePosix } from './quote'
 import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
 import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
@@ -373,6 +378,10 @@ export interface ResolveOptions {
   readRegistry?(env: Env, timeoutMs: number): Promise<RegistryEnvironment>
   /** Windows toolchain directory probe filesystem implementation (injectable for tests). */
   toolchainFs?: WindowsToolchainFs
+  /** POSIX toolchain directory probe filesystem implementation (injectable for tests). */
+  posixToolchainFs?: PosixToolchainFs
+  /** Override for querying `npm prefix -g` on POSIX; pass `null` to skip spawning `npm`. */
+  readNpmGlobalPrefix?: NpmGlobalPrefixReader | null
   /** Configured Kettu terminal shell path (`terminal.shellPath`), used on Windows for Git Bash. */
   terminalShellPath?: string | null
   /** Windows Git Bash probe filesystem implementation (injectable for tests). */
@@ -597,10 +606,16 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
     }
   }
   const shell = defaultShell(platform, baseEnv)
+  const posixToolchain = {
+    ...(options.posixToolchainFs ? { fs: options.posixToolchainFs } : {}),
+    ...(options.readNpmGlobalPrefix !== undefined
+      ? { readNpmGlobalPrefix: options.readNpmGlobalPrefix }
+      : {}),
+  }
   try {
     const env = await runProbe(shell, options, options.timeoutMs ?? SHELL_ENV_TIMEOUT_MS)
     return {
-      env: withoutElectronVars(env, platform),
+      env: await withPosixToolchainPaths(withoutElectronVars(env, platform), posixToolchain),
       source: 'login-shell',
       shell,
       durationMs: Date.now() - started,
@@ -608,7 +623,7 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
     }
   } catch (error) {
     return {
-      env: withoutElectronVars(baseEnv, platform),
+      env: await withPosixToolchainPaths(withoutElectronVars(baseEnv, platform), posixToolchain),
       source: 'fallback',
       shell,
       durationMs: Date.now() - started,
@@ -676,6 +691,10 @@ export interface EnvironmentServiceDeps {
   terminalShellPath?: string | null
   /** Windows Git Bash probe filesystem implementation (injectable for tests). */
   gitBashFs?: WindowsGitBashFs
+  /** POSIX toolchain directory probe filesystem implementation (injectable for tests). */
+  posixToolchainFs?: PosixToolchainFs
+  /** Override for querying `npm prefix -g` on POSIX; pass `null` to skip spawning `npm`. */
+  readNpmGlobalPrefix?: NpmGlobalPrefixReader | null
   /** Called when a configured Windows Git Bash path is invalid or missing. */
   onGitBashWarning?: (warning: string) => void
   resolve?: (options: ResolveOptions) => Promise<ShellEnvironment>
@@ -728,6 +747,10 @@ export class EnvironmentService {
       ...(!again && this.deps.readRegistryOnStart ? { readRegistryOnStart: true } : {}),
       ...(this.terminalShellPath !== null ? { terminalShellPath: this.terminalShellPath } : {}),
       ...(this.deps.gitBashFs ? { gitBashFs: this.deps.gitBashFs } : {}),
+      ...(this.deps.posixToolchainFs ? { posixToolchainFs: this.deps.posixToolchainFs } : {}),
+      ...(this.deps.readNpmGlobalPrefix !== undefined
+        ? { readNpmGlobalPrefix: this.deps.readNpmGlobalPrefix }
+        : {}),
       ...(this.deps.onGitBashWarning ? { onGitBashWarning: this.deps.onGitBashWarning } : {}),
     })
     this.node = await (this.deps.probe ?? probeNode)(this.resolved.env, this.deps.platform)

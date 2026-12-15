@@ -83,14 +83,44 @@ describe('project sort mode validation', () => {
 })
 
 describe('summarizeProjectActivity', () => {
-  it('returns empty metrics when there are no non-archived items', () => {
+  it('returns empty metrics when there are no items or historical activity', () => {
     expect(summarizeProjectActivity([], [])).toEqual(EMPTY_PROJECT_ACTIVITY)
-    expect(
-      summarizeProjectActivity(
-        [makeNode({ archivedAt: 500, status: 'running', updatedAt: 9000 })],
-        [makeTask({ archivedAt: 500, status: 'running', running: true, updatedAt: 9000 })],
-      ),
-    ).toEqual(EMPTY_PROJECT_ACTIVITY)
+    expect(projectActivityTier(EMPTY_PROJECT_ACTIVITY)).toBe(0)
+  })
+
+  it('preserves original activity timestamps from archived sessions and tasks without raising live flags (#6076)', () => {
+    const archived = summarizeProjectActivity(
+      [makeNode({ archivedAt: 15_000, status: 'running', permissionCount: 2, updatedAt: 9000 })],
+      [
+        makeTask({
+          archivedAt: 16_000,
+          status: 'running',
+          running: true,
+          needsYou: true,
+          updatedAt: 8500,
+        }),
+      ],
+    )
+    expect(archived).toEqual({
+      needsAttention: false,
+      running: false,
+      hasItems: false,
+      latestActivityAt: 9000,
+    })
+    // Archived recency stays in the idle-recent tier rather than sinking to the empty tier,
+    // and never uses `archivedAt` (15_000 / 16_000) as activity time.
+    expect(projectActivityTier(archived)).toBe(1)
+
+    // Host-provided baselineActivityAt (for lazy-archived hosts where archived sessions are not
+    // loaded in memory) yields the same stable recency and tier.
+    const baselineOnly = summarizeProjectActivity([], [], { baselineActivityAt: 9000 })
+    expect(baselineOnly).toEqual({
+      needsAttention: false,
+      running: false,
+      hasItems: false,
+      latestActivityAt: 9000,
+    })
+    expect(projectActivityTier(baselineOnly)).toBe(1)
   })
 
   it('classifies permission waits, unseen errors, and interruptions as needsAttention', () => {
@@ -445,5 +475,71 @@ describe('orderHostSidebarItems', () => {
     )
 
     expect(decoded).toEqual(ordered)
+  })
+
+  it('keeps project order stable when archiving a recently finished session or an old session (#6076)', () => {
+    const projects: FakeProject[] = [
+      { path: '/proj-a' },
+      { path: '/proj-b' },
+      { path: '/proj-old' },
+      { path: '/proj-empty' },
+    ]
+
+    const orderWith = (
+      byProject: Record<
+        string,
+        {
+          nodes?: ProjectActivitySessionNode[]
+          tasks?: ProjectActivityTask[]
+          baselineActivityAt?: number
+        }
+      >,
+    ) =>
+      orderHostSidebarItems({
+        mode: 'activity',
+        projects,
+        groups: [],
+        includeNoProject: false,
+        noProjectKey: 'no-project',
+        groupKey: (id) => `project-group:${id}`,
+        projectActivity: (project) => {
+          const entry = byProject[project.path]
+          return summarizeProjectActivity(entry?.nodes ?? [], entry?.tasks ?? [], {
+            baselineActivityAt: entry?.baselineActivityAt,
+          })
+        },
+      }).map((entry) => entry.key)
+
+    // Before archiving: proj-a (9000) > proj-b (5000) > proj-old (1000) > proj-empty (0).
+    const before = orderWith({
+      '/proj-a': { nodes: [makeNode({ updatedAt: 9000 })] },
+      '/proj-b': { nodes: [makeNode({ updatedAt: 5000 })] },
+      '/proj-old': { nodes: [makeNode({ updatedAt: 1000 })] },
+    })
+    expect(before).toEqual(['/proj-a', '/proj-b', '/proj-old', '/proj-empty'])
+
+    // Archiving proj-a's only session at t=20_000 keeps proj-a at the top (both with the archived
+    // node present and after lazy-archive eviction using baselineActivityAt).
+    const afterArchivingRecentInMemory = orderWith({
+      '/proj-a': { nodes: [makeNode({ updatedAt: 9000, archivedAt: 20_000 })] },
+      '/proj-b': { nodes: [makeNode({ updatedAt: 5000 })] },
+      '/proj-old': { nodes: [makeNode({ updatedAt: 1000 })] },
+    })
+    expect(afterArchivingRecentInMemory).toEqual(['/proj-a', '/proj-b', '/proj-old', '/proj-empty'])
+
+    const afterArchivingRecentEvicted = orderWith({
+      '/proj-a': { nodes: [], baselineActivityAt: 9000 },
+      '/proj-b': { nodes: [makeNode({ updatedAt: 5000 })] },
+      '/proj-old': { nodes: [makeNode({ updatedAt: 1000 })] },
+    })
+    expect(afterArchivingRecentEvicted).toEqual(['/proj-a', '/proj-b', '/proj-old', '/proj-empty'])
+
+    // Archiving proj-old's old session at t=30_000 must NOT bump proj-old above proj-a or proj-b.
+    const afterArchivingOld = orderWith({
+      '/proj-a': { nodes: [], baselineActivityAt: 9000 },
+      '/proj-b': { nodes: [makeNode({ updatedAt: 5000 })] },
+      '/proj-old': { nodes: [makeNode({ updatedAt: 1000, archivedAt: 30_000 })] },
+    })
+    expect(afterArchivingOld).toEqual(['/proj-a', '/proj-b', '/proj-old', '/proj-empty'])
   })
 })

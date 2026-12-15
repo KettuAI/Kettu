@@ -160,7 +160,14 @@ export class SessionDispatcher {
   private readonly ledgerFile: string
   private readonly dispatches = new Map<string, PersistedRemoteDispatch>()
   /** Short-lived cache of recent remote summaries to avoid create/send vs session_update races. */
-  private readonly recentSummaries = new Map<string, { summary: SessionSummary; at: number }>()
+  private readonly recentSummaries = new Map<
+    string,
+    { summary: SessionSummary; at: number; seq: number; lastActiveSeq: number }
+  >()
+  /** Monotonic sequence for cached summaries so pre-send cache entries cannot settle new dispatches. */
+  private summarySeq = 0
+  /** In-flight create/send calls that need bridge events enabled before their bridge ack returns. */
+  private pendingDispatches = 0
   /** In-flight `stopRemoteSession` guards keyed by `${originSessionId ?? '*'}\0${hostId}\0${sessionId}`. */
   private readonly stoppingRemote = new Map<string, number>()
   /** Last known paired remote hosts, preserved as offline on bridge discovery timeouts. */
@@ -188,13 +195,15 @@ export class SessionDispatcher {
     )
   }
 
-  private replayCachedSummary(hostId: string, sessionId: string): void {
-    const cached = this.recentSummaries.get(this.summaryCacheKey(hostId, sessionId))
+  private replayCachedSummary(hostId: string, sessionId: string, minSeq = 0): void {
+    const key = this.summaryCacheKey(hostId, sessionId)
+    const cached = this.recentSummaries.get(key)
     if (!cached) return
     if (this.now() - cached.at > 15_000) {
-      this.recentSummaries.delete(this.summaryCacheKey(hostId, sessionId))
+      this.recentSummaries.delete(key)
       return
     }
+    if (cached.seq <= minSeq) return
     void this.handleRemoteSessionSummary(hostId, cached.summary)
   }
 
@@ -524,53 +533,72 @@ export class SessionDispatcher {
         sessionId: params.originSessionId,
       },
     }
-    const created = await this.callBridge<SessionSummary>({
-      kind: 'create_session',
-      hostId: params.targetHost.hostId,
-      params: createParams,
-    })
-
-    const delegationId = `rdisp-${randomUUID()}`
-    const now = this.now()
-    // 远端若将未注册的 linked worktree 解析回其所属逻辑项目，以远端实际逻辑项目记录账本与卡片。
-    const resolvedProjectPath =
-      params.targetProjectPath === null || created.scratch
-        ? null
-        : created.projectPath || params.targetProjectPath
-    const resolvedProjectName =
-      resolvedProjectPath === null
-        ? null
-        : (params.targetHost.projects.find((p) =>
-            samePath(p.path, resolvedProjectPath, params.targetHost.platform),
-          )?.name ??
-          (params.targetProjectPath !== null &&
-          samePath(params.targetProjectPath, resolvedProjectPath, params.targetHost.platform)
-            ? params.targetProjectName
-            : basenameOf(resolvedProjectPath)))
-    const entry: PersistedRemoteDispatch = {
-      id: delegationId,
-      kind: 'agent',
-      originSessionId: params.originSessionId,
-      targetHostId: params.targetHost.hostId,
-      targetHostName: params.targetHost.name,
-      targetHostPlatform: params.targetHost.platform,
-      targetSessionId: created.id,
-      targetProjectPath: resolvedProjectPath,
-      targetProjectName: resolvedProjectName,
-      targetAgentId: params.agentId,
-      targetAgentName: params.agentName,
-      targetTitle: created.title ?? params.title ?? clampLine(params.prompt, 80),
-      report: params.report,
-      startedAt: now,
-      sawActive: ACTIVE_DISPATCH_STATUSES.has(created.status),
-      baseLastTurnAt: created.lastTurn?.endedAt ?? null,
-      settled: false,
-      status: created.status,
-      round: 1,
-    }
-    this.dispatches.set(entry.id, entry)
-    this.pruneAndPersist()
+    const minSummarySeq = this.summarySeq
+    this.pendingDispatches++
     this.syncEventsNeeded()
+    let created: SessionSummary
+    let delegationId: string
+    let now: number
+    let resolvedProjectPath: string | null
+    let resolvedProjectName: string | null
+    let entry: PersistedRemoteDispatch
+    try {
+      created = await this.callBridge<SessionSummary>({
+        kind: 'create_session',
+        hostId: params.targetHost.hostId,
+        params: createParams,
+      })
+
+      delegationId = `rdisp-${randomUUID()}`
+      now = this.now()
+      // 远端若将未注册的 linked worktree 解析回其所属逻辑项目，以远端实际逻辑项目记录账本与卡片。
+      resolvedProjectPath =
+        params.targetProjectPath === null || created.scratch
+          ? null
+          : created.projectPath || params.targetProjectPath
+      resolvedProjectName =
+        resolvedProjectPath === null
+          ? null
+          : (params.targetHost.projects.find((p) =>
+              samePath(p.path, resolvedProjectPath!, params.targetHost.platform),
+            )?.name ??
+            (params.targetProjectPath !== null &&
+            samePath(params.targetProjectPath, resolvedProjectPath, params.targetHost.platform)
+              ? params.targetProjectName
+              : basenameOf(resolvedProjectPath)))
+      const cachedAfter = this.recentSummaries.get(
+        this.summaryCacheKey(params.targetHost.hostId, created.id),
+      )
+      entry = {
+        id: delegationId,
+        kind: 'agent',
+        originSessionId: params.originSessionId,
+        targetHostId: params.targetHost.hostId,
+        targetHostName: params.targetHost.name,
+        targetHostPlatform: params.targetHost.platform,
+        targetSessionId: created.id,
+        targetProjectPath: resolvedProjectPath,
+        targetProjectName: resolvedProjectName,
+        targetAgentId: params.agentId,
+        targetAgentName: params.agentName,
+        targetTitle: created.title ?? params.title ?? clampLine(params.prompt, 80),
+        report: params.report,
+        startedAt: now,
+        sawActive:
+          ACTIVE_DISPATCH_STATUSES.has(created.status) ||
+          (cachedAfter?.lastActiveSeq ?? 0) > minSummarySeq,
+        baseLastTurnAt: created.lastTurn?.endedAt ?? null,
+        settled: false,
+        status: created.status,
+        round: 1,
+      }
+      this.dispatches.set(entry.id, entry)
+      this.pruneAndPersist()
+      this.syncEventsNeeded()
+    } finally {
+      this.pendingDispatches--
+      this.syncEventsNeeded()
+    }
 
     // The dispatch card in the origin session lets the user jump to the target session.
     await this.deps
@@ -594,7 +622,7 @@ export class SessionDispatcher {
         this.deps.log('warn', `Failed to record remote dispatch notice: ${String(error)}`)
       })
 
-    this.replayCachedSummary(params.targetHost.hostId, created.id)
+    this.replayCachedSummary(params.targetHost.hostId, created.id, minSummarySeq)
     return { summary: created, delegationId }
   }
 
@@ -634,58 +662,83 @@ export class SessionDispatcher {
         params.targetSessionId,
       ).catch(() => null)
     }
-    const delivery = await this.callBridge<RemoteToolDelivery>({
-      kind: 'send_session',
-      hostId: params.targetHost.hostId,
-      sessionId: params.targetSessionId,
-      text: params.text,
-      from,
-      now: params.now,
-    })
-
+    const cacheKey = this.summaryCacheKey(params.targetHost.hostId, params.targetSessionId)
+    const cachedBefore = params.report ? this.recentSummaries.get(cacheKey) : undefined
+    const minSummarySeq = this.summarySeq
     if (params.report) {
-      const existing = [...this.dispatches.values()].find(
-        (item) =>
-          item.kind === 'agent' &&
-          item.originSessionId === params.originSessionId &&
-          item.targetHostId === params.targetHost.hostId &&
-          item.targetSessionId === params.targetSessionId,
-      )
-      const now = this.now()
-      const nextRound = existing ? existing.round + 1 : 1
-      const targetSummary = inspectBefore?.summary
-      const record: PersistedRemoteDispatch = {
-        id: existing ? `${existing.id}-r${nextRound}` : `rsend-${randomUUID()}`,
-        kind: 'agent',
-        originSessionId: params.originSessionId,
-        targetHostId: params.targetHost.hostId,
-        targetHostName: params.targetHost.name,
-        targetHostPlatform: params.targetHost.platform,
-        targetSessionId: params.targetSessionId,
-        targetProjectPath: targetSummary?.projectPath ?? existing?.targetProjectPath ?? null,
-        targetProjectName:
-          existing?.targetProjectName ??
-          (targetSummary?.projectPath ? basenameOf(targetSummary.projectPath) : null),
-        targetAgentId:
-          targetSummary?.agentId ?? existing?.targetAgentId ?? ('claude-code' as AgentId),
-        targetAgentName:
-          existing?.targetAgentName ??
-          params.targetHost.agents.find((a) => a.id === targetSummary?.agentId)?.name ??
-          targetSummary?.agentId ??
-          'Agent',
-        targetTitle: targetSummary?.title ?? existing?.targetTitle ?? 'Untitled session',
-        report: true,
-        startedAt: now,
-        sawActive: true,
-        baseLastTurnAt: targetSummary?.lastTurn?.endedAt ?? null,
-        settled: false,
-        status: 'running',
-        round: nextRound,
-      }
-      this.dispatches.set(record.id, record)
-      this.pruneAndPersist()
+      // Enable bridge event forwarding before sending so a `running` or fast terminal summary
+      // emitted before the send ack is captured instead of dropped.
+      this.pendingDispatches++
       this.syncEventsNeeded()
-      this.replayCachedSummary(params.targetHost.hostId, params.targetSessionId)
+    }
+    let delivery: RemoteToolDelivery
+    try {
+      delivery = await this.callBridge<RemoteToolDelivery>({
+        kind: 'send_session',
+        hostId: params.targetHost.hostId,
+        sessionId: params.targetSessionId,
+        text: params.text,
+        from,
+        now: params.now,
+      })
+
+      if (params.report) {
+        const existing = [...this.dispatches.values()].find(
+          (item) =>
+            item.kind === 'agent' &&
+            item.originSessionId === params.originSessionId &&
+            item.targetHostId === params.targetHost.hostId &&
+            item.targetSessionId === params.targetSessionId,
+        )
+        const now = this.now()
+        const nextRound = existing ? existing.round + 1 : 1
+        const targetSummary = inspectBefore?.summary
+        const inspectTurnAt = targetSummary?.lastTurn?.endedAt ?? null
+        const cachedTurnAt = cachedBefore?.summary.lastTurn?.endedAt ?? null
+        const baseLastTurnAt =
+          inspectTurnAt !== null && cachedTurnAt !== null
+            ? Math.max(inspectTurnAt, cachedTurnAt)
+            : (inspectTurnAt ?? cachedTurnAt)
+        const cachedAfter = this.recentSummaries.get(cacheKey)
+        const sawActiveAfterSend = (cachedAfter?.lastActiveSeq ?? 0) > minSummarySeq
+        const record: PersistedRemoteDispatch = {
+          id: existing ? `${existing.id}-r${nextRound}` : `rsend-${randomUUID()}`,
+          kind: 'agent',
+          originSessionId: params.originSessionId,
+          targetHostId: params.targetHost.hostId,
+          targetHostName: params.targetHost.name,
+          targetHostPlatform: params.targetHost.platform,
+          targetSessionId: params.targetSessionId,
+          targetProjectPath: targetSummary?.projectPath ?? existing?.targetProjectPath ?? null,
+          targetProjectName:
+            existing?.targetProjectName ??
+            (targetSummary?.projectPath ? basenameOf(targetSummary.projectPath) : null),
+          targetAgentId:
+            targetSummary?.agentId ?? existing?.targetAgentId ?? ('claude-code' as AgentId),
+          targetAgentName:
+            existing?.targetAgentName ??
+            params.targetHost.agents.find((a) => a.id === targetSummary?.agentId)?.name ??
+            targetSummary?.agentId ??
+            'Agent',
+          targetTitle: targetSummary?.title ?? existing?.targetTitle ?? 'Untitled session',
+          report: true,
+          startedAt: now,
+          sawActive: sawActiveAfterSend,
+          baseLastTurnAt,
+          settled: false,
+          status: 'running',
+          round: nextRound,
+        }
+        this.dispatches.set(record.id, record)
+        this.pruneAndPersist()
+        this.syncEventsNeeded()
+        this.replayCachedSummary(params.targetHost.hostId, params.targetSessionId, minSummarySeq)
+      }
+    } finally {
+      if (params.report) {
+        this.pendingDispatches--
+        this.syncEventsNeeded()
+      }
     }
 
     return delivery
@@ -883,54 +936,71 @@ export class SessionDispatcher {
     if (!host.online || !host.hostId) {
       throw new HostError('unavailable', `Host "${params.targetHostName ?? host.name}" is offline.`)
     }
-    const created = await this.callBridge<SessionSummary>({
-      kind: 'create_session',
-      hostId: host.hostId,
-      params: {
-        agentId: params.targetAgentId,
-        projectPath: params.targetProjectPath,
-        prompt: [{ type: 'text', text: promptText }],
-        ...(options ? { options } : {}),
-        ...(worktree ? { worktree } : {}),
-        ...(params.language ? { language: params.language } : {}),
-        from,
-      },
-    })
-
-    const targetHostName = params.targetHostName?.trim() || host.name
-    const targetProjectName =
-      params.targetProjectName ??
-      (params.targetProjectPath ? basenameOf(params.targetProjectPath) : null)
-    const targetAgentName =
-      params.targetAgentName ??
-      host.agents.find((a) => a.id === params.targetAgentId)?.name ??
-      params.targetAgentId
-    const targetTitle = created.title ?? clampLine(taskText || promptText, 80)
-
-    const record: PersistedRemoteDispatch = {
-      id: delegationId,
-      kind: 'manual',
-      originSessionId: params.originSessionId,
-      targetHostId: host.hostId,
-      targetHostName,
-      targetHostPlatform: params.targetHostPlatform ?? host.platform,
-      targetSessionId: created.id,
-      targetProjectPath: params.targetProjectPath,
-      targetProjectName,
-      targetAgentId: params.targetAgentId,
-      targetAgentName,
-      targetTitle,
-      report: false,
-      startedAt: now,
-      sawActive: ACTIVE_DISPATCH_STATUSES.has(created.status),
-      baseLastTurnAt: created.lastTurn?.endedAt ?? null,
-      settled: false,
-      status: created.status,
-      round: 1,
-    }
-    this.dispatches.set(record.id, record)
-    this.pruneAndPersist()
+    const minSummarySeq = this.summarySeq
+    this.pendingDispatches++
     this.syncEventsNeeded()
+    let created: SessionSummary
+    let targetHostName: string
+    let targetProjectName: string | null
+    let targetAgentName: string
+    let targetTitle: string
+    let record: PersistedRemoteDispatch
+    try {
+      created = await this.callBridge<SessionSummary>({
+        kind: 'create_session',
+        hostId: host.hostId,
+        params: {
+          agentId: params.targetAgentId,
+          projectPath: params.targetProjectPath,
+          prompt: [{ type: 'text', text: promptText }],
+          ...(options ? { options } : {}),
+          ...(worktree ? { worktree } : {}),
+          ...(params.language ? { language: params.language } : {}),
+          from,
+        },
+      })
+
+      targetHostName = params.targetHostName?.trim() || host.name
+      targetProjectName =
+        params.targetProjectName ??
+        (params.targetProjectPath ? basenameOf(params.targetProjectPath) : null)
+      targetAgentName =
+        params.targetAgentName ??
+        host.agents.find((a) => a.id === params.targetAgentId)?.name ??
+        params.targetAgentId
+      targetTitle = created.title ?? clampLine(taskText || promptText, 80)
+      const cachedAfter = this.recentSummaries.get(this.summaryCacheKey(host.hostId, created.id))
+
+      record = {
+        id: delegationId,
+        kind: 'manual',
+        originSessionId: params.originSessionId,
+        targetHostId: host.hostId,
+        targetHostName,
+        targetHostPlatform: params.targetHostPlatform ?? host.platform,
+        targetSessionId: created.id,
+        targetProjectPath: params.targetProjectPath,
+        targetProjectName,
+        targetAgentId: params.targetAgentId,
+        targetAgentName,
+        targetTitle,
+        report: false,
+        startedAt: now,
+        sawActive:
+          ACTIVE_DISPATCH_STATUSES.has(created.status) ||
+          (cachedAfter?.lastActiveSeq ?? 0) > minSummarySeq,
+        baseLastTurnAt: created.lastTurn?.endedAt ?? null,
+        settled: false,
+        status: created.status,
+        round: 1,
+      }
+      this.dispatches.set(record.id, record)
+      this.pruneAndPersist()
+      this.syncEventsNeeded()
+    } finally {
+      this.pendingDispatches--
+      this.syncEventsNeeded()
+    }
 
     await this.deps.recordDelegation({
       sessionId: params.originSessionId,
@@ -949,7 +1019,7 @@ export class SessionDispatcher {
       at: now,
     })
 
-    this.replayCachedSummary(host.hostId, created.id)
+    this.replayCachedSummary(host.hostId, created.id, minSummarySeq)
 
     return { delegationId, summary: created }
   }
@@ -959,9 +1029,17 @@ export class SessionDispatcher {
     await this.load()
     if (event.kind === 'session_update') {
       const now = this.now()
-      this.recentSummaries.set(this.summaryCacheKey(event.hostId, event.summary.id), {
+      const key = this.summaryCacheKey(event.hostId, event.summary.id)
+      const prev = this.recentSummaries.get(key)
+      const seq = ++this.summarySeq
+      const lastActiveSeq = ACTIVE_DISPATCH_STATUSES.has(event.summary.status)
+        ? seq
+        : (prev?.lastActiveSeq ?? 0)
+      this.recentSummaries.set(key, {
         summary: event.summary,
         at: now,
+        seq,
+        lastActiveSeq,
       })
       if (this.recentSummaries.size > 128) {
         for (const [k, v] of this.recentSummaries) {
@@ -1060,7 +1138,7 @@ export class SessionDispatcher {
         summary.status === 'failed' ||
         summary.status === 'auth_required' ||
         summary.attention === 'error' ||
-        summary.lastTurn?.reason === 'failed'
+        (summary.lastTurn?.reason === 'failed' && (item.sawActive || hasNewTurn))
       ) {
         const errorText =
           summary.status === 'auth_required'
@@ -1159,7 +1237,8 @@ export class SessionDispatcher {
   }
 
   private syncEventsNeeded(): void {
-    const needed = [...this.dispatches.values()].some((item) => !item.settled)
+    const needed =
+      this.pendingDispatches > 0 || [...this.dispatches.values()].some((item) => !item.settled)
     if (needed === this.eventsNeeded) return
     this.eventsNeeded = needed
     this.deps.onEventsNeeded?.(needed)

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1682,5 +1682,234 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(adapterB.secretsVault?.ownRelayKey).toBeNull()
     expect(adapterB.hostsNetwork?.sshBookmarks).toEqual([])
     expect(adapterB.tasksBoard.has(cnTaskId)).toBe(false)
+  })
+
+  it('retains pending upload state across failed PUT network errors and manager restarts for both items and settings', async () => {
+    const dirA = await makeTempDir('kettu-sync-retry-a-')
+    const dirB = await makeTempDir('kettu-sync-retry-b-')
+    const vault = new FakeSyncVaultServer()
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const adapterA = new InMemoryHostAdapter()
+    const adapterB = new InMemoryHostAdapter()
+
+    adapterA.settings = { appearance: { theme: 'dark', zoom: 0 } }
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v1',
+    })
+
+    let failNextItemPut = false
+    let failNextSettingsPut = false
+    let itemPutAttempts = 0
+    const flakyBackend: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+      put: async (params) => {
+        if (params.domain === 'commands-roles') {
+          itemPutAttempts += 1
+          if (failNextItemPut) {
+            failNextItemPut = false
+            throw new Error('ECONNRESET during item PUT')
+          }
+        }
+        if (params.domain === 'settings' && failNextSettingsPut) {
+          failNextSettingsPut = false
+          throw new Error('ECONNRESET during settings PUT')
+        }
+        return vault.put(params)
+      },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackend,
+      adapter: adapterA,
+      requireExecutableGate: false,
+    })
+    const { recoveryCode } = await managerA.initializeNewKey()
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(itemPutAttempts).toBe(1)
+
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      requireExecutableGate: false,
+    })
+    await managerB.importRecoveryCode(recoveryCode)
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v1')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+
+    // 1. Edit existing item & settings locally; inject a network error on PUT, then recover and retry.
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v2 offline edit',
+    })
+    ;(adapterA.settings.appearance as Record<string, unknown>).theme = 'light'
+    failNextItemPut = true
+    failNextSettingsPut = true
+
+    const failedRun1 = await managerA.sync()
+    expect(failedRun1.status).toBe('error')
+    expect(failedRun1.error).toContain('ECONNRESET')
+
+    // Settings PUT failed first; next run retries settings (now ok) and hits item PUT failure.
+    const failedRun2 = await managerA.sync()
+    expect(failedRun2.status).toBe('error')
+    expect(failedRun2.error).toContain('ECONNRESET')
+
+    // Same manager instance must retry the failed item PUT on the very next sync.
+    const sameManagerRecovered = await managerA.sync()
+    expect(sameManagerRecovered.status).toBe('ok')
+    expect(sameManagerRecovered.pushed).toBeGreaterThanOrEqual(1)
+    expect((await managerA.sync()).pushed).toBe(0)
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v2 offline edit')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('light')
+
+    // Reconstructing managerA from disk after a failed PUT must also preserve pendingUpload and retry.
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v2b across restart',
+    })
+    failNextItemPut = true
+    expect((await managerA.sync()).status).toBe('error')
+
+    const managerARestarted = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackend,
+      adapter: adapterA,
+      requireExecutableGate: false,
+    })
+    const recoveredRun = await managerARestarted.sync()
+    expect(recoveredRun.status).toBe('ok')
+    expect(recoveredRun.pushed).toBe(1)
+
+    // Subsequent sync is idempotent once remote confirms v2b.
+    expect((await managerARestarted.sync()).pushed).toBe(0)
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v2b across restart')
+
+    // 2. Also verify a legacy state.json lacking pendingUpload (checksum !== baseChecksum) self-heals.
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v3 legacy stuck',
+    })
+    failNextItemPut = true
+    expect((await managerARestarted.sync()).status).toBe('error')
+
+    const statePath = join(dirA, 'state.json')
+    const rawState = JSON.parse(await readFile(statePath, 'utf8')) as {
+      items: Record<string, { pendingUpload?: boolean }>
+    }
+    for (const entry of Object.values(rawState.items)) {
+      delete entry.pendingUpload
+    }
+    await writeFile(statePath, `${JSON.stringify(rawState, null, 2)}\n`, 'utf8')
+
+    const managerALegacy = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackend,
+      adapter: adapterA,
+      requireExecutableGate: false,
+    })
+    const healedRun = await managerALegacy.sync()
+    expect(healedRun.status).toBe('ok')
+    expect(healedRun.pushed).toBe(1)
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v3 legacy stuck')
+  })
+
+  it('guards unified sync and peer notifications when isSyncEnabled returns false', async () => {
+    const dir = await makeTempDir('kettu-sync-disabled-mgr-')
+    const vault = new FakeSyncVaultServer()
+    const keyStore = new InMemorySyncKeyStore()
+    const adapter = new InMemoryHostAdapter()
+    let enabled = false
+    let backendCalls = 0
+    const spyBackend: SyncStorageBackend = {
+      id: vault.id,
+      status: async () => {
+        backendCalls += 1
+        return vault.status()
+      },
+      list: async (params) => {
+        backendCalls += 1
+        return vault.list(params)
+      },
+      get: async (domain, itemId) => {
+        backendCalls += 1
+        return vault.get(domain, itemId)
+      },
+      put: async (params) => {
+        backendCalls += 1
+        return vault.put(params)
+      },
+      delete: async (params) => {
+        backendCalls += 1
+        return vault.delete(params)
+      },
+      reset: async () => {
+        backendCalls += 1
+        return vault.reset()
+      },
+    }
+
+    const manager = new ConfigSyncManager({
+      accountId: 'acc-guard',
+      deviceId: 'dev-b',
+      dataDir: dir,
+      keyStore,
+      backend: spyBackend,
+      adapter,
+      isSyncEnabled: () => enabled,
+    })
+    await manager.initializeNewKey()
+
+    const disabledSync = await manager.sync()
+    expect(disabledSync.status).toBe('disabled')
+    const disabledPeer = await manager.handlePeerNotification({
+      accountId: 'acc-guard',
+      sourceDeviceId: 'dev-a',
+      vaultGeneration: 1,
+      changes: [],
+      sentAt: Date.now(),
+    })
+    expect(disabledPeer).toBeNull()
+    expect(backendCalls).toBe(0)
+
+    enabled = true
+    const enabledSync = await manager.sync()
+    expect(enabledSync.status).toBe('ok')
+    expect(backendCalls).toBeGreaterThan(0)
   })
 })

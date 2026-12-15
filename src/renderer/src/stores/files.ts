@@ -260,6 +260,31 @@ const buffers = new Map<string, Buffer>()
 
 const bufferKey = (projectPath: string, path: string): string => `${projectPath}\0${path}`
 
+let nextFileReadGen = 0
+const fileReadGens = new Map<string, number>()
+const pendingMediaRenew = new Set<string>()
+const inFlightSaves = new Map<string, { promise: Promise<boolean> }>()
+
+let nextDiffReadGen = 0
+const diffReadGens = new Map<string, number>()
+
+function bumpFileReadGen(projectPath: string, path: string): number {
+  const gen = ++nextFileReadGen
+  fileReadGens.set(bufferKey(projectPath, path), gen)
+  return gen
+}
+
+function isCurrentFileReadGen(projectPath: string, path: string, gen: number): boolean {
+  return fileReadGens.get(bufferKey(projectPath, path)) === gen
+}
+
+function clearFileReadGen(projectPath: string, path: string): void {
+  const key = bufferKey(projectPath, path)
+  fileReadGens.delete(key)
+  pendingMediaRenew.delete(key)
+  inFlightSaves.delete(key)
+}
+
 export const getBuffer = (projectPath: string, path: string): Buffer | undefined =>
   buffers.get(bufferKey(projectPath, path))
 
@@ -738,15 +763,18 @@ function release(panel: string, projectPath: string, tab: DocTab): void {
   if (tab.kind === 'artifact' || tab.kind === 'plugin') return
   if (heldElsewhere(projectPath, docKey(tab), panel)) return
   if (tab.kind === 'file') {
+    clearFileReadGen(projectPath, tab.id)
     dropBuffer(projectPath, tab.id)
     setFiles(
       projectPath,
       filesOf(projectPath).filter((file) => file.path !== tab.id),
     )
   } else {
+    const key = diffKey(projectPath, tab.id)
+    diffReadGens.delete(key)
     useFilesStore.setState((s) => {
       const diffs = { ...s.diffs }
-      delete diffs[diffKey(projectPath, tab.id)]
+      delete diffs[key]
       return { diffs }
     })
   }
@@ -893,8 +921,11 @@ export function followMoves(projectPath: string, moves: readonly { from: string;
   if (!files.some((file) => moved(file.path) !== file.path)) return
   for (const file of files) {
     const to = moved(file.path)
+    if (to === file.path) continue
+    clearFileReadGen(projectPath, file.path)
+    bumpFileReadGen(projectPath, to)
     const buffer = getBuffer(projectPath, file.path)
-    if (to === file.path || !buffer) continue
+    if (!buffer) continue
     // The same buffer, which its editor state's listener writes to, under its new path.
     dropBuffer(projectPath, file.path)
     buffer.path = to
@@ -933,7 +964,12 @@ export function closeRemoved(projectPath: string, paths: readonly string[]): voi
     }
   }
   const files = filesOf(projectPath)
-  for (const file of files) if (!file.agent && gone(file.path)) dropBuffer(projectPath, file.path)
+  for (const file of files) {
+    if (!file.agent && gone(file.path)) {
+      clearFileReadGen(projectPath, file.path)
+      dropBuffer(projectPath, file.path)
+    }
+  }
   setFiles(
     projectPath,
     files.filter((file) => file.agent || !gone(file.path)),
@@ -1012,6 +1048,9 @@ const readsSource = (path: string) => isSvgFile(path) && useFilesStore.getState(
 async function readOpenFile(projectPath: string, path: string, renew = false): Promise<void> {
   const file = findFile(projectPath, path)
   if (!file) return
+  const key = bufferKey(projectPath, path)
+  const gen = bumpFileReadGen(projectPath, path)
+  if (renew) pendingMediaRenew.add(key)
   const { agent } = file
   const targetProject = file.root ?? projectPath
   const targetPath = file.relativePath ?? path
@@ -1024,11 +1063,14 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
           path: targetPath,
           ...(asText && { asText }),
         })
+    if (!isCurrentFileReadGen(projectPath, path, gen)) return
+    const shouldRenew = renew || pendingMediaRenew.has(key)
+    pendingMediaRenew.delete(key)
     update(projectPath, path, (now) => {
       // The choice of an SVG's picture or source changed meanwhile, and its own read follows.
       if (!now.agent && readsSource(targetPath) !== asText) return {}
       const buffer = getBuffer(projectPath, path)
-      if (!renew && sameMedia(now.content, content)) return { error: null }
+      if (!shouldRenew && sameMedia(now.content, content)) return { error: null }
       // An SVG's picture has no text to set the edits against; they wait for its source.
       if (!now.dirty || !buffer || content.kind === 'media') {
         return { content, error: null }
@@ -1040,6 +1082,7 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
       return { ...shown, changedOnDisk: true, diskVersion: version, error: null }
     })
   } catch (error) {
+    if (!isCurrentFileReadGen(projectPath, path, gen)) return
     if (!agent && isDirectoryReadError(error)) {
       // 运行期发现按文件打开的路径实际是目录：仅在标签仍打开时关闭错误标签，并转为文件树定位该目录。
       if (findFile(projectPath, path)) {
@@ -1077,79 +1120,132 @@ export function renewOpenFile(projectPath: string, path: string): void {
   void readOpenFile(projectPath, path, true)
 }
 
-/** Saves an open file's edits; false when they are still unsaved. */
-export async function saveFile(projectPath: string, path: string): Promise<boolean> {
+function saveOnce(projectPath: string, path: string): Promise<boolean> {
+  const key = bufferKey(projectPath, path)
+  const existing = inFlightSaves.get(key)
+  if (existing) return existing.promise
   const file = findFile(projectPath, path)
   const buffer = getBuffer(projectPath, path)
-  if (!file?.dirty || !buffer || file.agent) return true
-  if (file.saving) return false
+  if (!file || !file.dirty || file.agent) return Promise.resolve(true)
+  if (!buffer) return Promise.resolve(false)
   const targetProject = file.root ?? projectPath
   const targetPath = file.relativePath ?? path
   const doc = buffer.state.doc
   const text = buffer.state.sliceDoc()
   update(projectPath, path, { saving: true, saveError: null })
-  try {
-    const written = await host('files.write', {
-      projectPath: targetProject,
-      path: targetPath,
-      text,
-      version: file.kept ?? buffer.version,
-    })
-    buffer.version = written.version
-    buffer.base = doc
-    // Saved while an SVG's picture shows: the picture is read again, at its new version.
-    const picture = findFile(projectPath, path)?.content?.kind === 'media'
-    update(projectPath, path, {
-      saving: false,
-      // Typing during the save left more to save.
-      dirty: !buffer.state.doc.eq(doc),
-      changedOnDisk: false,
-      diskVersion: null,
-      kept: null,
-      ...(!picture && {
-        content: {
-          kind: 'text',
-          path: targetPath,
-          size: written.size,
-          text,
-          version: written.version,
-          editable: true,
-        },
-      }),
-    })
-    if (picture) void readOpenFile(projectPath, path)
-    invalidateMediaForProject(targetProject)
-    invalidateFilePreviewCache({ projectPath: targetProject })
-    return true
-  } catch (error) {
-    if (errorCode(error) === 'conflict') {
-      update(projectPath, path, { saving: false })
-      await readOpenFile(projectPath, path)
-      // The file may have changed back meanwhile; the bar shows only when it still differs.
-      update(projectPath, path, (now) =>
-        now.changedOnDisk ? {} : { saveError: errorMessage(error) },
-      )
-    } else {
-      update(projectPath, path, { saving: false, saveError: errorMessage(error) })
+  const entry: { promise: Promise<boolean> } = { promise: Promise.resolve(false) }
+  entry.promise = (async (): Promise<boolean> => {
+    try {
+      const written = await host('files.write', {
+        projectPath: targetProject,
+        path: targetPath,
+        text,
+        version: file.kept ?? buffer.version,
+      })
+      invalidateMediaForProject(targetProject)
+      invalidateFilePreviewCache({ projectPath: targetProject })
+      // Discard state updates if the tab was closed, discarded, or moved while writing.
+      if (getBuffer(projectPath, path) !== buffer || !findFile(projectPath, path)) return false
+      bumpFileReadGen(projectPath, path)
+      buffer.version = written.version
+      buffer.base = doc
+      // Saved while an SVG's picture shows: the picture is read again, at its new version.
+      const picture = findFile(projectPath, path)?.content?.kind === 'media'
+      update(projectPath, path, {
+        saving: false,
+        // Typing during the save left more to save.
+        dirty: !buffer.state.doc.eq(doc),
+        changedOnDisk: false,
+        diskVersion: null,
+        kept: null,
+        ...(!picture && {
+          content: {
+            kind: 'text',
+            path: targetPath,
+            size: written.size,
+            text,
+            version: written.version,
+            editable: true,
+          },
+        }),
+      })
+      if (picture) void readOpenFile(projectPath, path)
+      return true
+    } catch (error) {
+      if (getBuffer(projectPath, path) === buffer && findFile(projectPath, path)) {
+        if (errorCode(error) === 'conflict') {
+          update(projectPath, path, { saving: false })
+          await readOpenFile(projectPath, path)
+          // The file may have changed back meanwhile; the bar shows only when it still differs.
+          update(projectPath, path, (now) =>
+            now.changedOnDisk ? {} : { saveError: errorMessage(error) },
+          )
+        } else {
+          update(projectPath, path, { saving: false, saveError: errorMessage(error) })
+        }
+      }
+      return false
+    } finally {
+      if (inFlightSaves.get(key) === entry) inFlightSaves.delete(key)
     }
-    return false
+  })()
+  inFlightSaves.set(key, entry)
+  return entry.promise
+}
+
+/** Saves an open file's edits; false when they are still unsaved. */
+export async function saveFile(projectPath: string, path: string): Promise<boolean> {
+  for (;;) {
+    const active = inFlightSaves.get(bufferKey(projectPath, path))
+    if (active) {
+      const ok = await active.promise
+      if (!ok) return false
+      const after = findFile(projectPath, path)
+      if (!after || !after.dirty || after.agent) return true
+      if (after.changedOnDisk) return false
+      continue
+    }
+    const file = findFile(projectPath, path)
+    if (!file || !file.dirty || file.agent) return true
+    if (file.saving || !getBuffer(projectPath, path)) return false
+    const ok = await saveOnce(projectPath, path)
+    if (!ok) return false
+    const after = findFile(projectPath, path)
+    if (!after || !after.dirty || after.agent) return true
+    if (after.changedOnDisk) return false
   }
 }
 
 /**
  * Auto-saves an open file when leaving the editor, switching tabs, or leaving the window. Skips
- * files with an unresolved disk conflict so external edits are never silently overwritten.
+ * files with an unresolved disk conflict so external edits are never silently overwritten, and
+ * awaits any in-flight save before reporting whether the current document is confirmed saved.
  */
-export function autoSaveFile(projectPath: string, path: string): Promise<boolean> {
-  const file = findFile(projectPath, path)
-  if (!file?.dirty || file.saving || file.changedOnDisk || file.agent) return Promise.resolve(true)
-  return saveFile(projectPath, path)
+export async function autoSaveFile(projectPath: string, path: string): Promise<boolean> {
+  for (;;) {
+    const active = inFlightSaves.get(bufferKey(projectPath, path))
+    if (active) {
+      const ok = await active.promise
+      if (!ok) return false
+      continue
+    }
+    const file = findFile(projectPath, path)
+    if (!file || !file.dirty || file.agent) return true
+    if (file.changedOnDisk || file.saving || !getBuffer(projectPath, path)) return false
+    const ok = await saveOnce(projectPath, path)
+    if (!ok) return false
+    const after = findFile(projectPath, path)
+    if (!after || !after.dirty || after.agent) return true
+    if (after.changedOnDisk) return false
+  }
 }
 
 /** Drops an open file's edits and shows the file as it is on disk. */
 export function discardEdits(projectPath: string, path: string): void {
   const file = findFile(projectPath, path)
   if (!file) return
+  bumpFileReadGen(projectPath, path)
+  inFlightSaves.delete(bufferKey(projectPath, path))
   dropBuffer(projectPath, path)
   update(projectPath, path, {
     ...fresh(path, null, file.content),
@@ -1216,10 +1312,14 @@ export function refreshFiles(projectPath: string): void {
 
 async function readDiff(projectPath: string, target: DiffTarget): Promise<void> {
   const key = diffKey(projectPath, diffId(target))
-  const settle = (change: Partial<DiffView>): void =>
+  const gen = ++nextDiffReadGen
+  diffReadGens.set(key, gen)
+  const settle = (change: Partial<DiffView>): void => {
+    if (diffReadGens.get(key) !== gen) return
     useFilesStore.setState((s) =>
       s.diffs[key] ? { diffs: { ...s.diffs, [key]: { ...s.diffs[key], ...change } } } : {},
     )
+  }
   try {
     const { path, oldPath, ref, repoPath } = target
     settle({

@@ -465,6 +465,78 @@ describe('ACP v2 mapper', () => {
       { type: 'http', name: 'kettu', url: 'http://127.0.0.1/mcp' },
     ])
   })
+
+  it('normalizes Windows URL-style diff and location paths on win32 without altering POSIX paths', () => {
+    const winState = makeTarget()
+    winState.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-win-1',
+          title: 'Edit file',
+          kind: 'edit',
+          status: 'completed',
+          content: [
+            {
+              type: 'diff',
+              changes: [
+                {
+                  operation: 'modify',
+                  path: '/C:/Users/Administrator/.gemini/rules/AGENTS.md',
+                },
+              ],
+            },
+          ],
+        },
+        { ...winState.context(), platform: 'win32' },
+      ),
+    )
+    const winDiffEntry = winState.entries().find((e) => e.id === 't:tc-win-1')
+    expect(winDiffEntry).toMatchObject({
+      locations: [{ path: 'C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md' }],
+      content: [
+        {
+          type: 'markdown',
+          markdown: '- Modified `C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md`',
+        },
+      ],
+    })
+
+    winState.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-win-2',
+          title: 'Read file',
+          kind: 'read',
+          status: 'completed',
+          locations: [{ path: '/c%3A/Users/Administrator/My%20Docs/notes.md', line: 7 }],
+        },
+        { ...winState.context(), platform: 'win32' },
+      ),
+    )
+    expect(winState.entries().find((e) => e.id === 't:tc-win-2')).toMatchObject({
+      locations: [{ path: 'C:\\Users\\Administrator\\My Docs\\notes.md', line: 7 }],
+    })
+
+    const posixState = makeTarget()
+    posixState.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-posix-1',
+          title: 'Edit file',
+          kind: 'edit',
+          status: 'completed',
+          locations: [{ path: '/C:/literal/posix.md', line: 3 }],
+        },
+        { ...posixState.context(), platform: 'linux' },
+      ),
+    )
+    expect(posixState.entries().find((e) => e.id === 't:tc-posix-1')).toMatchObject({
+      locations: [{ path: '/C:/literal/posix.md', line: 3 }],
+    })
+  })
 })
 
 describe('ACP v2 connection end-to-end', () => {

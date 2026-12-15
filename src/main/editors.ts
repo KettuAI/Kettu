@@ -10,6 +10,7 @@ import path from 'node:path'
 import { app, dialog, nativeImage, type BrowserWindow } from 'electron'
 import type { EditorApp, EditorKind, EditorList } from '@shared/editors'
 import type { Platform } from '@shared/platform'
+import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { findCommand, isExecutableFile, type Env } from '../agent-host/find-command'
 import { t } from './i18n'
 import { JsonFileWriter, readJsonFile } from './json-file'
@@ -709,12 +710,20 @@ export class Editors {
     ) {
       throw new Error(`A path to open must be a string of 1 to ${PATH_MAX_CHARS} characters`)
     }
-    if (!pathApi(this.platform).isAbsolute(value)) {
+    const normalized = this.platform === 'win32' ? normalizeWindowsUrlPathname(value) : value
+    if (
+      normalized.length === 0 ||
+      normalized.length > PATH_MAX_CHARS ||
+      normalized.includes('\0')
+    ) {
+      throw new Error(`A path to open must be a string of 1 to ${PATH_MAX_CHARS} characters`)
+    }
+    if (!pathApi(this.platform).isAbsolute(normalized)) {
       throw new Error('A path to open must be absolute')
     }
-    const kind = await this.kind(value)
-    if (kind === null) throw new Error(t('editors.notFileOrFolder', { path: value }))
-    return { path: value, kind }
+    const kind = await this.kind(normalized)
+    if (kind === null) throw new Error(t('editors.notFileOrFolder', { path: normalized }))
+    return { path: normalized, kind }
   }
 
   private async start(editor: Editor, file: string): Promise<void> {

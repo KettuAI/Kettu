@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, join, posix, win32 } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -13,6 +13,8 @@ import {
   type WebContents,
 } from 'electron'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import type { Platform } from '@shared/platform'
+import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
 import {
@@ -708,13 +710,22 @@ function originDecision(value: unknown): BrowserOriginDecision {
 }
 
 /** A path to reveal in the file manager: untrusted input from the renderer. */
-function absolutePath(value: unknown): string {
+export function absolutePath(
+  value: unknown,
+  platform: Platform = process.platform as Platform,
+): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > SHOW_ITEM_MAX_CHARS) {
     throw new Error(`A path must be a string of 1 to ${SHOW_ITEM_MAX_CHARS} characters`)
   }
   if (value.includes('\0')) throw new Error('A path must not contain a NUL character')
-  if (!isAbsolute(value)) throw new Error('A path must be absolute')
-  return value
+  const normalized = platform === 'win32' ? normalizeWindowsUrlPathname(value) : value
+  if (normalized.length === 0 || normalized.length > SHOW_ITEM_MAX_CHARS) {
+    throw new Error(`A path must be a string of 1 to ${SHOW_ITEM_MAX_CHARS} characters`)
+  }
+  if (normalized.includes('\0')) throw new Error('A path must not contain a NUL character')
+  const checkAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute
+  if (!checkAbsolute(normalized)) throw new Error('A path must be absolute')
+  return normalized
 }
 
 /** A project's path as the window names it: this computer's, absolute, or another host's. */
@@ -740,7 +751,7 @@ function attachmentPaths(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > ATTACHMENT_LIMIT) {
     throw new Error(`Attachments take a list of at most ${ATTACHMENT_LIMIT} paths`)
   }
-  return value.map(absolutePath)
+  return value.map((item) => absolutePath(item))
 }
 
 // A few open files per project, so more than this many is not what the renderer sends.

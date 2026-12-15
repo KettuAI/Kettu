@@ -21,6 +21,7 @@ import type {
   StopReason,
   TokenTotals,
   ToolEntry,
+  UserContent,
 } from '@shared/thread'
 import {
   AgentRequestError,
@@ -35,7 +36,9 @@ import {
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
+  type PromptOptions,
   type PromptResult,
+  type RequeuedMessage,
   type RewindPoint,
   type RewoundSession,
   type SessionOptions,
@@ -316,6 +319,18 @@ interface PendingGate {
 /** The text a file held before a `write` call: null for a new file, undefined when unknown. */
 type Before = string | null | undefined
 
+/** Original payload of a steered message waiting in Pi's steering queue. */
+interface PendingSteer {
+  text: string
+  images: readonly PiImage[]
+  content?: readonly UserContent[]
+  acked: boolean
+}
+
+function hasStructuredContent(content: readonly UserContent[]): boolean {
+  return content.some((item) => item.type !== 'text' || item.command !== undefined)
+}
+
 interface Session {
   id: string
   cwd: string
@@ -352,6 +367,8 @@ interface Session {
   navigations: Map<string, (outcome: NavigationOutcome) => void>
   /** Messages in pi's queue, which a settled run leaves there. */
   queued: number
+  /** Steered messages Kettu sent to Pi's steering queue, in FIFO order. */
+  pendingSteers: PendingSteer[]
   /** Dialogs waiting for the user, by pi's id for the request. */
   dialogs: Map<string, { abort: AbortController; proc: Proc; answered: boolean }>
   /** Per-process nonce authenticating Kettu's extension permission gate; null when gate is off. */
@@ -583,6 +600,8 @@ export class PiConnection implements AgentConnection {
     for (const session of this.sessions.values()) {
       const turn = session.turn
       session.turn = null
+      session.queued = 0
+      session.pendingSteers = []
       turn?.reject(new AgentRequestError('closed', 'Pi stopped'))
       this.endNavigations(session, 'Pi stopped')
       this.endInspectWaiters(session)
@@ -727,6 +746,7 @@ export class PiConnection implements AgentConnection {
       treeNavReady: false,
       navigations: new Map(),
       queued: 0,
+      pendingSteers: [],
       dialogs: new Map(),
       permissionNonce: null,
       extensionUi: new PiExtensionUi(),
@@ -1103,12 +1123,27 @@ export class PiConnection implements AgentConnection {
       source ? { kind: 'fork', file: source } : { kind: 'new' },
       options.signal,
     )
-    if (point && source) {
+    if (source) {
+      const preferred =
+        'branchLeafId' in options && options.branchLeafId !== undefined
+          ? options.branchLeafId
+          : this.selectedLeaves.get(sessionId)
       try {
-        await this.cutAt(session, point)
+        let synced: { entries: PiEntry[]; leafId: string | null } | undefined
+        if (typeof preferred === 'string' && preferred !== '') {
+          options.signal?.throwIfAborted()
+          synced = await this.syncPreferredLeaf(session, session.proc!, preferred)
+          if (synced.leafId === preferred) this.selectedLeaves.set(session.id, synced.leafId)
+        }
+        if (point) {
+          options.signal?.throwIfAborted()
+          await this.cutAt(session, point, synced)
+        }
       } catch (error) {
         await this.discard(session)
-        throw commandError(error)
+        throw options.signal?.aborted
+          ? (options.signal.reason ?? new Error('Aborted'))
+          : commandError(error)
       }
     }
     return { sessionId: session.id, config: this.config(session), ...this.harness() }
@@ -1118,11 +1153,17 @@ export class PiConnection implements AgentConnection {
    * Cuts a fresh fork to the reply `point` names: pi forks from a user message, keeping what came
    * before it, into a session of its own, so the whole copy the fork started as goes.
    */
-  private async cutAt(session: Session, point: ForkPoint): Promise<void> {
+  private async cutAt(
+    session: Session,
+    point: ForkPoint,
+    initialHistory?: { entries: PiEntry[]; leafId: string | null },
+  ): Promise<void> {
     const proc = session.proc!
-    const history = await proc.rpc.request<{ entries: PiEntry[]; leafId: string | null }>({
-      type: 'get_entries',
-    })
+    const history =
+      initialHistory ??
+      (await proc.rpc.request<{ entries: PiEntry[]; leafId: string | null }>({
+        type: 'get_entries',
+      }))
     const cut = forkEntry(activeBranch(history.entries ?? [], history.leafId ?? null), point)
     if (!cut.found) throw new AgentRequestError('agent_error', t('pi.fork.noReply'))
     if (cut.entryId === null) return
@@ -1135,6 +1176,7 @@ export class PiConnection implements AgentConnection {
     const state = await proc.rpc.request<PiState>({ type: 'get_state' })
     this.sessions.delete(copy.id)
     this.files.delete(copy.id)
+    this.selectedLeaves.delete(copy.id)
     this.named(session, state)
     this.sessions.set(session.id, session)
     if (copy.file && copy.file !== session.file) {
@@ -1209,6 +1251,7 @@ export class PiConnection implements AgentConnection {
     await this.stop(session)
     const file = session.file
     this.files.delete(session.id)
+    this.selectedLeaves.delete(session.id)
     if (file) await removeSessionFile(file).catch(() => {})
   }
 
@@ -1222,6 +1265,8 @@ export class PiConnection implements AgentConnection {
     this.sessions.delete(sessionId)
     const turn = session.turn
     session.turn = null
+    session.queued = 0
+    session.pendingSteers = []
     turn?.resolve(this.result(turn, 'cancelled'))
     this.stopSubagentWatchersForParent(sessionId)
     this.endNavigations(session, 'Pi stopped')
@@ -1835,6 +1880,8 @@ export class PiConnection implements AgentConnection {
     if (session.proc === proc) {
       session.proc = null
       session.permissionNonce = null
+      session.queued = 0
+      session.pendingSteers = []
       this.clearExtensionUi(session)
     }
     session.treeNavReady = false
@@ -1997,12 +2044,28 @@ export class PiConnection implements AgentConnection {
   async steer(
     sessionId: string,
     prompt: readonly PromptBlock[],
+    options?: PromptOptions,
   ): Promise<'injected' | 'promptRequired'> {
     const session = this.sessions.get(sessionId)
     const proc = session?.proc
     if (!session?.turn || !proc || proc.stopping || session.cancelling) return 'promptRequired'
     if (!this.since(STEERING_SINCE)) return 'promptRequired'
     const { message, images } = promptMessage(prompt)
+    // Local commands run via their own RPC handlers rather than Pi's native steering queue.
+    if (!options?.interSession && images.length === 0 && parseCommand(message)) {
+      return 'promptRequired'
+    }
+    const content =
+      options?.requeueContent && hasStructuredContent(options.requeueContent)
+        ? options.requeueContent
+        : undefined
+    const pending: PendingSteer = {
+      text: message,
+      images,
+      ...(content ? { content } : {}),
+      acked: false,
+    }
+    session.pendingSteers.push(pending)
     try {
       await proc.rpc.request({
         type: 'steer',
@@ -2010,9 +2073,12 @@ export class PiConnection implements AgentConnection {
         ...(images.length > 0 ? { images } : {}),
       })
     } catch (error) {
+      const idx = session.pendingSteers.lastIndexOf(pending)
+      if (idx !== -1) session.pendingSteers.splice(idx, 1)
       if (error instanceof PiCommandError) return 'promptRequired'
       throw commandError(error)
     }
+    pending.acked = true
     session.queued++
     // The run may have settled while the message was on its way, and pi starts none for it.
     await session.events
@@ -2040,7 +2106,7 @@ export class PiConnection implements AgentConnection {
           .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
           .catch(() => null)
         session.queued = 0
-        this.requeue(session, [...(left?.steering ?? []), ...(left?.followUp ?? [])])
+        this.requeue(session, this.takeClearedQueue(session, left))
       }
       await proc.rpc.request({ type: 'abort' }, ABORT_TIMEOUT_MS)
     } catch (error) {
@@ -2156,6 +2222,7 @@ export class PiConnection implements AgentConnection {
         return
       case 'queue_update':
         session.queued = (event.steering?.length ?? 0) + (event.followUp?.length ?? 0)
+        this.reconcilePendingSteers(session, event.steering ?? [])
         return
       case 'thinking_level_changed':
         if (event.level !== session.level) {
@@ -2262,9 +2329,80 @@ export class PiConnection implements AgentConnection {
     else turn.resolve(this.result(turn, turn.stop === 'length' ? 'max_tokens' : 'end_turn'))
     if (!cancelled && session.queued > 0 && session.proc === proc) {
       void this.flushQueue(session, proc)
-    } else if (session.proc === proc && session.pendingInspectRefresh.size > 0) {
-      this.drainPendingInspectRefreshes(session)
+    } else {
+      session.pendingSteers = session.pendingSteers.filter((entry) => !entry.acked)
+      if (session.proc === proc && session.pendingInspectRefresh.size > 0) {
+        this.drainPendingInspectRefreshes(session)
+      }
     }
+  }
+
+  /**
+   * Drops acknowledged pending steer metadata once Pi's `queue_update` shows those items were
+   * consumed from the front of Pi's FIFO steering queue, while keeping in-flight steers intact.
+   */
+  private reconcilePendingSteers(session: Session, steering: readonly string[]): void {
+    if (session.pendingSteers.length === 0) return
+    let cursor = steering.length - 1
+    const kept: PendingSteer[] = []
+    for (let i = session.pendingSteers.length - 1; i >= 0; i--) {
+      const entry = session.pendingSteers[i]!
+      if (!entry.acked) {
+        kept.push(entry)
+        continue
+      }
+      let found = -1
+      for (let j = cursor; j >= 0; j--) {
+        if (steering[j] === entry.text) {
+          found = j
+          break
+        }
+      }
+      if (found !== -1) {
+        kept.push(entry)
+        cursor = found - 1
+      }
+    }
+    kept.reverse()
+    session.pendingSteers = kept
+  }
+
+  /**
+   * Matches strings returned by Pi's `clear_queue` back to tracked steered payloads in FIFO order
+   * (preferring newer entries on duplicate texts since Pi dequeues from the front).
+   */
+  private takeClearedQueue(
+    session: Session,
+    left: { steering?: string[]; followUp?: string[] } | null,
+  ): PendingSteer[] {
+    const steering = Array.isArray(left?.steering) ? left.steering : []
+    const followUp = Array.isArray(left?.followUp) ? left.followUp : []
+    const tracked = session.pendingSteers
+    session.pendingSteers = []
+    if (steering.length === 0 && followUp.length === 0) return []
+    const matched = new Array<PendingSteer | undefined>(steering.length)
+    let cursor = tracked.length - 1
+    for (let i = steering.length - 1; i >= 0; i--) {
+      const text = steering[i]!
+      let found = -1
+      for (let j = cursor; j >= 0; j--) {
+        if (tracked[j]!.text === text) {
+          found = j
+          break
+        }
+      }
+      if (found !== -1) {
+        matched[i] = tracked[found]!
+        cursor = found - 1
+      }
+    }
+    const items: PendingSteer[] = steering.map(
+      (text, index) => matched[index] ?? { text, images: [], acked: true },
+    )
+    for (const text of followUp) {
+      items.push({ text, images: [], acked: true })
+    }
+    return items
   }
 
   /**
@@ -2276,17 +2414,94 @@ export class PiConnection implements AgentConnection {
     const left = await proc.rpc
       .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
       .catch(() => null)
-    const texts = [...(left?.steering ?? []), ...(left?.followUp ?? [])]
-    if (texts.length === 0 || session.turn || session.proc !== proc || session.cancelling) {
-      this.requeue(session, texts)
+    const items = this.takeClearedQueue(session, left)
+    if (
+      items.length === 0 ||
+      session.turn ||
+      session.busy ||
+      session.switching ||
+      session.proc !== proc ||
+      session.cancelling
+    ) {
+      this.requeue(session, items)
       return
     }
+    let index = 0
+    while (index < items.length) {
+      const current = items[index]!
+      const command = current.images.length === 0 ? parseCommand(current.text) : null
+      if (!command) break
+      if (
+        session.turn ||
+        session.busy ||
+        session.switching ||
+        session.proc !== proc ||
+        session.cancelling
+      ) {
+        this.requeue(session, items.slice(index))
+        return
+      }
+      try {
+        const result = await this.runCommand(session, proc, command)
+        if (result.stopReason === 'cancelled') {
+          this.requeue(session, items.slice(index + 1))
+          return
+        }
+      } catch (error) {
+        this.requeue(session, items.slice(index))
+        this.hooks.log('warn', `Pi did not run a queued command: ${(error as Error).message}`)
+        return
+      }
+      index++
+    }
+    const rest = items.slice(index)
+    if (rest.length === 0) return
+    if (
+      session.turn ||
+      session.busy ||
+      session.switching ||
+      session.proc !== proc ||
+      session.cancelling
+    ) {
+      this.requeue(session, rest)
+      return
+    }
+    // Never bundle a later local command into a raw model prompt; hand it and anything after it
+    // back to Kettu's queue so normal prompt submission dispatches it after this turn settles.
+    const nextCommandAt = rest.findIndex(
+      (item) => item.images.length === 0 && parseCommand(item.text) !== null,
+    )
+    const toSend = nextCommandAt === -1 ? rest : rest.slice(0, nextCommandAt)
+    const deferred = nextCommandAt === -1 ? [] : rest.slice(nextCommandAt)
+    const images = toSend.flatMap((item) => item.images)
     try {
       // Pi's `agent_start` opens the turn, as for any run it starts by itself.
-      await proc.rpc.request({ type: 'prompt', message: texts.join('\n\n') })
+      await proc.rpc.request({
+        type: 'prompt',
+        message: toSend.map((item) => item.text).join('\n\n'),
+        ...(images.length > 0 ? { images } : {}),
+      })
+      if (deferred.length > 0) this.requeue(session, deferred)
     } catch (error) {
-      this.requeue(session, texts)
+      this.requeue(session, rest)
       this.hooks.log('warn', `Pi did not take a queued message: ${(error as Error).message}`)
+    }
+  }
+
+  private toRequeued(item: PendingSteer): RequeuedMessage {
+    if (item.images.length === 0 && !item.content) return item.text
+    return {
+      text: item.text,
+      ...(item.images.length > 0
+        ? {
+            images: item.images.map((image) => ({
+              type: 'image' as const,
+              mimeType: image.mimeType,
+              data: image.data,
+            })),
+          }
+        : {}),
+      ...(item.content ? { content: item.content } : {}),
     }
   }
 
@@ -2294,11 +2509,11 @@ export class PiConnection implements AgentConnection {
    * Hands messages taken out of pi's queue unsent back to the session's own queue, paused, where
    * the user sees them and sends, edits or drops them.
    */
-  private requeue(session: Session, texts: readonly string[]): void {
-    if (texts.length === 0 || session.hidden) return
+  private requeue(session: Session, items: readonly PendingSteer[]): void {
+    if (items.length === 0 || session.hidden) return
     const target = this.targets.get(session.id)
-    if (target?.requeue) target.requeue(texts)
-    else this.hooks.log('warn', `Pi's ${texts.length} unsent messages had no queue to go back to`)
+    if (target?.requeue) target.requeue(items.map((item) => this.toRequeued(item)))
+    else this.hooks.log('warn', `Pi's ${items.length} unsent messages had no queue to go back to`)
   }
 
   private result(turn: Turn, reason: StopReason): PromptResult {

@@ -1274,6 +1274,8 @@ export interface Project {
   missingFolders?: string[]
   missing: boolean // the folder no longer exists
   lastOpenedAt: number
+  /** Most recent conversation or workflow task activity timestamp (ms), including archived items. */
+  lastActivityAt?: number
   pinnedAt?: number | null // absent on hosts that do not support project pins
   archivedAt?: number | null // absent on hosts that do not support project archiving
   // Its place in the host's order: null until the user moves a project there, absent on hosts
@@ -1357,6 +1359,8 @@ export interface ProjectAddRepositoryResult {
 /** The sidebar's No project group, which holds the sessions started without a project. */
 export interface NoProject {
   pinnedAt: number | null
+  /** Most recent scratch conversation activity timestamp (ms), including archived sessions. */
+  lastActivityAt?: number
   /** How the No project group's sessions are ordered; absent on older hosts. */
   sessionSort?: SessionSortMode
   /** Ordered row IDs kept for the No project group's `custom` sort. */
@@ -1826,6 +1830,8 @@ export interface AgentDiagnostics {
 export interface RoutineList {
   routines: RoutineView[]
   problem: RoutinesProblem | null
+  /** The host's IANA time zone, used when previewing legacy schedules that store none. */
+  timeZone?: string
 }
 
 export interface DiagnosticsBundle {
@@ -3453,11 +3459,20 @@ export interface HostContract {
     result: GitOperation
   }
   // Applies a stash entry onto the working tree while keeping it on the stack.
-  'git.stashApply': { params: { projectPath: string; ref: string }; result: GitOperation }
+  'git.stashApply': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
   // Applies a stash entry and removes it from the stack when it applies cleanly.
-  'git.stashPop': { params: { projectPath: string; ref: string }; result: GitOperation }
+  'git.stashPop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
   // Permanently removes a stash entry from the stack.
-  'git.stashDrop': { params: { projectPath: string; ref: string }; result: GitOperation }
+  'git.stashDrop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
   'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
   'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }

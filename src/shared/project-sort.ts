@@ -16,17 +16,22 @@ export function readProjectSortMode(value: unknown): ProjectSortMode {
 }
 
 /**
- * Aggregated live activity metrics for a project, No project group, or named project group.
- * Derived purely from visible (non-archived, non-globally-pinned) sessions and tasks.
+ * Aggregated activity metrics for a project, No project group, or named project group.
+ * Live attention and running flags derive purely from visible (non-archived, non-globally-pinned)
+ * sessions and tasks, while `latestActivityAt` preserves real activity timestamps from archived
+ * sessions/tasks so archiving never disturbs project recency order.
  */
 export interface ProjectActivityMetrics {
   /** At least one visible item needs user action (approval, unseen error, or interrupted). */
   needsAttention: boolean
-  /** At least one visible item is actively running, starting, or keeping background work alive. */
+  /** At least one visible item is actively running, starting up, or keeping background work alive. */
   running: boolean
   /** At least one visible non-archived session or task belongs to this entry. */
   hasItems: boolean
-  /** Most recent activity timestamp (ms) across visible sessions and tasks, or 0 when empty. */
+  /**
+   * Most recent real activity timestamp (ms) across visible and archived sessions/tasks (plus any
+   * host-reported baseline), or 0 when the entry has no activity history.
+   */
   latestActivityAt: number
 }
 
@@ -41,15 +46,15 @@ export const EMPTY_PROJECT_ACTIVITY: ProjectActivityMetrics = {
  * Priority tier used by activity project sorting:
  * - 3: needs user attention (waiting for approval/input, unseen error, or interrupted)
  * - 2: actively running (running turn, starting up, or background work)
- * - 1: idle with at least one visible session or task (ordered by latest activity timestamp)
- * - 0: empty (no visible sessions or tasks; sinks below active and recent entries)
+ * - 1: idle with visible items or historical activity (ordered by latest activity timestamp)
+ * - 0: empty with no activity history (sinks below active and recent entries)
  */
 export type ProjectActivityTier = 0 | 1 | 2 | 3
 
 export function projectActivityTier(metrics: ProjectActivityMetrics): ProjectActivityTier {
   if (metrics.needsAttention) return 3
   if (metrics.running) return 2
-  if (metrics.hasItems) return 1
+  if (metrics.hasItems || metrics.latestActivityAt > 0) return 1
   return 0
 }
 
@@ -83,30 +88,52 @@ export type ProjectActivityTask = Pick<
 >
 
 /**
- * Computes activity metrics across a project's (or No project's) visible session trees and tasks.
+ * Computes activity metrics across a project's (or No project's) session trees and tasks.
  * When `away` is true (offline host), live attention/running flags are suppressed while recency
- * and non-empty status remain intact.
+ * and non-empty status remain intact. Archived items never raise attention/running/hasItems flags
+ * and never use `archivedAt`, but preserve their original `updatedAt` (alongside optional
+ * `baselineActivityAt` from the host) so archiving a session leaves project order stable.
  */
 export function summarizeProjectActivity(
   nodes: readonly ProjectActivitySessionNode[],
   tasks: readonly ProjectActivityTask[] = [],
-  options: { away?: boolean } = {},
+  options: { away?: boolean; baselineActivityAt?: number } = {},
 ): ProjectActivityMetrics {
   const away = options.away ?? false
   let needsAttention = false
   let running = false
   let hasItems = false
-  let latestActivityAt = 0
+  let latestActivityAt =
+    options.baselineActivityAt !== undefined && options.baselineActivityAt > 0
+      ? options.baselineActivityAt
+      : 0
 
   const touchTime = (updatedAt: number, interruptedAt?: number) => {
     const candidate = Math.max(updatedAt || 0, interruptedAt ?? 0)
     if (candidate > latestActivityAt) latestActivityAt = candidate
   }
 
+  const walkArchived = (list: readonly ProjectActivitySessionNode[]) => {
+    for (const node of list) {
+      touchTime(node.summary.updatedAt, node.summary.interrupted?.at)
+      for (const agent of node.subagents) {
+        touchTime(agent.updatedAt, agent.interrupted?.at)
+      }
+      if (node.children.length > 0) walkArchived(node.children)
+    }
+  }
+
   const walk = (list: readonly ProjectActivitySessionNode[]) => {
     for (const node of list) {
       const { summary } = node
-      if (summary.archivedAt != null) continue
+      if (summary.archivedAt != null) {
+        touchTime(summary.updatedAt, summary.interrupted?.at)
+        for (const agent of node.subagents) {
+          touchTime(agent.updatedAt, agent.interrupted?.at)
+        }
+        if (node.children.length > 0) walkArchived(node.children)
+        continue
+      }
       hasItems = true
       touchTime(summary.updatedAt, summary.interrupted?.at)
 
@@ -153,8 +180,8 @@ export function summarizeProjectActivity(
       }
 
       for (const agent of node.subagents) {
-        if (agent.archivedAt != null) continue
         touchTime(agent.updatedAt, agent.interrupted?.at)
+        if (agent.archivedAt != null) continue
         if (
           !away &&
           (isActivelyRunning(agent) ||
@@ -171,9 +198,9 @@ export function summarizeProjectActivity(
   walk(nodes)
 
   for (const task of tasks) {
+    touchTime(task.updatedAt)
     if (task.archivedAt != null) continue
     hasItems = true
-    touchTime(task.updatedAt)
     if (!away && task.status === 'running') {
       if (
         task.needsYou ||

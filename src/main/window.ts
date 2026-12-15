@@ -16,11 +16,15 @@ import { isSafeThemeInput } from './theme-safe-mode'
 import { resolveWindowMaterial, type ResolvedWindowMaterial } from './theme-window'
 import { windowColors, type WindowColors } from './themes'
 import {
+  boundsNeedReapply,
+  captureWindowState,
   DEFAULT_WINDOW_SIZE,
   MIN_WINDOW_SIZE,
   parseWindowState,
   placeWindow,
+  type Rect,
   type SavedWindowState,
+  type WindowPlacement,
 } from './window-bounds'
 import {
   buildTitleBarOverlay,
@@ -405,6 +409,10 @@ export function watchTheme(): void {
 
 /** Owns window-state.json: the main window's size, position and maximized state. */
 export class WindowStateStore {
+  private readonly tracked = new Set<BrowserWindow>()
+  private readonly lastNormal = new WeakMap<BrowserWindow, Rect>()
+  private readonly restoring = new WeakSet<BrowserWindow>()
+
   private constructor(
     private saved: SavedWindowState | null,
     private readonly writer: JsonFileWriter,
@@ -432,19 +440,66 @@ export class WindowStateStore {
     )
   }
 
-  track(window: BrowserWindow): void {
-    const save = (): void => {
-      if (window.isDestroyed() || window.isMinimized() || window.isFullScreen()) return
-      // getNormalBounds is the restored size while maximized.
-      this.saved = { bounds: window.getNormalBounds(), maximized: window.isMaximized() }
-      this.writer.schedule({ version: 1, ...this.saved })
+  beginRestore(window: BrowserWindow, initialBounds?: WindowPlacement['bounds']): void {
+    this.restoring.add(window)
+    if (initialBounds && initialBounds.x !== undefined && initialBounds.y !== undefined) {
+      this.lastNormal.set(window, {
+        x: initialBounds.x,
+        y: initialBounds.y,
+        width: initialBounds.width,
+        height: initialBounds.height,
+      })
     }
+  }
+
+  finishRestore(window: BrowserWindow): void {
+    this.restoring.delete(window)
+  }
+
+  capture(window: BrowserWindow): void {
+    if (
+      window.isDestroyed() ||
+      !window.isVisible() ||
+      window.isMinimized() ||
+      window.isFullScreen() ||
+      this.restoring.has(window)
+    ) {
+      return
+    }
+    const workAreas = screen.getAllDisplays().map((display) => display.workArea)
+    const { state, nextLastNormalBounds } = captureWindowState({
+      currentBounds: window.getBounds(),
+      normalBounds: window.getNormalBounds(),
+      lastNormalBounds: this.lastNormal.get(window) ?? null,
+      maximized: window.isMaximized(),
+      workAreas,
+      platform: process.platform,
+      min: MIN_SIZE,
+    })
+    this.lastNormal.set(window, nextLastNormalBounds)
+    this.saved = state
+    this.writer.schedule({ version: 1, ...this.saved })
+  }
+
+  captureAll(): void {
+    for (const window of this.tracked) {
+      this.capture(window)
+    }
+  }
+
+  track(window: BrowserWindow): void {
+    this.tracked.add(window)
+    const save = (): void => this.capture(window)
     window.on('resize', save)
     window.on('move', save)
     window.on('maximize', save)
     window.on('unmaximize', save)
     // Capture visible bounds before QuitFlow's close listener hides the window on exit.
     window.prependListener('close', save)
+    window.once('closed', () => {
+      this.tracked.delete(window)
+      this.restoring.delete(window)
+    })
   }
 
   flush(): Promise<void> {
@@ -579,16 +634,49 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     focusTracker.onWindowClosed(window)
   })
   window.webContents.on('did-finish-load', () => visibilityTracker.onWindowLoaded(window))
+  options.state.beginRestore(window, placement.bounds)
   options.state.track(window)
   watchPage(window, start !== 'hidden')
   // Set on every load: webPreferences.zoomFactor would come back on a reload after the user
   // chose 100%. Set here, it applies before the page's first script runs.
   window.webContents.on('did-navigate', () => window.webContents.setZoomFactor(zoom))
+  const applyPlacementBounds = (): void => {
+    if (placement.bounds.x === undefined || placement.bounds.y === undefined) return
+    const workAreas = screen.getAllDisplays().map((display) => display.workArea)
+    if (!boundsNeedReapply(window.getBounds(), placement.bounds, workAreas)) return
+    window.setBounds(
+      {
+        x: placement.bounds.x,
+        y: placement.bounds.y,
+        width: placement.bounds.width,
+        height: placement.bounds.height,
+      },
+      false,
+    )
+  }
+  if (start === 'hidden') {
+    window.once('show', () => {
+      if (window.isDestroyed()) return
+      applyPlacementBounds()
+      if (placement.maximized && !window.isMaximized()) window.maximize()
+      options?.state.finishRestore(window)
+    })
+  }
   window.once('ready-to-show', () => {
     if (start === 'hidden') return
-    if (placement.maximized) window.maximize()
-    window.show()
+    applyPlacementBounds()
+    if (isMac) {
+      // Show before verifying bounds or zooming on macOS so AppKit exits headless mode and binds
+      // the window to its saved monitor instead of snapping to the primary display.
+      window.show()
+      applyPlacementBounds()
+      if (placement.maximized) window.maximize()
+    } else {
+      if (placement.maximized) window.maximize()
+      window.show()
+    }
     if (start === 'minimized') window.minimize()
+    options?.state.finishRestore(window)
   })
 
   window.webContents.setWindowOpenHandler(({ url }) => {

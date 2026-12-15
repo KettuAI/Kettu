@@ -21,6 +21,7 @@ import {
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager, AgentRuntime } from './agents'
+import { Attachments } from './attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
@@ -30,6 +31,9 @@ import {
   AgentRequestError,
   type AgentConnection,
   type OwnTitles,
+  type PromptBlock,
+  type PromptOptions,
+  type RequeuedMessage,
   type SessionOptions,
   type SessionTarget,
 } from './connection'
@@ -118,6 +122,7 @@ function manager(
     outside?: OutsideReader
     cacheTtl?: SessionManagerDeps['cacheTtl']
     idleRelease?: SessionManagerDeps['idleRelease']
+    attachments?: SessionManagerDeps['attachments']
     threads?: Partial<ThreadStore>
     usage?: SessionManagerDeps['usage']
     settings?: Record<string, unknown>
@@ -203,6 +208,7 @@ function manager(
     ...(extra.outside ? { outside: extra.outside } : {}),
     ...(extra.cacheTtl ? { cacheTtl: extra.cacheTtl } : {}),
     ...(extra.idleRelease ? { idleRelease: extra.idleRelease } : {}),
+    ...(extra.attachments ? { attachments: extra.attachments } : {}),
     ...(extra.prepared ? { prepared: extra.prepared } : {}),
     ...(extra.worktrees ? { worktrees: extra.worktrees as WorktreeManager } : {}),
     ...(extra.timings ? { timings: extra.timings } : {}),
@@ -34250,6 +34256,408 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     expect(
       snapshots.slice(0, nextRunningIdx).filter((s) => s.status === 'ready').length,
     ).toBeLessThanOrEqual(1)
+
+    await sessions.shutdown()
+  })
+})
+
+describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
+  const dirs: string[] = []
+
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  it('forwards selected branchLeafId through forkAttachOptions and retains it on whole-session fork while clearing on cut (#5980)', async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), 'kettu-pi-fork-branch-'))
+    dirs.push(repo)
+    let target: SessionTarget | null = null
+    const forkCalls: Array<{
+      sessionId: string
+      options?: SessionOptions
+      point?: { messageId: string; text: string; occurrence: number }
+    }> = []
+    let forkSeq = 0
+    const connection = {
+      isClosed: false,
+      reopen: () => {},
+      register: (_id: string, registered: SessionTarget) => {
+        target = registered
+      },
+      unregister: () => {},
+      newSession: async () => ({ sessionId: 'pi-src-1', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      prompt: async () => {
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'e:reply-tail',
+                markdown: 'Tail reply',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      switchBranch: async (
+        _sessionId: string,
+        _cwd: string,
+        branchId: string,
+        _options?: SessionOptions,
+        beforeReplay?: () => void,
+      ) => {
+        beforeReplay?.()
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'user',
+                id: 'e:u1',
+                content: [{ type: 'text', text: 'Shared start' }],
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'm:1795102902000-0',
+                markdown: 'Shared reply',
+                attachments: [],
+                streaming: false,
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'user',
+                id: 'e:u2a',
+                content: [{ type: 'text', text: 'Branch A prompt' }],
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'm:1795102962000-0',
+                markdown: 'Branch A reply',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return {
+          setup: { config: [] },
+          branches: {
+            activeLeafId: branchId,
+            branchCount: 2,
+            hasBranches: true,
+            nodes: [],
+          },
+        }
+      },
+      forkSession: async (
+        sessionId: string,
+        _cwd: string,
+        options?: SessionOptions,
+        point?: { messageId: string; text: string; occurrence: number },
+      ) => {
+        forkCalls.push({ sessionId, options, point })
+        forkSeq += 1
+        return { sessionId: `pi-fork-${forkSeq}`, config: [] }
+      },
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: true,
+      unpromptedSessions: true,
+      removeHidden: async () => {},
+      closed: new Promise<void>(() => {}),
+    } as unknown as AgentConnection
+
+    const runtime = {
+      agentId: 'pi' as const,
+      kettu: null,
+      init: {
+        name: 'Pi',
+        version: '1.10.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: true,
+          forkSession: true,
+          forkAtMessage: true,
+          branches: true,
+          ownTitles: null,
+          logout: false,
+          steering: true,
+          mcpHttp: false,
+          mcpSse: false,
+          mcpStdio: false,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    } as unknown as AgentRuntime
+    const agents = {
+      name: () => 'Pi',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions, file } = manager({}, { agents })
+    await sessions.load()
+    const created = await sessions.create({ agentId: 'pi', projectPath: repo })
+    await sessions.queue(created.id, [{ type: 'text', text: 'Shared start' }])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+    await sessions.switchBranch(created.id, 'a2a')
+    await file.flush()
+    expect((await file.load()).sessions.find((s) => s.id === created.id)?.branchLeafId).toBe('a2a')
+
+    // Whole-session fork forwards branchLeafId and retains it on the fork's stored record.
+    const wholeFork = await sessions.fork(created.id, undefined, 'same')
+    expect(forkCalls[0]).toMatchObject({
+      sessionId: 'pi-src-1',
+      options: expect.objectContaining({ branchLeafId: 'a2a' }),
+      point: undefined,
+    })
+    await file.flush()
+    expect((await file.load()).sessions.find((s) => s.id === wholeFork.id)?.branchLeafId).toBe(
+      'a2a',
+    )
+
+    // Historical-point cut fork also receives branchLeafId (so Pi cuts on Branch A) and clears it on the pruned fork record.
+    const cutFork = await sessions.fork(created.id, 'm:1795102902000-0', 'same')
+    expect(forkCalls[1]).toMatchObject({
+      sessionId: 'pi-src-1',
+      options: expect.objectContaining({ branchLeafId: 'a2a' }),
+      point: expect.objectContaining({ text: 'Shared reply' }),
+    })
+    await file.flush()
+    expect(
+      (await file.load()).sessions.find((s) => s.id === cutFork.id)?.branchLeafId,
+    ).toBeUndefined()
+
+    await sessions.shutdown()
+  })
+
+  it('preserves image attachments when cancel requeues steered messages and rebuilds them on resend (#5981)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'kettu-pi-requeue-img-'))
+    dirs.push(root)
+    const repo = path.join(root, 'repo')
+    await mkdir(repo, { recursive: true })
+    const attachments = new Attachments({
+      userDataPath: path.join(root, 'user-data'),
+      log: () => {},
+    })
+    await attachments.load()
+
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=='
+    const pngBytes = Buffer.from(pngBase64, 'base64')
+    const attachment = await attachments.add(
+      {
+        name: 'shot.png',
+        mimeType: 'image/png',
+        bytes: pngBytes.buffer.slice(
+          pngBytes.byteOffset,
+          pngBytes.byteOffset + pngBytes.byteLength,
+        ),
+      },
+      null,
+    )
+
+    let target: SessionTarget | null = null
+    let finishFirstTurn:
+      ((r: { stopReason: StopReason; tokens: null; models: [] }) => void) | null = null
+    const promptedBlocks: Array<readonly PromptBlock[]> = []
+    const steeredQueue: Array<{
+      blocks: readonly PromptBlock[]
+      options?: PromptOptions
+    }> = []
+
+    const connection = {
+      isClosed: false,
+      reopen: () => {},
+      register: (_id: string, registered: SessionTarget) => {
+        target = registered
+      },
+      unregister: () => {},
+      newSession: async () => ({ sessionId: 'pi-img-1', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      prompt: async (_sessionId: string, blocks: readonly PromptBlock[]) => {
+        promptedBlocks.push(blocks)
+        if (promptedBlocks.length === 1) {
+          return await new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(
+            (resolve) => {
+              finishFirstTurn = resolve
+            },
+          )
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      steer: async (
+        _sessionId: string,
+        blocks: readonly PromptBlock[],
+        options?: PromptOptions,
+      ) => {
+        steeredQueue.push({ blocks, options })
+        return 'injected' as const
+      },
+      cancel: async () => {
+        const unsent = steeredQueue.splice(0).map((entry): RequeuedMessage => {
+          const text = entry.blocks
+            .filter((b): b is Extract<PromptBlock, { type: 'text' }> => b.type === 'text')
+            .map((b) => b.text)
+            .join('')
+          const images = entry.blocks.filter(
+            (b): b is Extract<PromptBlock, { type: 'image' }> => b.type === 'image',
+          )
+          return {
+            text,
+            ...(images.length > 0 ? { images } : {}),
+            ...(entry.options?.requeueContent ? { content: entry.options.requeueContent } : {}),
+          }
+        })
+        target?.requeue?.(unsent)
+        finishFirstTurn?.({ stopReason: 'cancelled', tokens: null, models: [] })
+      },
+      collect: async () => [],
+      forkSession: async () => ({ sessionId: 'unused', config: [] }),
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: true,
+      unpromptedSessions: true,
+      removeHidden: async () => {},
+      closed: new Promise<void>(() => {}),
+    } as unknown as AgentConnection
+
+    const runtime = {
+      agentId: 'pi' as const,
+      kettu: null,
+      init: {
+        name: 'Pi',
+        version: '1.10.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: true,
+          forkSession: true,
+          forkAtMessage: true,
+          ownTitles: null,
+          logout: false,
+          steering: true,
+          mcpHttp: false,
+          mcpSse: false,
+          mcpStdio: false,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    } as unknown as AgentRuntime
+    const agents = {
+      name: () => 'Pi',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, attachments })
+    await sessions.load()
+    const created = await sessions.create({ agentId: 'pi', projectPath: repo })
+
+    // 1. Start an active turn, then queue and steer a message with text + image attachment.
+    await sessions.queue(created.id, [{ type: 'text', text: 'Long running turn' }])
+    await vi.waitFor(() => expect(promptedBlocks).toHaveLength(1))
+
+    const queued = await sessions.queue(created.id, [
+      { type: 'text', text: 'Explain the screenshot' },
+      { type: 'ref', ref: { kind: 'attachment', attachment } },
+    ])
+    expect(queued.itemId).toBeTruthy()
+    await sessions.steer(created.id, queued.itemId!)
+
+    // 2. Cancel before Pi consumes the steered message: paused queue retains the sent image ref.
+    await sessions.cancel(created.id)
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+    const paused = (await sessions.snapshot(created.id)).session
+    expect(paused.queuePaused).toBe(true)
+    expect(paused.queue).toHaveLength(1)
+    expect(paused.queue[0]!.content).toEqual([
+      { type: 'text', text: 'Explain the screenshot' },
+      {
+        type: 'ref',
+        ref: {
+          kind: 'attachment',
+          attachment: expect.objectContaining({
+            id: attachment.id,
+            type: 'image',
+            name: 'shot.png',
+            sent: 'image',
+            blob: expect.any(String),
+          }),
+        },
+      },
+    ])
+
+    // 3. Resending the paused queue item reconstructs both text and image bytes from the stored blob.
+    await sessions.resumeQueue(created.id)
+    await vi.waitFor(() => expect(promptedBlocks).toHaveLength(2))
+    expect(promptedBlocks[1]).toEqual([
+      { type: 'text', text: 'Explain the screenshot' },
+      { type: 'image', mimeType: 'image/png', data: pngBase64 },
+    ])
+
+    // 4. Fallback path: a driver requeuing raw { text, images } without content stores the blob and resends it too.
+    target!.requeue!([
+      {
+        text: 'Raw image requeue',
+        images: [{ type: 'image', mimeType: 'image/png', data: pngBase64 }],
+      },
+    ])
+    await sessions.resumeQueue(created.id)
+    await vi.waitFor(() => expect(promptedBlocks).toHaveLength(3))
+    expect(promptedBlocks[2]).toEqual([
+      { type: 'text', text: 'Raw image requeue' },
+      { type: 'image', mimeType: 'image/png', data: pngBase64 },
+    ])
 
     await sessions.shutdown()
   })

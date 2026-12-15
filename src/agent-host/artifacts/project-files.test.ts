@@ -1,6 +1,7 @@
 import { mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { rewriteMarkdownImages } from '@shared/artifact-document'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { FilesService } from '../files'
 import type { Exec } from '../git/exec'
@@ -9,6 +10,15 @@ import { ArtifactProjectFiles, csvShapeOf, parseProjectFilesData, sameStamp } fr
 import type { FoundVersion } from './store'
 
 const ID = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+const ID2 = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+
+function gate() {
+  let resolve!: () => void
+  const promise = new Promise<void>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
 
 const noGit: Exec = async () => ({
   code: null,
@@ -59,7 +69,8 @@ async function setup(options: { type?: string; scratch?: boolean } = {}) {
           ? `\uFEFFv${version.version.version},b\r\n1,2\r\n`
           : `${format} v${version.version.version}`,
       ),
-    write: (root, relative, bytes, replace) => files.save(root, relative, bytes, replace),
+    write: (root, relative, bytes, replace, expectedStamp) =>
+      files.save(root, relative, bytes, replace, expectedStamp),
     stamp: (root, relative) => files.fileStamp(root, relative),
     scratch: () => options.scratch ?? false,
     changed: () => changed.push(1),
@@ -107,7 +118,7 @@ describe('ArtifactProjectFiles', () => {
       await store.save({ id: ID, version: 2, file: 'docs/plan.md', sync: false, replace: false }),
     ).toBe('docs/plan.md')
     expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# Plan\n\nSecond.\n')
-    expect(await readFile(path.join(project, 'docs/images/chart.png'), 'utf8')).toBe('png 2')
+    expect(await readFile(path.join(project, 'docs/images/plan/chart.png'), 'utf8')).toBe('png 2')
     expect(await store.synced(ID)).toBeNull()
   })
 
@@ -155,7 +166,7 @@ describe('ArtifactProjectFiles', () => {
 
     await newVersion('# Plan\n\nSecond.\n')
     expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('# Plan\n\nSecond.\n')
-    expect(await readFile(path.join(project, 'images/chart.png'), 'utf8')).toBe('png 2')
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png 2')
 
     await store.stop(ID)
     expect(await store.synced(ID)).toBeNull()
@@ -201,6 +212,409 @@ describe('ArtifactProjectFiles', () => {
     expect(await readFile(path.join(project, 'docs/Launch plan 2.md'), 'utf8')).toBe(
       '# Plan\n\nSecond.\n',
     )
+  })
+
+  it('isolates same-named pictures of different documents saved to the same folder', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-iso-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const docs = new Map<string, { title: string; version: number; md: string; png: Buffer }>([
+      [
+        ID,
+        {
+          title: 'First',
+          version: 1,
+          md: '# First\n\n![Chart](images/chart.png)\n',
+          png: Buffer.from('red-png-bytes'),
+        },
+      ],
+      [
+        ID2,
+        {
+          title: 'Second',
+          version: 1,
+          md: '# Second\n\n![Chart](images/chart.png)\n',
+          png: Buffer.from('blue-png-bytes'),
+        },
+      ],
+    ])
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (id, version) => {
+        const doc = docs.get(id)!
+        return {
+          artifact: { id, project, title: doc.title, head: doc.version },
+          version: { version: version ?? doc.version },
+          files: [],
+          type: { name: 'document', format: 1 },
+        } as unknown as FoundVersion
+      },
+      markdown: async (found) => {
+        const doc = docs.get(found.artifact.id)!
+        return [
+          { path: 'document.md', bytes: Buffer.from(doc.md) },
+          { path: 'images/chart.png', bytes: doc.png },
+        ]
+      },
+      office: async () => new Uint8Array(),
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    const first = await store.saveNew(ID)
+    const second = await store.saveNew(ID2)
+    expect(first).toBe('docs/First.md')
+    expect(second).toBe('docs/Second.md')
+    expect(await readFile(path.join(project, 'docs/First.md'), 'utf8')).toBe(
+      '# First\n\n![Chart](images/First/chart.png)\n',
+    )
+    expect(await readFile(path.join(project, 'docs/Second.md'), 'utf8')).toBe(
+      '# Second\n\n![Chart](images/Second/chart.png)\n',
+    )
+    expect(await readFile(path.join(project, 'docs/images/First/chart.png'), 'utf8')).toBe(
+      'red-png-bytes',
+    )
+    expect(await readFile(path.join(project, 'docs/images/Second/chart.png'), 'utf8')).toBe(
+      'blue-png-bytes',
+    )
+
+    // Updating the second document replaces only its own image, leaving the first intact.
+    docs.set(ID2, {
+      title: 'Second',
+      version: 2,
+      md: '# Second v2\n\n![Chart](images/chart.png)\n',
+      png: Buffer.from('green-png-bytes'),
+    })
+    await store.versioned(ID2, 2)
+    await store.flush()
+    expect(await readFile(path.join(project, 'docs/images/First/chart.png'), 'utf8')).toBe(
+      'red-png-bytes',
+    )
+    expect(await readFile(path.join(project, 'docs/images/Second/chart.png'), 'utf8')).toBe(
+      'green-png-bytes',
+    )
+    expect(await readFile(path.join(project, 'docs/Second.md'), 'utf8')).toBe(
+      '# Second v2\n\n![Chart](images/Second/chart.png)\n',
+    )
+  })
+
+  it('allocates a separate image folder when two filenames collapse to the same slug', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-slug-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const docs = new Map<string, { md: string; png: Buffer }>([
+      [ID, { md: '![A](images/chart.png)\n', png: Buffer.from('first-image') }],
+      [ID2, { md: '![B](images/chart.png)\n', png: Buffer.from('second-image') }],
+    ])
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (id) =>
+        ({
+          artifact: { id, project, title: 'Doc', head: 1 },
+          version: { version: 1 },
+          files: [],
+          type: { name: 'document', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async (found) => {
+        const doc = docs.get(found.artifact.id)!
+        return [
+          { path: 'document.md', bytes: Buffer.from(doc.md) },
+          { path: 'images/chart.png', bytes: doc.png },
+        ]
+      },
+      office: async () => new Uint8Array(),
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    // Unsynced first document claims docs/images/A-B/chart.png on disk.
+    await store.save({ id: ID, version: 1, file: 'docs/A B.md', sync: false, replace: false })
+    await store.save({ id: ID2, version: 1, file: 'docs/A-B.md', sync: true, replace: false })
+    expect(await readFile(path.join(project, 'docs/A B.md'), 'utf8')).toBe(
+      '![A](images/A-B/chart.png)\n',
+    )
+    expect(await readFile(path.join(project, 'docs/A-B.md'), 'utf8')).toBe(
+      '![B](images/A-B-2/chart.png)\n',
+    )
+    expect(await readFile(path.join(project, 'docs/images/A-B/chart.png'), 'utf8')).toBe(
+      'first-image',
+    )
+    expect(await readFile(path.join(project, 'docs/images/A-B-2/chart.png'), 'utf8')).toBe(
+      'second-image',
+    )
+  })
+
+  it('rewrites inline and reference image links while leaving code blocks untouched', () => {
+    const source = [
+      '# Title',
+      '',
+      '![Inline](images/chart.png "Caption")',
+      '![Relative](./images/chart.png?v=1#top)',
+      '![Spaced](<images/my chart.png>)',
+      '![Encoded](images/my%20chart.png)',
+      '![Ref][fig]',
+      '![External](https://example.com/images/chart.png)',
+      '',
+      'Inline code: `![Code](images/chart.png)`',
+      '',
+      '```md',
+      '![Fenced](images/chart.png)',
+      '```',
+      '',
+      '[fig]: images/screens/login.png "Login"',
+    ].join('\n')
+    const rewritten = rewriteMarkdownImages(
+      source,
+      new Map([
+        ['images/chart.png', 'images/First/chart.png'],
+        ['images/my chart.png', 'images/First/my chart.png'],
+        ['images/screens/login.png', 'images/First/screens/login.png'],
+      ]),
+    )
+    expect(rewritten).toBe(
+      [
+        '# Title',
+        '',
+        '![Inline](images/First/chart.png "Caption")',
+        '![Relative](images/First/chart.png?v=1#top)',
+        '![Spaced](<images/First/my chart.png>)',
+        '![Encoded](images/First/my%20chart.png)',
+        '![Ref][fig]',
+        '![External](https://example.com/images/chart.png)',
+        '',
+        'Inline code: `![Code](images/chart.png)`',
+        '',
+        '```md',
+        '![Fenced](images/chart.png)',
+        '```',
+        '',
+        '[fig]: images/First/screens/login.png "Login"',
+      ].join('\n'),
+    )
+  })
+
+  it('keeps synced Markdown monotonic when version notifications arrive out of order', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-monotonic-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const versions = new Map<number, string>([
+      [1, '# v1\n'],
+      [2, '# v2\n'],
+      [3, '# v3\n'],
+    ])
+    let head = 1
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Plan', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'document', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async (found) => [
+        { path: 'document.md', bytes: Buffer.from(versions.get(found.version.version)!) },
+      ],
+      office: async () => new Uint8Array(),
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.save({ id: ID, version: 1, file: 'docs/plan.md', sync: true, replace: false })
+    head = 3
+    await store.versioned(ID, 3)
+    expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# v3\n')
+    // Delayed notification for v2 must not roll the file back.
+    await store.versioned(ID, 2)
+    await store.flush()
+    expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# v3\n')
+  })
+
+  it('keeps synced Office files monotonic when version notifications arrive out of order', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-monotonic-office-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'Original')
+    const head = 3
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Budget', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: async (found) => Buffer.from(`xlsx v${found.version.version}`),
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.link(ID, 'budget.xlsx', true, await files.fileStamp(project, 'budget.xlsx'))
+    await store.versioned(ID, 3)
+    expect(await readFile(file, 'utf8')).toBe('xlsx v3')
+    await store.versioned(ID, 2)
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('xlsx v3')
+  })
+
+  it('catches up when a new Markdown version arrives during initial sync-enabling save', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-catchup-md-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const versions = new Map<number, string>([[1, '# Plan v1\n']])
+    let head = 1
+    const entered = gate()
+    const resume = gate()
+    let gated = true
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Plan', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'document', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async (found) => {
+        if (gated && found.version.version === 1) {
+          gated = false
+          entered.resolve()
+          await resume.promise
+        }
+        return [{ path: 'document.md', bytes: Buffer.from(versions.get(found.version.version)!) }]
+      },
+      office: async () => new Uint8Array(),
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    const saving = store.save({
+      id: ID,
+      version: 1,
+      file: 'docs/plan.md',
+      sync: true,
+      replace: false,
+    })
+    await entered.promise
+    head = 2
+    versions.set(2, '# Plan v2\n')
+    await store.versioned(ID, 2)
+    resume.resolve()
+    await saving
+    await store.flush()
+    expect(await store.synced(ID)).toBe('docs/plan.md')
+    expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# Plan v2\n')
+  })
+
+  it('catches up when a new Markdown version arrives during saveNew', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-catchup-new-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const versions = new Map<number, string>([[1, '# Draft v1\n']])
+    let head = 1
+    const entered = gate()
+    const resume = gate()
+    let gated = true
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Draft', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'document', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async (found) => {
+        if (gated && found.version.version === 1) {
+          gated = false
+          entered.resolve()
+          await resume.promise
+        }
+        return [{ path: 'document.md', bytes: Buffer.from(versions.get(found.version.version)!) }]
+      },
+      office: async () => new Uint8Array(),
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    const saving = store.saveNew(ID)
+    await entered.promise
+    head = 2
+    versions.set(2, '# Draft v2\n')
+    await store.versioned(ID, 2)
+    resume.resolve()
+    expect(await saving).toBe('docs/Draft.md')
+    await store.flush()
+    expect(await readFile(path.join(project, 'docs/Draft.md'), 'utf8')).toBe('# Draft v2\n')
   })
 })
 
@@ -386,5 +800,203 @@ describe('Office files', () => {
       'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6',
     ])
     expect(parsed).not.toHaveProperty(['office', 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6', 'stamp'])
+  })
+
+  it('catches up when a new Office version arrives while saveBack enables sync', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-catchup-office-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'Original')
+    let head = 1
+    const entered = gate()
+    const resume = gate()
+    let gated = true
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Budget', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: async (found) => {
+        if (gated && found.version.version === 1) {
+          gated = false
+          entered.resolve()
+          await resume.promise
+        }
+        return Buffer.from(`Kettu v${found.version.version}`)
+      },
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.link(ID, 'budget.xlsx', false, await files.fileStamp(project, 'budget.xlsx'))
+    const saving = store.saveBack({ id: ID, version: 1, sync: true })
+    await entered.promise
+    head = 2
+    await store.versioned(ID, 2)
+    resume.resolve()
+    await saving
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('Kettu v2')
+    expect(await store.office(ID)).toMatchObject({ path: 'budget.xlsx', sync: true })
+  })
+
+  it('rechecks external Office file after conversion and stops sync if modified in flight', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-recheck-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'Original')
+    const entered = gate()
+    const resume = gate()
+    const stopped: string[] = []
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Budget', head: version ?? 2 },
+          version: { version: version ?? 2 },
+          files: [],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: async () => {
+        entered.resolve()
+        await resume.promise
+        return Buffer.from('Kettu converted version')
+      },
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+      syncStopped: (id, target) => stopped.push(`${id} ${target}`),
+    })
+
+    await store.link(ID, 'budget.xlsx', true, await files.fileStamp(project, 'budget.xlsx'))
+    const syncing = store.versioned(ID, 2)
+    await entered.promise
+    await writeFile(file, 'Edited externally during conversion')
+    const future = new Date(Date.now() + 5_000)
+    await utimes(file, future, future)
+    resume.resolve()
+    await syncing
+    await store.flush()
+
+    expect(await readFile(file, 'utf8')).toBe('Edited externally during conversion')
+    expect(await store.office(ID)).toMatchObject({ sync: false, stopped: 'changed' })
+    expect(stopped).toEqual([`${ID} budget.xlsx`])
+  })
+
+  it('rejects manual saveBack with conflict if external Office file changes during conversion', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-recheck-manual-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'Original')
+    const entered = gate()
+    const resume = gate()
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Budget', head: version ?? 2 },
+          version: { version: version ?? 2 },
+          files: [],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: async () => {
+        entered.resolve()
+        await resume.promise
+        return Buffer.from('Kettu converted version')
+      },
+      write: (root, relative, bytes, replace, expectedStamp) =>
+        files.save(root, relative, bytes, replace, expectedStamp),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.link(ID, 'budget.xlsx', false, await files.fileStamp(project, 'budget.xlsx'))
+    const saving = store.saveBack({ id: ID, version: 2, sync: true })
+    await entered.promise
+    await writeFile(file, 'Edited during manual saveBack')
+    const future = new Date(Date.now() + 5_000)
+    await utimes(file, future, future)
+    resume.resolve()
+
+    await expect(saving).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(file, 'utf8')).toBe('Edited during manual saveBack')
+    expect(await store.office(ID)).toMatchObject({ sync: false })
+  })
+
+  it('enforces expectedStamp in FilesService.save before replacing or recreating a file', async () => {
+    const { project, files } = await setup({ type: 'sheet' })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'Original')
+    const stamp = (await files.fileStamp(project, 'budget.xlsx'))!
+
+    await writeFile(file, 'Modified externally')
+    const future = new Date(Date.now() + 5_000)
+    await utimes(file, future, future)
+    await expect(
+      files.save(project, 'budget.xlsx', Buffer.from('Kettu'), true, stamp),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(file, 'utf8')).toBe('Modified externally')
+
+    await rm(file)
+    await expect(
+      files.save(project, 'budget.xlsx', Buffer.from('Kettu'), true, stamp),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps synced imagesDir when valid and ignores invalid values on parse', () => {
+    const parsed = parseProjectFilesData({
+      synced: {
+        [ID]: { path: 'docs/First.md', at: 1, imagesDir: 'images/First' },
+        [ID2]: { path: 'docs/Second.md', at: 2, imagesDir: '../escape' },
+      },
+    })
+    expect(parsed).toMatchObject({
+      synced: {
+        [ID]: { path: 'docs/First.md', at: 1, imagesDir: 'images/First' },
+        [ID2]: { path: 'docs/Second.md', at: 2 },
+      },
+    })
+    expect(parsed).not.toHaveProperty(['synced', ID2, 'imagesDir'])
   })
 })

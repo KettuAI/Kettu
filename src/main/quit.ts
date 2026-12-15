@@ -42,6 +42,8 @@ export interface QuitDeps {
   captureUpdateResume?(timeoutMs: number): Promise<void>
   /** Clears any staged update-resume file when an update restart fails, cancels, or is skipped. */
   clearUpdateResume?(): Promise<void>
+  /** Runs right before exit hides every window, so main can snapshot final visible window bounds. */
+  onBeforeHideWindows?(): void
   /**
    * Runs as soon as quitting becomes irreversible (before `shutDown()` or right when a Windows
    * update installer launches), clearing the running marker early so an OS or installer kill
@@ -168,6 +170,7 @@ export class QuitFlow {
     void this.run(reason, confirmed, resumeAfterUpdate, options).catch(async (error: unknown) => {
       log.error('Quit failed; quitting anyway', error)
       this.committed = true
+      this.deps.onBeforeHideWindows?.()
       this.hideWindowsForExit()
       await this.deps.clearUpdateResume?.().catch(() => {})
       this.phase = 'done'
@@ -417,6 +420,7 @@ export class QuitFlow {
       if (exitCommitted) return
       exitCommitted = true
       this.committed = true
+      this.deps.onBeforeHideWindows?.()
       this.hideWindowsForExit()
       this.deps.onExitCommitted?.()
     }

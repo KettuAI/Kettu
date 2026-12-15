@@ -5230,6 +5230,97 @@ describe('subagents', () => {
     await turn
   })
 
+  it('routes a subagent AskUserQuestion result back to the subagent so its row completes', async () => {
+    const s = await setup()
+    const parent = new Target()
+    const child = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, parent)
+    s.sdk.script = (q) => {
+      q.running()
+      q.emit({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task-1',
+        tool_use_id: 'toolu_a',
+        description: 'Investigate',
+        subagent_type: 'Explore',
+        task_type: 'local_agent',
+        session_id: q.sessionId,
+      } as SdkMessage)
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+    await settle()
+    s.connection.register('task-1', child)
+    const questionInput = {
+      questions: [
+        {
+          question: 'Output format?',
+          header: 'Format',
+          multiSelect: false,
+          options: [
+            { label: 'JSON', description: 'Machine readable' },
+            { label: 'Text', description: 'Human readable' },
+          ],
+        },
+      ],
+    }
+    const asking = s.sdk.last.options.canUseTool!('AskUserQuestion', questionInput, {
+      signal: new AbortController().signal,
+      toolUseID: 'toolu_q',
+      agentID: 'task-1',
+    })
+    await settle()
+    expect(parent.asked).toEqual([])
+    expect(parent.entry('t:toolu_q')).toBeUndefined()
+    expect(child.asked).toHaveLength(1)
+    child.asked[0]!.answer({ answers: [{ question: 0, choices: [0] }] })
+    await expect(asking).resolves.toEqual({
+      behavior: 'allow',
+      updatedInput: { ...questionInput, answers: { 'Output format?': 'JSON' } },
+      toolUseID: 'toolu_q',
+    })
+    expect(child.entry('t:toolu_q')).toMatchObject({ status: 'in_progress' })
+
+    // Deliver the tool result and end the subagent; completion must land on the child row.
+    s.sdk.last.emit(
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_q', content: 'JSON' }],
+        },
+        parent_tool_use_id: 'toolu_a',
+        agent_id: 'task-1',
+        session_id: s.sdk.last.sessionId,
+      } as SdkMessage,
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'task-1',
+        tool_use_id: 'toolu_a',
+        status: 'completed',
+        summary: 'Done',
+        output_file: '',
+        session_id: s.sdk.last.sessionId,
+      } as SdkMessage,
+    )
+    await settle()
+    expect(parent.entry('t:toolu_q')).toBeUndefined()
+    expect(parent.effects.filter((effect) => effect.kind === 'tool')).toEqual([])
+    expect(child.entry('t:toolu_q')).toMatchObject({ status: 'completed' })
+    expect(child.effects).toContainEqual(
+      expect.objectContaining({
+        kind: 'tool',
+        phase: 'ended',
+        toolCallId: 'toolu_q',
+        entryId: 't:toolu_q',
+      }),
+    )
+    s.sdk.last.finish()
+    await turn
+  })
+
   it('ends the subagents a stopped query leaves running', async () => {
     const s = await setup()
     const parent = new Target()
@@ -5698,6 +5789,95 @@ describe('background tasks', () => {
     await turn
   })
 
+  it('corrects a list-inferred completed status when a late failure or stop report arrives', async () => {
+    const { target, query, turn } = await open()
+    query.emit(
+      system(query, {
+        subtype: 'background_tasks_changed',
+        tasks: [
+          { task_id: 'b-fail', task_type: 'local_bash', description: 'Run build' },
+          { task_id: 'b-stop', task_type: 'local_bash', description: 'Watch logs' },
+          { task_id: 'b-kill', task_type: 'local_bash', description: 'Dev server' },
+        ],
+      }),
+    )
+    await settle()
+    const started = lists(target).at(-1)![2]!.startedAt
+    const runsBeforeEnd = runs(target).length
+
+    // All three disappear from the live list before their explicit terminal reports arrive.
+    query.emit(system(query, { subtype: 'background_tasks_changed', tasks: [] }))
+    await settle()
+    expect(lists(target).at(-1)).toMatchObject([
+      { id: 'b-fail', status: 'completed', summary: null },
+      { id: 'b-stop', status: 'completed', summary: null },
+      { id: 'b-kill', status: 'completed', summary: null },
+    ])
+    expect(runs(target).slice(runsBeforeEnd)).toEqual([{ running: false, listed: true }])
+
+    // Late explicit reports correct inferred statuses and timing without duplicating task-end work.
+    query.emit(
+      system(query, {
+        subtype: 'task_notification',
+        task_id: 'b-fail',
+        status: 'failed',
+        summary: 'Build failed (exit code 1)',
+        output_file: '',
+      }),
+      system(query, {
+        subtype: 'task_notification',
+        task_id: 'b-stop',
+        status: 'stopped',
+        summary: 'Stopped by user',
+        output_file: '',
+      }),
+      system(query, {
+        subtype: 'task_updated',
+        task_id: 'b-kill',
+        patch: { status: 'killed', end_time: started + 4_000 },
+      }),
+    )
+    await settle()
+    expect(lists(target).at(-1)).toMatchObject([
+      { id: 'b-fail', status: 'failed', summary: 'Build failed (exit code 1)' },
+      { id: 'b-stop', status: 'stopped', summary: 'Stopped by user' },
+      { id: 'b-kill', status: 'stopped', endedAt: started + 4_000, summary: null },
+    ])
+    expect(runs(target).slice(runsBeforeEnd)).toEqual([{ running: false, listed: true }])
+
+    // A follow-up notification adds summary to b-kill, while conflicting reports cannot clobber
+    // an already explicit terminal status.
+    query.emit(
+      system(query, {
+        subtype: 'task_notification',
+        task_id: 'b-kill',
+        status: 'completed',
+        summary: 'Process terminated',
+        output_file: '',
+      }),
+      system(query, {
+        subtype: 'task_notification',
+        task_id: 'b-fail',
+        status: 'completed',
+        summary: 'Ignored late status',
+        output_file: '',
+      }),
+    )
+    await settle()
+    expect(lists(target).at(-1)).toMatchObject([
+      { id: 'b-fail', status: 'failed', summary: 'Build failed (exit code 1)' },
+      { id: 'b-stop', status: 'stopped', summary: 'Stopped by user' },
+      {
+        id: 'b-kill',
+        status: 'stopped',
+        endedAt: started + 4_000,
+        summary: 'Process terminated',
+      },
+    ])
+    query.finish()
+    await turn
+  })
+
   it('keeps every running task and the latest twenty that ended', async () => {
     const { target, query, turn } = await open()
     const tasks = Array.from({ length: 25 }, (_, i) => ({
@@ -6120,6 +6300,111 @@ describe('background tasks', () => {
     query.finish()
     await turn
     expect(worked(target)).toBe(true)
+  })
+
+  it('registers fallback background work when a streamed preview completes with run_in_background', async () => {
+    const { target, query, turn } = await open()
+    query.emit(
+      stream(query, { type: 'message_start', message: { id: 'msg_stream_bg' } }),
+      stream(query, {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_stream_bg', name: 'Bash', input: {} },
+      }),
+    )
+    await settle()
+    expect(worked(target)).toBe(false)
+    expect(target.entries()).toMatchObject([
+      { kind: 'tool', id: 't:toolu_stream_bg', title: 'Terminal', status: 'pending' },
+    ])
+
+    query.emit(
+      assistant(query, 'msg_stream_bg', [
+        {
+          type: 'tool_use',
+          id: 'toolu_stream_bg',
+          name: 'Bash',
+          input: { command: 'sleep 60', run_in_background: true },
+        },
+      ]),
+      toolResult(query, 'toolu_stream_bg', 'Command running in background with ID: bg-1.'),
+    )
+    await settle()
+    expect(target.entries()).toMatchObject([
+      { kind: 'tool', id: 't:toolu_stream_bg', title: 'sleep 60', status: 'completed' },
+    ])
+    expect(target.effects.filter((effect) => effect.kind === 'background')).toHaveLength(1)
+    query.finish()
+    await turn
+    expect(worked(target)).toBe(true)
+  })
+
+  it('rolls back a refused streamed background command and keeps registration idempotent across permission checks', async () => {
+    const { s, target, query, turn } = await open()
+    query.emit(
+      stream(query, { type: 'message_start', message: { id: 'msg_stream_deny' } }),
+      stream(query, {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_stream_deny', name: 'Bash', input: {} },
+      }),
+      assistant(query, 'msg_stream_deny', [
+        {
+          type: 'tool_use',
+          id: 'toolu_stream_deny',
+          name: 'Bash',
+          input: { command: 'sleep 60', run_in_background: true },
+        },
+      ]),
+    )
+    await settle()
+    expect(target.effects.filter((effect) => effect.kind === 'background')).toHaveLength(1)
+
+    const asking = s.sdk.last.options.canUseTool!(
+      'Bash',
+      { command: 'sleep 60', run_in_background: true },
+      { signal: new AbortController().signal, toolUseID: 'toolu_stream_deny' },
+    )
+    await settle()
+    expect(target.effects.filter((effect) => effect.kind === 'background')).toHaveLength(1)
+    target.asked[0]!.answer({ optionId: 'reject-once' })
+    await expect(asking).resolves.toMatchObject({ behavior: 'deny' })
+
+    query.emit(
+      toolResult(query, 'toolu_stream_deny', 'Permission to use Bash has been denied.', true),
+    )
+    await settle()
+    expect(worked(target)).toBe(false)
+    query.finish()
+    await turn
+    expect(worked(target)).toBe(false)
+  })
+
+  it('skips fallback background registration for streamed previews once native task lists are active', async () => {
+    const { target, query, turn } = await open()
+    query.emit(
+      system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+      stream(query, { type: 'message_start', message: { id: 'msg_stream_listed' } }),
+      stream(query, {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_stream_listed', name: 'Bash', input: {} },
+      }),
+      assistant(query, 'msg_stream_listed', [
+        {
+          type: 'tool_use',
+          id: 'toolu_stream_listed',
+          name: 'Bash',
+          input: { command: 'sleep 60', run_in_background: true },
+        },
+      ]),
+    )
+    await settle()
+    expect(target.effects.filter((effect) => effect.kind === 'background')).toEqual([])
+    expect(worked(target)).toBe(false)
+    query.finish()
+    await turn
+    expect(worked(target)).toBe(false)
   })
 
   it('reads the scheduled jobs that will wake the session from its Stop hook', async () => {

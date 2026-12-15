@@ -155,6 +155,7 @@ import {
   githubReferenceOf,
   isProjectNewSessionWorkspace,
   isRepositoryName,
+  isValidStashOid,
   isValidStashRef,
   isValidTagName,
   MAX_PUSH_TAGS,
@@ -805,6 +806,15 @@ function stashRef(o: Fields, key: string): string {
   return value
 }
 
+function optionalStashOid(o: Fields, key: string): string | undefined {
+  if (o[key] === undefined) return undefined
+  const value = string(o, key, 64)
+  if (!isValidStashOid(value)) {
+    throw invalidParams(`${key} must be a full commit id`)
+  }
+  return value.toLowerCase()
+}
+
 function optionalTagNames(o: Fields, key: string): string[] | undefined {
   if (o[key] === undefined) return undefined
   if (!Array.isArray(o[key])) throw invalidParams(`${key} must be an array`)
@@ -1364,7 +1374,32 @@ function routineTrigger(value: unknown): {
   if (!isRecord(value) || value.kind !== 'schedule' || !isSchedule(value.schedule)) {
     throw invalidParams('trigger must be a schedule')
   }
-  return { kind: 'schedule', schedule: value.schedule }
+  const s = value.schedule
+  let schedule: import('@shared/routines').Schedule
+  switch (s.kind) {
+    case 'once':
+      schedule = { kind: 'once', at: s.at, ...(s.timeZone ? { timeZone: s.timeZone } : {}) }
+      break
+    case 'every':
+      schedule = { kind: 'every', minutes: s.minutes, from: s.from }
+      break
+    case 'weekly':
+      schedule = {
+        kind: 'weekly',
+        days: [...s.days],
+        time: s.time,
+        ...(s.timeZone ? { timeZone: s.timeZone } : {}),
+      }
+      break
+    case 'cron':
+      schedule = {
+        kind: 'cron',
+        expression: s.expression,
+        ...(s.timeZone ? { timeZone: s.timeZone } : {}),
+      }
+      break
+  }
+  return { kind: 'schedule', schedule }
 }
 
 function routineScope(value: unknown): import('@shared/routines').PermissionScope {
@@ -5586,23 +5621,29 @@ export function createValidators(platform: Platform): Validators {
     },
     'git.stashApply': (params) => {
       const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
       }
     },
     'git.stashPop': (params) => {
       const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
       }
     },
     'git.stashDrop': (params) => {
       const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
       }
     },
     'git.pullRequest': (params) => {

@@ -306,6 +306,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     vi.useFakeTimers()
     vi.setSystemTime(1_700_000_000_000)
 
+    const firstStarted = deferred<void>()
     const attemptTimes: number[] = []
     const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
       expect(new URL(url).pathname).toBe('/api/oauth/token')
@@ -313,6 +314,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       expect(params.get('refresh_token')).toBe('refresh-1')
       attemptTimes.push(Date.now())
       if (attemptTimes.length === 1) {
+        firstStarted.resolve()
         // First request times out after 30s (server already rotated within its 120s grace window).
         await new Promise((resolve) => setTimeout(resolve, 30_000))
         throw Object.assign(new Error('The operation was aborted due to timeout'), {
@@ -327,6 +329,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     const account = await loadAccount(fetchMock, { now: () => Date.now() })
     const promise = account.currentToken()
 
+    await firstStarted.promise
     await vi.advanceTimersByTimeAsync(30_000)
     await vi.advanceTimersByTimeAsync(2_000)
 
@@ -342,7 +345,9 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     vi.setSystemTime(1_700_000_000_000)
 
     let offline = true
+    const attemptGates = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
     const fetchMock = vi.fn<AccountFetch>(async () => {
+      attemptGates[fetchMock.mock.calls.length - 1]?.resolve()
       if (offline) throw new TypeError('fetch failed: ENETUNREACH')
       return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
     })
@@ -351,7 +356,13 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
 
     // First round exhausts 1 initial + 3 retries (0s, 2s, 7s, 17s).
     const first = account.currentToken()
-    await vi.advanceTimersByTimeAsync(17_000)
+    await attemptGates[0]!.promise
+    await vi.advanceTimersByTimeAsync(2_000)
+    await attemptGates[1]!.promise
+    await vi.advanceTimersByTimeAsync(5_000)
+    await attemptGates[2]!.promise
+    await vi.advanceTimersByTimeAsync(10_000)
+    await attemptGates[3]!.promise
     expect(await first).toBeNull()
     expect(fetchMock).toHaveBeenCalledTimes(4)
     expect(account.status().state).toBe('signed-in')
@@ -534,5 +545,167 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       }
     })
     expect((await account.currentToken())?.token).toBe('access-recovered')
+  })
+
+  it('re-reads a refresh token rotated on disk before refreshing or retrying after a timeout (#6041)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const sentTokens: string[] = []
+    const firstAttempt = deferred<void>()
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const refreshToken = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      sentTokens.push(refreshToken)
+      if (sentTokens.length === 1) {
+        firstAttempt.resolve()
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        })
+      }
+      return json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 })
+    })
+
+    const account = await loadAccount(fetchMock, { now: () => Date.now() })
+    const pending = account.currentToken()
+    await firstAttempt.promise
+
+    // While waiting in the 2s retry backoff, another local process rotated refresh-1 -> refresh-2
+    // on disk; the retry must pick up refresh-2 instead of reusing refresh-1.
+    await seedStored('refresh-2')
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    const result = await pending
+    expect(result?.token).toBe('access-3')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('serializes concurrent refreshes across two Account instances sharing the same file without reusing a token (#6041)', async () => {
+    const used = new Set<string>()
+    let seq = 1
+    const firstGate = deferred<void>()
+    const firstStarted = deferred<void>()
+
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      if (used.has(token)) {
+        return json(
+          {
+            error: 'invalid_grant',
+            error_description:
+              'A refresh token was used twice, so this client was signed out to protect the account.',
+            reason: 'refresh_token_reused',
+          },
+          400,
+        )
+      }
+      used.add(token)
+      if (token === 'refresh-1') {
+        firstStarted.resolve()
+        await firstGate.promise
+      }
+      seq++
+      return json({
+        access_token: `access-${seq}`,
+        refresh_token: `refresh-${seq}`,
+        expires_in: 3600,
+      })
+    })
+
+    const accountA = await loadAccount(fetchMock)
+    const accountB = await loadAccount(fetchMock)
+
+    const pA = accountA.currentToken()
+    await firstStarted.promise
+    const pB = accountB.currentToken()
+
+    firstGate.resolve()
+    const [resA, resB] = await Promise.all([pA, pB])
+
+    expect(resA?.token).toBe('access-2')
+    expect(resB?.token).toBe('access-3')
+    expect([...used]).toEqual(['refresh-1', 'refresh-2'])
+    expect(accountA.status().state).toBe('signed-in')
+    expect(accountB.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('aborts stale retry backoff across a wall-clock jump without re-sending the timed-out token (#6041)', async () => {
+    vi.useFakeTimers()
+    let wallNow = 1_700_000_000_000
+    vi.setSystemTime(wallNow)
+
+    const firstAttempt = deferred<void>()
+    let calls = 0
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      calls++
+      if (calls === 1) {
+        firstAttempt.resolve()
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        })
+      }
+      return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+    })
+
+    const account = await loadAccount(fetchMock, { now: () => wallNow })
+    const pending = account.currentToken()
+    await firstAttempt.promise
+    await Promise.resolve()
+
+    // Simulate macOS sleeping 257s during the 2s backoff and notifying onResume() on wake.
+    wallNow += 257_000
+    account.onResume(257_000)
+
+    expect(await pending).toBeNull()
+    expect(calls).toBe(1)
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+  })
+
+  it('joins an active forced refresh instead of returning the refused access token to concurrent callers (#6041)', async () => {
+    const secondRefreshGate = deferred<Response>()
+    let refreshCalls = 0
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshCalls++
+        if (refreshCalls === 1) {
+          return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+        }
+        return secondRefreshGate.promise
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect(refreshCalls).toBe(1)
+
+    // Caller 1 reports access-2 refused, starting a forced refresh.
+    const forced = account.currentToken('access-2')
+    await vi.waitFor(() => {
+      expect(refreshCalls).toBe(2)
+    })
+
+    // Caller 2 arrives while the forced refresh is still in flight; it must share the refresh
+    // instead of receiving the refused access-2 token.
+    let concurrentSettled = false
+    const concurrent = account.currentToken().then((value) => {
+      concurrentSettled = true
+      return value
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(concurrentSettled).toBe(false)
+
+    secondRefreshGate.resolve(
+      json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 }),
+    )
+    const [r1, r2] = await Promise.all([forced, concurrent])
+    expect(r1?.token).toBe('access-3')
+    expect(r2?.token).toBe('access-3')
+    expect(refreshCalls).toBe(2)
   })
 })

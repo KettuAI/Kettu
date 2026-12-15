@@ -60,6 +60,7 @@ import {
   looksBinary,
   parseRemoteOsOutput,
   REMOTE_OS_PROBE_COMMAND,
+  SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
   type SshExecOutput,
@@ -90,6 +91,7 @@ interface SystemControlEntry {
   activeChildren: Set<ChildProcess>
   inFlight: number
   forwardHolds: number
+  execHolds: number
   onTeardown: Set<() => void>
   idleTimer: NodeJS.Timeout | null
   tornDown: boolean
@@ -113,8 +115,14 @@ interface RawRunResult {
   stderr: string
   truncated: boolean
   timedOut: boolean
+  spawned: boolean
+  aborted: boolean
+  killedByTeardown: boolean
   spawnError?: NodeJS.ErrnoException
 }
+
+const POST_LAUNCH_DISCONNECT_RE =
+  /client_loop:\s*send disconnect|Broken pipe|Connection to .+ closed by remote host|Shared connection to .+ closed/i
 
 /** Extracts an OpenSSH `SHA256:...` fingerprint printed in stderr when available. */
 function extractStderrFingerprint(stderr: string): string | undefined {
@@ -158,6 +166,7 @@ export class SystemSshTransport implements SshTransport {
   private readonly instanceId = randomBytes(4).toString('hex')
   private readonly entries = new Map<string, SystemControlEntry>()
   private readonly pendingExits = new Set<Promise<void>>()
+  private readonly teardownKilled = new WeakSet<ChildProcess>()
   private controlDirPromise: Promise<string> | null = null
 
   constructor(options: SystemSshTransportOptions = {}) {
@@ -274,6 +283,7 @@ export class SystemSshTransport implements SshTransport {
       activeChildren: new Set(),
       inFlight: 0,
       forwardHolds: 0,
+      execHolds: 0,
       onTeardown: new Set(),
       idleTimer: null,
       tornDown: false,
@@ -344,6 +354,9 @@ export class SystemSshTransport implements SshTransport {
   }
 
   async exec(options: SshExecRequest): Promise<SshExecOutput> {
+    if (options.signal?.aborted) {
+      throw new SshExecAbortedError({ remoteStarted: false })
+    }
     const startedAt = Date.now()
     const timeoutMs =
       Math.min(
@@ -352,10 +365,13 @@ export class SystemSshTransport implements SshTransport {
       ) * 1000
 
     const entry = await this.ensureControlEntry(options.sessionId, options.server)
+    const surviveTurnEnd = options.surviveTurnEnd === true
     this.markBusy(entry, 1)
+    if (surviveTurnEnd) this.markExecHold(entry, 1)
 
     const info = await this.resolveAliasInfo(options.server)
     if (info.missingSsh) {
+      if (surviveTurnEnd) this.markExecHold(entry, -1)
       this.markBusy(entry, -1)
       throw new Error('OpenSSH client (ssh) is not installed on this host.')
     }
@@ -396,28 +412,79 @@ export class SystemSshTransport implements SshTransport {
         maxStderrBytes: MAX_SSH_EXEC_OUTPUT_BYTES,
         signal: options.signal,
       })
+      const stdout = run.stdout.toString('utf8')
+      const durationMs = Date.now() - startedAt
 
       if (run.spawnError?.code === 'ENOENT') {
         throw new Error('OpenSSH client (ssh) is not installed on this host.')
       }
       if (run.spawnError) throw run.spawnError
-      if (options.signal?.aborted) throw new Error('SSH execution was cancelled.')
+      if (run.aborted || options.signal?.aborted) {
+        throw new SshExecAbortedError({
+          remoteStarted: run.spawned,
+          alias: options.server.alias,
+          stdout,
+          stderr: run.stderr,
+          truncated: run.truncated,
+          durationMs,
+        })
+      }
+      if (run.timedOut) {
+        return {
+          exitCode: null,
+          stdout,
+          stderr: run.stderr,
+          truncated: run.truncated,
+          timedOut: true,
+          remoteStarted: true,
+          durationMs,
+        }
+      }
+      if (run.killedByTeardown || run.code === null) {
+        return {
+          exitCode: null,
+          ...(run.signal ? { signal: run.signal } : {}),
+          stdout,
+          stderr: run.stderr,
+          truncated: run.truncated,
+          timedOut: false,
+          remoteStarted: true,
+          disconnectedAfterLaunch: true,
+          durationMs,
+        }
+      }
 
-      if (!run.timedOut && run.code === 255) {
+      if (run.code === 255) {
+        if (POST_LAUNCH_DISCONNECT_RE.test(run.stderr) || run.stdout.length > 0) {
+          const detail = lastLines(run.stderr, 4)
+          return {
+            exitCode: null,
+            stdout,
+            stderr: run.stderr,
+            truncated: run.truncated,
+            timedOut: false,
+            remoteStarted: true,
+            disconnectedAfterLaunch: true,
+            ...(detail ? { transportError: detail } : {}),
+            durationMs,
+          }
+        }
         await this.throwClassifiedSshError(options.server, info, run.stderr)
       }
 
       return {
-        exitCode: run.timedOut ? null : run.code,
+        exitCode: run.code,
         ...(run.signal ? { signal: run.signal } : {}),
-        stdout: run.stdout.toString('utf8'),
+        stdout,
         stderr: run.stderr,
         truncated: run.truncated,
-        timedOut: run.timedOut,
-        durationMs: Date.now() - startedAt,
+        timedOut: false,
+        remoteStarted: true,
+        durationMs,
       }
     } finally {
       await kh.cleanup?.()
+      if (surviveTurnEnd) this.markExecHold(entry, -1)
       this.markBusy(entry, -1)
     }
   }
@@ -1183,7 +1250,7 @@ export class SystemSshTransport implements SshTransport {
     let closed = 0
     for (const [key, entry] of [...this.entries.entries()]) {
       if (entry.sessionId !== sessionId) continue
-      if (keepHeld && entry.forwardHolds > 0) continue
+      if (keepHeld && (entry.forwardHolds > 0 || entry.execHolds > 0)) continue
       this.teardownEntry(key, entry)
       closed++
     }
@@ -1244,6 +1311,7 @@ export class SystemSshTransport implements SshTransport {
       !entry.tornDown &&
       entry.inFlight === 0 &&
       entry.forwardHolds === 0 &&
+      entry.execHolds === 0 &&
       this.entries.get(entry.key) === entry
     ) {
       entry.idleTimer = setTimeout(() => {
@@ -1251,6 +1319,7 @@ export class SystemSshTransport implements SshTransport {
           !entry.tornDown &&
           entry.inFlight === 0 &&
           entry.forwardHolds === 0 &&
+          entry.execHolds === 0 &&
           this.entries.get(entry.key) === entry
         ) {
           this.teardownEntry(entry.key, entry)
@@ -1267,6 +1336,11 @@ export class SystemSshTransport implements SshTransport {
 
   private markForwardHold(entry: SystemControlEntry, delta: 1 | -1): void {
     entry.forwardHolds = Math.max(0, entry.forwardHolds + delta)
+    this.scheduleIdleIfUnused(entry)
+  }
+
+  private markExecHold(entry: SystemControlEntry, delta: 1 | -1): void {
+    entry.execHolds = Math.max(0, entry.execHolds + delta)
     this.scheduleIdleIfUnused(entry)
   }
 
@@ -1290,6 +1364,7 @@ export class SystemSshTransport implements SshTransport {
       }
     }
     for (const child of [...entry.activeChildren]) {
+      this.teardownKilled.add(child)
       try {
         child.kill()
       } catch {
@@ -1369,6 +1444,9 @@ export class SystemSshTransport implements SshTransport {
           stderr: '',
           truncated: false,
           timedOut: false,
+          spawned: false,
+          aborted: true,
+          killedByTeardown: false,
         })
         return
       }
@@ -1386,6 +1464,7 @@ export class SystemSshTransport implements SshTransport {
       let stderrBytes = 0
       let truncated = false
       let timedOut = false
+      let aborted = false
       let done = false
       let exitGraceTimer: NodeJS.Timeout | null = null
 
@@ -1407,11 +1486,15 @@ export class SystemSshTransport implements SshTransport {
           stderr: Buffer.concat(stderrChunks).toString('utf8'),
           truncated,
           timedOut,
+          spawned: !spawnError,
+          aborted,
+          killedByTeardown: this.teardownKilled.has(child),
           ...(spawnError ? { spawnError } : {}),
         })
       }
 
       const onAbort = (): void => {
+        aborted = true
         try {
           child.kill()
         } catch {

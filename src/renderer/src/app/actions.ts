@@ -154,6 +154,7 @@ import { focusSession, forgetSession } from '@renderer/stores/threads'
 import {
   chooseNewSessionHost,
   clearFloatingBoardAutoHidden,
+  clearSubmittedNewSessionDraft,
   closeLayoutSession,
   closeSplitPane,
   handDraftBrowserPanel,
@@ -501,6 +502,13 @@ export async function createSession(
     } else {
       if (transferredBrowser && draftBrowserPanel !== null) {
         handDraftBrowserPanel(draftBrowserPanel, summary.id)
+      }
+      if (!parentId) {
+        clearSubmittedNewSessionDraft({
+          projectPath,
+          noProject: projectPath === null,
+          hostId,
+        })
       }
       removePendingSession(pendingId)
     }

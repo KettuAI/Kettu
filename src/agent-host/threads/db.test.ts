@@ -17,6 +17,7 @@ import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import type { OutputSpeed } from '@shared/output-speed'
 import type { ContentRef, SessionView, ThreadEntry } from '@shared/thread'
+import { WORKFLOW_SOURCES } from '@shared/workflow'
 import { contentHash, contentPath } from '../artifacts/content'
 import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError } from './db'
 import {
@@ -2501,6 +2502,27 @@ describe('Workflow tasks', () => {
     expect(again.taskAll()).toMatchObject([
       { id: 't-000000000001', workflowId: 'fix-a-bug', workflowSource: 'official' },
     ])
+    again.close()
+  })
+
+  it('round-trips tasks for plugin and every supported workflow source', () => {
+    const file = tempFile()
+    const db = open(file)
+    WORKFLOW_SOURCES.forEach((source, index) => {
+      const id = `t-${String(index + 1).padStart(12, '0')}`
+      db.taskPut({
+        task: { ...structuredClone(task(id, index + 1)), workflowSource: source } as never,
+      })
+    })
+    db.close()
+
+    const again = open(file)
+    const loaded = again.taskAll()
+    expect(loaded.map((item) => item.workflowSource)).toEqual([...WORKFLOW_SOURCES])
+    expect(loaded.find((item) => item.workflowSource === 'plugin')).toMatchObject({
+      workflowSource: 'plugin',
+    })
+    expect(logs.filter((entry) => entry.level === 'warn')).toEqual([])
     again.close()
   })
 

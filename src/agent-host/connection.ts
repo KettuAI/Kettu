@@ -77,6 +77,15 @@ export function optionAnswer(answer: PermissionAnswer): OptionAnswer {
   return answer === 'cancelled' || 'optionId' in answer ? answer : 'cancelled'
 }
 
+/** An unsent message an agent took back from its own queue: plain text, or structured content/images. */
+export type RequeuedMessage =
+  | string
+  | {
+      text: string
+      images?: readonly PromptImageBlock[]
+      content?: readonly UserContent[]
+    }
+
 /** What a live session gives the connection; Kettu types only. */
 export interface SessionTarget {
   context(): MapperContext
@@ -104,7 +113,7 @@ export interface SessionTarget {
    * Puts messages the agent took back unsent from a queue of its own, as on a stop, at the front
    * of the session's queue, paused, as a stopped turn leaves it.
    */
-  requeue?(texts: readonly string[]): void
+  requeue?(items: readonly RequeuedMessage[]): void
   /** The permission mode the settings start the agent's new sessions in, or null for none. */
   startMode(): string | null
   /**
@@ -563,6 +572,18 @@ export interface CollectedTurn {
   coldStartMs?: number | null
 }
 
+/** An assistant reply part stored by the agent for its latest turn, used for crash reconciliation. */
+export interface LatestTurnReply {
+  /** Deterministic entry id suffix (e.g. OpenCode message part key), or null when unnamed. */
+  messageKey: string | null
+  /** Full assistant reply markdown stored by the agent. */
+  markdown: string
+  /** Optional timestamp (ms) recorded by the agent for this message. */
+  at?: number
+  /** User prompt text that opened the turn on the agent, when known, for alignment checks. */
+  promptText?: string | null
+}
+
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
@@ -570,6 +591,12 @@ export interface PromptOptions {
    * user prompts as turn boundaries can keep them inside the active user turn.
    */
   interSession?: boolean
+  /**
+   * Original structured user content (carrying sent attachment/blob references) for steered
+   * messages so a driver that returns unconsumed items from its own queue can restore them
+   * without collapsing attachments to plain text.
+   */
+  requeueContent?: readonly UserContent[]
 }
 
 /** What Kettu opens a session no thread shows for. */
@@ -958,4 +985,9 @@ export interface AgentConnection {
     options: SessionOptions,
   ): Promise<ContextBreakdown | null>
   readContextEstimates?(sessionId: string, cwd: string): Promise<ContextEstimates>
+  /**
+   * Reads persisted assistant reply parts for the session's latest turn from the agent itself,
+   * used to reconcile a turn whose thread ended with `agent_stopped` before its reply reached Kettu.
+   */
+  readLatestTurnReplies?(sessionId: string): Promise<LatestTurnReply[] | null>
 }

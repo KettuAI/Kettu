@@ -19,6 +19,7 @@ import {
   probeManagedSshServers,
   resolveSshAgentEndpoint,
   SshClientPool,
+  SshExecAbortedError,
 } from './client-pool'
 import { evaluateSshExecPolicy } from './policy'
 import {
@@ -77,6 +78,17 @@ async function startMockSshd(options: {
   onPublicKeyAttempt?: () => void
   authDelayMs?: number
   execHandler: (command: string) => { code: number; stdout?: string; stderr?: string }
+  execStreamHandler?: (
+    command: string,
+    stream: import('ssh2').ServerChannel,
+    client: import('ssh2').Connection,
+  ) => void
+  onExecRequest?: (
+    command: string,
+    acceptExec: () => import('ssh2').ServerChannel,
+    rejectExec: () => void,
+    client: import('ssh2').Connection,
+  ) => boolean
   files?: Record<string, string>
   dropSftpOnRead?: boolean
 }): Promise<MockSshd> {
@@ -87,7 +99,12 @@ async function startMockSshd(options: {
   const fingerprint = formatHostKeyFingerprint(parsedHost.getPublicSSH())
   const algorithm = parsedHost.type
 
+  const connections = new Set<import('ssh2').Connection>()
   const server = new SshServer({ hostKeys: [options.hostKeyPem] }, (client) => {
+    connections.add(client)
+    client.once('close', () => {
+      connections.delete(client)
+    })
     let attempts = 0
     client.on('error', () => {})
     client.on('authentication', (ctx) => {
@@ -131,8 +148,15 @@ async function startMockSshd(options: {
     client.on('ready', () => {
       client.on('session', (accept) => {
         const session = accept()
-        session.on('exec', (acceptExec, _rejectExec, info) => {
+        session.on('exec', (acceptExec, rejectExec, info) => {
+          if (options.onExecRequest?.(info.command, acceptExec, rejectExec, client)) {
+            return
+          }
           const stream = acceptExec()
+          if (options.execStreamHandler) {
+            options.execStreamHandler(info.command, stream, client)
+            return
+          }
           const result = options.execHandler(info.command)
           if (result.stdout) stream.write(result.stdout)
           if (result.stderr) stream.stderr.write(result.stderr)
@@ -201,7 +225,17 @@ async function startMockSshd(options: {
     port,
     fingerprint,
     algorithm,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve())
+        for (const conn of connections) {
+          try {
+            conn.end()
+          } catch {
+            // Ignore teardown errors.
+          }
+        }
+      }),
   }
 }
 
@@ -1302,4 +1336,217 @@ describe('Managed SSH tools in a Bot session', () => {
       await node.close()
     }
   })
+
+  it('preserves surviveTurnEnd exec across disconnectSession(keepHeld) and distinguishes pre/post-launch abort and channel drop', async () => {
+    const clientKey = generateEd25519Key()
+    const hostKey = generateEd25519Key()
+    let finishSurviving: (() => void) | null = null
+    let survivingStartedResolve!: () => void
+    const survivingStarted = new Promise<void>((resolve) => {
+      survivingStartedResolve = resolve
+    })
+    let inFlightExecReceivedResolve!: () => void
+    const inFlightExecReceived = new Promise<void>((resolve) => {
+      inFlightExecReceivedResolve = resolve
+    })
+    let acceptInFlightExec: (() => import('ssh2').ServerChannel) | null = null
+    let postAbortWroteResolve!: () => void
+    const postAbortWrote = new Promise<void>((resolve) => {
+      postAbortWroteResolve = resolve
+    })
+    let dropReadyResolve!: () => void
+    const dropReady = new Promise<void>((resolve) => {
+      dropReadyResolve = resolve
+    })
+    let dropClient: import('ssh2').Connection | null = null
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.pair.private,
+      allowedUser: 'deploy',
+      execHandler: () => ({ code: 0 }),
+      onExecRequest: (command, acceptExec) => {
+        if (command === 'abort-during-open') {
+          acceptInFlightExec = acceptExec
+          inFlightExecReceivedResolve()
+          return true
+        }
+        return false
+      },
+      execStreamHandler: (command, stream, client) => {
+        if (command === 'long-approved') {
+          stream.resume()
+          stream.once('end', () => {
+            stream.write('step 1\n', () => {
+              finishSurviving = () => {
+                stream.write('step 2\n')
+                stream.exit(0)
+                stream.end()
+              }
+              survivingStartedResolve()
+            })
+          })
+          return
+        }
+        if (command === 'abort-after-start') {
+          stream.resume()
+          stream.once('end', () => {
+            stream.write('partial output\n', () => {
+              postAbortWroteResolve()
+            })
+          })
+          return
+        }
+        if (command === 'drop-mid-run') {
+          stream.resume()
+          stream.once('end', () => {
+            stream.write('before drop\n', () => {
+              dropClient = client
+              dropReadyResolve()
+            })
+          })
+          return
+        }
+        stream.exit(0)
+        stream.end()
+      },
+    })
+
+    const pool = new SshClientPool()
+    const server: ManagedSshServer = {
+      id: 'life-1',
+      alias: 'life-node',
+      host: '127.0.0.1',
+      port: node.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: 'cred-life',
+      hostKey: {
+        algorithm: node.algorithm,
+        fingerprint: node.fingerprint,
+        verifiedAt: 1,
+      },
+      updatedAt: 1,
+    }
+    const credentials: SshCredentialMeta[] = [
+      { id: 'cred-life', name: 'key', authType: 'managed_key', updatedAt: 1 },
+    ]
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-life': { privateKey: clientKey.pair.private } },
+      plainText: false,
+    }
+
+    const syncBarrier = () =>
+      pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'sync-ping',
+      })
+
+    try {
+      // 1. Approved command with surviveTurnEnd survives disconnectSession({ keepHeld: true }).
+      const survivingPromise = pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'long-approved',
+        timeoutSec: 300,
+        surviveTurnEnd: true,
+      })
+      await survivingStarted
+      expect(pool.disconnectSession('sess-life', { keepHeld: true })).toBe(0)
+      finishSurviving!()
+      const survivingOut = await survivingPromise
+      expect(survivingOut.exitCode).toBe(0)
+      expect(survivingOut.stdout).toBe('step 1\nstep 2\n')
+      expect(survivingOut.remoteStarted).toBe(true)
+
+      // 2. Pre-aborted signal rejects with SshExecAbortedError(remoteStarted: false).
+      const preAc = new AbortController()
+      preAc.abort()
+      await expect(
+        pool.exec({
+          sessionId: 'sess-life',
+          server,
+          allServers: [server],
+          credentials,
+          secrets,
+          command: 'never-starts',
+          signal: preAc.signal,
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof SshExecAbortedError && err.remoteStarted === false,
+      )
+
+      // 3. Aborting while leaf.exec() is still in flight rejects promptly instead of hanging,
+      // and closes any late channel returned by the server.
+      const inFlightAc = new AbortController()
+      const inFlightPromise = pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'abort-during-open',
+        signal: inFlightAc.signal,
+      })
+      await inFlightExecReceived
+      inFlightAc.abort()
+      await expect(inFlightPromise).rejects.toSatisfy(
+        (err: unknown) => err instanceof SshExecAbortedError && err.remoteStarted === true,
+      )
+      const lateStream = acceptInFlightExec!()
+      lateStream.resume()
+      await new Promise<void>((resolve) => lateStream.once('close', () => resolve()))
+
+      // 4. Aborting after launch rejects with SshExecAbortedError(remoteStarted: true) + partial stdout.
+      const postAc = new AbortController()
+      const postPromise = pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'abort-after-start',
+        signal: postAc.signal,
+      })
+      await postAbortWrote
+      // Same-connection FIFO barrier guarantees the client parsed 'partial output\n' before abort.
+      await syncBarrier()
+      postAc.abort()
+      await expect(postPromise).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof SshExecAbortedError &&
+          err.remoteStarted === true &&
+          err.stdout.includes('partial output'),
+      )
+
+      // 5. Unexpected channel/connection drop resolves with disconnectedAfterLaunch: true + partial stdout.
+      const dropPromise = pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'drop-mid-run',
+      })
+      await dropReady
+      await syncBarrier()
+      dropClient!.end()
+      const droppedOut = await dropPromise
+      expect(droppedOut.exitCode).toBeNull()
+      expect(droppedOut.timedOut).toBe(false)
+      expect(droppedOut.remoteStarted).toBe(true)
+      expect(droppedOut.disconnectedAfterLaunch).toBe(true)
+      expect(droppedOut.stdout).toContain('before drop')
+    } finally {
+      pool.disconnectAll()
+      await node.close()
+    }
+  }, 15_000)
 })

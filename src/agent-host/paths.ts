@@ -2,6 +2,7 @@
 
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import { isWindowsUrlPathname, normalizeWindowsUrlPathname } from '@shared/windows-path'
 
 function api(platform: Platform): path.PlatformPath {
   return platform === 'win32' ? path.win32 : path.posix
@@ -23,7 +24,6 @@ function trimTrailingSeparators(value: string, platform: Platform): string {
 }
 
 const FILE_URI = /^file:\/\//i
-const WINDOWS_URL_PATHNAME = /^\/[A-Za-z](?::|%3[aA])(?:[\\/]|%2[fF]|%5[cC]|$)/
 
 function safeDecodePercent(value: string): string {
   if (!value.includes('%')) return value
@@ -34,17 +34,6 @@ function safeDecodePercent(value: string): string {
       return run
     }
   })
-}
-
-function finalizeWindowsDrivePath(pathname: string): string {
-  let decoded = safeDecodePercent(pathname)
-  const drive = /^\/([A-Za-z]):(?:[\\/]|$)/.exec(decoded)
-  if (drive) {
-    decoded = `${drive[1]!.toUpperCase()}:${decoded.slice(3)}`
-  }
-  const winPath = decoded.replace(/\//g, '\\')
-  const rooted = /^[A-Za-z]:$/.test(winPath) ? `${winPath}\\` : winPath
-  return trimTrailingSeparators(path.win32.normalize(rooted), 'win32')
 }
 
 /**
@@ -64,8 +53,8 @@ export function normalizeLocalPath(value: string, platform: Platform): string {
           const unc = `\\\\${parsed.host}${decoded.replace(/\//g, '\\')}`
           return trimTrailingSeparators(path.win32.normalize(unc), 'win32')
         }
-        if (WINDOWS_URL_PATHNAME.test(parsed.pathname)) {
-          return finalizeWindowsDrivePath(parsed.pathname)
+        if (isWindowsUrlPathname(parsed.pathname)) {
+          return normalizeWindowsUrlPathname(parsed.pathname)
         }
         return value
       }
@@ -76,8 +65,8 @@ export function normalizeLocalPath(value: string, platform: Platform): string {
       return value
     }
   }
-  if (platform === 'win32' && WINDOWS_URL_PATHNAME.test(value)) {
-    return finalizeWindowsDrivePath(value)
+  if (platform === 'win32' && isWindowsUrlPathname(value)) {
+    return normalizeWindowsUrlPathname(value)
   }
   return value
 }

@@ -40,9 +40,25 @@ export function githubSource(text: string): GithubSource | null {
   return { owner, repo, ref, path: kind === 'blob' ? rest.slice(0, -1).join('/') : path }
 }
 
+/** Ref queried when a GitHub URL does not name a branch, tag or commit. */
+export const DEFAULT_GITHUB_REF = 'HEAD'
+
 export function tarballUrl(source: GithubSource): string {
-  const ref = source.ref ?? 'HEAD'
+  const ref = source.ref ?? DEFAULT_GITHUB_REF
   return `https://codeload.github.com/${source.owner}/${source.repo}/tar.gz/${ref.split('/').map(encodeURIComponent).join('/')}`
+}
+
+/** Canonical GitHub URL preserving any explicit ref and resolved subfolder for future updates. */
+export function githubOriginUrl(source: GithubSource, folder: string = source.path): string {
+  const base = `https://github.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}`
+  const cleanFolder = folder
+    .split('/')
+    .filter((part) => part !== '')
+    .map(encodeURIComponent)
+    .join('/')
+  if (!source.ref && !cleanFolder) return base
+  const ref = encodeURIComponent(source.ref ?? DEFAULT_GITHUB_REF)
+  return cleanFolder ? `${base}/tree/${ref}/${cleanFolder}` : `${base}/tree/${ref}`
 }
 
 /** What GitHub says of a branch's commit: the one it is at, unchanged since `etag`, or nothing. */
