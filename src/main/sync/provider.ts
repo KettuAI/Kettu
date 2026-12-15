@@ -55,12 +55,15 @@ import type {
   TimeLimitMinutes,
 } from '@shared/routines'
 import type { HostRelayRoute } from '@shared/remote/hosts'
+import { isOwnRelayId } from '@shared/remote/relay'
 import type { OwnRelayConfig, RelayRoutingMode, SettingsFile } from '@shared/settings'
 import type {
   ManagedSshServer,
+  SshCredentialMeta,
   SshCredentialSecret,
   SshHostKey,
   SshServerTier,
+  SshSignInMode,
 } from '@shared/ssh-vault'
 import {
   BUILTIN_THEME_ID,
@@ -540,8 +543,29 @@ export interface PortableSshBookmarkItem {
   groups: string[]
   tier: SshServerTier
   note: string
+  signIn?: SshSignInMode
+  credentialId?: string
   jumpServerId?: string
   hostKey?: SshHostKey
+}
+
+export interface PortableSshCredentialItem {
+  kind: 'ssh_credential'
+  id: string
+  name: string
+  authType: 'managed_key' | 'managed_password'
+  keyAlgorithm?: string
+  keyFingerprint?: string
+  hasPassphrase?: boolean
+}
+
+export interface PortableOwnRelayItem {
+  kind: 'own_relay'
+  id: string
+  name: string | null
+  url: string
+  pin: string | null
+  enabled: boolean
 }
 
 export interface PortableProviderModel {
@@ -576,7 +600,11 @@ export interface PortableModelProviderItem {
 }
 
 export type PortableOptionalItem =
-  PortableBotPersonaItem | PortableRoutineItem | PortableSshBookmarkItem | PortableModelProviderItem
+  | PortableBotPersonaItem
+  | PortableRoutineItem
+  | PortableSshBookmarkItem
+  | PortableSshCredentialItem
+  | PortableModelProviderItem
 
 /** 轻量跨端客户端偏好键白名单（Desktop / Web / Mobile 共享，单对象解密即用）。 */
 export const CLIENT_PREFS_KEYS = [
@@ -613,6 +641,8 @@ export type PortableSecretItem =
 
 export type PortableHostsNetworkItem =
   | PortableSshBookmarkItem
+  | PortableSshCredentialItem
+  | PortableOwnRelayItem
   | {
       kind: 'relay_prefs'
       relayRegions?: string[] | null
@@ -664,6 +694,8 @@ export interface LocalSecretsVaultInput {
 /** 跨机可移植主机/网络/中继偏好输入（严禁含主机/设备私钥或中继密钥）。 */
 export interface LocalHostsNetworkInput {
   sshBookmarks?: ManagedSshServer[]
+  sshCredentials?: SshCredentialMeta[]
+  ownRelays?: OwnRelayConfig[]
   relayPrefs?: {
     relayRegions?: string[] | null
     ownRelayEnabled?: boolean
@@ -715,6 +747,7 @@ export interface LocalSyncInput {
     botOwner?: LocalBotOwnerIdentity
     routines?: Routine[]
     sshBookmarks?: ManagedSshServer[]
+    sshCredentials?: SshCredentialMeta[]
     modelProviders?: ModelProvider[]
   }
   /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
@@ -1585,9 +1618,62 @@ export function prepareRoutineForApply(
   }
 }
 
-/** 导出 SSH 主机书签元数据（仅主机/端口/用户/别名/公钥指纹，绝不携带私钥、口令或本机密钥路径）。 */
-export function sanitizeSshBookmark(server: ManagedSshServer): PortableSshBookmarkItem | null {
+/**
+ * Exports portable SSH credential metadata (`managed_key` / `managed_password` only).
+ * Excludes host-local `key_file` and `ssh_agent` entries and never carries secret material.
+ */
+export function sanitizeSshCredential(cred: SshCredentialMeta): PortableSshCredentialItem | null {
+  if (cred.deletedAt) return null
+  if (cred.authType !== 'managed_key' && cred.authType !== 'managed_password') return null
+  if (typeof cred.id !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(cred.id)) return null
+  const name = typeof cred.name === 'string' ? cred.name.trim() : ''
+  if (!name) return null
+  if (cred.authType === 'managed_key') {
+    return {
+      kind: 'ssh_credential',
+      id: cred.id,
+      name,
+      authType: 'managed_key',
+      ...(typeof cred.keyAlgorithm === 'string' && cred.keyAlgorithm.trim().length > 0
+        ? { keyAlgorithm: cred.keyAlgorithm.trim() }
+        : {}),
+      ...(typeof cred.keyFingerprint === 'string' && cred.keyFingerprint.trim().length > 0
+        ? { keyFingerprint: cred.keyFingerprint.trim() }
+        : {}),
+      ...(typeof cred.hasPassphrase === 'boolean' ? { hasPassphrase: cred.hasPassphrase } : {}),
+    }
+  }
+  return {
+    kind: 'ssh_credential',
+    id: cred.id,
+    name,
+    authType: 'managed_password',
+  }
+}
+
+/**
+ * Exports SSH bookmark metadata (host/port/user/alias/hostKey plus portable `signIn` and
+ * `credentialId` references), stripping private keys, passwords, and local config paths.
+ */
+export function sanitizeSshBookmark(
+  server: ManagedSshServer,
+  options?: { portableCredentialIds?: ReadonlySet<string> },
+): PortableSshBookmarkItem | null {
   if (server.deletedAt) return null
+  const signIn: SshSignInMode | undefined =
+    server.signIn === 'ssh_config' || server.signIn === 'credential' ? server.signIn : undefined
+  const rawCredentialId =
+    signIn !== 'ssh_config' &&
+    typeof server.credentialId === 'string' &&
+    server.credentialId.trim().length > 0
+      ? server.credentialId.trim()
+      : undefined
+  const credentialId =
+    rawCredentialId &&
+    (options?.portableCredentialIds === undefined ||
+      options.portableCredentialIds.has(rawCredentialId))
+      ? rawCredentialId
+      : undefined
   return {
     kind: 'ssh_bookmark',
     id: server.id,
@@ -1598,8 +1684,29 @@ export function sanitizeSshBookmark(server: ManagedSshServer): PortableSshBookma
     groups: [...server.groups],
     tier: server.tier,
     note: server.note,
+    ...(signIn ? { signIn } : {}),
+    ...(credentialId ? { credentialId } : {}),
     ...(server.jumpServerId ? { jumpServerId: server.jumpServerId } : {}),
     ...(server.hostKey ? { hostKey: cloneJson(server.hostKey) } : {}),
+  }
+}
+
+/** Exports a single self-hosted relay config entry for per-relay sync without access keys. */
+export function sanitizeOwnRelay(entry: OwnRelayConfig): PortableOwnRelayItem | null {
+  if (!entry || typeof entry !== 'object') return null
+  if (typeof entry.id !== 'string' || !isOwnRelayId(entry.id)) return null
+  const rawUrl = typeof entry.url === 'string' ? entry.url.trim() : ''
+  if (!rawUrl) return null
+  const url = sanitizeUrlSecrets(rawUrl).url
+  const name = typeof entry.name === 'string' ? entry.name : null
+  const pin = typeof entry.pin === 'string' && entry.pin.length > 0 ? entry.pin : null
+  return {
+    kind: 'own_relay',
+    id: entry.id,
+    name,
+    url,
+    pin,
+    enabled: Boolean(entry.enabled),
   }
 }
 
@@ -1910,8 +2017,22 @@ export function exportPortableWorkspace(
     }
   }
   if (optionalFlags.sshBookmarks) {
+    let portableCredentialIds: Set<string> | undefined
+    if (input.optional?.sshCredentials !== undefined) {
+      portableCredentialIds = new Set<string>()
+      for (const cred of input.optional.sshCredentials) {
+        const clean = sanitizeSshCredential(cred)
+        if (clean) {
+          portableCredentialIds.add(clean.id)
+          optional[`ssh-credential:${clean.id}`] = clean
+        }
+      }
+    }
     for (const server of input.optional?.sshBookmarks ?? []) {
-      const clean = sanitizeSshBookmark(server)
+      const clean = sanitizeSshBookmark(
+        server,
+        portableCredentialIds ? { portableCredentialIds } : undefined,
+      )
       if (clean) optional[`ssh-bookmark:${clean.id}`] = clean
     }
   }
@@ -2078,16 +2199,50 @@ export function exportPortableWorkspace(
     }
   }
 
-  // 11. hosts-network 域（SSH 书签、中继偏好与主机别名，不含任何私钥）
+  // 11. hosts-network domain (SSH bookmarks/managed credentials, per-ID own relays, relay prefs, host aliases)
   const hostsNetwork: Record<string, PortableHostsNetworkItem> = {}
+  let hostsPortableCredentialIds: Set<string> | undefined
+  if (input.hostsNetwork?.sshCredentials !== undefined) {
+    hostsPortableCredentialIds = new Set<string>()
+    for (const cred of input.hostsNetwork.sshCredentials) {
+      const clean = sanitizeSshCredential(cred)
+      if (clean) {
+        hostsPortableCredentialIds.add(clean.id)
+        hostsNetwork[`ssh-credential:${clean.id}`] = clean
+      }
+    }
+  }
   for (const server of input.hostsNetwork?.sshBookmarks ?? []) {
-    const clean = sanitizeSshBookmark(server)
+    const clean = sanitizeSshBookmark(
+      server,
+      hostsPortableCredentialIds
+        ? { portableCredentialIds: hostsPortableCredentialIds }
+        : undefined,
+    )
     if (clean) hostsNetwork[`ssh-bookmark:${clean.id}`] = clean
   }
+  const rawOwnRelays =
+    input.hostsNetwork?.ownRelays ?? input.hostsNetwork?.relayPrefs?.ownRelays ?? []
+  for (const entry of rawOwnRelays) {
+    const clean = sanitizeOwnRelay(entry)
+    if (clean) hostsNetwork[`own-relay:${clean.id}`] = clean
+  }
   if (input.hostsNetwork?.relayPrefs) {
+    const {
+      ownRelays: legacyOwnRelays,
+      ownRelayEnabled,
+      ownRelayUrl,
+      ownRelayPin,
+      ...restRelayPrefs
+    } = cloneJson(input.hostsNetwork.relayPrefs)
+    const hasPerRelaySource =
+      input.hostsNetwork.ownRelays !== undefined || legacyOwnRelays !== undefined
     hostsNetwork['relay-prefs:default'] = {
       kind: 'relay_prefs',
-      ...cloneJson(input.hostsNetwork.relayPrefs),
+      ...restRelayPrefs,
+      ...(!hasPerRelaySource && ownRelayEnabled !== undefined ? { ownRelayEnabled } : {}),
+      ...(!hasPerRelaySource && ownRelayUrl !== undefined ? { ownRelayUrl } : {}),
+      ...(!hasPerRelaySource && ownRelayPin !== undefined ? { ownRelayPin } : {}),
     }
   }
   for (const alias of input.hostsNetwork?.hostAliases ?? []) {

@@ -852,6 +852,83 @@ export class SshVault {
     return { ...meta }
   }
 
+  /**
+   * Upserts portable SSH credential metadata (`managed_key` or `managed_password`) synced from
+   * another device, preserving the remote id without touching `ssh-secrets.json` or local paths.
+   */
+  async upsertSyncedCredential(input: {
+    id: string
+    name: string
+    authType: 'managed_key' | 'managed_password'
+    keyAlgorithm?: string
+    keyFingerprint?: string
+    hasPassphrase?: boolean
+  }): Promise<SshCredentialMeta> {
+    if (typeof input.id !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(input.id)) {
+      throw new Error('Invalid synced credential id.')
+    }
+    const name = input.name.trim().slice(0, MAX_CRED_NAME_CHARS)
+    if (!name) throw new Error('Credential name is required.')
+    if (input.authType !== 'managed_key' && input.authType !== 'managed_password') {
+      throw new Error('Only managed SSH credentials can be synced.')
+    }
+
+    const existingIndex = this.credentials.findIndex((c) => c.id === input.id)
+    const existing = existingIndex >= 0 ? this.credentials[existingIndex] : undefined
+    const isActivating = !existing || Boolean(existing.deletedAt)
+    if (isActivating && this.activeCredentialCount() >= MAX_SSH_CREDENTIALS) {
+      throw new Error(`Maximum of ${MAX_SSH_CREDENTIALS} credentials reached.`)
+    }
+
+    const keyAlgorithm =
+      input.authType === 'managed_key' &&
+      typeof input.keyAlgorithm === 'string' &&
+      input.keyAlgorithm.trim().length > 0
+        ? input.keyAlgorithm.trim().slice(0, 64)
+        : undefined
+    const keyFingerprint =
+      input.authType === 'managed_key' &&
+      typeof input.keyFingerprint === 'string' &&
+      input.keyFingerprint.trim().length > 0
+        ? input.keyFingerprint.trim().slice(0, 128)
+        : undefined
+    const hasPassphrase =
+      input.authType === 'managed_key' && typeof input.hasPassphrase === 'boolean'
+        ? input.hasPassphrase
+        : undefined
+
+    if (
+      existing &&
+      !existing.deletedAt &&
+      existing.name === name &&
+      existing.authType === input.authType &&
+      existing.keyAlgorithm === keyAlgorithm &&
+      existing.keyFingerprint === keyFingerprint &&
+      existing.hasPassphrase === hasPassphrase
+    ) {
+      return { ...existing }
+    }
+
+    const meta: SshCredentialMeta = {
+      id: input.id,
+      name,
+      authType: input.authType,
+      ...(keyAlgorithm ? { keyAlgorithm } : {}),
+      ...(keyFingerprint ? { keyFingerprint } : {}),
+      ...(hasPassphrase !== undefined ? { hasPassphrase } : {}),
+      updatedAt: Date.now(),
+    }
+
+    if (existingIndex >= 0) {
+      this.credentials[existingIndex] = meta
+    } else {
+      this.credentials.push(meta)
+    }
+
+    await this.persistAndEmit()
+    return { ...meta }
+  }
+
   async deleteCredential(id: string): Promise<SshVaultSnapshot> {
     const cred = this.credentials.find((c) => c.id === id && !c.deletedAt)
     if (!cred) return this.snapshot()
@@ -865,6 +942,39 @@ export class SshVault {
       }
     }
     await this.secrets.delete(id)
+    await this.persistAndEmit()
+    return this.snapshot()
+  }
+
+  /** Soft-deletes synced portable credentials only; never deletes host-local key_file/ssh_agent entries. */
+  async deleteSyncedCredentials(ids: readonly string[]): Promise<SshVaultSnapshot> {
+    const targetSet = new Set(ids)
+    const now = Date.now()
+    const deletedIds: string[] = []
+
+    for (const cred of this.credentials) {
+      if (
+        !cred.deletedAt &&
+        targetSet.has(cred.id) &&
+        (cred.authType === 'managed_key' || cred.authType === 'managed_password')
+      ) {
+        cred.deletedAt = now
+        cred.updatedAt = now
+        deletedIds.push(cred.id)
+      }
+    }
+    if (deletedIds.length === 0) return this.snapshot()
+
+    const deletedSet = new Set(deletedIds)
+    for (const server of this.servers) {
+      if (!server.deletedAt && server.credentialId && deletedSet.has(server.credentialId)) {
+        delete server.credentialId
+        server.updatedAt = now
+      }
+    }
+    for (const id of deletedIds) {
+      await this.secrets.delete(id)
+    }
     await this.persistAndEmit()
     return this.snapshot()
   }

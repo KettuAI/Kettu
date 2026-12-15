@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1911,5 +1911,356 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const enabledSync = await manager.sync()
     expect(enabledSync.status).toBe('ok')
     expect(backendCalls).toBeGreaterThan(0)
+  })
+
+  it('never persists plaintext secrets in state.json or backups across sync, restart retry, conflicts, pendingApply, and scrubs legacy state.json on load', async () => {
+    const dirA = await makeTempDir('kettu-sync-secret-disk-a-')
+    const dirB = await makeTempDir('kettu-sync-secret-disk-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_500_000_000
+
+    const sshPrivateKey =
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nTOPSECRET_SSH_KEY_MATERIAL_999\n-----END OPENSSH PRIVATE KEY-----'
+    const sshPassphrase = 'ultra-secret-passphrase-888'
+    const providerKeyV1 = 'sk-openai-super-secret-v1-1111111111'
+    const providerKeyV2A = 'sk-openai-super-secret-v2A-222222222'
+    const providerKeyV2B = 'sk-openai-super-secret-v2B-333333333'
+    const relayKey = 'krk_super_secret_relay_access_key_777'
+    const cfToken = 'cf_super_secret_api_token_666'
+    const pendingSecret = 'ssh-pending-apply-password-555'
+
+    const allSecrets = [
+      'TOPSECRET_SSH_KEY_MATERIAL_999',
+      sshPassphrase,
+      providerKeyV1,
+      providerKeyV2A,
+      providerKeyV2B,
+      relayKey,
+      cfToken,
+      pendingSecret,
+    ]
+
+    const assertNoPlaintextOnDisk = async (dir: string): Promise<void> => {
+      const stateRaw = await readFile(join(dir, 'state.json'), 'utf8')
+      for (const secret of allSecrets) {
+        expect(stateRaw).not.toContain(secret)
+      }
+      const parsedState = JSON.parse(stateRaw) as {
+        items: Record<string, { record: { domain: string; value: unknown } }>
+        conflicts: Array<{ domain: string; localValue: unknown; remoteValue: unknown }>
+      }
+      for (const entry of Object.values(parsedState.items)) {
+        if (entry.record.domain === 'secrets') {
+          expect(entry.record.value).toBeNull()
+        }
+      }
+      for (const conflict of parsedState.conflicts) {
+        if (conflict.domain === 'secrets') {
+          expect(conflict.localValue).toBeNull()
+          expect(conflict.remoteValue).toBeNull()
+        }
+      }
+      const backupDir = join(dir, 'backups')
+      const backupFiles = await readdir(backupDir).catch(() => [] as string[])
+      for (const file of backupFiles) {
+        const content = await readFile(join(backupDir, file), 'utf8')
+        for (const secret of allSecrets) {
+          expect(content).not.toContain(secret)
+        }
+      }
+    }
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = { appearance: { theme: 'dark', zoom: 1 } }
+    adapterA.secretsVault = {
+      providerKeys: { openai: providerKeyV1 },
+      sshSecrets: {
+        'cred-1': { privateKey: sshPrivateKey, passphrase: sshPassphrase },
+      },
+      ownRelayKey: relayKey,
+      cloudflareToken: cfToken,
+    }
+    const adapterB = new InMemoryHostAdapter()
+
+    let failNextSecretPut = false
+    const flakyBackendA: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+      put: async (params) => {
+        if (params.domain === 'secrets' && failNextSecretPut) {
+          failNextSecretPut = false
+          throw new Error('ECONNRESET on secret PUT')
+        }
+        return vault.put(params)
+      },
+    }
+
+    const domains: ConfigSyncDomain[] = ['settings', 'secrets']
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackendA,
+      adapter: adapterA,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. Initial sync writes metadata/checksums only to state.json and zero plaintext secrets on disk.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe(providerKeyV1)
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-1']?.privateKey).toBe(sshPrivateKey)
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-1']?.passphrase).toBe(sshPassphrase)
+    expect(adapterB.secretsVault?.ownRelayKey).toBe(relayKey)
+    expect(adapterB.secretsVault?.cloudflareToken).toBe(cfToken)
+    await assertNoPlaintextOnDisk(dirA)
+    await assertNoPlaintextOnDisk(dirB)
+
+    // 2. Failed secret PUT + restart: state.json still holds zero plaintext, and restarted manager
+    //    rehydrates the live local secret and completes the pending upload.
+    adapterA.secretsVault!.providerKeys!.openai = providerKeyV2A
+    failNextSecretPut = true
+    expect((await managerA.sync()).status).toBe('error')
+    await assertNoPlaintextOnDisk(dirA)
+
+    const managerARestarted = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackendA,
+      adapter: adapterA,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const retryRes = await managerARestarted.sync()
+    expect(retryRes.status).toBe('ok')
+    expect(retryRes.pushed).toBe(1)
+    await assertNoPlaintextOnDisk(dirA)
+
+    // 3. Concurrent conflict on a secret across restart: conflict payloads are encrypted at rest
+    //    in state.json, decrypt cleanly after restart, and scrub once resolved.
+    adapterB.secretsVault!.providerKeys!.openai = providerKeyV2B
+    const conflictSyncB = await managerB.sync()
+    expect(conflictSyncB.status).toBe('ok')
+    expect(conflictSyncB.conflicts).toHaveLength(1)
+    await assertNoPlaintextOnDisk(dirB)
+
+    const managerBRestarted = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const conflictsAfterRestart = await managerBRestarted.listConflicts()
+    expect(conflictsAfterRestart).toHaveLength(1)
+    expect(conflictsAfterRestart[0]?.localValue).toEqual({
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: providerKeyV2B,
+    })
+    expect(conflictsAfterRestart[0]?.remoteValue).toEqual({
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: providerKeyV2A,
+    })
+
+    await managerBRestarted.resolveConflict(conflictsAfterRestart[0]!.id, 'remote')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe(providerKeyV2A)
+    await assertNoPlaintextOnDisk(dirB)
+    const stateAfterResolve = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      conflicts: Array<{ resolved: boolean; encryptedValues?: string }>
+    }
+    expect(stateAfterResolve.conflicts[0]?.resolved).toBe(true)
+    expect(stateAfterResolve.conflicts[0]?.encryptedValues).toBeUndefined()
+
+    // 4. Pending-apply secret failure across restart: encrypted at rest, decrypted & applied on retry.
+    adapterA.secretsVault!.sshSecrets!['cred-pending'] = { password: pendingSecret }
+    expect((await managerARestarted.sync()).status).toBe('ok')
+
+    let failPendingSecretApply = true
+    const wrappingAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        if (
+          failPendingSecretApply &&
+          batch.upserts.some(
+            (u) => u.domain === 'secrets' && u.itemId === 'ssh-secret:cred-pending',
+          )
+        ) {
+          failPendingSecretApply = false
+          return {
+            upserts: [
+              {
+                domain: 'secrets',
+                itemId: 'ssh-secret:cred-pending',
+                status: 'failed',
+                reason: 'keychain_locked',
+              },
+            ],
+          }
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+    const managerBPending = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: wrappingAdapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    expect((await managerBPending.sync()).status).toBe('ok')
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-pending']).toBeUndefined()
+    await assertNoPlaintextOnDisk(dirB)
+
+    const managerBPendingRestarted = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: wrappingAdapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    expect((await managerBPendingRestarted.sync()).status).toBe('ok')
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-pending']?.password).toBe(pendingSecret)
+    await assertNoPlaintextOnDisk(dirB)
+
+    // 5. Legacy state.json migration: plaintext secrets entries and conflicts on disk are scrubbed
+    //    immediately on load (even before sync(), and even when the key store is locked).
+    const legacyDir = await makeTempDir('kettu-sync-legacy-scrub-')
+    const legacyStatePath = join(legacyDir, 'state.json')
+    const legacyPayload = {
+      version: 1,
+      vaultGeneration: 1,
+      cursor: 5,
+      lamport: 10,
+      lastSyncAt: 1_700_000_000_000,
+      usedBytes: 128,
+      quotaBytes: 1024,
+      settingsGroups: {},
+      items: {
+        'secrets\0ssh-secret:legacy-cred': {
+          etag: 'e-legacy',
+          revision: 5,
+          record: {
+            domain: 'secrets',
+            itemId: 'ssh-secret:legacy-cred',
+            value: {
+              kind: 'ssh_secret',
+              credentialId: 'legacy-cred',
+              secret: { privateKey: sshPrivateKey, passphrase: sshPassphrase },
+            },
+            checksum: 'abc123',
+            baseChecksum: 'abc123',
+            lamport: 10,
+            updatedAt: 1_700_000_000_000,
+            deviceId: 'dev-a',
+            deleted: false,
+            deletedAt: null,
+            tombstoneExpiresAt: null,
+          },
+        },
+      },
+      conflicts: [
+        {
+          id: 'conflict_legacy_1',
+          domain: 'secrets',
+          itemId: 'provider-key:openai',
+          detectedAt: 1_700_000_000_000,
+          localUpdatedAt: 1_700_000_000_000,
+          remoteUpdatedAt: 1_700_000_000_000,
+          localDeviceId: 'dev-b',
+          remoteDeviceId: 'dev-a',
+          localValue: { kind: 'provider_key', providerId: 'openai', apiKey: providerKeyV2B },
+          remoteValue: { kind: 'provider_key', providerId: 'openai', apiKey: providerKeyV2A },
+          localChecksum: 'chk-b',
+          remoteChecksum: 'chk-a',
+          resolved: false,
+        },
+      ],
+      stagedExecutables: {},
+    }
+    await writeFile(legacyStatePath, `${JSON.stringify(legacyPayload, null, 2)}\n`, 'utf8')
+
+    // Load with unlocked keyStore: plaintext item is scrubbed to null; unresolved conflict is
+    // re-encrypted on disk and remains resolvable.
+    const legacyManager = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: legacyDir,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+    })
+    await legacyManager.getStatus()
+    await assertNoPlaintextOnDisk(legacyDir)
+    const migratedConflicts = await legacyManager.listConflicts()
+    expect(migratedConflicts).toHaveLength(1)
+    expect(migratedConflicts[0]?.remoteValue).toEqual({
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: providerKeyV2A,
+    })
+
+    // Also verify scrubbing works immediately on load even when the keyStore is locked (no key).
+    const lockedDir = await makeTempDir('kettu-sync-locked-scrub-')
+    await writeFile(
+      join(lockedDir, 'state.json'),
+      `${JSON.stringify(legacyPayload, null, 2)}\n`,
+      'utf8',
+    )
+    const lockedManager = new ConfigSyncManager({
+      accountId: 'acc-locked',
+      deviceId: 'dev-b',
+      dataDir: lockedDir,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+    })
+    const lockedStatus = await lockedManager.getStatus()
+    expect(lockedStatus.state).toBe('locked')
+    await assertNoPlaintextOnDisk(lockedDir)
   })
 })

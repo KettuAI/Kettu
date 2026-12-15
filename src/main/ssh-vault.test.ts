@@ -636,4 +636,79 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(updated?.lastCheck?.error).toContain('Unsupported key format')
     expect(updated?.lastCheck?.error).not.toContain('SECRET')
   })
+
+  it('upserts and deletes synced managed credentials while protecting local-only credentials', async () => {
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: null,
+      changed: () => {},
+      log: createLogger('ssh-secrets-sync'),
+    })
+    const vault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-sync'),
+    })
+
+    // Upserting synced managed credentials preserves remote IDs without requiring secrets first.
+    const syncedKey = await vault.upsertSyncedCredential({
+      id: 'cred-remote-key',
+      name: 'Deploy Key',
+      authType: 'managed_key',
+      keyAlgorithm: 'ssh-ed25519',
+      keyFingerprint: 'SHA256:abc123',
+      hasPassphrase: true,
+    })
+    const syncedPass = await vault.upsertSyncedCredential({
+      id: 'cred-remote-pass',
+      name: 'Staging Password',
+      authType: 'managed_password',
+    })
+    expect(syncedKey.id).toBe('cred-remote-key')
+    expect(syncedKey.keyFingerprint).toBe('SHA256:abc123')
+    expect(syncedKey.hasPassphrase).toBe(true)
+    expect(syncedPass.id).toBe('cred-remote-pass')
+
+    // Local ssh_agent credential coexists and must never be removed by deleteSyncedCredentials.
+    const localAgent = await vault.upsertCredential({
+      name: 'Local Agent',
+      authType: 'ssh_agent',
+      agentProvider: 'system',
+    })
+
+    const boundServer = await vault.upsertServer(
+      {
+        id: 'srv-1',
+        alias: 'prod',
+        host: '10.0.0.10',
+        username: 'deploy',
+        tier: 'production',
+        signIn: 'credential',
+        credentialId: syncedKey.id,
+      },
+      { preserveId: true },
+    )
+    expect(boundServer.credentialId).toBe('cred-remote-key')
+
+    await secrets.set(syncedKey.id, { privateKey: 'dummy-pem' })
+    await vault.deleteSyncedCredentials([syncedKey.id, localAgent.id])
+
+    const afterDelete = vault.snapshot()
+    expect(afterDelete.credentials.map((c) => c.id).sort()).toEqual(
+      [localAgent.id, syncedPass.id].sort(),
+    )
+    expect(afterDelete.servers.find((s) => s.id === 'srv-1')?.credentialId).toBeUndefined()
+    expect(secrets.has(syncedKey.id)).toBe(false)
+
+    // Reviving a previously soft-deleted synced credential id works cleanly.
+    const revived = await vault.upsertSyncedCredential({
+      id: 'cred-remote-key',
+      name: 'Deploy Key Revived',
+      authType: 'managed_key',
+    })
+    expect(revived.id).toBe('cred-remote-key')
+    expect(revived.name).toBe('Deploy Key Revived')
+    expect(vault.snapshot().credentials.some((c) => c.id === 'cred-remote-key')).toBe(true)
+  })
 })
