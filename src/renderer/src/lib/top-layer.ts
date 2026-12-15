@@ -112,12 +112,51 @@ function repromotePopoverPreservingFocus(element: HTMLElement): void {
   }
 }
 
+const registeredEntries = new Map<
+  string,
+  { element: HTMLElement; tier: TopLayerTier; ownerId: string | null }
+>()
+const pendingRepromote = new Set<HTMLElement>()
+let repromoteQueued = false
+
+function flushRepromotes(): void {
+  repromoteQueued = false
+  if (pendingRepromote.size === 0) return
+  const queued = new Set(pendingRepromote)
+  pendingRepromote.clear()
+  const ordered = coordinator.orderedIds()
+  let repromoting = false
+  for (const id of ordered) {
+    const entry = registeredEntries.get(id)
+    if (!entry) continue
+    if (queued.has(entry.element)) repromoting = true
+    if (repromoting && entry.element.isConnected && isPopoverOpen(entry.element)) {
+      repromotePopoverPreservingFocus(entry.element)
+    }
+  }
+}
+
+function scheduleRepromote(element: HTMLElement): void {
+  pendingRepromote.add(element)
+  if (repromoteQueued) return
+  repromoteQueued = true
+  queueMicrotask(flushRepromotes)
+}
+
 const coordinator = createTopLayerCoordinator<HTMLElement>({
   isConnected: (el) => el.isConnected,
   isOpen: isPopoverOpen,
-  show: showPopoverSafe,
-  hide: hidePopoverSafe,
-  repromote: repromotePopoverPreservingFocus,
+  show: (el) => {
+    pendingRepromote.delete(el)
+    showPopoverSafe(el)
+  },
+  hide: (el) => {
+    pendingRepromote.delete(el)
+    hidePopoverSafe(el)
+  },
+  // Coalesce higher-tier re-promotions within a commit into one pre-paint microtask so multiple
+  // activations do not force repeated hidePopover/showPopover layouts.
+  repromote: scheduleRepromote,
 })
 
 const pageElevatedRects = new Map<string, () => RectBox | null>()
@@ -143,16 +182,36 @@ export function activateTopLayer(entry: DomTopLayerEntry): void {
   } else {
     pageElevatedRects.delete(entry.id)
   }
+  const ownerId = entry.ownerId ?? null
+  const existing = registeredEntries.get(entry.id)
+  if (
+    existing &&
+    existing.element === entry.element &&
+    existing.tier === entry.tier &&
+    existing.ownerId === ownerId &&
+    entry.element.isConnected &&
+    isPopoverOpen(entry.element) &&
+    !repromoteQueued
+  ) {
+    if (isPageElevated) notifyTopLayerGeometryChange()
+    return
+  }
+  registeredEntries.set(entry.id, { element: entry.element, tier: entry.tier, ownerId })
   coordinator.activate({
     id: entry.id,
     handle: entry.element,
     tier: entry.tier,
-    ownerId: entry.ownerId ?? null,
+    ownerId,
   })
   if (isPageElevated) notifyTopLayerGeometryChange()
 }
 
 export function deactivateTopLayer(id: string): void {
+  const existing = registeredEntries.get(id)
+  if (existing) {
+    pendingRepromote.delete(existing.element)
+    registeredEntries.delete(id)
+  }
   const hadElevated = pageElevatedRects.delete(id)
   coordinator.deactivate(id)
   if (hadElevated) notifyTopLayerGeometryChange()
@@ -160,6 +219,7 @@ export function deactivateTopLayer(id: string): void {
 
 export function reconcileTopLayer(): void {
   coordinator.reconcile()
+  flushRepromotes()
 }
 
 export function getActivePageElevatedRects(): RectBox[] {

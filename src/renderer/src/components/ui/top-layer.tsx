@@ -116,27 +116,37 @@ export function HostPopoverTopLayer({ children }: { children: ReactNode }) {
   return <HostPopoverTopLayerInner>{children}</HostPopoverTopLayerInner>
 }
 
-function HostPopoverTopLayerInner({ children }: { children: ReactNode }) {
-  const ownerModalId = useHostModalLayerId()
-  const reactId = useId()
-  const [layerId] = useState(() => nextTopLayerId(`host-popover-${reactId}`))
-  const ref = useRef<HTMLDivElement>(null)
-  const [ready, setReady] = useState(false)
-
+// Runs as the first child so its layout effect promotes the wrapper into the Top Layer before
+// sibling positioners measure their popups, avoiding a second synchronous render pass.
+function TopLayerActivator({
+  layerId,
+  ownerModalId,
+}: {
+  layerId: string
+  ownerModalId: string | null
+}) {
+  const probeRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
-    const el = ref.current
+    const el = probeRef.current?.parentElement
     if (!el) return
     applyHostTopLayerWrapperStyle(el)
     activateTopLayer({ id: layerId, element: el, tier: 'popover', ownerId: ownerModalId })
-    setReady(true)
     return () => {
       deactivateTopLayer(layerId)
     }
   }, [layerId, ownerModalId])
+  return <span ref={probeRef} hidden aria-hidden="true" />
+}
+
+function HostPopoverTopLayerInner({ children }: { children: ReactNode }) {
+  const ownerModalId = useHostModalLayerId()
+  const reactId = useId()
+  const [layerId] = useState(() => nextTopLayerId(`host-popover-${reactId}`))
 
   return (
-    <div ref={ref} popover="manual" data-kettu-top-layer="popover" className="kettu-host-top-layer">
-      {ready ? children : null}
+    <div popover="manual" data-kettu-top-layer="popover" className="kettu-host-top-layer">
+      <TopLayerActivator layerId={layerId} ownerModalId={ownerModalId} />
+      {children}
     </div>
   )
 }

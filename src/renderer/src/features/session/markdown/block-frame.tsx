@@ -26,7 +26,13 @@ const DRAG_THRESHOLD_PX = 3
 
 type PictureOverflow = { left: boolean; right: boolean }
 
+interface PictureInlineSize {
+  border: number
+  content: number
+}
+
 const pictureMeasures = new Map<Element, () => void>()
+const pictureInlineSizes = new Map<Element, PictureInlineSize>()
 let sharedPictureObserver: ResizeObserver | null = null
 const deferredPictureMeasures = new Set<() => void>()
 let stopPictureResizeWatch: (() => void) | null = null
@@ -36,6 +42,11 @@ function observePictureStage(targets: Element[], onResize: () => void): () => vo
   sharedPictureObserver ??= new ResizeObserver((entries) => {
     const callbacks = new Set<() => void>()
     for (const entry of entries) {
+      const border = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+      const content = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+      const prev = pictureInlineSizes.get(entry.target)
+      if (prev && prev.border === border && prev.content === content) continue
+      pictureInlineSizes.set(entry.target, { border, content })
       const cb = pictureMeasures.get(entry.target)
       if (cb) callbacks.add(cb)
     }
@@ -64,6 +75,7 @@ function observePictureStage(targets: Element[], onResize: () => void): () => vo
     for (const target of targets) {
       sharedPictureObserver?.unobserve(target)
       pictureMeasures.delete(target)
+      pictureInlineSizes.delete(target)
     }
     if (pictureMeasures.size === 0 && sharedPictureObserver) {
       sharedPictureObserver.disconnect()
@@ -138,6 +150,7 @@ export function BlockPicture({
 }) {
   const picture = useRef<HTMLImageElement>(null)
   const stage = useRef<HTMLDivElement>(null)
+  const scrolledRef = useRef(false)
   const [loaded, setLoaded] = useState<{ src: string | undefined; width: number } | null>(null)
   const [overflow, setOverflow] = useState<PictureOverflow>({ left: false, right: false })
   const [dragging, setDragging] = useState(false)
@@ -153,10 +166,27 @@ export function BlockPicture({
     positiveWidth(width) ??
     (loaded !== null && loaded.src === props.src ? loaded.width : null)
 
-  const updateOverflow = useCallback(() => {
+  const updateOverflow = useCallback((forceDomRead = false) => {
     const el = stage.current
     if (!el) return
-    const next = measureStageOverflow(el)
+    const pic = picture.current
+    const stageSize = pictureInlineSizes.get(el)
+    const picSize = pic ? pictureInlineSizes.get(pic) : undefined
+    let next: PictureOverflow
+    if (!forceDomRead && stageSize && picSize) {
+      if (picSize.border <= stageSize.content + 1) {
+        scrolledRef.current = false
+        next = { left: false, right: false }
+      } else if (!scrolledRef.current && picSize.border > stageSize.border + 1) {
+        next = { left: false, right: true }
+      } else {
+        next = measureStageOverflow(el)
+        if (!next.left) scrolledRef.current = false
+      }
+    } else {
+      next = measureStageOverflow(el)
+      if (!next.left) scrolledRef.current = false
+    }
     setOverflow((prev) => (prev.left === next.left && prev.right === next.right ? prev : next))
   }, [])
 
@@ -164,16 +194,18 @@ export function BlockPicture({
     const el = stage.current
     if (!el) return
     let frame = 0
+    const onResize = () => updateOverflow(false)
     const onScroll = () => {
+      scrolledRef.current = true
       if (frame !== 0) return
       frame = requestAnimationFrame(() => {
         frame = 0
-        updateOverflow()
+        updateOverflow(true)
       })
     }
     const targets: Element[] = [el]
     if (picture.current) targets.push(picture.current)
-    const stopObserving = observePictureStage(targets, updateOverflow)
+    const stopObserving = observePictureStage(targets, onResize)
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame)
@@ -198,7 +230,7 @@ export function BlockPicture({
           : { src: props.src, width: measured },
       )
     }
-    requestAnimationFrame(updateOverflow)
+    requestAnimationFrame(() => updateOverflow(true))
     onLoad?.(event)
   }
 
@@ -229,6 +261,7 @@ export function BlockPicture({
         // Ignore if pointer capture is unavailable in synthetic or detached environments.
       }
     }
+    scrolledRef.current = true
     el.scrollLeft = drag.startScrollLeft - deltaX
   }
 
