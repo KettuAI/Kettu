@@ -8,7 +8,9 @@ import {
   DELIVERABLE_PATH_CHARS,
   DELIVERABLE_TITLE_CHARS,
   DELIVERABLE_URL_CHARS,
+  LEGACY_OFFICIAL,
   MAX_STEP_DELIVERABLES,
+  WORKFLOW_SOURCES,
   isAutoModelPool,
   isPace,
   isPickedBy,
@@ -18,6 +20,7 @@ import {
   type AutoModelCandidate,
   type AutoPoolSource,
   type BlockedReason,
+  type LegacyOfficial,
   type Pace,
   type PickedBy,
   type PoolCandidateDiagnostic,
@@ -135,7 +138,7 @@ export interface TaskRecord {
   workflowId: string
   workflowName: string
   /** `official` for a workflow that shipped with Kettu before v0.1.2; no new task gets it. */
-  workflowSource: WorkflowSource | 'official'
+  workflowSource: WorkflowSource | LegacyOfficial
   workflowHash: string
   /** Locked when the task started. */
   workflow: Workflow
@@ -227,12 +230,8 @@ const STATUSES: ReadonlySet<unknown> = new Set<TaskStatus>([
   'cancelled',
 ])
 const SOURCES: ReadonlySet<unknown> = new Set<TaskRecord['workflowSource']>([
-  'official',
-  'github',
-  'file',
-  'agent',
-  'user',
-  'community',
+  LEGACY_OFFICIAL,
+  ...WORKFLOW_SOURCES,
 ])
 const LANE_STATES: ReadonlySet<unknown> = new Set(['open', 'merged', 'abandoned', 'removed'])
 

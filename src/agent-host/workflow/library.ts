@@ -26,6 +26,7 @@ import {
   type WorkflowSaveParams,
   type WorkflowSaveResult,
   type WorkflowSettingsChange,
+  WORKFLOW_SOURCES,
   type WorkflowSource,
   type StepPick,
 } from '@shared/workflow'
@@ -167,14 +168,7 @@ function originOf(value: unknown): WorkflowOrigin | null | undefined {
   return undefined
 }
 
-const SOURCES: ReadonlySet<unknown> = new Set([
-  'github',
-  'file',
-  'agent',
-  'user',
-  'community',
-  'plugin',
-])
+const SOURCES: ReadonlySet<unknown> = new Set<WorkflowSource>(WORKFLOW_SOURCES)
 
 /** Where a workflow a plugin brought came from. */
 export type PluginOrigin = Extract<WorkflowOrigin, { kind: 'plugin' }>
