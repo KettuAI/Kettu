@@ -383,6 +383,36 @@ describe('HostedAccount refresh', () => {
     expect(failing.account.status().state).toBe('signed-in')
     expect(serverErrorShared.record).toMatchObject({ refreshToken: 'r1' })
   })
+
+  it('preserves a refresh token rotated by another tab while check() is reading /api/v1/me', async () => {
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    let resolveMe!: (me: Me) => void
+    const meGate = new Promise<Me>((resolve) => {
+      resolveMe = resolve
+    })
+    const service = api({
+      refresh: vi.fn(async () => tokens(2)),
+      me: vi.fn(async () => meGate),
+    })
+    const { account } = tab(shared, service, '/')
+    await account.load()
+
+    const checkPromise = account.check()
+    await vi.waitFor(() => {
+      expect(service.me).toHaveBeenCalledTimes(1)
+    })
+
+    // Another tab rotates the refresh token in storage while /api/v1/me is still in flight.
+    shared.record = { ...SIGNED_IN, refreshToken: 'r9' }
+
+    resolveMe({ ...ME, account: { ...ME.account, name: 'Ada Updated' } })
+    await checkPromise
+
+    expect(shared.record).toMatchObject({
+      refreshToken: 'r9',
+      profile: { name: 'Ada Updated' },
+    })
+  })
 })
 
 afterEach(() => {

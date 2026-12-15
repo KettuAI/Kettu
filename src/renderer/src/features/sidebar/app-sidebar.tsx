@@ -582,6 +582,9 @@ function ActivityHostProjectList({
   away: boolean
 }) {
   const allProjects = useProjectsStore((s) => s.projects)
+  const noProjectLastActivityAt = useProjectsStore(
+    (s) => s.noProjects[noProjectKey(hostId)]?.lastActivityAt,
+  )
   const tasks = useTasksStore((s) => s.summaries)
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
@@ -595,6 +598,7 @@ function ActivityHostProjectList({
           allProjects,
           groups,
           noProjectPinned,
+          noProjectLastActivityAt,
           away,
           byId: s.byId,
           tasks,

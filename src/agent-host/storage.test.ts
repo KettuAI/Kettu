@@ -1415,6 +1415,54 @@ describe('the host files', () => {
     })
   })
 
+  it('exposes lastActivityAt from activity lookup and broadcasts only when timestamps change (#6076)', async () => {
+    const file = projectsFile(dir, log)
+    file.save({
+      version: 1,
+      projects: [
+        { path: '/active', name: 'active', addedAt: 1, lastOpenedAt: 2 },
+        { path: '/empty', name: 'empty', addedAt: 1, lastOpenedAt: 1 },
+      ],
+    })
+    await file.flush()
+
+    const projects = new Projects({
+      file: projectsFile(dir, log),
+      platform: 'linux',
+      now: () => 100,
+      isDirectory: async () => true,
+    })
+    await projects.load()
+
+    let activeAt = 5000
+    const scratchAt = 3000
+    projects.setActivityLookup(() => ({
+      byProject: new Map([['/active', activeAt]]),
+      noProject: scratchAt,
+    }))
+
+    expect(projects.list().find((p) => p.path === '/active')?.lastActivityAt).toBe(5000)
+    expect(projects.list().find((p) => p.path === '/empty')?.lastActivityAt).toBeUndefined()
+    expect(projects.noProject().lastActivityAt).toBe(3000)
+
+    const changes: Array<{ activeAt?: number; scratchAt?: number }> = []
+    projects.onChange((list, noProject) => {
+      changes.push({
+        activeAt: list.find((p) => p.path === '/active')?.lastActivityAt,
+        scratchAt: noProject.lastActivityAt,
+      })
+    })
+
+    // Unchanged timestamps (e.g. archiving an old session) emit no redundant broadcast.
+    projects.refreshActivity()
+    expect(changes).toEqual([])
+
+    // Updated timestamp (e.g. archiving a newly finished session) emits once.
+    activeAt = 9000
+    projects.refreshActivity()
+    expect(changes).toEqual([{ activeAt: 9000, scratchAt: 3000 }])
+  })
+
   it('persists per-project, No project, and Pinned session sort modes and custom order across reloads', async () => {
     const project = { path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 2 }
     const file = projectsFile(dir, log)
