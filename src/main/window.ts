@@ -22,6 +22,7 @@ import {
   MIN_WINDOW_SIZE,
   parseWindowState,
   placeWindow,
+  roundRect,
   type Rect,
   type SavedWindowState,
   type WindowPlacement,
@@ -421,14 +422,34 @@ export class WindowStateStore {
     private readonly writer: JsonFileWriter,
   ) {}
 
-  private cancelPendingCapture(window: BrowserWindow): void {
+  private canCapture(window: BrowserWindow): boolean {
+    return !(
+      window.isDestroyed() ||
+      !window.isVisible() ||
+      window.isMinimized() ||
+      window.isFullScreen() ||
+      this.restoring.has(window)
+    )
+  }
+
+  private refreshLastNormal(window: BrowserWindow): void {
+    if (!this.canCapture(window) || window.isMaximized()) return
+    this.lastNormal.set(window, roundRect(window.getBounds()))
+  }
+
+  private cancelPendingCapture(window: BrowserWindow): boolean {
     const timer = this.pendingCapture.get(window)
-    if (!timer) return
+    if (!timer) return false
     clearTimeout(timer)
     this.pendingCapture.delete(window)
+    return true
   }
 
   private scheduleCapture(window: BrowserWindow): void {
+    // Keep lastNormal fresh on macOS so maximizing within CAPTURE_THROTTLE_MS never saves stale bounds.
+    if (process.platform === 'darwin') {
+      this.refreshLastNormal(window)
+    }
     if (this.pendingCapture.has(window)) return
     const timer = setTimeout(() => {
       this.pendingCapture.delete(window)
@@ -476,15 +497,12 @@ export class WindowStateStore {
   }
 
   capture(window: BrowserWindow): void {
-    this.cancelPendingCapture(window)
-    if (
-      window.isDestroyed() ||
-      !window.isVisible() ||
-      window.isMinimized() ||
-      window.isFullScreen() ||
-      this.restoring.has(window)
-    ) {
+    const hadPending = this.cancelPendingCapture(window)
+    if (!this.canCapture(window)) {
       return
+    }
+    if (hadPending && !window.isMaximized()) {
+      this.lastNormal.set(window, roundRect(window.getBounds()))
     }
     const workAreas = screen.getAllDisplays().map((display) => display.workArea)
     const { state, nextLastNormalBounds } = captureWindowState({

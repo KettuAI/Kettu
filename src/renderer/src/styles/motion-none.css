@@ -1,8 +1,8 @@
 /* Theme no-motion universal reset; injected only while :root carries data-motion-none. */
-:root[data-motion-none],
-:root[data-motion-none] *,
-:root[data-motion-none] ::before,
-:root[data-motion-none] ::after {
+:where(:root[data-motion-none]),
+:where(:root[data-motion-none]) *,
+:where(:root[data-motion-none]) ::before,
+:where(:root[data-motion-none]) ::after {
   --tw-enter-translate-x: 0 !important;
   --tw-enter-translate-y: 0 !important;
   --tw-exit-translate-x: 0 !important;

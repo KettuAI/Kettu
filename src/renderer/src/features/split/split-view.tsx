@@ -11,7 +11,6 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { setSplitShares, setVisiblePanes, useViewStore } from '@renderer/stores/view'
 import {
-  allPanes,
   cornerPane,
   isSplit,
   resolveSplitShownPanes,
@@ -30,8 +29,6 @@ import { registerSplitBox } from './session-drag-model'
  * The main area while sessions show: the split's tree of panes, folded to the room it has, with
  * the drop hint over the room a dragged session will take.
  */
-// The panes the split has drawn: one it has not, as a drop adds it, fades in.
-const drawn = new Set<string>(allPanes(useViewStore.getState().layout).map((pane) => pane.id))
 // 跨视图切换缓存最近一次测得的非零分屏容器尺寸，切回会话视图时首帧即可直接定位可见窗格，消除白屏空帧。
 let lastSplitSize: Size | null = null
 
@@ -215,8 +212,6 @@ const Frame = memo(function Frame({
   cornered: boolean
 }) {
   const name = usePaneName(view)
-  const fresh = !drawn.has(paneId)
-  if (fresh) drawn.add(paneId)
   return (
     <PaneFrame
       paneId={paneId}
@@ -225,7 +220,6 @@ const Frame = memo(function Frame({
       focused={focused}
       split={split}
       cornered={cornered}
-      fresh={fresh}
     >
       <PaneContent paneId={paneId} />
     </PaneFrame>

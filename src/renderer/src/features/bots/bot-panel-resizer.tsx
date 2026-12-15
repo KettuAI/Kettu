@@ -128,6 +128,7 @@ export function BotColumnResizer({
       moved = true
       latest = next
       slot.style.setProperty('--kbp-w', `${next}px`)
+      handle.setAttribute('aria-valuenow', String(next))
       const nextIconsOnly = next < ICONS_ONLY_BOT_PANEL_WIDTH
       if (nextIconsOnly !== lastIconsOnly) {
         lastIconsOnly = nextIconsOnly

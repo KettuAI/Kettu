@@ -2,7 +2,6 @@ import { memo, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FlashIcon } from '@hugeicons/core-free-icons'
 import { isAutoFixEligible } from '@shared/autofix'
-import { STATUS_PRIORITY_TIER } from '@shared/board'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -23,7 +22,6 @@ import {
   setBoardMobileDrag,
   useBoardStore,
 } from '@renderer/stores/board'
-import { BOARD_STALE_MS, loadReference, watchReference } from '@renderer/stores/git'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeSidePanel } from '@renderer/stores/view'
 import { Ago } from './row-parts'
@@ -59,7 +57,6 @@ export const BoardStatusRow = memo(function BoardStatusRow({
   const { t } = useTranslation('board')
   const phone = usePhoneWindow()
   const { reference, pr, issue, stack, classified } = entry
-  const settled = entry.priorityTier === STATUS_PRIORITY_TIER.SETTLED
   const [hoverOpen, setHoverOpen] = useState(false)
   const dragging = useBoardStore(
     (s) => s.desktopDrag?.url === reference.url && s.desktopDrag?.sessionId === sessionId,
@@ -79,17 +76,6 @@ export const BoardStatusRow = memo(function BoardStatusRow({
   const pressOrigin = useRef<{ x: number; y: number } | null>(null)
   const desktopArmCleanup = useRef<(() => void) | null>(null)
   const suppressClick = useRef(false)
-
-  useEffect(() => {
-    loadReference(reference, !settled, hostId, BOARD_STALE_MS)
-    // 按原始 URL 与类型作为依赖，避免 status-model 重建 reference 对象引发重复请求。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reference.url, reference.kind, settled, hostId])
-
-  useEffect(
-    () => (!settled ? watchReference(reference.url, hostId, 'board') : undefined),
-    [settled, reference.url, hostId],
-  )
 
   useEffect(
     () => () => {

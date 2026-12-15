@@ -431,12 +431,12 @@ function Submitted({ report }: { report: Extract<ReportSubmitResult, { ok: true 
           href={reportIssueUrl(report)}
           target="_blank"
           rel="noreferrer"
-          className={cn(buttonVariants({ variant: 'outline', size: 'compact' }), 'h-7.5')}
+          className={cn(buttonVariants({ variant: 'outline', size: 'compact' }), 'h-7.5!')}
         >
           <HugeiconsIcon icon={GithubIcon} strokeWidth={1.9} data-icon="inline-start" />
           {t('submitted.openIssue')}
         </a>
-        <Button type="button" size="compact" className="h-7.5" onClick={() => closeReport()}>
+        <Button type="button" size="compact" className="h-7.5!" onClick={() => closeReport()}>
           {t('common:actions.done')}
         </Button>
       </div>

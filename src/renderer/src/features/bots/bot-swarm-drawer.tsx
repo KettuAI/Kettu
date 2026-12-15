@@ -137,7 +137,6 @@ export function BotSwarmDrawer({
         : MAX_BOT_BROWSER_WIDTH
 
     event.preventDefault()
-    event.stopPropagation()
     const pointerId = event.pointerId
     handle.setPointerCapture?.(pointerId)
 
@@ -157,8 +156,6 @@ export function BotSwarmDrawer({
       handle.removeEventListener('pointerup', onUp)
       handle.removeEventListener('pointercancel', onCancel)
       handle.removeEventListener('lostpointercapture', onUp)
-      window.removeEventListener('blur', onUp)
-      window.removeEventListener('keydown', onEscape, true)
       dragCleanupRef.current = null
 
       if (handle.hasPointerCapture?.(pointerId)) {
@@ -199,19 +196,12 @@ export function BotSwarmDrawer({
 
     const onUp = () => finish(true)
     const onCancel = () => finish(false)
-    const onEscape = (keyEvent: KeyboardEvent) => {
-      if (keyEvent.key !== 'Escape') return
-      keyEvent.preventDefault()
-      finish(false)
-    }
 
     dragCleanupRef.current = () => finish(false)
     handle.addEventListener('pointermove', onMove)
     handle.addEventListener('pointerup', onUp)
     handle.addEventListener('pointercancel', onCancel)
     handle.addEventListener('lostpointercapture', onUp)
-    window.addEventListener('blur', onUp)
-    window.addEventListener('keydown', onEscape, true)
   }
 
   const drawerStyle = maximized
