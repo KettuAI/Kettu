@@ -137,6 +137,19 @@ if (mode === 'git_banner') {
   process.stdout.write("Hi alex! You've successfully authenticated, but GitHub does not provide shell access.\n")
   process.exit(1)
 }
+if (mode === 'slow_ok') {
+  process.stdout.write('started\n')
+  setTimeout(() => {
+    process.stdout.write('finished\n')
+    process.exit(0)
+  }, 80)
+  return
+}
+if (mode === 'mid_disconnect') {
+  process.stdout.write('installing...\n')
+  process.stderr.write('client_loop: send disconnect: Broken pipe\n')
+  process.exit(255)
+}
 if (mode === 'read_file_text') {
   process.stdout.write('__KETTU_SIZE__=24\nline1\nline2\nline3\nline4\n')
   process.exit(0)
@@ -646,6 +659,67 @@ describe('SystemSshTransport and SSH problem classification', () => {
       transport.disconnectAll()
       await transport.flushTeardowns()
       await new Promise<void>((resolve) => backend.close(() => resolve()))
+    }
+  })
+
+  it('keeps surviveTurnEnd system-ssh exec alive across disconnectSession(keepHeld) and reports mid-session disconnects', async () => {
+    const userKh = path.join(dir, 'user_kh')
+    const server = makeServer()
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    const slowTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-slow'),
+      program: fakeProgram('slow_ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    const dropTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-drop'),
+      program: fakeProgram('mid_disconnect'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+
+    try {
+      const running = slowTransport.exec({
+        sessionId: 'sess-keep',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        command: 'apt-get upgrade',
+        timeoutSec: 300,
+        surviveTurnEnd: true,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(slowTransport.disconnectSession('sess-keep', { keepHeld: true })).toBe(0)
+      const out = await running
+      expect(out.exitCode).toBe(0)
+      expect(out.stdout).toContain('finished')
+      expect(out.remoteStarted).toBe(true)
+
+      const dropped = await dropTransport.exec({
+        sessionId: 'sess-drop',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        command: 'apt-get install -y nginx',
+        timeoutSec: 300,
+      })
+      expect(dropped.exitCode).toBeNull()
+      expect(dropped.remoteStarted).toBe(true)
+      expect(dropped.disconnectedAfterLaunch).toBe(true)
+      expect(dropped.stdout).toContain('installing...')
+    } finally {
+      slowTransport.disconnectAll()
+      dropTransport.disconnectAll()
+      await slowTransport.flushTeardowns()
+      await dropTransport.flushTeardowns()
     }
   })
 })

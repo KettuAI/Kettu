@@ -2398,6 +2398,13 @@ export class ThreadDb {
           }
         }
       })
+      if (change.checkpoint) {
+        try {
+          db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+        } catch {
+          // Non-fatal: the write transaction is already committed to the WAL.
+        }
+      }
     }, undefined)
   }
 

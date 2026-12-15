@@ -28,6 +28,7 @@ import {
   type CollectedTurn,
   type ConnectionHooks,
   type ForkPoint,
+  type LatestTurnReply,
   type ListedSession,
   type McpServer,
   type ModelTokens,
@@ -51,7 +52,7 @@ import {
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
-import { assistantMessageId, SessionMapper, tokenTotals } from './mapper'
+import { assistantMessageId, partMessageKey, SessionMapper, tokenTotals } from './mapper'
 import {
   CONFIG,
   DEFAULT_EFFORT,
@@ -113,6 +114,8 @@ const LOADING_RETRIES = 8
 const LOADING_RETRY_MS = 500
 /** How long a prompt waits for a dropped event stream to come back. */
 const STREAM_WAIT_MS = 30_000
+/** Bounded wait on abrupt server exit to drain buffered SSE chunks before aborting the stream. */
+const EXIT_DRAIN_MS = 100
 const RECONNECT_MS = [250, 1_000, 2_000, 5_000]
 const MESSAGE_PAGE = 100
 /** A linked file larger than this goes as its path, for the agent to read as much as it needs. */
@@ -538,6 +541,7 @@ export class OpenCodeConnection implements AgentConnection {
   readonly ownInstructions = true
   private resolveClosed!: () => void
   private done = false
+  private exiting = false
   private server: RunningServer | null = null
   private readonly sessions = new Map<string, Session>()
   private readonly targets = new Map<string, SessionTarget>()
@@ -550,9 +554,11 @@ export class OpenCodeConnection implements AgentConnection {
   private globalOfferGeneration = 0
   private readonly offerRetryMs: number
   private readonly handoffMs: number
+  private readonly exitDrainMs: number
   /** The MCP servers each folder has on this server, by name, as the configuration last put. */
   private readonly mounted = new Map<string, Map<string, string>>()
   private readonly stream = new AbortController()
+  private streamRead: Promise<void> | null = null
   /** Settles once the event stream is open; a new one waits while it is down. */
   private up: Promise<void>
   private streamIsUp: () => void = () => {}
@@ -566,10 +572,11 @@ export class OpenCodeConnection implements AgentConnection {
   constructor(
     private readonly context: HostedContext,
     private readonly start: StartServer = startServer,
-    options: { offerRetryMs?: number; handoffMs?: number } = {},
+    options: { offerRetryMs?: number; handoffMs?: number; exitDrainMs?: number } = {},
   ) {
     this.offerRetryMs = options.offerRetryMs ?? OFFER_RETRY_MS
     this.handoffMs = options.handoffMs ?? SUBAGENT_HANDOFF_MS
+    this.exitDrainMs = options.exitDrainMs ?? EXIT_DRAIN_MS
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
     this.up = new Promise((resolve) => (this.streamIsUp = resolve))
   }
@@ -632,6 +639,7 @@ export class OpenCodeConnection implements AgentConnection {
   close(): void {
     if (this.done) return
     this.done = true
+    this.exiting = true
     this.stream.abort()
     for (const timer of this.refreshing.values()) clearTimeout(timer)
     this.refreshing.clear()
@@ -645,6 +653,26 @@ export class OpenCodeConnection implements AgentConnection {
     this.resolveClosed()
   }
 
+  /**
+   * Gives the active SSE reader a short bounded window to drain already-buffered frames after the
+   * server process exits so streamed assistant deltas reach targets before closing the connection.
+   */
+  private async onServerExited(): Promise<void> {
+    if (this.done) return
+    this.exiting = true
+    const reading = this.streamRead
+    if (reading && this.exitDrainMs > 0) {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const limit = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.exitDrainMs)
+        timer.unref?.()
+      })
+      await Promise.race([reading.catch(() => {}), limit])
+      if (timer) clearTimeout(timer)
+    }
+    this.close()
+  }
+
   async initialize(_appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
     const server = await this.start(this.context, signal)
     if (this.done) {
@@ -652,7 +680,7 @@ export class OpenCodeConnection implements AgentConnection {
       throw new AgentRequestError('closed', 'OpenCode stopped')
     }
     this.server = server
-    void server.exited.then(() => this.close())
+    void server.exited.then(() => void this.onServerExited())
     void this.listen()
     // Nothing is sent before the stream is open, since it replays nothing.
     await this.up
@@ -1215,6 +1243,48 @@ export class OpenCodeConnection implements AgentConnection {
     const config = await this.attach(session, options, false)
     void this.waiting(session)
     return { config }
+  }
+
+  async readLatestTurnReplies(sessionId: string): Promise<LatestTurnReply[] | null> {
+    if (!SESSION_ID.test(sessionId) || this.done || !this.server) return null
+    let latest: MessageInfo[]
+    try {
+      latest = await this.messages(sessionId, true)
+    } catch {
+      return null
+    }
+    let lastUserIdx = -1
+    for (let i = latest.length - 1; i >= 0; i--) {
+      if (latest[i]?.type === 'user') {
+        lastUserIdx = i
+        break
+      }
+    }
+    if (lastUserIdx < 0) return []
+    const userMsg = latest[lastUserIdx]!
+    const promptText = userMsg.type === 'user' ? userMsg.text : null
+    const replies: LatestTurnReply[] = []
+    for (let i = lastUserIdx + 1; i < latest.length; i++) {
+      const msg = latest[i]!
+      if (msg.type !== 'assistant') continue
+      let texts = 0
+      for (const part of msg.content) {
+        if (part.type !== 'text') continue
+        const ordinal = texts++
+        if (part.text.trim() === '') continue
+        replies.push({
+          messageKey: partMessageKey(msg.id, ordinal),
+          markdown: part.text,
+          ...(typeof msg.time?.completed === 'number'
+            ? { at: msg.time.completed }
+            : typeof msg.time?.created === 'number'
+              ? { at: msg.time.created }
+              : {}),
+          promptText,
+        })
+      }
+    }
+    return replies
   }
 
   /** A session's messages, oldest first: all of them, or only the latest page. */
@@ -1867,30 +1937,34 @@ export class OpenCodeConnection implements AgentConnection {
 
   private async listen(): Promise<void> {
     let attempt = 0
-    while (!this.done) {
+    while (!this.done && !this.exiting) {
       let opened = false
+      const reading = this.api.events((event) => {
+        const seenAt = this.seenAt
+        this.seenAt = Date.now()
+        if (event.type === 'server.connected') {
+          opened = true
+          attempt = 0
+          this.connected(seenAt)
+          return
+        }
+        try {
+          this.onEvent(event)
+        } catch (error) {
+          this.hooks.log('error', `OpenCode event ${event.type}: ${(error as Error).message}`)
+        }
+      }, this.stream.signal)
+      this.streamRead = reading
       try {
-        await this.api.events((event) => {
-          const seenAt = this.seenAt
-          this.seenAt = Date.now()
-          if (event.type === 'server.connected') {
-            opened = true
-            attempt = 0
-            this.connected(seenAt)
-            return
-          }
-          try {
-            this.onEvent(event)
-          } catch (error) {
-            this.hooks.log('error', `OpenCode event ${event.type}: ${(error as Error).message}`)
-          }
-        }, this.stream.signal)
+        await reading
       } catch (error) {
-        if (!this.done) {
+        if (!this.done && !this.exiting) {
           this.hooks.log('warn', `OpenCode's event stream dropped: ${(error as Error).message}`)
         }
+      } finally {
+        if (this.streamRead === reading) this.streamRead = null
       }
-      if (this.done) return
+      if (this.done || this.exiting) return
       if (opened) this.up = new Promise((resolve) => (this.streamIsUp = resolve))
       const wait = RECONNECT_MS[Math.min(attempt++, RECONNECT_MS.length - 1)]!
       await new Promise((resolve) => setTimeout(resolve, wait))

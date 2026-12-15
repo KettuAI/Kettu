@@ -678,7 +678,10 @@ export function messageChanges(entries: readonly { pos: number; entry: ThreadEnt
   const removed: number[] = []
   const deferred: number[] = []
   for (const { pos, entry } of entries) {
-    if (!isSearchableKind(entry.kind)) continue
+    if (!isSearchableKind(entry.kind)) {
+      removed.push(pos)
+      continue
+    }
     if (isDeferredEntry(entry)) {
       deferred.push(pos)
       continue

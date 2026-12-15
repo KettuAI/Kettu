@@ -19,6 +19,7 @@ import {
   probeManagedSshServers,
   resolveSshAgentEndpoint,
   SshClientPool,
+  SshExecAbortedError,
 } from './client-pool'
 import { evaluateSshExecPolicy } from './policy'
 import {
@@ -77,6 +78,11 @@ async function startMockSshd(options: {
   onPublicKeyAttempt?: () => void
   authDelayMs?: number
   execHandler: (command: string) => { code: number; stdout?: string; stderr?: string }
+  execStreamHandler?: (
+    command: string,
+    stream: import('ssh2').ServerChannel,
+    client: import('ssh2').Connection,
+  ) => void
   files?: Record<string, string>
   dropSftpOnRead?: boolean
 }): Promise<MockSshd> {
@@ -133,6 +139,10 @@ async function startMockSshd(options: {
         const session = accept()
         session.on('exec', (acceptExec, _rejectExec, info) => {
           const stream = acceptExec()
+          if (options.execStreamHandler) {
+            options.execStreamHandler(info.command, stream, client)
+            return
+          }
           const result = options.execHandler(info.command)
           if (result.stdout) stream.write(result.stdout)
           if (result.stderr) stream.stderr.write(result.stderr)
@@ -1298,6 +1308,153 @@ describe('Managed SSH tools in a Bot session', () => {
       expect(uncaught).toEqual([])
     } finally {
       process.off('uncaughtException', onUncaught)
+      pool.disconnectAll()
+      await node.close()
+    }
+  })
+
+  it('preserves surviveTurnEnd exec across disconnectSession(keepHeld) and distinguishes pre/post-launch abort and channel drop', async () => {
+    const clientKey = generateRsaPem()
+    const hostKey = generateRsaPem()
+    let finishSurviving: (() => void) | null = null
+    let survivingStartedResolve!: () => void
+    const survivingStarted = new Promise<void>((resolve) => {
+      survivingStartedResolve = resolve
+    })
+    let postAbortStartedResolve!: () => void
+    const postAbortStarted = new Promise<void>((resolve) => {
+      postAbortStartedResolve = resolve
+    })
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'deploy',
+      execHandler: () => ({ code: 0 }),
+      execStreamHandler: (command, stream, client) => {
+        if (command === 'long-approved') {
+          stream.write('step 1\n')
+          survivingStartedResolve()
+          finishSurviving = () => {
+            stream.write('step 2\n')
+            stream.exit(0)
+            stream.end()
+          }
+          return
+        }
+        if (command === 'abort-after-start') {
+          stream.write('partial output\n')
+          setTimeout(() => postAbortStartedResolve(), 10)
+          return
+        }
+        if (command === 'drop-mid-run') {
+          stream.write('before drop\n')
+          setTimeout(() => {
+            client.end()
+          }, 15)
+          return
+        }
+        stream.exit(0)
+        stream.end()
+      },
+    })
+
+    const pool = new SshClientPool()
+    const server: ManagedSshServer = {
+      id: 'life-1',
+      alias: 'life-node',
+      host: '127.0.0.1',
+      port: node.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: 'cred-life',
+      hostKey: {
+        algorithm: node.algorithm,
+        fingerprint: node.fingerprint,
+        verifiedAt: 1,
+      },
+      updatedAt: 1,
+    }
+    const credentials: SshCredentialMeta[] = [
+      { id: 'cred-life', name: 'key', authType: 'managed_key', updatedAt: 1 },
+    ]
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-life': { privateKey: clientKey.privateKey } },
+      plainText: false,
+    }
+
+    try {
+      // 1. Approved command with surviveTurnEnd survives disconnectSession({ keepHeld: true }).
+      const survivingPromise = pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'long-approved',
+        timeoutSec: 300,
+        surviveTurnEnd: true,
+      })
+      await survivingStarted
+      expect(pool.disconnectSession('sess-life', { keepHeld: true })).toBe(0)
+      finishSurviving!()
+      const survivingOut = await survivingPromise
+      expect(survivingOut.exitCode).toBe(0)
+      expect(survivingOut.stdout).toBe('step 1\nstep 2\n')
+      expect(survivingOut.remoteStarted).toBe(true)
+
+      // 2. Pre-aborted signal rejects with SshExecAbortedError(remoteStarted: false).
+      const preAc = new AbortController()
+      preAc.abort()
+      await expect(
+        pool.exec({
+          sessionId: 'sess-life',
+          server,
+          allServers: [server],
+          credentials,
+          secrets,
+          command: 'never-starts',
+          signal: preAc.signal,
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof SshExecAbortedError && err.remoteStarted === false,
+      )
+
+      // 3. Aborting after launch rejects with SshExecAbortedError(remoteStarted: true) + partial stdout.
+      const postAc = new AbortController()
+      const postPromise = pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'abort-after-start',
+        signal: postAc.signal,
+      })
+      await postAbortStarted
+      postAc.abort()
+      await expect(postPromise).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof SshExecAbortedError &&
+          err.remoteStarted === true &&
+          err.stdout.includes('partial output'),
+      )
+
+      // 4. Unexpected channel/connection drop resolves with disconnectedAfterLaunch: true + partial stdout.
+      const droppedOut = await pool.exec({
+        sessionId: 'sess-life',
+        server,
+        allServers: [server],
+        credentials,
+        secrets,
+        command: 'drop-mid-run',
+      })
+      expect(droppedOut.exitCode).toBeNull()
+      expect(droppedOut.timedOut).toBe(false)
+      expect(droppedOut.remoteStarted).toBe(true)
+      expect(droppedOut.disconnectedAfterLaunch).toBe(true)
+      expect(droppedOut.stdout).toContain('before drop')
+    } finally {
       pool.disconnectAll()
       await node.close()
     }

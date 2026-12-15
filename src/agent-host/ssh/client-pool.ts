@@ -48,6 +48,7 @@ import {
   looksBinary,
   parseRemoteOsOutput,
   REMOTE_OS_PROBE_COMMAND,
+  SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
   type ParsedRemoteOs,
@@ -57,6 +58,7 @@ import {
 } from './transport'
 
 export {
+  SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
   type SshExecOutput,
@@ -79,9 +81,11 @@ interface PooledConnection {
   leaf: Client
   idleTimer: NodeJS.Timeout | null
   inFlight: number
-  /** 当前持有该连接的活跃端口转发隧道数，大于 0 时阻止空闲计时器误断连接。 */
+  /** Active port-forward tunnels holding this connection open across turn ends and idle timers. */
   forwardHolds: number
-  /** 连接销毁时触发的联动清理回调集合（如自动关闭所有关联的本地转发套接字）。 */
+  /** Active approved ssh_exec runs holding this connection open across normal turn ends. */
+  execHolds: number
+  /** Teardown listeners invoked when the connection closes. */
   onTeardown: Set<() => void>
   tornDown: boolean
 }
@@ -880,7 +884,7 @@ export async function probeManagedSshServers(
 export class SshClientPool {
   private readonly connections = new Map<string, PooledConnection>()
   private readonly connecting = new Map<string, Promise<PooledConnection>>()
-  private readonly activeStreams = new Map<string, Set<ClientChannel>>()
+  private readonly activeStreams = new Map<string, Map<ClientChannel, boolean>>()
   private readonly systemTransport: SystemSshTransport
   private poolGeneration = 0
 
@@ -922,28 +926,31 @@ export class SshClientPool {
 
   /**
    * Tears down pooled SSH connections for a session. When `keepHeld` is true (e.g. end of turn),
-   * keeps connections held by active port-forward tunnels open while cancelling in-flight commands.
+   * keeps connections held by active port-forward tunnels or turn-surviving approved commands open
+   * while cancelling turn-scoped commands and releasing idle connections.
    */
   disconnectSession(sessionId: string, options?: { keepHeld?: boolean }): number {
     const keepHeld = options?.keepHeld === true
     let closed = 0
     for (const [key, entry] of [...this.connections.entries()]) {
       if (entry.sessionId === sessionId) {
-        if (keepHeld && entry.forwardHolds > 0) continue
+        if (keepHeld && (entry.forwardHolds > 0 || entry.execHolds > 0)) continue
         this.teardownEntry(key, entry)
         closed++
       }
     }
     const streams = this.activeStreams.get(sessionId)
     if (streams) {
-      for (const stream of streams) {
+      for (const [stream, surviveTurnEnd] of [...streams.entries()]) {
+        if (keepHeld && surviveTurnEnd) continue
+        streams.delete(stream)
         try {
           stream.close()
         } catch {
           // Ignore close errors.
         }
       }
-      this.activeStreams.delete(sessionId)
+      if (streams.size === 0) this.activeStreams.delete(sessionId)
     }
     closed += this.systemTransport.disconnectSession(sessionId, options)
     return closed
@@ -987,7 +994,7 @@ export class SshClientPool {
       closed++
     }
     for (const streams of this.activeStreams.values()) {
-      for (const stream of streams) {
+      for (const stream of streams.keys()) {
         try {
           stream.close()
         } catch {
@@ -1073,9 +1080,13 @@ export class SshClientPool {
     cwd?: string
     timeoutSec?: number
     signal?: AbortSignal
+    surviveTurnEnd?: boolean
   }): Promise<SshExecOutput> {
     if (serverSignInMode(options.server) === 'ssh_config') {
       return this.systemTransport.exec(options)
+    }
+    if (options.signal?.aborted) {
+      throw new SshExecAbortedError({ remoteStarted: false })
     }
     const startedAt = Date.now()
     const timeoutMs =
@@ -1090,7 +1101,9 @@ export class SshClientPool {
       options.credentials,
       options.secrets,
     )
+    const surviveTurnEnd = options.surviveTurnEnd === true
     this.markBusy(pooled, 1)
+    if (surviveTurnEnd) this.markExecHold(pooled, 1)
 
     const fullCommand = options.cwd
       ? `cd ${shellSingleQuote(options.cwd)} && (${options.command})`
@@ -1099,17 +1112,21 @@ export class SshClientPool {
     try {
       return await new Promise<SshExecOutput>((resolve, reject) => {
         if (options.signal?.aborted) {
-          reject(new Error('SSH execution was cancelled.'))
+          reject(new SshExecAbortedError({ remoteStarted: false }))
           return
         }
         pooled.leaf.exec(fullCommand, { pty: false }, (err, stream) => {
           if (err) {
-            reject(err)
+            if (options.signal?.aborted) {
+              reject(new SshExecAbortedError({ remoteStarted: false }))
+            } else {
+              reject(err)
+            }
             return
           }
           // Close stdin immediately so commands never hang waiting for interactive password prompts.
           stream.end()
-          this.trackStream(options.sessionId, stream)
+          this.trackStream(options.sessionId, stream, surviveTurnEnd)
 
           const stdoutChunks: Buffer[] = []
           const stderrChunks: Buffer[] = []
@@ -1118,9 +1135,21 @@ export class SshClientPool {
           let truncated = false
           let timedOut = false
           let done = false
+          let destroyFallbackTimer: NodeJS.Timeout | null = null
+
+          const snapshot = () => ({
+            stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+            stderr: Buffer.concat(stderrChunks).toString('utf8'),
+            truncated,
+            durationMs: Date.now() - startedAt,
+          })
 
           const cleanup = (): void => {
             clearTimeout(timer)
+            if (destroyFallbackTimer) {
+              clearTimeout(destroyFallbackTimer)
+              destroyFallbackTimer = null
+            }
             options.signal?.removeEventListener('abort', onAbort)
             this.untrackStream(options.sessionId, stream)
           }
@@ -1134,7 +1163,13 @@ export class SshClientPool {
             } catch {
               // Ignore close errors.
             }
-            reject(new Error('SSH execution was cancelled.'))
+            reject(
+              new SshExecAbortedError({
+                remoteStarted: true,
+                alias: options.server.alias,
+                ...snapshot(),
+              }),
+            )
           }
 
           const timer = setTimeout(() => {
@@ -1145,6 +1180,24 @@ export class SshClientPool {
             } catch {
               // Ignore close errors.
             }
+            // Guard against half-open connections where stream.close() never emits 'close'.
+            destroyFallbackTimer = setTimeout(() => {
+              if (done) return
+              done = true
+              cleanup()
+              try {
+                stream.destroy()
+              } catch {
+                // Ignore destroy errors.
+              }
+              resolve({
+                exitCode: null,
+                ...snapshot(),
+                timedOut: true,
+                remoteStarted: true,
+              })
+            }, 250)
+            destroyFallbackTimer.unref?.()
           }, timeoutMs)
 
           options.signal?.addEventListener('abort', onAbort, { once: true })
@@ -1163,25 +1216,34 @@ export class SshClientPool {
             if (done) return
             done = true
             cleanup()
-            reject(streamErr)
+            resolve({
+              exitCode: null,
+              ...snapshot(),
+              timedOut,
+              remoteStarted: true,
+              ...(!timedOut ? { disconnectedAfterLaunch: true } : {}),
+              transportError: streamErr.message,
+            })
           })
           stream.once('close', (code: number | null, signalName?: string) => {
             if (done) return
             done = true
             cleanup()
+            const exitCode = timedOut ? null : (code ?? null)
+            const disconnectedAfterLaunch = !timedOut && exitCode === null && !signalName
             resolve({
-              exitCode: timedOut ? null : (code ?? null),
+              exitCode,
               ...(signalName ? { signal: signalName } : {}),
-              stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-              stderr: Buffer.concat(stderrChunks).toString('utf8'),
-              truncated,
+              ...snapshot(),
               timedOut,
-              durationMs: Date.now() - startedAt,
+              remoteStarted: true,
+              ...(disconnectedAfterLaunch ? { disconnectedAfterLaunch: true } : {}),
             })
           })
         })
       })
     } finally {
+      if (surviveTurnEnd) this.markExecHold(pooled, -1)
       this.markBusy(pooled, -1)
     }
   }
@@ -1418,6 +1480,7 @@ export class SshClientPool {
         idleTimer: null,
         inFlight: 0,
         forwardHolds: 0,
+        execHolds: 0,
         onTeardown: new Set(),
         tornDown: false,
       }
@@ -1451,6 +1514,7 @@ export class SshClientPool {
       !entry.tornDown &&
       entry.inFlight === 0 &&
       entry.forwardHolds === 0 &&
+      entry.execHolds === 0 &&
       this.connections.get(entry.key) === entry
     ) {
       entry.idleTimer = setTimeout(() => {
@@ -1458,6 +1522,7 @@ export class SshClientPool {
           !entry.tornDown &&
           entry.inFlight === 0 &&
           entry.forwardHolds === 0 &&
+          entry.execHolds === 0 &&
           this.connections.get(entry.key) === entry
         ) {
           this.teardownEntry(entry.key, entry)
@@ -1473,6 +1538,11 @@ export class SshClientPool {
 
   private markForwardHold(entry: PooledConnection, delta: 1 | -1): void {
     entry.forwardHolds = Math.max(0, entry.forwardHolds + delta)
+    this.scheduleIdleIfUnused(entry)
+  }
+
+  private markExecHold(entry: PooledConnection, delta: 1 | -1): void {
+    entry.execHolds = Math.max(0, entry.execHolds + delta)
     this.scheduleIdleIfUnused(entry)
   }
 
@@ -1504,20 +1574,20 @@ export class SshClientPool {
     }
   }
 
-  private trackStream(sessionId: string, stream: ClientChannel): void {
-    let set = this.activeStreams.get(sessionId)
-    if (!set) {
-      set = new Set()
-      this.activeStreams.set(sessionId, set)
+  private trackStream(sessionId: string, stream: ClientChannel, surviveTurnEnd = false): void {
+    let streams = this.activeStreams.get(sessionId)
+    if (!streams) {
+      streams = new Map()
+      this.activeStreams.set(sessionId, streams)
     }
-    set.add(stream)
+    streams.set(stream, surviveTurnEnd)
   }
 
   private untrackStream(sessionId: string, stream: ClientChannel): void {
-    const set = this.activeStreams.get(sessionId)
-    if (!set) return
-    set.delete(stream)
-    if (set.size === 0) this.activeStreams.delete(sessionId)
+    const streams = this.activeStreams.get(sessionId)
+    if (!streams) return
+    streams.delete(stream)
+    if (streams.size === 0) this.activeStreams.delete(sessionId)
   }
 }
 

@@ -563,6 +563,18 @@ export interface CollectedTurn {
   coldStartMs?: number | null
 }
 
+/** An assistant reply part stored by the agent for its latest turn, used for crash reconciliation. */
+export interface LatestTurnReply {
+  /** Deterministic entry id suffix (e.g. OpenCode message part key), or null when unnamed. */
+  messageKey: string | null
+  /** Full assistant reply markdown stored by the agent. */
+  markdown: string
+  /** Optional timestamp (ms) recorded by the agent for this message. */
+  at?: number
+  /** User prompt text that opened the turn on the agent, when known, for alignment checks. */
+  promptText?: string | null
+}
+
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
@@ -958,4 +970,9 @@ export interface AgentConnection {
     options: SessionOptions,
   ): Promise<ContextBreakdown | null>
   readContextEstimates?(sessionId: string, cwd: string): Promise<ContextEstimates>
+  /**
+   * Reads persisted assistant reply parts for the session's latest turn from the agent itself,
+   * used to reconcile a turn whose thread ended with `agent_stopped` before its reply reached Kettu.
+   */
+  readLatestTurnReplies?(sessionId: string): Promise<LatestTurnReply[] | null>
 }
