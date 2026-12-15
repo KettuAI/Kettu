@@ -494,9 +494,10 @@ export function hostRegionSpreadMs(hostId: string, regionId: string): number {
 
 /**
  * Where a host signs in: the main relay always, then up to OWN_REGIONS best-scored local regions
- * (preferring domestic regions when `own.place.country` is known), plus OVERSEAS_BACKUP_REGIONS
- * low-penalty cross-country backup region, followed by device preferred regions, at most
- * MAX_REGIONS in all.
+ * (preferring clean `penaltyMs === 0` domestic regions when `own.place.country` is known, while
+ * letting penalized domestic regions compete by composite score against clean cross-country
+ * regions), plus OVERSEAS_BACKUP_REGIONS low-penalty cross-country backup region, followed by
+ * device preferred regions, at most MAX_REGIONS in all.
  */
 export function hostRegions(input: HostRegionsInput): RelayRegion[] {
   const { main, own, preferred, draining, hostRtt, hostId = '', group } = input
@@ -545,7 +546,7 @@ export function hostRegions(input: HostRegionsInput): RelayRegion[] {
   if (ownCountry !== null) {
     for (const { region } of ownCandidates) {
       if (fromOwn === OWN_REGIONS || picked.length === MAX_REGIONS) break
-      if (region.country !== ownCountry || !usable(region)) continue
+      if (region.country !== ownCountry || region.penaltyMs > 0 || !usable(region)) continue
       picked.push(asRelay(region))
       fromOwn++
     }
