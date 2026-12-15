@@ -20,7 +20,7 @@ import {
 } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
-import type { AgentManager, AgentRuntime } from './agents'
+import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
 import { Attachments } from './attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
@@ -33180,6 +33180,201 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     expect((await sessions.snapshot(created.id))?.session.background).toEqual([
       expect.objectContaining({ id: 'preview-1', status: 'running', daemon: true }),
     ])
+  })
+
+  it('notifies sessionActivityChanged on waitingBackground: true and narrows activeTurnSessions vs busySessions (#6277)', async () => {
+    const repo = path.join(dir, 'repo-agy-6277-hooks')
+    await mkdir(repo, { recursive: true })
+
+    const hold = makeHoldAgent()
+    const activityCalls: string[] = []
+    const clock = 1_764_500_000_000
+
+    const { sessions, agents: wiredAgents } = manager(
+      {},
+      {
+        agents: {
+          ...hold.agents,
+          sessionActivityChanged: (agentId: string) => {
+            activityCalls.push(agentId)
+          },
+        },
+        now: () => clock,
+      },
+    )
+    await sessions.load()
+    const hooks = wiredAgents.hooks as AgentSessionHooks
+    expect(hooks).toBeDefined()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run work' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+
+    // 1. Active turn: both busySessions and activeTurnSessions report 1.
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    // 2. Entering waitingBackground: true notifies sessionActivityChanged and STILL counts in
+    //    activeTurnSessions (Option A: ACP session/prompt RPC remains open).
+    activityCalls.length = 0
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-wait-bg',
+            markdown: 'Waiting for background work.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    expect(activityCalls).toContain('antigravity')
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    // 3. Turn ends with only a cron/timer scheduled job: busySessions stays 1 (for restarts/idle
+    //    protection), while activeTurnSessions drops to 0 so keyring default accounts can refresh.
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'scheduled', jobs: 1 },
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'cron-1',
+              kind: 'monitor',
+              title: 'Check health',
+              status: 'running',
+              startedAt: clock,
+              endedAt: null,
+              summary: null,
+              schedule: { mode: 'cron', cron: '*/5 * * * *', daemon: true },
+            },
+            {
+              id: 'timer-1',
+              kind: 'monitor',
+              title: 'Wait 10m',
+              status: 'running',
+              startedAt: clock,
+              endedAt: null,
+              summary: null,
+              schedule: { mode: 'timer', durationSeconds: 600 },
+            },
+          ],
+        },
+      ],
+    })
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    // 4. Clearing scheduled tasks and adding a post-turn non-blocking decision card (live.turn === null):
+    //    busySessions counts the waiting card (1), while activeTurnSessions stays 0.
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'scheduled', jobs: 0 },
+        { kind: 'tasks', tasks: [] },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(0)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    const decision = sessions.decisionCreated(created.id, {
+      title: 'Pick rollout option',
+      context: 'Choose how to proceed',
+      options: [
+        {
+          id: 'a',
+          label: 'Option A',
+          summary: 'First option',
+          then: 'Use A',
+          preview: { kind: 'artifact', artifactId: 'art-1', artifactVersion: 1 },
+        },
+        {
+          id: 'b',
+          label: 'Option B',
+          summary: 'Second option',
+          then: 'Use B',
+          preview: { kind: 'artifact', artifactId: 'art-2', artifactVersion: 1 },
+        },
+      ],
+      compare: 'side',
+      blocking: false,
+      fallbackMarkdown: 'Choose A or B',
+      fallbackImages: [],
+      blobs: [],
+    })
+    expect(decision).not.toBeNull()
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    // 5. Running non-schedule shell background task STILL counts in activeTurnSessions.
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'shell-1',
+              kind: 'shell',
+              title: 'pnpm test',
+              command: 'pnpm test',
+              status: 'running',
+              startedAt: clock,
+              endedAt: null,
+              summary: null,
+            },
+          ],
+        },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    // 6. Active subagent attached to root counts once (root-subagent deduplication matches busyCount),
+    //    and drops back to 0 once the subagent becomes idle (even while the non-blocking decision stays open).
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'tasks', tasks: [] },
+        {
+          kind: 'subagent',
+          sessionId: 'acp-sub-6277',
+          canCancel: true,
+          title: 'worker',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-sub-6277',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    sessions.shutdown()
   })
 })
 

@@ -10,6 +10,7 @@ import type { LimitsErrorAction } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import {
+  AGY_FILE_TOKEN_ENV,
   antigravityTokenFile,
   antigravityUsageProbeHome,
   isAgyExplicitAuthRejection,
@@ -58,6 +59,21 @@ function pollEnv(env: Env, platform: Platform): Env {
   return next
 }
 
+/**
+ * Forces `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in the isolated probe environment so file-backed
+ * default accounts (whose normal launch env strips this variable) read `probeTokenPath` instead of
+ * touching the OS keyring.
+ */
+export function withForcedFileTokenEnv(env: Env, platform: Platform): Env {
+  const next: Record<string, string | undefined> = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (platform === 'win32' && key.toUpperCase() === AGY_FILE_TOKEN_ENV) continue
+    next[key] = value
+  }
+  next[AGY_FILE_TOKEN_ENV] = '1'
+  return next
+}
+
 export interface AntigravityUsageDeps {
   /** The agent's name, for user-facing errors. */
   name: string
@@ -74,8 +90,9 @@ export interface AntigravityUsageDeps {
   /** Detected `agy` CLI version, when known; versions below 1.5.22 skip `agy usage --json`. */
   version?: string | null
   /**
-   * 独立文件 Token 账号的根目录。传入后会在不含 `conversations/` 的专用探针目录内执行
-   * `agy usage --json`，避免与活跃会话争抢目录触发上游 antigravity-cli#1884。
+   * Home directory of a file-backed Antigravity account (either an added isolated account or a
+   * file-backed default account). When set, `agy usage --json` runs inside a dedicated probe home
+   * without `conversations/` to avoid upstream `antigravity-cli#1884` races with active sessions.
    */
   isolatedTokenHome?: string | null
   /** Runs the program; tests pass their own stub. */
@@ -551,7 +568,10 @@ async function withIsolatedProbeHome<T>(
     await rm(probeAuthState, { force: true }).catch(() => {})
   }
 
-  const probeEnv = withHome(baseEnv, probeHome, deps.platform)
+  const probeEnv = withForcedFileTokenEnv(
+    withHome(baseEnv, probeHome, deps.platform),
+    deps.platform,
+  )
   try {
     return await runWithEnv(probeEnv)
   } finally {

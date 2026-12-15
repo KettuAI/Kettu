@@ -3348,6 +3348,7 @@ export class SessionManager {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
       busySessions: (agentId) => this.busyCount(agentId),
+      activeTurnSessions: (agentId) => this.activeTurnCount(agentId),
       agentExited: (agentId, info) => this.agentExited(agentId, info),
       signedIn: (agentId) => this.agentSignedIn(agentId),
       accountChanged: (agentId) => this.accountChanged(agentId),
@@ -3780,6 +3781,50 @@ export class SessionManager {
       // busy forever; only evaluate orphaned subagents on their own.
       if (live.record.origin === 'subagent' && this.rootOf(live) !== null) continue
       if (this.isSessionBusy(live)) count++
+    }
+    return count
+  }
+
+  /**
+   * Whether `live` currently has active or unfinished ACP conversation/turn activity that could
+   * race with external CLI startup recovery (e.g. `agy usage --json`). Keeps counting
+   * `waitingBackground` (where the ACP `session/prompt` RPC is still open), active background
+   * commands, and working subagents, while excluding idle sessions that only hold scheduled
+   * timers/crons or post-turn non-blocking waiting cards.
+   */
+  private hasActiveTurnActivity(live: Live): boolean {
+    if (live.closing && !live.connection && !live.turn && !live.agentTurn) return false
+    if (live.prepared && !live.turn && !live.agentTurn && !live.background) return false
+    const { status, waitingBackground, background } = live.thread.session
+    if (WORKING_STATUSES.has(status)) return true
+    if (live.turn !== null || live.agentTurn) return true
+    if (live.opening || live.attaching || live.rewinding) return true
+    if (waitingBackground === true) return true
+    if (live.background) return true
+    if (
+      (background ?? []).some(
+        (task) =>
+          task.status === 'running' &&
+          task.schedule?.mode !== 'timer' &&
+          task.schedule?.mode !== 'cron',
+      )
+    ) {
+      return true
+    }
+    if (this.sideRuns.has(live.id) || this.sideQueues.has(live.id)) return true
+    if (live.record.origin === 'subagent') {
+      return live.childRunning
+    }
+    if (this.workingSubagents(live).length > 0) return true
+    return false
+  }
+
+  private activeTurnCount(agentId: AgentId): number {
+    let count = 0
+    for (const live of this.live.values()) {
+      if (live.record.agentId !== agentId) continue
+      if (live.record.origin === 'subagent' && this.rootOf(live) !== null) continue
+      if (this.hasActiveTurnActivity(live)) count++
     }
     return count
   }
@@ -30200,6 +30245,7 @@ export class SessionManager {
       this.persist(live)
       this.touch(live.id)
       this.syncRunningSnapshot()
+      this.deps.agents.sessionActivityChanged?.(live.record.agentId)
       if (reply !== null) {
         if (suppressTurnEndUnread) this.deps.events.seen(live.id)
         else this.emitTurnEndedAttention(live, 'end_turn', reply, changedFiles(live.thread))

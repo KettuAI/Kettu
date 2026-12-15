@@ -7,6 +7,7 @@ import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
   antigravityTokenFile,
+  antigravityUsageProbeHome,
   isAgyExplicitAuthRejection,
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
@@ -348,6 +349,95 @@ describe('antigravity probe, log parsing, auth error classification and local si
     const linuxObs = await readDefaultAgyObservedIdentity(linuxDir, 'linux')
     expect(linuxObs.email).toBe('account-b@example.com')
     expect(linuxObs.usesFileStorage).toBe(true)
+    expect(linuxObs.tokenUsable).toBe(true)
     expect(linuxObs.sourceKey).toMatch(/^token:/)
+  })
+
+  it('reads newer CLI-log email from probe home for file-backed default accounts without overriding keyring detection', async () => {
+    // 1. File-backed default account whose token file lacks id_token_email picks up probe CLI log email.
+    const fileDir = await tempFolder('kettu-agy-default-probe-log-')
+    const fileLogDir = path.join(fileDir, '.gemini', 'antigravity-cli', 'log')
+    const probeLogDir = path.join(
+      antigravityUsageProbeHome(fileDir, 'linux'),
+      '.gemini',
+      'antigravity-cli',
+      'log',
+    )
+    const tokenPath = antigravityTokenFile(fileDir, 'linux')
+    await mkdir(fileLogDir, { recursive: true })
+    await mkdir(probeLogDir, { recursive: true })
+    await writeFile(
+      tokenPath,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.no-email',
+          refresh_token: '1//no-email',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+      }),
+    )
+    await writeFile(
+      path.join(fileLogDir, 'cli-20261201_080000.log'),
+      [
+        'I1201 08:00:00.100000 1 composite_token_storage.go:42] Using file-based token storage',
+        'I1201 08:00:00.200000 1 server_oauth.go:221] applyAuthResult: email=old@example.com',
+      ].join('\n'),
+    )
+    await writeFile(
+      path.join(probeLogDir, 'cli-20261201_090000.log'),
+      [
+        'I1201 09:00:00.100000 1 composite_token_storage.go:42] Using file-based token storage',
+        'I1201 09:00:00.200000 1 server_oauth.go:221] applyAuthResult: email=probe-new@example.com',
+      ].join('\n'),
+    )
+
+    const fileObs = await readDefaultAgyObservedIdentity(fileDir, 'linux')
+    expect(fileObs.email).toBe('probe-new@example.com')
+    expect(fileObs.usesFileStorage).toBe(true)
+    expect(fileObs.tokenUsable).toBe(true)
+    expect(fileObs.sourceKey).toMatch(/^probe-log:/)
+
+    // 2. Keyring account with an older probe log still reports usesFileStorage: false.
+    const keyringDir = await tempFolder('kettu-agy-keyring-probe-log-')
+    const keyringLogDir = path.join(keyringDir, '.gemini', 'antigravity-cli', 'log')
+    const keyringProbeLogDir = path.join(
+      antigravityUsageProbeHome(keyringDir, 'darwin'),
+      '.gemini',
+      'antigravity-cli',
+      'log',
+    )
+    await mkdir(keyringLogDir, { recursive: true })
+    await mkdir(keyringProbeLogDir, { recursive: true })
+    await writeFile(
+      antigravityTokenFile(keyringDir, 'darwin'),
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.stale',
+          refresh_token: '1//stale',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+      }),
+    )
+    await writeFile(
+      path.join(keyringLogDir, 'cli-20261201_100000.log'),
+      [
+        'I1201 10:00:00.100000 1 auth.go:157] ChainedAuth: authenticated via keyring (effective: keyring)',
+        'I1201 10:00:00.200000 1 server_oauth.go:221] applyAuthResult: email=keyring@example.com',
+      ].join('\n'),
+    )
+    await writeFile(
+      path.join(keyringProbeLogDir, 'cli-20261201_110000.log'),
+      [
+        'I1201 11:00:00.100000 1 composite_token_storage.go:42] Using file-based token storage',
+        'I1201 11:00:00.200000 1 server_oauth.go:221] applyAuthResult: email=probe-stale@example.com',
+      ].join('\n'),
+    )
+
+    const keyringObs = await readDefaultAgyObservedIdentity(keyringDir, 'darwin')
+    expect(keyringObs.email).toBe('keyring@example.com')
+    expect(keyringObs.usesFileStorage).toBe(false)
+    expect(keyringObs.tokenUsable).toBe(true)
   })
 })
