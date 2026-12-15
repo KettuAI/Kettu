@@ -1181,7 +1181,7 @@ export class AcpConnection implements AgentConnection {
             // 遵守 PLUG-7：即便命中自动放行，也必须先经过已安装插件的权限预检（插件可拒绝、不能批准）。
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const shaped = fromAgy(asked)
-              const context = target.context()
+              const context = this.withPlatform(target.context())
               const toolCall = askedCall(shaped, this.naming, context)
               const { entryId, output } = mapPermissionToolCall(toolCall, context)
               const denied = await target.checkPermissionPlugin(
@@ -1214,7 +1214,7 @@ export class AcpConnection implements AgentConnection {
             (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
           if (grokFullAccess) {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-              const context = target.context()
+              const context = this.withPlatform(target.context())
               const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
               const { entryId, output } = mapPermissionToolCall(toolCall, context)
               const denied = await target.checkPermissionPlugin(
@@ -1253,7 +1253,7 @@ export class AcpConnection implements AgentConnection {
             if (ompDecision.action === 'allow' && allowOnceId !== null) {
               // Respect PLUG-7: even auto-allowed calls run installed permission plugin preflight.
               if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-                const context = target.context()
+                const context = this.withPlatform(target.context())
                 const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
                 const { entryId, output } = mapPermissionToolCall(toolCall, context)
                 const denied = await target.checkPermissionPlugin(
@@ -1283,7 +1283,7 @@ export class AcpConnection implements AgentConnection {
               (file) => target.readProjectFile?.(file) ?? Promise.resolve(null),
             )
           : ctx.params.toolCall
-        const context = target.context()
+        const context = this.withPlatform(target.context())
         const toolCall = askedCall(shaped, this.naming, context)
         const { entryId, output } = mapPermissionToolCall(toolCall, context)
         const options =
@@ -1988,11 +1988,16 @@ export class AcpConnection implements AgentConnection {
           ? fromCodeMode(update)
           : update
     const call = ownCall(shaped, this.naming, ctx)
-    const out = call ? mapSessionUpdate(call, ctx) : { patches: [], effects: [] }
+    const out = call ? mapSessionUpdate(call, this.withPlatform(ctx)) : { patches: [], effects: [] }
     const write =
       this.hooks.agentId === 'fake-agent' && !ctx.replaying ? streamedWrite(update) : null
     if (write) out.effects.push(write)
     return out
+  }
+
+  private withPlatform(ctx: MapperContext): MapperContext {
+    if (ctx.platform !== undefined || this.hooks.platform === undefined) return ctx
+    return { ...ctx, platform: this.hooks.platform }
   }
 
   private agySuggestionOf(sessionId: string): AgySuggestionState {

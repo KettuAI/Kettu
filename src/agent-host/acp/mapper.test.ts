@@ -1,6 +1,7 @@
 import type { SessionUpdate, ToolCallUpdate } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
 import type { PlanLimit } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
 import {
   applyPatches,
   threadEntries,
@@ -74,6 +75,7 @@ interface RunOptions {
   scope?: TurnScope
   session?: Partial<SessionView>
   hasEntry?: (id: string) => boolean
+  platform?: Platform
 }
 
 /** Runs a fixture of updates and returns the final thread and every effect. */
@@ -95,6 +97,7 @@ function run(updates: SessionUpdate[], options: RunOptions = {}) {
       nextId: () => `e:${++counter}`,
       sessionIdFor: (id) => (id === 'acp-parent' ? 'parent' : null),
       ...(options.hasEntry ? { hasEntry: options.hasEntry } : {}),
+      ...(options.platform ? { platform: options.platform } : {}),
     })
     thread = applyPatches(thread, out.patches)
     effects.push(...out.effects)
@@ -2357,5 +2360,55 @@ describe('entry ID collision isolation across turns and trimmed windows (#5221)'
     expect(next.thread.byId['t:call_done']).toMatchObject({ title: 'Old command' })
     expect(next.thread.byId['t:call_done#2']).toMatchObject({ title: 'New command' })
     expect(next.thread.byId['t:call_open']).toMatchObject({ status: 'completed' })
+  })
+
+  it('normalizes Windows URL-style diff and location paths on win32 without altering POSIX paths', () => {
+    const update: SessionUpdate = {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'win-diff',
+      title: 'Edit AGENTS.md',
+      kind: 'edit',
+      status: 'completed',
+      content: [
+        {
+          type: 'diff',
+          path: '/C:/Users/Administrator/.gemini/rules/AGENTS.md',
+          oldText: 'old\n',
+          newText: 'new\n',
+        },
+      ],
+      locations: [
+        { path: '/c%3A/Users/Administrator/My%20Docs/notes.md', line: 12 },
+        { path: '/C:/Users/Administrator/.gemini/rules/AGENTS.md' },
+      ],
+    }
+
+    const win = run([update], { platform: 'win32' })
+    expect(win.thread.byId['t:win-diff']).toMatchObject({
+      content: [
+        {
+          type: 'diff',
+          path: 'C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md',
+        },
+      ],
+      locations: [
+        { path: 'C:\\Users\\Administrator\\My Docs\\notes.md', line: 12 },
+        { path: 'C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md' },
+      ],
+    })
+
+    const mac = run([update], { platform: 'darwin' })
+    expect(mac.thread.byId['t:win-diff']).toMatchObject({
+      content: [
+        {
+          type: 'diff',
+          path: '/C:/Users/Administrator/.gemini/rules/AGENTS.md',
+        },
+      ],
+      locations: [
+        { path: '/c%3A/Users/Administrator/My%20Docs/notes.md', line: 12 },
+        { path: '/C:/Users/Administrator/.gemini/rules/AGENTS.md' },
+      ],
+    })
   })
 })

@@ -97,7 +97,11 @@ import { openSettingsRow } from '@renderer/stores/view'
 import { advancedProxyBrowserLinkage } from '@renderer/stores/browser-proxy-state'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
-import { setNewSessionBoardMode, useViewStore } from '@renderer/stores/view'
+import {
+  resetNewSessionDefaultAgent,
+  setNewSessionBoardMode,
+  useViewStore,
+} from '@renderer/stores/view'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -209,7 +213,10 @@ export function DefaultAgent() {
         label={t('general.defaultAgent.name')}
         value={value ?? 'ask'}
         options={options}
-        onChange={(v) => apply({ general: { defaultAgent: v === 'ask' ? null : (v as AgentId) } })}
+        onChange={(v) => {
+          apply({ general: { defaultAgent: v === 'ask' ? null : (v as AgentId) } })
+          if (hostId !== null) resetNewSessionDefaultAgent(hostId)
+        }}
       />
     </>
   )

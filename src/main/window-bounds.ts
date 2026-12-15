@@ -1,4 +1,4 @@
-// Pure placement of the main window from window-state.json and the current displays.
+// Pure placement and capture rules for the main window from window-state.json and active displays.
 
 export interface Rect {
   x: number
@@ -22,16 +22,37 @@ export interface Size {
   height: number
 }
 
+export interface CaptureWindowStateInput {
+  currentBounds: Rect
+  normalBounds: Rect
+  lastNormalBounds: Rect | null
+  maximized: boolean
+  workAreas: readonly Rect[]
+  platform: NodeJS.Platform
+  min?: Size
+}
+
+export interface CaptureWindowStateResult {
+  state: SavedWindowState
+  nextLastNormalBounds: Rect
+}
+
 export const DEFAULT_WINDOW_SIZE: Size = { width: 1280, height: 820 }
 export const MIN_WINDOW_SIZE: Size = { width: 640, height: 600 }
 
 // How much of the title bar strip must stay on a display for a saved position to be reused.
 const VISIBLE_STRIP = { width: 100, height: 20, depth: 40 }
+const POSITION_DRIFT_TOLERANCE = 2
 
 function overlap(a: Rect, b: Rect): Size {
   const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
   const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
   return { width: Math.max(0, width), height: Math.max(0, height) }
+}
+
+function overlapArea(a: Rect, b: Rect): number {
+  const size = overlap(a, b)
+  return size.width * size.height
 }
 
 function clampSize(size: Size, area: Rect, min: Size): Size {
@@ -41,37 +62,201 @@ function clampSize(size: Size, area: Rect, min: Size): Size {
   }
 }
 
+function clamp(value: number, low: number, high: number): number {
+  return Math.max(low, Math.min(value, high))
+}
+
+function isValidRect(rect: Rect | null | undefined): rect is Rect {
+  return (
+    rect !== null &&
+    rect !== undefined &&
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height) &&
+    rect.width > 0 &&
+    rect.height > 0
+  )
+}
+
+export function roundRect(rect: Rect): Rect {
+  return {
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height),
+  }
+}
+
 /**
- * Where to open the window. A saved position is kept only while its title bar strip is on a
- * display, so the window never opens out of reach after a monitor is unplugged; the size always
- * fits the display it opens on.
+ * The display work area that contains the largest portion of `rect`, or null when `rect` does not
+ * intersect any connected display. Works symmetrically across positive and negative coordinates.
+ */
+export function matchingWorkArea(rect: Rect, workAreas: readonly Rect[]): Rect | null {
+  let best: Rect | null = null
+  let bestArea = 0
+  for (const area of workAreas) {
+    const areaOverlap = overlapArea(rect, area)
+    if (areaOverlap > bestArea) {
+      bestArea = areaOverlap
+      best = area
+    }
+  }
+  return best
+}
+
+/**
+ * Where to open the window. A saved position is kept on the display with the largest visible
+ * overlap so multi-monitor setups (including negative-x side monitors and menu bar/notch offsets)
+ * restore onto their previous display, while disconnected monitors fall back cleanly to `primary`.
  */
 export function placeWindow(
   saved: SavedWindowState | null,
-  workAreas: Rect[],
+  workAreas: readonly Rect[],
   primary: Rect,
   defaults: Size,
   min: Size,
 ): WindowPlacement {
   if (!saved) return { bounds: clampSize(defaults, primary, min), maximized: false }
   const { bounds } = saved
-  const strip = { x: bounds.x, y: bounds.y, width: bounds.width, height: VISIBLE_STRIP.depth }
-  const home = workAreas.find((area) => {
+  const strip: Rect = { x: bounds.x, y: bounds.y, width: bounds.width, height: VISIBLE_STRIP.depth }
+  const minVisibleWidth = Math.min(VISIBLE_STRIP.width, bounds.width)
+
+  let home: Rect | null = null
+  let bestBodyArea = -1
+  let bestStripArea = -1
+  for (const area of workAreas) {
     const visible = overlap(strip, area)
-    return (
-      visible.width >= Math.min(VISIBLE_STRIP.width, bounds.width) &&
-      visible.height >= VISIBLE_STRIP.height
-    )
-  })
-  if (!home) return { bounds: clampSize(bounds, primary, min), maximized: saved.maximized }
+    if (visible.width < minVisibleWidth || visible.height < VISIBLE_STRIP.height) continue
+    const bodyArea = overlapArea(bounds, area)
+    const stripArea = visible.width * visible.height
+    if (bodyArea > bestBodyArea || (bodyArea === bestBodyArea && stripArea > bestStripArea)) {
+      home = area
+      bestBodyArea = bodyArea
+      bestStripArea = stripArea
+    }
+  }
+
+  if (home) {
+    const size = clampSize(bounds, home, min)
+    return {
+      bounds: { x: bounds.x, y: Math.max(home.y, bounds.y), ...size },
+      maximized: saved.maximized,
+    }
+  }
+
+  // Fallback for windows whose body sits on a still-connected monitor while the top edge drifted
+  // slightly above the menu bar or notch (for example y: 0 when workArea.y is 25-38px on macOS).
+  const matched = matchingWorkArea(bounds, workAreas)
+  if (matched) {
+    const bodyVisible = overlap(bounds, matched)
+    if (
+      bodyVisible.width >= minVisibleWidth &&
+      bodyVisible.height >= Math.min(VISIBLE_STRIP.depth, bounds.height)
+    ) {
+      const size = clampSize(bounds, matched, min)
+      const x =
+        bodyVisible.width >= minVisibleWidth
+          ? clamp(
+              bounds.x,
+              matched.x - size.width + minVisibleWidth,
+              matched.x + matched.width - minVisibleWidth,
+            )
+          : clamp(bounds.x, matched.x, Math.max(matched.x, matched.x + matched.width - size.width))
+      const maxTop = Math.max(matched.y, matched.y + matched.height - VISIBLE_STRIP.depth)
+      const y = clamp(bounds.y, matched.y, maxTop)
+      return {
+        bounds: { x: Math.round(x), y: Math.round(y), ...size },
+        maximized: saved.maximized,
+      }
+    }
+  }
+
+  return { bounds: clampSize(bounds, primary, min), maximized: saved.maximized }
+}
+
+/**
+ * Resolves the state to persist in window-state.json when a window moves, resizes, maximizes, or
+ * closes. On macOS Electron's `getNormalBounds()` keeps the constructor's initial frame on the
+ * primary display across user drags and zooms; preferring the last observed unmaximized bounds and
+ * re-anchoring to the window's active monitor when maximized prevents reverting to the primary monitor.
+ */
+export function captureWindowState({
+  currentBounds,
+  normalBounds,
+  lastNormalBounds,
+  maximized,
+  workAreas,
+  platform,
+  min = MIN_WINDOW_SIZE,
+}: CaptureWindowStateInput): CaptureWindowStateResult {
+  const current = roundRect(currentBounds)
+  if (!maximized) {
+    return {
+      state: { bounds: current, maximized: false },
+      nextLastNormalBounds: current,
+    }
+  }
+
+  const preferred =
+    platform === 'darwin'
+      ? isValidRect(lastNormalBounds)
+        ? lastNormalBounds
+        : normalBounds
+      : isValidRect(normalBounds)
+        ? normalBounds
+        : lastNormalBounds
+  const candidate = isValidRect(preferred) ? roundRect(preferred) : current
+  const currentHome = matchingWorkArea(current, workAreas)
+  if (!currentHome || matchingWorkArea(candidate, workAreas) === currentHome) {
+    return {
+      state: { bounds: candidate, maximized: true },
+      nextLastNormalBounds: candidate,
+    }
+  }
+
+  // The remembered normal bounds live on a different display than the maximized window: re-anchor
+  // the restored size inside the active display so relaunching stays on that display.
+  const size = clampSize(candidate, currentHome, min)
+  const anchored: Rect = {
+    x: Math.round(currentHome.x + (currentHome.width - size.width) / 2),
+    y: Math.round(currentHome.y + (currentHome.height - size.height) / 2),
+    width: size.width,
+    height: size.height,
+  }
   return {
-    bounds: { x: bounds.x, y: bounds.y, ...clampSize(bounds, home, min) },
-    maximized: saved.maximized,
+    state: { bounds: anchored, maximized: true },
+    nextLastNormalBounds: anchored,
   }
 }
 
-function isInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value)
+/**
+ * Whether `actual` drifted onto a different display or position than `expected`, indicating
+ * `setBounds` should be re-applied during initial window restoration.
+ */
+export function boundsNeedReapply(
+  actual: Rect,
+  expected: WindowPlacement['bounds'],
+  workAreas: readonly Rect[],
+): boolean {
+  if (expected.x === undefined || expected.y === undefined) return false
+  const target: Rect = {
+    x: expected.x,
+    y: expected.y,
+    width: expected.width,
+    height: expected.height,
+  }
+  const expectedHome = matchingWorkArea(target, workAreas)
+  const actualHome = matchingWorkArea(actual, workAreas)
+  if (expectedHome !== null && actualHome !== expectedHome) return true
+  return (
+    Math.abs(actual.x - target.x) > POSITION_DRIFT_TOLERANCE ||
+    Math.abs(actual.y - target.y) > POSITION_DRIFT_TOLERANCE
+  )
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
 }
 
 /** Reads a parsed window-state.json, or null when it does not hold a usable state. */
@@ -80,7 +265,15 @@ export function parseWindowState(raw: unknown): SavedWindowState | null {
   const { version, bounds, maximized } = raw as Record<string, unknown>
   if (version !== 1 || typeof bounds !== 'object' || bounds === null) return null
   const { x, y, width, height } = bounds as Record<string, unknown>
-  if (!isInteger(x) || !isInteger(y) || !isInteger(width) || !isInteger(height)) return null
-  if (width <= 0 || height <= 0 || typeof maximized !== 'boolean') return null
-  return { bounds: { x, y, width, height }, maximized }
+  if (
+    !isFiniteNumber(x) ||
+    !isFiniteNumber(y) ||
+    !isFiniteNumber(width) ||
+    !isFiniteNumber(height)
+  ) {
+    return null
+  }
+  const rounded = roundRect({ x, y, width, height })
+  if (rounded.width <= 0 || rounded.height <= 0 || typeof maximized !== 'boolean') return null
+  return { bounds: rounded, maximized }
 }
