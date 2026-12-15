@@ -533,6 +533,7 @@ import {
   type PromptBlock,
   type PromptImageBlock,
   type PromptResult,
+  type RequeuedMessage,
   type ListedSession,
   type OpenedSession,
   type SessionMemory,
@@ -2721,6 +2722,12 @@ export function promptAttachmentIds(item: Pick<QueuedPrompt, 'content'>): string
   return item.content.flatMap((c) =>
     c.type === 'ref' && c.ref.kind === 'attachment' ? [c.ref.attachment.id] : [],
   )
+}
+
+function steerRequeueContent(content: readonly UserContent[]): readonly UserContent[] | undefined {
+  return content.some((part) => part.type !== 'text' || part.command !== undefined)
+    ? content
+    : undefined
 }
 
 /**
@@ -13947,7 +13954,7 @@ export class SessionManager {
         ),
       checkPermissionPlugin: (request, signal) => this.checkPermissionPlugin(live, request, signal),
       send: (text, options) => this.sendForUser(live, text, options),
-      requeue: (texts) => this.requeue(live, texts),
+      requeue: (items) => this.requeue(live, items),
       startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
       readAgentFile: (file) => this.deps.agentFile?.(record.id, file) ?? Promise.resolve(null),
       readProjectFile: (file) => this.deps.projectFile?.(record.id, file) ?? Promise.resolve(null),
@@ -24116,6 +24123,7 @@ export class SessionManager {
             (
               await connection.forkSession(record.acpSessionId, workDir(record), {
                 hidden: 'context',
+                ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
               })
             ).sessionId,
           CONTEXT_REPORT,
@@ -26070,7 +26078,12 @@ export class SessionManager {
       if (botMentionGuidance) {
         steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
       }
-      const outcome = await live.connection.steer(live.record.acpSessionId, steerWire)
+      const requeueContent = steerRequeueContent(resolved.shown)
+      const outcome = await live.connection.steer(
+        live.record.acpSessionId,
+        steerWire,
+        requeueContent ? { requeueContent } : undefined,
+      )
       if (outcome === 'promptRequired') return queueAtFront()
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
@@ -26313,9 +26326,14 @@ export class SessionManager {
     if (botMentionGuidance) {
       steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
     }
+    const requeueContent = steerRequeueContent(resolved.shown)
     let outcome
     try {
-      outcome = await live.connection.steer(live.record.acpSessionId, steerWire)
+      outcome = await live.connection.steer(
+        live.record.acpSessionId,
+        steerWire,
+        requeueContent ? { requeueContent } : undefined,
+      )
     } catch (error) {
       throw agentError(error)
     }
@@ -27494,6 +27512,7 @@ export class SessionManager {
     delete record.memorySentAt
     delete record.promptPrefixRef
     delete record.promptPrefixSnapshot
+    if (cut) delete record.branchLeafId
     if (record.earlier) {
       const keptIds = cut ? new Set(entries.map((entry) => entry.id)) : null
       const earlier = record.earlier
@@ -33605,6 +33624,9 @@ export class SessionManager {
         open: (openSignal) =>
           connection.forkSession(live.record.acpSessionId, workDir(live.record), {
             hidden: options?.hidden ?? 'side',
+            ...(live.record.branchLeafId !== undefined
+              ? { branchLeafId: live.record.branchLeafId }
+              : {}),
             ...(providerLaunch ? { providerLaunch } : {}),
             ...(openSignal ? { signal: openSignal } : {}),
           }),
@@ -35431,15 +35453,33 @@ export class SessionManager {
    * Messages the agent took back unsent from its own queue, as on a stop: they wait at the front
    * of the session's queue, paused, as the queue does after a stop, so none goes out unseen.
    */
-  private requeue(live: Live, texts: readonly string[]): void {
-    if (this.live.get(live.id) !== live || texts.length === 0) return
+  private requeue(live: Live, items: readonly RequeuedMessage[]): void {
+    if (this.live.get(live.id) !== live || items.length === 0) return
     const at = this.now()
-    const items: QueuedPrompt[] = texts.map((text) => ({
-      id: randomUUID(),
-      content: [{ type: 'text', text }],
-      at,
-    }))
-    this.update(live, { queue: [...items, ...live.thread.session.queue], queuePaused: true })
+    let addedBlob = false
+    const queued: QueuedPrompt[] = items.map((entry) => {
+      if (typeof entry === 'string') {
+        return { id: randomUUID(), content: [{ type: 'text', text: entry }], at }
+      }
+      if (entry.content && entry.content.length > 0) {
+        return { id: randomUUID(), content: [...entry.content], at }
+      }
+      const content: UserContent[] = []
+      if (entry.text !== '') content.push({ type: 'text', text: entry.text })
+      for (const image of entry.images ?? []) {
+        const bytes = Buffer.from(image.data, 'base64')
+        const hash = createHash('sha256').update(bytes).digest('hex')
+        if (!live.blobs.has(hash)) {
+          live.blobs.set(hash, { hash, mime: image.mimeType, data: new Uint8Array(bytes) })
+          addedBlob = true
+        }
+        content.push({ type: 'ref', ref: { kind: 'image', mimeType: image.mimeType, blob: hash } })
+      }
+      if (content.length === 0) content.push({ type: 'text', text: '' })
+      return { id: randomUUID(), content, at }
+    })
+    if (addedBlob) this.scheduleCheckpoint(live)
+    this.update(live, { queue: [...queued, ...live.thread.session.queue], queuePaused: true })
     this.persist(live)
     this.touch(live.id)
   }
@@ -38217,8 +38257,10 @@ export class SessionManager {
     const steerWire: PromptBlock[] = botContext
       ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
       : resolved.wire
+    const requeueContent = steerRequeueContent(resolved.shown)
     const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
       interSession: true,
+      ...(requeueContent ? { requeueContent } : {}),
     })
     if (outcome === 'promptRequired') return 'promptRequired'
     if (botContext) this.dirtyBotContextSessions.delete(live.id)

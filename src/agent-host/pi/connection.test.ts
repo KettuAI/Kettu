@@ -24,6 +24,7 @@ import {
   threadFromSnapshot,
   type ThreadEntry,
   type ThreadState,
+  type UserContent,
 } from '@shared/thread'
 import { PI } from '../agents/pi'
 import {
@@ -32,6 +33,7 @@ import {
   type McpServer,
   type PermissionAnswer,
   type PermissionRequest,
+  type RequeuedMessage,
   type SessionTarget,
 } from '../connection'
 import type { HostedSpawnOptions } from '../driver'
@@ -225,7 +227,7 @@ interface Watched {
   effects: MapperEffect[]
   asked: PermissionRequest[]
   /** Each list of messages handed back to the session's queue, in order. */
-  requeued: string[][]
+  requeued: RequeuedMessage[][]
 }
 
 /** A session's target that keeps the thread, and answers what is asked with `answer`. */
@@ -239,7 +241,7 @@ function watch(
   const scope = newTurnScope()
   const effects: MapperEffect[] = []
   const asked: PermissionRequest[] = []
-  const requeued: string[][] = []
+  const requeued: RequeuedMessage[][] = []
   let n = 0
   const target: SessionTarget = {
     context: () => ({
@@ -813,6 +815,183 @@ describe('stopping and steering', () => {
     await until(() => turns().length === 2)
     expect(pi.sent('prompt')[1]).toMatchObject({ message: 'an animal instead' })
     expect(turns().map((e) => e.phase)).toEqual(['started', 'ended'])
+  })
+
+  it('preserves image blocks and attachment references when cancel requeues steered messages (#5981)', async () => {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+
+    // 1. Steer with text + image + attachment metadata, then cancel before Pi consumes it.
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn1 = connection.prompt(sessionId, text('Run long task'))
+    await tick()
+    const shown: UserContent[] = [
+      { type: 'text', text: 'Explain the screenshot' },
+      {
+        type: 'ref',
+        ref: {
+          kind: 'attachment',
+          attachment: {
+            id: 'att-1',
+            type: 'image',
+            name: 'shot.png',
+            uri: null,
+            mimeType: 'image/png',
+            size: 16,
+            sent: 'image',
+            thumb: null,
+            blob: 'sha256-shot',
+          },
+        },
+      },
+    ]
+    await expect(
+      connection.steer(
+        sessionId,
+        [
+          { type: 'text', text: 'Explain the screenshot' },
+          { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+        ],
+        { requeueContent: shown },
+      ),
+    ).resolves.toBe('injected')
+    await connection.cancel(sessionId)
+    await expect(turn1).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(seen.requeued).toEqual([
+      [
+        {
+          text: 'Explain the screenshot',
+          images: [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
+          content: shown,
+        },
+      ],
+    ])
+
+    // 2. Two duplicate-text image steers: Pi consumes the first (FIFO), then cancel keeps the second.
+    seen.requeued.length = 0
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn2 = connection.prompt(sessionId, text('Second task'))
+    await tick()
+    await expect(
+      connection.steer(sessionId, [
+        { type: 'text', text: 'Inspect this' },
+        { type: 'image', mimeType: 'image/png', data: 'FIRST_IMG' },
+      ]),
+    ).resolves.toBe('injected')
+    await expect(
+      connection.steer(sessionId, [
+        { type: 'text', text: 'Inspect this' },
+        { type: 'image', mimeType: 'image/png', data: 'SECOND_IMG' },
+      ]),
+    ).resolves.toBe('injected')
+    // Pi consumes the oldest steering message and leaves only the second queued.
+    pi.queue.shift()
+    pi.send({ type: 'queue_update', steering: [...pi.queue], followUp: [] })
+    await tick()
+    // Also verify untracked followUp text falls back cleanly to plain string alongside tracked image.
+    pi.handlers.clear_queue = () => ({ steering: pi.queue.splice(0), followUp: ['extra followUp'] })
+    await connection.cancel(sessionId)
+    await expect(turn2).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(seen.requeued).toEqual([
+      [
+        {
+          text: 'Inspect this',
+          images: [{ type: 'image', mimeType: 'image/png', data: 'SECOND_IMG' }],
+        },
+        'extra followUp',
+      ],
+    ])
+
+    // 3. Unconsumed image steer flushed after a normal settle preserves images on the flushed prompt.
+    pi.handlers.clear_queue = () => ({ steering: pi.queue.splice(0), followUp: [] })
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn3 = connection.prompt(sessionId, text('Third task'))
+    await tick()
+    await expect(
+      connection.steer(sessionId, [
+        { type: 'text', text: 'Analyze chart' },
+        { type: 'image', mimeType: 'image/png', data: 'CHART_IMG' },
+      ]),
+    ).resolves.toBe('injected')
+    pi.runs.push([{ type: 'agent_start' }, { type: 'agent_settled', aborted: false }])
+    pi.send({ type: 'agent_settled', aborted: false })
+    await expect(turn3).resolves.toMatchObject({ stopReason: 'end_turn' })
+    await until(() => pi.sent('prompt').length === 4)
+    expect(pi.sent('prompt')[3]).toMatchObject({
+      message: 'Analyze chart',
+      images: [{ type: 'image', mimeType: 'image/png', data: 'CHART_IMG' }],
+    })
+  })
+
+  it('rejects steered local slash commands with promptRequired and dispatches queued commands locally on flush (#5983)', async () => {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+    pi.handlers.set_session_name = (command) => {
+      pi.send({ type: 'session_info_changed', name: command.name })
+      return undefined
+    }
+    pi.handlers.compact = () => {
+      pi.send(
+        { type: 'compaction_start', reason: 'manual' },
+        { type: 'compaction_end', reason: 'manual', result: { summary: 'Compacted.' } },
+      )
+      return { summary: 'Compacted.' }
+    }
+
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn1 = connection.prompt(sessionId, text('Long turn'))
+    await tick()
+
+    // Local commands must not enter Pi's native steering queue.
+    await expect(connection.steer(sessionId, text('/name New title'))).resolves.toBe(
+      'promptRequired',
+    )
+    await expect(connection.steer(sessionId, text('/compact keep context'))).resolves.toBe(
+      'promptRequired',
+    )
+    expect(pi.sent('steer')).toEqual([])
+
+    // Inter-session messages are not treated as user slash commands.
+    await expect(
+      connection.steer(sessionId, text('/name Child note'), { interSession: true }),
+    ).resolves.toBe('injected')
+    expect(pi.sent('steer')).toHaveLength(1)
+
+    // Even if local commands end up in Pi's native queue, settle+flush dispatches them locally
+    // rather than forwarding them as raw model prompt text.
+    pi.queue = ['/name Flushed title', '/compact keep plan']
+    pi.send({ type: 'queue_update', steering: [...pi.queue], followUp: [] })
+    await tick()
+    pi.send({ type: 'agent_settled', aborted: false })
+    await expect(turn1).resolves.toMatchObject({ stopReason: 'end_turn' })
+    await until(() => pi.sent('compact').length === 1)
+    expect(pi.sent('set_session_name')).toEqual([
+      expect.objectContaining({ type: 'set_session_name', name: 'Flushed title' }),
+    ])
+    expect(pi.sent('compact')).toEqual([
+      expect.objectContaining({ type: 'compact', customInstructions: 'keep plan' }),
+    ])
+    expect(pi.sent('prompt')).toHaveLength(1)
+
+    // A local command queued behind a normal prompt is requeued instead of merged into raw prompt text.
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn2 = connection.prompt(sessionId, text('Another turn'))
+    await tick()
+    pi.queue = ['follow up text', '/name After follow up']
+    pi.send({ type: 'queue_update', steering: [...pi.queue], followUp: [] })
+    await tick()
+    pi.runs.push([{ type: 'agent_start' }, { type: 'agent_settled', aborted: false }])
+    pi.send({ type: 'agent_settled', aborted: false })
+    await expect(turn2).resolves.toMatchObject({ stopReason: 'end_turn' })
+    await until(() => pi.sent('prompt').length === 3)
+    expect(pi.sent('prompt')[2]).toMatchObject({ message: 'follow up text' })
+    expect(seen.requeued).toEqual([['/name After follow up']])
   })
 })
 
@@ -1571,6 +1750,102 @@ describe('native session branches', () => {
     )
     expect(rewound).toEqual({ sessionId: 'pi-rewound-a' })
     expect(forkedEntryId).toBe('u2a')
+  })
+
+  it('forks from the selected non-tail branch leaf instead of the disk tail (#5980)', async () => {
+    const entries: PiEntry[] = [
+      ...branchedEntries(),
+      {
+        type: 'message',
+        id: 'u3a',
+        parentId: 'a2a',
+        timestamp: '2026-11-20T10:01:10.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'Branch A follow-up' }],
+          timestamp: 1795102970000,
+        },
+      },
+      {
+        type: 'message',
+        id: 'a3a',
+        parentId: 'u3a',
+        timestamp: '2026-11-20T10:01:12.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Branch A second reply' }],
+          timestamp: 1795102972000,
+          stopReason: 'stop',
+        },
+      },
+    ]
+    // Append Branch B after Branch A so the JSONL disk tail is 'a2b' while Branch A ends at 'a3a'.
+    const ordered: PiEntry[] = [
+      ...entries.filter((entry) => entry.id !== 'u2b' && entry.id !== 'a2b'),
+      ...entries.filter((entry) => entry.id === 'u2b' || entry.id === 'a2b'),
+    ]
+    const leavesByProc: (string | null)[] = []
+    let cutEntryId: string | null = null
+    const setup = await connect({
+      script: (pi, index) => {
+        leavesByProc[index] = 'a2b'
+        pi.handlers.get_entries = () => ({ entries: ordered, leafId: leavesByProc[index] ?? 'a2b' })
+        pi.handlers.navigate_tree = (command) => {
+          leavesByProc[index] = String(command.targetId)
+          return { cancelled: false }
+        }
+        pi.handlers.fork = (command) => {
+          cutEntryId = String(command.entryId)
+          pi.state = {
+            ...pi.state,
+            sessionId: 'pi-cut-a',
+            sessionFile: path.join(setup.agentDir, 'sessions', 'x', 't_pi-cut-a.jsonl'),
+          }
+          return { text: cutEntryId, cancelled: false }
+        }
+      },
+    })
+    const sourceFile = await writeBranchedFile(setup, 'pi-session-1', ordered)
+    await setup.connection.resumeSession('pi-session-1', setup.cwd)
+    await setup.connection.switchBranch('pi-session-1', setup.cwd, 'a3a')
+
+    // 1. Immediate fork with explicit branchLeafId syncs the fork process to 'a3a' (not disk tail 'a2b').
+    const forkedExplicit = await setup.connection.forkSession('pi-session-1', setup.cwd, {
+      branchLeafId: 'a3a',
+    })
+    expect(setup.spawned[1]!.options.args.slice(-2)).toEqual(['--fork', sourceFile])
+    expect(setup.spawned[1]!.sent('navigate_tree')).toEqual([
+      expect.objectContaining({ type: 'navigate_tree', targetId: 'a3a', summarize: false }),
+    ])
+    expect(
+      (await setup.connection.listBranches(forkedExplicit.sessionId, setup.cwd)).activeLeafId,
+    ).toBe('a3a')
+
+    // 2. Forking without an explicit branchLeafId inherits the source's remembered selected leaf.
+    const forkedImplicit = await setup.connection.forkSession('pi-session-1', setup.cwd)
+    expect(setup.spawned[2]!.sent('navigate_tree')).toEqual([
+      expect.objectContaining({ type: 'navigate_tree', targetId: 'a3a', summarize: false }),
+    ])
+    expect(
+      (await setup.connection.listBranches(forkedImplicit.sessionId, setup.cwd)).activeLeafId,
+    ).toBe('a3a')
+
+    // 3. Historical-point cut on Branch A syncs to Branch A first and cuts at Branch A's next prompt.
+    const forkedCut = await setup.connection.forkSession(
+      'pi-session-1',
+      setup.cwd,
+      { branchLeafId: 'a3a' },
+      { messageId: '1795102962000-0', text: 'Branch A reply', occurrence: 1 },
+    )
+    expect(setup.spawned[3]!.sent('navigate_tree')).toEqual([
+      expect.objectContaining({ type: 'navigate_tree', targetId: 'a3a', summarize: false }),
+    ])
+    expect(cutEntryId).toBe('u3a')
+    expect(forkedCut.sessionId).toBe('pi-cut-a')
+
+    // 4. Ordinary tail fork (no non-tail branch leaf selected) skips navigate_tree.
+    await setup.connection.forkSession('pi-session-1', setup.cwd, { branchLeafId: null })
+    expect(setup.spawned[4]!.sent('navigate_tree')).toEqual([])
   })
 })
 
