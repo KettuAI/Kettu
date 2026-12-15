@@ -233,6 +233,59 @@ describe('the regions a host signs in to', () => {
     expect(firstPicks.size).toBeGreaterThan(1)
   })
 
+  it('skips penalized domestic regions in the domestic-first pass so clean global nodes win', () => {
+    const own: RegionList = {
+      serial: 1,
+      issuedAt: 1000,
+      place: { country: 'CN', asn: 4134 },
+      regions: [
+        region('main', { url: MAIN }),
+        region('cn-big', { country: 'CN', penaltyMs: 0 }),
+        region('cn-small', { country: 'CN', penaltyMs: 90 }),
+        region('cn-hot', { country: 'CN', penaltyMs: 400 }),
+        region('hk-big', { country: 'HK', penaltyMs: 0 }),
+        region('sg-big', { country: 'SG', penaltyMs: 0 }),
+      ],
+      stun: [],
+    }
+    const rtts: Record<string, number> = {
+      'cn-big': 35,
+      'cn-small': 25,
+      'cn-hot': 15,
+      'hk-big': 60,
+      'sg-big': 90,
+    }
+    const picked = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [],
+      hostRtt: (r) => rtts[r.id] ?? null,
+    })
+    // Domestic-first pass takes only clean cn-big (penaltyMs=0); general score pass then picks
+    // clean hk-big ahead of penalized cn-small/cn-hot, plus sg-big as cross-country backup.
+    expect(picked.map((r) => r.id)).toEqual(['main', 'cn-big', 'hk-big', 'sg-big'])
+
+    // When only penalized domestic regions exist (no clean alternatives), they still serve as fallback.
+    const penalizedOnly: RegionList = {
+      serial: 1,
+      issuedAt: 1000,
+      place: { country: 'CN', asn: 4134 },
+      regions: [
+        region('hz-2', { country: 'CN', group: 'official', penaltyMs: 0 }),
+        region('hz-1', { country: 'CN', group: 'official', penaltyMs: 90 }),
+      ],
+      stun: [],
+    }
+    const officialPicked = hostRegions({
+      main: MAIN,
+      own: penalizedOnly,
+      preferred: [],
+      group: 'official',
+      hostRtt: (r) => (r.id === 'hz-1' ? 20 : 30),
+    })
+    expect(officialPicked.map((r) => r.id)).toEqual(['hz-2', 'hz-1'])
+  })
+
   it('passes over a draining region of its own list for the next one', async () => {
     const own = await list()
     const picked = hostRegions({
