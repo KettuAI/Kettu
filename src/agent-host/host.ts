@@ -2434,7 +2434,9 @@ export class AgentHost {
           revokeSession: (sessionId, by, reason) =>
             this.workflowSuggestions.revokeSession(sessionId, by, reason),
         },
-        isStep: (sessionId) => (this.tasks?.refOf(sessionId) ?? null) !== null,
+        isStep: (sessionId) =>
+          (this.tasks?.refOf(sessionId) ?? null) !== null ||
+          this.sessions.isTaskStepSession(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         enabled: () => this.settings.workflow.enabled !== false,
       },
@@ -3959,6 +3961,7 @@ export class AgentHost {
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
+        isChatDirectlyWaiting: (sessionId) => this.sessions.isChatDirectlyWaiting(sessionId),
         workState: (sessionId) => {
           if (!this.sessions.has(sessionId)) return null
           const summary = this.sessions.summary(sessionId)

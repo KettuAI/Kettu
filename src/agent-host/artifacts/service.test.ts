@@ -2294,6 +2294,42 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
     expect(reported).toHaveLength(1)
     expect(reported[0]).toMatchObject({ sessionId: 'codex-step' })
   })
+
+  it('scopes SessionGrant MCP URLs by workflow role and session so Codex never reuses an ordinary tool list for a step (#6237)', async () => {
+    const stepIds = new Set(['codex-step-3'])
+    const { service, reported } = makeWorkflowService({ stepIds })
+    await service.start()
+
+    const [userSrv] = service.servers('codex-user-1', '/repo', 'all')
+    const [stepSrv] = service.servers('codex-step-3', '/repo', 'all')
+    if (!userSrv || userSrv.type !== 'http' || !stepSrv || stepSrv.type !== 'http') {
+      throw new Error('Expected HTTP servers')
+    }
+
+    // Distinct scoped URLs prevent shared app-servers from caching the user thread's tool list onto a workflow step.
+    expect(userSrv.url).not.toBe(stepSrv.url)
+    expect(new URL(userSrv.url).searchParams.get('scope')).toBe('session')
+    expect(new URL(userSrv.url).searchParams.get('session')).toBe('codex-user-1')
+    expect(new URL(stepSrv.url).searchParams.get('scope')).toBe('step')
+    expect(new URL(stepSrv.url).searchParams.get('session')).toBe('codex-step-3')
+
+    const userHeaders = Object.fromEntries(userSrv.headers.map((h) => [h.name, h.value]))
+    const stepHeaders = Object.fromEntries(stepSrv.headers.map((h) => [h.name, h.value]))
+
+    const userTools = await postJsonRpc<{ tools: Tool[] }>(userSrv.url, userHeaders, 'tools/list')
+    const stepTools = await postJsonRpc<{ tools: Tool[] }>(stepSrv.url, stepHeaders, 'tools/list')
+    expect(userTools.result!.tools.map((t) => t.name)).not.toContain('report_step')
+    expect(stepTools.result!.tools.map((t) => t.name)).toContain('report_step')
+    expect(stepTools.result!.tools.map((t) => t.name)).toContain('pick_step_agents')
+
+    const reportRes = await postJsonRpc<CallToolResult>(stepSrv.url, stepHeaders, 'tools/call', {
+      name: 'report_step',
+      arguments: { outcome: 'Done', note: 'step 3/3 completed on codex' },
+    })
+    expect(reportRes.result?.isError).toBeUndefined()
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toMatchObject({ sessionId: 'codex-step-3' })
+  })
 })
 
 describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () => {

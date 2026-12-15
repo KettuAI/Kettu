@@ -1550,6 +1550,12 @@ export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string 
   return state.main.kind === 'bot' ? state.main.botId : null
 }
 
+/** The workflow task currently shown in front, or null when viewing another page. */
+export function shownTaskId(state: Pick<ViewStore, 'main' | 'settings'>): string | null {
+  if (state.settings.open) return null
+  return state.main.kind === 'task' ? state.main.taskId : null
+}
+
 type OpenSessionHydrator = (sessionId: string, projectPath: string) => void
 
 let openSessionHydrator: OpenSessionHydrator | null = null

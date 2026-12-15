@@ -1821,6 +1821,10 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
     ) {
       return `session ${index} is malformed`
     }
+    const taskField = taskRefOf(item.task)
+    // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
+    // tool exposure (`report_step`) and task reconciliation never drift back to `'user'`.
+    const origin = item.origin === 'user' && taskField.task !== undefined ? 'task' : item.origin
     sessions.push({
       id: item.id,
       agentId: item.agentId as AgentId,
@@ -1841,9 +1845,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
       parentId: item.parentId,
-      origin: item.origin,
+      origin,
       ...routineRefOf(item.routine),
-      ...taskRefOf(item.task),
+      ...taskField,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
       ...botTurnRestoreOf(item.botTurnRestore),
@@ -1873,7 +1877,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTime(item.pinnedAt) &&
       item.pinScope === 'project' &&
       item.scratch !== true &&
-      item.origin === 'user'
+      origin === 'user'
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),

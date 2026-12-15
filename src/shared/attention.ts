@@ -101,17 +101,49 @@ export function pushedAttention(message: AttentionMessage): AttentionMessage | n
   }
 }
 
-/** A session's turn that ended, failed or waits for the user, as a window in front shows it. */
-export interface AttentionNotice {
-  sessionId: string
-  kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
-  title: string
-  body: string
+/**
+ * A session turn or workflow task event that ended, failed or waits for the user, as a window in
+ * front shows it in an in-window toast.
+ */
+export type AttentionNotice =
+  | {
+      sessionId: string
+      kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
+      title: string
+      body: string
+    }
+  | {
+      taskId: string
+      sessionId?: string
+      kind: 'task-needs-you' | 'task-ended'
+      title: string
+      body: string
+    }
+
+/** Type guard narrowing an `AttentionNotice` to a workflow task notice. */
+export function isTaskAttentionNotice(
+  notice: AttentionNotice,
+): notice is Extract<AttentionNotice, { kind: 'task-needs-you' | 'task-ended' }> {
+  return notice.kind === 'task-needs-you' || notice.kind === 'task-ended'
+}
+
+/** Stable deduplication key for an in-window attention notice, matching `attentionTarget().key`. */
+export function attentionNoticeKey(notice: AttentionNotice): string {
+  return isTaskAttentionNotice(notice) ? `task:${notice.taskId}` : notice.sessionId
+}
+
+/** Navigation command triggered when clicking an in-window attention toast action. */
+export function attentionNoticeCommand(
+  notice: AttentionNotice,
+): Extract<AppCommand, { kind: 'open-session' | 'open-task' }> {
+  return isTaskAttentionNotice(notice)
+    ? { kind: 'open-task', taskId: notice.taskId }
+    : { kind: 'open-session', sessionId: notice.sessionId }
 }
 
 /**
  * What a window in front shows of a well-formed attention message in place of a notification,
- * titled `title` when another host's names it; null for what is not a session's turn.
+ * titled `title` when another host's names it; null for kinds that do not show an in-window toast.
  */
 export function attentionNotice(
   message: HostAttention,
@@ -126,6 +158,16 @@ export function attentionNotice(
       return isId(message.sessionId)
         ? {
             sessionId: message.sessionId,
+            kind: message.kind,
+            ...attentionText({ ...message, title }),
+          }
+        : null
+    case 'task-needs-you':
+    case 'task-ended':
+      return isId(message.taskId)
+        ? {
+            taskId: message.taskId,
+            ...(isId(message.sessionId) ? { sessionId: message.sessionId } : {}),
             kind: message.kind,
             ...attentionText({ ...message, title }),
           }

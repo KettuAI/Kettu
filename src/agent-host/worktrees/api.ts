@@ -167,6 +167,8 @@ export interface WorktreeGit {
   ): Promise<void>
   /** Drops git's entries for worktrees whose folders are gone. */
   prune(projectPath: string, record?: WorktreeRecord): Promise<void>
+  /** Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. */
+  isIntact?(record: WorktreeRecord): Promise<boolean>
 }
 
 export type {

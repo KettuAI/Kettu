@@ -354,6 +354,11 @@ export class WorktreeManager {
     return this.deps.git.prune(projectPath, record)
   }
 
+  /** Verifies that every repository root in `record` retains valid `.git` worktree metadata. */
+  isIntact(record: WorktreeRecord): Promise<boolean> {
+    return this.deps.git.isIntact ? this.deps.git.isIntact(record) : Promise.resolve(true)
+  }
+
   private async run(
     projectPath: string,
     record: WorktreeRecord,

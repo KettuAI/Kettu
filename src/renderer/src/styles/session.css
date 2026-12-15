@@ -5580,6 +5580,15 @@
 .ks-changes__actions .ks-btn--solid:hover {
   background: var(--primary-hover-from);
 }
+.ks-btn--primary,
+.ks-btn--primary:hover {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+}
+.ks-btn--primary:hover {
+  background: var(--primary-hover-from);
+}
 .ks-btn--stop,
 .ks-btn--stop:hover {
   background: var(--danger-tint);

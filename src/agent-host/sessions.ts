@@ -1195,6 +1195,8 @@ export type BotWorkPermissionReason =
 export interface BotWorkPermissionSnapshot {
   workSessionId: string
   botId: string
+  /** Owning BotRequest id recorded on the work session, for startup-safe lookup before `sessionId` binding. */
+  botRequestId?: string
   requestId: string
   toolEntryId: string
   toolTitle: string
@@ -9058,6 +9060,14 @@ export class SessionManager {
     if (!live) return false
     this.reconcileBotTargetAccess(live)
     return this.waitingCountOf(live) > 0
+  }
+
+  /** Whether a live local Bot chat has its own waiting cards, excluding escalated `bot_work_request` entries. */
+  isChatDirectlyWaiting(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (!live) return false
+    this.reconcileBotTargetAccess(live)
+    return this.waitingCountOf(live) - live.workRequests.size > 0
   }
 
   private settleBotTargetAccess(
@@ -27920,6 +27930,7 @@ export class SessionManager {
     if (patch.generatedTitle !== undefined) {
       nextTask.generatedTitle = patch.generatedTitle
     }
+    record.origin = 'task'
     record.task = nextTask
     const canUpdateTitle =
       patch.generatedTitle !== undefined &&
@@ -27931,6 +27942,7 @@ export class SessionManager {
     }
     const stored = this.records.get(sessionId)
     if (stored && stored !== record) {
+      stored.origin = 'task'
       stored.task = { ...nextTask }
       if (canUpdateTitle) stored.title = patch.generatedTitle ?? null
     }
@@ -35192,6 +35204,7 @@ export class SessionManager {
     return {
       workSessionId: live.id,
       botId: bot.botId,
+      ...(bot.requestId ? { botRequestId: bot.requestId } : {}),
       requestId,
       toolEntryId: tool?.id ?? '',
       toolTitle: tool?.title ?? t('attention.permission'),
@@ -38303,6 +38316,12 @@ export class SessionManager {
     return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.task ?? null
   }
 
+  /** Whether `sessionId` is a workflow step session carrying persisted task metadata. */
+  isTaskStepSession(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return record !== undefined && record.origin === 'task' && record.task !== undefined
+  }
+
   /** The skills and MCP servers commands added to the session; null when none did. */
   sessionCommandTools(sessionId: string): SessionRecord['commandTools'] | null {
     return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.commandTools ?? null
@@ -40801,9 +40820,12 @@ export class SessionManager {
     }
     const targetCwd = worktree.cwd ?? worktree.path
     const key = pathKey(worktree.path, this.deps.platform)
-    const there =
+    const foldersExist =
       (await isFolder(worktree.path)) &&
       (targetCwd === worktree.path || (await isFolder(targetCwd)))
+    const there =
+      foldersExist &&
+      (this.deps.worktrees?.isIntact ? await this.deps.worktrees.isIntact(worktree) : true)
     if (worktree.removed === undefined && there) {
       this.missingWorktrees.delete(key)
       return targetCwd

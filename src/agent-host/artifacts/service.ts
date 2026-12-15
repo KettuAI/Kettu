@@ -551,6 +551,8 @@ interface SessionGrant {
   token: string
   project: string
   sessionId: string
+  /** Tool-list revision bumped when this session's exposed tools change (e.g. step binding). */
+  toolsRevision: number
   /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
   own: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
@@ -1079,7 +1081,7 @@ export class ArtifactService {
   /** 内置 MCP 组/工具裁剪配置变化后，递增所有目录授权修订号并通知所有活跃 MCP 会话刷新工具清单。 */
   async notifyBuiltinConfigChanged(): Promise<void> {
     for (const grant of this.grants.values()) {
-      if ('sessions' in grant) grant.toolsRevision++
+      grant.toolsRevision++
     }
     await this.notifyToolsChanged()
   }
@@ -1097,6 +1099,8 @@ export class ArtifactService {
         grant.workflowExposure = nextExposure
         grant.toolsRevision++
       }
+    } else if (grant) {
+      grant.toolsRevision++
     }
     await this.notifyGrantToolsChanged(key)
   }
@@ -1535,14 +1539,22 @@ export class ArtifactService {
     grant.suggests = mode === 'tool'
     grant.plan = plan
     if ('sessionId' in grant) grant.memoryEmpty ??= this.memoryListsNothing(grant)
-    const revision = 'sessions' in grant ? grant.toolsRevision : 0
+    const revision = grant.toolsRevision
     const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const isStepSession =
+      grantSessionId !== null && this.workflowTools?.isStep(grantSessionId) === true
+    // Scope per-session HTTP MCP URLs by session and workflow role so shared app-servers (such as
+    // Codex) never reuse a cached ordinary-session Kettu tool catalog on a workflow step thread.
+    const serverUrl =
+      grantSessionId !== null
+        ? `${url}?scope=${isStepSession ? 'step' : 'session'}&session=${encodeURIComponent(grantSessionId)}`
+        : url
     const effectivePlan = plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
     const hasTieredHeld =
       grant.tiered &&
       this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
     return entry(
-      url,
+      serverUrl,
       grant.token,
       this.guidePrompt(true, listing, mode, effectivePlan),
       effectivePlan,
@@ -1610,6 +1622,7 @@ export class ArtifactService {
         token: newToken(),
         sessionId,
         project,
+        toolsRevision: 0,
         own,
         gateway: false,
         tiered: false,
@@ -2321,7 +2334,7 @@ export class ArtifactService {
       }
       return this.deps.router.handle(req, res, caller, path)
     }
-    if (req.url !== SERVICE_PATH) return refuse(res, 404, 'Not found')
+    if (path !== SERVICE_PATH) return refuse(res, 404, 'Not found')
     const entry = this.grantEntryOf(req.headers.authorization)
     if (!entry) {
       if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
