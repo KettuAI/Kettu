@@ -1,0 +1,344 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  isBetaPromptEligible,
+  type BetaVerificationSnapshot,
+  type BetaVerificationStatus,
+  type BetaVoteInput,
+} from '@shared/updates'
+import { AccountNetworkError, AccountServiceError } from './account/service'
+import { NotSignedIn } from './account'
+import { AppStateStore } from './app-state'
+import { BetaVerificationService, parseBetaVoteRequest } from './beta-verification'
+
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+function makeStatus(overrides: Partial<BetaVerificationStatus> = {}): BetaVerificationStatus {
+  return {
+    version: '0.1.78',
+    isActiveBeta: true,
+    gateStatus: 'testing',
+    minActiveMinutes: 10,
+    summary: {
+      approves: 4,
+      blocks: 0,
+      totalVoters: 4,
+      approvalRate: 1,
+      minVoters: 5,
+      minApprovalRate: 0.8,
+      gateMet: false,
+    },
+    rewards: {
+      approveAccuratePoints: 2,
+      blockAccuratePoints: 3,
+      wrongConsolationPoints: 0,
+      settleObserveHours: 24,
+    },
+    myVote: null,
+    ...overrides,
+  }
+}
+
+async function makeTempStore(): Promise<{ dir: string; store: AppStateStore }> {
+  const dir = await mkdtemp(join(tmpdir(), 'kettu-beta-verify-'))
+  tempDirs.push(dir)
+  return { dir, store: await AppStateStore.load(dir) }
+}
+
+describe('parseBetaVoteRequest', () => {
+  it('accepts approve votes without a reason and strips attachReport', () => {
+    expect(
+      parseBetaVoteRequest({ verdict: 'approve', reason: 'ignored', attachReport: true }),
+    ).toEqual({
+      verdict: 'approve',
+      reason: null,
+      attachReport: false,
+    })
+  })
+
+  it('requires a non-empty reason for block votes and preserves attachReport', () => {
+    expect(() => parseBetaVoteRequest({ verdict: 'block', reason: '   ' })).toThrow()
+    expect(
+      parseBetaVoteRequest({ verdict: 'block', reason: '  Terminal hangs  ', attachReport: true }),
+    ).toEqual({
+      verdict: 'block',
+      reason: 'Terminal hangs',
+      attachReport: true,
+    })
+  })
+
+  it('rejects malformed payloads and invalid verdicts', () => {
+    expect(() => parseBetaVoteRequest(null)).toThrow()
+    expect(() => parseBetaVoteRequest({ verdict: 'maybe' })).toThrow()
+    expect(() => parseBetaVoteRequest({ verdict: 'block', reason: 'x'.repeat(2001) })).toThrow()
+  })
+})
+
+describe('BetaVerificationService', () => {
+  it('accumulates active minutes across restarts and resets when app version changes', async () => {
+    const { dir, store } = await makeTempStore()
+    let version = '0.1.78'
+    const events: BetaVerificationSnapshot[] = []
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => version,
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: async () => makeStatus(),
+      submitVote: async () => makeStatus(),
+      onChanged: (snap) => events.push(snap),
+    })
+
+    expect(service.snapshot().activeMinutes).toBe(0)
+    service.recordActiveMinute()
+    service.recordActiveMinute()
+    expect(service.snapshot().activeMinutes).toBe(2)
+    expect(events.at(-1)?.activeMinutes).toBe(2)
+    await store.flush()
+
+    // Reloading on the same version resumes accumulated minutes.
+    const reloadedStore = await AppStateStore.load(dir)
+    const serviceSame = new BetaVerificationService({
+      appState: reloadedStore,
+      currentVersion: () => '0.1.78',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: async () => makeStatus(),
+      submitVote: async () => makeStatus(),
+    })
+    expect(serviceSame.snapshot().activeMinutes).toBe(2)
+    serviceSame.recordActiveMinute()
+    expect(serviceSame.snapshot().activeMinutes).toBe(3)
+    await reloadedStore.flush()
+
+    // Upgrading to a new version resets active minutes to 0.
+    version = '0.1.79'
+    const upgradedStore = await AppStateStore.load(dir)
+    const serviceUpgraded = new BetaVerificationService({
+      appState: upgradedStore,
+      currentVersion: () => version,
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: async () => makeStatus({ version: '0.1.79' }),
+      submitVote: async () => makeStatus({ version: '0.1.79' }),
+    })
+    expect(serviceUpgraded.snapshot().activeMinutes).toBe(0)
+    expect(upgradedStore.get().versionActiveMinutes).toEqual({ version: '0.1.79', minutes: 0 })
+    await upgradedStore.flush()
+  })
+
+  it('tracks prompt eligibility and scopes prompt dismissal to the running version', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.78', minutes: 9 } })
+    let version = '0.1.78'
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => version,
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: async (v) => makeStatus({ version: v }),
+      submitVote: async () => makeStatus(),
+    })
+
+    const beforeTen = await service.getStatus(true)
+    expect(beforeTen.activeMinutes).toBe(9)
+    expect(isBetaPromptEligible(beforeTen)).toBe(false)
+
+    const atTen = service.recordActiveMinute()
+    expect(atTen.activeMinutes).toBe(10)
+    expect(isBetaPromptEligible(atTen)).toBe(true)
+
+    const dismissed = service.dismissPrompt()
+    expect(dismissed.dismissedPrompt).toBe(true)
+    expect(store.get().dismissedBetaPromptVersion).toBe('0.1.78')
+    expect(isBetaPromptEligible(dismissed)).toBe(false)
+
+    // A later version is not suppressed by an earlier version's dismissal.
+    version = '0.1.79'
+    expect(service.snapshot().dismissedPrompt).toBe(false)
+    await store.flush()
+  })
+
+  it('suppresses all cloud requests in Local mode and when signed out', async () => {
+    const { store } = await makeTempStore()
+    let cloudEnabled = false
+    let signedIn = true
+    const fetchStatus = vi.fn(async () => makeStatus())
+    const submitVote = vi.fn(async () => makeStatus())
+    const changes: BetaVerificationSnapshot[] = []
+
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.78',
+      isSignedIn: () => signedIn,
+      isCloudEnabled: () => cloudEnabled,
+      fetchStatus,
+      submitVote,
+      onChanged: (snap) => changes.push(snap),
+    })
+
+    const localSnap = await service.getStatus(true)
+    expect(localSnap.cloudEnabled).toBe(false)
+    expect(localSnap.signedIn).toBe(false)
+    expect(localSnap.status).toBeNull()
+    expect(fetchStatus).not.toHaveBeenCalled()
+    await expect(service.vote({ verdict: 'approve' })).rejects.toThrow(/Local mode/i)
+
+    // Enable cloud but signed out -> still no network requests.
+    cloudEnabled = true
+    signedIn = false
+    const signedOutSnap = await service.getStatus(true)
+    expect(signedOutSnap.cloudEnabled).toBe(true)
+    expect(signedOutSnap.signedIn).toBe(false)
+    expect(signedOutSnap.status).toBeNull()
+    expect(fetchStatus).not.toHaveBeenCalled()
+    await expect(service.vote({ verdict: 'approve' })).rejects.toBeInstanceOf(NotSignedIn)
+
+    // Sign in -> fetches status, then switching back to Local mode clears cached status.
+    signedIn = true
+    const loaded = await service.getStatus(true)
+    expect(loaded.status?.isActiveBeta).toBe(true)
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+
+    cloudEnabled = false
+    service.onAccountOrCloudChanged()
+    expect(service.snapshot().status).toBeNull()
+    expect(changes.at(-1)?.cloudEnabled).toBe(false)
+    await store.flush()
+  })
+
+  it('caches status within TTL and handles 404 and network failures without throwing', async () => {
+    const { store } = await makeTempStore()
+    let now = 1_000_000
+    let behavior: 'ok' | '404' | 'network' = 'ok'
+    const fetchStatus = vi.fn(async () => {
+      if (behavior === '404') {
+        throw new AccountServiceError('not_found', 'Not found', 404)
+      }
+      if (behavior === 'network') {
+        throw new AccountNetworkError('Offline')
+      }
+      return makeStatus()
+    })
+
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.78',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus,
+      submitVote: async () => makeStatus(),
+      now: () => now,
+      cacheTtlMs: 600_000,
+    })
+
+    const first = await service.getStatus()
+    expect(first.status?.version).toBe('0.1.78')
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+
+    // Cached within TTL.
+    now += 60_000
+    const cached = await service.getStatus()
+    expect(cached.status?.version).toBe('0.1.78')
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+
+    // 404 clears status silently with no error surfaced.
+    behavior = '404'
+    const notFound = await service.getStatus(true)
+    expect(notFound.status).toBeNull()
+    expect(notFound.error).toBeUndefined()
+
+    // Network failure resolves cleanly with error detail instead of throwing.
+    behavior = 'network'
+    const offline = await service.getStatus(true)
+    expect(offline.status).toBeNull()
+    expect(offline.error).toBe('Offline')
+    await store.flush()
+  })
+
+  it('submits approve and block votes with optional non-blocking diagnostic report upload', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.78', minutes: 14 } })
+    const sent: BetaVoteInput[] = []
+    let reportResult: 'ok' | 'fail' = 'ok'
+
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.78',
+      platform: 'darwin',
+      arch: 'arm64',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: async () => makeStatus(),
+      submitDiagnosticReport: async () => {
+        if (reportResult === 'fail') throw new Error('upload failed')
+        return 'KR-7F3K2Q'
+      },
+      submitVote: async (input) => {
+        sent.push(input)
+        return makeStatus({
+          myVote: {
+            verdict: input.verdict,
+            reason: input.reason ?? null,
+            reportId: input.reportId ?? null,
+            activeMinutes: input.activeMinutes,
+            updatedAt: '2026-12-16T03:00:00Z',
+            settlementStatus: 'pending',
+            settledPoints: null,
+          },
+        })
+      },
+    })
+
+    const approved = await service.vote({ verdict: 'approve' })
+    expect(sent[0]).toEqual({
+      version: '0.1.78',
+      verdict: 'approve',
+      os: 'darwin',
+      arch: 'arm64',
+      activeMinutes: 14,
+      reason: null,
+    })
+    expect(approved.status?.myVote?.verdict).toBe('approve')
+
+    const blockedWithReport = await service.vote({
+      verdict: 'block',
+      reason: 'Sidebar freezes after wake',
+      attachReport: true,
+    })
+    expect(sent[1]).toEqual({
+      version: '0.1.78',
+      verdict: 'block',
+      os: 'darwin',
+      arch: 'arm64',
+      activeMinutes: 14,
+      reason: 'Sidebar freezes after wake',
+      reportId: 'KR-7F3K2Q',
+    })
+    expect(blockedWithReport.status?.myVote?.reportId).toBe('KR-7F3K2Q')
+
+    // Report upload failure falls back cleanly so the block vote still lands.
+    reportResult = 'fail'
+    const blockedFallback = await service.vote({
+      verdict: 'block',
+      reason: 'Editor loses focus',
+      attachReport: true,
+    })
+    expect(sent[2]).toEqual({
+      version: '0.1.78',
+      verdict: 'block',
+      os: 'darwin',
+      arch: 'arm64',
+      activeMinutes: 14,
+      reason: 'Editor loses focus',
+    })
+    expect(blockedFallback.status?.myVote?.verdict).toBe('block')
+    await store.flush()
+  })
+})

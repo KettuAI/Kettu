@@ -79,6 +79,7 @@ import {
   JoinWeChat,
   NewIssue,
   RefreshWebCache,
+  ReleaseChannelRow,
 } from './about-section'
 import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { AppIconTiles } from './app-icon-section'
@@ -1631,6 +1632,13 @@ export function useUpdatesSection(): SectionDef {
         ...(updatable === false || statusKind === 'off'
           ? []
           : ([
+              {
+                id: 'channel',
+                setting: 'about.channel',
+                group: preferences,
+                layout: 'block',
+                render: () => <ReleaseChannelRow />,
+              },
               {
                 id: 'automatic',
                 setting: 'about.automatic',

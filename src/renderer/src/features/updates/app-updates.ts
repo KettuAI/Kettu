@@ -4,28 +4,37 @@ import { i18n } from '@renderer/lib/i18n'
 /** The app's update notice, shown only when there is something to do. */
 export type AppUpdateNotice =
   // waiting: the restart waits for this many working sessions to finish.
-  | { kind: 'ready'; version: string; waiting: number | null }
+  | { kind: 'ready'; version: string; waiting: number | null; beta?: boolean }
   // moves: on a read-only volume, Update moves the app to Applications first.
-  | { kind: 'available'; version: string; moves: boolean }
-  | { kind: 'moving'; version: string }
-  | { kind: 'link'; version: string }
-  | { kind: 'downloading'; version: string; percent: number }
-  | { kind: 'updated'; version: string; from: string }
+  | { kind: 'available'; version: string; moves: boolean; beta?: boolean }
+  | { kind: 'moving'; version: string; beta?: boolean }
+  | { kind: 'link'; version: string; beta?: boolean }
+  | { kind: 'downloading'; version: string; percent: number; beta?: boolean }
+  | { kind: 'updated'; version: string; from: string; beta?: boolean }
 
 export function appUpdateNotice(
   status: UpdateStatus | null,
   updatedSeen: boolean,
+  isLocalBeta = false,
 ): AppUpdateNotice | null {
   if (!status) return null
   const { state } = status
-  if (state.kind === 'moving') return { kind: 'moving', version: state.version }
+  const beta = status.channel === 'beta'
+  if (state.kind === 'moving') {
+    return { kind: 'moving', version: state.version, ...(beta ? { beta: true } : {}) }
+  }
   // A newer release replacing a ready update keeps its notice up as the download.
   if (
     state.kind === 'downloading' &&
     (state.manual || state.replaces) &&
     status.dismissed !== state.version
   )
-    return { kind: 'downloading', version: state.version, percent: state.percent }
+    return {
+      kind: 'downloading',
+      version: state.version,
+      percent: state.percent,
+      ...(beta ? { beta: true } : {}),
+    }
   if (state.kind === 'ready' && status.dismissed !== state.version)
     return {
       kind: 'ready',
@@ -33,14 +42,25 @@ export function appUpdateNotice(
       waiting: status.restartWhenIdle
         ? status.restartWhenIdle.sessions + (status.restartWhenIdle.terminals ?? 0)
         : null,
+      ...(beta ? { beta: true } : {}),
     }
   if (state.kind === 'available' && status.dismissed !== state.version) {
     return state.mode === 'install'
-      ? { kind: 'available', version: state.version, moves: status.readOnly }
-      : { kind: 'link', version: state.version }
+      ? {
+          kind: 'available',
+          version: state.version,
+          moves: status.readOnly,
+          ...(beta ? { beta: true } : {}),
+        }
+      : { kind: 'link', version: state.version, ...(beta ? { beta: true } : {}) }
   }
   if (status.updatedFrom && !updatedSeen)
-    return { kind: 'updated', version: status.current, from: status.updatedFrom }
+    return {
+      kind: 'updated',
+      version: status.current,
+      from: status.updatedFrom,
+      ...(beta || isLocalBeta ? { beta: true } : {}),
+    }
   return null
 }
 
