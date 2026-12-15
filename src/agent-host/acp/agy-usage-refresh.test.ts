@@ -1,7 +1,7 @@
 // Protocol and scheduling tests for agy 1.5.31+ in-process ACP `/usage` quota refresh,
 // busy-period limits reads, busy-to-idle immediate flush, and cross-model effort defaults.
 
-import { chmod, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { agent, methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
@@ -16,6 +16,7 @@ import {
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
+import { antigravityTokenFile } from '../antigravity-token'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import type { AgentConnection, ConnectionHooks, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -235,6 +236,9 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     version: string
     busyRef: { count: number }
     liveRef: { count: number }
+    activeTurnRef?: { count: number }
+    diagnostics?: Diagnostics
+    addedAgents?: HostSettings['addedAgents']
     readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
     runProgram?: (opts: ProgramOptions) => Promise<ProgramRun>
   }) {
@@ -248,7 +252,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       locale: 'en',
       initialSetupDone: true,
       agents: { antigravity: { enabled: true, binaryPath: program } },
-      addedAgents: [],
+      addedAgents: options.addedAgents ?? [],
       disabledAgents: [],
       proxy: DEFAULT_SETTINGS.proxy,
       git: DEFAULT_SETTINGS.git,
@@ -325,7 +329,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       settings: () => settings,
       adaptersDir: path.join(root, 'adapters'),
       reportsDir: path.join(root, 'reports'),
-      diagnostics: new Diagnostics(),
+      diagnostics: options.diagnostics ?? new Diagnostics(),
       drivers: { acp: driver },
       launcher: {
         launch: () => {
@@ -357,6 +361,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     agents.hooks = {
       liveSessions: () => options.liveRef.count,
       busySessions: () => options.busyRef.count,
+      ...(options.activeTurnRef ? { activeTurnSessions: () => options.activeTurnRef!.count } : {}),
       agentExited: () => {},
       signedIn: () => {},
       accountChanged: async () => {},
@@ -447,6 +452,267 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     expect(runProgram).toHaveBeenCalledTimes(1)
     expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(40)
     await agents.stopAll()
+  })
+
+  it('uses narrowed activeTurnSessions for keyring default accounts so idle timers do not starve refreshes (#6277)', async () => {
+    const busyRef = { count: 2 }
+    const activeTurnRef = { count: 0 }
+    const liveRef = { count: 2 }
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.7,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.30',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      runProgram,
+    })
+
+    // Scheduled timers / post-turn waiting cards keep busySessions > 0, but activeTurnSessions === 0:
+    // keyring default account must refresh immediately without deferring.
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(30)
+
+    // Once an active turn starts, refreshes defer; when activeTurnSessions drops to 0 (even while
+    // busySessions stays > 0 due to a scheduled timer), sessionActivityChanged flushes immediately.
+    const baseNow = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 120_000)
+    try {
+      activeTurnRef.count = 1
+      await agents.refreshLimits('antigravity')
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      activeTurnRef.count = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+    } finally {
+      nowSpy.mockRestore()
+    }
+    await agents.stopAll()
+  })
+
+  it('flushes isolated accounts on sessionActivityChanged (waitingBackground) once cooldown elapses while keeping keyring accounts protected (#6277)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const isolatedFolder = await tempFolder('kettu-agy-wait-flush-')
+    const tokenPath = antigravityTokenFile(
+      isolatedFolder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
+    await mkdir(path.dirname(tokenPath), { recursive: true })
+    await writeFile(
+      tokenPath,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+      'utf8',
+    )
+
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.55,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.30',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      addedAgents: [
+        { id: 'antigravity~work', name: 'Work', configDir: isolatedFolder, created: true },
+      ],
+      runProgram,
+    })
+
+    let clock = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      // Initial isolated read succeeds even while activeTurnSessions === 1.
+      await agents.refreshLimits('antigravity~work')
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Within 60s cooldown, waitingBackground activity signal does not bypass cooldown.
+      clock += 20_000
+      agents.sessionActivityChanged('antigravity~work')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Past 60s cooldown, waitingBackground activity signal flushes isolated account immediately.
+      clock += 50_000
+      agents.sessionActivityChanged('antigravity~work')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+
+      // Keyring default account with activeTurnSessions === 1 stays deferred on activity change.
+      agents.sessionActivityChanged('antigravity')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(runProgram).toHaveBeenCalledTimes(2)
+    } finally {
+      nowSpy.mockRestore()
+    }
+    await agents.stopAll()
+  })
+
+  it('emits rate-limited diagnostics every 15 minutes during prolonged deferrals and resets once cleared (#6277)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    let clock = 1_765_000_000_000
+    const diagnostics = new Diagnostics({ now: () => clock })
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.85,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const agents = await createAgyManager({
+        version: '1.5.30',
+        busyRef,
+        liveRef,
+        activeTurnRef,
+        diagnostics,
+        runProgram,
+      })
+
+      // Initial read while idle to establish a known limitsReadAt timestamp.
+      busyRef.count = 0
+      activeTurnRef.count = 0
+      await agents.refreshLimits('antigravity')
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Enter busy state and defer after cooldown.
+      busyRef.count = 1
+      activeTurnRef.count = 1
+      clock += 2 * 60_000
+      await agents.refreshLimits('antigravity')
+      const deferredEvents = () =>
+        diagnostics
+          .agentEvents('antigravity')
+          .filter(
+            (e) => e.event === 'limits read deferred' || e.event === 'limits read still deferred',
+          )
+      expect(deferredEvents()).toHaveLength(1)
+      expect(deferredEvents()[0]).toMatchObject({
+        event: 'limits read deferred',
+        detail: 'busy sessions',
+      })
+
+      // Within 15 minutes, additional deferrals stay silent.
+      clock += 10 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(1)
+
+      // At 15 minutes since last log, emit a rate-limited still-deferred diagnostic event.
+      clock += 5 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(2)
+      expect(deferredEvents()[1]).toMatchObject({
+        event: 'limits read still deferred',
+        detail: 'busy sessions (last read 17m ago)',
+      })
+
+      // Another attempt 5 minutes later stays quiet.
+      clock += 5 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(2)
+
+      // Once idle and refreshed, deferral clears so a future deferral logs initial event again.
+      busyRef.count = 0
+      activeTurnRef.count = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+
+      busyRef.count = 1
+      activeTurnRef.count = 1
+      clock += 2 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(3)
+      expect(deferredEvents()[2]).toMatchObject({
+        event: 'limits read deferred',
+        detail: 'busy sessions',
+      })
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })
 
