@@ -94,7 +94,9 @@ export const SUGGEST_MARKER_PROMPT =
   'At the very end of your final reply in each turn, append a single trailing line ' +
   "`<!--kettu-next: MESSAGE-->` where MESSAGE is one short line in the user's language, written " +
   'as they would type their most likely next message, with no quotes, label, or explanation. ' +
-  'Place it outside any code block. Omit it if nothing likely comes next. ' +
+  'Place it outside any code block. Close all code fences first (use a longer outer fence, ' +
+  'such as four backticks, when quoting Markdown that contains code blocks). ' +
+  'Omit it if nothing likely comes next. ' +
   'Subagents must not emit it.'
 
 export const SUGGEST_TOOLS: Tool[] = [

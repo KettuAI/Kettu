@@ -196,7 +196,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     const cfg1 = JSON.parse(env1.OPENCODE_CONFIG_CONTENT!)
     expect(cfg1.skills).toEqual({ paths: ['/tmp/kettu-skills'] })
     expect(cfg1.provider.kettu_deepseek.options).toMatchObject({
-      baseURL: 'https://api.deepseek.com/anthropic',
+      baseURL: 'https://api.deepseek.com/anthropic/v1',
       apiKey: 'sk-opencode-v1',
       headers: { Authorization: 'Bearer sk-opencode-v1' },
     })
