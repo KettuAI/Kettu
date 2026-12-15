@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import { Popover } from '@base-ui/react/popover'
@@ -240,6 +241,27 @@ const POPOVER_COLLISION_AVOIDANCE = {
   fallbackAxisSide: 'none',
 } as const
 
+/** External store for active IME composition state so `useSyncExternalStore` commits atomically with `BoxText`. */
+class CompositionStore {
+  private readonly listeners = new Set<() => void>()
+  public current: { open: boolean } | null = null
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  set(next: { open: boolean } | null): void {
+    if (this.current === next) return
+    this.current = next
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const getNullComposition = (): null => null
+
 /** The prompt box: what shows on its top edge, the attachments, then the text and its popovers. */
 export const PromptBox = memo(function PromptBox({
   box,
@@ -297,24 +319,7 @@ export const PromptBox = memo(function PromptBox({
   const [mentionDismissed, setMentionDismissed] = useState<number | null>(null)
   // The `#` whose GitHub reference picker Esc or a click elsewhere closed.
   const [hashDismissed, setHashDismissed] = useState<number | null>(null)
-  // Track IME composition in a ref so ordinary words do not trigger two state updates; mirror
-  // into React state only while a mention or `#` trigger is active so picker visibility stays exact.
-  const composingRef = useRef<{ open: boolean } | null>(null)
-  const [composition, setComposition] = useState<{ open: boolean } | null>(null)
-  useEffect(
-    () =>
-      source.subscribe(() => {
-        const active = composingRef.current
-        if (!active) return
-        if (
-          mentionAt(source.text, source.caret) !== null ||
-          hashRefAt(source.text, source.caret) !== null
-        ) {
-          setComposition((prev) => (prev === active ? prev : active))
-        }
-      }),
-    [source],
-  )
+  const [compositionStore] = useState(() => new CompositionStore())
   const [popover, setPopover] = useState<PopoverView | null>(null)
   const [viewing, setViewing] = useState<TextDialogTarget | null>(null)
   const otherHost = useOtherHost(hostId)
@@ -390,6 +395,33 @@ export const PromptBox = memo(function PromptBox({
     }
   }, [githubReposKey])
   const hasGitHubRepos = githubRepos.length > 0
+
+  // Derive composition state via `useSyncExternalStore` subscribed to `source` and composition
+  // start/end so ordinary IME typing causes zero re-renders while `@`/`#` triggers commit
+  // atomically on SyncLane alongside `useBoxText` (preventing a one-frame popover flash).
+  const subscribeComposition = useCallback(
+    (listener: () => void) => {
+      const unsubscribeSource = source.subscribe(listener)
+      const unsubscribeComposition = compositionStore.subscribe(listener)
+      return () => {
+        unsubscribeSource()
+        unsubscribeComposition()
+      }
+    },
+    [source, compositionStore],
+  )
+  const composition = useSyncExternalStore(
+    subscribeComposition,
+    () => {
+      const active = compositionStore.current
+      if (!active) return null
+      return mentionAt(source.text, source.caret) !== null ||
+        (hasGitHubRepos && hashRefAt(source.text, source.caret) !== null)
+        ? active
+        : null
+    },
+    getNullComposition,
+  )
 
   // Read from the text as values, so a key or a caret move renders the box only when one changes.
   const completedAlive = useBoxText(box, (text, caret) =>
@@ -1077,7 +1109,7 @@ export const PromptBox = memo(function PromptBox({
         box.remoteFolderPickerOpen ||
         box.remoteFilePickerOpen ||
         viewing !== null,
-      composing: composingRef.current !== null,
+      composing: compositionStore.current !== null,
       attachments: draftAttachments(draft),
       hidden: chips.hidden,
     })
@@ -1172,13 +1204,10 @@ export const PromptBox = memo(function PromptBox({
             }}
             onBlur={blur}
             onCompositionStart={() => {
-              const next = { open: mentionOpen || hashOpen }
-              composingRef.current = next
-              if (mentionKey !== null || hashKey !== null) setComposition(next)
+              compositionStore.set({ open: mentionOpen || hashOpen })
             }}
             onCompositionEnd={() => {
-              composingRef.current = null
-              setComposition((prev) => (prev === null ? prev : null))
+              compositionStore.set(null)
             }}
           />
         </div>

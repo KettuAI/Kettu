@@ -194,50 +194,49 @@ export function markdownHeight(markdown: string): number {
   return Math.max(LINE_PX, height + BLOCK_GAP_PX * Math.max(0, blocks - 1))
 }
 
+const EMPTY_PATHS: readonly string[] = []
+// By entry, which a change replaces, so diff paths and message heights scan each version once.
+const toolDiffPaths = new WeakMap<ThreadEntry, readonly string[]>()
+const agentHeights = new WeakMap<ThreadEntry, number>()
+
+function diffPathsOfTool(entry: ThreadEntry): readonly string[] {
+  let cached = toolDiffPaths.get(entry)
+  if (cached !== undefined) return cached
+  if (entry.kind !== 'tool') {
+    toolDiffPaths.set(entry, EMPTY_PATHS)
+    return EMPTY_PATHS
+  }
+  let paths: string[] | null = null
+  for (const content of toolContentItems(entry)) {
+    const path = diffPathOf(content)
+    if (path !== null) {
+      paths ??= []
+      if (!paths.includes(path)) paths.push(path)
+    }
+  }
+  cached = paths ?? EMPTY_PATHS
+  toolDiffPaths.set(entry, cached)
+  return cached
+}
+
 /** The changed files a reply's changes card lists. */
 function changedFiles(toolIds: string[], byId: Record<string, ThreadEntry>): number {
-  const paths = new Set<string>()
+  let singlePath: string | null = null
+  let paths: Set<string> | null = null
   for (const id of toolIds) {
     const entry = byId[id]
     if (entry?.kind !== 'tool') continue
-    for (const content of toolContentItems(entry)) {
-      const path = diffPathOf(content)
-      if (path !== null) paths.add(path)
+    for (const path of diffPathsOfTool(entry)) {
+      if (paths !== null) {
+        paths.add(path)
+      } else if (singlePath === null) {
+        singlePath = path
+      } else if (singlePath !== path) {
+        paths = new Set([singlePath, path])
+      }
     }
   }
-  return paths.size
-}
-
-// By entry, which a change replaces, so the thread's renders scan each message once.
-const agentHeights = new WeakMap<ThreadEntry, number>()
-
-const MAX_REPLY_FILES_CACHE = 2048
-const replyFilesCache = new Map<
-  string,
-  { firstEntry: ThreadEntry | undefined; lastEntry: ThreadEntry | undefined; files: number }
->()
-
-function cachedReplyChangedFiles(
-  itemKey: string,
-  toolIds: string[],
-  byId: Record<string, ThreadEntry>,
-): number {
-  const count = toolIds.length
-  if (count === 0) return 0
-  const firstEntry = byId[toolIds[0]!]
-  const lastEntry = count === 1 ? firstEntry : byId[toolIds[count - 1]!]
-  const cacheKey = `${itemKey}\0${count}`
-  const cached = replyFilesCache.get(cacheKey)
-  if (cached && cached.firstEntry === firstEntry && cached.lastEntry === lastEntry) {
-    return cached.files
-  }
-  const files = changedFiles(toolIds, byId)
-  if (!replyFilesCache.has(cacheKey) && replyFilesCache.size >= MAX_REPLY_FILES_CACHE) {
-    const oldest = replyFilesCache.keys().next().value
-    if (oldest !== undefined) replyFilesCache.delete(oldest)
-  }
-  replyFilesCache.set(cacheKey, { firstEntry, lastEntry, files })
-  return files
+  return paths !== null ? paths.size : singlePath !== null ? 1 : 0
 }
 
 /**
@@ -251,7 +250,7 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
   if (item.type === 'turn_steps') return 32
   if (item.type === 'group' || item.type === 'status') return 24
   if (item.type === 'reply') {
-    const files = byId ? cachedReplyChangedFiles(item.key, item.toolIds, byId) : 0
+    const files = byId ? changedFiles(item.toolIds, byId) : 0
     const end = item.endId ? byId?.[item.endId] : undefined
     const ending = end?.kind === 'turn_end' && end.stopReason !== 'end_turn' ? ENDING_PX : 0
     if (files === 0) return FOOTER_PX + ending

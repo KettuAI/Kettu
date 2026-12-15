@@ -287,6 +287,7 @@ interface SessionIndex {
   runningByHostKey: string
   activeBrowserIds: string[]
   remotePersisted: SessionSummary[]
+  remotePersistedIds: Set<string>
   localHarnessCounts: HarnessSessionCount[]
   harnessCountsByHost: Map<string | null, HarnessSessionCount[]>
   harnessRunningKey: string
@@ -333,8 +334,14 @@ function isHostBusySession(summary: SessionSummary): boolean {
 }
 
 function formatRunningByHostKey(counts: ReadonlyMap<string | null, number>): string {
+  const hostKeys = [...counts.keys()].sort((a, b) => {
+    if (a === b) return 0
+    if (a === null) return -1
+    if (b === null) return 1
+    return a < b ? -1 : 1
+  })
   let key = ''
-  for (const [hostId, count] of counts) key += `${hostId ?? ''}=${count};`
+  for (const hostId of hostKeys) key += `${hostId ?? ''}=${counts.get(hostId)};`
   return key
 }
 
@@ -588,6 +595,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   const runningByHost = new Map<string | null, number>()
   const activeBrowserIds: string[] = []
   const remotePersisted: SessionSummary[] = []
+  const remotePersistedIds = new Set<string>()
   const countsByHost = new Map<string | null, Map<HarnessId, { total: number; running: number }>>()
   const rootMemo = new Map<string, SessionSummary>()
   const botWorkMemo = new Map<string, boolean>()
@@ -759,6 +767,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
 
     if (isRemotePersistedSummary(s, hostId)) {
       remotePersisted.push(s)
+      remotePersistedIds.add(s.id)
     }
 
     const harnessId = harnessOf(s.agentId)
@@ -806,6 +815,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     runningByHostKey: formatRunningByHostKey(runningByHost),
     activeBrowserIds,
     remotePersisted,
+    remotePersistedIds,
     localHarnessCounts,
     harnessCountsByHost,
     harnessRunningKey,
@@ -1214,30 +1224,30 @@ function applyIndexChanges(
   if (!byParent) return null
 
   // Invalidate only cached project trees whose project actually has a listed unarchived change.
+  // Always detach from `prevIndex.projectTrees` on an affecting change so later lazy fills never
+  // leak between `prevIndex` and `nextIndex`.
   let projectTrees = prevIndex.projectTrees
   const invalidateProjectTree = (key: string | undefined) => {
-    if (!key || !projectTrees.has(key)) return
+    if (!key) return
     if (projectTrees === prevIndex.projectTrees) projectTrees = new Map(prevIndex.projectTrees)
     projectTrees.delete(key)
   }
-  if (projectTrees.size > 0) {
-    for (const { prev, next } of updated) {
-      if (canAffectProjectTree(prev) || canAffectProjectTree(next)) {
-        invalidateProjectTree(next.projectPath)
-        invalidateProjectTree(next.projectOwner)
-      }
+  for (const { prev, next } of updated) {
+    if (canAffectProjectTree(prev) || canAffectProjectTree(next)) {
+      invalidateProjectTree(next.projectPath)
+      invalidateProjectTree(next.projectOwner)
     }
-    for (const next of added) {
-      if (canAffectProjectTree(next)) {
-        invalidateProjectTree(next.projectPath)
-        invalidateProjectTree(next.projectOwner)
-      }
+  }
+  for (const next of added) {
+    if (canAffectProjectTree(next)) {
+      invalidateProjectTree(next.projectPath)
+      invalidateProjectTree(next.projectOwner)
     }
-    for (const prev of removed) {
-      if (canAffectProjectTree(prev)) {
-        invalidateProjectTree(prev.projectPath)
-        invalidateProjectTree(prev.projectOwner)
-      }
+  }
+  for (const prev of removed) {
+    if (canAffectProjectTree(prev)) {
+      invalidateProjectTree(prev.projectPath)
+      invalidateProjectTree(prev.projectOwner)
     }
   }
 
@@ -1252,7 +1262,6 @@ function applyIndexChanges(
   let hasListedScratchByHost = prevIndex.hasListedScratchByHost
   const scratchHostsToRecheck = new Set<string | null>()
   const invalidateScratchTree = (hostId: string | null) => {
-    if (!scratchTrees.has(hostId)) return
     if (scratchTrees === prevIndex.scratchTrees) scratchTrees = new Map(prevIndex.scratchTrees)
     scratchTrees.delete(hostId)
   }
@@ -1568,29 +1577,12 @@ function applyIndexChanges(
     : prevIndex.botWorkRelated
   const botWorkTrees = botWorkChanged ? undefined : prevIndex.botWorkTrees
 
-  // Remote persisted sessions.
-  const remoteReplaced = new Map<string, SessionSummary>()
-  const remoteAdded: SessionSummary[] = []
-  const remoteRemoved = new Set<string>()
-  for (const { prev, next } of updated) {
-    const hostId = hostOfSession(next)
-    const was = isRemotePersistedSummary(prev, hostId)
-    const is = isRemotePersistedSummary(next, hostId)
-    if (was && is) remoteReplaced.set(next.id, next)
-    else if (!was && is) remoteAdded.push(next)
-    else if (was && !is) remoteRemoved.add(next.id)
-  }
-  for (const next of added) {
-    if (isRemotePersistedSummary(next, hostOfSession(next))) remoteAdded.push(next)
-  }
-  for (const prev of removed) {
-    if (isRemotePersistedSummary(prev, hostOfSession(prev))) remoteRemoved.add(prev.id)
-  }
-  const remotePersisted = applyListChanges(
+  // Remote persisted sessions (track prior membership so host lazy-archive flips drop stale entries).
+  const remotePersistedResult = updatePredicateList(
     prevIndex.remotePersisted,
-    remoteReplaced,
-    remoteAdded,
-    remoteRemoved,
+    prevIndex.remotePersistedIds,
+    (s) => isRemotePersistedSummary(s, hostOfSession(s)),
+    changes,
   )
 
   // Running session counts per host.
@@ -1673,13 +1665,11 @@ function applyIndexChanges(
   const invalidateArchivedActivity = (summary: SessionSummary) => {
     if (summary.scratch) {
       const hostId = hostOfSession(summary)
-      if (archivedScratchActivity.has(hostId)) {
-        if (archivedScratchActivity === prevIndex.archivedScratchActivity) {
-          archivedScratchActivity = new Map(prevIndex.archivedScratchActivity)
-        }
-        archivedScratchActivity.delete(hostId)
+      if (archivedScratchActivity === prevIndex.archivedScratchActivity) {
+        archivedScratchActivity = new Map(prevIndex.archivedScratchActivity)
       }
-    } else if (archivedProjectActivity.size > 0) {
+      archivedScratchActivity.delete(hostId)
+    } else if (archivedProjectActivity === prevIndex.archivedProjectActivity) {
       archivedProjectActivity = new Map()
     }
   }
@@ -1697,18 +1687,17 @@ function applyIndexChanges(
       invalidateArchivedActivity(next)
     }
     if (!isActivityOrigin(root)) continue
-    const rootArchivedFlipped = next.id === root.id && archivedFlipped
     if (
       prevIndex.activityRoots.has(root.id) ||
-      rootArchivedFlipped ||
+      archivedFlipped ||
       (!root.archivedAt && isActivityActiveNode(next))
     ) {
       checkActivityRoots.add(root.id)
-      if (bucketAffected || rootArchivedFlipped) bucketCheckActivityRoots.add(root.id)
+      if (bucketAffected) bucketCheckActivityRoots.add(root.id)
     }
     if (
       prevIndex.overviewActiveRoots.has(root.id) ||
-      rootArchivedFlipped ||
+      archivedFlipped ||
       (!root.archivedAt && isOverviewActiveNode(next))
     ) {
       checkOverviewRoots.add(root.id)
@@ -1905,7 +1894,8 @@ function applyIndexChanges(
     runningByHost,
     runningByHostKey,
     activeBrowserIds,
-    remotePersisted,
+    remotePersisted: remotePersistedResult.list,
+    remotePersistedIds: remotePersistedResult.ids,
     localHarnessCounts,
     harnessCountsByHost,
     harnessRunningKey,

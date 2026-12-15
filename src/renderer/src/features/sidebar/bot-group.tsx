@@ -1,7 +1,16 @@
 // 侧边栏 Bots 分区：单机视图中独立置于项目列表上方，多机视图中置于每台电脑项目上方。
 // 每条 Bot 为与会话行一致的平铺两行结构，右键与 `...` 菜单完全对齐 ProjectMenuItems 视觉规范。
 
-import { lazy, memo, Suspense, useMemo, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -385,6 +394,15 @@ function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
 
 const EMPTY_BOT_TREES: SessionNode[] = []
 
+function subscribeViewAndSessions(listener: () => void): () => void {
+  const unsubView = useViewStore.subscribe(listener)
+  const unsubSessions = useSessionsStore.subscribe(listener)
+  return () => {
+    unsubView()
+    unsubSessions()
+  }
+}
+
 /** 独立时间叶子组件，避免每 30 秒时钟刷新带动整张 Bot 卡片重渲染。 */
 const BotRowTime = memo(function BotRowTime({
   away,
@@ -422,20 +440,15 @@ const BotRow = memo(function BotRow({
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
-  const currentByView = useViewStore((s) => {
-    if (s.settings.open) return false
-    if (s.main.kind === 'bot' || s.main.kind === 'bot-edit') return s.main.botId === bot.id
-    if (s.main.kind !== 'session') return false
-    const active = useSessionsStore.getState().byId[s.main.sessionId]
-    return active?.origin === 'bot_work' && active.bot?.botId === bot.id
-  })
-  const viewingOwnWork = useSessionsStore((s) => {
+  const getCurrent = useCallback((): boolean => {
     const view = useViewStore.getState()
-    if (view.settings.open || view.main.kind !== 'session') return false
-    const active = s.byId[view.main.sessionId]
+    if (view.settings.open) return false
+    if (view.main.kind === 'bot' || view.main.kind === 'bot-edit') return view.main.botId === bot.id
+    if (view.main.kind !== 'session') return false
+    const active = useSessionsStore.getState().byId[view.main.sessionId]
     return active?.origin === 'bot_work' && active.bot?.botId === bot.id
-  })
-  const current = currentByView || viewingOwnWork
+  }, [bot.id])
+  const current = useSyncExternalStore(subscribeViewAndSessions, getCurrent, getCurrent)
   const viewing = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'bot' && s.main.botId === bot.id,
   )

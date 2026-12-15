@@ -277,6 +277,7 @@ const ComposerTopTray = memo(function ComposerTopTray({
         heldOutside: sess.heldOutside,
         turnStartedAt: sess.turnStartedAt,
         queue: sess.queue,
+        queuePaused: sess.queuePaused,
         pendingInterSession: sess.pendingInterSession,
         computer: showComputer ? (sess.computer ?? null) : null,
       }

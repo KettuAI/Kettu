@@ -29,7 +29,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { useThreadsStore } from '@renderer/stores/threads'
+import { useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { planSteps, replyLine, taskSteps } from './model'
 
@@ -137,6 +137,7 @@ export function HomeTaskPanel({
     resolvedTaskId ? s.summaries[resolvedTaskId] : undefined,
   )
   const taskView = useTasksStore((s) => (resolvedTaskId ? s.views[resolvedTaskId] : undefined))
+  useLiveSessionViewer(subject?.sessionId ?? null)
   const replicaState = useThreadsStore((s) =>
     subject?.sessionId ? s.replicas[subject.sessionId]?.state : undefined,
   )
