@@ -111,6 +111,7 @@ export function StepSentBack({ summary }: { summary: SessionSummary }) {
   return (
     <div className="ks-sent-back px-8 pt-3">
       <div
+        data-thread-column=""
         className="ks-sent-back__card mx-auto w-full max-w-(--thread-column) rounded-xl bg-(--shell-chip) px-3.5 py-2.5 text-control text-(--shell-ink)"
         data-selectable=""
       >

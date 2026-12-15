@@ -134,18 +134,26 @@ export function onThreadWidthDragEnd(listener: () => void): () => void {
   }
 }
 
-/** Applies a live dragged column width directly on cached `.ks-session` elements. */
+/** Selector for column wrappers that read `--thread-column-drag` during live width drags. */
+export const THREAD_COLUMN_PREVIEW_SELECTOR = '.ks-thread__column, [data-thread-column]'
+
+/**
+ * Applies a live dragged column width via the non-inheriting `--thread-column-drag` property on
+ * column wrappers so descendant thread and composer nodes avoid style invalidation.
+ */
 export function previewThreadWidth(targets: readonly HTMLElement[], width: number): void {
   const value = `${Math.round(width)}px`
   for (const el of targets) {
-    el.style.setProperty('--thread-column-set', value)
+    if (el.dataset.threadWidthDragging !== '') el.dataset.threadWidthDragging = ''
+    el.style.setProperty('--thread-column-drag', value)
   }
 }
 
-/** Removes inline drag overrides from `.ks-session` elements once `:root` holds the final width. */
+/** Removes inline drag overrides from column wrappers once `:root` holds the final width. */
 export function clearThreadWidthPreview(targets: readonly HTMLElement[]): void {
   for (const el of targets) {
-    el.style.removeProperty('--thread-column-set')
+    delete el.dataset.threadWidthDragging
+    el.style.removeProperty('--thread-column-drag')
   }
 }
 

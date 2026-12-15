@@ -24,6 +24,7 @@ import {
   resetThreadWidth,
   setThreadWidth,
   stepThreadWidth,
+  THREAD_COLUMN_PREVIEW_SELECTOR,
 } from '@renderer/stores/thread-width'
 import { hasRailRoom } from './outline/rail'
 
@@ -155,11 +156,11 @@ export function WidthGrip({
 }) {
   const { t } = useTranslation('session')
   const preset = useSettingsStore((s) => s.settings.appearance.conversationWidth)
-  // Where a drag started: pointer x, starting bounds, touched `.ks-session` targets, and last width.
+  // Where a drag started: pointer x, starting bounds, touched column targets, and last width.
   const drag = useRef<{
     x: number
     from: Size
-    sessions: Set<HTMLElement>
+    columns: Set<HTMLElement>
     last: number | null
   } | null>(null)
   // Cached vertical track geometry measured on pointer enter/down so pointermove never forces reflow.
@@ -176,7 +177,7 @@ export function WidthGrip({
         if (current.last !== null) {
           setThreadWidth(current.last)
         }
-        clearThreadWidthPreview(Array.from(current.sessions))
+        clearThreadWidthPreview(Array.from(current.columns))
         endThreadWidthDrag()
       }
       onActiveChange?.(false)
@@ -209,8 +210,8 @@ export function WidthGrip({
     if (event.button !== 0) return
     syncGripY(event.currentTarget, event.clientY, true)
     event.currentTarget.setPointerCapture(event.pointerId)
-    const sessions = new Set(document.querySelectorAll<HTMLElement>('.ks-session'))
-    drag.current = { x: event.clientX, from: size, sessions, last: null }
+    const columns = new Set(document.querySelectorAll<HTMLElement>(THREAD_COLUMN_PREVIEW_SELECTOR))
+    drag.current = { x: event.clientX, from: size, columns, last: null }
     beginThreadWidthDrag()
     setDragging(true)
     syncActive(true, keyboardFocused.current)
@@ -219,6 +220,7 @@ export function WidthGrip({
     syncGripY(event.currentTarget, event.clientY, false)
     const current = drag.current
     if (!current) return
+    event.nativeEvent.stopPropagation()
     const next = dragThreadWidth(
       current.from.width,
       current.from.most,
@@ -227,9 +229,11 @@ export function WidthGrip({
     )
     if (next === current.last) return
     current.last = next
-    const sessions = Array.from(document.querySelectorAll<HTMLElement>('.ks-session'))
-    for (const el of sessions) current.sessions.add(el)
-    previewThreadWidth(sessions, next)
+    const columns = Array.from(
+      document.querySelectorAll<HTMLElement>(THREAD_COLUMN_PREVIEW_SELECTOR),
+    )
+    for (const el of columns) current.columns.add(el)
+    previewThreadWidth(columns, next)
     event.currentTarget.setAttribute('aria-valuenow', String(next))
   }
   const up = () => {
@@ -240,7 +244,7 @@ export function WidthGrip({
     if (current.last !== null) {
       setThreadWidth(current.last)
     }
-    clearThreadWidthPreview(Array.from(current.sessions))
+    clearThreadWidthPreview(Array.from(current.columns))
     endThreadWidthDrag()
     setDragging(false)
     syncActive(false, keyboardFocused.current)

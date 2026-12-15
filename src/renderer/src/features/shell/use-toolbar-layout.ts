@@ -10,7 +10,7 @@ import { useWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { useDebugStore } from '@renderer/stores/debug'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
-import { useNarrowWindow } from './narrow'
+import { useNarrowWindow, usePhoneWindow } from './narrow'
 import {
   createShellResizeDeferrer,
   isShellResizing,
@@ -52,6 +52,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const drawer = useViewStore((s) => s.sidebarDrawer)
   const peek = useViewStore((s) => s.sidebarPeek !== null)
   const narrow = useNarrowWindow()
+  const phone = usePhoneWindow()
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
   const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
@@ -70,13 +71,18 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
   // Fold only while the sidebar head is shown beside the left group.
   const active = narrow ? drawer : !collapsed || peek
+  const chromeConfigKey = `${zoom}|${debug ? 1 : 0}|${fullScreen ? 1 : 0}|${narrow ? 1 : 0}|${phone ? 1 : 0}|${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
 
   const widthCacheRef = useRef(new Map<string, number>())
   const chromeRef = useRef<ToolbarChromeMetrics | null>(null)
   const moreWidthRef = useRef<number>(0)
   const previousFoldedRef = useRef<number | null>(null)
   const lastZoomRef = useRef(zoom)
+  const lastNarrowRef = useRef(narrow)
   const lastConfigKeyRef = useRef(`${leftKey}|${rightKey}|${showHistory ? 1 : 0}`)
+  const lastChromeConfigKeyRef = useRef(chromeConfigKey)
+  const lastSideInlineSizeRef = useRef<number>(0)
+  const unfoldedToolsWidthRef = useRef<number>(0)
   const unfoldedForKeyRef = useRef<string | null>(null)
   const measureRef = useRef<(source: MeasureSource, sideInlineSize?: number) => void>(() => {})
   const resizeDeferRef = useRef<ShellResizeDeferrer | null>(null)
@@ -89,16 +95,28 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       chromeRef.current = null
       moreWidthRef.current = 0
       previousFoldedRef.current = null
+      lastSideInlineSizeRef.current = 0
+      unfoldedToolsWidthRef.current = 0
       unfoldedForKeyRef.current = null
+    }
+    if (lastNarrowRef.current !== narrow) {
+      lastNarrowRef.current = narrow
+      lastSideInlineSizeRef.current = 0
     }
     const configKey = `${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
     if (lastConfigKeyRef.current !== configKey) {
       lastConfigKeyRef.current = configKey
       chromeRef.current = null
       previousFoldedRef.current = null
+      unfoldedToolsWidthRef.current = 0
       unfoldedForKeyRef.current = null
     }
-  }, [zoom, leftKey, rightKey, showHistory])
+    if (lastChromeConfigKeyRef.current !== chromeConfigKey) {
+      lastChromeConfigKeyRef.current = chromeConfigKey
+      chromeRef.current = null
+      unfoldedToolsWidthRef.current = 0
+    }
+  }, [zoom, narrow, leftKey, rightKey, showHistory, chromeConfigKey])
 
   useLayoutEffect(() => {
     const root = frame.current
@@ -126,8 +144,6 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       })
     }
 
-    chromeRef.current = null
-
     const measure = (source: MeasureSource, sideInlineSize?: number): void => {
       if (source !== 'tools') cancelDeferredFold()
       const resizing = isShellResizing(app)
@@ -137,29 +153,81 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
       const cache = widthCacheRef.current
       const store = useToolbarStore.getState()
 
-      // Track the expanded/peeking sidebar width for the Settings live preview; defer store writes
-      // during active edge drags so non-threshold frames avoid layout reads and Zustand updates.
-      const measuredSideWidth = sideInlineSize ?? side.getBoundingClientRect().width
-      if (!resizing) {
-        const roundedSideWidth = Math.round(measuredSideWidth)
-        if (active && roundedSideWidth >= SIDEBAR_WIDTH_MIN) {
-          if (store.sidebarWidth !== roundedSideWidth) {
-            useToolbarStore.setState({ sidebarWidth: roundedSideWidth })
+      // While collapsed, never fold and skip reading sidebar/head/item geometry; reuse the cached
+      // unfolded corner-tools width whenever chrome config is warm.
+      if (!active) {
+        if (store.folded.length > 0) {
+          if (source === 'tools') {
+            scheduleDeferredFold()
+            return
+          }
+          previousFoldedRef.current = 0
+          useToolbarStore.setState({ folded: [] })
+          return
+        }
+        previousFoldedRef.current = 0
+        if (!resizing) {
+          const cachedToolsWidth =
+            source !== 'tools'
+              ? chromeRef.current && chromeRef.current.toolsWidth > 0
+                ? chromeRef.current.toolsWidth
+                : unfoldedToolsWidthRef.current
+              : 0
+          const toolsWidth =
+            cachedToolsWidth > 0 ? cachedToolsWidth : tools.getBoundingClientRect().width
+          if (toolsWidth > 0) {
+            unfoldedToolsWidthRef.current = toolsWidth
+            if (chromeRef.current && chromeRef.current.toolsWidth !== toolsWidth) {
+              chromeRef.current = { ...chromeRef.current, toolsWidth }
+            }
+            const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
+            const nextWidth = Math.ceil(toolsWidth) + trailing
+            if (store.cornerControlsWidth !== nextWidth) {
+              useToolbarStore.setState({ cornerControlsWidth: nextWidth })
+            }
           }
         }
+        return
+      }
+
+      if (source === 'side' && sideInlineSize !== undefined && sideInlineSize > 0) {
+        lastSideInlineSizeRef.current = sideInlineSize
       }
 
       const missingMeasured =
         leftIds.some((id) => !cache.has(`left:${id}`)) ||
         rightIds.some((id) => !cache.has(`right:${id}`))
 
-      // Reuse cached button/style measurements when only the sidebar width changed.
+      // Reuse cached button/style measurements when chrome config is unchanged (sidebar edge drags
+      // and collapse/expand toggles).
       const canReuseChrome =
-        source === 'side' &&
-        active &&
+        (source === 'side' || source === 'layout') &&
         chromeRef.current !== null &&
         !missingMeasured &&
         moreWidthRef.current > 0
+
+      let measuredSideWidth: number
+      if (sideInlineSize !== undefined) {
+        measuredSideWidth = sideInlineSize
+      } else if (source === 'layout' && canReuseChrome && lastSideInlineSizeRef.current > 0) {
+        measuredSideWidth = lastSideInlineSizeRef.current
+      } else {
+        measuredSideWidth = side.getBoundingClientRect().width
+        if (measuredSideWidth > 0) {
+          lastSideInlineSizeRef.current = measuredSideWidth
+        }
+      }
+
+      // Track the expanded/peeking sidebar width for the Settings live preview; defer store writes
+      // during active edge drags so non-threshold frames avoid layout reads and Zustand updates.
+      if (!resizing) {
+        const roundedSideWidth = Math.round(measuredSideWidth)
+        if (roundedSideWidth >= SIDEBAR_WIDTH_MIN) {
+          if (store.sidebarWidth !== roundedSideWidth) {
+            useToolbarStore.setState({ sidebarWidth: roundedSideWidth })
+          }
+        }
+      }
 
       let chrome = canReuseChrome ? chromeRef.current : null
 
@@ -199,28 +267,6 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
         const toolsRect = tools.getBoundingClientRect()
 
-        // While collapsed, never fold and keep cornerControlsWidth synced to the real left group.
-        if (!active) {
-          if (store.folded.length > 0) {
-            if (source === 'tools') {
-              scheduleDeferredFold()
-              return
-            }
-            previousFoldedRef.current = 0
-            useToolbarStore.setState({ folded: [] })
-            return
-          }
-          previousFoldedRef.current = 0
-          if (!resizing && toolsRect.width > 0) {
-            const trailing = isWeb && window.innerWidth < 720 ? 10 : 16
-            const nextWidth = Math.ceil(toolsRect.width) + trailing
-            if (store.cornerControlsWidth !== nextWidth) {
-              useToolbarStore.setState({ cornerControlsWidth: nextWidth })
-            }
-          }
-          return
-        }
-
         // If a newly enabled or moved button has never been measured on its current side, briefly
         // unfold once for this configuration so this layout pass reads its true width before paint.
         const configKey = `${leftKey}|${rightKey}|${showHistory ? 1 : 0}|${zoom}`
@@ -245,6 +291,11 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
         const headPadRight = head ? parseFloat(getComputedStyle(head).paddingRight) || 0 : 0
         const rightGap = acts ? parseFloat(getComputedStyle(acts).columnGap) || 0 : 0
         const toolsLeft = toolsRect.left - app.getBoundingClientRect().left
+        const hasFoldedLeft = leftIds.some((id) => store.folded.includes(id))
+        const unfoldedToolsWidth = hasFoldedLeft ? unfoldedToolsWidthRef.current : toolsRect.width
+        if (!hasFoldedLeft && toolsRect.width > 0) {
+          unfoldedToolsWidthRef.current = toolsRect.width
+        }
 
         chrome = {
           fixedLeftWidth,
@@ -252,7 +303,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
           headPadRight,
           rightGap,
           toolsLeft,
-          toolsWidth: toolsRect.width,
+          toolsWidth: unfoldedToolsWidth,
         }
         chromeRef.current = chrome
       }
@@ -314,7 +365,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
     measureRef.current = measure
     measure('layout')
-  }, [frame, active, zoom, debug, fullScreen, leftKey, rightKey, showHistory, hasFolded])
+  }, [frame, active, chromeConfigKey, zoom, leftKey, rightKey, showHistory, hasFolded])
 
   // Keep observers alive across fold and config updates: re-observing .ui-as-side during its own
   // ResizeObserver callback queues an initial notification at the same depth, tripping a loop error.

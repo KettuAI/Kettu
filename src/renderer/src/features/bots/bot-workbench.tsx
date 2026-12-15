@@ -2577,7 +2577,10 @@ export function BotEmptyComposer({
         </div>
         <div className="flex max-h-full min-h-0 shrink flex-col" style={{ paddingRight: gutter }}>
           <div className="flex min-h-0 flex-col px-8 pb-6">
-            <div className="kbw-chat-dock mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col">
+            <div
+              data-thread-column=""
+              className="kbw-chat-dock mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col"
+            >
               {composer}
             </div>
           </div>
