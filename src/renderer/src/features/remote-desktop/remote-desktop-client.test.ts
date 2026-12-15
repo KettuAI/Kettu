@@ -14,9 +14,15 @@ import {
   disconnectAllRemoteDesktopSessions,
   disconnectRemoteDesktopSession,
   getReenterableRemoteDesktopSession,
+  reconcileRemoteDesktopModifiers,
+  releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
   resetRemoteDesktopSessionsForTest,
+  selectRemoteDesktopDisplay,
+  sendRemoteDesktopKeyEvent,
+  setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
+  toggleRemoteDesktopReadOnly,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
 } from '@renderer/stores/remote-desktop-sessions'
@@ -1048,6 +1054,192 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     // Detaching the active full viewer sink pauses normally.
     detachRemoteDesktopViewer('host-agent', null, fullViewerSink)
     expect(useRemoteDesktopSessionsStore.getState().byKey['host-agent']?.phase).toBe('paused')
+  })
+
+  it('tracks viewer keys and emits key-ups plus input.releaseAll on blur, visibility hide, display switch, mode switch, and disconnect', async () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    attachRemoteDesktopViewer('host-win', 'Win11 PC', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'v-win',
+        mode: 'control',
+        codec: 'h264',
+        hardware: true,
+        width: 1920,
+        height: 1080,
+        displays: [],
+        activeDisplayIndex: 0,
+      },
+    })
+
+    const baseKey = {
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+    }
+
+    // 1. Uncaptured standalone ControlLeft / MetaLeft never send key-down to the host.
+    fake.sent.length = 0
+    expect(
+      sendRemoteDesktopKeyEvent(
+        'host-win',
+        'down',
+        { ...baseKey, code: 'ControlLeft', ctrlKey: true },
+        { captureShortcuts: false },
+      ),
+    ).toBe(false)
+    expect(
+      sendRemoteDesktopKeyEvent(
+        'host-win',
+        'down',
+        { ...baseKey, code: 'MetaLeft', metaKey: true },
+        { captureShortcuts: false },
+      ),
+    ).toBe(false)
+    expect(fake.sent).toEqual([])
+
+    // 2. Captured MetaLeft + ShiftLeft -> explicit blur/capture-toggle release emits key-ups in
+    // reverse order followed by input.releaseAll.
+    expect(
+      sendRemoteDesktopKeyEvent(
+        'host-win',
+        'down',
+        { ...baseKey, code: 'MetaLeft', metaKey: true },
+        { captureShortcuts: true },
+      ),
+    ).toBe(true)
+    expect(
+      sendRemoteDesktopKeyEvent(
+        'host-win',
+        'down',
+        { ...baseKey, code: 'ShiftLeft', metaKey: true, shiftKey: true },
+        { captureShortcuts: true },
+      ),
+    ).toBe(true)
+    fake.sent.length = 0
+    releaseRemoteDesktopInputs('host-win')
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: [] } },
+      { type: 'input', event: { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] } },
+      { type: 'input.releaseAll' },
+    ])
+
+    // 3. Pointer modifier reconciliation heals a missed modifier keyup on click.
+    sendRemoteDesktopKeyEvent(
+      'host-win',
+      'down',
+      { ...baseKey, code: 'AltLeft', altKey: true },
+      { captureShortcuts: true },
+    )
+    fake.sent.length = 0
+    reconcileRemoteDesktopModifiers('host-win', baseKey)
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'AltLeft', action: 'up', modifiers: [] } },
+    ])
+
+    // 4. Document hidden releases tracked keys + input.releaseAll before video.pause(true).
+    sendRemoteDesktopKeyEvent(
+      'host-win',
+      'down',
+      { ...baseKey, code: 'ShiftLeft', shiftKey: true },
+      { captureShortcuts: false },
+    )
+    fake.sent.length = 0
+    setRemoteDesktopDocumentHidden('host-win', true)
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: [] } },
+      { type: 'input.releaseAll' },
+      { type: 'video.pause', paused: true },
+    ])
+    setRemoteDesktopDocumentHidden('host-win', false)
+
+    // 5. Display switch releases held keys before session.selectDisplay.
+    sendRemoteDesktopKeyEvent(
+      'host-win',
+      'down',
+      { ...baseKey, code: 'KeyD' },
+      { captureShortcuts: false },
+    )
+    fake.sent.length = 0
+    await selectRemoteDesktopDisplay('host-win', 1)
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'KeyD', action: 'up', modifiers: [] } },
+      { type: 'input.releaseAll' },
+      { type: 'session.selectDisplay', displayIndex: 1 },
+    ])
+
+    // 6. Switching to read-only ('view') releases held keys before session.setMode('view'), and
+    // once in 'view' mode releaseRemoteDesktopInputs is a silent no-op.
+    sendRemoteDesktopKeyEvent(
+      'host-win',
+      'down',
+      { ...baseKey, code: 'KeyA' },
+      { captureShortcuts: false },
+    )
+    fake.sent.length = 0
+    await toggleRemoteDesktopReadOnly('host-win')
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+      { type: 'input.releaseAll' },
+      { type: 'session.setMode', mode: 'view' },
+    ])
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'mode.changed',
+        viewerId: 'v-win',
+        mode: 'view',
+        activeController: null,
+      },
+    })
+    fake.sent.length = 0
+    releaseRemoteDesktopInputs('host-win')
+    expect(fake.sent).toEqual([])
+
+    // 7. Re-enter control mode and verify disconnect releases held keys + input.releaseAll before close.
+    await setRemoteDesktopMode('host-win', 'control')
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'mode.changed',
+        viewerId: 'v-win',
+        mode: 'control',
+        activeController: {
+          viewerId: 'v-win',
+          deviceId: 'local',
+          deviceName: 'Mac',
+          via: 'direct',
+        },
+      },
+    })
+    sendRemoteDesktopKeyEvent(
+      'host-win',
+      'down',
+      { ...baseKey, code: 'ControlLeft', ctrlKey: true },
+      { captureShortcuts: true },
+    )
+    fake.sent.length = 0
+    disconnectRemoteDesktopSession('host-win', 'user')
+    expect(fake.sent).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'ControlLeft', action: 'up', modifiers: [] } },
+      { type: 'input.releaseAll' },
+    ])
+    expect(fake.isClosed()).toBe(true)
   })
 })
 

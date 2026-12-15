@@ -2353,6 +2353,242 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     await h.service.dispose()
   })
 
+  it('forwards input.releaseAll to >= 1.1.1 plugins on Data Lane & RPC, blocks read-only viewers, and degrades safely on <= 1.1.0 plugins', async () => {
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const device: PairedDevice = {
+      id: 'device-release-ctrl',
+      publicKey: 'pub-release-ctrl',
+      name: 'MacBook Pro',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: 'MacBookPro',
+      addedAt: 0,
+      lastConnectedAt: 0,
+      account: null,
+    }
+    const readOnlyDevice: PairedDevice = {
+      ...device,
+      id: 'device-release-view',
+      publicKey: 'pub-release-view',
+      name: 'iPad Viewer',
+    }
+
+    const createMockStream = (id: number, target: LaneTarget) => {
+      const dataListeners = new Set<(chunk: Uint8Array) => void>()
+      const closeListeners = new Set<() => void>()
+      const stream: MuxStream = {
+        id,
+        target,
+        sendCredit: 262_144,
+        receiveWindow: 262_144,
+        localEnded: false,
+        remoteEnded: false,
+        closed: false,
+        done: Promise.resolve(),
+        write: async () => {},
+        end: async () => {},
+        cancel: async () => {
+          ;(stream as { closed: boolean }).closed = true
+          for (const l of [...closeListeners]) l()
+        },
+        consume: () => {},
+        grantCredit: () => {},
+        onData: (l) => {
+          dataListeners.add(l)
+          return () => dataListeners.delete(l)
+        },
+        onEnd: () => () => {},
+        onClose: (l) => {
+          closeListeners.add(l)
+          return () => closeListeners.delete(l)
+        },
+      }
+      return {
+        stream,
+        pushInbound(bytes: Uint8Array) {
+          for (const l of [...dataListeners]) l(bytes)
+        },
+      }
+    }
+
+    // 1. Plugin >= 1.1.1: Data Lane `input.releaseAll` and RPC `remoteDesktop.releaseAll` forward
+    // `{ type: 'input.releaseAll' }` for active controllers and drop calls from read-only viewers.
+    const modernBridge = new MockPluginBridge()
+    modernBridge.state.version = '1.1.1'
+    const modernService = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: '/fake/bin',
+        version: '1.1.1',
+      }),
+      bridge: modernBridge,
+    })
+    const router = new DataLaneRouter()
+    const unregister = modernService.registerDataLane(router)
+    const ctrlTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+    }
+
+    const ctrlStream = createMockStream(1, ctrlTarget)
+    await router.dispatch({
+      streamId: 1,
+      device,
+      via: 'direct',
+      acceptVia: 'direct',
+      viaMainRelay: false,
+      viaOfficialRelay: false,
+      target: ctrlTarget,
+      meta: { viewerId: 'rd_ctrl_modern', mode: 'control', codec: 'h264' },
+      initWindow: 262_144,
+      accept: () => ctrlStream.stream,
+      reject: (err) => {
+        throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+      },
+    })
+
+    const viewStream = createMockStream(2, ctrlTarget)
+    await router.dispatch({
+      streamId: 2,
+      device: readOnlyDevice,
+      via: 'direct',
+      acceptVia: 'direct',
+      viaMainRelay: false,
+      viaOfficialRelay: false,
+      target: ctrlTarget,
+      meta: { viewerId: 'rd_view_modern', mode: 'view', codec: 'h264' },
+      initWindow: 262_144,
+      accept: () => viewStream.stream,
+      reject: (err) => {
+        throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+      },
+    })
+    await new Promise((r) => setTimeout(r, 15))
+
+    const ctrlHandle = modernBridge.viewerHandles.get('rd_ctrl_modern')!
+    const viewHandle = modernBridge.viewerHandles.get('rd_view_modern')!
+
+    // Read-only viewer cannot trigger input.releaseAll.
+    viewStream.pushInbound(encodeRemoteDesktopControlMessage({ type: 'input.releaseAll' }))
+    // Active controller forwards input.releaseAll to the >= 1.1.1 plugin.
+    ctrlStream.pushInbound(encodeRemoteDesktopControlMessage({ type: 'input.releaseAll' }))
+    await new Promise((r) => setTimeout(r, 15))
+
+    expect(viewHandle.sentControls.some((c) => c.type === 'input.releaseAll')).toBe(false)
+    expect(ctrlHandle.sentControls).toContainEqual({ type: 'input.releaseAll' })
+
+    // Local RPC `remoteDesktop.releaseAll` also forwards on >= 1.1.1 and enforces ownership.
+    const localPort = createMemoryPortPair()
+    modernService.connectLocalPort(localPort.host)
+    const opened = (await localPort.rpc('remoteDesktop.open', {
+      mode: 'control',
+      takeOver: true,
+    })) as { viewerId: string }
+    const localHandle = modernBridge.viewerHandles.get(opened.viewerId)!
+    await localPort.rpc('remoteDesktop.releaseAll', { viewerId: opened.viewerId })
+    expect(localHandle.sentControls).toContainEqual({ type: 'input.releaseAll' })
+
+    unregister()
+    await modernService.dispose()
+
+    // 2. Legacy plugin (1.1.0): NEVER sends unknown `input.releaseAll` over `rd/control`
+    // (which would cancel the stream on <= 1.1.0), and instead synthesizes key-ups for any
+    // host-tracked pressed keys on releaseAll and mode switch / disconnect.
+    const legacyBridge = new MockPluginBridge()
+    legacyBridge.state.version = '1.1.0'
+    const legacyService = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: '/fake/bin',
+        version: '1.1.0',
+      }),
+      bridge: legacyBridge,
+    })
+    const legacyRouter = new DataLaneRouter()
+    const unregisterLegacy = legacyService.registerDataLane(legacyRouter)
+
+    const legacyCtrl = createMockStream(10, ctrlTarget)
+    await legacyRouter.dispatch({
+      streamId: 10,
+      device,
+      via: 'direct',
+      acceptVia: 'direct',
+      viaMainRelay: false,
+      viaOfficialRelay: false,
+      target: ctrlTarget,
+      meta: { viewerId: 'rd_ctrl_legacy', mode: 'control', codec: 'h264' },
+      initWindow: 262_144,
+      accept: () => legacyCtrl.stream,
+      reject: (err) => {
+        throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+      },
+    })
+    await new Promise((r) => setTimeout(r, 15))
+
+    const legacyHandle = legacyBridge.viewerHandles.get('rd_ctrl_legacy')!
+    legacyCtrl.pushInbound(
+      encodeRemoteDesktopControlMessage({
+        type: 'input',
+        event: { kind: 'key', code: 'ShiftLeft', action: 'down', modifiers: ['shift'] },
+      }),
+    )
+    legacyCtrl.pushInbound(
+      encodeRemoteDesktopControlMessage({
+        type: 'input',
+        event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: ['shift'] },
+      }),
+    )
+    legacyCtrl.pushInbound(encodeRemoteDesktopControlMessage({ type: 'input.releaseAll' }))
+    await new Promise((r) => setTimeout(r, 15))
+
+    expect(legacyHandle.sentControls.some((c) => c.type === 'input.releaseAll')).toBe(false)
+    const releaseUps = legacyHandle.sentControls.filter(
+      (c) => c.type === 'input' && c.event.kind === 'key' && c.event.action === 'up',
+    )
+    expect(releaseUps).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+      { type: 'input', event: { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: [] } },
+    ])
+
+    // Abrupt mode switch to 'view' on a legacy plugin also flushes remaining pressed keys first.
+    legacyCtrl.pushInbound(
+      encodeRemoteDesktopControlMessage({
+        type: 'input',
+        event: { kind: 'key', code: 'ControlLeft', action: 'down', modifiers: ['ctrl'] },
+      }),
+    )
+    legacyCtrl.pushInbound(
+      encodeRemoteDesktopControlMessage({ type: 'session.setMode', mode: 'view' }),
+    )
+    await new Promise((r) => setTimeout(r, 15))
+
+    const ctrlUpIdx = legacyHandle.sentControls.findIndex(
+      (c) =>
+        c.type === 'input' &&
+        c.event.kind === 'key' &&
+        c.event.code === 'ControlLeft' &&
+        c.event.action === 'up',
+    )
+    const viewModeIdx = legacyHandle.sentControls.findIndex(
+      (c) => c.type === 'session.setMode' && c.mode === 'view',
+    )
+    expect(ctrlUpIdx).toBeGreaterThan(-1)
+    expect(viewModeIdx).toBeGreaterThan(ctrlUpIdx)
+    expect(legacyHandle.sentControls.some((c) => c.type === 'input.releaseAll')).toBe(false)
+
+    unregisterLegacy()
+    await legacyService.dispose()
+  })
+
   it('auto-releases idle Agent vision sessions without locking the screen (#5904)', async () => {
     vi.useFakeTimers()
     try {
