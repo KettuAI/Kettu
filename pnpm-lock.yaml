@@ -29,6 +29,9 @@ patchedDependencies:
   pdfjs-dist@6.5.438:
     hash: f7ce568938b32a1b61bc4d1d258cbeb610155f29c89037e920bcd530cafbb2fa
     path: patches/pdfjs-dist@6.5.438.patch
+  react-resizable-panels@4.14.7:
+    hash: a9da5a210d9876d2244044840ee3c269a9825707ca0fa7fdbc54d2ffbff57c7d
+    path: patches/react-resizable-panels@4.14.7.patch
   streamdown@2.7.1:
     hash: 9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd
     path: patches/streamdown@2.7.1.patch
@@ -337,7 +340,7 @@ importers:
         version: 17.1.0(i18next@26.5.4(typescript@6.0.3))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
       react-resizable-panels:
         specifier: ^4.14.7
-        version: 4.14.7(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 4.14.7(patch_hash=a9da5a210d9876d2244044840ee3c269a9825707ca0fa7fdbc54d2ffbff57c7d)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       remark-breaks:
         specifier: 4.0.0
         version: 4.0.0
@@ -12721,7 +12724,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
 
-  react-resizable-panels@4.14.7(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  react-resizable-panels@4.14.7(patch_hash=a9da5a210d9876d2244044840ee3c269a9825707ca0fa7fdbc54d2ffbff57c7d)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)

@@ -131,6 +131,9 @@ export function ResizeGrip({ editor }: { editor: RefObject<ComposerEditorHandle 
       data-dragging={dragging || undefined}
       // Not a press on the writing area, which would put the caret in the text.
       data-composer-own=""
+      onMouseDown={(event) => {
+        if (event.button === 0) event.preventDefault()
+      }}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}

@@ -65,7 +65,9 @@ function useAsk(): { label: string; agentId: AgentId | null; hostId: string | nu
 function isDraggingResizeHandle(element: Element | null): boolean {
   return (
     isShellResizing(element) ||
-    document.querySelector('[data-slot="resizable-handle"][data-separator="active"]') !== null
+    document.querySelector(
+      '[data-slot="resizable-handle"]:is([data-separator="active"], [data-dragging])',
+    ) !== null
   )
 }
 
@@ -133,34 +135,54 @@ export function TerminalView({
     let timer: ReturnType<typeof setTimeout> | undefined
     let waitingPointerUp = false
 
-    const fitAfterDrag = () => {
+    const clearPointerWait = () => {
+      if (!waitingPointerUp) return
       waitingPointerUp = false
+      window.removeEventListener('pointerup', fitAfterDrag)
+      window.removeEventListener('pointercancel', fitAfterDrag)
+      window.removeEventListener('lostpointercapture', fitAfterDrag)
+      window.removeEventListener('blur', fitAfterDrag)
+    }
+
+    const fitAfterDrag = () => {
+      clearPointerWait()
       clearTimeout(timer)
       fitNow(instance)
+    }
+
+    const scheduleFallbackWhileDragging = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (isDraggingResizeHandle(el)) {
+          scheduleFallbackWhileDragging()
+          return
+        }
+        fitAfterDrag()
+      }, 180)
     }
 
     const shellResizeDefer = createShellResizeDeferrer(el, fitAfterDrag)
 
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
-      if (shellResizeDefer.defer()) return
-      const dragging = isDraggingResizeHandle(el)
-      if (dragging && !waitingPointerUp) {
-        waitingPointerUp = true
-        window.addEventListener('pointerup', fitAfterDrag, { once: true })
-        window.addEventListener('pointercancel', fitAfterDrag, { once: true })
+      if (shellResizeDefer.defer()) {
+        clearPointerWait()
+        return
       }
-      timer = setTimeout(
-        () => {
-          if (waitingPointerUp) {
-            waitingPointerUp = false
-            window.removeEventListener('pointerup', fitAfterDrag)
-            window.removeEventListener('pointercancel', fitAfterDrag)
-          }
-          fitNow(instance)
-        },
-        dragging ? 180 : 50,
-      )
+      if (isDraggingResizeHandle(el)) {
+        if (!waitingPointerUp) {
+          waitingPointerUp = true
+          window.addEventListener('pointerup', fitAfterDrag)
+          window.addEventListener('pointercancel', fitAfterDrag)
+          window.addEventListener('lostpointercapture', fitAfterDrag)
+          window.addEventListener('blur', fitAfterDrag)
+        }
+        scheduleFallbackWhileDragging()
+        return
+      }
+      timer = setTimeout(() => {
+        fitNow(instance)
+      }, 50)
     })
     observer.observe(el)
     // The side panel marks its glide while it opens or closes, and no fit happens until it ends.
@@ -171,10 +193,7 @@ export function TerminalView({
     return () => {
       clearTimeout(timer)
       shellResizeDefer.dispose()
-      if (waitingPointerUp) {
-        window.removeEventListener('pointerup', fitAfterDrag)
-        window.removeEventListener('pointercancel', fitAfterDrag)
-      }
+      clearPointerWait()
       observer.disconnect()
       glide.disconnect()
     }
