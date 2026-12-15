@@ -90,6 +90,7 @@ export function createAgentsStore(
   request: HostRequest,
   options?: { onStatuses?: (statuses: AgentStatus[]) => void },
 ): AgentsStoreHook {
+  const cancellingTasks = new Map<HarnessId, Promise<void>>()
   const store: AgentsStoreHook = create<AgentsStore>()((set, get) => ({
     byId: {},
     order: [],
@@ -176,7 +177,9 @@ export function createAgentsStore(
       const done = await taskRequest(store, agentId, 'update', () =>
         request('agents.updateCli', { agentId }),
       )
-      if (done && !get().byId[agentId]?.task) {
+      // The request also resolves when cancelled; then the CLI update is still on offer.
+      const status = get().byId[agentId]
+      if (done && status && !status.task && !status.cli?.update) {
         set((state) => ({ updated: { ...state.updated, [agentId]: true } }))
       }
     },
@@ -187,9 +190,28 @@ export function createAgentsStore(
     },
     async cancelTask(agentId) {
       set((state) => ({ taskErrors: without(state.taskErrors, agentId) }))
-      await request('agents.cancelTask', { agentId }).catch((e: unknown) =>
-        console.warn(`Could not cancel the task: ${errorMessage(e)}`),
-      )
+      const harness = harnessOf(agentId)
+      const existing = cancellingTasks.get(harness)
+      if (existing) {
+        await existing
+        return
+      }
+      let call: Promise<void>
+      try {
+        call = request('agents.cancelTask', { agentId })
+      } catch (e: unknown) {
+        console.warn(`Could not cancel the task: ${errorMessage(e)}`)
+        return
+      }
+      const pending = call
+        .catch((e: unknown) => {
+          console.warn(`Could not cancel the task: ${errorMessage(e)}`)
+        })
+        .finally(() => {
+          if (cancellingTasks.get(harness) === pending) cancellingTasks.delete(harness)
+        })
+      cancellingTasks.set(harness, pending)
+      await pending
     },
   }))
   return store

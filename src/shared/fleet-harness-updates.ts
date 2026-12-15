@@ -4,7 +4,7 @@
 import type { AgentStatus, AgentTask } from './agent-host'
 import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import type { Platform } from './platform'
-import { harnessOf, type AgentId, type HarnessId } from './thread'
+import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
 import type { FleetNodeSnapshot, FleetOverallPhase, FleetSummary } from './fleet-updates'
 
 export const FLEET_HARNESS_SELF_KEY = '__self__'
@@ -1224,4 +1224,85 @@ export function isTargetHarness(
   agentId: AgentId,
 ): boolean {
   return target.hostId === hostId && harnessOf(target.agentId) === harnessOf(agentId)
+}
+
+export interface CancellableHarnessHostInput {
+  hostId: string | null
+  online: boolean
+  statuses: readonly AgentStatus[]
+}
+
+export interface CollectCancellableHarnessTargetsInput {
+  installing: readonly string[]
+  hosts: readonly CancellableHarnessHostInput[]
+  hostId?: string | null
+}
+
+/**
+ * Collects all harness update targets that should receive `agents.cancelTask` when stopping
+ * updates (for one host when `hostId` is given, or across local and all online remote hosts).
+ * Combines tracked `installing` keys with any running `update` task reported on local or online
+ * remote hosts, deduplicated per `(hostId, harnessId)` while preferring default agents.
+ */
+export function collectCancellableHarnessTargets(
+  input: CollectCancellableHarnessTargetsInput,
+): FleetHarnessTarget[] {
+  const hostFilter = input.hostId
+  const onlineByHost = new Map<string, boolean>()
+  const uniqueHosts: CancellableHarnessHostInput[] = []
+  for (const host of input.hosts) {
+    const hKey = fleetHarnessHostKey(host.hostId)
+    if (onlineByHost.has(hKey)) continue
+    onlineByHost.set(hKey, host.hostId === null ? true : host.online)
+    uniqueHosts.push(host)
+  }
+
+  const indexByHarnessKey = new Map<string, number>()
+  const preferredByHarnessKey = new Map<string, boolean>()
+  const targets: FleetHarnessTarget[] = []
+
+  const add = (
+    hostId: string | null,
+    agentId: AgentId,
+    harnessId: HarnessId,
+    isDefault: boolean,
+  ): void => {
+    if (hostFilter !== undefined && hostId !== hostFilter) return
+    if (hostId !== null && onlineByHost.get(fleetHarnessHostKey(hostId)) === false) return
+    const dedupeKey = fleetHarnessKey(hostId, harnessId)
+    const existingIndex = indexByHarnessKey.get(dedupeKey)
+    if (existingIndex === undefined) {
+      indexByHarnessKey.set(dedupeKey, targets.length)
+      preferredByHarnessKey.set(dedupeKey, isDefault)
+      targets.push({ hostId, agentId })
+      return
+    }
+    if (isDefault && !preferredByHarnessKey.get(dedupeKey)) {
+      preferredByHarnessKey.set(dedupeKey, true)
+      targets[existingIndex] = { hostId, agentId }
+    }
+  }
+
+  for (const key of input.installing) {
+    const parsed = parseFleetHarnessKey(key)
+    if (!parsed) continue
+    add(parsed.hostId, parsed.agentId, harnessOf(parsed.agentId), isDefaultAgent(parsed.agentId))
+  }
+
+  for (const host of uniqueHosts) {
+    if (hostFilter !== undefined && host.hostId !== hostFilter) continue
+    if (host.hostId !== null && !host.online) continue
+    for (const status of host.statuses) {
+      if (status.task?.kind === 'update' && status.task.state === 'running') {
+        add(
+          host.hostId,
+          status.id,
+          status.harnessId ?? harnessOf(status.id),
+          status.isDefault || isDefaultAgent(status.id),
+        )
+      }
+    }
+  }
+
+  return targets
 }
