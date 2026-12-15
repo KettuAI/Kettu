@@ -53,6 +53,9 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
 
   let current: Element | null = null
   let shown = false
+  let lastPointing = false
+  let lastCovered = false
+  let dirty = true
   let pointer: { x: number; y: number } | null = null
   let frame = 0
 
@@ -72,6 +75,9 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
       mark(null, pointing, false)
       resetGlideFillBox(fill)
       shown = false
+      lastPointing = pointing
+      lastCovered = false
+      dirty = false
       if (!pointer && !options.rest) observer.disconnect()
       return
     }
@@ -91,6 +97,9 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     fill.style.borderRadius = getComputedStyle(target).borderRadius
     fill.style.opacity = covered ? '1' : '0'
     shown = true
+    lastPointing = pointing
+    lastCovered = covered
+    dirty = false
   }
 
   const atPointer = () => {
@@ -110,6 +119,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   }
 
   const resync = () => {
+    dirty = true
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
       if (pointer) atPointer()
@@ -118,6 +128,14 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     })
   }
   const observer = new MutationObserver(resync)
+  const resizeObserver =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          dirty = true
+          if (current?.isConnected || pointer) resync()
+        })
+      : null
+  resizeObserver?.observe(container)
 
   const onMove = (event: PointerEvent) => {
     if (event.pointerType === 'touch') return
@@ -132,17 +150,31 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     const target = hit && container.contains(hit) ? hit : event.target
     const row = options.resolve(target)
     if (row !== undefined) {
-      place(row ?? options.rest?.() ?? null, row !== null)
+      const nextTarget = row ?? options.rest?.() ?? null
+      const nextPointing = row !== null
+      if (
+        !dirty &&
+        nextTarget === current &&
+        nextPointing === lastPointing &&
+        (nextTarget === null
+          ? !shown
+          : shown && nextTarget.isConnected && !options.ownsFill?.(nextTarget) === lastCovered)
+      ) {
+        return
+      }
+      place(nextTarget, nextPointing)
     } else if (current && !current.isConnected) {
       place(options.rest?.() ?? null, false)
     }
   }
   const onLeave = () => {
     pointer = null
+    dirty = true
     if (!options.rest) observer.disconnect()
     place(options.rest?.() ?? null, false)
   }
   const onScroll = () => {
+    dirty = true
     if (pointer) resync()
   }
   const onFocus = (event: FocusEvent) => {
@@ -150,6 +182,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     const row = options.resolve(event.target)
     // A menu focuses its chosen row as it opens, which is not someone pointing yet.
     if (row) {
+      dirty = true
       observer.observe(container, WATCH)
       place(row, row !== options.rest?.())
     }
@@ -158,6 +191,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     if (pointer) return
     const next = event.relatedTarget
     if (next instanceof Node && container.contains(next)) return
+    dirty = true
     place(options.rest?.() ?? null, false)
   }
 
@@ -180,6 +214,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   return () => {
     cancelAnimationFrame(frame)
     observer.disconnect()
+    resizeObserver?.disconnect()
     container.removeEventListener('pointermove', onMove)
     container.removeEventListener('pointerleave', onLeave)
     container.removeEventListener('scroll', onScroll, { capture: true })

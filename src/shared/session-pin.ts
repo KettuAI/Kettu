@@ -42,6 +42,19 @@ export interface SortableSidebarRow {
   title: string
 }
 
+const nameCollators = new Map<string, Intl.Collator>()
+
+function nameCollatorFor(locale: string | undefined): Intl.Collator {
+  const key = locale ?? ''
+  let collator = nameCollators.get(key)
+  if (!collator) {
+    if (nameCollators.size > 32) nameCollators.clear()
+    collator = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' })
+    nameCollators.set(key, collator)
+  }
+  return collator
+}
+
 /**
  * Comparator for sidebar group rows under a chosen sort mode.
  *
@@ -63,18 +76,20 @@ export function compareSortableSidebarRows(
   const byPinOrder = (a: SortableSidebarRow, b: SortableSidebarRow) =>
     a.pinnedAt - b.pinnedAt || byIdTie(a, b)
 
-  const rank = new Map<string, number>()
-  if (mode === 'custom' && customOrder) {
+  let rank: Map<string, number> | null = null
+  if (mode === 'custom' && customOrder && customOrder.length > 0) {
+    rank = new Map<string, number>()
     for (let i = 0; i < customOrder.length; i++) {
       const id = customOrder[i]
       if (id !== undefined && !rank.has(id)) rank.set(id, i)
     }
   }
+  const collator = mode === 'name' ? nameCollatorFor(locale) : null
 
   return (a, b) => {
     if (a.projectPinned !== b.projectPinned) return a.projectPinned ? -1 : 1
     if (a.projectPinned && b.projectPinned) {
-      if (mode === 'custom') {
+      if (mode === 'custom' && rank) {
         const ra = rank.get(a.id)
         const rb = rank.get(b.id)
         if (ra !== undefined && rb !== undefined) return ra - rb
@@ -88,18 +103,16 @@ export function compareSortableSidebarRows(
       return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || byIdTie(a, b)
     }
     if (mode === 'name') {
-      return (
-        a.title.localeCompare(b.title, locale, { numeric: true, sensitivity: 'base' }) ||
-        b.updatedAt - a.updatedAt ||
-        byIdTie(a, b)
-      )
+      return collator!.compare(a.title, b.title) || b.updatedAt - a.updatedAt || byIdTie(a, b)
     }
     if (mode === 'custom') {
-      const ra = rank.get(a.id)
-      const rb = rank.get(b.id)
-      if (ra !== undefined && rb !== undefined) return ra - rb
-      if (ra !== undefined) return unlistedPlacement === 'top' ? 1 : -1
-      if (rb !== undefined) return unlistedPlacement === 'top' ? -1 : 1
+      if (rank) {
+        const ra = rank.get(a.id)
+        const rb = rank.get(b.id)
+        if (ra !== undefined && rb !== undefined) return ra - rb
+        if (ra !== undefined) return unlistedPlacement === 'top' ? 1 : -1
+        if (rb !== undefined) return unlistedPlacement === 'top' ? -1 : 1
+      }
       if (unlistedPlacement === 'bottom') return byPinOrder(a, b)
       return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || byIdTie(a, b)
     }
