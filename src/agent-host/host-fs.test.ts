@@ -196,4 +196,50 @@ describe('HostFsService (fs.*)', () => {
     expect(writeRejected).toHaveLength(1)
     expect(writeRejected[0]!.reason).toMatchObject({ code: 'conflict' })
   })
+
+  it('preserves UTF-8 BOM across read and version-checked write while leaving BOM-less files without one', async () => {
+    const { home, service } = await createHarness()
+    const utf8Bom = Buffer.from([0xef, 0xbb, 0xbf])
+
+    // File with UTF-8 BOM and non-ASCII text keeps its leading EF BB BF after edit and save.
+    const withBomPath = path.join(home, 'with-bom.txt')
+    await writeFile(withBomPath, Buffer.concat([utf8Bom, Buffer.from('before 汉字', 'utf8')]))
+
+    const readBom = await service.read(withBomPath, true)
+    expect(readBom.kind).toBe('text')
+    if (readBom.kind !== 'text') return
+    expect(readBom.editable).toBe(true)
+    expect(readBom.text).toBe('\uFEFFbefore 汉字')
+
+    const editedBom = readBom.text.replace('before', 'after')
+    const writtenBom = await service.write(withBomPath, editedBom, readBom.version)
+    const savedBomBytes = await readFile(withBomPath)
+    expect(savedBomBytes.subarray(0, 3).equals(utf8Bom)).toBe(true)
+    expect(savedBomBytes.subarray(3).toString('utf8')).toBe('after 汉字')
+    expect(writtenBom.size).toBe(savedBomBytes.length)
+
+    // Invalid UTF-8 following a BOM stays read-only and still preserves the leading BOM character.
+    const invalidBomPath = path.join(home, 'invalid-bom.txt')
+    await writeFile(invalidBomPath, Buffer.concat([utf8Bom, Buffer.from([0xff, 0x61])]))
+    const readInvalidBom = await service.read(invalidBomPath, true)
+    expect(readInvalidBom.kind).toBe('text')
+    if (readInvalidBom.kind !== 'text') return
+    expect(readInvalidBom.editable).toBe(false)
+    expect(readInvalidBom.text.charCodeAt(0)).toBe(0xfeff)
+
+    // File without UTF-8 BOM stays BOM-less across edit and save.
+    const plainPath = path.join(home, 'plain.txt')
+    await writeFile(plainPath, Buffer.from('before 汉字', 'utf8'))
+
+    const readPlain = await service.read(plainPath, true)
+    expect(readPlain.kind).toBe('text')
+    if (readPlain.kind !== 'text') return
+    expect(readPlain.editable).toBe(true)
+    expect(readPlain.text).toBe('before 汉字')
+
+    await service.write(plainPath, readPlain.text.replace('before', 'after'), readPlain.version)
+    const savedPlainBytes = await readFile(plainPath)
+    expect(savedPlainBytes.subarray(0, 3).equals(utf8Bom)).toBe(false)
+    expect(savedPlainBytes.toString('utf8')).toBe('after 汉字')
+  })
 })

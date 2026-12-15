@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus } from '@shared/agent-host'
+import { resolveBotAgentSwitchSelection } from './agent-switch'
 import {
   BOT_CHAT_TITLE_CHARS,
   BOT_DESCRIPTION_CHARS,
@@ -1916,5 +1917,177 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     })
     expect(allowed.isError).toBeUndefined()
     expect((allowed.structuredContent as { bot: { id: string } }).bot.id).toBe('bot-secret')
+  })
+
+  it('update_bot preserves compatible model/effort on same-harness card and reports resets on incompatible or cross-harness switch', async () => {
+    const targetOptionsByAgent: Partial<Record<string, AgentOptions>> = {
+      'antigravity~account-b': {
+        agentId: 'antigravity~account-b',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'gemini-4-neon',
+            choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+          },
+          {
+            id: 'thought_level',
+            name: 'Effort',
+            category: 'thought_level',
+            type: 'select',
+            value: 'xhigh',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Xhigh' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      },
+      'antigravity~account-c': {
+        agentId: 'antigravity~account-c',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'gemini-4-neon',
+            choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+          },
+          {
+            id: 'thought_level',
+            name: 'Effort',
+            category: 'thought_level',
+            type: 'select',
+            value: 'high',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      },
+    }
+
+    let current = makeBotView({
+      agentId: 'antigravity~account-a',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    })
+    const asks: BotAsk[] = []
+    const resolveSwitch: NonNullable<BotToolsDeps['resolveAgentSwitch']> = (bot, changes) =>
+      resolveBotAgentSwitchSelection({
+        current: bot,
+        changes,
+        targetOptions: changes.agentId ? (targetOptionsByAgent[changes.agentId] ?? null) : null,
+      })
+
+    const tools = new BotTools({
+      list: async () => ({
+        bots: [current],
+        requests: [],
+        channels: [],
+      }),
+      get: async () => current,
+      findByHandle: async () => current,
+      create: async () => current,
+      update: async (_id, changes) => {
+        const resolved = resolveSwitch(current, changes)
+        current = {
+          ...current,
+          ...(changes.agentId !== undefined ? { agentId: changes.agentId } : {}),
+          model: resolved.model,
+          effort: resolved.effort,
+        }
+        return current
+      },
+      resolveAgentSwitch: resolveSwitch,
+      delete: async () => {},
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      agents: () => [makeAgent('claude-code'), makeAgent('codex')],
+      sessionAgent: () => 'antigravity~account-a',
+      botIdOfSession: () => null,
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `ask-${asks.length}`,
+          answer: Promise.resolve({ decision: 'confirm' }),
+        }
+      },
+      settle: () => {},
+    })
+    const caller = { sessionId: 'user-1', project: '/repo' }
+
+    // 1. Same-harness compatible switch keeps model and effort on both card and updated Bot.
+    const sameRes = await tools.call(caller, UPDATE_BOT, {
+      bot: '@dev',
+      agent: 'antigravity~account-b',
+    })
+    expect(sameRes.isError).toBeUndefined()
+    expect(asks[0]!.bot).toMatchObject({
+      agentId: 'antigravity~account-b',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    })
+    expect(resultText(sameRes)).not.toContain('Reset incompatible')
+    expect(current).toMatchObject({
+      agentId: 'antigravity~account-b',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    })
+
+    // 2. Same-harness switch with incompatible effort reflects effort=null on card and receipt.
+    const effortResetRes = await tools.call(caller, UPDATE_BOT, {
+      bot: '@dev',
+      agent: 'antigravity~account-c',
+    })
+    expect(effortResetRes.isError).toBeUndefined()
+    expect(asks[1]!.bot).toMatchObject({
+      agentId: 'antigravity~account-c',
+      model: 'gemini-4-neon',
+      effort: null,
+    })
+    expect(resultText(effortResetRes)).toContain('effort -> default')
+    expect(resultText(effortResetRes)).not.toContain('model -> default')
+
+    // 3. Same-harness switch with explicit null clears model without claiming incompatible reset.
+    const explicitNullRes = await tools.call(caller, UPDATE_BOT, {
+      bot: '@dev',
+      agent: 'antigravity~account-b',
+      model: null,
+    })
+    expect(explicitNullRes.isError).toBeUndefined()
+    expect(asks[2]!.bot).toMatchObject({
+      agentId: 'antigravity~account-b',
+      model: null,
+    })
+    expect(resultText(explicitNullRes)).not.toContain('model -> default')
+
+    // 4. Cross-harness switch reflects model=null and effort=null on card and reports both resets.
+    current = { ...current, model: 'gemini-4-neon', effort: 'high' }
+    const crossRes = await tools.call(caller, UPDATE_BOT, {
+      bot: '@dev',
+      agent: 'codex',
+    })
+    expect(crossRes.isError).toBeUndefined()
+    expect(asks[3]!.bot).toMatchObject({
+      agentId: 'codex',
+      model: null,
+      effort: null,
+    })
+    expect(resultText(crossRes)).toContain('model -> default')
+    expect(resultText(crossRes)).toContain('effort -> default')
   })
 })

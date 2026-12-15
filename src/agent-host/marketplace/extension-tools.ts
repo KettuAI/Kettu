@@ -748,10 +748,10 @@ export class ExtensionTools {
     }
 
     // Phase 2: apply all restore operations cleanly.
-    const skillUpdates = new Map<string, MarketSkill>()
+    const skillRestores: Extract<ExtensionRestore, { kind: 'skill_enabled' | 'skill_agents' }>[] =
+      []
+    const builtinRestores: Extract<ExtensionRestore, { kind: 'builtin_skill_enabled' }>[] = []
     const skillsToRemove: string[] = []
-    let builtinChanged = false
-    const nextDisabledBuiltin = new Set(disabledBuiltin)
 
     for (const item of restore) {
       switch (item.kind) {
@@ -773,23 +773,12 @@ export class ExtensionTools {
         case 'plugin_agents':
           await this.deps.setPluginToolAgents(item.pluginId, item.from)
           break
-        case 'skill_enabled': {
-          const base = skillUpdates.get(item.skillId) ?? skills.find((s) => s.id === item.skillId)!
-          skillUpdates.set(item.skillId, { ...base, on: item.from })
+        case 'skill_enabled':
+        case 'skill_agents':
+          skillRestores.push(item)
           break
-        }
-        case 'skill_agents': {
-          const base = skillUpdates.get(item.skillId) ?? skills.find((s) => s.id === item.skillId)!
-          skillUpdates.set(item.skillId, {
-            ...base,
-            agents: item.from === 'all' ? 'all' : [...item.from],
-          })
-          break
-        }
         case 'builtin_skill_enabled':
-          builtinChanged = true
-          if (item.from) nextDisabledBuiltin.delete(item.skillName)
-          else nextDisabledBuiltin.add(item.skillName)
+          builtinRestores.push(item)
           break
         case 'theme_active':
           await this.deps.setActiveTheme(item.from)
@@ -800,10 +789,36 @@ export class ExtensionTools {
     if (skillsToRemove.length > 0) {
       await this.deps.removeSkills(skillsToRemove)
     }
-    if (skillUpdates.size > 0) {
-      await this.deps.putSkills([...skillUpdates.values()])
+    if (skillRestores.length > 0) {
+      // Re-read current skills after earlier async plugin/theme steps so concurrent edits to
+      // unrelated fields are never overwritten when patching back only the restored fields.
+      const latestSkills = new Map(this.deps.listSkills().map((s) => [s.id, s]))
+      const skillUpdates = new Map<string, MarketSkill>()
+      for (const item of skillRestores) {
+        const base =
+          skillUpdates.get(item.skillId) ??
+          latestSkills.get(item.skillId) ??
+          skills.find((s) => s.id === item.skillId)
+        if (!base) continue
+        if (item.kind === 'skill_enabled') {
+          skillUpdates.set(item.skillId, { ...base, on: item.from })
+        } else {
+          skillUpdates.set(item.skillId, {
+            ...base,
+            agents: item.from === 'all' ? 'all' : [...item.from],
+          })
+        }
+      }
+      if (skillUpdates.size > 0) {
+        await this.deps.putSkills([...skillUpdates.values()])
+      }
     }
-    if (builtinChanged) {
+    if (builtinRestores.length > 0) {
+      const nextDisabledBuiltin = new Set(this.deps.disabledBuiltinSkills())
+      for (const item of builtinRestores) {
+        if (item.from) nextDisabledBuiltin.delete(item.skillName)
+        else nextDisabledBuiltin.add(item.skillName)
+      }
       await this.deps.setDisabledBuiltinSkills([...nextDisabledBuiltin].sort())
     }
   }
@@ -1793,7 +1808,6 @@ export class ExtensionTools {
     const items: ExtensionSwitchItem[] = []
     const seen = new Set<string>()
     let hasThemeSwitch = false
-    const heldNotes: string[] = []
 
     for (const raw of o.changes) {
       const change = fields(raw, ['kind', 'id', 'enabled', 'agents', 'use'])
@@ -1839,11 +1853,6 @@ export class ExtensionTools {
               from: plugin.enabled,
               to: change.enabled,
             })
-            if (change.enabled && plugin.held !== null) {
-              heldNotes.push(
-                `"${plugin.contents.title}" has a held permission update waiting in Marketplace; only the approved version was enabled.`,
-              )
-            }
           }
         }
         if (change.agents !== undefined) {
@@ -2046,70 +2055,136 @@ export class ExtensionTools {
 
         const restore: ExtensionRestore[] = []
         const applied: AppliedStep[] = []
-        const skillUpdates = new Map<string, MarketSkill>()
-        const previousSkills = new Map<string, MarketSkill>()
-        const skillRestores: ExtensionRestore[] = []
-        const skillSummaries: string[] = []
-        let builtinChanged = false
-        const previousDisabledBuiltin = [...this.deps.disabledBuiltinSkills()]
-        const previousDisabledSet = new Set(previousDisabledBuiltin)
-        const nextDisabledBuiltin = new Set(previousDisabledBuiltin)
-        const builtinRestores: ExtensionRestore[] = []
-        const builtinSummaries: string[] = []
+        const appliedItems: ExtensionSwitchItem[] = []
+        const appliedHeldNotes: string[] = []
+        const skillOps: Extract<Op, { kind: 'skill_enabled' | 'skill_agents' }>[] = []
+        const builtinOps: Extract<Op, { kind: 'builtin_skill_enabled' }>[] = []
 
         try {
           for (const op of ops) {
             switch (op.kind) {
               case 'plugin_enabled': {
-                const prev = livePlugins.get(op.plugin.id)!.enabled
+                const live = livePlugins.get(op.plugin.id)!
+                const prev = live.enabled
                 if (prev === op.to) break
-                await this.deps.setPluginEnabled(op.plugin.id, op.to)
+                await this.deps.setPluginEnabled(live.id, op.to)
                 const entry: ExtensionRestore = {
                   kind: 'plugin_enabled',
-                  pluginId: op.plugin.id,
+                  pluginId: live.id,
                   from: prev,
                   to: op.to,
                 }
                 restore.push(entry)
+                appliedItems.push({
+                  kind: 'plugin',
+                  id: live.id,
+                  title: live.contents.title,
+                  field: 'enabled',
+                  from: prev,
+                  to: op.to,
+                })
+                if (op.to && live.held !== null) {
+                  appliedHeldNotes.push(
+                    `"${live.contents.title}" has a held permission update waiting in Marketplace; only the approved version was enabled.`,
+                  )
+                }
                 applied.push({
                   restores: [entry],
-                  summary: `${op.to ? 'enabled' : 'disabled'} plugin "${op.plugin.contents.title}"`,
+                  summary: `${op.to ? 'enabled' : 'disabled'} plugin "${live.contents.title}"`,
                   undo: async () => {
-                    await this.deps.setPluginEnabled(op.plugin.id, prev)
+                    await this.deps.setPluginEnabled(live.id, prev)
                   },
                 })
                 break
               }
               case 'plugin_agents': {
-                const rawPrev = livePlugins.get(op.plugin.id)!.toolAgents ?? 'all'
+                const live = livePlugins.get(op.plugin.id)!
+                const rawPrev = live.toolAgents ?? 'all'
                 const prev: 'all' | AgentId[] = rawPrev === 'all' ? 'all' : [...rawPrev]
                 if (agentsEqual(prev, op.to)) break
-                await this.deps.setPluginToolAgents(op.plugin.id, op.to)
+                await this.deps.setPluginToolAgents(live.id, op.to)
                 const entry: ExtensionRestore = {
                   kind: 'plugin_agents',
-                  pluginId: op.plugin.id,
+                  pluginId: live.id,
                   from: prev,
                   to: op.to,
                 }
                 restore.push(entry)
+                appliedItems.push({
+                  kind: 'plugin',
+                  id: live.id,
+                  title: live.contents.title,
+                  field: 'agents',
+                  from: this.formatAgents(prev),
+                  to: this.formatAgents(op.to),
+                })
                 applied.push({
                   restores: [entry],
-                  summary: `updated plugin "${op.plugin.contents.title}" agents`,
+                  summary: `updated plugin "${live.contents.title}" agents`,
                   undo: async () => {
-                    await this.deps.setPluginToolAgents(op.plugin.id, prev)
+                    await this.deps.setPluginToolAgents(live.id, prev)
                   },
                 })
                 break
               }
-              case 'skill_enabled': {
-                const live = liveSkills.get(op.skill.id)!
-                if (live.on === op.to) break
-                if (!previousSkills.has(live.id)) {
-                  previousSkills.set(live.id, {
-                    ...live,
-                    agents: live.agents === 'all' ? 'all' : [...live.agents],
-                  })
+              case 'skill_enabled':
+              case 'skill_agents':
+                skillOps.push(op)
+                break
+              case 'builtin_skill_enabled':
+                builtinOps.push(op)
+                break
+              case 'theme_active': {
+                const prev = liveThemes!.chosen
+                if (prev === op.to.id) break
+                const prevTheme = liveThemes!.themes.find((t) => t.id === prev) ?? null
+                const targetTheme = liveThemes!.themes.find((t) => t.id === op.to.id) ?? op.to
+                await this.deps.setActiveTheme(targetTheme.id)
+                const entry: ExtensionRestore = {
+                  kind: 'theme_active',
+                  from: prev,
+                  to: targetTheme.id,
                 }
+                restore.push(entry)
+                appliedItems.push({
+                  kind: 'theme',
+                  id: targetTheme.id,
+                  title: targetTheme.name,
+                  field: 'theme',
+                  from: prevTheme?.name ?? prev,
+                  to: targetTheme.name,
+                })
+                applied.push({
+                  restores: [entry],
+                  summary: `switched theme to "${targetTheme.name}"`,
+                  undo: async () => {
+                    await this.deps.setActiveTheme(prev)
+                  },
+                })
+                break
+              }
+            }
+          }
+
+          if (skillOps.length > 0) {
+            // Re-read managed skills right before patching so edits made while confirmation was
+            // open or while earlier async plugin/theme steps ran are preserved intact.
+            const currentSkills = new Map(this.deps.listSkills().map((s) => [s.id, s]))
+            for (const op of skillOps) {
+              if (!currentSkills.has(op.skill.id)) {
+                throw new Error(`Skill "${op.skill.name}" is no longer installed.`)
+              }
+            }
+            const skillUpdates = new Map<string, MarketSkill>()
+            const skillRestores: Extract<
+              ExtensionRestore,
+              { kind: 'skill_enabled' | 'skill_agents' }
+            >[] = []
+            const skillSummaries: string[] = []
+            for (const op of skillOps) {
+              const live = currentSkills.get(op.skill.id)!
+              if (op.kind === 'skill_enabled') {
+                if (live.on === op.to) continue
                 const base = skillUpdates.get(live.id) ?? live
                 skillUpdates.set(live.id, { ...base, on: op.to })
                 skillRestores.push({
@@ -2118,18 +2193,17 @@ export class ExtensionTools {
                   from: live.on,
                   to: op.to,
                 })
+                appliedItems.push({
+                  kind: 'skill',
+                  id: live.id,
+                  title: live.name,
+                  field: 'enabled',
+                  from: live.on,
+                  to: op.to,
+                })
                 skillSummaries.push(`${op.to ? 'enabled' : 'disabled'} skill "${live.name}"`)
-                break
-              }
-              case 'skill_agents': {
-                const live = liveSkills.get(op.skill.id)!
-                if (agentsEqual(live.agents, op.to)) break
-                if (!previousSkills.has(live.id)) {
-                  previousSkills.set(live.id, {
-                    ...live,
-                    agents: live.agents === 'all' ? 'all' : [...live.agents],
-                  })
-                }
+              } else {
+                if (agentsEqual(live.agents, op.to)) continue
                 const base = skillUpdates.get(live.id) ?? live
                 skillUpdates.set(live.id, {
                   ...base,
@@ -2141,65 +2215,91 @@ export class ExtensionTools {
                   from: live.agents === 'all' ? 'all' : [...live.agents],
                   to: op.to,
                 })
+                appliedItems.push({
+                  kind: 'skill',
+                  id: live.id,
+                  title: live.name,
+                  field: 'agents',
+                  from: this.formatAgents(live.agents),
+                  to: this.formatAgents(op.to),
+                })
                 skillSummaries.push(`updated skill "${live.name}" agents`)
-                break
               }
-              case 'builtin_skill_enabled': {
-                const currentEnabled = !previousDisabledSet.has(op.skill.name)
-                if (currentEnabled === op.to) break
-                builtinChanged = true
-                if (op.to) nextDisabledBuiltin.delete(op.skill.name)
-                else nextDisabledBuiltin.add(op.skill.name)
-                builtinRestores.push({
-                  kind: 'builtin_skill_enabled',
-                  skillName: op.skill.name,
-                  from: currentEnabled,
-                  to: op.to,
-                })
-                builtinSummaries.push(
-                  `${op.to ? 'enabled' : 'disabled'} built-in skill "${op.skill.name}"`,
-                )
-                break
-              }
-              case 'theme_active': {
-                const prev = liveThemes!.chosen
-                if (prev === op.to.id) break
-                await this.deps.setActiveTheme(op.to.id)
-                const entry: ExtensionRestore = {
-                  kind: 'theme_active',
-                  from: prev,
-                  to: op.to.id,
-                }
-                restore.push(entry)
-                applied.push({
-                  restores: [entry],
-                  summary: `switched theme to "${op.to.name}"`,
-                  undo: async () => {
-                    await this.deps.setActiveTheme(prev)
-                  },
-                })
-                break
-              }
+            }
+            if (skillUpdates.size > 0) {
+              await this.deps.putSkills([...skillUpdates.values()])
+              restore.push(...skillRestores)
+              applied.push({
+                restores: skillRestores,
+                summary: skillSummaries.join('; '),
+                undo: async () => {
+                  const latest = new Map(this.deps.listSkills().map((s) => [s.id, s]))
+                  const rollbackUpdates = new Map<string, MarketSkill>()
+                  for (const entry of skillRestores) {
+                    const existing = rollbackUpdates.get(entry.skillId) ?? latest.get(entry.skillId)
+                    if (!existing) continue
+                    if (entry.kind === 'skill_enabled') {
+                      rollbackUpdates.set(entry.skillId, { ...existing, on: entry.from })
+                    } else {
+                      rollbackUpdates.set(entry.skillId, {
+                        ...existing,
+                        agents: entry.from === 'all' ? 'all' : [...entry.from],
+                      })
+                    }
+                  }
+                  if (rollbackUpdates.size > 0) {
+                    await this.deps.putSkills([...rollbackUpdates.values()])
+                  }
+                },
+              })
             }
           }
 
-          if (skillUpdates.size > 0) {
-            await this.deps.putSkills([...skillUpdates.values()])
-            restore.push(...skillRestores)
-            applied.push({
-              restores: skillRestores,
-              summary: skillSummaries.join('; '),
-              undo: () => this.deps.putSkills([...previousSkills.values()]),
-            })
-          }
-          if (builtinChanged) {
-            await this.deps.setDisabledBuiltinSkills([...nextDisabledBuiltin].sort())
-            restore.push(...builtinRestores)
-            applied.push({
-              restores: builtinRestores,
-              summary: builtinSummaries.join('; '),
-              undo: () => this.deps.setDisabledBuiltinSkills(previousDisabledBuiltin),
-            })
+          if (builtinOps.length > 0) {
+            const currentDisabledBuiltin = new Set(this.deps.disabledBuiltinSkills())
+            const nextDisabledBuiltin = new Set(currentDisabledBuiltin)
+            const builtinRestores: Extract<ExtensionRestore, { kind: 'builtin_skill_enabled' }>[] =
+              []
+            const builtinSummaries: string[] = []
+            for (const op of builtinOps) {
+              const currentEnabled = !currentDisabledBuiltin.has(op.skill.name)
+              if (currentEnabled === op.to) continue
+              if (op.to) nextDisabledBuiltin.delete(op.skill.name)
+              else nextDisabledBuiltin.add(op.skill.name)
+              builtinRestores.push({
+                kind: 'builtin_skill_enabled',
+                skillName: op.skill.name,
+                from: currentEnabled,
+                to: op.to,
+              })
+              appliedItems.push({
+                kind: 'skill',
+                id: op.skill.name,
+                title: op.skill.name,
+                field: 'enabled',
+                from: currentEnabled,
+                to: op.to,
+              })
+              builtinSummaries.push(
+                `${op.to ? 'enabled' : 'disabled'} built-in skill "${op.skill.name}"`,
+              )
+            }
+            if (builtinRestores.length > 0) {
+              await this.deps.setDisabledBuiltinSkills([...nextDisabledBuiltin].sort())
+              restore.push(...builtinRestores)
+              applied.push({
+                restores: builtinRestores,
+                summary: builtinSummaries.join('; '),
+                undo: async () => {
+                  const latestDisabled = new Set(this.deps.disabledBuiltinSkills())
+                  for (const entry of builtinRestores) {
+                    if (entry.from) latestDisabled.delete(entry.skillName)
+                    else latestDisabled.add(entry.skillName)
+                  }
+                  await this.deps.setDisabledBuiltinSkills([...latestDisabled].sort())
+                },
+              })
+            }
           }
         } catch (error) {
           if (applied.length === 0) throw error
@@ -2224,7 +2324,16 @@ export class ExtensionTools {
           )
         }
 
-        const summary = items
+        if (appliedItems.length === 0) {
+          return {
+            text: 'Nothing changed: all requested extensions are already in that state.',
+            data: { changed: false, items: [] },
+            outcome: { kind: 'done' },
+            restore: [],
+          }
+        }
+
+        const summary = appliedItems
           .map((item) =>
             item.field === 'theme'
               ? `Switched theme from "${item.from}" to "${item.to}"`
@@ -2233,13 +2342,13 @@ export class ExtensionTools {
                 : `Updated ${item.kind} "${item.title}" agents: ${item.from} -> ${item.to}`,
           )
           .join('; ')
-        const noteSuffix = heldNotes.length > 0 ? ` Note: ${heldNotes.join(' ')}` : ''
+        const noteSuffix = appliedHeldNotes.length > 0 ? ` Note: ${appliedHeldNotes.join(' ')}` : ''
         const text =
           (asked ? `${summary}.` : `${summary}; the user can undo this from the thread.`) +
           noteSuffix
         return {
           text,
-          data: { changed: true, items },
+          data: { changed: true, items: appliedItems },
           outcome: { kind: 'done' },
           restore,
         }
@@ -2299,7 +2408,13 @@ export class ExtensionTools {
     onConfirmed()
     try {
       const done = await plan.apply(true)
-      this.deps.settle(sessionId, entryId, done.outcome, done.restore, done.install)
+      this.deps.settle(
+        sessionId,
+        entryId,
+        done.outcome,
+        done.restore.length > 0 ? done.restore : undefined,
+        done.install,
+      )
       return reply(done.text, { done: true, ...done.data })
     } catch (error) {
       plan.discard?.()

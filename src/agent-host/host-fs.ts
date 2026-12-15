@@ -98,11 +98,14 @@ function isBinary(bytes: Uint8Array): boolean {
   return false
 }
 
+const utf8Fatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const utf8Lossy = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true })
+
 function decodeUtf8(bytes: Uint8Array): { text: string; editable: boolean } {
   try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), editable: true }
+    return { text: utf8Fatal.decode(bytes), editable: true }
   } catch {
-    return { text: new TextDecoder('utf-8', { fatal: false }).decode(bytes), editable: false }
+    return { text: utf8Lossy.decode(bytes), editable: false }
   }
 }
 
