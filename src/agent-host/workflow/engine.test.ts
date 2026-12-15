@@ -7035,12 +7035,19 @@ steps:
     })
 
     const task = await h.start('parallel')
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
       note: 'split',
       artifactId: null,
     })
-    await h.settle()
+    await waitFor(
+      () =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+    )
     await h.engine.report(h.sessionOf(task.id, 'a'), {
       outcome: 'Done',
       note: 'a',
@@ -7051,7 +7058,9 @@ steps:
       note: 'b',
       artifactId: null,
     })
-    await h.settle()
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    )
     await h.engine.report(h.sessionOf(task.id, 'join'), {
       outcome: 'Done',
       note: 'joined',
@@ -7069,6 +7078,7 @@ steps:
 
     // Allow background cleanLanes to finish all worktree removals and attempt its trailing save.
     finishRemoval()
+    await waitFor(() => removeCalls === 2)
     await h.settle()
 
     expect(removeCalls).toBe(2)
@@ -7299,12 +7309,19 @@ steps:
     })
 
     const task = await h.start('parallel')
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
       note: 'split',
       artifactId: null,
     })
-    await h.settle()
+    await waitFor(
+      () =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+    )
 
     await h.engine.report(h.sessionOf(task.id, 'a'), {
       outcome: 'Done',
@@ -7339,14 +7356,21 @@ steps:
         },
       ],
     })
-    await h.settle()
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    )
 
     await h.engine.report(h.sessionOf(task.id, 'join'), {
       outcome: 'Done',
       note: 'done',
       artifactId: null,
     })
-    await h.settle()
+    await waitFor(() =>
+      h.store
+        .get(task.id)!
+        .lanes.filter((lane) => lane.id !== 'main')
+        .every((lane) => lane.state === 'removed'),
+    )
 
     const deliverables = h.engine.get(task.id).deliverables ?? []
     expect(deliverables).toEqual([
@@ -7547,12 +7571,19 @@ steps:
     })
 
     const task = await h.start('forward')
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    )
     await h.engine.report(h.sessionOf(task.id, 'split'), {
       outcome: 'Done',
       note: 'split',
       artifactId: null,
     })
-    await h.settle()
+    await waitFor(
+      () =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+    )
     await h.engine.report(h.sessionOf(task.id, 'a'), {
       outcome: 'Done',
       note: 'a',
@@ -7563,11 +7594,15 @@ steps:
       note: 'b',
       artifactId: null,
     })
-    await h.settle()
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'gate' && r.state === 'person'),
+    )
 
     const gateRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'gate')!
     await h.engine.answer(task.id, gateRound.id, 'Continue', null)
-    await h.settle()
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'finish' && r.state === 'working'),
+    )
 
     expect(h.merges.map((m) => m.branch)).toEqual(['kettu/task-a', 'kettu/task-b'])
     await h.engine.report(h.sessionOf(task.id, 'finish'), {
@@ -7575,7 +7610,7 @@ steps:
       note: 'done',
       artifactId: null,
     })
-    await h.settle()
+    await waitFor(() => h.engine.get(task.id).status === 'done')
     expect(h.engine.get(task.id).status).toBe('done')
     h.engine.close()
   })

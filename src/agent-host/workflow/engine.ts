@@ -637,18 +637,29 @@ function matchWorktreeMapping(
   return { matched: false }
 }
 
-async function relocateWorktreeFile(
-  filePath: string,
+function worktreeRootsOf(worktree: WorktreeRecord): WorktreePathMapping[] {
+  const out: WorktreePathMapping[] = []
+  const seen = new Set<string>()
+  const push = (root: string) => {
+    if (!root) return
+    const platform = pathPlatformFor(root)
+    const fromKey = pathKey(root, platform)
+    if (seen.has(fromKey)) return
+    seen.add(fromKey)
+    out.push({ from: root, to: null, fromKey, platform })
+  }
+  if (isMultiRepoWorktree(worktree)) {
+    for (const entry of worktree.repositories) push(entry.path)
+  }
+  if (worktree.cwd) push(worktree.cwd)
+  push(worktree.path)
+  return out
+}
+
+async function resolveRealMappings(
   mappings: readonly WorktreePathMapping[],
-): Promise<string | null> {
-  const direct = matchWorktreeMapping(filePath, mappings)
-  if (direct.matched) return direct.path
-
-  if (pathPlatformFor(filePath) !== process.platform) return null
-  const realFile = await realpath(filePath).catch(() => null)
-  if (!realFile) return null
-
-  const realMappings: WorktreePathMapping[] = await Promise.all(
+): Promise<WorktreePathMapping[]> {
+  const resolved: WorktreePathMapping[] = await Promise.all(
     mappings.map(async (mapping) => {
       if (mapping.platform !== process.platform) return mapping
       const realFrom = await realpath(mapping.from).catch(() => mapping.from)
@@ -659,7 +670,29 @@ async function relocateWorktreeFile(
       }
     }),
   )
-  realMappings.sort((a, b) => b.fromKey.length - a.fromKey.length)
+  resolved.sort((a, b) => b.fromKey.length - a.fromKey.length)
+  return resolved
+}
+
+async function relocateWorktreeFile(
+  filePath: string,
+  mappings: readonly WorktreePathMapping[],
+  otherRoots: readonly WorktreePathMapping[],
+  getRealMappings: () => Promise<WorktreePathMapping[]>,
+): Promise<string | null> {
+  const direct = matchWorktreeMapping(filePath, mappings)
+  if (direct.matched) return direct.path
+
+  // Skip filesystem realpath I/O for files that already reside lexically in another lane's worktree.
+  if (otherRoots.length > 0 && matchWorktreeMapping(filePath, otherRoots).matched) {
+    return null
+  }
+
+  if (pathPlatformFor(filePath) !== process.platform) return null
+  const realFile = await realpath(filePath).catch(() => null)
+  if (!realFile) return null
+
+  const realMappings = await getRealMappings()
   const resolved = matchWorktreeMapping(realFile, realMappings)
   return resolved.matched ? resolved.path : null
 }
@@ -2855,12 +2888,28 @@ export class TaskEngine implements TaskSessionHooks {
   ): Promise<boolean> {
     const mappings = worktreePathMappings(source, target)
     if (mappings.length === 0) return false
+    const sourceKey = worktreeKey(source)
+    const otherRoots: WorktreePathMapping[] = []
+    for (const lane of task.lanes) {
+      if (!lane.worktree || worktreeKey(lane.worktree) === sourceKey) continue
+      otherRoots.push(...worktreeRootsOf(lane.worktree))
+    }
+    let realMappingsPromise: Promise<WorktreePathMapping[]> | null = null
+    const getRealMappings = (): Promise<WorktreePathMapping[]> => {
+      realMappingsPromise ??= resolveRealMappings(mappings)
+      return realMappingsPromise
+    }
     let changed = false
     for (const round of task.rounds) {
       if (round.hostId || !round.deliverables || round.deliverables.length === 0) continue
       for (const item of round.deliverables) {
         if (item.kind !== 'file') continue
-        const candidate = await relocateWorktreeFile(item.path, mappings)
+        const candidate = await relocateWorktreeFile(
+          item.path,
+          mappings,
+          otherRoots,
+          getRealMappings,
+        )
         if (!candidate || candidate === item.path || candidate.length > DELIVERABLE_PATH_CHARS) {
           continue
         }
