@@ -331,6 +331,8 @@
     "removed": "已删除记忆",
     "save": "保存",
     "searchPlaceholder": "搜 {{name}} 的记忆",
+    "semanticSearchPlaceholder": "语义搜索 {{name}} 的记忆…",
+    "providerSettings": "设置",
     "clearSearch": "清空搜索",
     "addOne": "记一条",
     "pendingGroup": "等你点头",

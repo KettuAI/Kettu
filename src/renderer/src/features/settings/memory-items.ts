@@ -12,14 +12,22 @@ export const NEW_MEMORY = '+'
 
 /** The item a memory entry's page goes by: `g/<id>`, `b/<id>/<botId>`, or `p/<id>/<project>`. */
 export function memoryItemKey(scope: MemoryScope, id: string): string {
-  if (scope.layer === 'global') return `g/${id}`
-  if (scope.layer === 'bot') return `b/${id}/${encodeURIComponent(scope.botId)}`
-  return `p/${id}/${encodeURIComponent(scope.project)}`
+  const encodedId = id === NEW_MEMORY ? NEW_MEMORY : encodeURIComponent(id)
+  if (scope.layer === 'global') return `g/${encodedId}`
+  if (scope.layer === 'bot') return `b/${encodedId}/${encodeURIComponent(scope.botId)}`
+  return `p/${encodedId}/${encodeURIComponent(scope.project)}`
 }
 
 export function parseMemoryItem(key: string): MemoryItem | null {
-  const [layer, id, target, ...rest] = key.split('/')
-  if (!id || rest.length > 0) return null
+  const [layer, rawId, target, ...rest] = key.split('/')
+  if (!rawId || rest.length > 0) return null
+  let id: string
+  try {
+    id = rawId === NEW_MEMORY ? NEW_MEMORY : decodeURIComponent(rawId)
+  } catch {
+    return null
+  }
+  if (!id) return null
   if (layer === 'g' && target === undefined) return { scope: { layer: 'global' }, id }
   if (layer === 'b' && target) {
     try {

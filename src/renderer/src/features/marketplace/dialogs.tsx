@@ -1,7 +1,7 @@
 // The Marketplace's dialogs: a kept server's keys, its agents and its uninstall, and a server
 // added by hand.
 
-import { useId, useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { displayTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
@@ -362,7 +362,7 @@ export function ConfirmDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   title: string
-  body: string
+  body: ReactNode
   confirm: string
   action: () => Promise<void>
 }) {

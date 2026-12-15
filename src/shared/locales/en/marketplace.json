@@ -478,6 +478,8 @@
       "actions_one": "{{count}} Search action",
       "actions_other": "{{count}} Search actions",
       "actionsNote": "Listed in Search",
+      "memoryBackend": "Memory provider: {{title}}",
+      "memoryBackendNote": "Supports {{layers}} memory; choose it in Settings › Memory",
       "connects": "Where it connects",
       "server": "MCP server {{name}}",
       "connectsTo": "Connects to {{host}}",
@@ -600,7 +602,13 @@
     "remove": {
       "title": "Uninstall {{name}}?",
       "body": "It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.",
+      "memoryGuard": "Currently providing {{layers}} memory. Uninstalling will automatically switch those layers back to Kettu built-in (Markdown) without deleting your local files or remote data.",
       "confirm": "Uninstall"
+    },
+    "memoryLayer": {
+      "global": "Global",
+      "project": "Project",
+      "bot": "Bot"
     },
     "from": {
       "name": "From {{plugin}}",
@@ -651,7 +659,11 @@
       "openInSession": "Open in the last session",
       "bots": "Bots",
       "botChannelNote": "Connect a Bot to this channel in Bot settings.",
-      "openBots": "Open Bots"
+      "openBots": "Open Bots",
+      "memory": "Settings › Memory",
+      "memoryProvider": "Memory provider",
+      "memoryProviderNote": "{{title}} · {{layers}}",
+      "openMemory": "Settings › Memory"
     },
     "secret": {
       "set": "Set",

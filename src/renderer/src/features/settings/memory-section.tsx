@@ -1,30 +1,44 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { MemoryEntry, MemoryProject, MemoryScope } from '@shared/memory'
+import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ALL_MEMORY_PROJECTS, chooseMemoryProject, useMemoryProject } from '@renderer/stores/memory'
-import { openSettingsItem, useViewStore } from '@renderer/stores/view'
+import { openSettingsItem, openSettingsRow, useViewStore } from '@renderer/stores/view'
 import {
   useAllProjectMemories,
   useMemoryEntries,
   useMemoryOverview,
+  useMemoryQuery,
   type ProjectMemoryItem,
 } from './memory-data'
 import { memoryItemKey } from './memory-items'
 import { MemoryEntryPage, ReadFailed } from './memory-page'
 import {
+  backendDisplayName,
+  countLayerOverrides,
+  resolveLayerStatus,
+  resolveProvidersConfig,
+} from './memory-providers'
+import {
   AddButton,
   AddProjectButton,
+  DegradedLayerCard,
   EmptyAllProjects,
   EmptyLayer,
   EntryRow,
   ImportNotice,
+  LayerSourcePill,
   ListFailed,
+  LoadMoreRow,
+  MemoryDefaultProviderRow,
+  MemoryNoPluginProviderRow,
   MemoryPending,
-  MemorySwitch,
+  MemoryPerLayerProvidersRow,
   MemorySearch,
+  MemorySwitch,
   NoMatches,
   NoProjects,
   PendingRow,
@@ -32,6 +46,7 @@ import {
   ShowMoreRow,
 } from './memory-rows'
 import type { GroupDef, RowDef, SectionDef } from './model'
+import { GroupNote } from './rows'
 
 const GLOBAL: MemoryScope = { layer: 'global' }
 /** A layer longer than this lists its latest `SHORT` entries and a row that shows the rest. */
@@ -43,9 +58,9 @@ function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>
 }
 
 /**
- * Settings > Memory: the switch, then global memory and either all non-empty projects or one
- * project's entries, each opening a page of its own; an offer to import what agents remember on
- * their own while there is any.
+ * Settings > Memory: the switch and provider routing controls, then global memory and either all
+ * non-empty projects or one project's entries, each opening a page of its own; an offer to import
+ * what agents remember on their own while there is any.
  */
 export function useMemorySection(): SectionDef {
   const { t } = useTranslation('settings')
@@ -55,12 +70,36 @@ export function useMemorySection(): SectionDef {
   // project memory directories when viewing unrelated settings sections.
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'memory')
   const overview = useMemoryOverview(active)
-  const projects = useMemo(() => overview.value?.projects ?? [], [overview.value?.projects])
+  const read = overview.value
+
+  const providers = useMemo(() => resolveProvidersConfig(read), [read])
+  const availableBackends = useMemo(() => read?.availableBackends ?? [], [read?.availableBackends])
+  const globalStatus = useMemo(() => resolveLayerStatus(read, 'global'), [read])
+  const projectStatus = useMemo(() => resolveLayerStatus(read, 'project'), [read])
+  const botStatus = useMemo(() => resolveLayerStatus(read, 'bot'), [read])
+  const layersMap = useMemo(
+    () => ({ global: globalStatus, project: projectStatus, bot: botStatus }),
+    [globalStatus, projectStatus, botStatus],
+  )
+
+  const overrideCount = countLayerOverrides(providers)
+  const [perLayerOverride, setPerLayerOverride] = useState<boolean | null>(null)
+  const perLayerExpanded = perLayerOverride ?? overrideCount > 0
+
+  const globalIsExternal = globalStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID
+  const globalIsReady = globalStatus.state === 'ready'
+  const globalCanWrite = globalIsReady && (globalStatus.capabilities?.write ?? true)
+  const projectIsExternal = projectStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID
+  const projectIsReady = projectStatus.state === 'ready'
+  const projectCanWrite = projectIsReady && (projectStatus.capabilities?.write ?? true)
+
+  const projects = useMemo(() => read?.projects ?? [], [read?.projects])
   const nonEmptyProjects = useMemo(() => projects.filter((p) => p.count > 0), [projects])
   const totalProjectCount = useMemo(() => projects.reduce((sum, p) => sum + p.count, 0), [projects])
   const chosen = useMemoryProject(hostId)
   const hasChosenProject = chosen !== null && projects.some((p) => p.path === chosen)
   const allSelected =
+    !projectIsExternal &&
     totalProjectCount > 0 &&
     (chosen === ALL_MEMORY_PROJECTS || (!hasChosenProject && nonEmptyProjects.length > 1))
   const project = allSelected
@@ -71,11 +110,23 @@ export function useMemorySection(): SectionDef {
     () => (active && !allSelected && path !== null ? { layer: 'project', project: path } : null),
     [active, allSelected, path],
   )
-  const list = useMemoryEntries(projectScope)
-  const allList = useAllProjectMemories(active && allSelected ? nonEmptyProjects : null)
+
   const [query, setQuery] = useState('')
   // Kept per selected view key, so switching projects starts folded again.
   const [allOf, setAllOf] = useState<string | null>(null)
+
+  const list = useMemoryEntries(!projectIsExternal && projectIsReady ? projectScope : null)
+  const allList = useAllProjectMemories(
+    active && !projectIsExternal && projectIsReady && allSelected ? nonEmptyProjects : null,
+  )
+  const globalQuery = useMemoryQuery(GLOBAL, query, {
+    enabled: active && read !== null && globalIsExternal && globalIsReady,
+  })
+  const projectQuery = useMemoryQuery(projectScope, query, {
+    enabled:
+      active && read !== null && projectIsExternal && projectIsReady && projectScope !== null,
+  })
+
   const needle = query.trim().toLowerCase()
   const matches = (entry: MemoryEntry): boolean =>
     needle === '' ||
@@ -97,11 +148,53 @@ export function useMemorySection(): SectionDef {
     itemPage: (item: string) => <MemoryEntryPage item={item} />,
   }
   const switchRow = { id: 'enabled', setting: 'memory.enabled' as const }
-  const read = overview.value
+
+  const hasExternalConfigured =
+    providers.defaultBackend !== BUILTIN_MEMORY_BACKEND_ID || overrideCount > 0
+  const showProviderControls = availableBackends.length > 0 || hasExternalConfigured
+
+  const providerSearchRows = (allowExpand: boolean): RowDef[] => {
+    const openOverride = (layer: 'global' | 'project' | 'bot') => () => {
+      if (allowExpand) {
+        setPerLayerOverride(true)
+        openSettingsRow('memory', null, `providers-${layer}`)
+      } else {
+        openSettingsRow('memory', null, 'providers')
+      }
+    }
+    return [
+      {
+        id: 'providers-global',
+        setting: 'memory.layerOverrides.global',
+        searchOnly: true,
+        open: openOverride('global'),
+        render: () => null,
+      },
+      {
+        id: 'providers-project',
+        setting: 'memory.layerOverrides.project',
+        searchOnly: true,
+        open: openOverride('project'),
+        render: () => null,
+      },
+      {
+        id: 'providers-bot',
+        setting: 'memory.layerOverrides.bot',
+        searchOnly: true,
+        open: openOverride('bot'),
+        render: () => null,
+      },
+    ]
+  }
+
   if (read === null) {
     return {
       ...base,
-      rows: [{ ...switchRow, searchOnly: true, render: () => null }],
+      rows: [
+        { ...switchRow, searchOnly: true, render: () => null },
+        { id: 'providers', setting: 'memory.defaultBackend', searchOnly: true, render: () => null },
+        ...providerSearchRows(false),
+      ],
       footer:
         overview.error === null ? (
           <MemoryPending />
@@ -155,18 +248,75 @@ export function useMemorySection(): SectionDef {
     render: () => null,
   })
 
+  const stateGroup = group('state', t('memory.switch.name'), {
+    unlabeled: true,
+    note:
+      read.importable > 0 ? (
+        <ImportNotice importable={read.importable} overview={read} />
+      ) : undefined,
+  })
+
   const rows: RowDef[] = [
     {
       ...switchRow,
       description: t(read.enabled ? 'memory.switch.on' : 'memory.switch.off'),
-      group: group('state', t('memory.switch.name'), {
-        unlabeled: true,
-        note: read.importable > 0 ? <ImportNotice importable={read.importable} /> : undefined,
-      }),
+      group: stateGroup,
       render: () => <MemorySwitch enabled={read.enabled} />,
     },
   ]
 
+  if (read.enabled) {
+    if (showProviderControls) {
+      rows.push({
+        id: 'providers',
+        setting: 'memory.defaultBackend',
+        group: stateGroup,
+        layout: 'custom',
+        render: () => (
+          <MemoryDefaultProviderRow
+            providers={providers}
+            backends={availableBackends}
+            onAutoExpandPerLayer={() => setPerLayerOverride(true)}
+          />
+        ),
+      })
+      rows.push({
+        id: 'providers-layers',
+        setting: 'memory.layerOverrides.global',
+        unsearched: true,
+        group: stateGroup,
+        layout: 'custom',
+        render: () => (
+          <MemoryPerLayerProvidersRow
+            providers={providers}
+            backends={availableBackends}
+            layers={layersMap}
+            expanded={perLayerExpanded}
+            onToggle={() => setPerLayerOverride(!perLayerExpanded)}
+          />
+        ),
+      })
+      rows.push(...providerSearchRows(true))
+    } else {
+      rows.push({
+        id: 'providers',
+        setting: 'memory.defaultBackend',
+        group: stateGroup,
+        layout: 'custom',
+        render: () => <MemoryNoPluginProviderRow />,
+      })
+      rows.push(...providerSearchRows(false))
+    }
+  } else {
+    rows.push(
+      { id: 'providers', setting: 'memory.defaultBackend', searchOnly: true, render: () => null },
+      ...providerSearchRows(false),
+    )
+  }
+
+  const hasSemanticSearch =
+    (globalIsReady && Boolean(globalStatus.capabilities?.semanticSearch)) ||
+    (projectIsReady && Boolean(projectStatus.capabilities?.semanticSearch))
   const searchGroup = group('search', t('memory.search.placeholder'), {
     unlabeled: true,
     plain: true,
@@ -177,37 +327,172 @@ export function useMemorySection(): SectionDef {
     item: { name: t('memory.search.placeholder') },
     group: searchGroup,
     layout: 'custom',
-    render: () => <MemorySearch value={query} onChange={setQuery} />,
+    render: () => <MemorySearch value={query} onChange={setQuery} semantic={hasSemanticSearch} />,
   })
-  const globalGroup = group('global', t('memory.global.group'), {
-    count: read.global.length > 0 ? read.global.length : undefined,
-    actions: read.global.length > 0 && <AddButton scope={GLOBAL} />,
-  })
-  rows.push(
-    ...read.global.map((entry) =>
-      matches(entry) ? entryRow(GLOBAL, entry, globalGroup) : hiddenRow(GLOBAL, entry, globalGroup),
-    ),
+
+  const builtinOption = t('memory.providers.builtinOption')
+
+  // ---- Global layer
+  const globalProviderName = backendDisplayName(
+    globalStatus.backendId,
+    availableBackends,
+    builtinOption,
   )
-  if (read.global.length === 0 && needle === '')
+  const externalGlobalItems =
+    globalQuery.items !== null
+      ? globalQuery.items
+      : needle === '' && !globalQuery.error && read.global.length > 0
+        ? read.global
+        : null
+  const globalDisplayCount = globalIsExternal
+    ? globalIsReady
+      ? (globalQuery.total ??
+        (externalGlobalItems && externalGlobalItems.length > 0
+          ? externalGlobalItems.length
+          : undefined))
+      : undefined
+    : read.global.length > 0
+      ? read.global.length
+      : undefined
+  const globalHasItems = globalIsExternal
+    ? Boolean(externalGlobalItems && externalGlobalItems.length > 0)
+    : read.global.length > 0
+
+  const globalGroup = group('global', t('memory.global.group'), {
+    count: globalDisplayCount && globalDisplayCount > 0 ? globalDisplayCount : undefined,
+    badge: globalIsExternal ? (
+      <LayerSourcePill status={globalStatus} backends={availableBackends} />
+    ) : undefined,
+    actions: globalCanWrite && globalHasItems ? <AddButton scope={GLOBAL} /> : undefined,
+    note: globalIsExternal ? (
+      <GroupNote>
+        {t('memory.providers.syncBoundaryNote', { provider: globalProviderName })}
+      </GroupNote>
+    ) : undefined,
+  })
+
+  if (globalIsExternal && !globalIsReady) {
     rows.push({
-      id: 'global-add',
+      id: 'global-degraded',
       setting: 'memory.entries',
-      item: { name: t('memory.add') },
+      item: { name: globalProviderName },
       group: globalGroup,
       layout: 'custom',
-      render: () => <EmptyLayer scope={GLOBAL} projectName="" />,
+      render: () => (
+        <DegradedLayerCard
+          layer="global"
+          status={globalStatus}
+          providers={providers}
+          backends={availableBackends}
+        />
+      ),
     })
+  } else if (globalIsExternal) {
+    if (externalGlobalItems === null) {
+      rows.push({
+        id: 'global-state',
+        setting: 'memory.entries',
+        item: { name: t('memory.global.group') },
+        group: globalGroup,
+        layout: 'custom',
+        render: () =>
+          globalQuery.error === null ? (
+            <PendingRow />
+          ) : (
+            <ListFailed error={globalQuery.error} onRetry={globalQuery.retry} />
+          ),
+      })
+    } else if (externalGlobalItems.length === 0) {
+      rows.push({
+        id: needle === '' ? 'global-add' : 'global-no-matches',
+        setting: 'memory.entries',
+        item: {
+          name: needle === '' ? t('memory.add') : t('memory.search.none', { query: query.trim() }),
+        },
+        group: globalGroup,
+        layout: 'custom',
+        render: () =>
+          needle === '' ? (
+            <EmptyLayer scope={GLOBAL} projectName="" canWrite={globalCanWrite} />
+          ) : (
+            <NoMatches query={query.trim()} />
+          ),
+      })
+    } else {
+      rows.push(...externalGlobalItems.map((entry) => entryRow(GLOBAL, entry, globalGroup)))
+      if (globalQuery.error) {
+        rows.push({
+          id: 'global-more-error',
+          setting: 'memory.entries',
+          unsearched: true,
+          group: globalGroup,
+          layout: 'custom',
+          render: () => <ListFailed error={globalQuery.error!} onRetry={globalQuery.retry} />,
+        })
+      } else if (globalQuery.hasMore) {
+        rows.push({
+          id: 'global-more',
+          setting: 'memory.entries',
+          unsearched: true,
+          group: globalGroup,
+          layout: 'custom',
+          render: () => (
+            <LoadMoreRow loading={globalQuery.loadingMore} onClick={globalQuery.loadMore} />
+          ),
+        })
+      }
+    }
+  } else {
+    rows.push(
+      ...read.global.map((entry) =>
+        matches(entry)
+          ? entryRow(GLOBAL, entry, globalGroup)
+          : hiddenRow(GLOBAL, entry, globalGroup),
+      ),
+    )
+    if (read.global.length === 0 && needle === '') {
+      rows.push({
+        id: 'global-add',
+        setting: 'memory.entries',
+        item: { name: t('memory.add') },
+        group: globalGroup,
+        layout: 'custom',
+        render: () => <EmptyLayer scope={GLOBAL} projectName="" canWrite={globalCanWrite} />,
+      })
+    }
+  }
 
+  // ---- Project layer
+  const projectProviderName = backendDisplayName(
+    projectStatus.backendId,
+    availableBackends,
+    builtinOption,
+  )
   const selectedKey = allSelected ? ALL_MEMORY_PROJECTS : (project?.path ?? null)
-  const items: ProjectMemoryItem[] | null = allSelected
-    ? allList.value
-    : project && list.value !== null
-      ? list.value.map((entry) => ({ project, entry }))
+  const items: ProjectMemoryItem[] | null = projectIsExternal
+    ? project && projectQuery.items !== null
+      ? projectQuery.items.map((entry) => ({ project, entry }))
       : null
-  const listError = allSelected ? allList.error : list.error
-  const retryList = allSelected ? allList.retry : list.retry
-  const projectCount =
-    items !== null
+    : allSelected
+      ? allList.value
+      : project && list.value !== null
+        ? list.value.map((entry) => ({ project, entry }))
+        : null
+  const listError = projectIsExternal
+    ? projectQuery.error
+    : allSelected
+      ? allList.error
+      : list.error
+  const retryList = projectIsExternal
+    ? projectQuery.retry
+    : allSelected
+      ? allList.retry
+      : list.retry
+  const projectCount = projectIsExternal
+    ? projectIsReady
+      ? (projectQuery.total ?? (items && items.length > 0 ? items.length : undefined))
+      : undefined
+    : items !== null
       ? items.length > 0
         ? items.length
         : undefined
@@ -216,20 +501,50 @@ export function useMemorySection(): SectionDef {
         : undefined
 
   const projectGroup = group('project', t('memory.project.group'), {
-    count: projectCount,
-    actions: selectedKey !== null && (
-      <>
-        <ProjectPicker projects={projects} value={selectedKey} />
-        {items &&
-          items.length > 0 &&
-          (allSelected ? (
-            <AddProjectButton projects={projects} onBeforeAdd={preserveAllProjects} />
-          ) : (
-            projectScope && <AddButton scope={projectScope} />
-          ))}
-      </>
-    ),
+    count: projectCount && projectCount > 0 ? projectCount : undefined,
+    badge: projectIsExternal ? (
+      <LayerSourcePill status={projectStatus} backends={availableBackends} />
+    ) : undefined,
+    actions:
+      projectIsReady && selectedKey !== null ? (
+        <>
+          <ProjectPicker projects={projects} value={selectedKey} />
+          {projectCanWrite &&
+            items &&
+            items.length > 0 &&
+            (allSelected ? (
+              <AddProjectButton projects={projects} onBeforeAdd={preserveAllProjects} />
+            ) : (
+              projectScope && <AddButton scope={projectScope} />
+            ))}
+        </>
+      ) : undefined,
+    note: projectIsExternal ? (
+      <GroupNote>
+        {t('memory.providers.syncBoundaryNote', { provider: projectProviderName })}
+      </GroupNote>
+    ) : undefined,
   })
+
+  if (projectIsExternal && !projectIsReady) {
+    rows.push({
+      id: 'project-degraded',
+      setting: 'memory.entries',
+      item: { name: projectProviderName },
+      group: projectGroup,
+      layout: 'custom',
+      render: () => (
+        <DegradedLayerCard
+          layer="project"
+          status={projectStatus}
+          providers={providers}
+          backends={availableBackends}
+        />
+      ),
+    })
+    return { ...base, rows }
+  }
+
   if (selectedKey === null) {
     rows.push({
       id: 'no-projects',
@@ -254,7 +569,7 @@ export function useMemorySection(): SectionDef {
     return { ...base, rows }
   }
   if (items.length === 0) {
-    if (allSelected && needle !== '') {
+    if ((projectIsExternal || allSelected) && needle !== '') {
       rows.push({
         id: 'no-matches',
         setting: 'memory.entries',
@@ -273,13 +588,48 @@ export function useMemorySection(): SectionDef {
       layout: 'custom',
       render: () =>
         allSelected || !project || !projectScope ? (
-          <EmptyAllProjects projects={projects} onBeforeAdd={preserveAllProjects} />
+          <EmptyAllProjects
+            projects={projects}
+            canWrite={projectCanWrite}
+            onBeforeAdd={preserveAllProjects}
+          />
         ) : (
-          <EmptyLayer scope={projectScope} projectName={project.name} />
+          <EmptyLayer scope={projectScope} projectName={project.name} canWrite={projectCanWrite} />
         ),
     })
     return { ...base, rows }
   }
+
+  if (projectIsExternal) {
+    rows.push(
+      ...items.map((item) =>
+        entryRow({ layer: 'project', project: item.project.path }, item.entry, projectGroup),
+      ),
+    )
+    if (projectQuery.error) {
+      rows.push({
+        id: 'project-more-error',
+        setting: 'memory.entries',
+        unsearched: true,
+        group: projectGroup,
+        layout: 'custom',
+        render: () => <ListFailed error={projectQuery.error!} onRetry={projectQuery.retry} />,
+      })
+    } else if (projectQuery.hasMore) {
+      rows.push({
+        id: 'project-more',
+        setting: 'memory.entries',
+        unsearched: true,
+        group: projectGroup,
+        layout: 'custom',
+        render: () => (
+          <LoadMoreRow loading={projectQuery.loadingMore} onClick={projectQuery.loadMore} />
+        ),
+      })
+    }
+    return { ...base, rows }
+  }
+
   const found = items.filter(matchesProjectItem)
   // The project's group stays while searching, so its picker can switch to another project.
   const hidden = (some: readonly ProjectMemoryItem[]): RowDef[] =>
@@ -312,7 +662,7 @@ export function useMemorySection(): SectionDef {
     ),
   )
   rows.push(...hidden(items.filter((item) => !shownSet.has(item))))
-  if (short)
+  if (short) {
     rows.push({
       id: 'project-more',
       setting: 'memory.entries',
@@ -323,5 +673,6 @@ export function useMemorySection(): SectionDef {
         <ShowMoreRow count={found.length - shown.length} onClick={() => setAllOf(selectedKey)} />
       ),
     })
+  }
   return { ...base, rows }
 }

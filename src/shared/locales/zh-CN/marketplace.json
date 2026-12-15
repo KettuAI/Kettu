@@ -465,6 +465,8 @@
       "linksNote": "在回复里画成引用",
       "actions_other": "{{count}} 个搜索操作",
       "actionsNote": "列在搜索里",
+      "memoryBackend": "记忆提供方：{{title}}",
+      "memoryBackendNote": "支持{{layers}}记忆；可在「设置 › 记忆」中启用",
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",
@@ -576,7 +578,13 @@
     "remove": {
       "title": "卸载 {{name}}？",
       "body": "它带来的内容会一起移除：技能、MCP 服务器、命令、角色和工作流。",
+      "memoryGuard": "当前正在托管{{layers}}记忆。卸载后将自动把这些记忆层切回 Kettu 内置（Markdown），不会删除你的本地文件或远端数据。",
       "confirm": "卸载"
+    },
+    "memoryLayer": {
+      "global": "全局",
+      "project": "项目",
+      "bot": "Bot"
     },
     "from": {
       "name": "来自 {{plugin}}",
@@ -627,7 +635,11 @@
       "openInSession": "在上一个会话里打开",
       "bots": "Bots",
       "botChannelNote": "在 Bot 设置中将该频道接入你的 Bot。",
-      "openBots": "前往 Bots"
+      "openBots": "前往 Bots",
+      "memory": "设置 › 记忆",
+      "memoryProvider": "记忆提供方",
+      "memoryProviderNote": "{{title}} · {{layers}}",
+      "openMemory": "打开记忆设置"
     },
     "secret": {
       "set": "已设置",

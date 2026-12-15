@@ -4222,12 +4222,48 @@
     },
     "providers": {
       "keywords": "memory backend provider storage routing plugin builtin markdown",
+      "rowName": "Memory provider",
+      "noPluginsDesc": "Using Kettu built-in (Markdown files). Install a plugin to connect an external memory service.",
+      "browsePlugins": "Browse memory plugins",
       "builtin": "Built-in (Local Markdown)",
+      "builtinOption": "Kettu built-in (Markdown)",
       "inherit": "Follow default backend",
+      "followDefault": "Follow default ({{name}})",
+      "configurePlugin": "Configure plugin",
+      "morePlugins": "More plugins",
+      "supportsLayers": "Supports {{layers}}",
+      "routedPartialToast": "{{name}} only supports {{layers}} — applied as a per-layer override; other layers stay on {{defaultName}}.",
+      "syncBoundaryNote": "Managed by {{provider}}. This layer is excluded from Kettu E2EE Cloud Sync.",
+      "syncBoundaryShort": "Managed by {{provider}}; excluded from Kettu E2EE Cloud Sync.",
       "warning": "Changing the memory backend redirects where new and existing memory reads and writes go.",
+      "states": {
+        "needsSetup": "Needs setup",
+        "disabled": "Disabled",
+        "error": "Error",
+        "missing": "Not installed"
+      },
+      "layerShort": {
+        "global": "Global memory",
+        "project": "Project memory",
+        "bot": "Bot memory"
+      },
       "default": {
         "name": "Default memory backend",
-        "description": "The storage backend used by default across memory layers without an explicit override."
+        "description": "The storage backend used by default across memory layers without an explicit override.",
+        "label": "Default provider",
+        "hint": "Used across memory layers unless overridden below."
+      },
+      "perLayer": {
+        "label": "Per-layer provider",
+        "hint": "Route global, project, and Bot memory independently.",
+        "overrideCount_one": "{{count}} override",
+        "overrideCount_other": "{{count}} overrides",
+        "globalName": "Global memory",
+        "globalHint": "Facts and preferences shared across every session.",
+        "projectName": "Project memory",
+        "projectHint": "Repository conventions, pitfalls, and architecture notes.",
+        "botName": "Bot memory",
+        "botHint": "Long-term memory scoped to each Bot across its chats."
       },
       "global": {
         "name": "Global memory backend",
@@ -4241,6 +4277,19 @@
         "name": "Bot memory backend",
         "description": "Overrides the storage backend for Bot memory; set to null to inherit the default."
       }
+    },
+    "degraded": {
+      "needsSetupTitle": "{{provider}} needs setup",
+      "needsSetupBody": "Finish configuring this plugin before Kettu can read or write this memory layer. Your local Markdown files are untouched.",
+      "disabledTitle": "{{provider}} is disabled",
+      "disabledBody": "Turn this plugin back on in Marketplace, or switch this layer back to Kettu built-in. Your local Markdown files are untouched.",
+      "missingTitle": "{{provider}} is not installed",
+      "missingBody": "Install this plugin to restore access to this layer, or switch back to Kettu built-in. Your local Markdown files are untouched.",
+      "errorTitle": "{{provider}} is unavailable",
+      "errorBody": "Check the plugin’s status and settings, or switch this layer back to Kettu built-in. Your local Markdown files are untouched.",
+      "openPluginSettings": "Open plugin settings",
+      "switchToBuiltin": "Switch back to Kettu built-in",
+      "switchedBuiltinToast": "Switched {{layer}} back to Kettu built-in"
     },
     "global": {
       "group": "Global"
@@ -4295,10 +4344,15 @@
       "imported_one": "Imported {{count}} memory",
       "imported_other": "Imported {{count}} memories",
       "importedSkipped_one": "Imported {{count}} memory and skipped {{skipped}} already in Kettu’s memory",
-      "importedSkipped_other": "Imported {{count}} memories and skipped {{skipped}} already in Kettu’s memory"
+      "importedSkipped_other": "Imported {{count}} memories and skipped {{skipped}} already in Kettu’s memory",
+      "targetProviders": "Target providers",
+      "targetReadOnly": "{{provider}} is read-only and cannot accept imported entries.",
+      "targetUnavailable": "{{provider}} is unavailable ({{state}}). Configure it or switch back to built-in first."
     },
     "entry": {
       "edit": "Edit",
+      "readOnly": "Read-only",
+      "openExternally": "Open externally",
       "noBody": "Only the title and summary.",
       "gone": "This memory entry is no longer here.",
       "move": {
@@ -4336,12 +4390,16 @@
       "changed": "The memory changed after this write, so it stays as it is.",
       "gone": "This write can no longer be undone.",
       "off": "Memory is turned off.",
-      "notFound": "This memory entry is no longer here."
+      "notFound": "This memory entry is no longer here.",
+      "readOnly": "This memory layer or entry is read-only."
     },
     "search": {
       "placeholder": "Search memory",
+      "semanticPlaceholder": "Search memory semantically…",
+      "semanticBadge": "Semantic",
       "none": "No memory matches “{{query}}”"
     },
+    "loadMore": "Load more",
     "showMore_one": "Show {{count}} more",
     "showMore_other": "Show {{count}} more"
   },
