@@ -2370,6 +2370,8 @@ export type BotRemoteCall =
       text: string
       /** Who the text comes from, so the session draws it as theirs or as Kettu's event. */
       from?: FromSession
+      /** When true, steer into or interrupt a running turn instead of queuing behind it. */
+      now?: boolean
     }
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'delete_session'; hostId: string; sessionId: string }

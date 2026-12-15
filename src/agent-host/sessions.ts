@@ -4164,6 +4164,26 @@ export class SessionManager {
   }
 
   /**
+   * Total number of archived non-subagent sessions on this host (including workflow step
+   * sessions, routine runs, Bot sessions, and child sub-sessions archived under an archived
+   * parent), matching what `archive_session` manages.
+   */
+  archivedSessionCount(): number {
+    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
+    let count = 0
+    for (const id of ids) {
+      const live = this.live.get(id)
+      if (live?.prepared) continue
+      const record = live?.record ?? this.records.get(id)
+      if (!record || record.origin === 'subagent') continue
+      if (record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)) continue
+      if (!this.isArchived(record)) continue
+      count += 1
+    }
+    return count
+  }
+
+  /**
    * Looks up a single session's summary for on-demand hydration, optionally including its ancestor
    * chain and archived family descendants so archived sessions render identically to live ones.
    */
@@ -26009,6 +26029,7 @@ export class SessionManager {
           return { itemId: item.id }
         } finally {
           live.autoSteering = false
+          this.maybeResumeInterSessionDelivery(live)
         }
       }
       if (!this.hasRealBackgroundWork(live)) {
@@ -26136,6 +26157,7 @@ export class SessionManager {
       return queueAtFront()
     } finally {
       live.autoSteering = false
+      this.maybeResumeInterSessionDelivery(live)
     }
   }
 
@@ -28957,6 +28979,7 @@ export class SessionManager {
     } finally {
       if (steerOnly) live.autoSteering = false
       else live.wakingInterruptible = false
+      this.maybeResumeInterSessionDelivery(live)
     }
   }
 
@@ -29181,6 +29204,7 @@ export class SessionManager {
           this.settleWedgedOverflowWait(live, error, true)
         } finally {
           live.autoSteering = false
+          this.maybeResumeInterSessionDelivery(live)
         }
         return
       }
@@ -29219,6 +29243,7 @@ export class SessionManager {
       )
     } finally {
       live.autoSteering = false
+      this.maybeResumeInterSessionDelivery(live)
     }
   }
 
@@ -38400,13 +38425,13 @@ export class SessionManager {
     if (this.canSteerInterSession(live)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
-      let outcome: 'injected' | 'promptRequired'
+      let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
+      let steerReason: string | undefined
       try {
         outcome = await this.steerInterSessionBatch(live, [item])
       } catch (error) {
-        const reason = (error as Error).message
-        this.deps.diagnostics.log('warn', `Could not send a session's message now: ${reason}`)
-        return { delivered: 'queued', ...(now ? { reason } : {}) }
+        steerReason = (error as Error).message
+        this.deps.diagnostics.log('warn', `Could not send a session's message now: ${steerReason}`)
       } finally {
         live.deliveringInterSession = false
       }
@@ -38419,21 +38444,70 @@ export class SessionManager {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
         if (!stillPending) return { delivered: 'sent' }
       }
-      return { delivered: 'queued', ...(now ? { reason: 'its turn was ending' } : {}) }
+      if (!now) {
+        return { delivered: 'queued' }
+      }
+      if (!live.pendingInterSession.some((pending) => pending.id === item.id)) {
+        return { delivered: 'queued', reason: steerReason ?? 'its turn was ending' }
+      }
+      if (outcome === 'promptRequired' && live.turn && !live.turn.ended) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Inter-session steer returned promptRequired while turn is still running on ${live.id}; falling back to cancel`,
+        )
+      }
+      return this.interruptForInterSession(live, item, "a session's", steerReason)
     }
     this.enqueueInterSession(live, item, now)
     if (!now) {
-      if (live.deliveringInterSession) this.scheduleInterSessionDelivery(live, true)
+      if (live.deliveringInterSession || live.autoSteering || live.wakingInterruptible) {
+        this.scheduleInterSessionDelivery(live)
+      }
       return { delivered: 'queued' }
     }
+    return this.interruptForInterSession(live, item, "a session's")
+  }
+
+  /** Resumes deferred inter-session delivery once a transient steering lock clears. */
+  private maybeResumeInterSessionDelivery(live: Live): void {
+    if (
+      this.stopped ||
+      live.closing ||
+      live.removing ||
+      live.pendingInterSession.length === 0 ||
+      this.live.get(live.id) !== live
+    ) {
+      return
+    }
+    if (canSend(live.thread.session.status) || this.canSteerInterSession(live)) {
+      this.scheduleInterSessionDelivery(live, true)
+    }
+  }
+
+  /**
+   * Interrupts a running turn so an urgent (`now: true`) inter-session message runs first next.
+   * Logs clearly whenever the turn could not be interrupted so callers never see silent loss.
+   */
+  private async interruptForInterSession(
+    live: Live,
+    item: QueuedPrompt,
+    label: "a session's" | "a Bot's",
+    priorReason?: string,
+  ): Promise<ToolDelivery> {
     if (!live.turn || live.turn.ended) {
       if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
         if (!stillPending) return { delivered: 'sent' }
       }
-      return { delivered: 'queued', reason: 'its turn was ending' }
+      // Keep the urgent message first if the ending turn resolves as cancelled.
+      live.sendNextInterSession = true
+      const reason = priorReason ?? 'its turn was ending'
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not send ${label} message now on ${live.id}: ${reason}`,
+      )
+      return { delivered: 'queued', reason }
     }
-    // Non-steering agent or blocking wait with `now: true`: interrupt so this message goes next.
     live.sendNextInterSession = true
     try {
       await this.cancel(live.id)
@@ -38441,7 +38515,7 @@ export class SessionManager {
     } catch (error) {
       live.sendNextInterSession = false
       const reason = (error as Error).message
-      this.deps.diagnostics.log('warn', `Could not send a session's message now: ${reason}`)
+      this.deps.diagnostics.log('warn', `Could not send ${label} message now: ${reason}`)
       return { delivered: 'queued', reason }
     }
   }
@@ -38503,13 +38577,13 @@ export class SessionManager {
       if (plan.mode === null && this.canSteerInterSession(live)) {
         this.enqueueInterSession(live, item, true)
         live.deliveringInterSession = true
-        let outcome: 'injected' | 'promptRequired'
+        let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
+        let steerReason: string | undefined
         try {
           outcome = await this.steerInterSessionBatch(live, [item])
         } catch (error) {
-          const reason = (error as Error).message
-          this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${reason}`)
-          return { delivered: 'queued', reason }
+          steerReason = (error as Error).message
+          this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${steerReason}`)
         } finally {
           live.deliveringInterSession = false
         }
@@ -38521,26 +38595,19 @@ export class SessionManager {
           const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
           if (!stillPending) return { delivered: 'sent' }
         }
-        return { delivered: 'queued', reason: 'its turn was ending' }
+        if (!live.pendingInterSession.some((pending) => pending.id === item.id)) {
+          return { delivered: 'queued', reason: steerReason ?? 'its turn was ending' }
+        }
+        if (outcome === 'promptRequired' && live.turn && !live.turn.ended) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Inter-session Bot steer returned promptRequired while turn is still running on ${live.id}; falling back to cancel`,
+          )
+        }
+        return this.interruptForInterSession(live, item, "a Bot's", steerReason)
       }
       this.enqueueInterSession(live, item, true)
-      if (!live.turn || live.turn.ended) {
-        if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
-          const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
-          if (!stillPending) return { delivered: 'sent' }
-        }
-        return { delivered: 'queued', reason: 'its turn was ending' }
-      }
-      live.sendNextInterSession = true
-      try {
-        await this.cancel(live.id)
-        return { delivered: 'interrupted' }
-      } catch (error) {
-        live.sendNextInterSession = false
-        const reason = (error as Error).message
-        this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${reason}`)
-        return { delivered: 'queued', reason }
-      }
+      return this.interruptForInterSession(live, item, "a Bot's")
     }
     this.enqueueInterSession(live, item, now)
     if (this.drainInterSessionSync(live)) {
@@ -38620,6 +38687,7 @@ export class SessionManager {
         // The user's own queue is not held up by a Bot's message that could not start.
         if (canSend(live.thread.session.status)) this.drainQueue(live)
       }
+      this.maybeResumeInterSessionDelivery(live)
       return
     }
     live.routineScope = plan.scope

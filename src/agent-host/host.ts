@@ -2643,8 +2643,8 @@ export class AgentHost {
         botSender: (botId) => this.bots.senderOf(botId),
         sendFromBot: (sessionId, text, from, options) =>
           this.sessions.sendFromBot(sessionId, text, from, options),
-        handoffFollowUp: (callerSessionId, targetSessionId, text) =>
-          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text),
+        handoffFollowUp: (callerSessionId, targetSessionId, text, now) =>
+          this.bots.handoffFollowUp(callerSessionId, targetSessionId, text, now),
         rearmBotWork: (targetHostId, sessionId) =>
           this.bots.rearmForRework(targetHostId, sessionId),
         botReportsWorkTo: (targetHostId, sessionId, callerSessionId) =>
@@ -3763,6 +3763,8 @@ export class AgentHost {
             Object.keys(queueOptions).length > 0 ? queueOptions : undefined,
           )
         },
+        sendFromTool: (sessionId, text, from, now) =>
+          this.sessions.sendFromTool(sessionId, text, from, now),
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
@@ -5992,9 +5994,7 @@ export class AgentHost {
     const harnesses = new Map(statuses.map((s) => [s.harnessId, s.harnessName]))
     facts['agents.agents'] = statuses.length
     facts['harnesses.installed'] = harnesses.size
-    facts['archived.sessions'] = this.sessions
-      .summaries()
-      .filter((summary) => summary.archivedAt !== null).length
+    facts['archived.sessions'] = this.sessions.archivedSessionCount()
     facts['memory.enabled'] = this.memory.enabled
     facts['agents.workflow-suggest'] = this.workflowLibrary.suggest
     try {

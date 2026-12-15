@@ -11758,4 +11758,64 @@ describe('Bot read-only mode worktree bypass and handoff full-access preservatio
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('forwards now=true and surfaces ToolDelivery in handoffFollowUp via sendFromTool (#6061)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6061-'))
+    const localSessions = makeFakeSessionBridge()
+    const sendFromTool = vi.fn(
+      async (
+        _sessionId: string,
+        _text: string,
+        _from: unknown,
+        now: boolean,
+      ): Promise<{ delivered: 'sent' | 'queued' | 'steered' | 'interrupted'; reason?: string }> =>
+        now ? { delivered: 'interrupted' } : { delivered: 'steered' },
+    )
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: true } }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('omp', 'OMP', true)],
+      sessions: { ...localSessions.bridge, sendFromTool },
+      emit: () => {},
+      log: () => {},
+      now: () => 100_000,
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Debugger',
+        handle: 'debugger',
+        agentId: 'omp',
+        grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+      })
+      const handed = await mgr.handoff({
+        botId: bot.id,
+        sessionId: 'orch-1',
+        text: 'Debug the browser issue',
+      })
+      const workSessionId = handed.botSessionId!
+
+      const urgent = await mgr.handoffFollowUp('orch-1', workSessionId, 'Stop and deliver', true)
+      expect(urgent).toEqual({ delivered: 'interrupted' })
+      expect(sendFromTool).toHaveBeenCalledWith(
+        workSessionId,
+        'Stop and deliver',
+        expect.objectContaining({ sessionId: 'orch-1', report: false }),
+        true,
+      )
+
+      sendFromTool.mockResolvedValueOnce({ delivered: 'queued', reason: 'its turn was ending' })
+      const queued = await mgr.handoffFollowUp('orch-1', workSessionId, 'Wrap up', true)
+      expect(queued).toEqual({ delivered: 'queued', reason: 'its turn was ending' })
+
+      const normal = await mgr.handoffFollowUp('orch-1', workSessionId, 'Also check logs', false)
+      expect(normal).toEqual({ delivered: 'steered' })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })
