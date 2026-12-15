@@ -12,6 +12,7 @@ import {
   routeUpstreamProtocol,
   supportsModelProviders,
 } from '@shared/agent-providers'
+import type { LastTurn } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { isWorktreeUnreadable } from '@shared/git'
 import { selectLimitBackupAccount } from '@shared/limit-account-fallback'
@@ -36,6 +37,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { limitPhrase } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -55,7 +57,7 @@ import {
   isProjectArchived,
   useProjectsStore,
 } from '@renderer/stores/projects'
-import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
@@ -83,19 +85,73 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   locked?: boolean
 }) {
   const { t } = useTranslation('session')
-  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const summaryProjectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath)
+  const summaryProjectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
+  const summaryScratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
+  const summaryAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
+  const summaryOrigin = useSessionsStore((s) => s.byId[sessionId]?.origin)
+  const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
+  const summaryWaitingBackground = useSessionsStore(
+    (s) => s.byId[sessionId]?.phase === 'waiting_background',
+  )
+  const unreadableWorktree = useSessionsStore((s) => {
+    const wt = s.byId[sessionId]?.worktree
+    return Boolean(wt?.state === 'gone' && isWorktreeUnreadable(wt))
+  })
+  const limitLastTurnFlat = useSessionsStore(
+    useShallow((s) => {
+      const turn = s.byId[sessionId]?.lastTurn
+      if (turn?.reason !== 'limit') return null
+      return {
+        endedAt: turn.endedAt,
+        continuesAt: turn.continuesAt,
+        hasLimit: turn.limit !== undefined,
+        limitWindow: turn.limit?.window,
+        limitLabel: turn.limit?.label,
+        limitAccount: turn.limit?.account,
+        limitResetsAt: turn.limit?.resetsAt ?? null,
+      }
+    }),
+  )
+  const limitLastTurn = useMemo<LastTurn | null>(() => {
+    if (!limitLastTurnFlat) return null
+    return {
+      reason: 'limit',
+      endedAt: limitLastTurnFlat.endedAt,
+      ...(limitLastTurnFlat.continuesAt !== undefined
+        ? { continuesAt: limitLastTurnFlat.continuesAt }
+        : {}),
+      ...(limitLastTurnFlat.hasLimit &&
+      limitLastTurnFlat.limitWindow !== undefined &&
+      limitLastTurnFlat.limitLabel !== undefined &&
+      limitLastTurnFlat.limitAccount !== undefined
+        ? {
+            limit: {
+              window: limitLastTurnFlat.limitWindow,
+              label: limitLastTurnFlat.limitLabel,
+              account: limitLastTurnFlat.limitAccount,
+              resetsAt: limitLastTurnFlat.limitResetsAt,
+            },
+          }
+        : {}),
+    }
+  }, [limitLastTurnFlat])
+  const summaryExists = summaryProjectPath !== undefined && summaryOrigin !== undefined
   const session = useSessionView(sessionId)
-  const hostId = summary ? hostOfSession(summary) : null
+  const hostId = summaryProjectPath !== undefined ? hostOfPath(summaryProjectPath) : null
   const otherHost = useOtherHost(hostId)
   const away = Boolean(otherHost && isAway(otherHost.connection))
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, sessionId))
   const projectArchived = useProjectsStore((s) => {
-    if (!summary || summary.scratch) return false
-    const owner = findProjectForSession(s.projects, summary)
+    if (summaryProjectPath === undefined || summaryScratch) return false
+    const owner = findProjectForSession(s.projects, {
+      projectPath: summaryProjectPath,
+      projectOwner: summaryProjectOwner,
+    })
     return Boolean(owner && isProjectArchived(owner))
   })
   const archived = sessionIsArchived || projectArchived
-  const agentId = session?.agentId ?? summary?.agentId ?? null
+  const agentId = session?.agentId ?? summaryAgentId
   const agent = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
   const agentRemoved = useAgentsStore((s) => (agentId ? isAgentRemoved(s, agentId, hostId) : false))
   const agentOff = agent?.disabled === true
@@ -139,11 +195,11 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   )
 
   const backup = useMemo(() => {
-    if (!agentId || !session || !summary) return null
+    if (!agentId || !session || !summaryExists) return null
     return selectLimitBackupAccount({
       currentAgentId: agentId,
       sourceConfig: session.config,
-      summaryModel: summary.model,
+      summaryModel,
       now,
       candidates: agentStatuses
         .filter(
@@ -169,25 +225,32 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
           limits: newestLimits(readings, status),
         })),
     })
-  }, [agentId, session, summary, now, agentStatuses, hostOptions, readings, hostProviderConfigs])
+  }, [
+    agentId,
+    session,
+    summaryExists,
+    summaryModel,
+    now,
+    agentStatuses,
+    hostOptions,
+    readings,
+    hostProviderConfigs,
+  ])
 
-  if (!summary || !session || !agentId) return null
+  if (!summaryExists || !session || !agentId) return null
 
   const status = session.status
   const waitingBackground =
-    status === 'running' &&
-    (session.waitingBackground === true || summary.phase === 'waiting_background')
-  const unreadableWorktree =
-    summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree)
+    status === 'running' && (session.waitingBackground === true || summaryWaitingBackground)
 
   const notice = resolveLimitReachedNotice({
     status,
     waitingBackground,
-    origin: summary.origin,
+    origin: summaryOrigin,
     config: session.config,
-    summaryModel: summary.model,
+    summaryModel,
     limits,
-    lastTurn: summary.lastTurn,
+    lastTurn: limitLastTurn,
     provider: session.provider,
     pendingProvider: session.pendingProvider,
     accountLabel: agent?.account?.label,
@@ -205,7 +268,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const switchAvailability = evaluateSwitchAgentAvailability({
     status,
     waitingBackground,
-    origin: summary.origin,
+    origin: summaryOrigin,
     currentAgentId: agentId,
     candidates,
     agentsLoaded,
@@ -217,9 +280,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   })
 
   const canRetryWithBackup =
-    backup !== null &&
-    switchAvailability.available &&
-    (hasRetryableTurn || summary.lastTurn?.reason === 'limit')
+    backup !== null && switchAvailability.available && (hasRetryableTurn || limitLastTurn !== null)
 
   const windowTitle = t('limitReached.title', { limit: limitPhrase(notice) })
   const resetText = formatLimitResetTime(notice.resetsAt, now, currentLocale())
