@@ -5306,4 +5306,70 @@ describe('static model provider requests', () => {
     rejects(() => fn({ sessionId: 'sess-1', entryId: 42 }))
     rejects(() => fn({ sessionId: 'sess-1', entryId: 'x'.repeat(1_025) }))
   })
+
+  it('validates role parameters on sessions.switchAgent and sessions.retry', () => {
+    const sw = posix['sessions.switchAgent']
+    const base = {
+      sessionId: 'sess-1',
+      agentId: 'claude-code',
+      content: [{ type: 'text', text: 'hello' }],
+    }
+    expect(sw(base)).toMatchObject({ sessionId: 'sess-1', agentId: 'claude-code' })
+    expect(sw({ ...base, role: 'code-reviewer' })).toMatchObject({ role: 'code-reviewer' })
+    expect(sw({ ...base, role: null })).toMatchObject({ role: null })
+    rejects(() => sw({ ...base, role: '' }))
+    rejects(() => sw({ ...base, role: 123 }))
+
+    const retry = posix['sessions.retry']
+    expect(
+      retry({
+        sessionId: 'sess-1',
+        switchAgent: { agentId: 'codex', role: 'architect' },
+      }),
+    ).toMatchObject({ switchAgent: { agentId: 'codex', role: 'architect' } })
+    expect(
+      retry({
+        sessionId: 'sess-1',
+        switchAgent: { agentId: 'codex', role: null },
+      }),
+    ).toMatchObject({ switchAgent: { agentId: 'codex', role: null } })
+    rejects(() => retry({ sessionId: 'sess-1', switchAgent: { agentId: 'codex', role: '' } }))
+  })
+
+  it('validates roles.listEditable, roles.save, and roles.delete', () => {
+    expect(posix['roles.listEditable'](undefined)).toBeUndefined()
+    expect(posix['roles.listEditable']({})).toBeUndefined()
+    rejects(() => posix['roles.listEditable']({ extra: true }))
+
+    const save = posix['roles.save']
+    expect(
+      save({
+        slug: 'code-reviewer',
+        previousSlug: 'old-reviewer',
+        title: 'Code Reviewer',
+        description: 'Strict review',
+        suggests: { agent: 'claude-code', model: 'opus', effort: 'high' },
+        needs: { skills: ['review'], mcp: ['github'] },
+        body: 'Check edge cases.',
+      }),
+    ).toEqual({
+      slug: 'code-reviewer',
+      previousSlug: 'old-reviewer',
+      title: 'Code Reviewer',
+      description: 'Strict review',
+      suggests: { agent: 'claude-code', model: 'opus', effort: 'high' },
+      needs: { skills: ['review'], mcp: ['github'] },
+      body: 'Check edge cases.',
+    })
+    rejects(() => save({ slug: '../evil', title: 'Bad', body: 'Hi' }))
+    rejects(() => save({ slug: 'a..b', title: 'Bad', body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'Bad', body: '   ' }))
+    rejects(() => save({ slug: 'ok', previousSlug: '../x', title: 'Bad', body: 'Hi' }))
+
+    const del = posix['roles.delete']
+    expect(del({ slug: 'code-reviewer' })).toEqual({ slug: 'code-reviewer' })
+    rejects(() => del({ slug: '../evil' }))
+    rejects(() => del({ slug: '' }))
+    rejects(() => del({}))
+  })
 })

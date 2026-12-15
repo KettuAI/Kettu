@@ -1146,6 +1146,8 @@ export interface SessionRoles {
    * not installed or is turned off.
    */
   resolve(ref: string): Promise<FoundRole>
+  /** Optional lookup without throwing, used to preserve role dependencies across agent switches. */
+  find?(ref: string): Promise<FoundRole | null>
 }
 
 /** Kettu's memory as sessions hand it to their agents and write what their agents propose. */
@@ -14074,6 +14076,7 @@ export class SessionManager {
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
       title: sanitizedTitle(record.title),
+      role: record.role ? { name: record.role.name, title: record.role.title } : null,
       provider: record.provider ? { ...record.provider } : null,
       config: [],
       commands: [],
@@ -21838,6 +21841,7 @@ export class SessionManager {
         ? prevFailure.interSession === true
         : false
 
+    const roleTransition = await this.resolveRoleTransition(live.record, switchAgent.role)
     const providerChanged =
       switchAgent.provider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (switchAgent.provider?.providerId ?? null) ||
@@ -21845,13 +21849,23 @@ export class SessionManager {
 
     const activeHandoff = this.beginHandoff(live)
     try {
-      if ((live.record.agentId !== switchAgent.agentId || providerChanged) && live.record.rewound) {
+      if (
+        (live.record.agentId !== switchAgent.agentId ||
+          providerChanged ||
+          roleTransition !== undefined) &&
+        live.record.rewound
+      ) {
         await this.applyRewind(live).catch((error: unknown) => {
           throw agentError(error)
         })
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
       }
-      if (live.record.agentId !== switchAgent.agentId || live.record.carry || providerChanged) {
+      if (
+        live.record.agentId !== switchAgent.agentId ||
+        live.record.carry ||
+        providerChanged ||
+        roleTransition !== undefined
+      ) {
         await this.handOver(
           live,
           switchAgent.agentId,
@@ -21859,6 +21873,7 @@ export class SessionManager {
           switchAgent.summarize === true,
           switchAgent.provider,
           activeHandoff,
+          roleTransition,
         )
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
         this.applyBotChatLevelToTakeover(live)
@@ -24910,6 +24925,32 @@ export class SessionManager {
     return roles.resolve(ref)
   }
 
+  /** Resolves an optional role transition (`undefined` = keep, `null` = clear, `string` = switch). */
+  private async resolveRoleTransition(
+    record: SessionRecord,
+    role: string | null | undefined,
+  ): Promise<
+    { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string } | undefined
+  > {
+    if (role === undefined) return undefined
+    if (record.origin === 'bot_main' || record.origin === 'task') {
+      throw new HostError('restricted', t('roles.notAllowedInSession'))
+    }
+    if (role === null) {
+      return record.role ? { kind: 'clear', previousTitle: record.role.title } : undefined
+    }
+    const found = await this.resolveRole(role)
+    if (
+      record.role &&
+      record.role.name === found.ref &&
+      record.role.title === found.title &&
+      record.role.instructions === found.instructions
+    ) {
+      return undefined
+    }
+    return { kind: 'set', role: found }
+  }
+
   /** The thread says which role the session started as and what the role added to it. */
   private noteRole(live: Live, title: string, added: CommandNeeds | undefined): void {
     const items = [
@@ -25512,6 +25553,7 @@ export class SessionManager {
       content: UserContent[]
       options?: Record<string, string | boolean>
       provider?: SessionProviderView | null
+      role?: string | null
       summarize?: boolean
       language?: string
     },
@@ -25539,13 +25581,17 @@ export class SessionManager {
         throw busyError(live.thread.session.status)
       }
     }
+    const roleTransition = await this.resolveRoleTransition(live.record, params.role)
     const { status } = live.thread.session
     const providerChanged =
       params.provider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (params.provider?.providerId ?? null) ||
         (live.record.provider?.model ?? null) !== (params.provider?.model ?? null))
     const switching =
-      live.record.agentId !== agentId || Boolean(live.record.carry) || providerChanged
+      live.record.agentId !== agentId ||
+      Boolean(live.record.carry) ||
+      providerChanged ||
+      roleTransition !== undefined
     const canTakeOver =
       canSend(status) || (switching && (status === 'failed' || status === 'auth_required'))
     if (
@@ -25562,7 +25608,10 @@ export class SessionManager {
     const activeHandoff = this.beginHandoff(live)
     try {
       // The agent it had keeps its session cut where the edit went back to, should it come back.
-      if ((live.record.agentId !== agentId || providerChanged) && live.record.rewound) {
+      if (
+        (live.record.agentId !== agentId || providerChanged || roleTransition !== undefined) &&
+        live.record.rewound
+      ) {
         await this.applyRewind(live).catch((error: unknown) => {
           throw agentError(error)
         })
@@ -25578,6 +25627,7 @@ export class SessionManager {
           params.summarize === true,
           params.provider,
           activeHandoff,
+          roleTransition,
         )
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
@@ -25615,6 +25665,7 @@ export class SessionManager {
     summarize: boolean,
     provider?: SessionProviderView | null,
     handoff?: { token: symbol; generation: number },
+    roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
   ): Promise<void> {
     const ownsLock = handoff === undefined
     let active: { token: symbol; generation: number }
@@ -25640,6 +25691,16 @@ export class SessionManager {
       assertOwned()
       const from = record.agentId
       const isProviderHandoff = provider !== undefined
+      const isRoleHandoff = roleTransition !== undefined
+      const prevConfig = live.thread.session.config
+      const prevConfigValues: Record<string, string | boolean> =
+        from === agentId && provider === undefined
+          ? prevConfig.length > 0
+            ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
+            : { ...(record.config ?? {}) }
+          : {}
+      const effectiveValues: Record<string, string | boolean> =
+        from === agentId && provider === undefined ? { ...prevConfigValues, ...values } : values
       await this.closeAll(this.descendants(live.id, 'subagent'), true)
       assertOwned()
       await this.letGo(live)
@@ -25659,7 +25720,9 @@ export class SessionManager {
         pending && live.thread.byId[pending.entryId]?.kind === 'takeover'
           ? pending.entryId
           : this.nextId(live)
-      const earlier: EarlierAgent[] = [...(record.earlier ?? [])]
+      const earlier: EarlierAgent[] = (record.earlier ?? []).map((item) =>
+        isRoleHandoff ? { ...item, acpSessionId: '' } : item,
+      )
       // An agent taken back whose turn never went is listed still, with what it saw.
       const listed = earlier.some(
         (item) => item.agentId === from && item.acpSessionId === record.acpSessionId,
@@ -25667,15 +25730,17 @@ export class SessionManager {
       if (record.acpSessionId !== '' && !listed) {
         earlier.push({
           agentId: from,
-          acpSessionId: record.acpSessionId,
-          ...(record.configDir ? { configDir: record.configDir } : {}),
+          // Role changes invalidate every prior native session's system prompt, so none may resume.
+          acpSessionId: isRoleHandoff ? '' : record.acpSessionId,
+          ...(record.configDir && !isRoleHandoff ? { configDir: record.configDir } : {}),
           endedAt: entryId,
         })
       }
-      // Cross-protocol and provider handoffs always start a fresh native session.
-      const back = isProviderHandoff
-        ? undefined
-        : earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
+      // Cross-protocol, provider, and role handoffs always start a fresh native session.
+      const back =
+        isProviderHandoff || isRoleHandoff
+          ? undefined
+          : earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
       let fromTurn = 1
       if (back) {
         fromTurn = turnsBefore(live.thread, back.endedAt) + 1
@@ -25685,9 +25750,27 @@ export class SessionManager {
       } else {
         record.acpSessionId = ''
         delete record.configDir
+        delete record.memorySentTo
+        delete record.systemPromptSentTo
       }
       this.clearPromptPrefix(record)
       record.agentId = agentId
+      if (roleTransition?.kind === 'set') {
+        record.role = sessionRole(roleTransition.role)
+        const roleTools = this.deps.commands?.extra(agentId, roleTransition.role.needs)
+        const keptTools = joinNeeds(record.commandTools, roleTools)
+        if (keptTools) record.commandTools = keptTools
+      } else if (roleTransition?.kind === 'clear') {
+        delete record.role
+      } else if (record.role && from !== agentId) {
+        // Keep the active role across agent switches and attach its extra dependencies for the new agent.
+        const keptRole = (await this.deps.roles?.find?.(record.role.name).catch(() => null)) ?? null
+        if (keptRole) {
+          const roleTools = this.deps.commands?.extra(agentId, keptRole.needs)
+          const keptTools = joinNeeds(record.commandTools, roleTools)
+          if (keptTools) record.commandTools = keptTools
+        }
+      }
       if (provider !== undefined) {
         if (provider === null) {
           delete record.provider
@@ -25705,7 +25788,7 @@ export class SessionManager {
           delete record.explicitOfficial
         }
       } else if (from !== agentId) {
-        const def = this.resolveInitialProvider(agentId, undefined, values)
+        const def = this.resolveInitialProvider(agentId, undefined, effectiveValues)
         if (def.provider) {
           record.provider = def.provider
           delete record.explicitOfficial
@@ -25721,7 +25804,7 @@ export class SessionManager {
         entryId,
         fromTurn,
         ...(summarize ? { summarize: true } : {}),
-        ...(Object.keys(values).length > 0 ? { values } : {}),
+        ...(Object.keys(effectiveValues).length > 0 ? { values: effectiveValues } : {}),
       }
       // As a fork does: a title of its own, so one the new agent gives its session does not replace it.
       const title = record.customTitle ?? live.thread.session.title
@@ -25731,10 +25814,25 @@ export class SessionManager {
       delete record.effort
       delete record.config
       const usage = live.thread.session.usage
-      const cached = this.deps.options?.get(agentId)?.config ?? []
+      const cached =
+        from === agentId && provider === undefined && prevConfig.length > 0
+          ? prevConfig
+          : (this.deps.options?.get(agentId)?.config ?? [])
+      const roleTitle = roleTransition?.kind === 'set' ? roleTransition.role.title : undefined
+      const clearedRoleTitle =
+        roleTransition?.kind === 'clear' ? roleTransition.previousTitle : undefined
       this.emit(live, [
         pending && live.thread.byId[entryId]?.kind === 'takeover'
-          ? { op: 'entry.update', id: entryId, changes: { agentId, summarize } }
+          ? {
+              op: 'entry.update',
+              id: entryId,
+              changes: {
+                agentId,
+                summarize,
+                roleTitle,
+                clearedRoleTitle,
+              },
+            }
           : {
               op: 'entry.add',
               entry: {
@@ -25745,6 +25843,8 @@ export class SessionManager {
                 omitted: 0,
                 carried: '',
                 ...(summarize ? { summarize: true } : {}),
+                ...(roleTitle !== undefined ? { roleTitle } : {}),
+                ...(clearedRoleTitle !== undefined ? { clearedRoleTitle } : {}),
                 after: agentEntryBefore(live.thread),
               },
             },
@@ -25760,8 +25860,9 @@ export class SessionManager {
       this.update(live, {
         agentId,
         acpSessionId: record.acpSessionId,
+        role: record.role ? { name: record.role.name, title: record.role.title } : null,
         provider: record.provider ? { ...record.provider } : null,
-        config: chosenConfig(cached, values),
+        config: chosenConfig(cached, effectiveValues),
         commands: [],
         // The totals stay the session's; the context is the new agent's, unknown until it reports.
         usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,

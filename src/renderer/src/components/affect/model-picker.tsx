@@ -1620,7 +1620,7 @@ export function ModelPicker({
           {(() => {
             const flyRow = flyOpen && flyPointing ? shownMore[flyActive] : undefined;
             return (
-            <div className="ui-mdpc__head" aria-hidden="true">
+            <div className="ui-mdpc__head">
               {typeof head === "function"
                 ? head(flyRow ?? lit, !!flyRow || pointing)
                 : (head ?? <span>{labels.model}</span>)}

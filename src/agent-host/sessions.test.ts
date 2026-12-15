@@ -143,6 +143,7 @@ function manager(
     git?: SessionManagerDeps['git']
     updateAutoResumeConcurrency?: SessionManagerDeps['updateAutoResumeConcurrency']
     commands?: SessionManagerDeps['commands']
+    roles?: SessionManagerDeps['roles']
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
     onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
     mcp?: SessionManagerDeps['mcp']
@@ -227,6 +228,7 @@ function manager(
       ? { updateAutoResumeConcurrency: extra.updateAutoResumeConcurrency }
       : {}),
     ...(extra.commands ? { commands: extra.commands } : {}),
+    ...(extra.roles ? { roles: extra.roles } : {}),
     ...(extra.botChatAutoTitleEligible
       ? { botChatAutoTitleEligible: extra.botChatAutoTitleEligible }
       : {}),
@@ -34660,5 +34662,370 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
     ])
 
     await sessions.shutdown()
+  })
+})
+
+describe('SessionView.role and mid-conversation role switching', () => {
+  function makeRoleTestHarness(options: {
+    roles: Record<
+      string,
+      {
+        ref: string
+        title: string
+        instructions: string
+        unmetError?: string
+      }
+    >
+  }) {
+    let seq = 0
+    let msgSeq = 0
+    const createdSessions: Array<{ agentId: AgentId; acpSessionId: string }> = []
+    const resumedSessions: Array<{ agentId: AgentId; acpSessionId: string }> = []
+    const prompts: Array<{ agentId: AgentId; acpSessionId: string; text: string }> = []
+    const sessionPatches: Array<{ sessionId: string; role: unknown }> = []
+
+    const makeRuntime = (agentId: AgentId): AgentRuntime => {
+      const targets = new Map<string, SessionTarget>()
+      const defaultConfig = () => [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          value: `${agentId}-default`,
+          choices: [
+            { value: `${agentId}-default`, name: `${agentId} Default` },
+            { value: `${agentId}-pro`, name: `${agentId} Pro` },
+          ],
+        },
+      ]
+      const connection = {
+        isClosed: false,
+        register: (acpSessionId: string, target: SessionTarget) => {
+          targets.set(acpSessionId, target)
+        },
+        unregister: (acpSessionId: string) => {
+          targets.delete(acpSessionId)
+        },
+        reopen: () => {},
+        newSession: async () => {
+          const acpSessionId = `${agentId}-native-${++seq}`
+          createdSessions.push({ agentId, acpSessionId })
+          return { sessionId: acpSessionId, config: defaultConfig() }
+        },
+        resumeSession: async (acpSessionId: string) => {
+          resumedSessions.push({ agentId, acpSessionId })
+          return { config: defaultConfig() }
+        },
+        setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) =>
+          defaultConfig().map((o) => (o.id === optionId ? { ...o, value: String(value) } : o)),
+        prompt: async (acpSessionId: string, blocks: unknown[]) => {
+          const text = (blocks as Array<{ type?: string; text?: string }>)
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text ?? '')
+            .join('\n')
+          prompts.push({ agentId, acpSessionId, text })
+          const target = targets.get(acpSessionId)
+          target?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: `m:role-reply-${++msgSeq}`,
+                  markdown: `Reply from ${agentId} on ${acpSessionId}`,
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as const, tokens: null }
+        },
+        cancel: async () => {},
+        close: () => {},
+      }
+      return {
+        agentId,
+        harnessId: agentId,
+        init: {
+          agentName: agentId,
+          agentVersion: '1.0.0',
+          capabilities: {
+            loadSession: true,
+            mcpHttp: false,
+            mcpSse: false,
+            mcpStdio: false,
+            prompt: { image: false, audio: false, embeddedContext: true },
+          },
+          authMethods: [],
+          raw: null,
+        },
+        connection,
+      } as unknown as AgentRuntime
+    }
+
+    const runtimes = new Map<AgentId, AgentRuntime>([
+      ['claude-code', makeRuntime('claude-code')],
+      ['codex', makeRuntime('codex')],
+    ])
+
+    const roleDeps: SessionManagerDeps['roles'] = {
+      resolve: async (ref: string) => {
+        const found = options.roles[ref]
+        if (!found) throw new HostError('not_found', `Unknown role ${ref}`)
+        if (found.unmetError) throw new HostError('invalid_params', found.unmetError)
+        return {
+          ref: found.ref,
+          title: found.title,
+          instructions: found.instructions,
+          suggests: {},
+          needs: { skills: [], mcp: [] },
+        }
+      },
+      find: async (ref: string) => {
+        const found = options.roles[ref]
+        if (!found) return null
+        return {
+          ref: found.ref,
+          title: found.title,
+          instructions: found.instructions,
+          suggests: {},
+          needs: { skills: [], mcp: [] },
+        }
+      },
+    }
+
+    const agents = {
+      name: (id: AgentId) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+      has: (id: AgentId) => runtimes.has(id),
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      status: (id: AgentId) => ({
+        id,
+        name: id === 'claude-code' ? 'Claude Code' : 'Codex',
+        capabilities: runtimes.get(id)!.init.capabilities,
+        limits: [],
+      }),
+      runtime: (id: AgentId) => runtimes.get(id) ?? null,
+      ensureReady: async (id: AgentId) => runtimes.get(id)!,
+      refreshLimits: async () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      signedIn: () => {},
+      authRequired: () => {},
+      whileOpening: (_id: AgentId, p: Promise<unknown>) => p,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        roles: roleDeps,
+        events: {
+          patches: (batch) => {
+            for (const patch of batch.patches) {
+              if (patch.op === 'session.update' && 'role' in patch.changes) {
+                sessionPatches.push({ sessionId: batch.sessionId, role: patch.changes.role })
+              }
+            }
+          },
+        },
+      },
+    )
+
+    return { sessions, createdSessions, resumedSessions, prompts, sessionPatches }
+  }
+
+  it('exposes lightweight SessionView.role without instructions and handles same-agent enter, role switch, cross-agent preserve, and exit', async () => {
+    const repo = path.join(dir, 'repo-role-switch-flow')
+    await mkdir(repo, { recursive: true })
+    const h = makeRoleTestHarness({
+      roles: {
+        reviewer: {
+          ref: 'reviewer',
+          title: 'Code Reviewer',
+          instructions: 'SECRET_REVIEWER_INSTRUCTIONS',
+        },
+        architect: {
+          ref: 'architect',
+          title: 'Architecture Reviewer',
+          instructions: 'SECRET_ARCHITECT_INSTRUCTIONS',
+        },
+      },
+    })
+
+    await h.sessions.load()
+    try {
+      // 1. Start plain session (no role)
+      const created = await h.sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Turn 1 plain question' }],
+      })
+      const sid = created.id
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      h.sessions.watch(sid, 'port-1')
+      const snap1 = await h.sessions.open(sid)
+      expect(snap1.session.role).toBeNull()
+      expect(h.createdSessions).toHaveLength(1)
+      const firstNativeId = h.createdSessions[0]!.acpSessionId
+
+      // 2. Same-agent enter role: forces fresh native session, carries Turn 1, injects <kettu-role>, sets SessionView.role
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'claude-code',
+        role: 'reviewer',
+        content: [{ type: 'text', text: 'Turn 2 review my code' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      expect(h.createdSessions).toHaveLength(2)
+      const secondNativeId = h.createdSessions[1]!.acpSessionId
+      expect(secondNativeId).not.toBe(firstNativeId)
+      expect(h.resumedSessions).toHaveLength(0)
+
+      const prompt2 = h.prompts[1]!
+      expect(prompt2.acpSessionId).toBe(secondNativeId)
+      expect(prompt2.text).toContain('<kettu-role name="Code Reviewer">')
+      expect(prompt2.text).toContain('SECRET_REVIEWER_INSTRUCTIONS')
+      expect(prompt2.text).toContain('Turn 1 plain question')
+      expect(prompt2.text).toContain('Turn 2 review my code')
+
+      const snap2 = await h.sessions.open(sid)
+      expect(snap2.session.role).toEqual({ name: 'reviewer', title: 'Code Reviewer' })
+      expect('instructions' in (snap2.session.role as unknown as Record<string, unknown>)).toBe(
+        false,
+      )
+      expect(
+        snap2.entries.some(
+          (e) =>
+            e.kind === 'takeover' && e.agentId === 'claude-code' && e.roleTitle === 'Code Reviewer',
+        ),
+      ).toBe(true)
+
+      // 3. Switch to another agent with role omitted -> preserves current role
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'Turn 3 continue on Codex' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      const prompt3 = h.prompts[2]!
+      expect(prompt3.agentId).toBe('codex')
+      expect(prompt3.text).toContain('<kettu-role name="Code Reviewer">')
+      expect(prompt3.text).toContain('SECRET_REVIEWER_INSTRUCTIONS')
+      const snap3 = await h.sessions.open(sid)
+      expect(snap3.session.agentId).toBe('codex')
+      expect(snap3.session.role).toEqual({ name: 'reviewer', title: 'Code Reviewer' })
+
+      // 4. Switch from Role A -> Role B (same agent codex)
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'codex',
+        role: 'architect',
+        content: [{ type: 'text', text: 'Turn 4 architecture pass' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      const prompt4 = h.prompts[3]!
+      expect(prompt4.text).toContain('<kettu-role name="Architecture Reviewer">')
+      expect(prompt4.text).toContain('SECRET_ARCHITECT_INSTRUCTIONS')
+      expect(prompt4.text).not.toContain('SECRET_REVIEWER_INSTRUCTIONS')
+      const snap4 = await h.sessions.open(sid)
+      expect(snap4.session.role).toEqual({ name: 'architect', title: 'Architecture Reviewer' })
+      expect(
+        snap4.entries.some((e) => e.kind === 'takeover' && e.roleTitle === 'Architecture Reviewer'),
+      ).toBe(true)
+
+      // 5. Exit role (role: null) -> fresh native session, role cleared, clearedRoleTitle logged
+      const createdBeforeExit = h.createdSessions.length
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'codex',
+        role: null,
+        content: [{ type: 'text', text: 'Turn 5 plain model again' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      expect(h.createdSessions.length).toBe(createdBeforeExit + 1)
+      const prompt5 = h.prompts[4]!
+      expect(prompt5.text).not.toContain('<kettu-role')
+      expect(prompt5.text).toContain('Turn 5 plain model again')
+      const snap5 = await h.sessions.open(sid)
+      expect(snap5.session.role).toBeNull()
+      expect(
+        snap5.entries.some(
+          (e) => e.kind === 'takeover' && e.clearedRoleTitle === 'Architecture Reviewer',
+        ),
+      ).toBe(true)
+      await vi.waitFor(() => {
+        expect(h.sessionPatches.some((b) => b.sessionId === sid && b.role === null)).toBe(true)
+      })
+    } finally {
+      await h.sessions.shutdown()
+    }
+  })
+
+  it('rejects missing role or unmet dependencies without mutating the original session', async () => {
+    const repo = path.join(dir, 'repo-role-switch-rollback')
+    await mkdir(repo, { recursive: true })
+    const h = makeRoleTestHarness({
+      roles: {
+        reviewer: {
+          ref: 'reviewer',
+          title: 'Code Reviewer',
+          instructions: 'Review carefully.',
+        },
+        blocked: {
+          ref: 'blocked',
+          title: 'Blocked Role',
+          instructions: 'Needs missing MCP.',
+          unmetError: 'Missing required MCP server: github',
+        },
+      },
+    })
+
+    await h.sessions.load()
+    try {
+      const created = await h.sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        role: 'reviewer',
+        prompt: [{ type: 'text', text: 'Initial prompt' }],
+      })
+      const sid = created.id
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      await expect(
+        h.sessions.switchAgent({
+          sessionId: sid,
+          agentId: 'codex',
+          role: 'does-not-exist',
+          content: [{ type: 'text', text: 'Should fail' }],
+        }),
+      ).rejects.toMatchObject({ code: 'not_found' })
+
+      await expect(
+        h.sessions.switchAgent({
+          sessionId: sid,
+          agentId: 'codex',
+          role: 'blocked',
+          content: [{ type: 'text', text: 'Should also fail' }],
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+
+      // Original session remains intact on claude-code with reviewer role and zero extra native sessions.
+      const snap = await h.sessions.open(sid)
+      expect(snap.session.agentId).toBe('claude-code')
+      expect(snap.session.role).toEqual({ name: 'reviewer', title: 'Code Reviewer' })
+      expect(h.createdSessions).toHaveLength(1)
+    } finally {
+      await h.sessions.shutdown()
+    }
   })
 })

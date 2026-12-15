@@ -2,15 +2,25 @@ import { create } from 'zustand'
 import type { AgentId, SessionProviderView } from '@shared/thread'
 import type { OptionValues } from '@renderer/stores/agent-options'
 
-/** Another agent picked to take a session over from its next message, until that message goes. */
+/** Target role selected for the next turn during a session switch. */
+export interface PendingRoleChange {
+  ref: string
+  title: string
+}
+
+/** Another agent (or role) picked to take a session over from its next message, until that message goes. */
 export interface PendingSwitch {
   agentId: AgentId
   /** The values chosen for it in the menu; the rest come from its remembered values. */
   values: OptionValues
   /** It reads the earlier conversation and summarizes it before carrying on. */
   summarize: boolean
-  /** 跨不兼容服务商交接时携带的目标模型服务商（为 null 表示切回官方账号）。 */
+  /** Target model provider across incompatible handoffs (null switches back to official sign-in). */
   provider?: SessionProviderView | null
+  /** Target role for the next turn: omitted keeps the session role, object enters/switches, null exits. */
+  role?: PendingRoleChange | null
+  /** Title of the role being exited when `role === null`, shown in the pending switch strip. */
+  prevRoleTitle?: string
 }
 
 interface AgentSwitchStore {

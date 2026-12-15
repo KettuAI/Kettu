@@ -29,6 +29,8 @@ export type SearchAction =
   | 'newSession'
   | 'newBot'
   | 'newWorkflow'
+  | 'manageRoles'
+  | 'newRole'
   | 'openProject'
   | 'openOverview'
   | 'openUsage'
@@ -45,6 +47,8 @@ export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'newSession',
   'newBot',
   'newWorkflow',
+  'manageRoles',
+  'newRole',
   'openProject',
   'openOverview',
   'openUsage',

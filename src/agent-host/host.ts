@@ -3314,7 +3314,10 @@ export class AgentHost {
               ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
               ...(record.commandTools?.skills ?? []),
             ]),
-      roles: { resolve: (ref) => this.roles.resolve(ref) },
+      roles: {
+        resolve: (ref) => this.roles.resolve(ref),
+        find: (ref) => this.roles.find(ref),
+      },
       plugins: this.pluginHooks,
       commands: {
         expand: (text, own) => this.commands.expand(text, own),
@@ -10119,6 +10122,14 @@ export class AgentHost {
       }),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
+      'roles.listEditable': async () => ({
+        roles: await this.roles.listEditable(),
+        rolesDir: this.roles.userDir,
+      }),
+      'roles.save': async (params) => ({ role: await this.roles.save(params) }),
+      'roles.delete': async ({ slug }) => {
+        await this.roles.delete(slug)
+      },
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),

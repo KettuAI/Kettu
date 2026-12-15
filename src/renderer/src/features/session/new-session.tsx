@@ -224,7 +224,13 @@ import {
   startValues,
   type NoAgentReason,
 } from './new-session/start-options'
-import { applyRole, suggestedAgent, toggleRole, useRoleChoice } from './new-session/role-choice'
+import {
+  applyRole,
+  roleStarted,
+  suggestedAgent,
+  toggleRole,
+  useRoleChoice,
+} from './new-session/role-choice'
 import { useStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
@@ -1538,6 +1544,10 @@ function DraftComposer({
 
   const stableKeyDown = useStableCallback(onKeyDown)
   const stableChooseRole = useStableCallback(chooseRole)
+  const stableClearRole = useCallback(() => {
+    roleStarted()
+    requestAnimationFrame(() => editor.current?.focus())
+  }, [editor])
   const stablePick = useStableCallback(pick)
   const stablePickModel = useStableCallback(handlePickModel)
   const stableSelectProvider = useStableCallback(handleSelectProvider)
@@ -1623,7 +1633,8 @@ function DraftComposer({
                 readingCurrent={config === null && readingOptions}
                 roles={workflowMode ? undefined : roles}
                 activeRoleRef={role?.ref ?? null}
-                onChooseRole={stableChooseRole}
+                onChooseRole={workflowMode ? undefined : stableChooseRole}
+                onClearRole={workflowMode ? undefined : stableClearRole}
                 activeProvider={displayProvider}
                 hasTurns={false}
                 onChangeOption={stablePick}

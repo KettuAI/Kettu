@@ -2013,7 +2013,13 @@
   "roles": {
     "unknown": "There is no role named {{role}}.",
     "notStarted": "The role {{role}} wasn’t started. It needs {{items}}.",
-    "started": "Started as the role {{role}}"
+    "started": "Started as the role {{role}}",
+    "invalidSlug": "Role slug must use 1–64 letters, digits, dots, hyphens, or underscores, starting and ending with a letter or digit.",
+    "noInstructions": "Role instructions cannot be empty.",
+    "tooLarge": "Role file exceeds the {{bytes}}-byte limit.",
+    "alreadyExists": "A custom role named “{{slug}}” already exists.",
+    "cannotDeletePlugin": "Plugin role “{{slug}}” is read-only. Copy it as a custom role to edit or remove it.",
+    "notAllowedInSession": "Roles cannot be switched in this session."
   },
   "marketBundle": {
     "invalid": "This MCP bundle can’t be installed: {{reason}}",

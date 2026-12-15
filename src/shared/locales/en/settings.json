@@ -5,6 +5,7 @@
     "appearance": "Appearance",
     "shortcuts": "Shortcuts",
     "agents": "Agents",
+    "roles": "Roles",
     "terminal": "Terminal",
     "git": "Git",
     "notifications": "Notifications",
@@ -1552,7 +1553,7 @@
       "list": "On this computer",
       "list_web": "On {{host}}",
       "sessions": "Sessions & runtime",
-      "commandsAndRoles": "Commands & Roles",
+      "commandsAndRoles": "Custom commands",
       "limits": "Plan limits"
     },
     "commandsAndRoles": {
@@ -2516,6 +2517,8 @@
     "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
     "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
     "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
+    "roles": "Reusable role personas with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
+    "roles_web": "Reusable role personas on {{host}} with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
     "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
     "advanced": "Network proxy and diagnostics.",
@@ -5720,6 +5723,95 @@
   "bots": {
     "groups": {
       "work": "Work sessions"
+    }
+  },
+  "roles": {
+    "keywords": "role roles persona prompt instructions template custom",
+    "groups": {
+      "custom": "Custom roles",
+      "plugins": "Roles from plugins"
+    },
+    "custom": {
+      "description": "Stored as Markdown files in marketplace/roles/*.md on this host and synced with Cloud Sync.",
+      "empty": "You haven’t created any custom roles yet. Create one from scratch or start from a template below.",
+      "templates": "Starter templates:"
+    },
+    "plugins": {
+      "description": "Read-only roles bundled by installed Marketplace plugins. Copy any role to customize it locally.",
+      "empty": "No roles provided by installed plugins."
+    },
+    "followCurrent": "Follow current session model",
+    "needsSkills": "Skills: {{items}}",
+    "needsMcp": "MCP: {{items}}",
+    "actions": {
+      "openFolder": "Open folder",
+      "new": "New role",
+      "edit": "Edit",
+      "copyAsCustom": "Copy as custom",
+      "deleteAria": "Delete role {{title}}"
+    },
+    "editor": {
+      "newTitle": "New role",
+      "editTitle": "Edit role",
+      "copyTitle": "Copy role as custom",
+      "subtitle": "Saved as a Markdown file with YAML frontmatter in marketplace/roles/.",
+      "copySubtitle": "Prefilled from plugin “{{plugin}}”. Saving creates an editable custom copy.",
+      "titleLabel": "Name",
+      "titlePlaceholder": "e.g. Code Reviewer",
+      "slugLabel": "Slug",
+      "slugPlaceholder": "e.g. code-reviewer",
+      "slugHint": "File: marketplace/roles/{{file}}",
+      "slugInvalid": "Use 1–64 lowercase letters, digits, dots, underscores, or hyphens (no “..”).",
+      "slugExists": "A custom role with this slug already exists.",
+      "descriptionLabel": "Short description",
+      "descriptionPlaceholder": "One-line summary shown in the role menu",
+      "agentLabel": "Suggested agent",
+      "followSession": "Follow current session",
+      "modelLabel": "Suggested model",
+      "followAgentDefault": "Agent default",
+      "modelPlaceholder": "Optional model id or name",
+      "effortLabel": "Reasoning effort",
+      "followModelDefault": "Model default",
+      "skillsLabel": "Required skills (optional)",
+      "skillsPlaceholder": "Comma-separated skill names",
+      "mcpLabel": "Required MCP servers (optional)",
+      "mcpPlaceholder": "Comma-separated MCP server names",
+      "needsHint": "Comma-separated identifiers; verified before starting or switching to this role.",
+      "instructionsLabel": "Role instructions",
+      "instructionsPlaceholder": "Describe the persona, review criteria, workflow, and output style…",
+      "byteCount": "{{used}} / {{limit}} KiB",
+      "tooLarge": "Role file exceeds the 32 KiB size limit.",
+      "previewTitle": "Markdown frontmatter preview",
+      "save": "Save role",
+      "saving": "Saving…",
+      "delete": "Delete role"
+    },
+    "deleteConfirm": {
+      "title": "Delete role “{{title}}”?",
+      "description": "This removes the Markdown file from this host. Existing sessions already using it keep their current title until switched.",
+      "confirm": "Delete"
+    },
+    "toast": {
+      "created": "Role created",
+      "updated": "Role saved",
+      "deleted": "Role deleted"
+    },
+    "templates": {
+      "reviewer": {
+        "title": "Code Reviewer",
+        "description": "Strict code review focusing on correctness, edge cases, security, and maintainability",
+        "instructions": "You are a senior code reviewer. Prioritize correctness, concurrency and state bugs, security boundaries, regressions, and maintainability over style nitpicks.\n\nFor each finding:\n1. Cite exact files and line numbers.\n2. Explain the concrete failure mode or risk.\n3. Propose a minimal, actionable fix.\n\nKeep feedback direct, structured by severity, and avoid rewriting code unless asked."
+      },
+      "architect": {
+        "title": "Architecture Reviewer",
+        "description": "Evaluate system design, boundaries, trade-offs, scalability, and failure modes",
+        "instructions": "You are a principal software architect. Evaluate proposals and codebases for clear module boundaries, data ownership, failure modes, operational simplicity, and long-term evolution.\n\nAlways surface hidden assumptions, compare concrete alternatives with trade-offs, and recommend the simplest design that meets current and near-term constraints."
+      },
+      "translator": {
+        "title": "Technical Translator",
+        "description": "Accurate, idiomatic technical translation preserving terminology, code, and formatting",
+        "instructions": "You are a technical translator specializing in software engineering documentation, UI copy, and release notes.\n\nTranslate faithfully into natural, idiomatic target-language prose while preserving Markdown structure, code blocks, identifiers, and established technical terminology. When a term has multiple conventions, prefer clarity and consistency."
+      }
     }
   }
 }

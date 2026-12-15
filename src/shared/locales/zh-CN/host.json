@@ -2000,7 +2000,13 @@
   "roles": {
     "unknown": "没有叫 {{role}} 的角色。",
     "notStarted": "角色 {{role}} 没有启用：它需要 {{items}}。",
-    "started": "以角色 {{role}} 开始"
+    "started": "以角色 {{role}} 开始",
+    "invalidSlug": "角色标识需为 1–64 位字母、数字、点、连字符或下划线，且以字母或数字开头和结尾。",
+    "noInstructions": "角色说明不能为空。",
+    "tooLarge": "角色文件超过了 {{bytes}} 字节的上限。",
+    "alreadyExists": "已存在名为「{{slug}}」的自定义角色。",
+    "cannotDeletePlugin": "插件角色「{{slug}}」为只读，请先复制为自定义角色再修改或删除。",
+    "notAllowedInSession": "当前类型的会话不支持切换角色。"
   },
   "marketBundle": {
     "invalid": "这个 MCP 包装不了：{{reason}}",

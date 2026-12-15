@@ -23,6 +23,7 @@ import { useMemorySection } from './memory-section'
 import { entryText, type GroupDef, type RowDef, type SectionDef } from './model'
 import { useProjectConfigSection } from './project-config-section'
 import { useProvidersSection } from './providers/providers-section'
+import { useRolesSection } from './roles/roles-section'
 import { PartPage } from './part-page'
 import { ItemLine, ItemRow } from './rows'
 import {
@@ -271,6 +272,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   } = client
   const remote = useRemoteSection()
   const agents = useAgentsSection()
+  const roles = useRolesSection()
   const harnesses = useHarnessesSection()
   const providers = useProvidersSection()
   const memory = useMemorySection()
@@ -621,6 +623,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [
         remotePage,
         agentsPage,
+        roles,
         harnesses,
         providers,
         memory,
@@ -654,6 +657,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     about,
     remote,
     agents,
+    roles,
     harnesses,
     providers,
     memory,
