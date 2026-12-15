@@ -592,6 +592,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
         (key === 'repositories' &&
           (method === 'sessions.create' ||
             method === 'tasks.start' ||
+            method === 'workflows.answerSuggestion' ||
             method === 'projects.setWorktreeSettings'))) &&
       Array.isArray(value)
     ) {

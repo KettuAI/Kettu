@@ -677,6 +677,13 @@ export interface TaskView extends TaskSummary {
   deliverables?: TaskDeliverable[]
 }
 
+/**
+ * Workspace selection for starting a task: `false` runs directly in the project folder without
+ * creating a worktree; an object creates a new worktree (optionally naming the base ref, branch
+ * name, and selected sub-repositories in multi-repo projects).
+ */
+export type TaskWorktreeChoice = false | { base?: string; branch?: string; repositories?: string[] }
+
 export interface TaskStart {
   projectPath: string
   workflowId: string
@@ -706,8 +713,8 @@ export interface TaskStart {
   maxRounds?: number | null
   /** Optional global circuit breaker override: max active duration in minutes (`null` clears workflow default). */
   maxDurationMinutes?: number | null
-  /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
-  worktree?: { base: string; branch?: string; repositories?: string[] }
+  /** The task's worktree choice: `false` to run in the project folder, or worktree creation options. */
+  worktree?: TaskWorktreeChoice
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
   language?: string
 }

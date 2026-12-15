@@ -333,6 +333,7 @@ import type {
   TaskStepModelPolicy,
   TaskSummary,
   TaskView,
+  TaskWorktreeChoice,
 } from './workflow'
 import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
 import type {
@@ -2802,6 +2803,8 @@ export interface HostContract {
       // Optional global circuit breaker overrides for `start` (`null` clears workflow default).
       maxRounds?: number | null
       maxDurationMinutes?: number | null
+      // Optional workspace selection for `start`: `false` runs in the project folder, or worktree options.
+      worktree?: TaskWorktreeChoice
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }

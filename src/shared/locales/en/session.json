@@ -2353,7 +2353,15 @@
       "usesMore": "Uses some more than doing it here",
       "usesMuchMore": "Uses a lot more than doing it here",
       "worktree": "New worktree",
+      "worktreeChooseRepos": "New worktree · Choose repos",
       "projectFolder": "In the project folder",
+      "workspacePicker": {
+        "label": "Where the workflow runs",
+        "local": "Project folder",
+        "localHint": "Runs directly in the project folder without creating a worktree.",
+        "localMultiHint": "Runs directly in the project folder without creating a worktree. Switch to New worktree to select specific repositories.",
+        "worktreeHint": "Creates a new branch and worktree for this workflow so your current workspace stays untouched."
+      },
       "agentSteps_one": "{{count}} step by agents",
       "agentSteps_other": "{{count}} steps by agents",
       "waits_one": "Waits for you once",

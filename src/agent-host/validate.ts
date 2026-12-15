@@ -195,6 +195,7 @@ import {
   type AutoModelCandidate,
   type StepPick,
   type TaskStepModelPolicy,
+  type TaskWorktreeChoice,
 } from '@shared/workflow'
 import type { ClockRequest, ClockZone } from '@shared/usage'
 import {
@@ -887,6 +888,21 @@ function worktreeRequest(
   }
 }
 
+/** Task workspace choice: `false` runs in the project folder; an object creates a new worktree. */
+function taskWorktreeRequest(value: unknown, platform: Platform): TaskWorktreeChoice {
+  if (value === false) return false
+  const o = fields(value)
+  const base = o.base === undefined ? undefined : baseRef(o, 'base')
+  const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
+  const repositories =
+    o.repositories === undefined ? undefined : repositoryPaths(o, 'repositories', platform, false)
+  return {
+    ...(base === undefined ? {} : { base }),
+    ...(branch === undefined ? {} : { branch }),
+    ...(repositories === undefined ? {} : { repositories }),
+  }
+}
+
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const WORKFLOW_HASH = /^[0-9a-f]{64}$/
 
@@ -1050,7 +1066,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(maxRounds === undefined ? {} : { maxRounds }),
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
-    ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
+    ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
     ...(language === undefined ? {} : { language }),
   }
@@ -1073,7 +1089,10 @@ function suggestionId(o: Fields): string {
   return id
 }
 
-function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestion'> {
+function answerSuggestion(
+  value: unknown,
+  platform: Platform,
+): HostParams<'workflows.answerSuggestion'> {
   const o = fields(value)
   if (!SUGGESTION_ANSWERS.has(o.answer)) {
     throw invalidParams(
@@ -1100,6 +1119,7 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
     ...(stepModel === undefined ? {} : { stepModel }),
     ...(maxRounds === undefined ? {} : { maxRounds }),
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
+    ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
     ...(language === undefined ? {} : { language }),
   }
 }
@@ -5345,7 +5365,7 @@ export function createValidators(platform: Platform): Validators {
     'workflows.setSettings': workflowSettingsChange,
     'workflows.suggestions': (params) => ({ sessionId: sessionId(fields(params)) }),
     'workflows.suggestionFile': (params) => ({ id: suggestionId(fields(params)) }),
-    'workflows.answerSuggestion': answerSuggestion,
+    'workflows.answerSuggestion': (params) => answerSuggestion(params, platform),
     'tasks.list': none,
     'tasks.get': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.sessions': (params) => ({ taskId: taskId(fields(params)) }),

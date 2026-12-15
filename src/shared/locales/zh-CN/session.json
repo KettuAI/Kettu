@@ -2263,7 +2263,15 @@
       "usesMore": "比直接做多用一些额度",
       "usesMuchMore": "比直接做多用不少额度",
       "worktree": "新工作树",
+      "worktreeChooseRepos": "新工作树 · 请选仓库",
       "projectFolder": "在项目文件夹里做",
+      "workspacePicker": {
+        "label": "工作流运行目录",
+        "local": "项目文件夹",
+        "localHint": "直接在项目目录里运行，不新建工作树。",
+        "localMultiHint": "直接在项目目录里运行，不新建工作树；如需隔离改动，可切到「新工作树」并勾选目标仓库。",
+        "worktreeHint": "为这次工作流创建独立分支与工作树，不干扰当前工作区。"
+      },
       "agentSteps_other": "{{count}} 步由智能体做",
       "waits_other": "{{count}} 处等你",
       "node": {

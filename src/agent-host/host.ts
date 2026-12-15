@@ -10139,6 +10139,7 @@ export class AgentHost {
           stepModel,
           maxRounds,
           maxDurationMinutes,
+          worktree,
           language,
         },
         { device },
@@ -10153,6 +10154,7 @@ export class AgentHost {
               ...(stepModel ? { stepModel } : {}),
               ...(maxRounds !== undefined ? { maxRounds } : {}),
               ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
+              ...(worktree !== undefined ? { worktree } : {}),
               ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)

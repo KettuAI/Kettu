@@ -3514,8 +3514,69 @@ describe('worktree requests', () => {
         }),
       )
     }
+  })
 
-    // tasks.update and StepPick.permissionMode accept only the 4 concrete tiers (plus null on StepPick).
+  it('validates optional worktree choice on tasks.start and workflows.answerSuggestion (#6212)', () => {
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        worktree: false,
+      }),
+    ).toMatchObject({ worktree: false })
+
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        worktree: { repositories: ['/repo/a', '/repo/a', '/repo/b'] },
+      }),
+    ).toMatchObject({ worktree: { repositories: ['/repo/a', '/repo/b'] } })
+
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        worktree: false,
+      }),
+    ).toMatchObject({ worktree: false })
+
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        worktree: { base: 'dev', repositories: ['/repo/a'] },
+      }),
+    ).toMatchObject({ worktree: { base: 'dev', repositories: ['/repo/a'] } })
+
+    for (const bad of [true, 'local', { repositories: [] }, { repositories: ['relative/path'] }]) {
+      rejects(() =>
+        posix['tasks.start']({
+          projectPath: '/repo',
+          workflowId: 'reviewed',
+          text: 'Ship feature',
+          pace: 'balanced',
+          agentId: 'codex',
+          worktree: bad,
+        }),
+      )
+      rejects(() =>
+        posix['workflows.answerSuggestion']({
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          worktree: bad,
+        }),
+      )
+    }
+  })
+
+  it('validates permissionMode on tasks.update', () => {
     for (const permissionMode of ['ask', 'accept-edits', 'auto', 'full-access']) {
       expect(
         posix['tasks.update']({

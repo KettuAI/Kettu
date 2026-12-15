@@ -330,4 +330,117 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
       replacedBy: cardLatest.id,
     })
   })
+
+  it('allows declining a failed suggestion card and forwards worktree selection on start (#6212)', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-suggestions-fail-'))
+    dirs.push(dir)
+    const libFile = emptyWorkflowsFile()
+    const library = new WorkflowLibrary({
+      dir: path.join(dir, 'workflows'),
+      file: { load: async () => libFile, save: () => {}, flush: async () => {} },
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: () => {},
+    })
+    await library.load()
+
+    let savedFile: SuggestionsFile = emptySuggestionsFile()
+    let failNextStart = true
+    let seq = 0
+    const startedCalls: TaskStart[] = []
+    const told: { sessionId: string; text: string }[] = []
+
+    const suggestions = new WorkflowSuggestions({
+      file: {
+        load: async () => structuredClone(savedFile),
+        save: (data) => {
+          savedFile = structuredClone(data)
+        },
+        flush: async () => {},
+      },
+      dir: path.join(dir, 'workflow-cards'),
+      library,
+      market: {
+        workflows: async () => ({ status: 'available', items: [] }),
+        text: async () => null,
+        add: async () => {
+          throw new Error('unexpected market.add')
+        },
+      },
+      tools: {
+        kept: () => ({ mcp: [], skills: [] }),
+        connected: () => true,
+        resolve: async () => null,
+        install: async () => {},
+      },
+      tasks: {
+        start: async (params) => {
+          startedCalls.push(params)
+          if (failNextStart) {
+            throw new Error('13 Git repositories found, exceeding the default limit of 8')
+          }
+          return { id: `t-${String(startedCalls.length).padStart(12, '0')}` } as TaskView
+        },
+        pastRuns: () => ({ runs: 0, medianMs: null }),
+      },
+      sessions: {
+        agentOf: () => 'claude-code',
+        projectOf: () => '/workspace',
+        tell: async (sessionId, text) => {
+          told.push({ sessionId, text })
+        },
+      },
+      isRepo: async () => true,
+      changed: () => {},
+      log: () => {},
+      now: () => 1_000,
+      random: () => {
+        const alphabet = 'abcdefghijklmnopqrstuvwxyz234567'
+        const n = ++seq
+        return `aaaaaaaaaa${alphabet[Math.floor(n / 32) % 32]}${alphabet[n % 32]}`
+      },
+    })
+    await suggestions.load()
+
+    const draft = await suggestions.draft('s-1', FLOW_V1)
+    if (!('draftId' in draft)) throw new Error('Draft should parse')
+
+    // 1. Failing start puts the card in `failed`; declining it succeeds and tells the session.
+    const card1 = await suggestions.suggest('s-1', {
+      workflowId: draft.draftId,
+      task: 'Investigate bug',
+      title: 'Investigate',
+      pace: 'balanced',
+      paceReason: null,
+    })
+    const attempt1 = await suggestions.start(card1.id, {})
+    const failedView = await attempt1.done
+    expect(failedView.answer.kind).toBe('failed')
+
+    const declined = await suggestions.decline(card1.id)
+    expect(declined.answer).toEqual({ kind: 'declined' })
+    expect(told).toHaveLength(1)
+    expect(told[0]?.sessionId).toBe('s-1')
+
+    // 2. Reconsidering and retrying with worktree: false or selected repositories forwards worktree.
+    await suggestions.reconsider(card1.id)
+    failNextStart = false
+    const attempt2 = await suggestions.start(card1.id, { worktree: false })
+    const startedLocal = await attempt2.done
+    expect(startedLocal.answer.kind).toBe('started')
+    expect(startedCalls[1]?.worktree).toBe(false)
+
+    const card2 = await suggestions.suggest('s-2', {
+      workflowId: ((await suggestions.draft('s-2', FLOW_V1)) as { draftId: string }).draftId,
+      task: 'Multi-repo change',
+      title: 'Multi-repo',
+      pace: 'balanced',
+      paceReason: null,
+    })
+    const attempt3 = await suggestions.start(card2.id, {
+      worktree: { repositories: ['/workspace/kettu'] },
+    })
+    const startedMulti = await attempt3.done
+    expect(startedMulti.answer.kind).toBe('started')
+    expect(startedCalls[2]?.worktree).toEqual({ repositories: ['/workspace/kettu'] })
+  })
 })
