@@ -992,7 +992,10 @@ function SessionBody({
               style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
             >
               <div className="ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6">
-                <div className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col gap-2">
+                <div
+                  data-thread-column=""
+                  className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col gap-2"
+                >
                   {!takesMessages &&
                     (stateRow || hasSessionSshForwards || hasPendingInterSession) && (
                       <ComposerTray

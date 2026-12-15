@@ -83,6 +83,7 @@ export function ResizeGrip({ editor }: { editor: RefObject<ComposerEditorHandle 
   const move = (event: PointerEvent<HTMLDivElement>) => {
     const current = drag.current
     if (!current) return
+    event.nativeEvent.stopPropagation()
     const up = current.y - event.clientY
     const height = current.moved
       ? fixedHeight(current.start.height + up, current.start)

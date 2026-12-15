@@ -1443,6 +1443,7 @@ function FloatingBoardWidthGrip() {
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const current = dragRef.current
     if (!current) return
+    event.nativeEvent.stopPropagation()
     const next = dragBoardWidth(
       current.startWidth,
       current.stageWidth,

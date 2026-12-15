@@ -226,7 +226,11 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       {flow ? (
         // The vertical flowchart's canvas fills the sheet and pans/zooms smoothly.
         <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-3 pb-3">
-          {view && <StartedFrom view={view} className="mx-auto w-full max-w-(--thread-column)" />}
+          {view && (
+            <div data-thread-column="" className="mx-auto w-full max-w-(--thread-column)">
+              <StartedFrom view={view} />
+            </div>
+          )}
           {body}
         </div>
       ) : (
@@ -235,7 +239,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         </div>
       )}
       <div className="px-5 pb-4">
-        <div className="mx-auto w-full max-w-(--thread-column)">
+        <div data-thread-column="" className="mx-auto w-full max-w-(--thread-column)">
           {task.status === 'running' ? (
             <NotesComposer task={task} view={view} disabled={away} />
           ) : (

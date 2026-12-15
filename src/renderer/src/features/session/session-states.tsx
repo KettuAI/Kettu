@@ -311,7 +311,7 @@ export function StartingComposer({
   return (
     <div style={{ paddingRight: gutter }}>
       <div className="px-8 pb-6">
-        <div className="mx-auto w-full max-w-(--thread-column)">
+        <div data-thread-column="" className="mx-auto w-full max-w-(--thread-column)">
           <InputGroup variant="composer" data-disabled>
             <InputGroupTextarea
               rows={1}
