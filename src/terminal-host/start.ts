@@ -6,7 +6,6 @@ import type { MainToTerminalHost, TerminalHostToMain } from '@shared/host-contro
 import { setLocale, t } from '@shared/hosts-text'
 import { isLocale } from '@shared/locale'
 import { writeLog } from '@shared/log/process-log'
-import type { Platform } from '@shared/platform'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -14,11 +13,12 @@ import type { TerminalEvent } from '@shared/terminal-host'
 import { readCommandLine } from './command-title'
 import { readTtyModes } from './password'
 import { ProjectRegistry } from './projects'
+import { loadNodePty } from './pty-loader'
 import { PortServer } from './server'
 import { type PtySpawn, TerminalManager } from './terminals'
 import { listUnixProcesses } from './unix-busy'
 import { listWindowsProcesses } from './windows-busy'
-import { disableWindowsConsoleListKill, killWindowsProcessTree } from './windows-kill'
+import { killWindowsProcessTree } from './windows-kill'
 
 export interface StartedTerminalHost {
   /**
@@ -45,14 +45,6 @@ function logShell(level: 'info' | 'warn', message: string, data?: Record<string,
   writeLog(level, 'shell', message, data)
 }
 
-async function loadPty(platform: Platform): Promise<PtySpawn> {
-  const pty = await import('node-pty')
-  return (file, args, options) => {
-    const spawned = pty.spawn(file, args, options)
-    return platform === 'win32' ? disableWindowsConsoleListKill(spawned) : spawned
-  }
-}
-
 export function startTerminalHost(
   control: ControlChannel<MainToTerminalHost, TerminalHostToMain>,
   options: TerminalHostOptions = {},
@@ -71,7 +63,7 @@ export function startTerminalHost(
       appVersion: message.appVersion,
       env: process.env,
       projects,
-      loadPty: options.loadPty ?? (() => loadPty(message.platform)),
+      loadPty: options.loadPty ?? (() => loadNodePty(message.platform)),
       windowsProcesses:
         message.platform === 'win32' ? () => listWindowsProcesses(process.env) : undefined,
       unixProcesses:
