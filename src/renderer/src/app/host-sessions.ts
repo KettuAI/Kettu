@@ -321,15 +321,24 @@ function persistedHostSlices(
   return slices
 }
 
+function readRaw(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let idleHandle: number | null = null
 const dirtyHosts = new Set<string>()
 const savedByHost = new Map<string, string>()
 let pendingLegacyCleanup = false
+let indexDirty = false
 
 function flushDirtyHosts(): void {
   idleHandle = null
-  if (dirtyHosts.size === 0 && !pendingLegacyCleanup) return
+  if (dirtyHosts.size === 0 && !pendingLegacyCleanup && !indexDirty) return
   const targets = new Set(dirtyHosts)
   dirtyHosts.clear()
   const projectsState = useProjectsStore.getState()
@@ -340,7 +349,7 @@ function flushDirtyHosts(): void {
     projectsState.projectGroups,
   )
   let indexChanged = false
-  let allWritten = true
+  const failedPayloads = new Map<string, string>()
   for (const hostId of targets) {
     const slice = slices.get(hostId)
     if (!slice) {
@@ -354,15 +363,74 @@ function flushDirtyHosts(): void {
       if (!savedByHost.has(hostId)) indexChanged = true
       savedByHost.set(hostId, text)
     } else {
-      allWritten = false
+      failedPayloads.set(hostId, text)
     }
   }
-  if (indexChanged || pendingLegacyCleanup) {
+  if (pendingLegacyCleanup) {
+    const rollbackMigration = (rawLegacy: string): void => {
+      for (const hostId of savedByHost.keys()) {
+        removeKey(hostCacheKey(hostId))
+        dirtyHosts.add(hostId)
+      }
+      savedByHost.clear()
+      for (const hostId of failedPayloads.keys()) dirtyHosts.add(hostId)
+      writeRaw(LEGACY_CACHE_KEY, rawLegacy)
+    }
+
+    if (failedPayloads.size > 0) {
+      const rawLegacy = readRaw(LEGACY_CACHE_KEY)
+      if (rawLegacy === null) {
+        for (const hostId of failedPayloads.keys()) dirtyHosts.add(hostId)
+        return
+      }
+      // Free the legacy blob before retrying per-host writes; restore it if the retry still fails.
+      removeKey(LEGACY_CACHE_KEY)
+      for (const [hostId, text] of [...failedPayloads]) {
+        if (writeRaw(hostCacheKey(hostId), text)) {
+          savedByHost.set(hostId, text)
+          failedPayloads.delete(hostId)
+        }
+      }
+      if (failedPayloads.size > 0) {
+        rollbackMigration(rawLegacy)
+        return
+      }
+      const indexText = JSON.stringify([...savedByHost.keys()])
+      if (writeRaw(CACHE_INDEX_KEY, indexText)) {
+        indexDirty = false
+        pendingLegacyCleanup = false
+      } else {
+        rollbackMigration(rawLegacy)
+      }
+      return
+    }
+
     const indexText = JSON.stringify([...savedByHost.keys()])
-    if (writeRaw(CACHE_INDEX_KEY, indexText) && pendingLegacyCleanup && allWritten) {
+    if (writeRaw(CACHE_INDEX_KEY, indexText)) {
+      indexDirty = false
       removeKey(LEGACY_CACHE_KEY)
       pendingLegacyCleanup = false
+      return
     }
+    const rawLegacy = readRaw(LEGACY_CACHE_KEY)
+    if (rawLegacy === null) {
+      indexDirty = true
+      return
+    }
+    removeKey(LEGACY_CACHE_KEY)
+    if (writeRaw(CACHE_INDEX_KEY, indexText)) {
+      indexDirty = false
+      pendingLegacyCleanup = false
+    } else {
+      rollbackMigration(rawLegacy)
+    }
+    return
+  }
+
+  for (const hostId of failedPayloads.keys()) dirtyHosts.add(hostId)
+  if (indexChanged || indexDirty) {
+    const indexText = JSON.stringify([...savedByHost.keys()])
+    indexDirty = !writeRaw(CACHE_INDEX_KEY, indexText)
   }
 }
 
@@ -468,9 +536,12 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
       }
     })
   }
+  pendingLegacyCleanup = false
+  indexDirty = false
   if (migratedFromLegacy) {
     pendingLegacyCleanup = true
-    markHostsDirty(cachedHostIds)
+    if (cachedHostIds.size > 0) markHostsDirty(cachedHostIds)
+    else scheduleSave()
   }
 
   window.kettu.hosts.onSession((hostId, change) => {

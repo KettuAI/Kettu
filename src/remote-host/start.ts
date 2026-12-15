@@ -1541,6 +1541,7 @@ export function startRemoteHost(
     current: Serving | null,
     reason: 'remote_off' | 'stopping',
   ): Promise<null> {
+    liveActivity = null
     if (!current) return null
     if (live === current) live = null
     userForwards.dropActive('Remote access stopped')

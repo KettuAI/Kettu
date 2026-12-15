@@ -14,8 +14,11 @@ export type AgyWorkerRequest = AgyWorkerRequestBody & { id: number }
 export type AgyWorkerReply =
   { id: number; ok: true; value: unknown } | { id: number; ok: false; message: string }
 
+export type AgyWorkerResult<T = unknown> = { handled: true; value: T } | { handled: false }
+
 interface PendingCall {
-  resolve: (value: unknown) => void
+  worker: Worker
+  resolve: (result: AgyWorkerResult) => void
   reject: (error: Error) => void
 }
 
@@ -30,10 +33,12 @@ let nextId = 1
 let crashes: number[] = []
 const pending = new Map<number, PendingCall>()
 
-function failAllPending(message: string): void {
-  const error = new Error(message)
-  for (const call of pending.values()) call.reject(error)
-  pending.clear()
+function fallbackPendingFor(target: Worker): void {
+  for (const [id, call] of pending) {
+    if (call.worker !== target) continue
+    pending.delete(id)
+    call.resolve({ handled: false })
+  }
 }
 
 function ensureWorker(): Worker | null {
@@ -55,15 +60,16 @@ function ensureWorker(): Worker | null {
     const call = pending.get(reply.id)
     if (!call) return
     pending.delete(reply.id)
-    if (reply.ok) call.resolve(reply.value)
+    if (reply.ok) call.resolve({ handled: true, value: reply.value })
     else call.reject(new Error(reply.message))
   })
   created.on('error', () => {
-    // Exit handler cleans up pending calls and tracks restarts.
+    if (worker === created) worker = null
+    fallbackPendingFor(created)
   })
   created.on('exit', () => {
     if (worker === created) worker = null
-    failAllPending('Antigravity SQLite worker exited')
+    fallbackPendingFor(created)
     if (stopping) return
     const now = Date.now()
     crashes = [...crashes.filter((at) => now - at < RESTART_WINDOW_MS), now]
@@ -87,7 +93,7 @@ export async function stopAgyWorker(): Promise<void> {
   worker = null
   if (!active) return
   stopping = true
-  failAllPending('Antigravity SQLite worker stopped')
+  fallbackPendingFor(active)
   try {
     await active.terminate()
   } finally {
@@ -97,22 +103,26 @@ export async function stopAgyWorker(): Promise<void> {
 
 /**
  * Sends a SQLite read + decode request to the lazy worker thread when configured.
- * Returns `{ handled: false }` when no worker is configured or available so callers fall back.
+ * Returns `{ handled: false }` when no worker is configured or available, or when the worker
+ * crashes or fails transport, so callers fall back in-process immediately.
  */
 export async function runAgyWorkerRequest<T>(
   body: AgyWorkerRequestBody,
-): Promise<{ handled: true; value: T } | { handled: false }> {
+): Promise<AgyWorkerResult<T>> {
   const active = ensureWorker()
   if (!active) return { handled: false }
   const id = nextId++
-  const value = await new Promise<T>((resolve, reject) => {
-    pending.set(id, { resolve: resolve as (v: unknown) => void, reject })
+  return await new Promise<AgyWorkerResult<T>>((resolve, reject) => {
+    pending.set(id, {
+      worker: active,
+      resolve: resolve as (result: AgyWorkerResult) => void,
+      reject,
+    })
     try {
       active.postMessage({ ...body, id } satisfies AgyWorkerRequest)
-    } catch (error) {
+    } catch {
       pending.delete(id)
-      reject(error instanceof Error ? error : new Error(String(error)))
+      resolve({ handled: false })
     }
   })
-  return { handled: true, value }
 }

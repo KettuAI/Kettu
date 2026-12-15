@@ -12,6 +12,7 @@ export interface AppState {
   notifiedUpdate: string | null // the version the island or a notification announced, once
   updateSources: SignedSourceList | null // the latest source list, checked again when read
   askedClients: string[] // the account's clients already asked about turning remote access on for
+  windowsPinnedAppId: string | null // last known Windows pinned taskbar shortcut AppUserModelID
 }
 
 interface AppStateFile extends AppState {
@@ -37,6 +38,7 @@ function parseAppState(raw: unknown): AppState | null {
     updateSources = null,
     notifiedUpdate = null,
     askedClients = [],
+    windowsPinnedAppId = null,
   } = raw as Record<string, unknown>
   const optionalString = (value: unknown): value is string | null =>
     value === null || (typeof value === 'string' && value.length <= 256)
@@ -45,7 +47,8 @@ function parseAppState(raw: unknown): AppState | null {
     !optionalString(lastRunVersion) ||
     !optionalString(dismissedUpdate) ||
     !optionalString(updateAfterMove) ||
-    !optionalString(notifiedUpdate)
+    !optionalString(notifiedUpdate) ||
+    !optionalString(windowsPinnedAppId)
   ) {
     return null
   }
@@ -57,6 +60,7 @@ function parseAppState(raw: unknown): AppState | null {
     updateSources: signedList(updateSources),
     notifiedUpdate,
     askedClients: clientIds(askedClients),
+    windowsPinnedAppId,
   }
 }
 
@@ -86,6 +90,7 @@ export class AppStateStore {
       updateSources: null,
       notifiedUpdate: null,
       askedClients: [],
+      windowsPinnedAppId: null,
     }
     const read = await readJsonFile(path)
     let state = empty
@@ -113,7 +118,8 @@ export class AppStateStore {
       next.updateAfterMove === this.state.updateAfterMove &&
       next.updateSources === this.state.updateSources &&
       next.notifiedUpdate === this.state.notifiedUpdate &&
-      next.askedClients === this.state.askedClients
+      next.askedClients === this.state.askedClients &&
+      next.windowsPinnedAppId === this.state.windowsPinnedAppId
     ) {
       return
     }

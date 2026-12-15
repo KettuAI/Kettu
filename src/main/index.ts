@@ -398,7 +398,6 @@ async function start(): Promise<void> {
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
   const wasOpenedAtLogin =
     process.platform === 'darwin' ? app.getLoginItemSettings().wasOpenedAtLogin : false
-  initAppIcon(appWindows, { onWindowTaskbarChanged: applyBadgeTo })
   // The session holding the computer, which the overlay draws and the Computer pane shows.
   let computerHold: ComputerHold | null = null
   // The window's page only: the menu bar panel's needs no clipboard.
@@ -428,6 +427,11 @@ async function start(): Promise<void> {
   const localeOf = (file: SettingsFile): Locale =>
     resolveLocale(file.general.language, systemLocale)
   setLocale(localeOf(settings.get()))
+  initAppIcon(appWindows, {
+    onWindowTaskbarChanged: applyBadgeTo,
+    initialPinnedAppId: appState.get().windowsPinnedAppId,
+    onPinnedAppIdChanged: (windowsPinnedAppId) => appState.update({ windowsPinnedAppId }),
+  })
   applyAppIcon(settings.get().appearance.appIcon, { deferShortcutSync: true })
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
@@ -3457,9 +3461,27 @@ async function start(): Promise<void> {
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())
   watchPresence((present) => remoteHost.setPresent(present))
   const window = createMainWindow(start)
+  let shortcutSyncScheduled = false
+  let hiddenShortcutSyncTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleShortcutSync = (): void => {
+    if (shortcutSyncScheduled) return
+    shortcutSyncScheduled = true
+    if (hiddenShortcutSyncTimer !== null) {
+      clearTimeout(hiddenShortcutSyncTimer)
+      hiddenShortcutSyncTimer = null
+    }
+    setImmediate(() => syncAppIconShortcuts())
+  }
+  if (start === 'hidden') {
+    hiddenShortcutSyncTimer = setTimeout(() => {
+      hiddenShortcutSyncTimer = null
+      scheduleShortcutSync()
+    }, 5_000)
+    hiddenShortcutSyncTimer.unref?.()
+  }
   window.once('show', () => {
     updater.start()
-    setImmediate(() => syncAppIconShortcuts())
+    scheduleShortcutSync()
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true

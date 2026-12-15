@@ -440,6 +440,7 @@ export class RemoteHost {
   /** Serves devices while the setting is on; the changes apply in the order they come. */
   setEnabled(enabled: boolean): Promise<void> {
     this.enabled = enabled
+    if (!enabled) this.liveActivity = null
     return this.reconcile()
   }
 
@@ -1016,6 +1017,7 @@ export class RemoteHost {
   setLiveActivity(
     activity: Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'],
   ): void {
+    if (!this.enabled) return
     this.liveActivity = activity
     this.host?.post({ type: 'remote-host:live-activity', activity })
   }

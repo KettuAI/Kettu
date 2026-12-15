@@ -258,6 +258,8 @@ export interface AppIconDeps {
   setDockIcon: (image: NativeImage) => void
   getWindows: () => readonly WindowIconTarget[]
   appUserModelId?: string
+  initialPinnedAppId?: string | null
+  onPinnedAppIdChanged?: (pinnedAppId: string | null) => void
   appName?: string
   execPath?: string
   syncWindowsShortcuts?: (icon: AppIcon, icoPath: string | null) => WindowsShortcutSyncResult
@@ -282,11 +284,14 @@ export class AppIconController {
   private appliedState: { icon: AppIcon; themeIconPath: string | null } | null = null
   private lastSyncedShortcut: { icon: AppIcon; icoPath: string | null } | null = null
   private dockCustomized = false
-  private pinnedAppId: string | null = null
+  private pinnedAppId: string | null
   private readonly cache = new Map<string, NativeImage>()
   private readonly loadedPaths = new Map<string, string>()
 
-  constructor(private readonly deps: AppIconDeps) {}
+  constructor(private readonly deps: AppIconDeps) {
+    const cached = deps.initialPinnedAppId?.trim()
+    this.pinnedAppId = cached ? cached : null
+  }
 
   current(): AppIcon {
     return this.selected
@@ -432,9 +437,13 @@ export class AppIconController {
     ) {
       return false
     }
+    const prevPinnedAppId = this.pinnedAppId
     const result = this.deps.syncWindowsShortcuts(effectiveIcon, icoPath)
     this.lastSyncedShortcut = { icon: effectiveIcon, icoPath }
     this.pinnedAppId = result.pinnedAppId
+    if (result.pinnedAppId !== prevPinnedAppId) {
+      this.deps.onPinnedAppIdChanged?.(result.pinnedAppId)
+    }
     return true
   }
 
@@ -563,6 +572,8 @@ let controller: AppIconController | null = null
 
 export interface InitAppIconOptions<T extends WindowIconTarget = WindowIconTarget> {
   appUserModelId?: string
+  initialPinnedAppId?: string | null
+  onPinnedAppIdChanged?: (pinnedAppId: string | null) => void
   onWindowTaskbarChanged?: (window: T) => void
 }
 
@@ -583,6 +594,8 @@ export function initAppIcon<T extends WindowIconTarget>(
     setDockIcon: (image) => app.dock?.setIcon(image),
     getWindows,
     appUserModelId: baseAppId,
+    initialPinnedAppId: options?.initialPinnedAppId,
+    onPinnedAppIdChanged: options?.onPinnedAppIdChanged,
     appName: app.name,
     execPath: process.execPath,
     syncWindowsShortcuts: (icon, icoPath) =>

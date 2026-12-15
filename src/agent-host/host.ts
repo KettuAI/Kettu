@@ -8788,7 +8788,7 @@ export class AgentHost {
       this.lastActivityJson = ''
       return
     }
-    this.scheduleActivity()
+    this.reportActivity()
   }
 
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */

@@ -11,10 +11,11 @@
 // built-ins only, so its bundle is one file.
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
 
 type JsonRpcId = string | number
 interface RpcError {
@@ -1428,7 +1429,10 @@ export class SessionRouter {
       killer.on('error', () => {})
       return Promise.resolve()
     }
-    return killPosixTree(child.proc.pid)
+    return killPosixTree(
+      child.proc.pid,
+      () => child.exited || child.proc.exitCode !== null || child.proc.signalCode !== null,
+    )
   }
 
   /**
@@ -1523,25 +1527,44 @@ export class SessionRouter {
   }
 }
 
+export interface KillPosixTreeDeps {
+  selfPid?: number
+  readPs?: () => Promise<string>
+  kill?: (pid: number, signal: NodeJS.Signals) => void
+}
+
 /** Kills `rootPid` and any live POSIX descendants without changing process groups. */
-async function killPosixTree(rootPid: number): Promise<void> {
+export async function killPosixTree(
+  rootPid: number,
+  isExited: () => boolean = () => false,
+  deps: KillPosixTreeDeps = {},
+): Promise<void> {
+  if (isExited()) return
+  const selfPid = deps.selfPid ?? process.pid
+  const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal))
+  const readPs =
+    deps.readPs ??
+    (() =>
+      new Promise<string>((resolve, reject) => {
+        execFile(
+          '/bin/ps',
+          ['-A', '-o', 'pid=,ppid='],
+          {
+            encoding: 'utf8',
+            timeout: 1_500,
+            maxBuffer: 4 * 1024 * 1024,
+          },
+          (error, stdout) => {
+            if (error) reject(error)
+            else resolve(stdout)
+          },
+        )
+      }))
   const descendants: number[] = []
+  let rootVerified = true
   try {
-    const out = await new Promise<string>((resolve, reject) => {
-      execFile(
-        '/bin/ps',
-        ['-A', '-o', 'pid=,ppid='],
-        {
-          encoding: 'utf8',
-          timeout: 1_500,
-          maxBuffer: 4 * 1024 * 1024,
-        },
-        (error, stdout) => {
-          if (error) reject(error)
-          else resolve(stdout)
-        },
-      )
-    })
+    const out = await readPs()
+    if (isExited()) return
     const byParent = new Map<number, number[]>()
     for (const line of out.split('\n')) {
       const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line)
@@ -1553,23 +1576,28 @@ async function killPosixTree(rootPid: number): Promise<void> {
       if (list) list.push(pid)
       else byParent.set(ppid, [pid])
     }
-    const queue = [rootPid]
-    const seen = new Set<number>([rootPid, process.pid])
-    while (queue.length > 0) {
-      const parent = queue.shift()!
-      for (const childPid of byParent.get(parent) ?? []) {
-        if (seen.has(childPid)) continue
-        seen.add(childPid)
-        descendants.push(childPid)
-        queue.push(childPid)
+    rootVerified = byParent.get(selfPid)?.includes(rootPid) ?? false
+    if (rootVerified) {
+      const queue = [rootPid]
+      const seen = new Set<number>([rootPid, selfPid])
+      while (queue.length > 0) {
+        const parent = queue.shift()!
+        for (const childPid of byParent.get(parent) ?? []) {
+          if (seen.has(childPid)) continue
+          seen.add(childPid)
+          descendants.push(childPid)
+          queue.push(childPid)
+        }
       }
     }
   } catch {
     // Fall back to killing the direct child when `ps` is unavailable or times out.
   }
+  if (isExited() || !rootVerified) return
   for (const pid of [rootPid, ...descendants]) {
+    if (pid === rootPid && isExited()) continue
     try {
-      process.kill(pid, 'SIGKILL')
+      kill(pid, 'SIGKILL')
     } catch {
       // Already exited or not permitted.
     }
@@ -1584,60 +1612,72 @@ function parseJson(line: string): { ok: true; value: unknown } | { ok: false; er
   }
 }
 
-const onEarlyStdoutError = (error: NodeJS.ErrnoException): void => {
-  if (isBrokenPipeError(error)) {
-    process.exit(0)
+function isDirectEntry(): boolean {
+  const entry = process.argv[1]
+  if (!entry) return false
+  const self = fileURLToPath(import.meta.url)
+  try {
+    return realpathSync(entry) === realpathSync(self)
+  } catch {
+    return path.resolve(entry) === path.resolve(self)
   }
-  throw error
 }
-process.stdout.on('error', onEarlyStdoutError)
-process.stderr.on('error', (error: NodeJS.ErrnoException) => {
-  if (isBrokenPipeError(error)) return
-  throw error
-})
 
-// The host starts this file as
-// `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...] [--control-idle-ms=<ms>] <command> <args>`;
-// it is never imported.
-const words = process.argv.slice(2)
-let folderPerSession = false
-let sessionFlag: string | null = null
-const sessionArgs: string[] = []
-let emptySessionArg = false
-let controlIdleMs: number | undefined
-let invalidControlIdle = false
-for (;;) {
-  if (words[0] === FOLDER_PER_SESSION) folderPerSession = true
-  else if (words[0]?.startsWith(SESSION_FLAG)) sessionFlag = words[0].slice(SESSION_FLAG.length)
-  else if (words[0]?.startsWith(SESSION_ARG)) {
-    const arg = words[0].slice(SESSION_ARG.length)
-    if (arg === '') emptySessionArg = true
-    else sessionArgs.push(arg)
-  } else if (words[0]?.startsWith(CONTROL_IDLE_FLAG)) {
-    const raw = words[0].slice(CONTROL_IDLE_FLAG.length)
-    const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
-    if (Number.isSafeInteger(parsed) && parsed <= 2_147_483_647) controlIdleMs = parsed
-    else invalidControlIdle = true
-  } else break
-  words.shift()
+if (isDirectEntry()) {
+  const onEarlyStdoutError = (error: NodeJS.ErrnoException): void => {
+    if (isBrokenPipeError(error)) {
+      process.exit(0)
+    }
+    throw error
+  }
+  process.stdout.on('error', onEarlyStdoutError)
+  process.stderr.on('error', (error: NodeJS.ErrnoException) => {
+    if (isBrokenPipeError(error)) return
+    throw error
+  })
+
+  // The host starts this file as
+  // `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...] [--control-idle-ms=<ms>] <command> <args>`.
+  const words = process.argv.slice(2)
+  let folderPerSession = false
+  let sessionFlag: string | null = null
+  const sessionArgs: string[] = []
+  let emptySessionArg = false
+  let controlIdleMs: number | undefined
+  let invalidControlIdle = false
+  for (;;) {
+    if (words[0] === FOLDER_PER_SESSION) folderPerSession = true
+    else if (words[0]?.startsWith(SESSION_FLAG)) sessionFlag = words[0].slice(SESSION_FLAG.length)
+    else if (words[0]?.startsWith(SESSION_ARG)) {
+      const arg = words[0].slice(SESSION_ARG.length)
+      if (arg === '') emptySessionArg = true
+      else sessionArgs.push(arg)
+    } else if (words[0]?.startsWith(CONTROL_IDLE_FLAG)) {
+      const raw = words[0].slice(CONTROL_IDLE_FLAG.length)
+      const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+      if (Number.isSafeInteger(parsed) && parsed <= 2_147_483_647) controlIdleMs = parsed
+      else invalidControlIdle = true
+    } else break
+    words.shift()
+  }
+  const command = words[0]
+  if (!command || sessionFlag === '' || emptySessionArg || invalidControlIdle) {
+    writeProcessStderr(
+      `session-router: ${
+        !command
+          ? 'no agent command line'
+          : invalidControlIdle
+            ? 'an invalid control idle timeout'
+            : 'an empty session flag'
+      }\n`,
+    )
+    process.exit(1)
+  }
+  process.stdout.off('error', onEarlyStdoutError)
+  new SessionRouter(command, words.slice(1), {
+    folderPerSession,
+    sessionFlag,
+    sessionArgs,
+    ...(controlIdleMs !== undefined ? { controlIdleMs } : {}),
+  }).start()
 }
-const command = words[0]
-if (!command || sessionFlag === '' || emptySessionArg || invalidControlIdle) {
-  writeProcessStderr(
-    `session-router: ${
-      !command
-        ? 'no agent command line'
-        : invalidControlIdle
-          ? 'an invalid control idle timeout'
-          : 'an empty session flag'
-    }\n`,
-  )
-  process.exit(1)
-}
-process.stdout.off('error', onEarlyStdoutError)
-new SessionRouter(command, words.slice(1), {
-  folderPerSession,
-  sessionFlag,
-  sessionArgs,
-  ...(controlIdleMs !== undefined ? { controlIdleMs } : {}),
-}).start()

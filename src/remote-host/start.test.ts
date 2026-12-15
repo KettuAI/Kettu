@@ -66,6 +66,7 @@ vi.mock('./relay-net', () => ({
 }))
 
 const { startRemoteHost } = await import('./start')
+const { DeviceNotifications } = await import('./notifications')
 
 const MAIN = 'https://relay.kettu.test'
 const COMMUNITY_NODE = 'https://community-1.kettu.test'
@@ -526,5 +527,65 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
         { timeout: 10_000 },
       )
       .toBe(true)
+  })
+
+  it('clears cached liveActivity on stop-serving so re-enabling does not replay stale activity', async () => {
+    const setActivitySpy = vi.spyOn(DeviceNotifications.prototype, 'setActivity')
+    try {
+      const { harness, initMessage } = await createHarness()
+      const staleActivity = {
+        running: [
+          {
+            sessionId: 'stale-sess-1',
+            agentId: 'codex',
+            project: 'kettu',
+            title: 'Finished earlier',
+            turnStartedAt: Date.now() - 120_000,
+          },
+        ],
+        error: [],
+        ended: [],
+      }
+
+      // Deliver a live-activity snapshot while serving, then stop serving.
+      harness.send({ type: 'remote-host:live-activity', activity: staleActivity as never })
+      await expect.poll(() => setActivitySpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+
+      harness.send({ type: 'remote-host:stop-serving', requestId: 42 })
+      await expect
+        .poll(
+          () =>
+            harness.messages.some(
+              (msg) => msg.type === 'remote-host:stop-serving' && msg.requestId === 42,
+            ),
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+
+      setActivitySpy.mockClear()
+      const statusCountBeforeServe = harness.messages.filter(
+        (msg) => msg.type === 'remote-host:status',
+      ).length
+
+      // Re-enable serving; the new DeviceNotifications instance must NOT receive the stale snapshot.
+      harness.send({
+        type: 'remote-host:serve',
+        privateKey: initMessage.privateKey!,
+        plainTextKey: initMessage.plainTextKey,
+        direct: initMessage.direct!,
+        ...(initMessage.relay?.key ? { relayKey: initMessage.relay.key } : {}),
+      })
+      await expect
+        .poll(
+          () =>
+            harness.messages.filter((msg) => msg.type === 'remote-host:status').length >
+            statusCountBeforeServe,
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+      expect(setActivitySpy).not.toHaveBeenCalled()
+    } finally {
+      setActivitySpy.mockRestore()
+    }
   })
 })
