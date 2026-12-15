@@ -1001,7 +1001,7 @@ export const SessionRow = memo(function SessionRow({
   return (
     <motion.li
       className={cn(
-        'flex flex-col',
+        'flex shrink-0 flex-col',
         reorderGroup && 'kettu-sort-row',
         deferPaint && [
           '[content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',

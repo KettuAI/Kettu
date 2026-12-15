@@ -472,11 +472,12 @@ const FileEntry = memo(function FileEntry({
       data-expanded={expanded || undefined}
       aria-current={shown || undefined}
       className={cn(
-        'group/file rounded-xl transition-colors',
+        'group/file shrink-0 rounded-xl transition-colors',
         expanded && 'my-1 bg-card shadow-card',
         deferPaint &&
           !expanded &&
           !menuOpen &&
+          !menuMounted &&
           '[contain-intrinsic-size:auto_2rem] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
       )}
     >
