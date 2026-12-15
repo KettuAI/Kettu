@@ -13,6 +13,7 @@ import {
   hostsPath,
   importRelayKey,
   isJoined,
+  isOwnRelay,
   newRelaySeed,
   parseDeviceToRelay,
   parseHostToRelay,
@@ -262,5 +263,27 @@ describe('relayTokenGroups', () => {
     expect(relayTokenGroups(`kr1.${encodePayload({ a: 'acc-1' })}.sig`)).toBeNull()
     expect(relayTokenGroups(`kr1.${encodePayload({ g: [] })}.sig`)).toBeNull()
     expect(relayTokenGroups(`kr1.${encodePayload({ g: ['bogus'] })}.sig`)).toBeNull()
+  })
+})
+
+describe('isOwnRelay', () => {
+  const main = 'https://relay.kettu.sh'
+  const id = vectors.key.id
+  const own = { url: 'https://own.example.com' }
+
+  it('returns false when cloud relay groups are active even with empty urls (bare-IP official)', () => {
+    expect(isOwnRelay({ id, urls: [], own, groups: ['official'] }, main)).toBe(false)
+    expect(isOwnRelay({ id, urls: [], groups: ['official'] }, main)).toBe(false)
+    expect(isOwnRelay({ id, urls: [], owns: [own], groups: ['official', 'community'] }, main)).toBe(
+      false,
+    )
+  })
+
+  it('returns true for pure own-only relays with empty or absent cloud groups', () => {
+    expect(isOwnRelay({ id, urls: [], own, groups: [] }, main)).toBe(true)
+    expect(isOwnRelay({ id, urls: [], owns: [own], groups: [] }, main)).toBe(true)
+    expect(isOwnRelay({ id, urls: [], own }, main)).toBe(true)
+    expect(isOwnRelay({ id, urls: [own.url] }, main)).toBe(true)
+    expect(isOwnRelay({ id, urls: [main], own }, main)).toBe(false)
   })
 })

@@ -258,6 +258,15 @@ export class Account {
     return this.relayGroupsCache ? [...this.relayGroupsCache] : ['community']
   }
 
+  /**
+   * Cloud relay groups actually learned from `/api/v1/me` or `/api/v1/relay/token`, or null
+   * while signed out or before the account service has reported them.
+   */
+  knownRelayGroups(): RelayGroup[] | null {
+    if (!this.stored || !this.options.cloud()) return null
+    return this.relayGroupsCache ? [...this.relayGroupsCache] : null
+  }
+
   /** The signed-in account's id and email, for what it publishes; null when signed out. */
   signedIn(): { id: string; email: string } | null {
     const profile = this.stored?.profile
@@ -628,7 +637,6 @@ export class Account {
     this.avatarFailed = null
     this.lastCheckFailed = false
     this.refreshProblem = null
-    this.relayGroupsCache = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     this.emit()
@@ -749,7 +757,6 @@ export class Account {
     this.avatarFailed = null
     this.lastCheckFailed = false
     this.refreshProblem = null
-    this.relayGroupsCache = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
   }
