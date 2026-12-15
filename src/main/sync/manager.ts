@@ -59,6 +59,8 @@ import {
   exportPortableWorkspace,
   prepareBotPersonaForApply,
   prepareRoutineForApply,
+  sanitizeOwnRelay,
+  sanitizeSshCredential,
   sanitizeThemeItem,
   sanitizeThemeTweakItem,
   type ExportedSyncItems,
@@ -167,7 +169,20 @@ interface PersistedItemState {
   pendingApplyReason?: string
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
+  /**
+   * AES-256-GCM ciphertext (base64) holding a pending `secrets` item value at rest so `state.json`
+   * never persists plaintext secret payloads.
+   */
+  encryptedValue?: string
   record: CollectionItemRecord
+}
+
+interface PersistedConflictCopy extends SyncConflictCopy {
+  /**
+   * AES-256-GCM ciphertext (base64) holding `{ localValue, remoteValue }` for an unresolved
+   * `secrets` conflict at rest so `state.json` never persists plaintext secret payloads.
+   */
+  encryptedValues?: string
 }
 
 interface PersistedSyncState {
@@ -180,7 +195,7 @@ interface PersistedSyncState {
   quotaBytes: number | null
   settingsGroups: Record<string, PersistedSettingsGroupState>
   items: Record<string, PersistedItemState>
-  conflicts: SyncConflictCopy[]
+  conflicts: PersistedConflictCopy[]
   stagedExecutables: Record<string, StagedExecutableEntry>
 }
 
@@ -244,12 +259,17 @@ function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptiona
     const kind = (value as { kind?: unknown }).kind
     if (kind === 'bot_persona') return 'botPersonas'
     if (kind === 'routine') return 'routines'
-    if (kind === 'ssh_bookmark') return 'sshBookmarks'
+    if (kind === 'ssh_bookmark' || kind === 'ssh_credential') return 'sshBookmarks'
     if (kind === 'model_provider') return 'modelProviders'
   }
   if (hasSyncPrefixToken(itemId, 'bot-persona:')) return 'botPersonas'
   if (hasSyncPrefixToken(itemId, 'routine:')) return 'routines'
-  if (hasSyncPrefixToken(itemId, 'ssh-bookmark:')) return 'sshBookmarks'
+  if (
+    hasSyncPrefixToken(itemId, 'ssh-bookmark:') ||
+    hasSyncPrefixToken(itemId, 'ssh-credential:')
+  ) {
+    return 'sshBookmarks'
+  }
   if (hasSyncPrefixToken(itemId, 'model-provider:')) return 'modelProviders'
   return null
 }
@@ -366,6 +386,8 @@ export class ConfigSyncManager {
     this.loaded = true
     await this.gate.load()
     this.keyInitialized = await this.options.keyStore.hasKey(this.options.accountId)
+    let needsScrubSave = false
+    let needsHydrate = false
     const read = await readJsonFile(this.statePath)
     if (read.kind === 'ok') {
       const parsed = read.value as Partial<PersistedSyncState> | null
@@ -374,7 +396,58 @@ export class ConfigSyncManager {
           ...emptyPersistedState(),
           ...parsed,
         }
+        for (const entry of Object.values(this.state.items)) {
+          if (entry.record.domain !== 'secrets') continue
+          const hasPlaintext = entry.record.value !== null && entry.record.value !== undefined
+          if (hasPlaintext) {
+            needsScrubSave = true
+            if (!entry.pendingApply || entry.record.deleted) {
+              entry.record.value = null
+            }
+          }
+          if (entry.encryptedValue) {
+            if (entry.pendingApply && !entry.record.deleted) {
+              needsHydrate = true
+            } else {
+              delete entry.encryptedValue
+              needsScrubSave = true
+            }
+          }
+        }
+        for (const conflict of this.state.conflicts) {
+          if (conflict.domain !== 'secrets') continue
+          const hasPlaintext =
+            (conflict.localValue !== null && conflict.localValue !== undefined) ||
+            (conflict.remoteValue !== null && conflict.remoteValue !== undefined)
+          if (hasPlaintext) {
+            needsScrubSave = true
+            if (conflict.resolved) {
+              conflict.localValue = null
+              conflict.remoteValue = null
+            }
+          }
+          if (conflict.encryptedValues) {
+            if (!conflict.resolved) {
+              needsHydrate = true
+            } else {
+              delete conflict.encryptedValues
+              needsScrubSave = true
+            }
+          }
+        }
       }
+    }
+    let loadedMasterKey: Uint8Array | null = null
+    if (this.keyInitialized && (needsHydrate || needsScrubSave)) {
+      loadedMasterKey =
+        (await this.options.keyStore.loadKey(this.options.accountId).catch(() => null))
+          ?.masterKey ?? null
+      if (loadedMasterKey && needsHydrate) {
+        this.hydrateEncryptedSecretState(loadedMasterKey)
+      }
+    }
+    if (needsScrubSave) {
+      await this.saveState(loadedMasterKey ?? undefined)
     }
     if (this.pendingCursorReset) {
       this.state.cursor = 0
@@ -385,10 +458,193 @@ export class ConfigSyncManager {
     }
   }
 
-  private async saveState(): Promise<void> {
+  private encryptStateSecretPayload(
+    masterKey: Uint8Array,
+    itemId: string,
+    payload: unknown,
+  ): string {
+    const encrypted = encryptSyncJson({
+      masterKey,
+      accountId: this.options.accountId,
+      domain: 'secrets',
+      schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+      itemId,
+      vaultGeneration: Math.max(1, this.state.vaultGeneration),
+      payload,
+    })
+    return Buffer.from(encrypted.ciphertext).toString('base64')
+  }
+
+  private decryptStateSecretPayload<T>(
+    masterKey: Uint8Array,
+    itemId: string,
+    encoded: string,
+  ): T | null {
+    try {
+      const ciphertext = new Uint8Array(Buffer.from(encoded, 'base64'))
+      return decryptSyncJson<T>({
+        masterKey,
+        accountId: this.options.accountId,
+        domain: 'secrets',
+        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+        itemId,
+        ciphertext,
+      })
+    } catch {
+      return null
+    }
+  }
+
+  private hydrateEncryptedSecretState(masterKey: Uint8Array): void {
+    for (const entry of Object.values(this.state.items)) {
+      if (
+        entry.record.domain === 'secrets' &&
+        entry.encryptedValue &&
+        entry.pendingApply &&
+        !entry.record.deleted &&
+        entry.record.value === null
+      ) {
+        const decrypted = this.decryptStateSecretPayload(
+          masterKey,
+          `state-item:${entry.record.itemId}`,
+          entry.encryptedValue,
+        )
+        if (decrypted !== null) {
+          entry.record.value = decrypted
+          delete entry.encryptedValue
+        }
+      }
+    }
+    for (const conflict of this.state.conflicts) {
+      if (conflict.domain === 'secrets' && conflict.encryptedValues && !conflict.resolved) {
+        const decrypted = this.decryptStateSecretPayload<{
+          localValue: unknown
+          remoteValue: unknown
+        }>(masterKey, `state-conflict:${conflict.id}`, conflict.encryptedValues)
+        if (decrypted) {
+          conflict.localValue = decrypted.localValue ?? null
+          conflict.remoteValue = decrypted.remoteValue ?? null
+          delete conflict.encryptedValues
+        }
+      }
+    }
+  }
+
+  private publicConflictCopy(conflict: PersistedConflictCopy): SyncConflictCopy {
+    const copy = structuredClone(conflict)
+    delete copy.encryptedValues
+    return copy
+  }
+
+  private sanitizeBackupState(state: ExportedSyncItems): ExportedSyncItems {
+    return {
+      ...state,
+      secrets: {},
+    }
+  }
+
+  private async serializeStateForDisk(masterKeyOverride?: Uint8Array): Promise<PersistedSyncState> {
+    const needsEncryptionKey =
+      Object.values(this.state.items).some(
+        (entry) =>
+          entry.record.domain === 'secrets' &&
+          Boolean(entry.pendingApply) &&
+          !entry.record.deleted &&
+          entry.record.value !== null &&
+          entry.record.value !== undefined,
+      ) ||
+      this.state.conflicts.some(
+        (conflict) =>
+          conflict.domain === 'secrets' &&
+          !conflict.resolved &&
+          ((conflict.localValue !== null && conflict.localValue !== undefined) ||
+            (conflict.remoteValue !== null && conflict.remoteValue !== undefined)),
+      )
+
+    let masterKey: Uint8Array | null = masterKeyOverride ?? null
+    if (needsEncryptionKey && !masterKey) {
+      masterKey =
+        (await this.options.keyStore.loadKey(this.options.accountId).catch(() => null))
+          ?.masterKey ?? null
+    }
+
+    const persistedItems: Record<string, PersistedItemState> = {}
+    for (const [key, entry] of Object.entries(this.state.items)) {
+      if (entry.record.domain !== 'secrets') {
+        const rest: PersistedItemState = { ...entry }
+        delete rest.encryptedValue
+        persistedItems[key] = rest
+        continue
+      }
+      const existingEncrypted = entry.encryptedValue
+      const rest: PersistedItemState = { ...entry }
+      delete rest.encryptedValue
+      let encryptedValue: string | undefined
+      if (entry.pendingApply && !entry.record.deleted) {
+        if (entry.record.value !== null && entry.record.value !== undefined && masterKey) {
+          encryptedValue = this.encryptStateSecretPayload(
+            masterKey,
+            `state-item:${entry.record.itemId}`,
+            entry.record.value,
+          )
+        } else if (existingEncrypted) {
+          encryptedValue = existingEncrypted
+        }
+      }
+      persistedItems[key] = {
+        ...rest,
+        ...(encryptedValue ? { encryptedValue } : {}),
+        record: {
+          ...entry.record,
+          value: null,
+        },
+      }
+    }
+
+    const persistedConflicts: PersistedConflictCopy[] = this.state.conflicts.map((conflict) => {
+      if (conflict.domain !== 'secrets') {
+        const rest: PersistedConflictCopy = { ...conflict }
+        delete rest.encryptedValues
+        return rest
+      }
+      const existingEncrypted = conflict.encryptedValues
+      const rest: PersistedConflictCopy = { ...conflict }
+      delete rest.encryptedValues
+      let encryptedValues: string | undefined
+      if (!conflict.resolved) {
+        const hasValues =
+          (conflict.localValue !== null && conflict.localValue !== undefined) ||
+          (conflict.remoteValue !== null && conflict.remoteValue !== undefined)
+        if (hasValues && masterKey) {
+          encryptedValues = this.encryptStateSecretPayload(
+            masterKey,
+            `state-conflict:${conflict.id}`,
+            { localValue: conflict.localValue, remoteValue: conflict.remoteValue },
+          )
+        } else if (existingEncrypted) {
+          encryptedValues = existingEncrypted
+        }
+      }
+      return {
+        ...rest,
+        localValue: null,
+        remoteValue: null,
+        ...(encryptedValues ? { encryptedValues } : {}),
+      }
+    })
+
+    return {
+      ...this.state,
+      items: persistedItems,
+      conflicts: persistedConflicts,
+    }
+  }
+
+  private async saveState(masterKeyOverride?: Uint8Array): Promise<void> {
+    const persisted = await this.serializeStateForDisk(masterKeyOverride)
     await writeFileAtomic(
       this.statePath,
-      `${JSON.stringify(this.state, null, 2)}\n`,
+      `${JSON.stringify(persisted, null, 2)}\n`,
       STATE_FILE_MODE,
     )
   }
@@ -412,6 +668,7 @@ export class ConfigSyncManager {
     const masterKey = decodeRecoveryCode(code)
     await this.options.keyStore.saveKey(this.options.accountId, masterKey)
     this.keyInitialized = true
+    this.hydrateEncryptedSecretState(masterKey)
     if (this.runState === 'locked') this.runState = 'idle'
     return { fingerprint: masterKeyFingerprint(masterKey) }
   }
@@ -444,6 +701,7 @@ export class ConfigSyncManager {
     })
     await this.options.keyStore.saveKey(this.options.accountId, masterKey)
     this.keyInitialized = true
+    this.hydrateEncryptedSecretState(masterKey)
     if (this.runState === 'locked') this.runState = 'idle'
     return { fingerprint: envelope.keyFingerprint }
   }
@@ -606,10 +864,10 @@ export class ConfigSyncManager {
       const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
       await this.backupStore.createBackup({
         reason: 'pre-approval-apply',
-        domains: [...new Set(batch.upserts.map((u) => u.domain))],
+        domains: [...new Set(batch.upserts.map((u) => u.domain))].filter((d) => d !== 'secrets'),
         optionalDomains: { ...this.optionalDomains },
         itemCount: batch.upserts.length,
-        state: snapshotBefore,
+        state: this.sanitizeBackupState(snapshotBefore),
         now: this.now(),
       })
       const applyResult = await this.options.adapter.applyRemoteChanges(batch)
@@ -656,7 +914,16 @@ export class ConfigSyncManager {
   /** 列出所有尚未解决的并发冲突副本。 */
   async listConflicts(): Promise<SyncConflictCopy[]> {
     await this.ensureLoaded()
-    return this.state.conflicts.filter((c) => !c.resolved).map((c) => structuredClone(c))
+    if (
+      this.keyInitialized &&
+      this.state.conflicts.some(
+        (c) => c.domain === 'secrets' && !c.resolved && Boolean(c.encryptedValues),
+      )
+    ) {
+      const loaded = await this.options.keyStore.loadKey(this.options.accountId).catch(() => null)
+      if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
+    }
+    return this.state.conflicts.filter((c) => !c.resolved).map((c) => this.publicConflictCopy(c))
   }
 
   /** 解决一条并发冲突（选择保留本地、采纳远端或写入自定义合并值），并自动刷新本地状态。 */
@@ -668,6 +935,10 @@ export class ConfigSyncManager {
     await this.ensureLoaded()
     const conflict = this.state.conflicts.find((c) => c.id === conflictId)
     if (!conflict) throw new Error(`Sync conflict not found: ${conflictId}`)
+    if (conflict.domain === 'secrets' && !conflict.resolved && conflict.encryptedValues) {
+      const loaded = await this.options.keyStore.loadKey(this.options.accountId).catch(() => null)
+      if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
+    }
 
     const chosenValue =
       choice === 'local'
@@ -729,8 +1000,14 @@ export class ConfigSyncManager {
     }
 
     conflict.resolved = true
+    const resolvedCopy = this.publicConflictCopy(conflict)
+    if (conflict.domain === 'secrets') {
+      conflict.localValue = null
+      conflict.remoteValue = null
+      delete conflict.encryptedValues
+    }
     await this.saveState()
-    return structuredClone(conflict)
+    return resolvedCopy
   }
 
   /** 列出本地增量回滚快照列表。 */
@@ -833,6 +1110,7 @@ export class ConfigSyncManager {
     }
 
     const masterKey = keyEntry.masterKey
+    this.hydrateEncryptedSecretState(masterKey)
     this.runState = 'syncing'
     this.lastError = null
     let reachedPushPhase = false
@@ -1276,17 +1554,20 @@ export class ConfigSyncManager {
         for (const u of applyBatch.upserts) affectedDomains.push(u.domain)
         for (const d of applyBatch.deletes) affectedDomains.push(d.domain)
 
-        backupCreated = await this.backupStore.createBackup({
-          reason: 'pre-sync-apply',
-          domains: affectedDomains,
-          optionalDomains: { ...this.optionalDomains },
-          itemCount:
-            Object.keys(applyBatch.settings).length +
-            applyBatch.upserts.length +
-            applyBatch.deletes.length,
-          state: exportedLocal,
-          now,
-        })
+        const backupDomains = [...new Set(affectedDomains)].filter((d) => d !== 'secrets')
+        if (backupDomains.length > 0) {
+          backupCreated = await this.backupStore.createBackup({
+            reason: 'pre-sync-apply',
+            domains: backupDomains,
+            optionalDomains: { ...this.optionalDomains },
+            itemCount:
+              Object.keys(applyBatch.settings).length +
+              applyBatch.upserts.filter((u) => u.domain !== 'secrets').length +
+              applyBatch.deletes.filter((d) => d.domain !== 'secrets').length,
+            state: this.sanitizeBackupState(exportedLocal),
+            now,
+          })
+        }
         const applyResult = await this.options.adapter.applyRemoteChanges(applyBatch)
         this.recordApplyOutcomes(applyBatch.upserts, applyResult)
       } else if (pendingRetryUpserts.length > 0) {
@@ -1297,17 +1578,23 @@ export class ConfigSyncManager {
         })
         const appliedKeys = this.recordApplyOutcomes(pendingRetryUpserts, applyResult)
         if (appliedKeys.size > 0) {
-          const appliedDomains = pendingRetryUpserts
-            .filter((u) => appliedKeys.has(itemKey(u.domain, u.itemId)))
-            .map((u) => u.domain)
-          backupCreated = await this.backupStore.createBackup({
-            reason: 'pre-sync-apply',
-            domains: appliedDomains,
-            optionalDomains: { ...this.optionalDomains },
-            itemCount: appliedKeys.size,
-            state: exportedLocal,
-            now,
-          })
+          const appliedDomains = [
+            ...new Set(
+              pendingRetryUpserts
+                .filter((u) => appliedKeys.has(itemKey(u.domain, u.itemId)))
+                .map((u) => u.domain),
+            ),
+          ].filter((d) => d !== 'secrets')
+          if (appliedDomains.length > 0) {
+            backupCreated = await this.backupStore.createBackup({
+              reason: 'pre-sync-apply',
+              domains: appliedDomains,
+              optionalDomains: { ...this.optionalDomains },
+              itemCount: appliedKeys.size,
+              state: this.sanitizeBackupState(exportedLocal),
+              now,
+            })
+          }
         }
       }
 
@@ -1557,7 +1844,7 @@ export class ConfigSyncManager {
 
       this.state.lastSyncAt = this.now()
       this.runState = 'idle'
-      await this.saveState()
+      await this.saveState(masterKey)
 
       return {
         status: 'ok',
@@ -1571,7 +1858,7 @@ export class ConfigSyncManager {
       }
     } catch (error) {
       if (reachedPushPhase) {
-        await this.saveState().catch(() => {})
+        await this.saveState(masterKey).catch(() => {})
       }
       if (error instanceof SyncBackendError && error.code === 'pro_required') {
         this.runState = 'pro_required'
@@ -1693,6 +1980,11 @@ export class ConfigSyncManager {
         if (existing.pendingApply) {
           if (!existing.record.deleted && existing.record.checksum === checksum) {
             delete existing.pendingApply
+            delete existing.pendingApplyReason
+            delete existing.encryptedValue
+            if (domain === 'secrets' && existing.record.value === null) {
+              existing.record.value = structuredClone(value)
+            }
           }
           continue
         }
@@ -1708,9 +2000,14 @@ export class ConfigSyncManager {
             deviceId: this.options.deviceId,
             baseChecksum: existing.record.baseChecksum,
           })
+          delete existing.encryptedValue
           existing.pendingUpload = true
           dirtyKeys.add(key)
         } else {
+          // Rehydrate redacted secret payloads in memory from the local store for push/merge use.
+          if (domain === 'secrets' && existing.record.value === null) {
+            existing.record.value = structuredClone(value)
+          }
           const hasUnconfirmedLocal =
             !existing.gated &&
             !existing.pendingApply &&
@@ -1816,6 +2113,22 @@ export class ConfigSyncManager {
             currentDeviceId: this.options.deviceId,
           },
         )
+      }
+      if (opt.kind === 'ssh_credential') {
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        return sanitizeSshCredential(value as import('@shared/ssh-vault').SshCredentialMeta)
+      }
+    }
+
+    if (domain === 'hosts-network') {
+      const item = value as { kind?: string }
+      if (item.kind === 'ssh_credential') {
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        return sanitizeSshCredential(value as import('@shared/ssh-vault').SshCredentialMeta)
+      }
+      if (item.kind === 'own_relay') {
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        return sanitizeOwnRelay(value as import('@shared/settings').OwnRelayConfig)
       }
     }
 
@@ -1944,6 +2257,9 @@ export class ConfigSyncManager {
     for (let attempt = 0; attempt <= this.maxConflictRetries; attempt++) {
       const entry = this.state.items[key]
       if (!entry || entry.record.deleted || entry.record.domain === 'settings') {
+        return { status: 'skipped' }
+      }
+      if (entry.record.domain === 'secrets' && entry.record.value === null) {
         return { status: 'skipped' }
       }
       const { domain, itemId } = entry.record
@@ -2260,6 +2576,9 @@ export class ConfigSyncManager {
         }
         if (entry?.pendingApplyReason) {
           delete entry.pendingApplyReason
+        }
+        if (entry?.encryptedValue) {
+          delete entry.encryptedValue
         }
       }
     }

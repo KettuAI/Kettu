@@ -72,9 +72,12 @@ import {
   type PortableMcpItem,
   type PortableMemoryItem,
   type PortableOptionalItem,
+  type PortableOwnRelayItem,
   type PortablePluginItem,
   type PortableSecretItem,
   type PortableSkillItem,
+  type PortableSshBookmarkItem,
+  type PortableSshCredentialItem,
   type PortableTasksBoardItem,
   type PortableThemeItem,
   type PortableWorkflowItem,
@@ -189,24 +192,93 @@ function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptiona
   if (isRecord(value) && typeof value.kind === 'string') {
     if (value.kind === 'bot_persona') return 'botPersonas'
     if (value.kind === 'routine') return 'routines'
-    if (value.kind === 'ssh_bookmark') return 'sshBookmarks'
+    if (value.kind === 'ssh_bookmark' || value.kind === 'ssh_credential') return 'sshBookmarks'
     if (value.kind === 'model_provider') return 'modelProviders'
   }
   const logical = decodeSyncItemId(itemId) ?? itemId
   if (logical.startsWith('bot-persona:')) return 'botPersonas'
   if (logical.startsWith('routine:')) return 'routines'
-  if (logical.startsWith('ssh-bookmark:')) return 'sshBookmarks'
+  if (logical.startsWith('ssh-bookmark:') || logical.startsWith('ssh-credential:')) {
+    return 'sshBookmarks'
+  }
   if (logical.startsWith('model-provider:')) return 'modelProviders'
   if (itemId.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)) {
     const rest = itemId.slice(SYNC_HASHED_ITEM_ID_PREFIX.length)
     if (rest.startsWith('bot-persona-') || rest.startsWith('bot-persona_')) return 'botPersonas'
     if (rest.startsWith('routine-') || rest.startsWith('routine_')) return 'routines'
-    if (rest.startsWith('ssh-bookmark-') || rest.startsWith('ssh-bookmark_')) return 'sshBookmarks'
+    if (
+      rest.startsWith('ssh-bookmark-') ||
+      rest.startsWith('ssh-bookmark_') ||
+      rest.startsWith('ssh-credential-') ||
+      rest.startsWith('ssh-credential_')
+    ) {
+      return 'sshBookmarks'
+    }
     if (rest.startsWith('model-provider-') || rest.startsWith('model-provider_')) {
       return 'modelProviders'
     }
   }
   return null
+}
+
+function insertOwnRelaySlotInOrder(order: readonly string[], id: string): string[] {
+  const slot = `own:${id}`
+  const filtered = order.filter((item) => item !== slot)
+  const communityIdx = filtered.indexOf('community')
+  if (communityIdx >= 0) {
+    filtered.splice(communityIdx, 0, slot)
+    return filtered
+  }
+  return [...filtered, slot]
+}
+
+function defaultRelayOrderFor(
+  nonOwnOrder: readonly string[],
+  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
+): string[] {
+  let order = [...nonOwnOrder]
+  for (const entry of ownRelays) {
+    order = insertOwnRelaySlotInOrder(order, entry.id)
+  }
+  return order
+}
+
+/**
+ * Strips default-positioned `own:<id>` slots from `relayOrder` on export so adding or removing
+ * per-ID self-hosted relays never mutates `relay-prefs:default` unless the user explicitly reordered them.
+ */
+function portableRelayOrder(
+  relayOrder: readonly string[],
+  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
+): string[] {
+  const nonOwnOrder = relayOrder.filter((slot) => !slot.startsWith('own:'))
+  const expectedDefault = defaultRelayOrderFor(nonOwnOrder, ownRelays)
+  if (
+    expectedDefault.length === relayOrder.length &&
+    expectedDefault.every((slot, index) => slot === relayOrder[index])
+  ) {
+    return nonOwnOrder
+  }
+  return [...relayOrder]
+}
+
+/** Merges a synced `relayOrder` with the local `ownRelays` list without displacing or dropping relays. */
+function mergeSyncedRelayOrder(
+  incomingOrder: readonly string[],
+  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
+): string[] {
+  const hasExplicitOwnSlot = incomingOrder.some((slot) => slot.startsWith('own:'))
+  if (!hasExplicitOwnSlot) {
+    return defaultRelayOrderFor(incomingOrder, ownRelays)
+  }
+  let merged = [...incomingOrder]
+  for (const entry of ownRelays) {
+    const slot = `own:${entry.id}`
+    if (!merged.includes(slot)) {
+      merged = insertOwnRelaySlotInOrder(merged, entry.id)
+    }
+  }
+  return merged
 }
 
 /** 按稳定 id 更新或新增市场条目，并在出现不同 id 的同名冲突时跳过告警以防整批设置校验失败。 */
@@ -457,7 +529,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     )
     const workflows = await readWorkflowsDir(this.workflowsDir, pluginWorkflowIds)
 
-    const sshBookmarks = this.deps.sshVault ? this.deps.sshVault.snapshot().servers : []
+    const sshSnapshot = this.deps.sshVault ? this.deps.sshVault.snapshot() : null
+    const sshBookmarks = sshSnapshot ? sshSnapshot.servers : []
+    const sshCredentials = sshSnapshot ? sshSnapshot.credentials : []
     const skillRefs = file.marketplace.skills.filter(
       (skill) => skill.source !== 'local' && skill.source !== 'plugin',
     )
@@ -538,16 +612,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     const hostsNetwork: LocalHostsNetworkInput = {
       sshBookmarks,
+      sshCredentials,
+      ownRelays: file.remote.ownRelays.map((entry) => ({ ...entry })),
       relayPrefs: {
         relayRegions: file.remote.relayRegions ? [...file.remote.relayRegions] : null,
-        ownRelayEnabled: file.remote.ownRelayEnabled,
-        ownRelayUrl: file.remote.ownRelay?.url ?? null,
-        ownRelayPin: file.remote.ownRelay?.pin ?? null,
-        ownRelays: file.remote.ownRelays.map((entry) => ({ ...entry })),
         relayMode: file.remote.relayMode,
         officialRelay: file.remote.officialRelay,
         communityRelay: file.remote.communityRelay,
-        relayOrder: [...file.remote.relayOrder],
+        relayOrder: portableRelayOrder(file.remote.relayOrder, file.remote.ownRelays),
         webhookRelayId: file.remote.webhookRelayId,
         allowUserForwards: file.remote.allowUserForwards,
         allowLanForwards: file.remote.allowLanForwards,
@@ -582,6 +654,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(hostSnapshot ? { plugins: hostSnapshot.plugins } : {}),
       optional: {
         sshBookmarks,
+        sshCredentials,
         ...(botOwner ? { botOwner } : {}),
         ...(hostSnapshot
           ? {
@@ -675,6 +748,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }> = []
     const projectMetaUpserts: HostSyncProjectMetaItem[] = []
     const projectMetaUpsertIds: string[] = []
+    const sshCredentialUpserts: Array<{
+      domain: 'optional' | 'hosts-network'
+      itemId: string
+      item: PortableSshCredentialItem
+    }> = []
+    const sshBookmarkUpserts: Array<{
+      domain: 'optional' | 'hosts-network'
+      itemId: string
+      item: PortableSshBookmarkItem
+    }> = []
+    const sshCredentialDeletes: string[] = []
     const sshBookmarkDeletes: string[] = []
     const marketSecretsPatch: {
       providerKeys: Record<string, string | null>
@@ -699,9 +783,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       secret: import('@shared/ssh-vault').SshCredentialSecret
     }> = []
     const sshSecretsDeletes: string[] = []
-    let nextOwnRelay: { url: string; pin: string | null } | undefined = undefined
-    let desiredOwnRelayEnabled: boolean | undefined = undefined
-    let nextOwnRelays: OwnRelayConfig[] | undefined = undefined
+    const ownRelayUpserts: Array<{ itemId: string; item: PortableOwnRelayItem }> = []
+    const ownRelayDeletes: string[] = []
+    let incomingRelayOrder: string[] | undefined = undefined
+    let legacySingleOwnRelay: { url: string; pin: string | null } | undefined = undefined
+    let legacySingleOwnRelayEnabled: boolean | undefined = undefined
+    let legacyOwnRelays: OwnRelayConfig[] | undefined = undefined
     let nextOwnRelayKey: string | null | undefined = undefined
     const ownRelayKeyUpserts = new Map<string, string>()
     const ownRelayKeyDeletes = new Set<string>()
@@ -865,43 +952,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
       if (upsert.domain === 'optional') {
         const opt = upsert.value as PortableOptionalItem
-        if (opt.kind === 'ssh_bookmark') {
-          if (this.deps.sshVault) {
-            try {
-              await this.deps.sshVault.upsertServer(
-                {
-                  id: opt.id,
-                  alias: opt.alias,
-                  host: opt.host,
-                  port: opt.port,
-                  username: opt.username,
-                  groups: opt.groups,
-                  tier: opt.tier,
-                  note: opt.note,
-                  ...(opt.jumpServerId ? { jumpServerId: opt.jumpServerId } : {}),
-                },
-                { preserveId: true, ...(opt.hostKey ? { hostKey: opt.hostKey } : {}) },
-              )
-              upsertOutcomes.push({ domain: 'optional', itemId: upsert.itemId, status: 'applied' })
-            } catch (error: unknown) {
-              this.deps.log?.warn(
-                `Failed to apply synced SSH bookmark "${opt.id}": ${errorMessage(error)}`,
-              )
-              upsertOutcomes.push({
-                domain: 'optional',
-                itemId: upsert.itemId,
-                status: 'failed',
-                reason: errorMessage(error),
-              })
-            }
-          } else {
-            upsertOutcomes.push({
-              domain: 'optional',
-              itemId: upsert.itemId,
-              status: 'failed',
-              reason: 'ssh_vault_unavailable',
-            })
-          }
+        if (opt.kind === 'ssh_credential') {
+          sshCredentialUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
+        } else if (opt.kind === 'ssh_bookmark') {
+          sshBookmarkUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
         } else if (opt.kind === 'bot_persona') {
           const item = structuredClone(opt) as HostSyncBotPersonaItem
           const localMatch = localBotMap?.get(item.id)
@@ -1034,47 +1088,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
       if (upsert.domain === 'hosts-network') {
         const item = upsert.value as PortableHostsNetworkItem
-        if (item.kind === 'ssh_bookmark') {
-          if (this.deps.sshVault) {
-            try {
-              await this.deps.sshVault.upsertServer(
-                {
-                  id: item.id,
-                  alias: item.alias,
-                  host: item.host,
-                  port: item.port,
-                  username: item.username,
-                  groups: item.groups,
-                  tier: item.tier,
-                  note: item.note,
-                  ...(item.jumpServerId ? { jumpServerId: item.jumpServerId } : {}),
-                },
-                { preserveId: true, ...(item.hostKey ? { hostKey: item.hostKey } : {}) },
-              )
-              upsertOutcomes.push({
-                domain: 'hosts-network',
-                itemId: upsert.itemId,
-                status: 'applied',
-              })
-            } catch (error: unknown) {
-              this.deps.log?.warn(
-                `Failed to apply synced SSH bookmark "${item.id}": ${errorMessage(error)}`,
-              )
-              upsertOutcomes.push({
-                domain: 'hosts-network',
-                itemId: upsert.itemId,
-                status: 'failed',
-                reason: errorMessage(error),
-              })
-            }
-          } else {
-            upsertOutcomes.push({
-              domain: 'hosts-network',
-              itemId: upsert.itemId,
-              status: 'failed',
-              reason: 'ssh_vault_unavailable',
-            })
-          }
+        if (item.kind === 'ssh_credential') {
+          sshCredentialUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
+        } else if (item.kind === 'ssh_bookmark') {
+          sshBookmarkUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
+        } else if (item.kind === 'own_relay') {
+          ownRelayUpserts.push({ itemId: upsert.itemId, item })
         } else if (item.kind === 'relay_prefs') {
           const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)
             ? { ...settingsPatch.remote }
@@ -1083,7 +1102,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             remotePatch.relayRegions = item.relayRegions ? [...item.relayRegions] : null
           }
           if (Array.isArray(item.ownRelays)) {
-            nextOwnRelays = item.ownRelays.map((entry) => ({ ...entry }))
+            legacyOwnRelays = item.ownRelays.map((entry) => ({ ...entry }))
           }
           if (isRelayRoutingMode(item.relayMode)) {
             remotePatch.relayMode = item.relayMode
@@ -1095,24 +1114,24 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             remotePatch.communityRelay = item.communityRelay
           }
           if (Array.isArray(item.relayOrder)) {
-            remotePatch.relayOrder = item.relayOrder.filter(
+            incomingRelayOrder = item.relayOrder.filter(
               (slot): slot is string => typeof slot === 'string',
             )
           }
           if (item.webhookRelayId === null || typeof item.webhookRelayId === 'string') {
             remotePatch.webhookRelayId = item.webhookRelayId
           }
-          if (typeof item.ownRelayEnabled === 'boolean' && nextOwnRelays === undefined) {
-            desiredOwnRelayEnabled = item.ownRelayEnabled
-          }
           if (
-            nextOwnRelays === undefined &&
+            legacyOwnRelays === undefined &&
             typeof item.ownRelayUrl === 'string' &&
             item.ownRelayUrl.trim().length > 0
           ) {
-            nextOwnRelay = {
+            legacySingleOwnRelay = {
               url: item.ownRelayUrl.trim(),
               pin: typeof item.ownRelayPin === 'string' ? item.ownRelayPin : null,
+            }
+            if (typeof item.ownRelayEnabled === 'boolean') {
+              legacySingleOwnRelayEnabled = item.ownRelayEnabled
             }
           }
           if (typeof item.allowUserForwards === 'boolean') {
@@ -1236,6 +1255,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           modelProviderDeletes.push(itemId.slice('model-provider:'.length))
         } else if (itemId.startsWith('ssh-bookmark:')) {
           sshBookmarkDeletes.push(itemId.slice('ssh-bookmark:'.length))
+        } else if (itemId.startsWith('ssh-credential:')) {
+          sshCredentialDeletes.push(itemId.slice('ssh-credential:'.length))
         }
       } else if (del.domain === 'memory') {
         if (itemId.startsWith('global:')) {
@@ -1302,6 +1323,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       } else if (del.domain === 'hosts-network') {
         if (itemId.startsWith('ssh-bookmark:')) {
           sshBookmarkDeletes.push(itemId.slice('ssh-bookmark:'.length))
+        } else if (itemId.startsWith('ssh-credential:')) {
+          sshCredentialDeletes.push(itemId.slice('ssh-credential:'.length))
+        } else if (itemId.startsWith('own-relay:')) {
+          const relayId = itemId.slice('own-relay:'.length)
+          if (relayId) ownRelayDeletes.push(relayId)
         } else if (itemId.startsWith('host-alias:')) {
           const hostId = itemId.slice('host-alias:'.length)
           if (hostId) hostAliasDeletes.push(hostId)
@@ -1388,24 +1414,91 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
-    if (nextOwnRelays !== undefined) {
-      const targetById = new Map(nextOwnRelays.map((entry) => [entry.id, entry]))
-      const targetUrlsById = new Map(nextOwnRelays.map((entry) => [entry.url, entry.id]))
-      // Remove obsolete entries or entries whose URL now belongs to another synced ID first.
-      for (const existing of [...this.deps.settings.get().remote.ownRelays]) {
-        const mappedId = targetUrlsById.get(existing.url)
-        if (!targetById.has(existing.id) || (mappedId !== undefined && mappedId !== existing.id)) {
-          try {
-            this.deps.settings.removeOwnRelay(existing.id)
-          } catch (error: unknown) {
-            this.deps.log?.warn(
-              `Failed to remove synced own relay "${existing.id}": ${errorMessage(error)}`,
-            )
+    // Apply per-ID own-relay deletes and upserts without wiping unrelated peer relays.
+    const handledOwnRelayIds = new Set<string>()
+    for (const relayId of ownRelayDeletes) {
+      handledOwnRelayIds.add(relayId)
+      try {
+        this.deps.settings.removeOwnRelay(relayId)
+      } catch (error: unknown) {
+        this.deps.log?.warn(
+          `Failed to remove synced own relay "${relayId}": ${errorMessage(error)}`,
+        )
+      }
+    }
+    if (ownRelayUpserts.length > 0) {
+      // Disable entries being turned off first so enabling replacements respects the 5-enabled cap.
+      const disabledHandled = new Set<string>()
+      for (const { itemId, item } of ownRelayUpserts) {
+        handledOwnRelayIds.add(item.id)
+        if (!item.enabled) {
+          const existing = this.deps.settings.get().remote.ownRelays.find((e) => e.id === item.id)
+          if (existing) {
+            try {
+              this.deps.settings.updateOwnRelay({
+                id: item.id,
+                name: item.name,
+                url: item.url,
+                pin: item.pin,
+                enabled: false,
+              })
+              disabledHandled.add(itemId)
+              upsertOutcomes.push({ domain: 'hosts-network', itemId, status: 'applied' })
+            } catch (error: unknown) {
+              this.deps.log?.warn(
+                `Failed to update synced own relay "${item.id}": ${errorMessage(error)}`,
+              )
+              disabledHandled.add(itemId)
+              upsertOutcomes.push({
+                domain: 'hosts-network',
+                itemId,
+                status: 'failed',
+                reason: errorMessage(error),
+              })
+            }
           }
         }
       }
-      // Disable entries that are being turned off before enabling new ones (respects 5-enabled cap).
-      for (const entry of nextOwnRelays) {
+      for (const { itemId, item } of ownRelayUpserts) {
+        if (disabledHandled.has(itemId)) continue
+        const existing = this.deps.settings.get().remote.ownRelays.find((e) => e.id === item.id)
+        try {
+          if (existing) {
+            this.deps.settings.updateOwnRelay({
+              id: item.id,
+              name: item.name,
+              url: item.url,
+              pin: item.pin,
+              enabled: item.enabled,
+            })
+          } else {
+            this.deps.settings.addOwnRelay({
+              id: item.id,
+              name: item.name,
+              url: item.url,
+              pin: item.pin,
+              enabled: item.enabled,
+            })
+          }
+          upsertOutcomes.push({ domain: 'hosts-network', itemId, status: 'applied' })
+        } catch (error: unknown) {
+          this.deps.log?.warn(
+            `Failed to apply synced own relay "${item.id}": ${errorMessage(error)}`,
+          )
+          upsertOutcomes.push({
+            domain: 'hosts-network',
+            itemId,
+            status: 'failed',
+            reason: errorMessage(error),
+          })
+        }
+      }
+    }
+    // Backward-compatible merge for legacy relay-prefs payloads carrying an ownRelays array:
+    // upsert entries not already handled by per-ID records without deleting other local relays.
+    if (legacyOwnRelays && legacyOwnRelays.length > 0) {
+      const legacyPending = legacyOwnRelays.filter((entry) => !handledOwnRelayIds.has(entry.id))
+      for (const entry of legacyPending) {
         if (!entry.enabled) {
           const existing = this.deps.settings.get().remote.ownRelays.find((e) => e.id === entry.id)
           if (existing) {
@@ -1419,13 +1512,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               })
             } catch (error: unknown) {
               this.deps.log?.warn(
-                `Failed to update synced own relay "${entry.id}": ${errorMessage(error)}`,
+                `Failed to update legacy synced own relay "${entry.id}": ${errorMessage(error)}`,
               )
             }
           }
         }
       }
-      for (const entry of nextOwnRelays) {
+      for (const entry of legacyPending) {
         const existing = this.deps.settings.get().remote.ownRelays.find((e) => e.id === entry.id)
         try {
           if (existing) {
@@ -1447,26 +1540,38 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         } catch (error: unknown) {
           this.deps.log?.warn(
-            `Failed to apply synced own relay "${entry.id}": ${errorMessage(error)}`,
+            `Failed to apply legacy synced own relay "${entry.id}": ${errorMessage(error)}`,
           )
         }
       }
-    } else if (nextOwnRelay) {
+    } else if (
+      ownRelayUpserts.length === 0 &&
+      legacyOwnRelays === undefined &&
+      legacySingleOwnRelay
+    ) {
       try {
-        this.deps.settings.useOwnRelay(nextOwnRelay)
+        this.deps.settings.useOwnRelay(legacySingleOwnRelay)
+        if (legacySingleOwnRelayEnabled === false) {
+          const matched = this.deps.settings
+            .get()
+            .remote.ownRelays.find((entry) => entry.url === legacySingleOwnRelay.url)
+          if (matched && matched.enabled) {
+            this.deps.settings.updateOwnRelay({ id: matched.id, enabled: false })
+          }
+        }
       } catch (error: unknown) {
         this.deps.log?.warn(`Failed to apply synced own-relay address: ${errorMessage(error)}`)
       }
     }
-    if (desiredOwnRelayEnabled !== undefined) {
-      const hasOwnRelay = this.deps.settings.get().remote.ownRelay !== null
-      if (!desiredOwnRelayEnabled || hasOwnRelay) {
-        const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)
-          ? { ...settingsPatch.remote }
-          : {}
-        remotePatch.ownRelayEnabled = desiredOwnRelayEnabled
-        settingsPatch.remote = remotePatch
-      }
+    if (incomingRelayOrder !== undefined) {
+      const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)
+        ? { ...settingsPatch.remote }
+        : {}
+      remotePatch.relayOrder = mergeSyncedRelayOrder(
+        incomingRelayOrder,
+        this.deps.settings.get().remote.ownRelays,
+      )
+      settingsPatch.remote = remotePatch
     }
 
     // Apply synced theme upserts before tweaks and settings so newly synced themes are ready.
@@ -1593,16 +1698,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
     }
-    if (sshBookmarkDeletes.length > 0 && this.deps.sshVault) {
-      await this.deps.sshVault.deleteServers(sshBookmarkDeletes).catch((error: unknown) => {
-        this.deps.log?.warn(`Failed to delete synced SSH bookmarks: ${errorMessage(error)}`)
-      })
-    }
     if (hasMarketSecretsChange && this.deps.marketKeys) {
       await this.deps.marketKeys.applySyncSecrets(marketSecretsPatch).catch((error: unknown) => {
         this.deps.log?.warn(`Failed to apply synced market secrets: ${errorMessage(error)}`)
       })
     }
+    // Apply SSH secrets before credential metadata and bookmarks so private keys and passwords are
+    // ready before SshVault emits updated snapshots and server credential bindings resolve cleanly.
     if (this.deps.sshSecrets) {
       for (const item of sshSecretsUpserts) {
         await this.deps.sshSecrets.set(item.id, item.secret).catch((error: unknown) => {
@@ -1611,6 +1713,160 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           )
         })
       }
+    }
+    if (sshCredentialUpserts.length > 0) {
+      if (!this.deps.sshVault) {
+        for (const { domain, itemId } of sshCredentialUpserts) {
+          upsertOutcomes.push({
+            domain,
+            itemId,
+            status: 'failed',
+            reason: 'ssh_vault_unavailable',
+          })
+        }
+      } else {
+        for (const { domain, itemId, item } of sshCredentialUpserts) {
+          try {
+            await this.deps.sshVault.upsertSyncedCredential({
+              id: item.id,
+              name: item.name,
+              authType: item.authType,
+              ...(item.keyAlgorithm ? { keyAlgorithm: item.keyAlgorithm } : {}),
+              ...(item.keyFingerprint ? { keyFingerprint: item.keyFingerprint } : {}),
+              ...(item.hasPassphrase !== undefined ? { hasPassphrase: item.hasPassphrase } : {}),
+            })
+            upsertOutcomes.push({ domain, itemId, status: 'applied' })
+          } catch (error: unknown) {
+            this.deps.log?.warn(
+              `Failed to apply synced SSH credential "${item.id}": ${errorMessage(error)}`,
+            )
+            upsertOutcomes.push({
+              domain,
+              itemId,
+              status: 'failed',
+              reason: errorMessage(error),
+            })
+          }
+        }
+      }
+    }
+    if (sshBookmarkUpserts.length > 0) {
+      if (!this.deps.sshVault) {
+        for (const { domain, itemId } of sshBookmarkUpserts) {
+          upsertOutcomes.push({
+            domain,
+            itemId,
+            status: 'failed',
+            reason: 'ssh_vault_unavailable',
+          })
+        }
+      } else {
+        const pendingBookmarks = [...sshBookmarkUpserts]
+        const orderedBookmarks: typeof sshBookmarkUpserts = []
+        const batchIds = new Set(pendingBookmarks.map((entry) => entry.item.id))
+        const placedIds = new Set<string>()
+        while (pendingBookmarks.length > 0) {
+          let progressed = false
+          for (let i = 0; i < pendingBookmarks.length;) {
+            const entry = pendingBookmarks[i]!
+            const jumpId = entry.item.jumpServerId
+            if (!jumpId || !batchIds.has(jumpId) || placedIds.has(jumpId)) {
+              orderedBookmarks.push(entry)
+              placedIds.add(entry.item.id)
+              pendingBookmarks.splice(i, 1)
+              progressed = true
+            } else {
+              i += 1
+            }
+          }
+          if (!progressed) {
+            orderedBookmarks.push(...pendingBookmarks)
+            break
+          }
+        }
+        const deletedCredIds = new Set(sshCredentialDeletes)
+        for (const { domain, itemId, item } of orderedBookmarks) {
+          try {
+            const snap = this.deps.sshVault.snapshot()
+            const existingServer = snap.servers.find((s) => s.id === item.id)
+            const existingCred = existingServer?.credentialId
+              ? snap.credentials.find((c) => c.id === existingServer.credentialId)
+              : undefined
+            const existingIsPortable =
+              existingCred?.authType === 'managed_key' ||
+              existingCred?.authType === 'managed_password'
+
+            let resolvedSignIn = item.signIn
+            let resolvedCredentialId: string | null | undefined = undefined
+            let missingCredential = false
+
+            if (item.signIn === 'ssh_config') {
+              resolvedSignIn = 'ssh_config'
+              resolvedCredentialId = null
+            } else if (item.credentialId) {
+              if (snap.credentials.some((c) => c.id === item.credentialId)) {
+                resolvedSignIn = item.signIn ?? 'credential'
+                resolvedCredentialId = item.credentialId
+              } else {
+                // Keep the bookmark applied even if its portable credential arrives in a later batch.
+                resolvedSignIn = item.signIn ?? 'credential'
+                resolvedCredentialId = existingIsPortable ? null : undefined
+                missingCredential = !deletedCredIds.has(item.credentialId)
+              }
+            } else {
+              resolvedCredentialId = existingIsPortable ? null : undefined
+            }
+
+            await this.deps.sshVault.upsertServer(
+              {
+                id: item.id,
+                alias: item.alias,
+                host: item.host,
+                port: item.port,
+                username: item.username,
+                groups: item.groups,
+                tier: item.tier,
+                note: item.note,
+                ...(resolvedSignIn !== undefined ? { signIn: resolvedSignIn } : {}),
+                ...(resolvedCredentialId !== undefined
+                  ? { credentialId: resolvedCredentialId }
+                  : {}),
+                jumpServerId: item.jumpServerId ?? null,
+              },
+              { preserveId: true, ...(item.hostKey ? { hostKey: item.hostKey } : {}) },
+            )
+            upsertOutcomes.push(
+              missingCredential
+                ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
+                : { domain, itemId, status: 'applied' },
+            )
+          } catch (error: unknown) {
+            this.deps.log?.warn(
+              `Failed to apply synced SSH bookmark "${item.id}": ${errorMessage(error)}`,
+            )
+            upsertOutcomes.push({
+              domain,
+              itemId,
+              status: 'failed',
+              reason: errorMessage(error),
+            })
+          }
+        }
+      }
+    }
+    if (sshBookmarkDeletes.length > 0 && this.deps.sshVault) {
+      await this.deps.sshVault.deleteServers(sshBookmarkDeletes).catch((error: unknown) => {
+        this.deps.log?.warn(`Failed to delete synced SSH bookmarks: ${errorMessage(error)}`)
+      })
+    }
+    if (sshCredentialDeletes.length > 0 && this.deps.sshVault) {
+      await this.deps.sshVault
+        .deleteSyncedCredentials(sshCredentialDeletes)
+        .catch((error: unknown) => {
+          this.deps.log?.warn(`Failed to delete synced SSH credentials: ${errorMessage(error)}`)
+        })
+    }
+    if (this.deps.sshSecrets) {
       for (const id of sshSecretsDeletes) {
         await this.deps.sshSecrets.delete(id).catch((error: unknown) => {
           this.deps.log?.warn(`Failed to delete synced SSH secret "${id}": ${errorMessage(error)}`)

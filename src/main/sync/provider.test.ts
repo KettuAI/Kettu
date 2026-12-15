@@ -23,6 +23,9 @@ import {
   prepareBotPersonaForApply,
   prepareRoutineForApply,
   sanitizeBotPersona,
+  sanitizeOwnRelay,
+  sanitizeSshBookmark,
+  sanitizeSshCredential,
   scanForSensitiveLeaks,
   type LocalSyncInput,
 } from './provider'
@@ -613,7 +616,7 @@ describe('sync provider whitelist & sanitization', () => {
       expect(applied.enabled).toBe(false)
     }
 
-    // 2. SSH 书签仅保留连接元数据，不含私钥/口令/credentialId
+    // 2. SSH bookmark keeps connection metadata & credentialId while stripping privateKey/password
     const exportedSsh = optedIn.optional['ssh-bookmark:ssh-1']
     expect(exportedSsh).toEqual({
       kind: 'ssh_bookmark',
@@ -625,6 +628,7 @@ describe('sync provider whitelist & sanitization', () => {
       groups: ['prod'],
       tier: 'production',
       note: 'Main API host',
+      credentialId: 'cred-local-1',
     })
 
     // 3. Model Provider 仅保留端点/模型/价格与非敏感头，绝不含 API Key / Gateway Key
@@ -1125,5 +1129,221 @@ describe('sync provider whitelist & sanitization', () => {
       defaultBackend: 'builtin',
       layerOverrides: { global: pluginBackend },
     })
+  })
+
+  it('exports portable SSH managed credentials, preserves bookmark signIn/credentialId, and excludes local key_file/ssh_agent paths', () => {
+    const managedKey = {
+      id: 'cred-key-1',
+      name: 'Prod Key',
+      authType: 'managed_key' as const,
+      keyAlgorithm: 'ssh-ed25519',
+      keyFingerprint: 'SHA256:fingerprint123',
+      hasPassphrase: true,
+      updatedAt: 100,
+    }
+    const managedPass = {
+      id: 'cred-pass-1',
+      name: 'Staging Pass',
+      authType: 'managed_password' as const,
+      updatedAt: 100,
+    }
+    const localKeyFile = {
+      id: 'cred-file-1',
+      name: 'Local File Key',
+      authType: 'key_file' as const,
+      keyFilePath: '/Users/alice/.ssh/id_ed25519',
+      updatedAt: 100,
+    }
+    const localAgent = {
+      id: 'cred-agent-1',
+      name: 'Local 1Password Agent',
+      authType: 'ssh_agent' as const,
+      agentProvider: 'custom' as const,
+      agentSocketPath: '/Users/alice/agent.sock',
+      updatedAt: 100,
+    }
+
+    expect(sanitizeSshCredential(managedKey)).toEqual({
+      kind: 'ssh_credential',
+      id: 'cred-key-1',
+      name: 'Prod Key',
+      authType: 'managed_key',
+      keyAlgorithm: 'ssh-ed25519',
+      keyFingerprint: 'SHA256:fingerprint123',
+      hasPassphrase: true,
+    })
+    expect(sanitizeSshCredential(managedPass)).toEqual({
+      kind: 'ssh_credential',
+      id: 'cred-pass-1',
+      name: 'Staging Pass',
+      authType: 'managed_password',
+    })
+    expect(sanitizeSshCredential(localKeyFile)).toBeNull()
+    expect(sanitizeSshCredential(localAgent)).toBeNull()
+
+    const servers: ManagedSshServer[] = [
+      {
+        id: 'srv-managed',
+        alias: 'prod-a',
+        host: '10.0.0.1',
+        port: 22,
+        username: 'deploy',
+        groups: ['prod'],
+        tier: 'production',
+        note: 'uses managed key',
+        signIn: 'credential',
+        credentialId: 'cred-key-1',
+        updatedAt: 100,
+      },
+      {
+        id: 'srv-local-keyfile',
+        alias: 'local-b',
+        host: '10.0.0.2',
+        port: 22,
+        username: 'ops',
+        groups: [],
+        tier: 'standard',
+        note: 'uses local key file',
+        signIn: 'credential',
+        credentialId: 'cred-file-1',
+        updatedAt: 100,
+      },
+      {
+        id: 'srv-config',
+        alias: 'cfg-c',
+        host: '10.0.0.3',
+        port: 22,
+        username: 'root',
+        groups: [],
+        tier: 'standard',
+        note: 'system ssh config',
+        signIn: 'ssh_config',
+        source: 'ssh_config',
+        configFile: '/Users/alice/.ssh/config',
+        credentialId: 'cred-key-1',
+        updatedAt: 100,
+      },
+    ]
+
+    const exported = exportPortableWorkspace(
+      {
+        hostsNetwork: {
+          sshBookmarks: servers,
+          sshCredentials: [managedKey, managedPass, localKeyFile, localAgent],
+        },
+        optional: {
+          sshBookmarks: servers,
+          sshCredentials: [managedKey, managedPass, localKeyFile, localAgent],
+        },
+      },
+      { optionalDomains: { sshBookmarks: true } },
+    )
+
+    for (const bucket of [exported['hosts-network'], exported.optional]) {
+      expect(bucket['ssh-credential:cred-key-1']).toEqual({
+        kind: 'ssh_credential',
+        id: 'cred-key-1',
+        name: 'Prod Key',
+        authType: 'managed_key',
+        keyAlgorithm: 'ssh-ed25519',
+        keyFingerprint: 'SHA256:fingerprint123',
+        hasPassphrase: true,
+      })
+      expect(bucket['ssh-credential:cred-pass-1']).toEqual({
+        kind: 'ssh_credential',
+        id: 'cred-pass-1',
+        name: 'Staging Pass',
+        authType: 'managed_password',
+      })
+      expect(bucket['ssh-credential:cred-file-1']).toBeUndefined()
+      expect(bucket['ssh-credential:cred-agent-1']).toBeUndefined()
+      expect(bucket['ssh-bookmark:srv-managed']).toMatchObject({
+        signIn: 'credential',
+        credentialId: 'cred-key-1',
+      })
+      expect(bucket['ssh-bookmark:srv-local-keyfile']).toMatchObject({
+        signIn: 'credential',
+      })
+      expect(
+        (bucket['ssh-bookmark:srv-local-keyfile'] as { credentialId?: string }).credentialId,
+      ).toBeUndefined()
+      expect(bucket['ssh-bookmark:srv-config']).toMatchObject({
+        signIn: 'ssh_config',
+      })
+      expect(
+        (bucket['ssh-bookmark:srv-config'] as { credentialId?: string }).credentialId,
+      ).toBeUndefined()
+    }
+
+    const dumped = JSON.stringify(exported)
+    expect(dumped).not.toContain('/Users/alice')
+    expect(dumped).not.toContain('keyFilePath')
+    expect(dumped).not.toContain('agentSocketPath')
+    expect(sanitizeSshBookmark(servers[0]!)).toMatchObject({
+      signIn: 'credential',
+      credentialId: 'cred-key-1',
+    })
+  })
+
+  it('exports ownRelays as per-relay records in hosts-network instead of packing them inside relay-prefs:default', () => {
+    expect(
+      sanitizeOwnRelay({
+        id: 'home',
+        name: 'Home',
+        url: 'https://home.example.com?token=secret',
+        pin: null,
+        enabled: true,
+      }),
+    ).toEqual({
+      kind: 'own_relay',
+      id: 'home',
+      name: 'Home',
+      url: 'https://home.example.com/',
+      pin: null,
+      enabled: true,
+    })
+
+    const exported = exportPortableWorkspace({
+      hostsNetwork: {
+        ownRelays: [
+          { id: 'home', name: 'Home', url: 'https://home.example.com', pin: null, enabled: true },
+          { id: 'lab', name: 'Lab', url: 'https://lab.example.com', pin: null, enabled: false },
+        ],
+        relayPrefs: {
+          relayRegions: ['us-west'],
+          officialRelay: true,
+          communityRelay: false,
+          allowUserForwards: true,
+        },
+      },
+    })
+
+    expect(exported['hosts-network']['own-relay:home']).toEqual({
+      kind: 'own_relay',
+      id: 'home',
+      name: 'Home',
+      url: 'https://home.example.com/',
+      pin: null,
+      enabled: true,
+    })
+    expect(exported['hosts-network']['own-relay:lab']).toEqual({
+      kind: 'own_relay',
+      id: 'lab',
+      name: 'Lab',
+      url: 'https://lab.example.com/',
+      pin: null,
+      enabled: false,
+    })
+    const relayPrefs = exported['hosts-network']['relay-prefs:default']
+    expect(relayPrefs).toMatchObject({
+      kind: 'relay_prefs',
+      relayRegions: ['us-west'],
+      officialRelay: true,
+      communityRelay: false,
+      allowUserForwards: true,
+    })
+    expect((relayPrefs as Record<string, unknown>).ownRelays).toBeUndefined()
+    expect((relayPrefs as Record<string, unknown>).ownRelayEnabled).toBeUndefined()
+    expect((relayPrefs as Record<string, unknown>).ownRelayUrl).toBeUndefined()
   })
 })

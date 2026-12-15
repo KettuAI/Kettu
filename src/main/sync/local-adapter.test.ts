@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { utils as sshUtils } from 'ssh2'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
@@ -3166,6 +3167,310 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
         (k) => k.startsWith('memory\0') && k.includes('global'),
       )
       expect(globalVaultKeys).toEqual([])
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('syncs SSH managed credentials, secrets, and bookmark credentialId/signIn bindings across devices while excluding local key_file/ssh_agent', async () => {
+    const generateValidEd25519Pem = (): string => {
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const pair = sshUtils.generateKeyPairSync('ed25519')
+        const parsed = sshUtils.parseKey(pair.private)
+        if (!(parsed instanceof Error) && !Array.isArray(parsed)) return pair.private
+      }
+      throw new Error('Failed to generate test Ed25519 key')
+    }
+
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'ssh-dev-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'ssh-dev-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+
+    try {
+      const keyPem = generateValidEd25519Pem()
+      const localKeyPath = path.join(devA.userDataPath, 'local_id_ed25519')
+      await writeFile(localKeyPath, keyPem, { mode: 0o600 })
+
+      const managedKey = await devA.sshVault.upsertCredential({
+        name: 'Prod Deploy Key',
+        authType: 'managed_key',
+        privateKey: keyPem,
+      })
+      const managedPass = await devA.sshVault.upsertCredential({
+        name: 'Staging Password',
+        authType: 'managed_password',
+        password: 'super-secret-staging-pw',
+      })
+      const localKeyFile = await devA.sshVault.upsertCredential({
+        name: 'Local Key File',
+        authType: 'key_file',
+        keyFilePath: localKeyPath,
+      })
+      const localAgent = await devA.sshVault.upsertCredential({
+        name: 'Local Agent',
+        authType: 'ssh_agent',
+        agentProvider: 'custom',
+        agentSocketPath: '/tmp/alice-local-ssh-agent.sock',
+      })
+
+      const srvManagedKey = await devA.sshVault.upsertServer({
+        alias: 'prod-key',
+        host: '10.10.0.1',
+        port: 22,
+        username: 'deploy',
+        groups: ['prod'],
+        tier: 'production',
+        note: 'uses managed key',
+        signIn: 'credential',
+        credentialId: managedKey.id,
+      })
+      const srvManagedPass = await devA.sshVault.upsertServer({
+        alias: 'staging-pass',
+        host: '10.10.0.2',
+        port: 2222,
+        username: 'ops',
+        groups: ['staging'],
+        tier: 'standard',
+        note: 'uses managed password',
+        signIn: 'credential',
+        credentialId: managedPass.id,
+      })
+      const srvLocalKeyFile = await devA.sshVault.upsertServer({
+        alias: 'local-file-box',
+        host: '10.10.0.3',
+        port: 22,
+        username: 'alice',
+        groups: [],
+        tier: 'standard',
+        note: 'uses local key file',
+        signIn: 'credential',
+        credentialId: localKeyFile.id,
+      })
+      const srvSshConfig = await devA.sshVault.upsertServer({
+        alias: 'cfg-box',
+        host: '10.10.0.4',
+        port: 22,
+        username: 'ubuntu',
+        groups: [],
+        tier: 'standard',
+        note: 'system ssh config',
+        signIn: 'ssh_config',
+        source: 'ssh_config',
+        configFile: '/Users/alice/.ssh/config',
+      })
+
+      const { recovery } = await devA.service.enableFresh()
+
+      // Non-portable local paths and credentials must never be exported to the vault.
+      expect(
+        vault.store.has(`hosts-network\0${encodeSyncItemId(`ssh-credential:${managedKey.id}`)}`),
+      ).toBe(true)
+      expect(
+        vault.store.has(`hosts-network\0${encodeSyncItemId(`ssh-credential:${managedPass.id}`)}`),
+      ).toBe(true)
+      expect(
+        vault.store.has(`hosts-network\0${encodeSyncItemId(`ssh-credential:${localKeyFile.id}`)}`),
+      ).toBe(false)
+      expect(
+        vault.store.has(`hosts-network\0${encodeSyncItemId(`ssh-credential:${localAgent.id}`)}`),
+      ).toBe(false)
+      const vaultDump = vault.allCiphertextUtf8()
+      expect(vaultDump).not.toContain('alice-local-ssh-agent.sock')
+      expect(vaultDump).not.toContain(localKeyPath)
+
+      // Device B restores and receives both managed credentials, secrets, and server bindings.
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      const snapB = devB.sshVault.snapshot()
+      expect(snapB.credentials.map((c) => c.id).sort()).toEqual(
+        [managedKey.id, managedPass.id].sort(),
+      )
+      const syncedKeyB = snapB.credentials.find((c) => c.id === managedKey.id)
+      expect(syncedKeyB).toMatchObject({
+        id: managedKey.id,
+        name: 'Prod Deploy Key',
+        authType: 'managed_key',
+        keyAlgorithm: managedKey.keyAlgorithm,
+        keyFingerprint: managedKey.keyFingerprint,
+      })
+      expect(devB.sshSecrets.get(managedKey.id)?.privateKey).toBe(keyPem.trim())
+      expect(devB.sshSecrets.get(managedPass.id)?.password).toBe('super-secret-staging-pw')
+
+      const srvKeyB = snapB.servers.find((s) => s.id === srvManagedKey.id)
+      expect(srvKeyB?.signIn).toBe('credential')
+      expect(srvKeyB?.credentialId).toBe(managedKey.id)
+
+      const srvPassB = snapB.servers.find((s) => s.id === srvManagedPass.id)
+      expect(srvPassB?.signIn).toBe('credential')
+      expect(srvPassB?.credentialId).toBe(managedPass.id)
+
+      const srvLocalFileB = snapB.servers.find((s) => s.id === srvLocalKeyFile.id)
+      expect(srvLocalFileB?.signIn).toBe('credential')
+      expect(srvLocalFileB?.credentialId).toBeUndefined()
+
+      const srvConfigB = snapB.servers.find((s) => s.id === srvSshConfig.id)
+      expect(srvConfigB?.signIn).toBe('ssh_config')
+      expect(srvConfigB?.credentialId).toBeUndefined()
+      expect(srvConfigB?.configFile).toBeUndefined()
+
+      // Device B binds local-file-box to its own local ssh_agent credential; Device A edits the
+      // bookmark note, unbinds managedPass from staging-pass, and deletes managedKey.
+      const bobAgent = await devB.sshVault.upsertCredential({
+        name: 'Bob System Agent',
+        authType: 'ssh_agent',
+        agentProvider: 'system',
+      })
+      await devB.sshVault.upsertServer({
+        id: srvLocalKeyFile.id,
+        alias: srvLocalKeyFile.alias,
+        host: srvLocalKeyFile.host,
+        port: srvLocalKeyFile.port,
+        username: srvLocalKeyFile.username,
+        groups: srvLocalKeyFile.groups,
+        tier: srvLocalKeyFile.tier,
+        note: srvLocalKeyFile.note,
+        signIn: 'credential',
+        credentialId: bobAgent.id,
+      })
+
+      await devA.sshVault.upsertServer({
+        id: srvLocalKeyFile.id,
+        alias: srvLocalKeyFile.alias,
+        host: srvLocalKeyFile.host,
+        port: srvLocalKeyFile.port,
+        username: srvLocalKeyFile.username,
+        groups: srvLocalKeyFile.groups,
+        tier: srvLocalKeyFile.tier,
+        note: 'updated note from A',
+        signIn: 'credential',
+        credentialId: localKeyFile.id,
+      })
+      await devA.sshVault.upsertServer({
+        id: srvManagedPass.id,
+        alias: srvManagedPass.alias,
+        host: srvManagedPass.host,
+        port: srvManagedPass.port,
+        username: srvManagedPass.username,
+        groups: srvManagedPass.groups,
+        tier: srvManagedPass.tier,
+        note: srvManagedPass.note,
+        signIn: 'credential',
+        credentialId: null,
+      })
+      await devA.sshVault.deleteCredential(managedKey.id)
+
+      await devA.service.syncNow()
+      await devB.service.syncNow()
+
+      const snapBAfter = devB.sshVault.snapshot()
+      // Local-only ssh_agent binding on Device B survived remote bookmark note update.
+      const localFileAfter = snapBAfter.servers.find((s) => s.id === srvLocalKeyFile.id)
+      expect(localFileAfter?.note).toBe('updated note from A')
+      expect(localFileAfter?.credentialId).toBe(bobAgent.id)
+      // Unbinding managedPass on Device A propagated to Device B.
+      expect(
+        snapBAfter.servers.find((s) => s.id === srvManagedPass.id)?.credentialId,
+      ).toBeUndefined()
+      // Deleting managedKey on Device A removed its metadata, secret, and binding on Device B
+      // without touching Bob's local ssh_agent credential.
+      expect(snapBAfter.credentials.map((c) => c.id).sort()).toEqual(
+        [bobAgent.id, managedPass.id].sort(),
+      )
+      expect(devB.sshSecrets.get(managedKey.id)).toBeUndefined()
+      expect(
+        snapBAfter.servers.find((s) => s.id === srvManagedKey.id)?.credentialId,
+      ).toBeUndefined()
+
+      // Out-of-order arrival: bookmark referencing an unseen credential is saved unbound and
+      // marked deferred, then binds cleanly once the credential arrives.
+      const outOfOrderResult = await devB.adapter.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'hosts-network',
+            itemId: 'ssh-bookmark:srv-delayed',
+            value: {
+              kind: 'ssh_bookmark',
+              id: 'srv-delayed',
+              alias: 'delayed-box',
+              host: '10.10.0.99',
+              port: 22,
+              username: 'ops',
+              groups: [],
+              tier: 'standard',
+              note: 'arrived early',
+              signIn: 'credential',
+              credentialId: 'cred-delayed',
+            },
+          },
+        ],
+        deletes: [],
+      })
+      expect(outOfOrderResult.upserts).toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'ssh-bookmark:srv-delayed',
+        status: 'deferred',
+        reason: 'missing_ssh_credential',
+      })
+      expect(
+        devB.sshVault.snapshot().servers.find((s) => s.id === 'srv-delayed')?.credentialId,
+      ).toBeUndefined()
+
+      const bindResult = await devB.adapter.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'hosts-network',
+            itemId: 'ssh-credential:cred-delayed',
+            value: {
+              kind: 'ssh_credential',
+              id: 'cred-delayed',
+              name: 'Delayed Password',
+              authType: 'managed_password',
+            },
+          },
+          {
+            domain: 'hosts-network',
+            itemId: 'ssh-bookmark:srv-delayed',
+            value: {
+              kind: 'ssh_bookmark',
+              id: 'srv-delayed',
+              alias: 'delayed-box',
+              host: '10.10.0.99',
+              port: 22,
+              username: 'ops',
+              groups: [],
+              tier: 'standard',
+              note: 'arrived early',
+              signIn: 'credential',
+              credentialId: 'cred-delayed',
+            },
+          },
+        ],
+        deletes: [],
+      })
+      expect(bindResult.upserts).toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'ssh-bookmark:srv-delayed',
+        status: 'applied',
+      })
+      expect(
+        devB.sshVault.snapshot().servers.find((s) => s.id === 'srv-delayed')?.credentialId,
+      ).toBe('cred-delayed')
     } finally {
       await devA.dispose()
       await devB.dispose()
