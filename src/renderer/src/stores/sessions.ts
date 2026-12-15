@@ -85,6 +85,13 @@ interface SessionsStore {
    */
   archiveNow(sessionId: string, leaving?: readonly string[]): (archived: boolean) => void
   /**
+   * Optimistically archives multiple sessions in a single commit and returns a settle callback
+   * that rolls back failures and evicts succeeded lazy-host archives in one commit.
+   */
+  archiveMany(
+    entries: readonly { sessionId: string; leaving?: readonly string[] }[],
+  ): (results: readonly { sessionId: string; archived: boolean }[]) => void
+  /**
    * Removes the session and its descendants from the list before the host has deleted them; the
    * returned function says how the host's delete went, and one that failed brings them back.
    */
@@ -134,19 +141,34 @@ const leaving = new Map<
 >()
 
 /** Collects `sessionId` and all of its descendants currently present in `byId`. */
-function collectSubtreeIds(byId: Record<string, SessionSummary>, sessionId: string): string[] {
+function collectSubtreeIdsFromParentMap(
+  byId: Record<string, SessionSummary>,
+  byParent: ReadonlyMap<string, SessionSummary[]>,
+  sessionId: string,
+): string[] {
+  const first = byId[sessionId]
+  if (!first) return []
+  const direct = byParent.get(sessionId)
+  if (!direct || direct.length === 0) return [sessionId]
   const ids: string[] = []
   const seen = new Set<string>()
-  const walk = (id: string) => {
-    if (seen.has(id) || !(id in byId)) return
+  const stack = [sessionId]
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    if (seen.has(id) || !(id in byId)) continue
     seen.add(id)
     ids.push(id)
-    for (const s of childSummaries(byId, id)) {
-      walk(s.id)
+    const children = byParent.get(id)
+    if (!children) continue
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push(children[i]!.id)
     }
   }
-  walk(sessionId)
   return ids
+}
+
+function collectSubtreeIds(byId: Record<string, SessionSummary>, sessionId: string): string[] {
+  return collectSubtreeIdsFromParentMap(byId, indexOf(byId).byParent, sessionId)
 }
 
 /**
@@ -457,8 +479,12 @@ function isActiveBotSession(summary: SessionSummary): boolean {
 }
 
 function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): SessionSummary {
-  const seen = new Set<string>()
-  let root = s
+  if (!s.parentId) return s
+  const parent = byId[s.parentId]
+  if (!parent || parent === s) return s
+  if (!parent.parentId || !byId[parent.parentId]) return parent
+  const seen = new Set<string>([s.id])
+  let root = parent
   while (root.parentId && byId[root.parentId] && !seen.has(root.id)) {
     seen.add(root.id)
     root = byId[root.parentId]!
@@ -467,8 +493,14 @@ function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): Ses
 }
 
 function inBotWorkTree(byId: Record<string, SessionSummary>, s: SessionSummary): boolean {
-  const seen = new Set<string>()
-  let current: SessionSummary | undefined = s
+  if (s.origin === 'bot_work' && Boolean(s.bot)) return true
+  if (!s.parentId) return false
+  let current: SessionSummary | undefined = byId[s.parentId]
+  if (!current || current === s) return false
+  if (current.origin === 'bot_work' && Boolean(current.bot)) return true
+  if (!current.parentId || !byId[current.parentId]) return false
+  const seen = new Set<string>([s.id, current.id])
+  current = byId[current.parentId]
   while (current && !seen.has(current.id)) {
     if (current.origin === 'bot_work' && Boolean(current.bot)) return true
     seen.add(current.id)
@@ -557,6 +589,93 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   const activeBrowserIds: string[] = []
   const remotePersisted: SessionSummary[] = []
   const countsByHost = new Map<string | null, Map<HarnessId, { total: number; running: number }>>()
+  const rootMemo = new Map<string, SessionSummary>()
+  const botWorkMemo = new Map<string, boolean>()
+  const archivedMemo = new Map<string, boolean>()
+  const trail: SessionSummary[] = []
+
+  const resolveRoot = (s: SessionSummary): SessionSummary => {
+    if (!s.parentId) return s
+    const firstParent = byId[s.parentId]
+    if (!firstParent || firstParent === s) return s
+    const cached = rootMemo.get(s.id)
+    if (cached) return cached
+    if (!firstParent.parentId || !byId[firstParent.parentId]) {
+      rootMemo.set(s.id, firstParent)
+      return firstParent
+    }
+    trail.length = 0
+    let cur: SessionSummary = s
+    while (cur.parentId) {
+      const next = byId[cur.parentId]
+      if (!next) break
+      const hit = rootMemo.get(cur.id)
+      if (hit) {
+        for (const node of trail) rootMemo.set(node.id, hit)
+        return hit
+      }
+      if (trail.includes(cur)) {
+        return cur
+      }
+      trail.push(cur)
+      cur = next
+    }
+    const resolved = rootMemo.get(cur.id) ?? cur
+    for (const node of trail) rootMemo.set(node.id, resolved)
+    return resolved
+  }
+
+  const resolveInBotWork = (s: SessionSummary): boolean => {
+    if (s.origin === 'bot_work' && Boolean(s.bot)) return true
+    if (!s.parentId || !byId[s.parentId]) return false
+    const cached = botWorkMemo.get(s.id)
+    if (cached !== undefined) return cached
+    trail.length = 0
+    let cur: SessionSummary | undefined = s
+    let result = false
+    while (cur) {
+      if (cur.origin === 'bot_work' && Boolean(cur.bot)) {
+        result = true
+        break
+      }
+      const hit = botWorkMemo.get(cur.id)
+      if (hit !== undefined) {
+        result = hit
+        break
+      }
+      if (trail.includes(cur)) break
+      trail.push(cur)
+      cur = cur.parentId ? byId[cur.parentId] : undefined
+    }
+    for (const node of trail) botWorkMemo.set(node.id, result)
+    return result
+  }
+
+  const resolveArchived = (s: SessionSummary): boolean => {
+    if (s.archivedAt) return true
+    if (!s.parentId || !byId[s.parentId]) return false
+    const cached = archivedMemo.get(s.id)
+    if (cached !== undefined) return cached
+    trail.length = 0
+    let cur: SessionSummary | undefined = s
+    let result = false
+    while (cur) {
+      if (cur.archivedAt) {
+        result = true
+        break
+      }
+      const hit = archivedMemo.get(cur.id)
+      if (hit !== undefined) {
+        result = hit
+        break
+      }
+      if (trail.includes(cur)) break
+      trail.push(cur)
+      cur = cur.parentId ? byId[cur.parentId] : undefined
+    }
+    for (const node of trail) archivedMemo.set(node.id, result)
+    return result
+  }
 
   for (const s of Object.values(byId)) {
     let list = byProject.get(s.projectPath)
@@ -583,13 +702,13 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       if (listedOrigin(s) && !s.archivedAt) hasListedScratchByHost.add(hostId)
     }
 
-    const root = topRootOf(byId, s)
+    const root = resolveRoot(s)
     if (isGloballyPinned(root) && !root.archivedAt) {
       pinnedRelated.push(s)
       pinnedIds.add(s.id)
     }
 
-    if (inBotWorkTree(byId, s)) {
+    if (resolveInBotWork(s)) {
       botWorkRelated.push(s)
       botWorkRelatedIds.add(s.id)
     }
@@ -621,7 +740,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       activeBotSessionIds.add(s.id)
     }
 
-    const archived = sessionArchived(byId, s.id)
+    const archived = resolveArchived(s)
     if (!archived) {
       activeBrowserIds.push(s.id)
       if (!root.archivedAt) {
@@ -864,225 +983,700 @@ function needsAttention(summary: SessionSummary): boolean {
   return summary.permissionCount > 0 || summary.attention === 'error'
 }
 
-function replaceInList(
-  list: readonly SessionSummary[],
-  id: string,
-  next: SessionSummary,
-): SessionSummary[] {
-  let replaced = false
-  const out = list.map((item) => {
-    if (item.id === id) {
-      replaced = true
-      return next
+interface IndexChanges {
+  updated: readonly { prev: SessionSummary; next: SessionSummary }[]
+  added: readonly SessionSummary[]
+  removed: readonly SessionSummary[]
+}
+
+function updateGroupedMap<K>(
+  prevMap: Map<K, SessionSummary[]>,
+  keyOf: (summary: SessionSummary) => K | undefined,
+  changes: IndexChanges,
+): Map<K, SessionSummary[]> | null {
+  let replacedByKey: Map<K, Map<string, SessionSummary>> | null = null
+  let addedByKey: Map<K, SessionSummary[]> | null = null
+  let removedByKey: Map<K, Set<string>> | null = null
+  const touched = new Set<K>()
+
+  for (const { next } of changes.updated) {
+    const key = keyOf(next)
+    if (key === undefined) continue
+    touched.add(key)
+    replacedByKey ??= new Map()
+    let map = replacedByKey.get(key)
+    if (!map) replacedByKey.set(key, (map = new Map()))
+    map.set(next.id, next)
+  }
+  for (const next of changes.added) {
+    const key = keyOf(next)
+    if (key === undefined) continue
+    touched.add(key)
+    addedByKey ??= new Map()
+    let list = addedByKey.get(key)
+    if (!list) addedByKey.set(key, (list = []))
+    list.push(next)
+  }
+  for (const prev of changes.removed) {
+    const key = keyOf(prev)
+    if (key === undefined) continue
+    touched.add(key)
+    removedByKey ??= new Map()
+    let set = removedByKey.get(key)
+    if (!set) removedByKey.set(key, (set = new Set()))
+    set.add(prev.id)
+  }
+
+  if (touched.size === 0) return prevMap
+
+  const nextMap = new Map(prevMap)
+  for (const key of touched) {
+    const prevList = prevMap.get(key)
+    const replaced = replacedByKey?.get(key)
+    const added = addedByKey?.get(key)
+    const removed = removedByKey?.get(key)
+    if (replaced && !prevList) return null
+    const nextList: SessionSummary[] = []
+    if (prevList) {
+      for (const item of prevList) {
+        if (removed?.has(item.id)) continue
+        const replacement = replaced?.get(item.id)
+        nextList.push(replacement ?? item)
+      }
     }
-    return item
-  })
-  if (!replaced) out.push(next)
+    if (added) {
+      for (const item of added) nextList.push(item)
+    }
+    if (nextList.length === 0) nextMap.delete(key)
+    else nextMap.set(key, nextList)
+  }
+  return nextMap
+}
+
+function applyListChanges(
+  prevList: readonly SessionSummary[],
+  replaced: ReadonlyMap<string, SessionSummary>,
+  added: readonly SessionSummary[],
+  removed: ReadonlySet<string>,
+): SessionSummary[] {
+  if (replaced.size === 0 && added.length === 0 && removed.size === 0) {
+    return prevList as SessionSummary[]
+  }
+  const out: SessionSummary[] = []
+  for (const item of prevList) {
+    if (removed.has(item.id)) continue
+    out.push(replaced.get(item.id) ?? item)
+  }
+  for (const item of added) out.push(item)
   return out
 }
 
+function updatePredicateList(
+  prevList: SessionSummary[],
+  prevIds: Set<string>,
+  predicate: (summary: SessionSummary) => boolean,
+  changes: IndexChanges,
+): { list: SessionSummary[]; ids: Set<string> } {
+  const replaced = new Map<string, SessionSummary>()
+  const added: SessionSummary[] = []
+  const removed = new Set<string>()
+  let nextIds = prevIds
+  const ensureIds = () => {
+    if (nextIds === prevIds) nextIds = new Set(prevIds)
+    return nextIds
+  }
+
+  for (const { next } of changes.updated) {
+    const was = prevIds.has(next.id)
+    const is = predicate(next)
+    if (was && is) {
+      replaced.set(next.id, next)
+    } else if (!was && is) {
+      added.push(next)
+      ensureIds().add(next.id)
+    } else if (was && !is) {
+      removed.add(next.id)
+      ensureIds().delete(next.id)
+    }
+  }
+  for (const next of changes.added) {
+    if (predicate(next)) {
+      added.push(next)
+      ensureIds().add(next.id)
+    }
+  }
+  for (const prev of changes.removed) {
+    if (prevIds.has(prev.id)) {
+      removed.add(prev.id)
+      ensureIds().delete(prev.id)
+    }
+  }
+
+  return {
+    list: applyListChanges(prevList, replaced, added, removed),
+    ids: nextIds,
+  }
+}
+
+function collectUnarchivedSubtreeIds(
+  byId: Record<string, SessionSummary>,
+  byParent: ReadonlyMap<string, SessionSummary[]>,
+  rootId: string,
+  out: string[],
+  seenOut: Set<string>,
+): void {
+  const stack = [rootId]
+  const visited = new Set<string>()
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    if (visited.has(id)) continue
+    visited.add(id)
+    const summary = byId[id]
+    if (!summary || summary.archivedAt != null) continue
+    if (!seenOut.has(id)) {
+      seenOut.add(id)
+      out.push(id)
+    }
+    const children = byParent.get(id)
+    if (!children) continue
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push(children[i]!.id)
+    }
+  }
+}
+
+function canAffectProjectTree(summary: SessionSummary): boolean {
+  return projectListedSession(summary) && !summary.archivedAt
+}
+
+function canAffectScratchTree(summary: SessionSummary): boolean {
+  return summary.scratch && listedOrigin(summary) && !summary.archivedAt
+}
+
 /**
- * Incrementally derives a new `SessionIndex` when a single existing session updates in place
- * (status/phase/title/updatedAt/usage heartbeats). Unrelated project arrays and cached trees keep
- * their exact object references so sidebar groups skip rebuilding and re-rendering.
+ * Incrementally derives a new `SessionIndex` for single or batched updates, additions, and
+ * subtree/leaf removals (including `archivedAt` and `needsAttention` flips). Unrelated project
+ * arrays, maps, and cached trees keep their exact object references so sidebar groups skip
+ * rebuilding and re-rendering.
  */
-function updateIndexForUpsert(
+function applyIndexChanges(
+  prevById: Record<string, SessionSummary>,
   nextById: Record<string, SessionSummary>,
   prevIndex: SessionIndex,
-  prev: SessionSummary,
-  next: SessionSummary,
+  changes: IndexChanges,
 ): SessionIndex | null {
-  if (
-    prev.projectPath !== next.projectPath ||
-    prev.projectOwner !== next.projectOwner ||
-    prev.scratch !== next.scratch ||
-    prev.parentId !== next.parentId ||
-    prev.origin !== next.origin ||
-    prev.bot?.visibility !== next.bot?.visibility ||
-    projectListedSession(prev) !== projectListedSession(next) ||
-    Boolean(prev.archivedAt) !== Boolean(next.archivedAt) ||
-    prev.pinnedAt !== next.pinnedAt ||
-    prev.pinScope !== next.pinScope ||
-    Boolean(prev.prepared) !== Boolean(next.prepared) ||
-    prev.bot?.botId !== next.bot?.botId ||
-    prev.agentId !== next.agentId ||
-    needsAttention(prev) !== needsAttention(next)
-  ) {
-    return null
-  }
+  const { updated, added, removed } = changes
+  if (updated.length === 0 && added.length === 0 && removed.length === 0) return prevIndex
 
-  const byProject = new Map(prevIndex.byProject)
-  const prevProjectList = byProject.get(next.projectPath)
-  if (!prevProjectList) return null
-  byProject.set(next.projectPath, replaceInList(prevProjectList, next.id, next))
-
-  let byOwner = prevIndex.byOwner
-  if (next.projectOwner) {
-    const prevOwnerList = byOwner.get(next.projectOwner)
-    if (!prevOwnerList) return null
-    byOwner = new Map(prevIndex.byOwner)
-    byOwner.set(next.projectOwner, replaceInList(prevOwnerList, next.id, next))
-  }
-
-  let byParent = prevIndex.byParent
-  if (next.parentId) {
-    const prevChildren = byParent.get(next.parentId)
-    if (!prevChildren) return null
-    byParent = new Map(prevIndex.byParent)
-    byParent.set(next.parentId, replaceInList(prevChildren, next.id, next))
-  }
-
-  const projectTrees = new Map(prevIndex.projectTrees)
-  projectTrees.delete(next.projectPath)
-  if (next.projectOwner) projectTrees.delete(next.projectOwner)
-
-  let scratchByHost = prevIndex.scratchByHost
-  let scratchTrees = prevIndex.scratchTrees
-  const hostId = hostOfSession(next)
-  if (next.scratch) {
-    scratchByHost = new Map(prevIndex.scratchByHost)
-    const prevScratchList = scratchByHost.get(hostId)
-    if (!prevScratchList) return null
-    scratchByHost.set(hostId, replaceInList(prevScratchList, next.id, next))
-    scratchTrees = new Map(prevIndex.scratchTrees)
-    scratchTrees.delete(hostId)
-  }
-
-  let pinnedRelated = prevIndex.pinnedRelated
-  let pinnedTree = prevIndex.pinnedTree
-  if (prevIndex.pinnedIds.has(next.id)) {
-    pinnedRelated = replaceInList(pinnedRelated, next.id, next)
-    pinnedTree = undefined
-  }
-
-  let needsYouRelated = prevIndex.needsYouRelated
-  let needsYouTree = prevIndex.needsYouTree
-  if (prevIndex.needsYouIds.has(next.id)) {
-    needsYouRelated = replaceInList(needsYouRelated, next.id, next)
-    needsYouTree = undefined
-  }
-
-  let waitingSessions = prevIndex.waitingSessions
-  let waitingSessionIds = prevIndex.waitingSessionIds
-  const wasWaiting = waitingSessionIds.has(next.id)
-  const isWaiting = isUserWaitingSession(next)
-  if (wasWaiting && isWaiting) {
-    waitingSessions = replaceInList(waitingSessions, next.id, next)
-  } else if (!wasWaiting && isWaiting) {
-    waitingSessions = [...waitingSessions, next]
-    waitingSessionIds = new Set(waitingSessionIds)
-    waitingSessionIds.add(next.id)
-  } else if (wasWaiting && !isWaiting) {
-    waitingSessions = waitingSessions.filter((item) => item.id !== next.id)
-    waitingSessionIds = new Set(waitingSessionIds)
-    waitingSessionIds.delete(next.id)
-  }
-
-  let runningNowSessions = prevIndex.runningNowSessions
-  let runningNowIds = prevIndex.runningNowIds
-  const wasRunningNow = runningNowIds.has(next.id)
-  const isRunningNow = isRunningNowCandidate(next)
-  if (wasRunningNow && isRunningNow) {
-    runningNowSessions = replaceInList(runningNowSessions, next.id, next)
-  } else if (!wasRunningNow && isRunningNow) {
-    runningNowSessions = [...runningNowSessions, next]
-    runningNowIds = new Set(runningNowIds)
-    runningNowIds.add(next.id)
-  } else if (wasRunningNow && !isRunningNow) {
-    runningNowSessions = runningNowSessions.filter((item) => item.id !== next.id)
-    runningNowIds = new Set(runningNowIds)
-    runningNowIds.delete(next.id)
-  }
-
-  let activeBotSessionsByBot = prevIndex.activeBotSessionsByBot
-  let activeBotSessionIds = prevIndex.activeBotSessionIds
-  const botId = next.bot?.botId
-  if (botId) {
-    const wasActiveBot = activeBotSessionIds.has(next.id)
-    const isActiveBot = isActiveBotSession(next)
-    if (wasActiveBot && isActiveBot) {
-      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
-      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
-      activeBotSessionsByBot.set(botId, replaceInList(prevList, next.id, next))
-    } else if (!wasActiveBot && isActiveBot) {
-      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
-      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
-      activeBotSessionsByBot.set(botId, [...prevList, next])
-      activeBotSessionIds = new Set(activeBotSessionIds)
-      activeBotSessionIds.add(next.id)
-    } else if (wasActiveBot && !isActiveBot) {
-      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
-      const filtered = prevList.filter((item) => item.id !== next.id)
-      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
-      if (filtered.length === 0) activeBotSessionsByBot.delete(botId)
-      else activeBotSessionsByBot.set(botId, filtered)
-      activeBotSessionIds = new Set(activeBotSessionIds)
-      activeBotSessionIds.delete(next.id)
+  for (const { prev, next } of updated) {
+    if (
+      prev.projectPath !== next.projectPath ||
+      prev.projectOwner !== next.projectOwner ||
+      prev.scratch !== next.scratch ||
+      prev.parentId !== next.parentId ||
+      prev.origin !== next.origin ||
+      prev.bot?.visibility !== next.bot?.visibility ||
+      projectListedSession(prev) !== projectListedSession(next) ||
+      prev.pinnedAt !== next.pinnedAt ||
+      prev.pinScope !== next.pinScope ||
+      Boolean(prev.prepared) !== Boolean(next.prepared) ||
+      prev.bot?.botId !== next.bot?.botId ||
+      prev.agentId !== next.agentId
+    ) {
+      return null
     }
   }
 
-  let botWorkRelated = prevIndex.botWorkRelated
-  let botWorkTrees = prevIndex.botWorkTrees
-  if (prevIndex.botWorkRelatedIds.has(next.id)) {
-    botWorkRelated = replaceInList(botWorkRelated, next.id, next)
-    botWorkTrees = undefined
+  // Bail out when a removed session leaves surviving children or a newly added session adopts
+  // already-existing children, because descendant roots/archived flags would change.
+  for (const prev of removed) {
+    const prevChildren = prevIndex.byParent.get(prev.id)
+    if (!prevChildren) continue
+    for (const child of prevChildren) {
+      if (child.id in nextById) return null
+    }
+  }
+  for (const next of added) {
+    const prevChildren = prevIndex.byParent.get(next.id)
+    if (!prevChildren) continue
+    for (const child of prevChildren) {
+      if (child.id in prevById && child.id in nextById) return null
+    }
   }
 
-  let remotePersisted = prevIndex.remotePersisted
-  if (isRemotePersistedSummary(next, hostId)) {
-    remotePersisted = replaceInList(remotePersisted, next.id, next)
-  }
+  const byProject = updateGroupedMap(prevIndex.byProject, (s) => s.projectPath, changes)
+  if (!byProject) return null
 
-  let runningByHost = prevIndex.runningByHost
-  let runningByHostKey = prevIndex.runningByHostKey
-  const deltaHostBusy = (isHostBusySession(next) ? 1 : 0) - (isHostBusySession(prev) ? 1 : 0)
-  if (deltaHostBusy !== 0) {
-    runningByHost = new Map(prevIndex.runningByHost)
-    const updated = Math.max(0, (runningByHost.get(hostId) ?? 0) + deltaHostBusy)
-    if (updated === 0) runningByHost.delete(hostId)
-    else runningByHost.set(hostId, updated)
-    runningByHostKey = formatRunningByHostKey(runningByHost)
-  }
+  const byOwner = updateGroupedMap(prevIndex.byOwner, (s) => s.projectOwner || undefined, changes)
+  if (!byOwner) return null
 
-  const root = topRootOf(nextById, next)
-  const bucketAffected = activityBucketAffected(prev, next)
-  let activityBucketVersion = prevIndex.activityBucketVersion
-  if (bucketAffected) activityBucketVersion = ++nextActivityBucketVersion
-  let activityRoots = prevIndex.activityRoots
-  let activityTree = prevIndex.activityTree
-  let activityTreePrev = prevIndex.activityTreePrev
-  let activityDirtyRoots = prevIndex.activityDirtyRoots
-  if (
-    isActivityOrigin(root) &&
-    !root.archivedAt &&
-    (activityRoots.has(root.id) || isActivityActiveNode(next))
-  ) {
-    if (bucketAffected) {
-      const stillActive = subtreeHasMatch(nextById, byParent, root.id, isActivityActiveNode)
-      const wasActive = activityRoots.has(root.id)
-      if (stillActive !== wasActive) {
-        activityRoots = new Set(prevIndex.activityRoots)
-        if (stillActive) activityRoots.add(root.id)
-        else activityRoots.delete(root.id)
+  const byParent = updateGroupedMap(prevIndex.byParent, (s) => s.parentId || undefined, changes)
+  if (!byParent) return null
+
+  // Invalidate only cached project trees whose project actually has a listed unarchived change.
+  let projectTrees = prevIndex.projectTrees
+  const invalidateProjectTree = (key: string | undefined) => {
+    if (!key || !projectTrees.has(key)) return
+    if (projectTrees === prevIndex.projectTrees) projectTrees = new Map(prevIndex.projectTrees)
+    projectTrees.delete(key)
+  }
+  if (projectTrees.size > 0) {
+    for (const { prev, next } of updated) {
+      if (canAffectProjectTree(prev) || canAffectProjectTree(next)) {
+        invalidateProjectTree(next.projectPath)
+        invalidateProjectTree(next.projectOwner)
       }
     }
-    const baseTree = activityTree ?? activityTreePrev
-    if (baseTree) {
-      activityTreePrev = baseTree
-      activityDirtyRoots = new Set(activityDirtyRoots)
-      activityDirtyRoots.add(root.id)
-      activityTree = undefined
+    for (const next of added) {
+      if (canAffectProjectTree(next)) {
+        invalidateProjectTree(next.projectPath)
+        invalidateProjectTree(next.projectOwner)
+      }
+    }
+    for (const prev of removed) {
+      if (canAffectProjectTree(prev)) {
+        invalidateProjectTree(prev.projectPath)
+        invalidateProjectTree(prev.projectOwner)
+      }
     }
   }
 
+  const scratchByHost = updateGroupedMap(
+    prevIndex.scratchByHost,
+    (s) => (s.scratch ? hostOfSession(s) : undefined),
+    changes,
+  )
+  if (!scratchByHost) return null
+
+  let scratchTrees = prevIndex.scratchTrees
+  let hasListedScratchByHost = prevIndex.hasListedScratchByHost
+  const scratchHostsToRecheck = new Set<string | null>()
+  const invalidateScratchTree = (hostId: string | null) => {
+    if (!scratchTrees.has(hostId)) return
+    if (scratchTrees === prevIndex.scratchTrees) scratchTrees = new Map(prevIndex.scratchTrees)
+    scratchTrees.delete(hostId)
+  }
+  for (const { prev, next } of updated) {
+    if (!next.scratch) continue
+    const hostId = hostOfSession(next)
+    if (canAffectScratchTree(prev) || canAffectScratchTree(next)) {
+      invalidateScratchTree(hostId)
+    }
+    if (listedOrigin(next) && Boolean(prev.archivedAt) !== Boolean(next.archivedAt)) {
+      scratchHostsToRecheck.add(hostId)
+    }
+  }
+  for (const next of added) {
+    if (!next.scratch) continue
+    const hostId = hostOfSession(next)
+    if (canAffectScratchTree(next)) {
+      invalidateScratchTree(hostId)
+      scratchHostsToRecheck.add(hostId)
+    }
+  }
+  for (const prev of removed) {
+    if (!prev.scratch) continue
+    const hostId = hostOfSession(prev)
+    if (canAffectScratchTree(prev)) {
+      invalidateScratchTree(hostId)
+      scratchHostsToRecheck.add(hostId)
+    }
+  }
+  for (const hostId of scratchHostsToRecheck) {
+    const hasNow = (scratchByHost.get(hostId) ?? EMPTY_SUMMARIES).some(
+      (item) => listedOrigin(item) && !item.archivedAt,
+    )
+    if (hasNow !== hasListedScratchByHost.has(hostId)) {
+      if (hasListedScratchByHost === prevIndex.hasListedScratchByHost) {
+        hasListedScratchByHost = new Set(prevIndex.hasListedScratchByHost)
+      }
+      if (hasNow) hasListedScratchByHost.add(hostId)
+      else hasListedScratchByHost.delete(hostId)
+    }
+  }
+
+  // Pinned related subtree membership and summary replacements.
+  let pinnedIds = prevIndex.pinnedIds
+  const ensurePinnedIds = () => {
+    if (pinnedIds === prevIndex.pinnedIds) pinnedIds = new Set(prevIndex.pinnedIds)
+    return pinnedIds
+  }
+  const pinnedReplaced = new Map<string, SessionSummary>()
+  const pinnedAdded = new Map<string, SessionSummary>()
+  const pinnedRemoved = new Set<string>()
+  for (const { prev, next } of updated) {
+    if (
+      Boolean(prev.archivedAt) !== Boolean(next.archivedAt) &&
+      (!next.parentId || !nextById[next.parentId]) &&
+      isGloballyPinned(next)
+    ) {
+      const subtreeIds = collectSubtreeIdsFromParentMap(nextById, byParent, next.id)
+      if (next.archivedAt != null) {
+        for (const id of subtreeIds) {
+          if (pinnedIds.has(id)) {
+            ensurePinnedIds().delete(id)
+            pinnedRemoved.add(id)
+          }
+        }
+      } else {
+        for (const id of subtreeIds) {
+          const item = nextById[id]
+          if (item && !pinnedIds.has(id)) {
+            ensurePinnedIds().add(id)
+            pinnedAdded.set(id, item)
+          }
+        }
+      }
+    }
+  }
+  for (const prev of removed) {
+    if (pinnedIds.has(prev.id)) {
+      ensurePinnedIds().delete(prev.id)
+      pinnedRemoved.add(prev.id)
+    }
+  }
+  for (const next of added) {
+    const root = topRootOf(nextById, next)
+    if (isGloballyPinned(root) && !root.archivedAt && !pinnedIds.has(next.id)) {
+      ensurePinnedIds().add(next.id)
+      pinnedAdded.set(next.id, next)
+    }
+  }
+  for (const { next } of updated) {
+    if (pinnedIds.has(next.id) && !pinnedAdded.has(next.id) && !pinnedRemoved.has(next.id)) {
+      pinnedReplaced.set(next.id, next)
+    }
+  }
+  const pinnedChanged = pinnedReplaced.size > 0 || pinnedAdded.size > 0 || pinnedRemoved.size > 0
+  const pinnedRelated = pinnedChanged
+    ? applyListChanges(
+        prevIndex.pinnedRelated,
+        pinnedReplaced,
+        [...pinnedAdded.values()],
+        pinnedRemoved,
+      )
+    : prevIndex.pinnedRelated
+  const pinnedTree = pinnedChanged ? undefined : prevIndex.pinnedTree
+
+  // Needs-you chain (sessions needing attention plus their ancestor chains).
+  let needsYouIds = prevIndex.needsYouIds
+  const ensureNeedsYouIds = () => {
+    if (needsYouIds === prevIndex.needsYouIds) needsYouIds = new Set(prevIndex.needsYouIds)
+    return needsYouIds
+  }
+  const needsYouReplaced = new Map<string, SessionSummary>()
+  const needsYouAdded = new Map<string, SessionSummary>()
+  const needsYouRemoved = new Set<string>()
+  const recheckNeedsAncestors = new Set<string>()
+
+  for (const prev of removed) {
+    if (needsYouIds.has(prev.id)) {
+      ensureNeedsYouIds().delete(prev.id)
+      needsYouRemoved.add(prev.id)
+      if (prev.parentId && nextById[prev.parentId]) {
+        recheckNeedsAncestors.add(prev.parentId)
+      }
+    }
+  }
+  const addNeedsYouChain = (start: SessionSummary, isUpdatedSelf: boolean) => {
+    const visited = new Set<string>()
+    let at: SessionSummary | undefined = start
+    while (at && !visited.has(at.id)) {
+      visited.add(at.id)
+      if (needsYouIds.has(at.id)) {
+        if (isUpdatedSelf && at.id === start.id) {
+          needsYouReplaced.set(at.id, at)
+        }
+        // Ancestors of a node already in needsYouIds are already present as well.
+        if (at.id !== start.id) break
+      } else {
+        ensureNeedsYouIds().add(at.id)
+        needsYouRemoved.delete(at.id)
+        needsYouAdded.set(at.id, at)
+      }
+      at = at.parentId ? nextById[at.parentId] : undefined
+    }
+  }
+  const needsFlippedOff: SessionSummary[] = []
+  for (const { prev, next } of updated) {
+    const wasNeeds = needsAttention(prev)
+    const isNeeds = needsAttention(next)
+    if (!wasNeeds && isNeeds) {
+      addNeedsYouChain(next, true)
+    } else if (wasNeeds && !isNeeds) {
+      needsFlippedOff.push(next)
+      recheckNeedsAncestors.add(next.id)
+    } else if (needsYouIds.has(next.id)) {
+      needsYouReplaced.set(next.id, next)
+    }
+  }
+  for (const next of added) {
+    if (needsAttention(next)) {
+      addNeedsYouChain(next, false)
+    }
+  }
+  for (const startId of recheckNeedsAncestors) {
+    const visited = new Set<string>()
+    let at: SessionSummary | undefined = nextById[startId]
+    while (at && !visited.has(at.id)) {
+      visited.add(at.id)
+      if (!needsYouIds.has(at.id)) break
+      if (needsAttention(at)) break
+      const children = byParent.get(at.id)
+      if (children?.some((child) => needsYouIds.has(child.id))) break
+      ensureNeedsYouIds().delete(at.id)
+      needsYouAdded.delete(at.id)
+      needsYouReplaced.delete(at.id)
+      if (prevIndex.needsYouIds.has(at.id)) needsYouRemoved.add(at.id)
+      at = at.parentId ? nextById[at.parentId] : undefined
+    }
+  }
+  for (const next of needsFlippedOff) {
+    if (needsYouIds.has(next.id) && !needsYouAdded.has(next.id)) {
+      needsYouReplaced.set(next.id, next)
+    }
+  }
+  const needsYouChanged =
+    needsYouReplaced.size > 0 || needsYouAdded.size > 0 || needsYouRemoved.size > 0
+  const needsYouRelated = needsYouChanged
+    ? applyListChanges(
+        prevIndex.needsYouRelated,
+        needsYouReplaced,
+        [...needsYouAdded.values()],
+        needsYouRemoved,
+      )
+    : prevIndex.needsYouRelated
+  const needsYouTree = needsYouChanged ? undefined : prevIndex.needsYouTree
+
+  const waitingResult = updatePredicateList(
+    prevIndex.waitingSessions,
+    prevIndex.waitingSessionIds,
+    isUserWaitingSession,
+    changes,
+  )
+
+  const runningNowResult = updatePredicateList(
+    prevIndex.runningNowSessions,
+    prevIndex.runningNowIds,
+    isRunningNowCandidate,
+    changes,
+  )
+
+  // Active Bot sessions grouped by botId.
+  let activeBotSessionsByBot = prevIndex.activeBotSessionsByBot
+  let activeBotSessionIds = prevIndex.activeBotSessionIds
+  const botReplacedByBot = new Map<string, Map<string, SessionSummary>>()
+  const botAddedByBot = new Map<string, SessionSummary[]>()
+  const botRemovedByBot = new Map<string, Set<string>>()
+  const touchedBots = new Set<string>()
+  const ensureActiveBotIds = () => {
+    if (activeBotSessionIds === prevIndex.activeBotSessionIds) {
+      activeBotSessionIds = new Set(prevIndex.activeBotSessionIds)
+    }
+    return activeBotSessionIds
+  }
+  for (const { next } of updated) {
+    const botId = next.bot?.botId
+    if (!botId) continue
+    const was = prevIndex.activeBotSessionIds.has(next.id)
+    const is = isActiveBotSession(next)
+    if (was && is) {
+      touchedBots.add(botId)
+      let map = botReplacedByBot.get(botId)
+      if (!map) botReplacedByBot.set(botId, (map = new Map()))
+      map.set(next.id, next)
+    } else if (!was && is) {
+      touchedBots.add(botId)
+      let list = botAddedByBot.get(botId)
+      if (!list) botAddedByBot.set(botId, (list = []))
+      list.push(next)
+      ensureActiveBotIds().add(next.id)
+    } else if (was && !is) {
+      touchedBots.add(botId)
+      let set = botRemovedByBot.get(botId)
+      if (!set) botRemovedByBot.set(botId, (set = new Set()))
+      set.add(next.id)
+      ensureActiveBotIds().delete(next.id)
+    }
+  }
+  for (const next of added) {
+    if (!isActiveBotSession(next)) continue
+    const botId = next.bot!.botId
+    touchedBots.add(botId)
+    let list = botAddedByBot.get(botId)
+    if (!list) botAddedByBot.set(botId, (list = []))
+    list.push(next)
+    ensureActiveBotIds().add(next.id)
+  }
+  for (const prev of removed) {
+    if (!prevIndex.activeBotSessionIds.has(prev.id)) continue
+    const botId = prev.bot?.botId
+    if (!botId) continue
+    touchedBots.add(botId)
+    let set = botRemovedByBot.get(botId)
+    if (!set) botRemovedByBot.set(botId, (set = new Set()))
+    set.add(prev.id)
+    ensureActiveBotIds().delete(prev.id)
+  }
+  if (touchedBots.size > 0) {
+    activeBotSessionsByBot = new Map(prevIndex.activeBotSessionsByBot)
+    for (const botId of touchedBots) {
+      const prevList = prevIndex.activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
+      const nextList = applyListChanges(
+        prevList,
+        botReplacedByBot.get(botId) ?? new Map(),
+        botAddedByBot.get(botId) ?? EMPTY_SUMMARIES,
+        botRemovedByBot.get(botId) ?? new Set(),
+      )
+      if (nextList.length === 0) activeBotSessionsByBot.delete(botId)
+      else activeBotSessionsByBot.set(botId, nextList)
+    }
+  }
+
+  // Bot work tree related sessions.
+  let botWorkRelatedIds = prevIndex.botWorkRelatedIds
+  const ensureBotWorkIds = () => {
+    if (botWorkRelatedIds === prevIndex.botWorkRelatedIds) {
+      botWorkRelatedIds = new Set(prevIndex.botWorkRelatedIds)
+    }
+    return botWorkRelatedIds
+  }
+  const botWorkReplaced = new Map<string, SessionSummary>()
+  const botWorkAdded: SessionSummary[] = []
+  const botWorkRemoved = new Set<string>()
+  for (const { next } of updated) {
+    if (prevIndex.botWorkRelatedIds.has(next.id)) {
+      botWorkReplaced.set(next.id, next)
+    }
+  }
+  for (const next of added) {
+    if (inBotWorkTree(nextById, next)) {
+      botWorkAdded.push(next)
+      ensureBotWorkIds().add(next.id)
+    }
+  }
+  for (const prev of removed) {
+    if (prevIndex.botWorkRelatedIds.has(prev.id)) {
+      botWorkRemoved.add(prev.id)
+      ensureBotWorkIds().delete(prev.id)
+    }
+  }
+  const botWorkChanged =
+    botWorkReplaced.size > 0 || botWorkAdded.length > 0 || botWorkRemoved.size > 0
+  const botWorkRelated = botWorkChanged
+    ? applyListChanges(prevIndex.botWorkRelated, botWorkReplaced, botWorkAdded, botWorkRemoved)
+    : prevIndex.botWorkRelated
+  const botWorkTrees = botWorkChanged ? undefined : prevIndex.botWorkTrees
+
+  // Remote persisted sessions.
+  const remoteReplaced = new Map<string, SessionSummary>()
+  const remoteAdded: SessionSummary[] = []
+  const remoteRemoved = new Set<string>()
+  for (const { prev, next } of updated) {
+    const hostId = hostOfSession(next)
+    const was = isRemotePersistedSummary(prev, hostId)
+    const is = isRemotePersistedSummary(next, hostId)
+    if (was && is) remoteReplaced.set(next.id, next)
+    else if (!was && is) remoteAdded.push(next)
+    else if (was && !is) remoteRemoved.add(next.id)
+  }
+  for (const next of added) {
+    if (isRemotePersistedSummary(next, hostOfSession(next))) remoteAdded.push(next)
+  }
+  for (const prev of removed) {
+    if (isRemotePersistedSummary(prev, hostOfSession(prev))) remoteRemoved.add(prev.id)
+  }
+  const remotePersisted = applyListChanges(
+    prevIndex.remotePersisted,
+    remoteReplaced,
+    remoteAdded,
+    remoteRemoved,
+  )
+
+  // Running session counts per host.
+  const hostBusyDeltas = new Map<string | null, number>()
+  const addHostBusyDelta = (hostId: string | null, delta: number) => {
+    if (delta === 0) return
+    hostBusyDeltas.set(hostId, (hostBusyDeltas.get(hostId) ?? 0) + delta)
+  }
+  for (const { prev, next } of updated) {
+    addHostBusyDelta(
+      hostOfSession(next),
+      (isHostBusySession(next) ? 1 : 0) - (isHostBusySession(prev) ? 1 : 0),
+    )
+  }
+  for (const next of added) {
+    if (isHostBusySession(next)) addHostBusyDelta(hostOfSession(next), 1)
+  }
+  for (const prev of removed) {
+    if (isHostBusySession(prev)) addHostBusyDelta(hostOfSession(prev), -1)
+  }
+  let runningByHost = prevIndex.runningByHost
+  let runningByHostKey = prevIndex.runningByHostKey
+  let hostBusyChanged = false
+  for (const [hostId, delta] of hostBusyDeltas) {
+    if (delta === 0) continue
+    if (!hostBusyChanged) {
+      runningByHost = new Map(prevIndex.runningByHost)
+      hostBusyChanged = true
+    }
+    const nextCount = Math.max(0, (runningByHost.get(hostId) ?? 0) + delta)
+    if (nextCount === 0) runningByHost.delete(hostId)
+    else runningByHost.set(hostId, nextCount)
+  }
+  if (hostBusyChanged) runningByHostKey = formatRunningByHostKey(runningByHost)
+
+  // Active (unarchived) browser session IDs.
+  const browserAdded: string[] = []
+  const browserAddedSet = new Set<string>()
+  const browserRemoved = new Set<string>()
+  for (const { prev, next } of updated) {
+    if (Boolean(prev.archivedAt) === Boolean(next.archivedAt)) continue
+    if (next.parentId && sessionArchived(nextById, next.parentId)) continue
+    if (next.archivedAt != null) {
+      for (const id of collectSubtreeIdsFromParentMap(nextById, byParent, next.id)) {
+        browserRemoved.add(id)
+      }
+    } else {
+      collectUnarchivedSubtreeIds(nextById, byParent, next.id, browserAdded, browserAddedSet)
+    }
+  }
+  for (const next of added) {
+    if (!sessionArchived(nextById, next.id) && !browserAddedSet.has(next.id)) {
+      browserAddedSet.add(next.id)
+      browserAdded.push(next.id)
+    }
+  }
+  for (const prev of removed) {
+    if (!sessionArchived(prevById, prev.id)) {
+      browserRemoved.add(prev.id)
+    }
+  }
+  let activeBrowserIds = prevIndex.activeBrowserIds
+  if (browserRemoved.size > 0 || browserAdded.length > 0) {
+    const nextIds: string[] = []
+    for (const id of prevIndex.activeBrowserIds) {
+      if (!browserRemoved.has(id)) nextIds.push(id)
+    }
+    for (const id of browserAdded) nextIds.push(id)
+    activeBrowserIds = nextIds
+  }
+
+  // Activity and overview active roots, plus incremental activity-tree and archived-activity caches.
+  const checkActivityRoots = new Set<string>()
+  const bucketCheckActivityRoots = new Set<string>()
+  const checkOverviewRoots = new Set<string>()
+  let anyBucketAffected = added.length > 0 || removed.length > 0
   let archivedProjectActivity = prevIndex.archivedProjectActivity
   let archivedScratchActivity = prevIndex.archivedScratchActivity
-  const isInArchivedChain =
-    next.archivedAt != null || (next.parentId !== null && sessionArchived(nextById, next.id))
-  if (isInArchivedChain) {
-    if (next.scratch) {
+
+  const invalidateArchivedActivity = (summary: SessionSummary) => {
+    if (summary.scratch) {
+      const hostId = hostOfSession(summary)
       if (archivedScratchActivity.has(hostId)) {
-        archivedScratchActivity = new Map(archivedScratchActivity)
+        if (archivedScratchActivity === prevIndex.archivedScratchActivity) {
+          archivedScratchActivity = new Map(prevIndex.archivedScratchActivity)
+        }
         archivedScratchActivity.delete(hostId)
       }
     } else if (archivedProjectActivity.size > 0) {
@@ -1090,40 +1684,202 @@ function updateIndexForUpsert(
     }
   }
 
+  for (const { prev, next } of updated) {
+    const root = topRootOf(nextById, next)
+    const archivedFlipped = Boolean(prev.archivedAt) !== Boolean(next.archivedAt)
+    const bucketAffected = archivedFlipped || activityBucketAffected(prev, next)
+    if (bucketAffected) anyBucketAffected = true
+    if (
+      archivedFlipped ||
+      next.archivedAt != null ||
+      (next.parentId !== null && sessionArchived(nextById, next.id))
+    ) {
+      invalidateArchivedActivity(next)
+    }
+    if (!isActivityOrigin(root)) continue
+    const rootArchivedFlipped = next.id === root.id && archivedFlipped
+    if (
+      prevIndex.activityRoots.has(root.id) ||
+      rootArchivedFlipped ||
+      (!root.archivedAt && isActivityActiveNode(next))
+    ) {
+      checkActivityRoots.add(root.id)
+      if (bucketAffected || rootArchivedFlipped) bucketCheckActivityRoots.add(root.id)
+    }
+    if (
+      prevIndex.overviewActiveRoots.has(root.id) ||
+      rootArchivedFlipped ||
+      (!root.archivedAt && isOverviewActiveNode(next))
+    ) {
+      checkOverviewRoots.add(root.id)
+    }
+  }
+  for (const next of added) {
+    if (next.archivedAt != null || (next.parentId !== null && sessionArchived(nextById, next.id))) {
+      invalidateArchivedActivity(next)
+    }
+    const root = topRootOf(nextById, next)
+    if (!isActivityOrigin(root) || root.archivedAt) continue
+    if (prevIndex.activityRoots.has(root.id) || isActivityActiveNode(next)) {
+      checkActivityRoots.add(root.id)
+      bucketCheckActivityRoots.add(root.id)
+    }
+    if (prevIndex.overviewActiveRoots.has(root.id) || isOverviewActiveNode(next)) {
+      checkOverviewRoots.add(root.id)
+    }
+  }
+  for (const prev of removed) {
+    if (prev.archivedAt != null || (prev.parentId !== null && sessionArchived(prevById, prev.id))) {
+      invalidateArchivedActivity(prev)
+    }
+    const root = topRootOf(prevById, prev)
+    if (prevIndex.activityRoots.has(root.id)) {
+      checkActivityRoots.add(root.id)
+      bucketCheckActivityRoots.add(root.id)
+    }
+    if (prevIndex.overviewActiveRoots.has(root.id)) checkOverviewRoots.add(root.id)
+  }
+
+  let activityBucketVersion = prevIndex.activityBucketVersion
+  if (anyBucketAffected) activityBucketVersion = ++nextActivityBucketVersion
+  let activityRoots = prevIndex.activityRoots
+  let activityTree = prevIndex.activityTree
+  let activityTreePrev = prevIndex.activityTreePrev
+  let activityDirtyRoots = prevIndex.activityDirtyRoots
+  for (const rootId of checkActivityRoots) {
+    const root = nextById[rootId]
+    const wasActive = activityRoots.has(rootId)
+    let stillActive = wasActive
+    if (bucketCheckActivityRoots.has(rootId)) {
+      stillActive = Boolean(
+        root &&
+        !root.archivedAt &&
+        isActivityOrigin(root) &&
+        subtreeHasMatch(nextById, byParent, rootId, isActivityActiveNode),
+      )
+      if (stillActive !== wasActive) {
+        if (activityRoots === prevIndex.activityRoots) {
+          activityRoots = new Set(prevIndex.activityRoots)
+        }
+        if (stillActive) activityRoots.add(rootId)
+        else activityRoots.delete(rootId)
+      }
+    }
+    if (wasActive || stillActive) {
+      const baseTree = activityTree ?? activityTreePrev
+      if (baseTree) {
+        activityTreePrev = baseTree
+        if (!activityDirtyRoots || activityDirtyRoots === prevIndex.activityDirtyRoots) {
+          activityDirtyRoots = new Set(prevIndex.activityDirtyRoots)
+        }
+        activityDirtyRoots.add(rootId)
+        activityTree = undefined
+      }
+    }
+  }
+
   let overviewActiveRoots = prevIndex.overviewActiveRoots
   let activeOverviewTree = prevIndex.activeOverviewTree
-  if (
-    isActivityOrigin(root) &&
-    !root.archivedAt &&
-    (overviewActiveRoots.has(root.id) || isOverviewActiveNode(next))
-  ) {
-    const stillActive = subtreeHasMatch(nextById, byParent, root.id, isOverviewActiveNode)
-    const wasActive = overviewActiveRoots.has(root.id)
+  for (const rootId of checkOverviewRoots) {
+    const root = nextById[rootId]
+    const wasActive = overviewActiveRoots.has(rootId)
+    const stillActive = Boolean(
+      root &&
+      !root.archivedAt &&
+      isActivityOrigin(root) &&
+      subtreeHasMatch(nextById, byParent, rootId, isOverviewActiveNode),
+    )
     if (stillActive !== wasActive) {
-      overviewActiveRoots = new Set(prevIndex.overviewActiveRoots)
-      if (stillActive) overviewActiveRoots.add(root.id)
-      else overviewActiveRoots.delete(root.id)
+      if (overviewActiveRoots === prevIndex.overviewActiveRoots) {
+        overviewActiveRoots = new Set(prevIndex.overviewActiveRoots)
+      }
+      if (stillActive) overviewActiveRoots.add(rootId)
+      else overviewActiveRoots.delete(rootId)
     }
-    activeOverviewTree = undefined
+    if (wasActive || stillActive) activeOverviewTree = undefined
+  }
+
+  // Per-host per-harness total and running counts.
+  const harnessDeltas = new Map<string | null, Map<HarnessId, { total: number; running: number }>>()
+  let runningDeltaTouched = false
+  const addHarnessDelta = (
+    hostId: string | null,
+    harnessId: HarnessId,
+    dTotal: number,
+    dRunning: number,
+  ) => {
+    if (dTotal === 0 && dRunning === 0) return
+    if (dRunning !== 0) runningDeltaTouched = true
+    let hostMap = harnessDeltas.get(hostId)
+    if (!hostMap) harnessDeltas.set(hostId, (hostMap = new Map()))
+    let delta = hostMap.get(harnessId)
+    if (!delta) hostMap.set(harnessId, (delta = { total: 0, running: 0 }))
+    delta.total += dTotal
+    delta.running += dRunning
+  }
+  for (const { prev, next } of updated) {
+    const dRunning = (isRunningStatus(next.status) ? 1 : 0) - (isRunningStatus(prev.status) ? 1 : 0)
+    if (dRunning !== 0) addHarnessDelta(hostOfSession(next), harnessOf(next.agentId), 0, dRunning)
+  }
+  for (const next of added) {
+    addHarnessDelta(
+      hostOfSession(next),
+      harnessOf(next.agentId),
+      1,
+      isRunningStatus(next.status) ? 1 : 0,
+    )
+  }
+  for (const prev of removed) {
+    addHarnessDelta(
+      hostOfSession(prev),
+      harnessOf(prev.agentId),
+      -1,
+      isRunningStatus(prev.status) ? -1 : 0,
+    )
   }
 
   let localHarnessCounts = prevIndex.localHarnessCounts
   let harnessCountsByHost = prevIndex.harnessCountsByHost
   let harnessRunningKey = prevIndex.harnessRunningKey
-  const deltaRunning =
-    (isRunningStatus(next.status) ? 1 : 0) - (isRunningStatus(prev.status) ? 1 : 0)
-  if (deltaRunning !== 0) {
-    const harnessId = harnessOf(next.agentId)
-    const prevList = prevIndex.harnessCountsByHost.get(hostId) ?? EMPTY_HARNESS_COUNTS
-    const nextList = prevList.map((entry) =>
-      entry.harnessId === harnessId
-        ? internHarnessCount(harnessId, entry.total, Math.max(0, entry.running + deltaRunning))
-        : entry,
-    )
-    harnessCountsByHost = new Map(prevIndex.harnessCountsByHost)
-    harnessCountsByHost.set(hostId, nextList)
-    if (hostId === null) localHarnessCounts = nextList
-    harnessRunningKey = formatHarnessRunningKey(harnessCountsByHost)
+  if (harnessDeltas.size > 0) {
+    for (const [hostId, deltaMap] of harnessDeltas) {
+      let hasNonZero = false
+      for (const delta of deltaMap.values()) {
+        if (delta.total !== 0 || delta.running !== 0) {
+          hasNonZero = true
+          break
+        }
+      }
+      if (!hasNonZero) continue
+      const prevList = prevIndex.harnessCountsByHost.get(hostId) ?? EMPTY_HARNESS_COUNTS
+      const merged = new Map<HarnessId, { total: number; running: number }>()
+      for (const entry of prevList) {
+        merged.set(entry.harnessId, { total: entry.total, running: entry.running })
+      }
+      for (const [harnessId, delta] of deltaMap) {
+        const cur = merged.get(harnessId) ?? { total: 0, running: 0 }
+        const total = Math.max(0, cur.total + delta.total)
+        const running = Math.max(0, cur.running + delta.running)
+        if (total === 0) merged.delete(harnessId)
+        else merged.set(harnessId, { total, running })
+      }
+      if (harnessCountsByHost === prevIndex.harnessCountsByHost) {
+        harnessCountsByHost = new Map(prevIndex.harnessCountsByHost)
+      }
+      if (merged.size === 0) {
+        harnessCountsByHost.delete(hostId)
+        if (hostId === null) localHarnessCounts = EMPTY_HARNESS_COUNTS
+      } else {
+        const nextList = [...merged.entries()]
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([harnessId, { total, running }]) => internHarnessCount(harnessId, total, running))
+        harnessCountsByHost.set(hostId, nextList)
+        if (hostId === null) localHarnessCounts = nextList
+      }
+    }
+    if (runningDeltaTouched) {
+      harnessRunningKey = formatHarnessRunningKey(harnessCountsByHost)
+    }
   }
 
   return {
@@ -1131,24 +1887,24 @@ function updateIndexForUpsert(
     byOwner,
     byParent,
     scratchByHost,
-    hasListedScratchByHost: prevIndex.hasListedScratchByHost,
+    hasListedScratchByHost,
     pinnedRelated,
-    pinnedIds: prevIndex.pinnedIds,
+    pinnedIds,
     needsYouRelated,
-    needsYouIds: prevIndex.needsYouIds,
-    waitingSessions,
-    waitingSessionIds,
-    runningNowSessions,
-    runningNowIds,
+    needsYouIds,
+    waitingSessions: waitingResult.list,
+    waitingSessionIds: waitingResult.ids,
+    runningNowSessions: runningNowResult.list,
+    runningNowIds: runningNowResult.ids,
     activeBotSessionsByBot,
     activeBotSessionIds,
     botWorkRelated,
-    botWorkRelatedIds: prevIndex.botWorkRelatedIds,
+    botWorkRelatedIds,
     activityRoots,
     overviewActiveRoots,
     runningByHost,
     runningByHostKey,
-    activeBrowserIds: prevIndex.activeBrowserIds,
+    activeBrowserIds,
     remotePersisted,
     localHarnessCounts,
     harnessCountsByHost,
@@ -1168,153 +1924,168 @@ function updateIndexForUpsert(
   }
 }
 
-export const useSessionsStore = create<SessionsStore>()((set, get) => ({
-  byId: {},
-  regeneratingTitles: {},
-  loaded: false,
-  error: null,
-  setAll(summaries, hostId = null, options) {
-    // Cancel pending batched summaries for this host so stale events do not overwrite the refresh.
-    cancelPendingSummariesWhere((summary) => hostOfPath(summary.projectPath) === hostId)
-    const incoming: [string, SessionSummary][] = []
-    for (const summary of summaries) {
-      archivedLazyBridge?.notePresent(summary.id)
-      const pending = deleting.get(summary.id)
-      if (pending) {
-        pending.summary = summary
-        continue
-      }
-      incoming.push([summary.id, listed(summary)])
+interface PendingSetAllEntry {
+  summaries: SessionSummary[]
+  clearHydrated: boolean
+}
+
+const pendingSetAll = new Map<string | null, PendingSetAllEntry>()
+let pendingSetAllScheduled = false
+
+function collectProtectedOpenIds(
+  byId: Record<string, SessionSummary>,
+  openIds: ReadonlySet<string> | null | undefined,
+): Set<string> {
+  const protectedIds = new Set<string>()
+  if (!openIds || openIds.size === 0) return protectedIds
+  for (const openId of openIds) {
+    let cursor: SessionSummary | undefined = byId[openId]
+    while (cursor && !protectedIds.has(cursor.id)) {
+      protectedIds.add(cursor.id)
+      cursor = cursor.parentId ? byId[cursor.parentId] : undefined
     }
-    const openIds = options?.clearHydrated ? null : openSessionIdsReader?.()
+  }
+  return protectedIds
+}
+
+export const useSessionsStore = create<SessionsStore>()((set, get) => {
+  const flushPendingSetAll = () => {
+    if (pendingSetAll.size === 0) return
+    const entries = [...pendingSetAll.entries()]
+    pendingSetAll.clear()
+    pendingSetAllScheduled = false
+
+    const replacedHosts = new Set<string | null>()
+    const incomingById = new Map<string, SessionSummary>()
+    const openIds = openSessionIdsReader?.() ?? null
+    let includesLocal = false
+
+    for (const [hostId, entry] of entries) {
+      replacedHosts.add(hostId)
+      if (hostId === null) includesLocal = true
+      for (const summary of entry.summaries) {
+        archivedLazyBridge?.notePresent(summary.id)
+        const pending = deleting.get(summary.id)
+        if (pending) {
+          pending.summary = summary
+          continue
+        }
+        incomingById.set(summary.id, listed(summary))
+      }
+    }
+
     set((state) => {
       // Preserve archived sessions currently open in panes (plus their ancestor/family chain) so
       // host reconnects and refreshes do not blank out an open archived session view.
       let keepOpenIds: Set<string> | null = null
       if (openIds && openIds.size > 0) {
-        for (const id of openIds) {
-          const existing = state.byId[id]
-          if (!existing || hostOfPath(existing.projectPath) !== hostId) continue
-          if (!sessionArchived(state.byId, id)) continue
-          keepOpenIds ??= new Set<string>()
-          let cursor: SessionSummary | undefined = existing
-          while (cursor && !keepOpenIds.has(cursor.id)) {
-            keepOpenIds.add(cursor.id)
-            cursor = cursor.parentId ? state.byId[cursor.parentId] : undefined
-          }
-          for (const descendantId of collectSubtreeIds(state.byId, existing.id)) {
-            keepOpenIds.add(descendantId)
+        for (const [hostId, entry] of entries) {
+          if (entry.clearHydrated) continue
+          for (const id of openIds) {
+            const existing = state.byId[id]
+            if (!existing || hostOfPath(existing.projectPath) !== hostId) continue
+            if (!sessionArchived(state.byId, id)) continue
+            keepOpenIds ??= new Set<string>()
+            let cursor: SessionSummary | undefined = existing
+            while (cursor && !keepOpenIds.has(cursor.id)) {
+              keepOpenIds.add(cursor.id)
+              cursor = cursor.parentId ? state.byId[cursor.parentId] : undefined
+            }
+            for (const descendantId of collectSubtreeIds(state.byId, existing.id)) {
+              keepOpenIds.add(descendantId)
+            }
           }
         }
       }
+
+      const nextById: Record<string, SessionSummary> = {}
+      const updated: { prev: SessionSummary; next: SessionSummary }[] = []
+      const added: SessionSummary[] = []
+      const removed: SessionSummary[] = []
+
       // The list leaves out routine runs and task steps; ones already open stay for their view, and
       // their removal comes as a session.removed event.
-      const kept = (summary: SessionSummary) =>
-        hostOfPath(summary.projectPath) !== hostId ||
-        (hostId === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
-        (keepOpenIds !== null && keepOpenIds.has(summary.id))
-      return {
-        byId: {
-          ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
-          ...Object.fromEntries(incoming),
-        },
-        loaded: hostId === null ? true : state.loaded,
-        error: hostId === null ? null : state.error,
-      }
-    })
-  },
-  upsert(summary, options) {
-    get().upsertMany([summary], options)
-  },
-  upsertMany(summaries, options) {
-    if (summaries.length === 0) return
-    const hydrated = options?.hydrated === true
-    const eligible: SessionSummary[] = []
-    for (const summary of summaries) {
-      archivedLazyBridge?.notePresent(summary.id)
-      const pending = deleting.get(summary.id)
-      if (pending) {
-        pending.summary = summary
-        continue
-      }
-      eligible.push(summary)
-    }
-    if (eligible.length === 0) return
-    const openIds = hydrated ? null : openSessionIdsReader?.()
-    const toEvict: string[] = []
-    const statsHosts = new Set<string | null>()
-    set((state) => {
-      let byId: Record<string, SessionSummary> | null = null
-      let nextIndex: SessionIndex | null | undefined = sessionIndexes.get(state.byId)
-      for (const summary of eligible) {
-        const curById = byId ?? state.byId
-        const next = listed(summary)
-        const prev = curById[summary.id]
-        const summaryHost = hostOfSession(next)
-        const lazyHost = !hydrated && archivedLazyBridge?.hostSupportsLazy(summaryHost) === true
-        if (lazyHost && next.archivedAt !== null && !archiving.has(next.id)) {
-          statsHosts.add(summaryHost)
-          const isOpen = openIds?.has(next.id) === true
-          if (!prev && !isOpen) {
-            // Do not pollute `byId` with live updates for non-open archived sessions.
-            continue
-          }
-          if (!isOpen || (prev && !prev.archivedAt)) {
-            toEvict.push(next.id)
-          }
-        } else if (lazyHost && next.archivedAt === null && (!prev || prev.archivedAt !== null)) {
-          statsHosts.add(summaryHost)
-        }
-        if (prev && sameSummary(prev, next)) continue
-        byId ??= { ...state.byId }
-        byId[summary.id] = next
-        if (prev && nextIndex) {
-          nextIndex = updateIndexForUpsert(byId, nextIndex, prev, next)
+      for (const key in state.byId) {
+        if (!Object.hasOwn(state.byId, key)) continue
+        const summary = state.byId[key]!
+        const summaryHost = hostOfPath(summary.projectPath)
+        const keepExisting =
+          !replacedHosts.has(summaryHost) ||
+          (summaryHost === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
+          (keepOpenIds !== null && keepOpenIds.has(summary.id))
+        if (incomingById.has(summary.id)) continue
+        if (keepExisting) {
+          nextById[key] = summary
         } else {
-          nextIndex = null
+          removed.push(summary)
         }
       }
-      if (!byId) return state
-      if (nextIndex) sessionIndexes.set(byId, nextIndex)
-      return { byId }
+
+      for (const [id, summary] of incomingById) {
+        const prev = state.byId[id]
+        if (!prev) {
+          nextById[id] = summary
+          added.push(summary)
+        } else if (sameSummary(prev, summary)) {
+          nextById[id] = prev
+        } else {
+          nextById[id] = summary
+          updated.push({ prev, next: summary })
+        }
+      }
+
+      if (updated.length === 0 && added.length === 0 && removed.length === 0) {
+        if (!includesLocal || (state.loaded && state.error === null)) return state
+        return { loaded: true, error: null }
+      }
+
+      const prevIndex = sessionIndexes.get(state.byId)
+      if (prevIndex) {
+        const nextIndex = applyIndexChanges(state.byId, nextById, prevIndex, {
+          updated,
+          added,
+          removed,
+        })
+        if (nextIndex) sessionIndexes.set(nextById, nextIndex)
+      }
+
+      return {
+        byId: nextById,
+        loaded: includesLocal ? true : state.loaded,
+        error: includesLocal ? null : state.error,
+      }
     })
-    for (const id of toEvict) {
-      if (!archiving.has(id) && !openSessionIdsReader?.().has(id)) {
-        get().evictArchivedSubtree(id)
-      }
-    }
-    for (const hostId of statsHosts) {
-      archivedLazyBridge?.scheduleStatsRefresh(hostId)
-    }
-  },
-  evictArchivedSubtree(sessionId) {
+  }
+
+  const evictArchivedSubtrees = (sessionIds: readonly string[]) => {
+    if (sessionIds.length === 0) return
+    flushPendingSetAll()
     const current = get().byId
-    if (!(sessionId in current)) return
-    const openIds = openSessionIdsReader?.()
-    const protectedIds = new Set<string>()
-    if (openIds && openIds.size > 0) {
-      for (const openId of openIds) {
-        let cursor: SessionSummary | undefined = current[openId]
-        while (cursor && !protectedIds.has(cursor.id)) {
-          protectedIds.add(cursor.id)
-          cursor = cursor.parentId ? current[cursor.parentId] : undefined
-        }
+    const present = sessionIds.filter((id) => id in current)
+    if (present.length === 0) return
+    const protectedIds = collectProtectedOpenIds(current, openSessionIdsReader?.())
+    const evictSet = new Set<string>()
+    for (const sessionId of present) {
+      for (const id of collectSubtreeIds(current, sessionId)) {
+        if (!protectedIds.has(id)) evictSet.add(id)
       }
     }
-    const ids = collectSubtreeIds(current, sessionId).filter((id) => !protectedIds.has(id))
-    if (ids.length === 0) return
-    for (const id of ids) {
+    if (evictSet.size === 0) return
+    for (const id of evictSet) {
       const summary = current[id]
       if (summary) recordEvictedArchivedActivity(summary)
+      cancelPendingSummary(id)
     }
-    for (const id of ids) cancelPendingSummary(id)
     set((state) => {
       let byId: Record<string, SessionSummary> | null = null
       let regeneratingTitles: Record<string, true> | null = null
-      for (const id of ids) {
-        if (id in state.byId) {
+      const removed: SessionSummary[] = []
+      for (const id of evictSet) {
+        const prev = state.byId[id]
+        if (prev) {
           byId ??= { ...state.byId }
           delete byId[id]
+          removed.push(prev)
         }
         if (id in state.regeneratingTitles) {
           regeneratingTitles ??= { ...state.regeneratingTitles }
@@ -1322,157 +2093,445 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
         }
       }
       if (!byId && !regeneratingTitles) return state
+      if (byId) {
+        const prevIndex = sessionIndexes.get(state.byId)
+        if (prevIndex) {
+          const nextIndex = applyIndexChanges(state.byId, byId, prevIndex, {
+            updated: [],
+            added: [],
+            removed,
+          })
+          if (nextIndex) sessionIndexes.set(byId, nextIndex)
+        }
+      }
       return {
         ...(byId ? { byId } : {}),
         ...(regeneratingTitles ? { regeneratingTitles } : {}),
       }
     })
-  },
-  remove(sessionId) {
-    cancelPendingSummary(sessionId)
-    deleting.delete(sessionId)
-    set((state) => {
-      const hasSummary = sessionId in state.byId
-      const hasRegenerating = sessionId in state.regeneratingTitles
-      if (!hasSummary && !hasRegenerating) return state
-      const next: Partial<SessionsStore> = {}
-      if (hasSummary) {
-        const byId = { ...state.byId }
-        delete byId[sessionId]
-        next.byId = byId
-      }
-      if (hasRegenerating) {
-        const regeneratingTitles = { ...state.regeneratingTitles }
-        delete regeneratingTitles[sessionId]
-        next.regeneratingTitles = regeneratingTitles
-      }
-      return next
-    })
-  },
-  setRegeneratingTitle(sessionId, active) {
-    set((state) => {
-      const current = Boolean(state.regeneratingTitles[sessionId])
-      if (current === active) return state
-      const regeneratingTitles = { ...state.regeneratingTitles }
-      if (active) regeneratingTitles[sessionId] = true
-      else delete regeneratingTitles[sessionId]
-      return { regeneratingTitles }
-    })
-  },
-  async refresh() {
-    try {
-      if (archivedLazyBridge) {
-        await archivedLazyBridge.refreshLocal()
-        return
-      }
-      const summaries = await host('sessions.list', {})
-      useSessionsStore.getState().setAll(summaries)
-    } catch (error) {
-      set({ error: errorMessage(error) })
-      throw error
-    }
-  },
-  archiveNow(sessionId, leave = []) {
-    cancelPendingSummary(sessionId)
-    for (const id of leave) cancelPendingSummary(id)
-    const at = Date.now()
-    archiving.set(sessionId, at)
-    const targetParent = get().byId[sessionId]?.parentId ?? null
-    const parents = new Map<string, string>()
-    for (const id of leave) {
-      const parentId = get().byId[id]?.parentId
-      if (!parentId) continue
-      parents.set(id, parentId)
-      leaving.set(id, { at, parentId, targetParent, reported: parentId })
-    }
-    const mark = (from: number | null, to: number | null) =>
-      set((state) => {
-        const summary = state.byId[sessionId]
-        if (!summary || summary.archivedAt !== from) return state
-        return { byId: { ...state.byId, [sessionId]: { ...summary, archivedAt: to } } }
+  }
+
+  return {
+    byId: {},
+    regeneratingTitles: {},
+    loaded: false,
+    error: null,
+    setAll(summaries, hostId = null, options) {
+      // Cancel pending batched summaries for this host so stale events do not overwrite the refresh.
+      cancelPendingSummariesWhere((summary) => hostOfPath(summary.projectPath) === hostId)
+      const prevEntry = pendingSetAll.get(hostId)
+      pendingSetAll.set(hostId, {
+        summaries,
+        clearHydrated: Boolean(prevEntry?.clearHydrated || options?.clearHydrated),
       })
-    const reparent = (ids: readonly string[], back: boolean) =>
+      if (!pendingSetAllScheduled) {
+        pendingSetAllScheduled = true
+        queueMicrotask(flushPendingSetAll)
+      }
+    },
+    upsert(summary, options) {
+      get().upsertMany([summary], options)
+    },
+    upsertMany(summaries, options) {
+      if (summaries.length === 0) return
+      flushPendingSetAll()
+      const hydrated = options?.hydrated === true
+      const eligible: SessionSummary[] = []
+      for (const summary of summaries) {
+        archivedLazyBridge?.notePresent(summary.id)
+        const pending = deleting.get(summary.id)
+        if (pending) {
+          pending.summary = summary
+          continue
+        }
+        eligible.push(summary)
+      }
+      if (eligible.length === 0) return
+      const openIds = hydrated ? null : openSessionIdsReader?.()
+      const toEvict: string[] = []
+      const statsHosts = new Set<string | null>()
       set((state) => {
-        const byId = { ...state.byId }
-        for (const id of ids) {
-          const summary = byId[id]
-          const parentId = parents.get(id)
-          if (summary && parentId) {
-            byId[id] = { ...summary, parentId: back ? parentId : targetParent }
+        let byId: Record<string, SessionSummary> | null = null
+        const touchedIds = new Set<string>()
+        for (const summary of eligible) {
+          const curById = byId ?? state.byId
+          const next = listed(summary)
+          const prev = curById[summary.id]
+          const summaryHost = hostOfSession(next)
+          const lazyHost = !hydrated && archivedLazyBridge?.hostSupportsLazy(summaryHost) === true
+          if (lazyHost && next.archivedAt !== null && !archiving.has(next.id)) {
+            statsHosts.add(summaryHost)
+            const isOpen = openIds?.has(next.id) === true
+            if (!prev && !isOpen) {
+              // Do not pollute `byId` with live updates for non-open archived sessions.
+              continue
+            }
+            if (!isOpen || (prev && !prev.archivedAt)) {
+              toEvict.push(next.id)
+            }
+          } else if (lazyHost && next.archivedAt === null && (!prev || prev.archivedAt !== null)) {
+            statsHosts.add(summaryHost)
           }
+          if (prev && sameSummary(prev, next)) continue
+          byId ??= { ...state.byId }
+          byId[summary.id] = next
+          touchedIds.add(summary.id)
+        }
+        if (!byId || touchedIds.size === 0) return state
+        const updated: { prev: SessionSummary; next: SessionSummary }[] = []
+        const added: SessionSummary[] = []
+        for (const id of touchedIds) {
+          const orig = state.byId[id]
+          const final = byId[id]!
+          if (!orig) {
+            added.push(final)
+          } else if (sameSummary(orig, final)) {
+            byId[id] = orig
+          } else {
+            updated.push({ prev: orig, next: final })
+          }
+        }
+        if (updated.length === 0 && added.length === 0) return state
+        const prevIndex = sessionIndexes.get(state.byId)
+        if (prevIndex) {
+          const nextIndex = applyIndexChanges(state.byId, byId, prevIndex, {
+            updated,
+            added,
+            removed: [],
+          })
+          if (nextIndex) sessionIndexes.set(byId, nextIndex)
         }
         return { byId }
       })
-    mark(null, at)
-    reparent([...parents.keys()], false)
-    return (archived) => {
-      if (archiving.get(sessionId) !== at) return
-      archiving.delete(sessionId)
-      // A host from before archiving alone archives the whole tree, and says nothing of the
-      // sub-sessions, which go back under the session.
-      const back = [...parents.keys()].filter((id) => {
-        const left = leaving.get(id)
-        if (left?.at !== at) return false
-        leaving.delete(id)
-        return !archived || left.reported !== left.targetParent
-      })
-      if (!archived) mark(at, null)
-      reparent(back, true)
-      if (archived) {
-        const current = get().byId[sessionId]
-        const summaryHost = current ? hostOfSession(current) : null
-        if (current && archivedLazyBridge?.hostSupportsLazy(summaryHost)) {
-          if (!openSessionIdsReader?.().has(sessionId)) {
-            get().evictArchivedSubtree(sessionId)
-          }
-          archivedLazyBridge.scheduleStatsRefresh(summaryHost)
-        }
+      if (toEvict.length > 0) {
+        const liveOpenIds = openSessionIdsReader?.()
+        const evictable = toEvict.filter((id) => !archiving.has(id) && !liveOpenIds?.has(id))
+        if (evictable.length > 0) evictArchivedSubtrees(evictable)
       }
-    }
-  },
-  deleteNow(sessionId) {
-    const current = get().byId
-    const ids = collectSubtreeIds(current, sessionId)
-    for (const id of ids) cancelPendingSummary(id)
-    if (ids.length === 0) return () => {}
-    const token = Symbol('deleteNow')
-    for (const id of ids) {
-      const summary = current[id]
-      if (summary) deleting.set(id, { token, summary })
-    }
-    set((state) => {
-      const byId = { ...state.byId }
-      let changed = false
-      for (const id of ids) {
-        if (id in byId) {
-          delete byId[id]
-          changed = true
-        }
+      for (const hostId of statsHosts) {
+        archivedLazyBridge?.scheduleStatsRefresh(hostId)
       }
-      return changed ? { byId } : state
-    })
-    return (deleted) => {
-      const restored: SessionSummary[] = []
-      for (const id of ids) {
-        const entry = deleting.get(id)
-        if (entry?.token !== token) continue
-        deleting.delete(id)
-        if (!deleted) restored.push(entry.summary)
-      }
-      if (restored.length === 0) return
+    },
+    evictArchivedSubtree(sessionId) {
+      evictArchivedSubtrees([sessionId])
+    },
+    remove(sessionId) {
+      flushPendingSetAll()
+      cancelPendingSummary(sessionId)
+      deleting.delete(sessionId)
       set((state) => {
-        const byId = { ...state.byId }
-        let changed = false
-        for (const summary of restored) {
-          if (summary.id in byId) continue
-          byId[summary.id] = listed(summary)
-          changed = true
+        const prev = state.byId[sessionId]
+        const hasRegenerating = sessionId in state.regeneratingTitles
+        if (!prev && !hasRegenerating) return state
+        const next: Partial<SessionsStore> = {}
+        if (prev) {
+          const byId = { ...state.byId }
+          delete byId[sessionId]
+          const prevIndex = sessionIndexes.get(state.byId)
+          if (prevIndex) {
+            const nextIndex = applyIndexChanges(state.byId, byId, prevIndex, {
+              updated: [],
+              added: [],
+              removed: [prev],
+            })
+            if (nextIndex) sessionIndexes.set(byId, nextIndex)
+          }
+          next.byId = byId
         }
-        return changed ? { byId } : state
+        if (hasRegenerating) {
+          const regeneratingTitles = { ...state.regeneratingTitles }
+          delete regeneratingTitles[sessionId]
+          next.regeneratingTitles = regeneratingTitles
+        }
+        return next
       })
-    }
-  },
-}))
+    },
+    setRegeneratingTitle(sessionId, active) {
+      set((state) => {
+        const current = Boolean(state.regeneratingTitles[sessionId])
+        if (current === active) return state
+        const regeneratingTitles = { ...state.regeneratingTitles }
+        if (active) regeneratingTitles[sessionId] = true
+        else delete regeneratingTitles[sessionId]
+        return { regeneratingTitles }
+      })
+    },
+    async refresh() {
+      try {
+        if (archivedLazyBridge) {
+          await archivedLazyBridge.refreshLocal()
+          return
+        }
+        const summaries = await host('sessions.list', {})
+        useSessionsStore.getState().setAll(summaries)
+      } catch (error) {
+        set({ error: errorMessage(error) })
+        throw error
+      }
+    },
+    archiveNow(sessionId, leave = []) {
+      const settle = get().archiveMany([{ sessionId, leaving: leave }])
+      return (archived) => settle([{ sessionId, archived }])
+    },
+    archiveMany(entries) {
+      if (entries.length === 0) return () => {}
+      flushPendingSetAll()
+      const at = Date.now()
+      const snapshot = get().byId
+      const records = new Map<
+        string,
+        { targetParent: string | null; parents: Map<string, string> }
+      >()
+
+      for (const entry of entries) {
+        const { sessionId, leaving: leave = [] } = entry
+        cancelPendingSummary(sessionId)
+        for (const id of leave) cancelPendingSummary(id)
+        archiving.set(sessionId, at)
+        const targetParent = snapshot[sessionId]?.parentId ?? null
+        const parents = new Map<string, string>()
+        for (const id of leave) {
+          const parentId = snapshot[id]?.parentId
+          if (!parentId) continue
+          parents.set(id, parentId)
+          leaving.set(id, { at, parentId, targetParent, reported: parentId })
+        }
+        records.set(sessionId, { targetParent, parents })
+      }
+
+      // Apply all optimistic archive marks and reparents in one commit.
+      set((state) => {
+        let byId: Record<string, SessionSummary> | null = null
+        const touchedIds = new Set<string>()
+        for (const [sessionId, record] of records) {
+          const curById = byId ?? state.byId
+          const summary = curById[sessionId]
+          if (summary && summary.archivedAt === null) {
+            byId ??= { ...state.byId }
+            byId[sessionId] = { ...summary, archivedAt: at }
+            touchedIds.add(sessionId)
+          }
+          for (const [id, parentId] of record.parents) {
+            const child = (byId ?? state.byId)[id]
+            if (child && parentId && child.parentId !== record.targetParent) {
+              byId ??= { ...state.byId }
+              byId[id] = { ...child, parentId: record.targetParent }
+              touchedIds.add(id)
+            }
+          }
+        }
+        if (!byId || touchedIds.size === 0) return state
+        const updated: { prev: SessionSummary; next: SessionSummary }[] = []
+        for (const id of touchedIds) {
+          const orig = state.byId[id]
+          const final = byId[id]
+          if (orig && final && orig !== final) updated.push({ prev: orig, next: final })
+        }
+        if (updated.length === 0) return state
+        const prevIndex = sessionIndexes.get(state.byId)
+        if (prevIndex) {
+          const nextIndex = applyIndexChanges(state.byId, byId, prevIndex, {
+            updated,
+            added: [],
+            removed: [],
+          })
+          if (nextIndex) sessionIndexes.set(byId, nextIndex)
+        }
+        return { byId }
+      })
+
+      return (results) => {
+        if (results.length === 0) return
+        flushPendingSetAll()
+        const rollbackIds = new Set<string>()
+        const reparentBack = new Map<string, string>()
+        const succeededIds: string[] = []
+
+        for (const { sessionId, archived } of results) {
+          const record = records.get(sessionId)
+          if (!record || archiving.get(sessionId) !== at) continue
+          archiving.delete(sessionId)
+          // A host from before archiving alone archives the whole tree, and says nothing of the
+          // sub-sessions, which go back under the session.
+          for (const [id, parentId] of record.parents) {
+            const left = leaving.get(id)
+            if (left?.at !== at) continue
+            leaving.delete(id)
+            if (!archived || left.reported !== left.targetParent) {
+              reparentBack.set(id, parentId)
+            }
+          }
+          if (!archived) rollbackIds.add(sessionId)
+          else succeededIds.push(sessionId)
+        }
+
+        const current = get().byId
+        const openIds = openSessionIdsReader?.()
+        const statsHosts = new Set<string | null>()
+        const lazyEvictRoots: string[] = []
+        for (const sessionId of succeededIds) {
+          const summary = current[sessionId]
+          const summaryHost = summary ? hostOfSession(summary) : null
+          if (summary && archivedLazyBridge?.hostSupportsLazy(summaryHost)) {
+            statsHosts.add(summaryHost)
+            if (!openIds?.has(sessionId)) lazyEvictRoots.push(sessionId)
+          }
+        }
+
+        const evictSet = new Set<string>()
+        if (lazyEvictRoots.length > 0) {
+          const protectedIds = collectProtectedOpenIds(current, openIds)
+          for (const sessionId of lazyEvictRoots) {
+            for (const id of collectSubtreeIds(current, sessionId)) {
+              if (!protectedIds.has(id)) evictSet.add(id)
+            }
+          }
+          for (const id of evictSet) {
+            const summary = current[id]
+            if (summary) recordEvictedArchivedActivity(summary)
+            cancelPendingSummary(id)
+          }
+        }
+
+        if (rollbackIds.size > 0 || reparentBack.size > 0 || evictSet.size > 0) {
+          set((state) => {
+            let byId: Record<string, SessionSummary> | null = null
+            let regeneratingTitles: Record<string, true> | null = null
+            const touchedUpdated = new Set<string>()
+            const removed: SessionSummary[] = []
+
+            for (const id of rollbackIds) {
+              const summary = (byId ?? state.byId)[id]
+              if (summary && summary.archivedAt === at) {
+                byId ??= { ...state.byId }
+                byId[id] = { ...summary, archivedAt: null }
+                touchedUpdated.add(id)
+              }
+            }
+            for (const [id, parentId] of reparentBack) {
+              const summary = (byId ?? state.byId)[id]
+              if (summary && summary.parentId !== parentId) {
+                byId ??= { ...state.byId }
+                byId[id] = { ...summary, parentId }
+                touchedUpdated.add(id)
+              }
+            }
+            for (const id of evictSet) {
+              const orig = state.byId[id]
+              if (orig) {
+                byId ??= { ...state.byId }
+                delete byId[id]
+                touchedUpdated.delete(id)
+                removed.push(orig)
+              }
+              if (id in state.regeneratingTitles) {
+                regeneratingTitles ??= { ...state.regeneratingTitles }
+                delete regeneratingTitles[id]
+              }
+            }
+            if (!byId && !regeneratingTitles) return state
+            if (byId) {
+              const updated: { prev: SessionSummary; next: SessionSummary }[] = []
+              for (const id of touchedUpdated) {
+                const orig = state.byId[id]
+                const final = byId[id]
+                if (orig && final && orig !== final) updated.push({ prev: orig, next: final })
+              }
+              if (updated.length === 0 && removed.length === 0) {
+                return regeneratingTitles ? { regeneratingTitles } : state
+              }
+              const prevIndex = sessionIndexes.get(state.byId)
+              if (prevIndex) {
+                const nextIndex = applyIndexChanges(state.byId, byId, prevIndex, {
+                  updated,
+                  added: [],
+                  removed,
+                })
+                if (nextIndex) sessionIndexes.set(byId, nextIndex)
+              }
+            }
+            return {
+              ...(byId ? { byId } : {}),
+              ...(regeneratingTitles ? { regeneratingTitles } : {}),
+            }
+          })
+        }
+
+        for (const hostId of statsHosts) {
+          archivedLazyBridge?.scheduleStatsRefresh(hostId)
+        }
+      }
+    },
+    deleteNow(sessionId) {
+      flushPendingSetAll()
+      const current = get().byId
+      const ids = collectSubtreeIds(current, sessionId)
+      for (const id of ids) cancelPendingSummary(id)
+      if (ids.length === 0) return () => {}
+      const token = Symbol('deleteNow')
+      for (const id of ids) {
+        const summary = current[id]
+        if (summary) deleting.set(id, { token, summary })
+      }
+      set((state) => {
+        let byId: Record<string, SessionSummary> | null = null
+        const removed: SessionSummary[] = []
+        for (const id of ids) {
+          const prev = state.byId[id]
+          if (prev) {
+            byId ??= { ...state.byId }
+            delete byId[id]
+            removed.push(prev)
+          }
+        }
+        if (!byId) return state
+        const prevIndex = sessionIndexes.get(state.byId)
+        if (prevIndex) {
+          const nextIndex = applyIndexChanges(state.byId, byId, prevIndex, {
+            updated: [],
+            added: [],
+            removed,
+          })
+          if (nextIndex) sessionIndexes.set(byId, nextIndex)
+        }
+        return { byId }
+      })
+      return (deleted) => {
+        const restored: SessionSummary[] = []
+        for (const id of ids) {
+          const entry = deleting.get(id)
+          if (entry?.token !== token) continue
+          deleting.delete(id)
+          if (!deleted) restored.push(entry.summary)
+        }
+        if (restored.length === 0) return
+        flushPendingSetAll()
+        set((state) => {
+          let byId: Record<string, SessionSummary> | null = null
+          const added: SessionSummary[] = []
+          for (const summary of restored) {
+            if (summary.id in (byId ?? state.byId)) continue
+            const next = listed(summary)
+            byId ??= { ...state.byId }
+            byId[summary.id] = next
+            added.push(next)
+          }
+          if (!byId) return state
+          const prevIndex = sessionIndexes.get(state.byId)
+          if (prevIndex) {
+            const nextIndex = applyIndexChanges(state.byId, byId, prevIndex, {
+              updated: [],
+              added,
+              removed: [],
+            })
+            if (nextIndex) sessionIndexes.set(byId, nextIndex)
+          }
+          return { byId }
+        })
+      }
+    },
+  }
+})
 
 registerSummaryFrameHandlers(
   (summaries) => useSessionsStore.getState().upsertMany(summaries),
@@ -1507,11 +2566,42 @@ export async function markSessionUnread(sessionId: string, unread: boolean): Pro
   }
 }
 
-/** Marks multiple sessions as read in parallel, settling each host update independently. */
+/** Marks multiple sessions as read in parallel, committing optimistic updates and rollbacks in batches. */
 export async function markSessionsRead(sessionIds: readonly string[]): Promise<void> {
   const unique = [...new Set(sessionIds)]
   if (unique.length === 0) return
-  await Promise.allSettled(unique.map((sessionId) => markSessionUnread(sessionId, false)))
+  for (const sessionId of unique) cancelPendingSummary(sessionId)
+  const { byId } = useSessionsStore.getState()
+  const optimisticUpdates: SessionSummary[] = []
+  const optimisticPrev = new Map<string, SessionSummary['attention']>()
+  for (const sessionId of unique) {
+    const prev = byId[sessionId]
+    if (prev && prev.attention === 'unread') {
+      optimisticPrev.set(sessionId, prev.attention)
+      optimisticUpdates.push({ ...prev, attention: 'none' })
+    }
+  }
+  if (optimisticUpdates.length > 0) {
+    useSessionsStore.getState().upsertMany(optimisticUpdates)
+  }
+  const results = await Promise.allSettled(
+    unique.map((sessionId) => host('sessions.markUnread', { sessionId, unread: false })),
+  )
+  const rollbacks: SessionSummary[] = []
+  const latestById = useSessionsStore.getState().byId
+  results.forEach((result, index) => {
+    if (result.status !== 'rejected') return
+    const sessionId = unique[index]!
+    const prevAttention = optimisticPrev.get(sessionId)
+    if (!prevAttention) return
+    const current = latestById[sessionId]
+    if (current && current.attention === 'none') {
+      rollbacks.push({ ...current, attention: prevAttention })
+    }
+  })
+  if (rollbacks.length > 0) {
+    useSessionsStore.getState().upsertMany(rollbacks)
+  }
 }
 
 /**
@@ -1541,11 +2631,44 @@ export async function dismissInterruptedSession(sessionId: string): Promise<void
   }
 }
 
-/** Dismisses multiple interrupted sessions in parallel, settling each host update independently. */
+/** Dismisses multiple interrupted sessions in parallel, committing optimistic updates and rollbacks in batches. */
 export async function dismissInterruptedSessions(sessionIds: readonly string[]): Promise<void> {
   const unique = [...new Set(sessionIds)]
   if (unique.length === 0) return
-  await Promise.allSettled(unique.map((sessionId) => dismissInterruptedSession(sessionId)))
+  for (const sessionId of unique) cancelPendingSummary(sessionId)
+  const { byId } = useSessionsStore.getState()
+  const optimisticUpdates: SessionSummary[] = []
+  const optimisticInterrupted = new Map<string, NonNullable<SessionSummary['interrupted']>>()
+  for (const sessionId of unique) {
+    const prev = byId[sessionId]
+    if (prev?.interrupted) {
+      optimisticInterrupted.set(sessionId, prev.interrupted)
+      const next = { ...prev }
+      delete next.interrupted
+      optimisticUpdates.push(next)
+    }
+  }
+  if (optimisticUpdates.length > 0) {
+    useSessionsStore.getState().upsertMany(optimisticUpdates)
+  }
+  const results = await Promise.allSettled(
+    unique.map((sessionId) => host('sessions.dismissInterrupted', { sessionId })),
+  )
+  const rollbacks: SessionSummary[] = []
+  const latestById = useSessionsStore.getState().byId
+  results.forEach((result, index) => {
+    if (result.status !== 'rejected') return
+    const sessionId = unique[index]!
+    const prevInterrupted = optimisticInterrupted.get(sessionId)
+    if (!prevInterrupted) return
+    const current = latestById[sessionId]
+    if (current && !current.interrupted) {
+      rollbacks.push({ ...current, interrupted: prevInterrupted })
+    }
+  })
+  if (rollbacks.length > 0) {
+    useSessionsStore.getState().upsertMany(rollbacks)
+  }
 }
 
 /** Explicitly resumes an interrupted session on its owning host via a one-click user action. */
@@ -1900,8 +3023,16 @@ export function listedSubSessions(
 
 /** Archived itself, or under a session that is. A missing parent is not treated as archived. */
 export function sessionArchived(byId: Record<string, SessionSummary>, sessionId: string): boolean {
-  const seen = new Set<string>()
   let current: SessionSummary | undefined = byId[sessionId]
+  if (!current) return false
+  if (current.archivedAt) return true
+  if (!current.parentId) return false
+  current = byId[current.parentId]
+  if (!current) return false
+  if (current.archivedAt) return true
+  if (!current.parentId || !byId[current.parentId]) return false
+  const seen = new Set<string>([sessionId, current.id])
+  current = byId[current.parentId]
   while (current && !seen.has(current.id)) {
     if (current.archivedAt) return true
     seen.add(current.id)

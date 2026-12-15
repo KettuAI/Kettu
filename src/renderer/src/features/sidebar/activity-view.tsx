@@ -15,7 +15,7 @@ import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@share
 import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
-import { archiveSession, unarchiveSession } from '@renderer/app/actions'
+import { archiveMany, unarchiveSession } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
@@ -208,11 +208,12 @@ export function ActivityView() {
     if (archivingCompleted || archivableCompleted.total === 0) return
     const { sessionIds, taskIds, total } = archivableCompleted
     setArchivingCompleted(true)
-    void Promise.allSettled([
-      ...sessionIds.map((id) => archiveSession(id, true)),
-      ...taskIds.map((id) => setTaskArchived(id, true)),
+    void Promise.all([
+      archiveMany(sessionIds, true),
+      Promise.allSettled(taskIds.map((id) => setTaskArchived(id, true))),
     ])
-      .then((results) => {
+      .then(([sessionResults, taskResults]) => {
+        const results = [...sessionResults, ...taskResults]
         const doneSessions: string[] = []
         const doneTasks: string[] = []
         let firstError: string | null = null
