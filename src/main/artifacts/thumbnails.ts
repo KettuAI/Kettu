@@ -19,6 +19,7 @@ import type { ArtifactContentResult } from '@shared/host-control'
 import { t } from '../i18n'
 import { createLogger } from '../log'
 import { encodeNativeImageToPng } from '../browser/png-encoder'
+import { limitBroadcasts } from '../events'
 import { restrictPermissions } from '../permissions'
 import { filterArtifactRequests, frameArtifact, mayNavigate } from './guards'
 import { artifactHost } from './origins'
@@ -500,6 +501,7 @@ export class Thumbnails {
     })
     try {
       const contents = window.webContents
+      limitBroadcasts(contents, [])
       guardThumbnail(contents)
       // A page that has not loaded in time is captured with what it painted by then.
       const loaded = await Promise.race([

@@ -36,6 +36,19 @@ export const ISLAND_HOST_METHODS = [
 
 export type IslandHostMethod = (typeof ISLAND_HOST_METHODS)[number]
 
+/** The agent host's events the island bridge consumes; all other broadcasts stay on the host. */
+export const ISLAND_HOST_EVENTS = [
+  'session.summary',
+  'session.removed',
+  'agent.status',
+  'agent.removed',
+  'agent.options',
+  'task.changed',
+  'task.removed',
+  'bot.changed',
+  'bot.removed',
+] as const satisfies readonly HostEvent['type'][]
+
 /** A failed request's message: a port's error object, or an Error. */
 export function errorText(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'message' in error) {
@@ -180,7 +193,7 @@ export class HostFeed {
     const generation = ++this.generation
     const { request } = this.deps
     const [sessions, agents, options, tasks, botList] = await Promise.all([
-      request('sessions.list', {}),
+      request('sessions.list', { excludeArchived: true }),
       request('agents.list', undefined),
       request('agents.options', undefined),
       // A host from before tasks has none to name.

@@ -43,6 +43,7 @@ import {
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
+import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
 import { createLogger } from '../log'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
@@ -3715,6 +3716,7 @@ export class BrowserViews {
           webPreferences: DEVTOOLS_WEB_PREFERENCES,
         })
     if (!popup || (typeof popup.isDestroyed === 'function' && popup.isDestroyed())) return null
+    if (popup.webContents) limitBroadcasts(popup.webContents, [])
     if (typeof popup.on === 'function') {
       popup.on('resize', () => {
         if (tab.devtoolsWindow === popup && tab.devtoolsView) {

@@ -88,6 +88,7 @@ import agentHostPath from '../agent-host/index?modulePath'
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
+import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
 import usageWorkerPath from '../agent-host/usage/worker?modulePath'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
@@ -168,6 +169,8 @@ export interface AgentHostDeps {
   settings(): HostSettings
   /** The only events a page's port takes, as the menu bar panel's; undefined for every event. */
   portEvents?(webContents: WebContents): readonly string[] | undefined
+  /** Whether a consumer (remote access) currently reads `host:live-activity` snapshots. */
+  liveActivityEnabled?(): boolean
   /** The Marketplace's key store, values and OAuth sign-ins, which follows init at each start. */
   marketKeys(): MarketKeysPush
   /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
@@ -563,13 +566,18 @@ export class AgentHost {
   private hostBridgeEventsNeeded = false
   /** 各桌面窗口当前的补丁节拍，agent-host 重启后自动重放。 */
   private readonly windowPaces = new Map<number, number>()
+  private liveActivityEnabled: boolean
 
   constructor(private readonly deps: AgentHostDeps) {
+    this.liveActivityEnabled = deps.liveActivityEnabled?.() ?? true
     this.host = new UtilityHost<MainToHost, HostToMain>({
       label: 'agent-host',
       channel: 'agent-host',
       modulePath: agentHostPath,
       serviceName: 'Kettu Agent Host',
+      env: {
+        UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16',
+      },
       initMessage: () => ({
         type: 'host:init',
         userDataPath: app.getPath('userData'),
@@ -582,6 +590,7 @@ export class AgentHost {
           : join(app.getAppPath(), 'tools/fake-agent/main.ts'),
         threadWorkerPath,
         usageWorkerPath,
+        agyWorkerPath,
         // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
         clineHostPath,
@@ -595,6 +604,7 @@ export class AgentHost {
         canResolveSystemProxy: deps.resolveSystemProxy !== undefined,
         hasMainBrowser: true,
         isDesktopApp: true,
+        liveActivityEnabled: this.liveActivityEnabled,
       }),
       startMessages: () => {
         const onBattery = deps.onBattery?.() ?? null
@@ -684,14 +694,24 @@ export class AgentHost {
     return null
   }
 
+  /** Tells the agent host whether live activity snapshots are consumed by remote access. */
+  setLiveActivityEnabled(enabled: boolean): void {
+    if (enabled === this.liveActivityEnabled) return
+    this.liveActivityEnabled = enabled
+    this.host.post({ type: 'host:live-activity-enabled', enabled })
+  }
+
   /**
    * A port of main's own, served as a window's, for the notch island; null while the host is not
    * running. Main calls only the island's methods on it.
    */
-  connectMain(): MessagePortMain | null {
+  connectMain(events?: readonly string[]): MessagePortMain | null {
     if (this.host.state !== 'ready') return null
     const { port1, port2 } = new MessageChannelMain()
-    if (this.host.post({ type: 'host:connect', windowId: -1 }, [port1])) return port2
+    const message: MainToHost = events
+      ? { type: 'host:connect', windowId: -1, events }
+      : { type: 'host:connect', windowId: -1 }
+    if (this.host.post(message, [port1])) return port2
     port1.close()
     port2.close()
     return null

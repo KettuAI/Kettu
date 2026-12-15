@@ -2,6 +2,7 @@
 // size, printed by Chromium in a hidden window of the thumbnails' session.
 
 import { BrowserWindow, type Session, type WebContents } from 'electron'
+import { limitBroadcasts } from '../events'
 import { t } from '../i18n'
 import { createLogger } from '../log'
 
@@ -70,6 +71,7 @@ async function withPrintView<T>(
   })
   try {
     const contents = window.webContents
+    limitBroadcasts(contents, [])
     contents.setAudioMuted(true)
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     contents.on('will-navigate', (event) => event.preventDefault())

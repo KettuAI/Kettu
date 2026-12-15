@@ -590,6 +590,7 @@ export class IslandSnapshotWriter {
   private timer: ReturnType<typeof setTimeout> | null = null
   private writing: Promise<void> | null = null
   private pending: { snapshot: IslandSnapshot; key: string } | null = null
+  private pendingBuilder: (() => IslandSnapshot | null) | null = null
   private inFlightKey: string | null = null
   private lastWrittenKey: string | null = null
   private tempSeq = 0
@@ -604,6 +605,7 @@ export class IslandSnapshotWriter {
   /** Queues a snapshot for throttled atomic persistence, ignoring semantically identical payloads. */
   publish(snapshot: IslandSnapshot): void {
     if (this.disposed) return
+    this.pendingBuilder = null
     const key = semanticSnapshotKey(snapshot)
     const effectiveKey = this.inFlightKey ?? this.lastWrittenKey
     if (key === effectiveKey) {
@@ -618,14 +620,27 @@ export class IslandSnapshotWriter {
     }
   }
 
+  /**
+   * Schedules a lazy snapshot build on the trailing edge of the throttle window so bursts of
+   * session events do not rebuild or serialize the snapshot until it is ready to write.
+   */
+  schedule(build: () => IslandSnapshot | null): void {
+    if (this.disposed) return
+    this.pending = null
+    this.pendingBuilder = build
+    if (!this.timer && !this.writing) {
+      this.scheduleDrain()
+    }
+  }
+
   /** Immediately flushes any pending snapshot write and waits for active writes to complete. */
   async flush(): Promise<void> {
     this.clearTimer()
-    while (this.writing || (!this.disposed && this.pending)) {
+    while (this.writing || (!this.disposed && (this.pending || this.pendingBuilder))) {
       if (this.writing) {
         await this.writing
       }
-      if (!this.disposed && this.pending && !this.writing) {
+      if (!this.disposed && (this.pending || this.pendingBuilder) && !this.writing) {
         this.clearTimer()
         this.startDrain()
       }
@@ -641,6 +656,7 @@ export class IslandSnapshotWriter {
     this.disposed = true
     this.clearTimer()
     this.pending = null
+    this.pendingBuilder = null
     if (!offlineSnapshot) return
     const key = semanticSnapshotKey(offlineSnapshot)
     try {
@@ -667,9 +683,16 @@ export class IslandSnapshotWriter {
   }
 
   private startDrain(): void {
-    if (this.disposed || this.writing || !this.pending) return
-    const next = this.pending
+    if (this.disposed || this.writing) return
+    let next = this.pending
     this.pending = null
+    if (!next && this.pendingBuilder) {
+      const build = this.pendingBuilder
+      this.pendingBuilder = null
+      const snapshot = build()
+      if (snapshot) next = { snapshot, key: semanticSnapshotKey(snapshot) }
+    }
+    if (!next) return
     if (next.key === this.lastWrittenKey) return
     this.inFlightKey = next.key
     const payload = `${JSON.stringify(next.snapshot, null, 2)}\n`
@@ -687,7 +710,7 @@ export class IslandSnapshotWriter {
       .finally(() => {
         this.inFlightKey = null
         this.writing = null
-        if (!this.disposed && this.pending && !this.timer) {
+        if (!this.disposed && (this.pending || this.pendingBuilder) && !this.timer) {
           this.scheduleDrain()
         }
       })

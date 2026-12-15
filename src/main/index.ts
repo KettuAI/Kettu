@@ -90,7 +90,13 @@ import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
-import { APP_USER_MODEL_ID, applyAppIcon, applyThemeAppIcon, initAppIcon } from './app-icon'
+import {
+  APP_USER_MODEL_ID,
+  applyAppIcon,
+  applyThemeAppIcon,
+  initAppIcon,
+  syncAppIconShortcuts,
+} from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
@@ -134,6 +140,7 @@ import {
 import type { PortChannel } from '@shared/port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
+import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
@@ -421,7 +428,7 @@ async function start(): Promise<void> {
   const localeOf = (file: SettingsFile): Locale =>
     resolveLocale(file.general.language, systemLocale)
   setLocale(localeOf(settings.get()))
-  applyAppIcon(settings.get().appearance.appIcon)
+  applyAppIcon(settings.get().appearance.appIcon, { deferShortcutSync: true })
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
   applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
@@ -1089,7 +1096,7 @@ async function start(): Promise<void> {
         resolveBinary: () => nativePlugins.getInstalledBinaryPath(DYNAMIC_ISLAND_PLUGIN_ID),
       }),
     connectLocal: (onEvent, onClose) => {
-      const port = agentHost.connectMain()
+      const port = agentHost.connectMain(ISLAND_HOST_EVENTS)
       if (!port) return null
       const client = new IslandHostPort(port, onEvent, onClose)
       return {
@@ -1334,6 +1341,7 @@ async function start(): Promise<void> {
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
+    liveActivityEnabled: () => settings.get().remote.enabled,
     colorMode,
     marketKeys: () => marketKeys.contentsForHost(),
     sshVault: () => sshVault.snapshot(),
@@ -3047,6 +3055,7 @@ async function start(): Promise<void> {
       remoteHost.userForwardsChanged()
       remoteHost.inboxChanged()
       relayToken.update()
+      agentHost.setLiveActivityEnabled(next.remote.enabled)
       void remoteHost.setEnabled(next.remote.enabled)
       idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
       remoteHost.setHostName(hostName())
@@ -3450,6 +3459,7 @@ async function start(): Promise<void> {
   const window = createMainWindow(start)
   window.once('show', () => {
     updater.start()
+    setImmediate(() => syncAppIconShortcuts())
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true

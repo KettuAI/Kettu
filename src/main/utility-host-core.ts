@@ -92,6 +92,8 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   serviceName: string
   /** Optional Node/V8 arguments passed to `utilityProcess.fork` (e.g. heap ceiling). */
   execArgv?: string[]
+  /** Optional extra environment variables merged into the forked process environment. */
+  env?: Record<string, string | undefined>
   /**
    * Optional idle auto-shutdown timeout in ms. When set, the process cleanly exits once this
    * duration elapses with zero connected page clients and `isIdle()` returning true, then
@@ -414,7 +416,12 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       child = this.runtime.fork(this.config.modulePath, [], {
         serviceName: this.config.serviceName,
         stdio: 'pipe',
-        env: { ...process.env, ...logEnvironment(), ...this.runtime.inspectEnv() },
+        env: {
+          ...process.env,
+          ...this.config.env,
+          ...logEnvironment(),
+          ...this.runtime.inspectEnv(),
+        },
         ...(this.config.execArgv?.length ? { execArgv: this.config.execArgv } : {}),
       })
     } catch (error) {

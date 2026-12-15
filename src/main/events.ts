@@ -1,6 +1,11 @@
 import { BrowserWindow, type WebContents } from 'electron'
 import type { AppCommand, IpcEventChannel, IpcEventContract } from '@shared/ipc'
-import { showMainWindow } from './window'
+import {
+  isDevToolsWindow,
+  isHiddenBrowserHostWindow,
+  isOverlayWindow,
+  showMainWindow,
+} from './window'
 
 export function sendEvent<C extends IpcEventChannel>(
   webContents: WebContents,
@@ -27,6 +32,9 @@ export function broadcast<C extends IpcEventChannel>(
   payload: IpcEventContract[C],
 ): void {
   for (const window of BrowserWindow.getAllWindows()) {
+    if (isOverlayWindow(window) || isHiddenBrowserHostWindow(window) || isDevToolsWindow(window)) {
+      continue
+    }
     if (limited.get(window.webContents)?.has(channel) === false) continue
     sendEvent(window.webContents, channel, payload)
   }
