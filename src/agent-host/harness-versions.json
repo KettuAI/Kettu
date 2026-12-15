@@ -2,15 +2,6 @@
   "registry": {
     "agents": [
       {
-        "id": "agoragentic-acp",
-        "version": "1.3.0",
-        "distribution": {
-          "npx": {
-            "package": "agoragentic-mcp@1.3.0"
-          }
-        }
-      },
-      {
         "id": "amp-acp",
         "version": "0.13.0",
         "distribution": {

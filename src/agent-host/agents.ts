@@ -228,6 +228,7 @@ import {
   type ClaudeConfigSnapshot,
 } from './claude/config-fingerprint'
 import { allowsBypassPermissions } from './claude/config'
+import { claudeUpdateChannel, type ClaudeUpdateChannel } from './agents/claude-code'
 import {
   readClaudeDefaultMode,
   readClaudeSettings,
@@ -682,6 +683,8 @@ class Harness {
   latest: AgentUpdate | null = null
   /** The newest version of the user's own CLI on npm, from the same check. */
   cliLatest: string | null = null
+  /** The configured release channel used when checking/updating the user's CLI (e.g. Claude Code `stable`). */
+  cliChannel: string | null = null
   checkedAt: number | null = null
   /** The update whose notice the user dismissed in the sidebar, until a newer one is found. */
   skipped: AgentUpdate | null = null
@@ -797,6 +800,8 @@ class Slot {
   providersError: string | null = null
   providersRun: Promise<void> | null = null
   providersReadAt = 0
+  /** Earliest timestamp for the next non-forced provider/usage read (0 after usage errors). */
+  providersNextReadAt = 0
   modelProviders: ModelProvider[] | null = null
   providerActionRun: Promise<void> | null = null
   /** DeepSeek Harness's balance at DeepSeek, on an API key or a DeepSeek account. */
@@ -3617,8 +3622,17 @@ export class AgentManager {
    * Null for one whose install route tells none, such as WinGet's, which gets new versions after
    * npm does.
    */
+  private async readClaudeUpdateChannel(h: Harness): Promise<ClaudeUpdateChannel | undefined> {
+    if (h.def.id !== 'claude-code') return undefined
+    const slot = this.home(h)
+    const env = this.startEnv(slot)
+    const settings = await this.readClaudeUserSettings(slot, env)
+    return claudeUpdateChannel(settings)
+  }
+
   private programSource(
     h: Harness,
+    channel?: string,
   ):
     | { kind: 'npm'; package: string; tag?: string }
     | { kind: 'brew'; name: string; cask: boolean }
@@ -3626,19 +3640,27 @@ export class AgentManager {
     | null {
     if (!this.userProgram(h)) return null
     const installs = h.def.installs
+    const resolvedChannel = channel ?? h.cliChannel ?? undefined
     if (h.cliMethod === 'brew') {
       const name = installs?.brewCask ?? installs?.brew
       return name ? { kind: 'brew', name, cask: !!installs?.brewCask } : null
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
     if (h.cliMethod === 'winget') return null
-    const httpUrls = installs?.versionCheck?.urls(this.deps.platform, process.arch) ?? []
+    const httpUrls =
+      installs?.versionCheck?.urls(this.deps.platform, process.arch, resolvedChannel) ?? []
     const httpSource =
       installs?.versionCheck && httpUrls.length > 0
         ? ({ kind: 'http', check: installs.versionCheck, urls: httpUrls } as const)
         : null
     if (h.cliMethod === 'script' && httpSource) return httpSource
     const npmPackage = h.cliGlobal ? this.programPackage(h) : (installs?.npm ?? null)
+    const npmTag =
+      resolvedChannel && resolvedChannel !== 'latest'
+        ? resolvedChannel
+        : installs?.npm === npmPackage && installs.npmTag
+          ? installs.npmTag
+          : undefined
     // Package-manager installs (including legacy local npm wrappers like ~/.claude/local) must
     // follow npm rather than falling back to a standalone native binary release endpoint.
     if (
@@ -3651,7 +3673,7 @@ export class AgentManager {
         ? {
             kind: 'npm',
             package: npmPackage,
-            ...(installs?.npm === npmPackage && installs.npmTag ? { tag: installs.npmTag } : {}),
+            ...(npmTag ? { tag: npmTag } : {}),
           }
         : null
     }
@@ -3660,7 +3682,7 @@ export class AgentManager {
       return {
         kind: 'npm',
         package: npmPackage,
-        ...(installs?.npm === npmPackage && installs.npmTag ? { tag: installs.npmTag } : {}),
+        ...(npmTag ? { tag: npmTag } : {}),
       }
     }
     return httpSource
@@ -3982,7 +4004,9 @@ export class AgentManager {
       (detection?.state === 'available' ? detection.adapter?.npm : null) ??
       this.deps.env.nodeProbe().npmPath
     const env = this.deps.env.agentEnv()
-    const source = this.programSource(h)
+    const channel = await this.readClaudeUpdateChannel(h)
+    h.cliChannel = channel ?? null
+    const source = this.programSource(h, channel)
     const brew =
       source?.kind === 'brew'
         ? await findCommand('brew', {
@@ -4439,8 +4463,31 @@ export class AgentManager {
     if (!mine) return null
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
+    const channel = await this.readClaudeUpdateChannel(h)
+    h.cliChannel = channel ?? null
+    if (channel && channel !== 'latest' && installs.npm === h.def.installs?.npm) {
+      installs.npmTag = channel
+    }
     const platform = this.deps.platform
     const method = h.cliMethod
+    if (
+      h.cliLatest !== null &&
+      mine.version &&
+      h.detection?.cli?.problem?.kind !== 'too-old' &&
+      compareVersions(h.cliLatest, mine.version) <= 0
+    ) {
+      return null
+    }
+    const targetVersion = this.cliUpdateVersion(h)
+    // Pin only a remotely confirmed target version strictly newer than the installed binary so
+    // native self-updates never downgrade or pin a too-old minimum floor.
+    const pinnedVersion =
+      targetVersion &&
+      h.cliLatest !== null &&
+      targetVersion === h.cliLatest &&
+      (!mine.version || compareVersions(targetVersion, mine.version) > 0)
+        ? targetVersion
+        : null
     if (method) {
       const global = h.cliGlobal
       // A copy npm installed outside a global prefix, such as into a project, is not what
@@ -4456,8 +4503,13 @@ export class AgentManager {
         }
         return null
       }
-      // Within a range, the version on offer, since the package's newest may lie outside it.
-      const version = this.ownRange(h) ? this.cliUpdateVersion(h) : null
+      // Within a range, or for a native CLI with version-pinned self-update, pass the exact target
+      // version so execution aligns with detection.
+      const version = this.ownRange(h)
+        ? targetVersion
+        : method === 'script' && installs.selfUpdateVersion
+          ? pinnedVersion
+          : null
       const plan = await updatePlan(installs, method, {
         platform,
         env: this.deps.env.agentEnv(),
@@ -4473,12 +4525,12 @@ export class AgentManager {
     if (method === null) {
       // Standalone CLIs (like `agy`, `codex`, `claude`, `pi`) that live outside a package manager
       // store can self-update in place from custom paths.
-      const selfPlan = selfUpdatePlan(installs, mine.path, platform, true)
+      const selfPlan = selfUpdatePlan(installs, mine.path, platform, true, pinnedVersion)
       if (selfPlan) return selfPlan
     }
     const manifestSpec = installs.manifestUpdate
     if (manifestSpec && (method === null || method === 'script')) {
-      const selfPlan = selfUpdatePlan(installs, mine.path, platform, method === null)
+      const selfPlan = selfUpdatePlan(installs, mine.path, platform, method === null, pinnedVersion)
       if (selfPlan) return selfPlan
       const manifestUrl = manifestSpec.urls(platform, process.arch)[0]
       if (manifestUrl) {
@@ -8654,7 +8706,11 @@ export class AgentManager {
       const unwatch = watchSettings(
         targets,
         () => {
-          if (this.stopped || this.isDisabled(slot.id) || slot.signIn === 'required') return
+          if (this.stopped || this.isDisabled(slot.id)) return
+          if (this.has(slot.id)) {
+            void this.refreshProviders(slot, true).catch(() => {})
+          }
+          if (slot.signIn === 'required') return
           if (!slot.runtime && !this.hooks.optionsKnown(slot.id)) return
           void this.readOptions(slot.id)
         },
@@ -9753,7 +9809,7 @@ export class AgentManager {
     await this.detectAll()
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
-    if (!force && Date.now() - slot.providersReadAt < this.timings.limitsMs) {
+    if (!force && Date.now() < slot.providersNextReadAt) {
       if (await this.hasStaleConfigOptions(slot.id)) await this.readOptions(slot.id)
       return
     }
@@ -9768,6 +9824,7 @@ export class AgentManager {
     const before = accountSnapshot(slot)
     try {
       const display = this.display(slot)
+      const coldStart = slot.providersReadAt === 0
       const providers = (await this.openCodeClient(slot).providers()).map((provider) => {
         const previous = slot.providers.find((p) => p.id === provider.id)
         const sameAccounts = previous
@@ -9794,6 +9851,37 @@ export class AgentManager {
             },
           }
         }
+        // On cold start, `slot.providers` is empty while persisted limits are already restored in
+        // `slot.limits`; preserve matching historical limits on a transient usage read error.
+        if (
+          provider.usage?.state === 'error' &&
+          !previous &&
+          coldStart &&
+          accounts.some((account) => !account.needsAuth)
+        ) {
+          const prefix = `${provider.id}:`
+          const labelPrefix = `${provider.name} · `
+          const restoredLimits = [...slot.limits.values()]
+            .filter((limit) => limit.window.startsWith(prefix))
+            .map((limit) => ({
+              ...limit,
+              window: limit.window.slice(prefix.length),
+              label: limit.label.startsWith(labelPrefix)
+                ? limit.label.slice(labelPrefix.length)
+                : limit.label,
+            }))
+          if (restoredLimits.length > 0) {
+            return {
+              ...provider,
+              accounts,
+              usage: {
+                ...provider.usage,
+                limits: restoredLimits,
+                observedAt: Math.max(...restoredLimits.map((limit) => limit.observedAt)),
+              },
+            }
+          }
+        }
         return accounts === provider.accounts ? provider : { ...provider, accounts }
       })
       slot.providers = providers.map((provider) => ({
@@ -9809,7 +9897,10 @@ export class AgentManager {
         ),
       }))
       slot.providersError = null
-      slot.providersReadAt = Date.now()
+      const now = Date.now()
+      slot.providersReadAt = now
+      const hasUsageError = providers.some((provider) => provider.usage?.state === 'error')
+      slot.providersNextReadAt = hasUsageError ? 0 : now + this.timings.limitsMs
       slot.limits.clear()
       for (const provider of providers) {
         for (const limit of provider.usage?.limits ?? []) {
@@ -10851,6 +10942,7 @@ export class AgentManager {
   private async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
     slot.providersReadAt = 0
+    slot.providersNextReadAt = 0
     slot.limits.clear()
     slot.limitsReadAt = 0
     this.resetLimitsBackoff(slot)
@@ -11758,7 +11850,7 @@ export class AgentManager {
       return
     }
     const mine = this.userProgram(h)
-    const key = [version, h.cliMethod, h.cliGlobal?.dir, mine?.path].join('\0')
+    const key = [version, h.cliMethod, h.cliGlobal?.dir, mine?.path, h.cliChannel].join('\0')
     if (this.cliCommandKeys.get(h) === key) return
     this.cliCommandKeys.set(h, key)
     const plan = await this.cliUpdatePlan(h).catch(() => null)

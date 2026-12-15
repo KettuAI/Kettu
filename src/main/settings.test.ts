@@ -5325,4 +5325,29 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(enSettingsLocale.notifications.botWork.description.length).toBeGreaterThan(0)
     expect(zhSettingsLocale.notifications.botWork.description.length).toBeGreaterThan(0)
   })
+
+  it('loads persisted settings referencing retired agoragentic without quarantine and clears defaultAgent (#6055)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-retired-'))
+    try {
+      await writeFile(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          agentRegistrationVersion: 1,
+          remoteDirectVersion: 1,
+          startedSessionsLimitsVersion: 1,
+          initialSetup: { done: true },
+          onboarding: { done: true, step: 'welcome' },
+          general: { defaultAgent: 'agoragentic' },
+          agents: { agoragentic: { enabled: true } },
+        }),
+        'utf8',
+      )
+      const store = await SettingsStore.load(dir)
+      expect(store.get().general.defaultAgent).toBeNull()
+      expect(store.get().agents.agoragentic).toEqual({ enabled: true })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
