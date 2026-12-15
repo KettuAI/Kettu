@@ -287,6 +287,9 @@ export function WidthGrip({
       className="ks-width-grip"
       data-side={side}
       data-dragging={dragging || undefined}
+      onMouseDown={(event) => {
+        if (event.button === 0) event.preventDefault()
+      }}
       onPointerEnter={enter}
       onPointerLeave={leave}
       onPointerDown={down}

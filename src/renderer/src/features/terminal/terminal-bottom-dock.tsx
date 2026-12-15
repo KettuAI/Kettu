@@ -35,7 +35,7 @@ import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { tabSensors } from '@renderer/components/tab-sensors'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { AlertDialog } from '@renderer/components/ui/alert-dialog'
 import {
   ContextMenu,
@@ -210,6 +210,8 @@ export function TerminalBottomDock({
     )) {
       dockRooms.set(element, element === ownDock ? room : measureOtherDockRoom(element))
     }
+    const releaseShellResize = beginShellResize(containerRef.current ?? ownDock)
+    handle.setAttribute('data-separator', 'active')
     let latest = startHeight
     let moved = false
     let finished = false
@@ -235,6 +237,11 @@ export function TerminalBottomDock({
     }
 
     const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.isTrusted && moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
       const next = dragBottomTerminalHeight(startHeight, room, moveEvent.clientY - startY)
       if (next === latest) return
       moved = true
@@ -251,6 +258,7 @@ export function TerminalBottomDock({
       handle.removeEventListener('pointerup', onUp)
       handle.removeEventListener('pointercancel', onCancel)
       handle.removeEventListener('lostpointercapture', onUp)
+      window.removeEventListener('blur', onUp)
       dragCleanupRef.current = null
       if (handle.hasPointerCapture(pointerId)) {
         handle.releasePointerCapture(pointerId)
@@ -267,7 +275,9 @@ export function TerminalBottomDock({
         const restoredOwn = room > 0 ? clampBottomTerminalHeight(stored, room) : stored
         handle.setAttribute('aria-valuenow', String(restoredOwn))
       }
+      handle.removeAttribute('data-separator')
       setDragging(false)
+      releaseShellResize()
     }
 
     const onUp = () => finish(true)
@@ -278,6 +288,7 @@ export function TerminalBottomDock({
     handle.addEventListener('pointerup', onUp)
     handle.addEventListener('pointercancel', onCancel)
     handle.addEventListener('lostpointercapture', onUp)
+    window.addEventListener('blur', onUp)
   }
 
   const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -301,8 +312,12 @@ export function TerminalBottomDock({
         aria-valuemax={bounds.max}
         aria-valuenow={height}
         title={t('panel.resizeHint')}
+        data-slot="resizable-handle"
         data-separator={dragging ? 'active' : undefined}
         className="kp-dock-resizer app-region-no-drag"
+        onMouseDown={(event) => {
+          if (event.button === 0) event.preventDefault()
+        }}
         onPointerDown={onResizePointerDown}
         onDoubleClick={resetBottomTerminalHeight}
         onKeyDown={onResizeKeyDown}
