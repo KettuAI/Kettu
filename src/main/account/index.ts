@@ -11,7 +11,7 @@ import type {
   SignInFailure,
 } from '@shared/account'
 import type { Locale } from '@shared/locale'
-import { relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
+import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import type { ReportSubmitFailure } from '@shared/report'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
@@ -256,7 +256,7 @@ export class Account {
       manageUrl: this.page('/account/'),
       pointsUrl: this.page('/account/points/'),
       plainText: stored.plainText,
-      relayGroups: this.relayGroupsCache ? [...this.relayGroupsCache] : ['community'],
+      ...(this.relayGroupsCache ? { relayGroups: [...this.relayGroupsCache] } : {}),
       ...(this.refreshProblem ? { refreshProblem: this.refreshProblem } : {}),
     }
   }
@@ -572,7 +572,8 @@ export class Account {
       (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
     )
     if (generation === this.generation && this.stored) {
-      const nextGroups = result.relayGroups ?? relayTokenGroups(result.token)
+      const nextGroups =
+        parseAccountRelayGroups(result.relayGroups) ?? relayTokenGroups(result.token)
       if (nextGroups && this.setRelayGroups(nextGroups)) {
         this.emit()
       }
@@ -825,7 +826,7 @@ export class Account {
     this.stored = stored
     this.lastPersistedToken = stored.token
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
-    this.relayGroupsCache = me.relayGroups ? [...me.relayGroups] : null
+    this.relayGroupsCache = parseAccountRelayGroups(me.relayGroups) ?? null
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
     if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
@@ -844,7 +845,8 @@ export class Account {
     const { profile, subscription } = stored
     const limits = { plan: me.plan, usage: me.usage, points: me.points }
     const limitsChanged = JSON.stringify(limits) !== JSON.stringify(this.limits)
-    const groupsChanged = me.relayGroups !== undefined && this.setRelayGroups(me.relayGroups)
+    const nextGroups = parseAccountRelayGroups(me.relayGroups)
+    const groupsChanged = nextGroups !== undefined && this.setRelayGroups(nextGroups)
     const problemCleared = this.refreshProblem !== null
     this.limits = limits
     this.refreshProblem = null
@@ -1125,11 +1127,13 @@ export class Account {
   }
 
   private setRelayGroups(next: readonly RelayGroup[]): boolean {
+    const normalized = parseAccountRelayGroups(next)
+    if (!normalized) return false
     const prev = this.relayGroupsCache
-    if (prev && prev.length === next.length && prev.every((g, i) => g === next[i])) {
+    if (prev && prev.length === normalized.length && prev.every((g, i) => g === normalized[i])) {
       return false
     }
-    this.relayGroupsCache = [...next]
+    this.relayGroupsCache = normalized
     return true
   }
 

@@ -94,6 +94,16 @@ export function parseRelayGroups(value: unknown): RelayGroup[] | undefined {
   return out
 }
 
+/**
+ * Parses account-level cloud relay entitlements, returning `undefined` when absent, invalid,
+ * empty, or containing only unrecognized values so callers distinguish unknown/unhydrated
+ * state from a confirmed `'community'`-only Free account.
+ */
+export function parseAccountRelayGroups(value: unknown): RelayGroup[] | undefined {
+  const groups = parseRelayGroups(value)
+  return groups && groups.length > 0 ? groups : undefined
+}
+
 export function parseRelayPolicy(value: unknown): RelayPolicy | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const { mode, order } = value as Record<string, unknown>
@@ -883,6 +893,5 @@ export function relayTokenFamily(token: string | null | undefined): string | nul
 export function relayTokenGroups(token: string | null | undefined): RelayGroup[] | null {
   const parsed = parseRelayTokenPayload(token)
   if (!parsed) return null
-  const groups = parseRelayGroups(parsed.g)
-  return groups && groups.length > 0 ? groups : null
+  return parseAccountRelayGroups(parsed.g) ?? null
 }

@@ -3,7 +3,7 @@
 // Node.js, since the hosted web client speaks it too.
 
 import type { AccountPlan, AccountUsage, SignedOutReason, SignInFailure } from '@shared/account'
-import { parseRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
+import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import { REPORT_ID, type ReportSubmitFailure } from '@shared/report'
 
 export const ACCOUNT_URL = 'https://www.kettu.sh'
@@ -392,7 +392,8 @@ export class AccountApi {
     ) {
       throw this.unexpected('/api/v1/me')
     }
-    const relayGroups = parseRelayGroups(body?.relayGroups ?? body?.relay_groups)
+    const relayGroups =
+      parseAccountRelayGroups(body?.relayGroups) ?? parseAccountRelayGroups(body?.relay_groups)
     return {
       account: {
         id: account.id,
@@ -539,7 +540,8 @@ export class AccountApi {
       throw this.unexpected('/api/v1/relay/token')
     }
     const relayGroups =
-      parseRelayGroups(body?.relayGroups ?? body?.relay_groups) ??
+      parseAccountRelayGroups(body?.relayGroups) ??
+      parseAccountRelayGroups(body?.relay_groups) ??
       relayTokenGroups(token) ??
       undefined
     return {

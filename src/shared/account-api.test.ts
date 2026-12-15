@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { encodeRelayBytes } from './remote/relay'
 import {
   AccountApi,
   AccountNetworkError,
@@ -324,5 +325,61 @@ describe('AccountApi client metadata and installation deviceId', () => {
       storageBytes: 1073741824,
     })
     expect(me.usage).toEqual({ devices: 7, storageBytes: 1024 })
+  })
+
+  it('parses relayGroups from /api/v1/me and /api/v1/relay/token without turning empty arrays into known entitlements', async () => {
+    const kr1ProPayload = encodeRelayBytes(
+      new TextEncoder().encode(JSON.stringify({ k: 'k1', a: 'u1', g: ['official', 'community'] })),
+    )
+    const kr1ProToken = `kr1.${kr1ProPayload}.sig`
+
+    let meBody: Record<string, unknown> = {
+      account: { id: 'u1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: { status: 'active' },
+      relayGroups: ['official', 'community'],
+    }
+    let tokenBody: Record<string, unknown> = {
+      token: kr1ProToken,
+      expiresAt: 1_900_000_000_000,
+    }
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/api/v1/me') return json(meBody)
+      if (path === '/api/v1/relay/token') return json(tokenBody)
+      return new Response(null, { status: 404 })
+    })
+    const api = new AccountApi('https://www.kettu.sh', fetchMock)
+
+    expect((await api.me('a1')).relayGroups).toEqual(['official', 'community'])
+
+    meBody = { ...meBody, relayGroups: undefined, relay_groups: ['community'] }
+    expect((await api.me('a1')).relayGroups).toEqual(['community'])
+
+    meBody = { ...meBody, relayGroups: [], relay_groups: undefined }
+    expect((await api.me('a1')).relayGroups).toBeUndefined()
+
+    meBody = { ...meBody, relayGroups: ['unknown_tier'] }
+    expect((await api.me('a1')).relayGroups).toBeUndefined()
+
+    meBody = {
+      account: { id: 'u1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: { status: 'active' },
+    }
+    expect((await api.me('a1')).relayGroups).toBeUndefined()
+
+    // /api/v1/relay/token falls back to the kr1 `g` claim when body relayGroups is omitted or empty.
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['official', 'community'])
+
+    tokenBody = { token: kr1ProToken, expiresAt: 1_900_000_000_000, relayGroups: [] }
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['official', 'community'])
+
+    tokenBody = { token: kr1ProToken, expiresAt: 1_900_000_000_000, relayGroups: ['bogus'] }
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['official', 'community'])
+
+    tokenBody = { token: 'opaque-token', expiresAt: 1_900_000_000_000, relayGroups: [] }
+    expect((await api.relayToken('a1')).relayGroups).toBeUndefined()
+
+    tokenBody = { token: 'opaque-token', expiresAt: 1_900_000_000_000, relay_groups: ['community'] }
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['community'])
   })
 })
