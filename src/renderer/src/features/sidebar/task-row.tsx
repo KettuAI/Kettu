@@ -1,9 +1,11 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -94,6 +96,15 @@ import { useRenaming } from './use-renaming'
 const NOOP = () => {}
 const openNestedSession = (session: SessionSummary) => openSession(session.id, session.projectPath)
 
+function subscribeViewAndSessions(listener: () => void): () => void {
+  const unsubView = useViewStore.subscribe(listener)
+  const unsubSessions = useSessionsStore.subscribe(listener)
+  return () => {
+    unsubView()
+    unsubSessions()
+  }
+}
+
 /** Ring segments grow in this long after a task starts, as its row takes its session's place. */
 const FRESH_MS = 2_000
 
@@ -148,20 +159,15 @@ export const TaskRow = memo(function TaskRow({
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
-  const frontOwnedByView = useViewStore((s) => {
-    if (s.settings.open) return false
-    if (s.main.kind === 'task') return s.main.taskId === task.id
-    if (s.main.kind !== 'session') return false
-    const id = s.main.sessionId
-    return id === originId || useSessionsStore.getState().byId[id]?.task?.taskId === task.id
-  })
-  const frontOwnedBySession = useSessionsStore((s) => {
+  const getInFront = useCallback((): boolean => {
     const view = useViewStore.getState()
-    if (view.settings.open || view.main.kind !== 'session') return false
+    if (view.settings.open) return false
+    if (view.main.kind === 'task') return view.main.taskId === task.id
+    if (view.main.kind !== 'session') return false
     const id = view.main.sessionId
-    return id === originId || s.byId[id]?.task?.taskId === task.id
-  })
-  const inFront = current || frontOwnedByView || frontOwnedBySession
+    return id === originId || useSessionsStore.getState().byId[id]?.task?.taskId === task.id
+  }, [task.id, originId])
+  const inFront = useSyncExternalStore(subscribeViewAndSessions, getInFront, getInFront)
   const userExpanded = useViewStore((s) => s.expandedParents[task.id])
   const steps = useMemo(() => startedSteps(task), [task])
   const hasSteps = (steps.length > 0 || originId !== undefined) && !flat

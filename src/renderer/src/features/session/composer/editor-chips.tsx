@@ -73,7 +73,7 @@ function hasGitHubContext(hooks: ChipHooks | null): boolean {
   return !!(hooks?.githubRepo || hooks?.githubRepos?.length)
 }
 
-function fencedCodeLinesOfDoc(doc: Text): Set<number> {
+export function fencedCodeLinesOfDoc(doc: Text): Set<number> {
   const iter = doc.iterLines()
   return fencedCodeLinesOfIterable({
     [Symbol.iterator]() {
@@ -476,7 +476,7 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
 }
 
 /** Every chip in the text, typed ones included, in order. */
-function findAll(state: EditorState, fenced: ReadonlySet<number>): Chip[] {
+export function findAllChips(state: EditorState, fenced: ReadonlySet<number>): Chip[] {
   const hooks = state.facet(chipHooks)
   if (!hooks) return []
   const chips: Chip[] = []
@@ -486,20 +486,27 @@ function findAll(state: EditorState, fenced: ReadonlySet<number>): Chip[] {
   return chips
 }
 
-interface RefindResult {
+export interface RefindResult {
   chips: Chip[]
   fenced: ReadonlySet<number>
 }
 
+export interface ChipRefindUpdate {
+  startState: EditorState
+  state: EditorState
+  changes: ChangeSet
+}
+
 /**
  * The chips after an edit: those on lines it left alone moved with the text, the rest found again.
- * Falls back to `findAll` only when an edited old or new line is a fence delimiter that can change
- * fence parity; otherwise maintains the cached fenced line set incrementally without `doc.toString()`.
+ * Falls back to `findAllChips` only when an edited old or new line is a fence delimiter that can
+ * change fence parity; otherwise maintains the cached fenced line set incrementally without
+ * `doc.toString()`.
  */
-function refind(
+export function refindChips(
   found: readonly Chip[],
   prevFenced: ReadonlySet<number>,
-  update: ViewUpdate,
+  update: ChipRefindUpdate,
 ): RefindResult {
   const hooks = update.state.facet(chipHooks)
   if (!hooks) return { chips: [], fenced: NO_FENCED_LINES }
@@ -547,11 +554,15 @@ function refind(
 
   if (trackFences && fenceTouched) {
     const nextFenced = fencedCodeLinesOfDoc(doc)
-    return { chips: findAll(update.state, nextFenced), fenced: nextFenced }
+    return { chips: findAllChips(update.state, nextFenced), fenced: nextFenced }
   }
 
   let nextFenced: ReadonlySet<number> = trackFences ? prevFenced : NO_FENCED_LINES
-  if (trackFences && prevFenced.size > 0 && oldDoc.lines !== doc.lines) {
+  if (
+    trackFences &&
+    prevFenced.size > 0 &&
+    changedLineSpans.some((span) => span.oldEnd - span.oldStart !== span.newEnd - span.newStart)
+  ) {
     // No fence delimiter was touched, so untouched lines keep their fence status at mapped line
     // numbers and every line created inside a changed span inherits that span's entry fence status.
     const remapped = new Set<number>()
@@ -751,7 +762,7 @@ const chipPlugin = ViewPlugin.fromClass(
       this.fenced = hasGitHubContext(view.state.facet(chipHooks))
         ? fencedCodeLinesOfDoc(view.state.doc)
         : NO_FENCED_LINES
-      this.found = findAll(view.state, this.fenced)
+      this.found = findAllChips(view.state, this.fenced)
       this.drawn = draw(view, this.found, null)
       this.report(view.state)
     }
@@ -873,9 +884,9 @@ const chipPlugin = ViewPlugin.fromClass(
         this.fenced = hasGitHubContext(hooks)
           ? fencedCodeLinesOfDoc(update.state.doc)
           : NO_FENCED_LINES
-        this.found = findAll(update.state, this.fenced)
+        this.found = findAllChips(update.state, this.fenced)
       } else if (update.docChanged) {
-        const next = refind(this.found, this.fenced, update)
+        const next = refindChips(this.found, this.fenced, update)
         this.fenced = next.fenced
         this.found = next.chips
       }

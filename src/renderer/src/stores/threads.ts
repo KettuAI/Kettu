@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import {
   applyPatches,
@@ -102,6 +103,9 @@ const watched: string[] = [] // most recent last
 // The sessions the split shows, folded panes included; they stay watched however many there are.
 let pinned: string[] = []
 let pinnedSet = new Set<string>()
+// Ref-counted on-screen non-layout viewers (e.g., floating preview chat, sub-agent cards, Home
+// detail) so their watched replicas stay frame-eligible without pinning them in LRU eviction.
+const liveViewers = new Map<string, number>()
 // Sessions whose queued patches must flush on the next animation frame (urgent transitions or newly focused).
 const urgentSessions = new Set<string>()
 // Until the layout reports its sessions, every replica counts as shown.
@@ -415,7 +419,40 @@ function ensureBackgroundTimer(): void {
 }
 
 function isFrameEligibleSession(sessionId: string): boolean {
-  return !layoutKnown || pinnedSet.has(sessionId) || urgentSessions.has(sessionId)
+  return (
+    !layoutKnown ||
+    pinnedSet.has(sessionId) ||
+    liveViewers.has(sessionId) ||
+    urgentSessions.has(sessionId)
+  )
+}
+
+/**
+ * Registers an on-screen non-layout viewer for `sessionId` so its thread patches flush on
+ * animation frames instead of the 300ms background timer. Returns an idempotent cleanup callback.
+ */
+export function registerLiveViewer(sessionId: string): () => void {
+  const prev = liveViewers.get(sessionId) ?? 0
+  liveViewers.set(sessionId, prev + 1)
+  if (prev === 0 && (queuedLast.has(sessionId) || resync.has(sessionId))) {
+    scheduleFrameFlush()
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const count = liveViewers.get(sessionId) ?? 0
+    if (count <= 1) liveViewers.delete(sessionId)
+    else liveViewers.set(sessionId, count - 1)
+  }
+}
+
+/** Keeps `sessionId` frame-eligible while a visible non-layout component renders its replica. */
+export function useLiveSessionViewer(sessionId: string | null | undefined): void {
+  useEffect(() => {
+    if (!sessionId) return
+    return registerLiveViewer(sessionId)
+  }, [sessionId])
 }
 
 function flush(mode: ThreadFlushMode = 'all'): void {
@@ -630,9 +667,7 @@ function scheduleFlushFor(sessionId: string, urgent = false): void {
   if (urgent) urgentSessions.add(sessionId)
   // Hidden windows stay on the frame channel (browser pauses rAF) until visibility restores.
   if (
-    !layoutKnown ||
-    pinnedSet.has(sessionId) ||
-    urgent ||
+    isFrameEligibleSession(sessionId) ||
     isPageHidden() ||
     typeof requestAnimationFrame !== 'function'
   ) {

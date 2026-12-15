@@ -55,6 +55,8 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   let shown = false
   let lastPointing = false
   let lastCovered = false
+  let lastTargetTop = Number.NaN
+  let lastTargetHeight = Number.NaN
   let dirty = true
   let pointer: { x: number; y: number } | null = null
   let frame = 0
@@ -70,13 +72,15 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     container.toggleAttribute('data-pointing', pointing)
   }
 
-  const place = (target: Element | null, pointing: boolean) => {
+  const place = (target: Element | null, pointing: boolean, measuredRect?: DOMRect) => {
     if (!target?.isConnected) {
       mark(null, pointing, false)
       resetGlideFillBox(fill)
       shown = false
       lastPointing = pointing
       lastCovered = false
+      lastTargetTop = Number.NaN
+      lastTargetHeight = Number.NaN
       dirty = false
       if (!pointer && !options.rest) observer.disconnect()
       return
@@ -85,7 +89,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     const covered = !options.ownsFill?.(target)
     mark(target, pointing, covered)
     const box = container.getBoundingClientRect()
-    const rect = target.getBoundingClientRect()
+    const rect = measuredRect ?? target.getBoundingClientRect()
     // A menu opening with a scale is measured in its own, unscaled pixels.
     const scale = container.offsetWidth > 0 ? box.width / container.offsetWidth : 1
     const x = (rect.left - box.left) / scale - container.clientLeft + container.scrollLeft
@@ -99,6 +103,8 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     shown = true
     lastPointing = pointing
     lastCovered = covered
+    lastTargetTop = rect.top
+    lastTargetHeight = rect.height
     dirty = false
   }
 
@@ -152,6 +158,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     if (row !== undefined) {
       const nextTarget = row ?? options.rest?.() ?? null
       const nextPointing = row !== null
+      let measuredRect: DOMRect | undefined
       if (
         !dirty &&
         nextTarget === current &&
@@ -160,9 +167,15 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
           ? !shown
           : shown && nextTarget.isConnected && !options.ownsFill?.(nextTarget) === lastCovered)
       ) {
-        return
+        if (nextTarget === null) return
+        // Re-check row geometry so rows sliding up under an exiting sibling never leave the fill
+        // frozen at a stale Y, while still skipping style writes and `getComputedStyle` when still.
+        measuredRect = nextTarget.getBoundingClientRect()
+        if (measuredRect.top === lastTargetTop && measuredRect.height === lastTargetHeight) {
+          return
+        }
       }
-      place(nextTarget, nextPointing)
+      place(nextTarget, nextPointing, measuredRect)
     } else if (current && !current.isConnected) {
       place(options.rest?.() ?? null, false)
     }

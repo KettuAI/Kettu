@@ -18,7 +18,12 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
-import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
+import {
+  focusSession,
+  registerLiveViewer,
+  reloadSession,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import { openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -77,12 +82,18 @@ export function HomeBlockingEntryBody({
   const [replyText, setReplyText] = useState('')
   const [sendingReply, setSendingReply] = useState(false)
 
+  const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
     void focusSession(item.sessionId)
-    if (item.entry.kind === 'bot_work_request') {
-      void focusSession(item.entry.workSessionId)
+    const stops = [registerLiveViewer(item.sessionId)]
+    if (workSessionId) {
+      void focusSession(workSessionId)
+      stops.push(registerLiveViewer(workSessionId))
     }
-  }, [item.sessionId, item.entry])
+    return () => {
+      for (const stop of stops) stop()
+    }
+  }, [item.sessionId, workSessionId])
 
   const agentDisplay = agentName(item.agentId, item.agentHostId)
   const isDecision = item.entry.kind === 'decision'

@@ -6,7 +6,7 @@ import type { StopReason, ThreadEntry, ToolEntry } from '@shared/thread'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { errorMessage, host } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
-import { focusSession, useThreadsStore } from '@renderer/stores/threads'
+import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 
 export { subagentRunning }
 
@@ -240,7 +240,9 @@ export function useLoadSubagent(child: SessionSummary | undefined, visible: bool
   // Once per change, never again when the replica goes: blocks in view would otherwise take
   // turns pushing each other out of the few sessions kept watched.
   useEffect(() => {
-    if (id && visible && running) void focusSession(id)
+    if (!id || !visible || !running) return
+    void focusSession(id)
+    return registerLiveViewer(id)
   }, [id, visible, running])
 
   useEffect(() => {
