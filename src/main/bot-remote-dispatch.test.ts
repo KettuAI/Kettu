@@ -175,6 +175,7 @@ describe('dispatchRemoteBotSession', () => {
         permissionMode: 'full-access',
         mode: 'agent-full-access',
         serviceTier: 'fast',
+        role: 'reviewer',
       }),
       host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
       callHost,
@@ -185,6 +186,7 @@ describe('dispatchRemoteBotSession', () => {
       'sessions.create',
       expect.objectContaining({
         permissionMode: 'full-access',
+        role: 'reviewer',
         options: { model: 'o3', mode: 'agent-full-access', service_tier: 'fast' },
       }),
     )

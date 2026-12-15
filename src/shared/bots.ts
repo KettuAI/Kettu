@@ -1787,6 +1787,8 @@ export interface BotRequest {
   requestedMode?: string | null
   /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
   serviceTier?: string | null
+  /** Optional explicit role reference forwarded from `start_session(role: ...)`. */
+  role?: string | null
   /** Placement/visibility of this work session (`bot_private` or `project`); absent inherits Bot default. */
   visibility?: BotWorkVisibility
   worktree: boolean
@@ -2353,6 +2355,8 @@ export type BotRemoteCall =
       mode?: string | null
       /** Optional speed tier requested by `start_session`. */
       serviceTier?: string | null
+      /** Optional explicit role reference requested by `start_session`. */
+      role?: string | null
       worktree?: boolean
       /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
       repositories?: string[]

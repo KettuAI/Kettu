@@ -265,6 +265,7 @@ export async function dispatchRemoteBotSession(params: {
       ...(useWorktree && call.context ? { botContext: call.context } : {}),
       ...(call.extraFolder ? { registerProject: false } : {}),
       ...(Object.keys(options).length > 0 ? { options } : {}),
+      ...(call.role ? { role: call.role } : {}),
       ...(useWorktree
         ? {
             worktree: {
@@ -280,7 +281,7 @@ export async function dispatchRemoteBotSession(params: {
       isPortError(error) &&
       error.code === 'invalid_params' &&
       isRestrictedBotScope(call.scope) &&
-      !/worktree|repositor|工作树|仓库/i.test(error.message)
+      !/worktree|repositor|role|工作树|仓库|角色/i.test(error.message)
     ) {
       return {
         ok: false,

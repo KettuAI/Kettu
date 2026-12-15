@@ -1289,6 +1289,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.serviceTier === 'string' && o.serviceTier.length > 0
       ? { serviceTier: o.serviceTier }
       : {}),
+    ...(typeof o.role === 'string' && o.role.length > 0 ? { role: o.role } : {}),
     ...(isBotWorkVisibility(o.visibility) ? { visibility: o.visibility } : {}),
     worktree: o.worktree === true,
     ...(Array.isArray(o.repositories) &&

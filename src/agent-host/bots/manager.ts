@@ -480,6 +480,8 @@ export interface BotSessionBridge {
     level: BotGrantLevel
     mode?: string | null
     options?: Record<string, string | boolean>
+    /** Optional explicit role reference to apply to the Bot work session. */
+    role?: string | null
     worktree: boolean
     /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
     repositories?: string[]
@@ -815,6 +817,8 @@ export interface DispatchParams {
   effort?: string | null
   mode?: string
   serviceTier?: string
+  /** Optional explicit role reference to apply to the dispatched Bot work session. */
+  role?: string | null
   /** A lower level than the grant and entry allow, asked for by the caller. */
   level?: BotGrantLevel
   /** Level the user allowed for this one target from a "Just this once" card. */
@@ -9616,6 +9620,8 @@ export class BotManager {
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
         ? params.serviceTier.trim()
         : null
+    const requestedRole =
+      typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
 
     // Work that would wait in line is not taken once the line is full.
     const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
@@ -9656,6 +9662,7 @@ export class BotManager {
       ...(params.once ? { once: true as const } : {}),
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
+      ...(requestedRole ? { role: requestedRole } : {}),
       visibility: isBotWorkVisibility(params.visibility)
         ? params.visibility
         : botDefaultWorkVisibility(bot),
@@ -9943,6 +9950,8 @@ export class BotManager {
       typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
         ? params.serviceTier.trim()
         : null
+    const requestedRole =
+      typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
     const effort = this.effortFor(bot, agentId, params.effort)
     if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
@@ -9977,6 +9986,7 @@ export class BotManager {
       level,
       ...(requestedMode ? { requestedMode } : {}),
       ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
+      ...(requestedRole ? { role: requestedRole } : {}),
       visibility: 'bot_private',
       worktree: false,
       branch: null,
@@ -10558,6 +10568,7 @@ export class BotManager {
           level,
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
+          ...(request.role ? { role: request.role } : {}),
           worktree: useWorktree,
           ...(request.repositories && request.repositories.length > 0
             ? { repositories: request.repositories }
@@ -10593,6 +10604,7 @@ export class BotManager {
           ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
+          ...(request.role ? { role: request.role } : {}),
           worktree: useWorktree,
           ...(request.repositories && request.repositories.length > 0
             ? { repositories: request.repositories }
