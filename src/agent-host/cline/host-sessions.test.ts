@@ -826,6 +826,107 @@ describe('Cline host sessions', () => {
       }),
     ).rejects.toMatchObject({ code: ERROR.failed, reason: 'noPoint' })
   })
+
+  it('routes autoApprove, allowed, autoAllowed, and lookupOnly approvals through preflight when permission plugins are active (#6227)', async () => {
+    const { host, open, set, asked, w, sessionCores } = setup(world(), (raw) => {
+      const p = raw as { toolName: string; input?: Record<string, unknown>; autoApproved?: boolean }
+      if (!p.autoApproved && p.toolName === 'editor') {
+        return { approved: true, always: true }
+      }
+      if (p.toolName === 'run_commands') {
+        return { approved: false, reason: 'Denied by plugin: no shell' }
+      }
+      if (p.toolName === 'kettu__call_kettu_tool' && p.input?.tool === 'terminal_run') {
+        return { approved: false, reason: 'Denied by plugin: no lookup' }
+      }
+      return { approved: true }
+    })
+
+    await open({
+      hasPermissionPlugins: true,
+      mcpServers: [
+        {
+          name: 'kettu',
+          type: 'streamableHttp',
+          url: 'http://k',
+          headers: {},
+          autoAllow: ['set_plan'],
+        },
+      ],
+    })
+
+    // 1. Test allowed (after always-allow), autoAllowed, and gateway lookupOnly with plugins active.
+    w.script = {
+      tools: [
+        'editor',
+        'editor',
+        'kettu__set_plan',
+        { name: 'kettu__call_kettu_tool', input: { tool: 'terminal_run' } },
+      ],
+    }
+    await host.serve(METHOD.prompt, {
+      sessionId: 's1',
+      text: 'first',
+      images: [],
+      files: [],
+      hasPermissionPlugins: true,
+    })
+
+    expect(asked.map((a) => a.params)).toEqual([
+      expect.objectContaining({ toolName: 'editor' }),
+      expect.objectContaining({ toolName: 'editor', autoApproved: true }),
+      expect.objectContaining({ toolName: 'kettu__set_plan', autoApproved: true }),
+      expect.objectContaining({
+        toolName: 'kettu__call_kettu_tool',
+        input: { tool: 'terminal_run' },
+        autoApproved: true,
+      }),
+    ])
+    // Interactive first editor call must not set autoApproved.
+    expect((asked[0]!.params as { autoApproved?: boolean }).autoApproved).toBeUndefined()
+    const [core] = sessionCores()
+    expect(core!.approvals).toEqual([
+      { approved: true },
+      { approved: true },
+      { approved: true },
+      { approved: false, reason: 'Denied by plugin: no lookup' },
+    ])
+
+    // 2. Test autoApprove mode with permission plugins active: denying plugin blocks run_commands.
+    asked.length = 0
+    core!.approvals.length = 0
+    await set({ autoApprove: true })
+    w.script = { tools: ['run_commands', 'editor'] }
+    await host.serve(METHOD.prompt, {
+      sessionId: 's1',
+      text: 'second',
+      images: [],
+      files: [],
+      hasPermissionPlugins: true,
+    })
+    expect(asked.map((a) => a.params)).toEqual([
+      expect.objectContaining({ toolName: 'run_commands', autoApproved: true }),
+      expect.objectContaining({ toolName: 'editor', autoApproved: true }),
+    ])
+    expect(core!.approvals).toEqual([
+      { approved: false, reason: 'Denied by plugin: no shell' },
+      { approved: true },
+    ])
+
+    // 3. Disabling permission plugins on a subsequent prompt restores zero-IPC auto-approve.
+    asked.length = 0
+    core!.approvals.length = 0
+    w.script = { tools: ['run_commands'] }
+    await host.serve(METHOD.prompt, {
+      sessionId: 's1',
+      text: 'third',
+      images: [],
+      files: [],
+      hasPermissionPlugins: false,
+    })
+    expect(asked).toEqual([])
+    expect(core!.approvals).toEqual([{ approved: true }])
+  })
 })
 
 describe('Cline MCP tool names', () => {

@@ -103,6 +103,13 @@ export function projectOf(
   return sets
 }
 
+const EMPTY_BOT_REFS: BotMentionRef[] = []
+
+function parseGitHubRepoSlug(raw: string): { owner: string; repo: string } | null {
+  const slash = raw.indexOf('/')
+  return slash > 0 ? { owner: raw.slice(0, slash), repo: raw.slice(slash + 1) } : null
+}
+
 /**
  * The chips of a prompt box: what they resolve against, the attachments they stand for (which the
  * tray leaves out), the preview a chip shows under the pointer, the note after a link is pasted,
@@ -148,35 +155,43 @@ export function usePromptChips({
     [projectPath, projects],
   )
   const ownerPath = ownerProject?.path ?? null
-  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
-  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
-  const statusMap = useGitStore((s) => s.status)
-  const activeRepoRoot = useMemo(
-    () =>
-      projectPath
-        ? resolveActiveRepository({
-            project: ownerProject,
-            summaries,
-            sessionFolder: projectPath,
-            selectedRepo,
-          })
-        : null,
-    [projectPath, ownerProject, summaries, selectedRepo],
-  )
-  const { githubRepo, githubRepos } = useMemo(() => {
-    if (!projectPath) return { githubRepo: null, githubRepos: undefined }
+  // Select only the serialized GitHub repo slugs so unrelated git status updates never re-render or reconfigure CodeMirror.
+  const githubReposKey = useGitStore((s) => {
+    if (!projectPath) return ''
+    const summaries = ownerPath ? s.repositories[ownerPath] : undefined
+    const selectedRepo = ownerPath ? s.selectedRepo[ownerPath] : undefined
+    const activeRepoRoot = resolveActiveRepository({
+      project: ownerProject,
+      summaries,
+      sessionFolder: projectPath,
+      selectedRepo,
+    })
     const { repos, currentRepo } = collectProjectGitHubRepos({
       project: ownerProject,
       sessionFolder: projectPath,
       activeRepoRoot,
-      statusMap,
+      statusMap: s.status,
       summaries,
     })
+    const cur = currentRepo ? `${currentRepo.owner}/${currentRepo.repo}` : ''
+    return `${cur}\0${repos.map((r) => `${r.owner}/${r.repo}`).join(',')}`
+  })
+  const { githubRepo, githubRepos } = useMemo(() => {
+    if (!githubReposKey) return { githubRepo: null, githubRepos: undefined }
+    const sep = githubReposKey.indexOf('\0')
+    const curStr = githubReposKey.slice(0, sep)
+    const listStr = githubReposKey.slice(sep + 1)
+    const repos = listStr
+      ? listStr
+          .split(',')
+          .map(parseGitHubRepoSlug)
+          .filter((item): item is { owner: string; repo: string } => item !== null)
+      : []
     return {
-      githubRepo: currentRepo,
+      githubRepo: curStr ? parseGitHubRepoSlug(curStr) : null,
       githubRepos: repos.length > 0 ? repos : undefined,
     }
-  }, [projectPath, ownerProject, activeRepoRoot, statusMap, summaries])
+  }, [githubReposKey])
   const mentions = useBoxText({ source }, (text) => /[@＠]/.test(text))
   useEffect(() => {
     if (projectPath && mentions) ensureFiles(projectPath)
@@ -187,18 +202,24 @@ export function usePromptChips({
   const plugins = useDraftMentions(draft)
   const quotes = useDraftQuotes(draft)
   const sessionMentions = useDraftSessionMentions(draft)
-  const botsById = useBotsStore((s) => s.byId)
-  const bots = useMemo<BotMentionRef[]>(
-    () =>
-      Object.values(botsById).map((bot) => ({
-        id: bot.id,
-        handle: bot.handle,
-        name: bot.name,
-        avatar: bot.avatar,
-        description: bot.description,
-      })),
-    [botsById],
-  )
+  // Narrow bot subscription to mention metadata so bot status/activity updates keep `chipContext` stable.
+  const botsMetaKey = useBotsStore((s) => {
+    let key = ''
+    for (const bot of Object.values(s.byId)) {
+      key += `${bot.id}\0${bot.handle}\0${bot.name}\0${JSON.stringify(bot.avatar)}\0${bot.description ?? ''}\n`
+    }
+    return key
+  })
+  const bots = useMemo<BotMentionRef[]>(() => {
+    if (!botsMetaKey) return EMPTY_BOT_REFS
+    return Object.values(useBotsStore.getState().byId).map((bot) => ({
+      id: bot.id,
+      handle: bot.handle,
+      name: bot.name,
+      avatar: bot.avatar,
+      description: bot.description,
+    }))
+  }, [botsMetaKey])
   const resolve = useMemo(
     () => mentionResolver(attachments, project, surfaces, plugins, bots),
     [attachments, project, surfaces, plugins, bots],

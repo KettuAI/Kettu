@@ -425,18 +425,18 @@ function Submitted({ report }: { report: Extract<ReportSubmitResult, { ok: true 
           </Button>
         </div>
       </div>
-      <div className="flex items-center gap-2 px-5.5 py-4.5 *:h-7.5">
-        <span className="flex-1" />
+      <div className="flex items-center gap-2 px-5.5 py-4.5">
+        <span className="h-7.5 flex-1" />
         <a
           href={reportIssueUrl(report)}
           target="_blank"
           rel="noreferrer"
-          className={buttonVariants({ variant: 'outline', size: 'compact' })}
+          className={cn(buttonVariants({ variant: 'outline', size: 'compact' }), 'h-7.5!')}
         >
           <HugeiconsIcon icon={GithubIcon} strokeWidth={1.9} data-icon="inline-start" />
           {t('submitted.openIssue')}
         </a>
-        <Button type="button" size="compact" onClick={() => closeReport()}>
+        <Button type="button" size="compact" className="h-7.5!" onClick={() => closeReport()}>
           {t('common:actions.done')}
         </Button>
       </div>

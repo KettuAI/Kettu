@@ -3,8 +3,18 @@
 // Node.js, since the hosted web client speaks it too.
 
 import type { AccountPlan, AccountUsage, SignedOutReason, SignInFailure } from '@shared/account'
-import { parseRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
+import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import { REPORT_ID, type ReportSubmitFailure } from '@shared/report'
+import {
+  isBetaGateStatus,
+  isBetaSettlementStatus,
+  isBetaVerdict,
+  type BetaVerificationMyVote,
+  type BetaVerificationRewards,
+  type BetaVerificationStatus,
+  type BetaVerificationSummary,
+  type BetaVoteInput,
+} from '@shared/updates'
 
 export const ACCOUNT_URL = 'https://www.kettu.sh'
 
@@ -249,6 +259,105 @@ const MAX_RELAY_TOKEN = 4096
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
+const isFiniteNonNegative = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
+
+function betaSummaryOf(value: unknown): BetaVerificationSummary | null {
+  const summary = record(value)
+  if (
+    !summary ||
+    !isCount(summary.approves) ||
+    !isCount(summary.blocks) ||
+    !isCount(summary.totalVoters) ||
+    !isFiniteNonNegative(summary.approvalRate) ||
+    !isCount(summary.minVoters) ||
+    !isFiniteNonNegative(summary.minApprovalRate) ||
+    typeof summary.gateMet !== 'boolean'
+  ) {
+    return null
+  }
+  return {
+    approves: summary.approves,
+    blocks: summary.blocks,
+    totalVoters: summary.totalVoters,
+    approvalRate: summary.approvalRate,
+    minVoters: summary.minVoters,
+    minApprovalRate: summary.minApprovalRate,
+    gateMet: summary.gateMet,
+  }
+}
+
+function betaRewardsOf(value: unknown): BetaVerificationRewards | null {
+  const rewards = record(value)
+  if (
+    !rewards ||
+    !isCount(rewards.approveAccuratePoints) ||
+    !isCount(rewards.blockAccuratePoints) ||
+    !isCount(rewards.wrongConsolationPoints) ||
+    !isCount(rewards.settleObserveHours)
+  ) {
+    return null
+  }
+  return {
+    approveAccuratePoints: rewards.approveAccuratePoints,
+    blockAccuratePoints: rewards.blockAccuratePoints,
+    wrongConsolationPoints: rewards.wrongConsolationPoints,
+    settleObserveHours: rewards.settleObserveHours,
+  }
+}
+
+function betaMyVoteOf(value: unknown): BetaVerificationMyVote | null | undefined {
+  if (value === null) return null
+  const vote = record(value)
+  if (
+    !vote ||
+    !isBetaVerdict(vote.verdict) ||
+    (vote.reason !== null && typeof vote.reason !== 'string') ||
+    (vote.reportId !== null && typeof vote.reportId !== 'string') ||
+    !isCount(vote.activeMinutes) ||
+    !isText(vote.updatedAt) ||
+    !isBetaSettlementStatus(vote.settlementStatus) ||
+    (vote.settledPoints !== null && !isCount(vote.settledPoints))
+  ) {
+    return undefined
+  }
+  return {
+    verdict: vote.verdict,
+    reason: vote.reason,
+    reportId: vote.reportId,
+    activeMinutes: vote.activeMinutes,
+    updatedAt: vote.updatedAt,
+    settlementStatus: vote.settlementStatus,
+    settledPoints: vote.settledPoints,
+  }
+}
+
+function betaStatusOf(value: unknown): BetaVerificationStatus | null {
+  const body = record(value)
+  if (
+    !body ||
+    !isText(body.version) ||
+    typeof body.isActiveBeta !== 'boolean' ||
+    (body.gateStatus !== null && !isBetaGateStatus(body.gateStatus)) ||
+    !isCount(body.minActiveMinutes)
+  ) {
+    return null
+  }
+  const summary = betaSummaryOf(body.summary)
+  const rewards = betaRewardsOf(body.rewards)
+  const myVote = betaMyVoteOf(body.myVote)
+  if (!summary || !rewards || myVote === undefined) return null
+  return {
+    version: body.version,
+    isActiveBeta: body.isActiveBeta,
+    gateStatus: body.gateStatus,
+    minActiveMinutes: body.minActiveMinutes,
+    summary,
+    rewards,
+    myVote,
+  }
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -392,7 +501,8 @@ export class AccountApi {
     ) {
       throw this.unexpected('/api/v1/me')
     }
-    const relayGroups = parseRelayGroups(body?.relayGroups ?? body?.relay_groups)
+    const relayGroups =
+      parseAccountRelayGroups(body?.relayGroups) ?? parseAccountRelayGroups(body?.relay_groups)
     return {
       account: {
         id: account.id,
@@ -522,6 +632,42 @@ export class AccountApi {
     return id
   }
 
+  /** Reads beta verification gate status and the signed-in user's vote for `version`. */
+  async betaStatus(accessToken: string, version: string): Promise<BetaVerificationStatus> {
+    const path = `/api/v1/beta/status?version=${encodeURIComponent(version)}`
+    const body = await this.request(path, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${accessToken}` },
+    })
+    const parsed = betaStatusOf(body)
+    if (!parsed) throw this.unexpected('/api/v1/beta/status')
+    return parsed
+  }
+
+  /** Submits or updates the signed-in user's beta verification verdict and returns fresh status. */
+  async betaVote(accessToken: string, input: BetaVoteInput): Promise<BetaVerificationStatus> {
+    const payload: Record<string, unknown> = {
+      version: input.version,
+      verdict: input.verdict,
+      os: input.os,
+      arch: input.arch,
+      activeMinutes: Math.max(0, Math.floor(input.activeMinutes)),
+    }
+    if (input.reason !== undefined) payload.reason = input.reason
+    if (input.reportId !== undefined) payload.reportId = input.reportId
+    const body = await this.request('/api/v1/beta/vote', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    })
+    const parsed = betaStatusOf(body)
+    if (!parsed) throw this.unexpected('/api/v1/beta/vote')
+    return parsed
+  }
+
   /**
    * A relay token for the access token: only the relays take it, and only for about an hour, so
    * the relays never hold anything that can act on the account.
@@ -539,7 +685,8 @@ export class AccountApi {
       throw this.unexpected('/api/v1/relay/token')
     }
     const relayGroups =
-      parseRelayGroups(body?.relayGroups ?? body?.relay_groups) ??
+      parseAccountRelayGroups(body?.relayGroups) ??
+      parseAccountRelayGroups(body?.relay_groups) ??
       relayTokenGroups(token) ??
       undefined
     return {

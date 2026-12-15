@@ -346,6 +346,11 @@ function ActionToolbarButton({
  * optional buttons do not fit on one row. Carries Activity's status dot while Activity is folded.
  */
 export function ToolbarMoreButton({ folded }: { folded: readonly ToolbarItem[] }) {
+  if (folded.length === 0) return null
+  return <ToolbarMoreButtonMenu folded={folded} />
+}
+
+function ToolbarMoreButtonMenu({ folded }: { folded: readonly ToolbarItem[] }) {
   const { t } = useTranslation('shell')
   const { t: ts } = useTranslation('sidebar')
   const pinned = useSettingsStore((s) => s.settings.appearance.alwaysOnTop)
@@ -354,8 +359,6 @@ export function ToolbarMoreButton({ folded }: { folded: readonly ToolbarItem[] }
   const terminalPanel = useFocusedTerminalPanel()
   const [menuOpen, setMenuOpen] = useState(false)
   const [tipOpen, setTipOpen] = useState(false)
-
-  if (folded.length === 0) return null
 
   const activityFolded = folded.includes('activity')
   const activityTone = activityFolded ? activityButtonTone(counts) : null

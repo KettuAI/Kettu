@@ -1217,7 +1217,8 @@ const css = /* css */ `
 }
 .ui-agc__img { position: relative; display: grid; width: 100%; border-radius: 12px; background: var(--ui-agc-shimmer); transition: box-shadow 200ms ease; }
 .ui-agc__img > img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; animation: ui-agc-fade 500ms ease both; }
-.ui-agc__shimmer { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(100deg, var(--ui-agc-shimmer) 35%, var(--ui-agc-shine) 50%, var(--ui-agc-shimmer) 65%) 0 0 / 300% 100%; animation: ui-agc-shimmer 1600ms linear infinite; }
+.ui-agc__shimmer { position: relative; display: block; width: 100%; height: 100%; overflow: hidden; border-radius: inherit; background: var(--ui-agc-shimmer); }
+.ui-agc__shimmer::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 35%, var(--ui-agc-shine) 50%, transparent 65%); animation: ui-agc-shimmer 1600ms linear infinite; pointer-events: none; }
 .ui-agc__img[data-held] { box-shadow: 0 0 0 2px var(--ui-agc-c); }
 .ui-agc__handle { position: absolute; width: 10px; height: 10px; border-radius: 3px; background: #ffffff; box-shadow: 0 0 0 1.5px var(--ui-agc-c), 0 1px 3px rgba(0, 0, 0, 0.18); animation: ui-agc-fade 160ms ease both; }
 .ui-agc__handle[data-at="tl"] { top: -5px; left: -5px; }
@@ -1338,7 +1339,7 @@ const css = /* css */ `
 @keyframes ui-agc-in { from { background-color: transparent; } }
 @keyframes ui-agc-rise { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 @keyframes ui-agc-spin { to { transform: rotate(360deg); } }
-@keyframes ui-agc-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes ui-agc-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 
 @media (max-width: 520px) {
   .ui-agc__text { padding: 26px 22px 36px; font-size: 14px; line-height: 23px; }
@@ -1376,6 +1377,7 @@ const css = /* css */ `
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-agc *, .ui-agc *::before, .ui-agc *::after { animation: none !important; transition: none !important; }
+  .ui-agc__shimmer::after { display: none; }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

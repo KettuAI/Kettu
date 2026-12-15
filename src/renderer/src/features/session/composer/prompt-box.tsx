@@ -1,5 +1,6 @@
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -7,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import { Popover } from '@base-ui/react/popover'
@@ -27,6 +29,7 @@ import {
 } from '@shared/mention-menu'
 import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -239,8 +242,29 @@ const POPOVER_COLLISION_AVOIDANCE = {
   fallbackAxisSide: 'none',
 } as const
 
+/** External store for active IME composition state so `useSyncExternalStore` commits atomically with `BoxText`. */
+class CompositionStore {
+  private readonly listeners = new Set<() => void>()
+  public current: { open: boolean } | null = null
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  set(next: { open: boolean } | null): void {
+    if (this.current === next) return
+    this.current = next
+    for (const listener of this.listeners) listener()
+  }
+}
+
+const getNullComposition = (): null => null
+
 /** The prompt box: what shows on its top edge, the attachments, then the text and its popovers. */
-export function PromptBox({
+export const PromptBox = memo(function PromptBox({
   box,
   agentId,
   hostId,
@@ -296,8 +320,7 @@ export function PromptBox({
   const [mentionDismissed, setMentionDismissed] = useState<number | null>(null)
   // The `#` whose GitHub reference picker Esc or a click elsewhere closed.
   const [hashDismissed, setHashDismissed] = useState<number | null>(null)
-  // While an input method composes: whether a mention or `#` picker was open when it started.
-  const [composition, setComposition] = useState<{ open: boolean } | null>(null)
+  const [compositionStore] = useState(() => new CompositionStore())
   const [popover, setPopover] = useState<PopoverView | null>(null)
   const [viewing, setViewing] = useState<TextDialogTarget | null>(null)
   const otherHost = useOtherHost(hostId)
@@ -333,33 +356,26 @@ export function PromptBox({
     [box.noProject, projectPath, projects],
   )
   const ownerPath = ownerProject?.path ?? null
-  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
-  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
-  const statusMap = useGitStore((s) => s.status)
-  const activeRepoRoot = useMemo(
-    () =>
-      !box.noProject && projectPath
-        ? resolveActiveRepository({
-            project: ownerProject,
-            summaries,
-            sessionFolder: projectPath,
-            selectedRepo,
-          })
-        : null,
-    [box.noProject, projectPath, ownerProject, summaries, selectedRepo],
-  )
-  const githubReposKey = useMemo(() => {
+  const githubReposKey = useGitStore((s) => {
     if (box.noProject || !projectPath) return ''
+    const summaries = ownerPath ? s.repositories[ownerPath] : undefined
+    const selectedRepo = ownerPath ? s.selectedRepo[ownerPath] : undefined
+    const activeRepoRoot = resolveActiveRepository({
+      project: ownerProject,
+      summaries,
+      sessionFolder: projectPath,
+      selectedRepo,
+    })
     const { repos, currentRepo } = collectProjectGitHubRepos({
       project: ownerProject,
       sessionFolder: projectPath,
       activeRepoRoot,
-      statusMap,
+      statusMap: s.status,
       summaries,
     })
     const cur = currentRepo ? `${currentRepo.owner}/${currentRepo.repo}` : ''
     return `${cur}\0${repos.map((r) => `${r.owner}/${r.repo}`).join(',')}`
-  }, [box.noProject, projectPath, ownerProject, activeRepoRoot, statusMap, summaries])
+  })
   const { githubRepos, currentGitHubRepo } = useMemo(() => {
     if (!githubReposKey) return { githubRepos: [], currentGitHubRepo: null }
     const sep = githubReposKey.indexOf('\0')
@@ -380,6 +396,33 @@ export function PromptBox({
     }
   }, [githubReposKey])
   const hasGitHubRepos = githubRepos.length > 0
+
+  // Derive composition state via `useSyncExternalStore` subscribed to `source` and composition
+  // start/end so ordinary IME typing causes zero re-renders while `@`/`#` triggers commit
+  // atomically on SyncLane alongside `useBoxText` (preventing a one-frame popover flash).
+  const subscribeComposition = useCallback(
+    (listener: () => void) => {
+      const unsubscribeSource = source.subscribe(listener)
+      const unsubscribeComposition = compositionStore.subscribe(listener)
+      return () => {
+        unsubscribeSource()
+        unsubscribeComposition()
+      }
+    },
+    [source, compositionStore],
+  )
+  const composition = useSyncExternalStore(
+    subscribeComposition,
+    () => {
+      const active = compositionStore.current
+      if (!active) return null
+      return mentionAt(source.text, source.caret) !== null ||
+        (hasGitHubRepos && hashRefAt(source.text, source.caret) !== null)
+        ? active
+        : null
+    },
+    getNullComposition,
+  )
 
   // Read from the text as values, so a key or a caret move renders the box only when one changes.
   const completedAlive = useBoxText(box, (text, caret) =>
@@ -493,9 +536,9 @@ export function PromptBox({
     () => grantedSessions.rows.map((session) => ({ kind: 'project_session', session })),
     [grantedSessions.rows],
   )
-  const botsById = useBotsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => (shown && !fileBrowseMode ? s.byId : null))
   const botRows = useMemo<BotMentionRow[]>(() => {
-    if (!shown || !mention || fileBrowseMode) return []
+    if (!shown || !mention || fileBrowseMode || !botsById) return []
     const q = mention.query.trim().toLowerCase()
     const limit =
       q === '' && (delegateAgentRows.length > 0 || projectSessionRows.length > 0) ? 4 : 6
@@ -1067,7 +1110,7 @@ export function PromptBox({
         box.remoteFolderPickerOpen ||
         box.remoteFilePickerOpen ||
         viewing !== null,
-      composing: composition !== null,
+      composing: compositionStore.current !== null,
       attachments: draftAttachments(draft),
       hidden: chips.hidden,
     })
@@ -1161,8 +1204,12 @@ export function PromptBox({
               box.onActivity?.()
             }}
             onBlur={blur}
-            onCompositionStart={() => setComposition({ open: mentionOpen || hashOpen })}
-            onCompositionEnd={() => setComposition(null)}
+            onCompositionStart={() => {
+              compositionStore.set({ open: mentionOpen || hashOpen })
+            }}
+            onCompositionEnd={() => {
+              compositionStore.set(null)
+            }}
           />
         </div>
       </div>
@@ -1237,7 +1284,7 @@ export function PromptBox({
                       : undefined
                   }
                   className={cn(
-                    'min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain',
+                    'relative isolate min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain',
                     // The names share a column, so every description starts on one line.
                     showing === 'slash' &&
                       'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
@@ -1247,6 +1294,7 @@ export function PromptBox({
                       'hidden',
                   )}
                 >
+                  <GlideHighlight className="-z-1 rounded-md" />
                   {listing && mentionLayout && (
                     <>
                       {mentionLayout.showSessionsGroup && (
@@ -1316,7 +1364,7 @@ export function PromptBox({
                                 onMouseDown={(event) => event.preventDefault()}
                                 onMouseMove={() => highlightRow(index)}
                                 onClick={() => chooseBot(row)}
-                                className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+                                className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none"
                               >
                                 <BotAvatar
                                   avatar={row.bot.avatar}
@@ -1613,7 +1661,7 @@ export function PromptBox({
       <TextDialog target={viewing} onClose={() => setViewing(null)} />
     </>
   )
-}
+})
 
 /**
  * A slash command's row: its name as the box draws it, what it does in the next column, and where
@@ -1650,7 +1698,7 @@ function SlashItem({
       onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onHighlight}
       onClick={onChoose}
-      className="col-span-3 grid h-8 cursor-default grid-cols-subgrid items-center gap-x-5 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className="col-span-3 grid h-8 cursor-default grid-cols-subgrid items-center gap-x-5 rounded-md px-2 text-menu outline-none select-none"
     >
       <span className="flex min-w-0 items-center gap-1.5 font-medium text-primary">
         {isSwarmEntry ? (

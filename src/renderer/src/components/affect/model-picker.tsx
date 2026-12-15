@@ -14,7 +14,11 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { nextModelPickerFillState, type ModelPickerFillState } from "@shared/model-picker-fill";
+import {
+  MODEL_PICKER_MAX_PROMOTIONS,
+  nextModelPickerFillState,
+  type ModelPickerFillState,
+} from "@shared/model-picker-fill";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -913,13 +917,17 @@ export function ModelPicker({
     }
     if (!pop) return;
     const card = cardRef.current;
-    const cardOverflow = card ? card.scrollHeight > card.clientHeight + 1 : false;
+    const list = listRef.current;
+    const cardOverflow = Boolean(
+      (card && card.scrollHeight > card.clientHeight + 1) ||
+        (list && list.scrollHeight > list.clientHeight + 1),
+    );
 
     if (!fillList || busy || cardBody || more.length === 0) {
       if (hasRail) {
         const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
         openMinHeightRef.current = nextMin;
-        pop.style.minHeight = `${nextMin}px`;
+        pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
       }
       return;
     }
@@ -928,14 +936,25 @@ export function ModelPicker({
       const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
       if (hasRail) {
         openMinHeightRef.current = base;
-        pop.style.minHeight = `${base}px`;
+        pop.style.minHeight = `min(${base}px, var(--ui-mdpc-room, ${base}px))`;
       }
       baselineHeightRef.current = pop.offsetHeight;
     }
 
-    const spareHeight =
-      (springRef.current?.offsetHeight ?? 0) +
-      (remainingMore.length === 1 ? (moreRef.current?.offsetHeight ?? 0) : 0);
+    const lastRow = listRef.current?.lastElementChild;
+    const rowHeight =
+      lastRow instanceof HTMLElement && lastRow.classList.contains("ui-mdpc__option") && lastRow.offsetHeight > 0
+        ? lastRow.offsetHeight
+        : undefined;
+    const springHeight = springRef.current?.offsetHeight ?? 0;
+    const moreHeight = moreRef.current?.offsetHeight ?? 0;
+    const eliminatesMore =
+      remainingMore.length === 1 ||
+      (rowHeight !== undefined &&
+        remainingMore.length > 1 &&
+        remainingMore.length <= MODEL_PICKER_MAX_PROMOTIONS - promoted &&
+        Math.floor((springHeight + moreHeight) / rowHeight) >= remainingMore.length);
+    const spareHeight = springHeight + (eliminatesMore ? moreHeight : 0);
 
     const next = nextModelPickerFillState({
       state: fillState,
@@ -946,6 +965,7 @@ export function ModelPicker({
       popHeight: pop.offsetHeight,
       baselineHeight: baselineHeightRef.current,
       cardOverflow,
+      rowHeight,
     });
     if (next) {
       setFillState(next);
@@ -954,7 +974,7 @@ export function ModelPicker({
     if (hasRail) {
       const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
       openMinHeightRef.current = nextMin;
-      pop.style.minHeight = `${nextMin}px`;
+      pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
     }
   }, [isOpen, hasRail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.phase]);
 
@@ -1016,19 +1036,31 @@ export function ModelPicker({
         );
       }
     };
+    let rafId = 0;
+    const scheduleMeasure = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        measure();
+      });
+    };
     const onScroll = (event: Event) => {
       const target = event.target;
-      if (target instanceof Node && popRef.current?.contains(target)) return;
-      measure();
+      if (target !== window && target !== document) {
+        const trigger = triggerRef.current;
+        if (!(target instanceof Node) || !trigger || !target.contains(trigger)) return;
+      }
+      scheduleMeasure();
     };
     measure();
-    window.addEventListener("resize", measure);
+    window.addEventListener("resize", scheduleMeasure);
     if (useTopLayer) window.addEventListener("scroll", onScroll, true);
     return () => {
-      window.removeEventListener("resize", measure);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", scheduleMeasure);
       if (useTopLayer) window.removeEventListener("scroll", onScroll, true);
     };
-  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds, promoted]);
+  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds]);
 
   // Kettu: glide the trigger to its new width when a pick changes what it shows
   const lastTriggerWidthRef = useRef(0);
@@ -1270,7 +1302,7 @@ export function ModelPicker({
     if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
-  }, [active, isOpen]);
+  }, [active, isOpen, cardKey]);
 
   /* ---------- Keyboard ---------- */
 
@@ -1620,7 +1652,7 @@ export function ModelPicker({
           {(() => {
             const flyRow = flyOpen && flyPointing ? shownMore[flyActive] : undefined;
             return (
-            <div className="ui-mdpc__head" aria-hidden="true">
+            <div className="ui-mdpc__head">
               {typeof head === "function"
                 ? head(flyRow ?? lit, !!flyRow || pointing)
                 : (head ?? <span>{labels.model}</span>)}
@@ -2214,13 +2246,14 @@ const css = /* css */ `
 :where(.dark, [data-theme="dark"]) .ui-mdpc__glyph { background: #2a2a2d; }
 
 /* ----- Kettu ----- */
-/* The list of models never scrolls; only a window too short for the whole menu scrolls the menu above its last row */
+/* The model list scrolls independently so the header stays fixed at top and effort/settings stay pinned at bottom */
 .ui-mdpc__pop { display: flex; flex-direction: column; max-height: var(--ui-mdpc-room, none); }
 .ui-mdpc__card { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
-.ui-mdpc__pop[data-tight] .ui-mdpc__card { overflow-y: auto; overscroll-behavior: contain; }
+.ui-mdpc__pop[data-tight] .ui-mdpc__card { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .ui-mdpc__card > *, .ui-mdpc__foot { flex: none; }
 .ui-mdpc__card > .ui-mdpc__spring { flex: 1 1 auto; min-height: 0; }
-.ui-mdpc__card > .ui-mdpc__list { max-height: none; overflow: visible; }
+.ui-mdpc__card > .ui-mdpc__list { flex: 0 1 auto; min-height: 0; max-height: min(360px, 50vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; align-content: start; }
+.ui-mdpc__pop[data-rail] > .ui-mdpc__card > .ui-mdpc__list { max-height: none; }
 /* Gliding highlight behind the hovered/active row in both the main list and More models */
 .ui-mdpc__fly-list { position: relative; }
 .ui-mdpc__fill { position: absolute; left: 0; right: 0; top: 0; height: 0; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-mdpc-fill); opacity: 0; pointer-events: none; transition: transform 190ms var(--ui-mdpc-glide), height 190ms var(--ui-mdpc-glide), opacity 160ms ease-out; }

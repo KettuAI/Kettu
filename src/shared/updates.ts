@@ -3,6 +3,131 @@
 import type { BusySession, BusyTerminal } from './host-control'
 import type { Locale } from './locale'
 
+export const UPDATE_CHANNELS = ['stable', 'beta'] as const
+export type UpdateChannel = (typeof UPDATE_CHANNELS)[number]
+
+export const BETA_GATE_STATUSES = [
+  'testing',
+  'blocked',
+  'abandoned',
+  'rolling_out',
+  'paused',
+  'full',
+  'rolled_back',
+] as const
+export type BetaGateStatus = (typeof BETA_GATE_STATUSES)[number]
+
+export const BETA_VERDICTS = ['approve', 'block'] as const
+export type BetaVerdict = (typeof BETA_VERDICTS)[number]
+
+export const BETA_SETTLEMENT_STATUSES = ['pending', 'settled'] as const
+export type BetaSettlementStatus = (typeof BETA_SETTLEMENT_STATUSES)[number]
+
+export interface BetaVerificationSummary {
+  approves: number
+  blocks: number
+  totalVoters: number
+  approvalRate: number
+  minVoters: number
+  minApprovalRate: number
+  gateMet: boolean
+}
+
+export interface BetaVerificationRewards {
+  approveAccuratePoints: number
+  blockAccuratePoints: number
+  wrongConsolationPoints: number
+  settleObserveHours: number
+}
+
+export interface BetaVerificationMyVote {
+  verdict: BetaVerdict
+  reason: string | null
+  reportId: string | null
+  activeMinutes: number
+  updatedAt: string
+  settlementStatus: BetaSettlementStatus
+  settledPoints: number | null
+}
+
+export interface BetaVerificationStatus {
+  version: string
+  isActiveBeta: boolean
+  gateStatus: BetaGateStatus | null
+  minActiveMinutes: number
+  summary: BetaVerificationSummary
+  rewards: BetaVerificationRewards
+  myVote: BetaVerificationMyVote | null
+}
+
+export interface BetaVoteInput {
+  version: string
+  verdict: BetaVerdict
+  os: string
+  arch: string
+  activeMinutes: number
+  reason?: string | null
+  reportId?: string | null
+}
+
+/** Renderer IPC input for submitting or changing a beta verification vote. */
+export interface BetaVoteRequest {
+  verdict: BetaVerdict
+  reason?: string | null
+  attachReport?: boolean
+}
+
+/** Main-process beta verification state broadcast to renderers. */
+export interface BetaVerificationSnapshot {
+  version: string
+  activeMinutes: number
+  dismissedPrompt: boolean
+  signedIn: boolean
+  cloudEnabled: boolean
+  status: BetaVerificationStatus | null
+  error?: string
+}
+
+/** Maximum reason length accepted when reporting an issue on a beta build. */
+export const BETA_VOTE_REASON_MAX = 2_000
+
+export function isBetaVerdict(value: unknown): value is BetaVerdict {
+  return value === 'approve' || value === 'block'
+}
+
+export function isBetaGateStatus(value: unknown): value is BetaGateStatus {
+  return (BETA_GATE_STATUSES as readonly unknown[]).includes(value)
+}
+
+export function isBetaSettlementStatus(value: unknown): value is BetaSettlementStatus {
+  return value === 'pending' || value === 'settled'
+}
+
+/** Whether the quiet bottom-left beta confirmation card is eligible to appear. */
+export function isBetaPromptEligible(snapshot: BetaVerificationSnapshot | null): boolean {
+  if (!snapshot) return false
+  if (!snapshot.cloudEnabled || !snapshot.signedIn) return false
+  if (snapshot.dismissedPrompt) return false
+  const status = snapshot.status
+  if (!status || !status.isActiveBeta) return false
+  if (status.myVote !== null) return false
+  return snapshot.activeMinutes >= status.minActiveMinutes
+}
+
+/** Formats a summary's approval rate as an integer percentage (0-100), handling 0..1 or 0..100 inputs. */
+export function betaApprovalPercent(summary: BetaVerificationSummary): number {
+  const total = summary.totalVoters > 0 ? summary.totalVoters : summary.approves + summary.blocks
+  if (total === 0) return 100
+  const rate = summary.approvalRate
+  if (Number.isFinite(rate) && rate >= 0) {
+    if (rate > 1 || summary.minApprovalRate > 1) {
+      return Math.max(0, Math.min(100, Math.round(rate)))
+    }
+    return Math.max(0, Math.min(100, Math.round(rate * 100)))
+  }
+  return Math.max(0, Math.min(100, Math.round((summary.approves / total) * 100)))
+}
+
 export type UpdateState =
   | { kind: 'off'; reason: 'development' | 'unsupported' }
   | { kind: 'idle'; checkedAt: number | null } // up to date, or not checked yet
@@ -176,6 +301,8 @@ export interface UpdateStatus {
   hostConfirmation?: UpdateHostConfirmation | null
   /** Present when an update or restart operation ended in cancellation or failure. */
   outcome?: UpdateOutcome | null
+  /** Active update channel (`'stable'` or `'beta'`); absent from older hosts. */
+  channel?: UpdateChannel
   /** Download progress percentage (0-100) while downloading, null otherwise. */
   progress?: number | null
 }

@@ -388,6 +388,25 @@ export class SessionMapper {
     return out
   }
 
+  /**
+   * Builds a side-effect-free tool entry preview for permission-plugin preflight checks on
+   * auto-approved calls without mutating mapper streaming state when the plugin does not deny.
+   */
+  preview(toolCallId: string, name: string, input: unknown, ctx: MapperContext): MapperOutput {
+    const out = output()
+    const id = toolEntryId(ctx, toolCallId)
+    if (ctx.thread.byId[id]) return out
+    addEntry(ctx, out, {
+      kind: 'tool',
+      id,
+      status: 'pending',
+      permission: null,
+      permissionResult: null,
+      ...toolFacts(name, input, this.cwd),
+    })
+    return out
+  }
+
   /** A line of Kettu's own in the thread, such as what a command it ran found. */
   inform(ctx: MapperContext, title: string): MapperOutput {
     const out = output()

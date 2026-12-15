@@ -38,6 +38,8 @@ export function signedFiles(
 export interface TestPlace {
   /** The version its latest release redirect names. */
   latest: string
+  /** Optional version its `/beta/latest` redirect names. */
+  betaLatest?: string
   /** What it serves under `download/v<version>/`, by `<version>/<name>`. */
   files: Record<string, string | Uint8Array>
 }
@@ -60,6 +62,12 @@ export function releasesFetch(places: Record<string, TestPlace>): {
         return new Response(null, {
           status: 302,
           headers: { location: `${base}/tag/v${place.latest}` },
+        })
+      }
+      if (url === `${base}/beta/latest` && place.betaLatest) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `${base}/tag/v${place.betaLatest}` },
         })
       }
       const prefix = `${base}/download/v`

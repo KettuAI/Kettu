@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { cn } from '@renderer/lib/utils'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { communityScopeKey } from '@renderer/stores/marketplace'
@@ -24,6 +25,21 @@ import {
   type WorkflowSelection,
 } from './workflow-choice'
 import { stepChain, WORKFLOW_ICON, workflowBlocked, workflowName } from './workflow-picks'
+
+const WORKFLOW_LIST_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest('[data-wf-row]')
+    if (row) return row.matches(':disabled') ? null : row
+    return undefined
+  },
+  ownsFill: (row) => row.hasAttribute('data-active'),
+  followFocus: true,
+}
+
+function attachWorkflowListGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, WORKFLOW_LIST_GLIDE)
+}
 
 /**
  * 可复用的 Workflow 搜索切换器（Command-Palette 风格 Popover）：
@@ -131,7 +147,10 @@ export function WorkflowSwitcher({
         </div>
 
         {/* 分组列表区 */}
-        <div className="flex max-h-[380px] flex-col gap-0.5 overflow-y-auto p-1.5">
+        <div
+          ref={attachWorkflowListGlide}
+          className="relative isolate flex max-h-[380px] flex-col gap-0.5 overflow-x-hidden overflow-y-auto p-1.5 [--glide-fill-bg:var(--bg-hover)]"
+        >
           {/* 1. 我编排好的本地工作流 */}
           {filteredLibrary.length > 0 && (
             <>
@@ -146,6 +165,8 @@ export function WorkflowSwitcher({
                 return (
                   <div
                     key={entry.id}
+                    data-wf-row=""
+                    data-active={active ? '' : undefined}
                     className={cn(
                       'group/wfrow flex items-center gap-1 rounded-lg transition-colors hover:bg-hover',
                       active && 'bg-(--control-on-tint)',
@@ -227,6 +248,8 @@ export function WorkflowSwitcher({
               {filteredLibrary.length > 0 && <div className="mx-2 my-1 h-px bg-(--thread-line)" />}
               <button
                 type="button"
+                data-wf-row=""
+                data-active={selection?.kind === 'ai' ? '' : undefined}
                 onClick={() => pickTarget({ kind: 'ai' })}
                 className={cn(
                   'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover',
@@ -271,6 +294,8 @@ export function WorkflowSwitcher({
                 <button
                   key={item.id}
                   type="button"
+                  data-wf-row=""
+                  data-active={active ? '' : undefined}
                   onClick={() =>
                     pickTarget({
                       kind: 'market',

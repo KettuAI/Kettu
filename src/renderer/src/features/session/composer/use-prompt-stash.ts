@@ -1,28 +1,30 @@
-// 输入框提示词暂存与草稿箱（Prompt Stash）交互 Hook：
-// 绑定当前 Composer 的暂存、一键恢复（含非空自动互换，绝不自动发送）、单条删除、清空、
-// 活跃输入框桥接注册（供右侧悬浮抽屉调用）以及 `Alt+Shift+S` 快速暂存事件。
+// Session-scoped Prompt Stash composer hook:
+// Binds stashing, one-click restore (with atomic swap when composer is non-empty; never auto-sends),
+// undoable delete / scoped clear with deferred orphan attachment cleanup, dual-purpose `Alt+Shift+S`,
+// and per-scope restoration handles for cancel-restore toasts.
 
-import { useCallback, useEffect, useEffectEvent, useId, useRef } from 'react'
-import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
+import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef } from 'react'
+import { ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { onAppEvent } from '@renderer/app/events'
-import { toast } from '@renderer/components/ui/toast'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
+import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
+import { i18n } from '@renderer/lib/i18n'
 import { draftAttachments } from '@renderer/stores/attachments'
 import {
-  clearStashedPrompts,
+  clearStashedPromptsForScope,
+  filterStashedPromptsForScope,
   hasStashableContent,
   partitionAttachmentsForHost,
   PROMPT_STASH_STORAGE_KEY,
-  registerPromptStashTarget,
   reloadStashedPrompts,
   removeStashedPrompt,
-  setPromptStashDrawerOpen,
+  removeStashedPromptsByScope,
+  restoreRemovedStashedPrompts,
+  stashedPromptsForScope,
   stashPrompt,
   swapStashedPrompt,
   takeStashedPrompt,
-  togglePromptStashDrawer,
-  unregisterPromptStashTarget,
   usePromptStashStore,
   type StashedPrompt,
   type StashedPromptInput,
@@ -39,34 +41,149 @@ import { flushDraft, hasMessage } from './drafts'
 import { draftMentions, setDraftMentions } from './plugin-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
 
-/** 单条删除指定暂存条目并清理不再被引用的宿主机附件。 */
+const STASH_UNDO_WINDOW_MS = 6_000
+
+interface PendingRemovalCleanup {
+  attachments: StashedPrompt['attachments']
+  settled: boolean
+}
+
+const pendingCleanups = new Set<PendingRemovalCleanup>()
+let unloadListenerBound = false
+
+function flushPendingCleanups(): void {
+  for (const item of pendingCleanups) {
+    if (item.settled) continue
+    item.settled = true
+    if (item.attachments.length > 0) {
+      releaseUnusedSavedAttachments(item.attachments)
+    }
+  }
+  pendingCleanups.clear()
+}
+
+function scheduleRemovalUndoToast(
+  removed: readonly StashedPrompt[],
+  title: string,
+  toastId: string,
+): void {
+  if (removed.length === 0) return
+  const cleanup: PendingRemovalCleanup = {
+    attachments: removed.flatMap((item) => item.attachments),
+    settled: false,
+  }
+  pendingCleanups.add(cleanup)
+  if (!unloadListenerBound && typeof window !== 'undefined') {
+    unloadListenerBound = true
+    window.addEventListener('beforeunload', flushPendingCleanups)
+  }
+
+  const finalize = () => {
+    if (cleanup.settled) return
+    cleanup.settled = true
+    pendingCleanups.delete(cleanup)
+    if (cleanup.attachments.length > 0) {
+      releaseUnusedSavedAttachments(cleanup.attachments)
+    }
+  }
+
+  undoToast(
+    { title },
+    {
+      label: i18n.t('composer:stash.undo'),
+      icon: ArrowTurnBackwardIcon,
+      onClick: () => {
+        if (cleanup.settled) return
+        cleanup.settled = true
+        pendingCleanups.delete(cleanup)
+        dismissToast(toastId)
+        const { evicted } = restoreRemovedStashedPrompts(removed)
+        if (evicted.length > 0) {
+          releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
+        }
+      },
+    },
+    { id: toastId, duration: STASH_UNDO_WINDOW_MS, onDismiss: finalize },
+  )
+}
+
+/** Removes a single stashed entry with an Undo toast and deferred orphan attachment cleanup. */
 export function removeStashedPromptEntry(id: string): void {
   const { removed } = removeStashedPrompt(id)
   if (!removed) return
-  releaseUnusedSavedAttachments(removed.attachments)
+  scheduleRemovalUndoToast(
+    [removed],
+    i18n.t('composer:stash.removed'),
+    `prompt-stash-undo-remove-${removed.id}`,
+  )
 }
 
-/** 清空全部暂存条目并清理不再被引用的宿主机附件。 */
-export function clearAllStashedPromptEntries(): void {
-  const { removed } = clearStashedPrompts()
+/** Clears all stashed entries visible in `scopeKey` with an Undo toast and deferred attachment cleanup. */
+export function clearStashedPromptEntriesForScope(scopeKey: string): void {
+  const { removed } = clearStashedPromptsForScope(scopeKey)
+  if (removed.length === 0) return
+  scheduleRemovalUndoToast(
+    removed,
+    i18n.t('composer:stash.cleared', { count: removed.length }),
+    `prompt-stash-undo-clear-${scopeKey}`,
+  )
+}
+
+/** Permanently cleans up strictly session-owned stashed entries and orphan host attachments on session delete. */
+export function removeStashedPromptsForDeletedSession(scopeKey: string): void {
+  const { removed } = removeStashedPromptsByScope(scopeKey)
   if (removed.length > 0) {
     releaseUnusedSavedAttachments(removed.flatMap((item) => item.attachments))
   }
 }
 
+interface MountedScopeHandle {
+  key: string
+  scopeKey: string
+  paneId: string | null
+  focused: boolean
+  disabled: boolean
+  restoreEntry: (id: string) => void
+  openTray: () => void
+}
+
+const mountedScopeHandles = new Map<string, MountedScopeHandle>()
+
+/**
+ * Restores a stashed prompt directly into the mounted composer owning `scopeKey`, or opens that
+ * composer's stash tray if it is currently disabled. Never touches unrelated split panes.
+ */
+export function restoreStashedPromptInScope(scopeKey: string, entryId: string): void {
+  let match: MountedScopeHandle | null = null
+  for (const handle of mountedScopeHandles.values()) {
+    if (handle.scopeKey !== scopeKey) continue
+    if (!match || (handle.focused && !match.focused)) {
+      match = handle
+    }
+  }
+  if (match) {
+    if (!match.disabled) match.restoreEntry(entryId)
+    else match.openTray()
+    return
+  }
+  emitAppEvent({ kind: 'stash-tray', scopeKey, paneId: null, action: 'open' })
+}
+
 export interface PromptStashController {
+  scopeKey: string
   items: readonly StashedPrompt[]
   canStash: boolean
   disabled: boolean
-  open: boolean
-  setOpen: (open: boolean) => void
   stashCurrent: () => boolean
   restoreEntry: (id: string) => void
   removeEntry: (id: string) => void
   clearAll: () => void
 }
 
-/** 绑定当前 Composer 的暂存、恢复、删除逻辑、活跃桥接句柄以及 `Alt+Shift+S` 快速暂存事件。 */
+/**
+ * Binds session-scoped Prompt Stash controls (stash, restore/swap, undoable delete/clear, and the
+ * dual-purpose `Alt+Shift+S` shortcut) to the active composer box.
+ */
 export function usePromptStash({
   box,
   hostId,
@@ -77,15 +194,21 @@ export function usePromptStash({
   disabled?: boolean
 }): PromptStashController {
   const { t } = useTranslation('composer')
-  const targetKey = useId()
-  const items = usePromptStashStore((s) => s.items)
-  const open = usePromptStashStore((s) => s.drawerOpen)
+  const handleKey = useId()
+  const scopeKey = box.draft
+  const allItems = usePromptStashStore((s) => s.items)
+  const items = useMemo(
+    () => filterStashedPromptsForScope(allItems, scopeKey),
+    [allItems, scopeKey],
+  )
   const effectiveDisabled = disabled || box.disabled
   const canStash = useBoxText(box, (text) =>
     hasMessage(text, box.attachments, box.artifacts, box.browserAnnotations),
   )
 
-  const paneFocused = usePane()?.focused ?? true
+  const pane = usePane()
+  const paneFocused = pane?.focused ?? true
+  const paneId = pane?.paneId ?? null
   const focusedRef = useRef(paneFocused)
   useEffect(() => {
     focusedRef.current = paneFocused
@@ -99,7 +222,7 @@ export function usePromptStash({
     }
   }, [])
 
-  // Web 多标签页同步 localStorage 中的暂存列表变化。
+  // Keep cross-tab / multi-window web storage synchronized.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === PROMPT_STASH_STORAGE_KEY) {
@@ -110,7 +233,7 @@ export function usePromptStash({
     return () => window.removeEventListener('storage', onStorage)
   }, [])
 
-  /** 检查输入框附件是否处于不可快照状态，若正常则返回当前输入框完整快照。 */
+  /** Reads a complete snapshot of the composer if attachments are settled; returns `'blocked'` otherwise. */
   const readCurrentSnapshot = useCallback((): StashedPromptInput | 'blocked' => {
     const held = draftAttachments(box.draft)
     if (held.some((item) => item.status === 'adding')) {
@@ -128,6 +251,7 @@ export function usePromptStash({
     const artifacts = draftArtifactAttachments(box.draft)
     const browserAnnotations = draftBrowserAnnotations(box.draft)
     return {
+      scopeKey: box.draft,
       text,
       attachments: savedAttachments,
       mentions,
@@ -145,22 +269,20 @@ export function usePromptStash({
 
       const hadCurrent = hasStashableContent(current)
       let restored: StashedPrompt | null
-      let swapped = false
 
       if (hadCurrent) {
         const result = swapStashedPrompt(id, current)
         restored = result.restored
-        swapped = result.stashed !== null
         if (result.evicted.length > 0) {
           releaseUnusedSavedAttachments(result.evicted.flatMap((item) => item.attachments))
         }
       } else {
-        restored = takeStashedPrompt(id).entry
+        restored = takeStashedPrompt(id, scopeKey).entry
       }
 
       if (!restored) return
 
-      // 仅将内容恢复填入输入框并聚焦编辑，绝不自动发送。
+      // Fill the composer for further editing and focus it; never auto-send.
       const { compatible, otherHost } = partitionAttachmentsForHost(restored.attachments, hostId)
       setDraftQuotes(box.draft, restored.quotes)
       setDraftMentions(box.draft, restored.mentions)
@@ -170,18 +292,16 @@ export function usePromptStash({
       box.update(restored.text, restored.text.length)
       box.setError(null)
       flushDraft(box.draft)
-      setPromptStashDrawerOpen(false)
+      emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'close' })
       requestAnimationFrame(() => box.focus())
 
       if (otherHost.length > 0) {
         toast(t('stash.skippedOtherHost', { count: otherHost.length }), undefined, {
           tone: 'warning',
         })
-      } else if (swapped) {
-        toast(t('stash.restoredSwapped'), undefined, { icon: Archive02Icon })
       }
     },
-    [box, effectiveDisabled, hostId, readCurrentSnapshot, t],
+    [box, effectiveDisabled, hostId, paneId, readCurrentSnapshot, scopeKey, t],
   )
 
   const restoreRef = useRef(restoreEntry)
@@ -198,57 +318,54 @@ export function usePromptStash({
     const { entry, evicted, persisted } = stashPrompt(snapshot)
     if (!entry) return false
 
-    // 清空当前输入框与草稿（保留 host 端附件记录由暂存条目继续持有）。
+    // Clear the composer and draft while keeping host attachments held by the stashed entry.
     box.take()
     if (evicted.length > 0) {
       releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
     }
     requestAnimationFrame(() => box.focus())
 
-    const entryId = entry.id
-    toast(
-      persisted ? t('stash.stashed') : t('stash.stashedMemoryOnly'),
-      {
-        label: t('stash.restore'),
-        icon: ArrowTurnBackwardIcon,
-        onClick: () => restoreRef.current(entryId),
-      },
-      persisted ? { icon: Archive02Icon } : { tone: 'warning' },
-    )
+    if (!persisted) {
+      toast(t('stash.stashedMemoryOnly'), undefined, { tone: 'warning' })
+    }
     return true
   }, [box, effectiveDisabled, readCurrentSnapshot, t])
 
-  const stashCurrentRef = useRef(stashCurrent)
-  useEffect(() => {
-    stashCurrentRef.current = stashCurrent
-  }, [stashCurrent])
-
-  const stableStashCurrent = useCallback(() => stashCurrentRef.current(), [])
   const stableRestoreEntry = useCallback((id: string) => restoreRef.current(id), [])
+  const openTray = useCallback(() => {
+    emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'open' })
+  }, [paneId, scopeKey])
 
   useEffect(() => {
-    registerPromptStashTarget(
-      {
-        key: targetKey,
-        canStash,
-        disabled: effectiveDisabled,
-        stashCurrent: stableStashCurrent,
-        restoreEntry: stableRestoreEntry,
-      },
-      paneFocused,
-    )
-  }, [targetKey, canStash, effectiveDisabled, paneFocused, stableStashCurrent, stableRestoreEntry])
+    mountedScopeHandles.set(handleKey, {
+      key: handleKey,
+      scopeKey,
+      paneId,
+      focused: paneFocused,
+      disabled: effectiveDisabled,
+      restoreEntry: stableRestoreEntry,
+      openTray,
+    })
+  }, [handleKey, scopeKey, paneId, paneFocused, effectiveDisabled, stableRestoreEntry, openTray])
 
-  useEffect(() => () => unregisterPromptStashTarget(targetKey), [targetKey])
+  useEffect(
+    () => () => {
+      mountedScopeHandles.delete(handleKey)
+    },
+    [handleKey],
+  )
 
   const removeEntry = useCallback((id: string) => {
     removeStashedPromptEntry(id)
   }, [])
 
   const clearAll = useCallback(() => {
-    clearAllStashedPromptEntries()
-  }, [])
+    clearStashedPromptEntriesForScope(scopeKey)
+  }, [scopeKey])
 
+  // Single dual-purpose Alt+Shift+S:
+  // - non-empty composer -> stash draft, clear, focus;
+  // - empty composer with >=1 scoped stashed item -> toggle ONLY this composer's stash tray.
   const onShortcut = useEffectEvent(() => {
     if (!focusedRef.current || effectiveDisabled) return
     const text = box.editor.current?.text() ?? box.source.text
@@ -262,7 +379,9 @@ export function usePromptStash({
       stashCurrent()
       return
     }
-    togglePromptStashDrawer()
+    if (stashedPromptsForScope(scopeKey).length > 0) {
+      emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'toggle' })
+    }
   })
 
   useEffect(
@@ -274,11 +393,10 @@ export function usePromptStash({
   )
 
   return {
+    scopeKey,
     items,
     canStash,
     disabled: effectiveDisabled,
-    open,
-    setOpen: setPromptStashDrawerOpen,
     stashCurrent,
     restoreEntry,
     removeEntry,

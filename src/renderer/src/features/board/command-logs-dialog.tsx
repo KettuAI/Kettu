@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowDown02Icon,
@@ -23,7 +23,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
-import { ansiRuns } from '@renderer/features/session/entries/shell'
+import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { shortDuration } from '@renderer/lib/format'
@@ -33,7 +33,6 @@ import { lastLine } from './board-model'
 import {
   classifyLogLine,
   formatByteSize,
-  stripAnsi,
   type CommandRunKind,
   type LogLineLevel,
   type SessionCommandRun,
@@ -53,8 +52,9 @@ const ANSI_TONE_CLASS = {
 
 interface RenderedLogLine {
   lineNumber: number
-  raw: string
+  runs: readonly AnsiRun[]
   plain: string
+  plainLower: string
   level: LogLineLevel
 }
 
@@ -99,72 +99,142 @@ function scheduleModeLabel(kind: CommandRunKind): string {
   return kind === 'cron' ? 'Recurring cron' : 'One-shot timer'
 }
 
-/** 将带 ANSI 转义的单行文本同时渲染色彩与搜索高亮，并标注全局匹配序号以支持上下跳转。 */
-function LogLineText({
-  raw,
+/** Renders a single ANSI-parsed log line with optional search highlighting and match index. */
+const LogLineRow = memo(function LogLineRow({
+  lineNumber,
+  level,
+  runs,
   query,
+  lowerQuery,
   matchStartIndex,
   activeMatchIndex,
 }: {
-  raw: string
+  lineNumber: number
+  level: LogLineLevel
+  runs: readonly AnsiRun[]
   query: string
+  lowerQuery: string
   matchStartIndex: number
   activeMatchIndex: number
 }) {
-  const runs = ansiRuns(raw)
+  let textContent: React.ReactNode
   if (!query) {
-    if (runs.length === 0) return ' '
-    return runs.map((run, idx) =>
-      run.tone ? (
+    textContent =
+      runs.length === 0
+        ? ' '
+        : runs.map((run, idx) =>
+            run.tone ? (
+              <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
+                {run.text}
+              </span>
+            ) : (
+              run.text
+            ),
+          )
+  } else {
+    const qLen = query.length
+    let cursor = matchStartIndex
+
+    const renderHighlighted = (segment: string, keyPrefix: string) => {
+      const lower = segment.toLowerCase()
+      const parts: React.ReactNode[] = []
+      let pos = 0
+      let hit = lower.indexOf(lowerQuery, pos)
+      while (hit !== -1) {
+        if (hit > pos) parts.push(segment.slice(pos, hit))
+        const idx = cursor++
+        const isCur = idx === activeMatchIndex
+        parts.push(
+          <mark
+            key={`${keyPrefix}-m-${idx}`}
+            data-match-idx={idx}
+            className={isCur ? 'kl-hit kl-hit--cur' : 'kl-hit'}
+          >
+            {segment.slice(hit, hit + qLen)}
+          </mark>,
+        )
+        pos = hit + qLen
+        hit = lower.indexOf(lowerQuery, pos)
+      }
+      if (pos < segment.length) parts.push(segment.slice(pos))
+      return parts
+    }
+
+    textContent = runs.map((run, idx) => {
+      const content = renderHighlighted(run.text, String(idx))
+      return run.tone ? (
         <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
-          {run.text}
+          {content}
         </span>
       ) : (
-        run.text
-      ),
-    )
-  }
-
-  const lowerQuery = query.toLowerCase()
-  const qLen = query.length
-  let cursor = matchStartIndex
-
-  const renderHighlighted = (segment: string, keyPrefix: string) => {
-    const lower = segment.toLowerCase()
-    const parts: React.ReactNode[] = []
-    let pos = 0
-    let hit = lower.indexOf(lowerQuery, pos)
-    while (hit !== -1) {
-      if (hit > pos) parts.push(segment.slice(pos, hit))
-      const idx = cursor++
-      const isCur = idx === activeMatchIndex
-      parts.push(
-        <mark
-          key={`${keyPrefix}-m-${idx}`}
-          data-match-idx={idx}
-          className={isCur ? 'kl-hit kl-hit--cur' : 'kl-hit'}
-        >
-          {segment.slice(hit, hit + qLen)}
-        </mark>,
+        <span key={idx}>{content}</span>
       )
-      pos = hit + qLen
-      hit = lower.indexOf(lowerQuery, pos)
-    }
-    if (pos < segment.length) parts.push(segment.slice(pos))
-    return parts
+    })
   }
 
-  return runs.map((run, idx) => {
-    const content = renderHighlighted(run.text, String(idx))
-    return run.tone ? (
-      <span key={idx} className={ANSI_TONE_CLASS[run.tone]}>
-        {content}
+  return (
+    <div className="kl-log-line" data-level={level}>
+      <span className="kl-ln tabular">{lineNumber}</span>
+      <span className="kl-lt">{textContent}</span>
+    </div>
+  )
+})
+
+const RunListItem = memo(function RunListItem({
+  run,
+  isSelected,
+  stoppedLabel,
+  onSelectRun,
+}: {
+  run: SessionCommandRun
+  isSelected: boolean
+  stoppedLabel: string
+  onSelectRun: (runId: string) => void
+}) {
+  const tone = runTone(run)
+  const tailLine = useMemo(
+    () => (run.isSchedule || !run.entryOutput ? null : lastLine(run.entryOutput)),
+    [run.isSchedule, run.entryOutput],
+  )
+  const subtitle = run.isSchedule ? run.command : (tailLine ?? run.command)
+  const isLive = run.status === 'running'
+  const metricText = isLive
+    ? null
+    : run.status === 'failed' && run.exitCode !== null
+      ? `exit ${run.exitCode}`
+      : run.durationMs !== null
+        ? shortDuration(run.durationMs)
+        : run.status === 'stopped'
+          ? stoppedLabel
+          : null
+
+  return (
+    <button
+      type="button"
+      className="kl-run-item"
+      data-selected={isSelected || undefined}
+      onClick={() => onSelectRun(run.id)}
+    >
+      <span className={`kl-run-item__icon kb-mark kb-mark--${tone}`}>
+        <PaneIcon icon={runIcon(run)} size={13} />
       </span>
-    ) : (
-      <span key={idx}>{content}</span>
-    )
-  })
-}
+      <div className="kl-run-item__top">
+        <span className="kl-run-item__title">{run.title}</span>
+        <span
+          className={
+            run.status === 'failed'
+              ? 'kl-run-item__meta kl-run-item__meta--danger tabular'
+              : 'kl-run-item__meta tabular'
+          }
+        >
+          {isLive && <TurnDots phase="working" className="kl-inline-dots" />}
+          {isLive && run.startedAt !== null ? <Clock since={run.startedAt} /> : metricText}
+        </span>
+      </div>
+      <div className="kl-run-item__sub">{subtitle}</div>
+    </button>
+  )
+})
 
 function countOccurrences(haystackLower: string, needleLower: string): number {
   if (!needleLower) return 0
@@ -258,12 +328,22 @@ export function CommandLogsDialog({
     if (!log.text) return []
     const trimmed = log.text.endsWith('\n') ? log.text.slice(0, -1) : log.text
     if (!trimmed) return []
-    return trimmed.split('\n').map((raw, idx) => ({
-      lineNumber: idx + 1,
-      raw,
-      plain: stripAnsi(raw),
-      level: classifyLogLine(raw),
-    }))
+    return trimmed.split('\n').map((raw, idx) => {
+      const runs = ansiRuns(raw)
+      const plain =
+        runs.length === 0
+          ? ''
+          : runs.length === 1
+            ? runs[0]!.text
+            : runs.map((r) => r.text).join('')
+      return {
+        lineNumber: idx + 1,
+        runs,
+        plain,
+        plainLower: plain.toLowerCase(),
+        level: classifyLogLine(plain),
+      }
+    })
   }, [log.text])
 
   const issueCount = useMemo(
@@ -280,17 +360,17 @@ export function CommandLogsDialog({
   )
 
   const trimmedQuery = searchQuery.trim()
+  const lowerQuery = trimmedQuery.toLowerCase()
   const { lineMatchOffsets, totalMatches } = useMemo(() => {
-    if (!trimmedQuery) return { lineMatchOffsets: [] as number[], totalMatches: 0 }
-    const needle = trimmedQuery.toLowerCase()
+    if (!lowerQuery) return { lineMatchOffsets: [] as number[], totalMatches: 0 }
     const offsets: number[] = []
     let total = 0
     for (const line of visibleLines) {
       offsets.push(total)
-      total += countOccurrences(line.plain.toLowerCase(), needle)
+      total += countOccurrences(line.plainLower, lowerQuery)
     }
     return { lineMatchOffsets: offsets, totalMatches: total }
-  }, [visibleLines, trimmedQuery])
+  }, [visibleLines, lowerQuery])
 
   const clampedMatch = totalMatches > 0 ? activeMatch % totalMatches : 0
   const unseenCount =
@@ -419,51 +499,16 @@ export function CommandLogsDialog({
     return t('logs.sourceCommand')
   }
 
-  const renderRunItem = (run: SessionCommandRun) => {
-    const tone = runTone(run)
-    const isSelected = run.id === selectedRun?.id
-    const subtitle = run.isSchedule
-      ? run.command
-      : ((run.entryOutput ? lastLine(run.entryOutput) : null) ?? run.command)
-    const isLive = run.status === 'running'
-    const metricText = isLive
-      ? null
-      : run.status === 'failed' && run.exitCode !== null
-        ? `exit ${run.exitCode}`
-        : run.durationMs !== null
-          ? shortDuration(run.durationMs)
-          : run.status === 'stopped'
-            ? t('logs.statusStopped')
-            : null
-
-    return (
-      <button
-        key={run.id}
-        type="button"
-        className="kl-run-item"
-        data-selected={isSelected || undefined}
-        onClick={() => onSelectRun(run.id)}
-      >
-        <span className={`kl-run-item__icon kb-mark kb-mark--${tone}`}>
-          <PaneIcon icon={runIcon(run)} size={13} />
-        </span>
-        <div className="kl-run-item__top">
-          <span className="kl-run-item__title">{run.title}</span>
-          <span
-            className={
-              run.status === 'failed'
-                ? 'kl-run-item__meta kl-run-item__meta--danger tabular'
-                : 'kl-run-item__meta tabular'
-            }
-          >
-            {isLive && <TurnDots phase="working" className="kl-inline-dots" />}
-            {isLive && run.startedAt !== null ? <Clock since={run.startedAt} /> : metricText}
-          </span>
-        </div>
-        <div className="kl-run-item__sub">{subtitle}</div>
-      </button>
-    )
-  }
+  const stoppedLabel = t('logs.statusStopped')
+  const renderRunItem = (run: SessionCommandRun) => (
+    <RunListItem
+      key={run.id}
+      run={run}
+      isSelected={run.id === selectedRun?.id}
+      stoppedLabel={stoppedLabel}
+      onSelectRun={onSelectRun}
+    />
+  )
 
   const canStopSelected =
     selectedRun !== null &&
@@ -929,23 +974,30 @@ export function CommandLogsDialog({
                           </div>
                         )}
                         <div className="kl-log-table">
-                          {visibleLines.map((line, idx) => (
-                            <div
-                              key={line.lineNumber}
-                              className="kl-log-line"
-                              data-level={line.level}
-                            >
-                              <span className="kl-ln tabular">{line.lineNumber}</span>
-                              <span className="kl-lt">
-                                <LogLineText
-                                  raw={line.raw}
-                                  query={trimmedQuery}
-                                  matchStartIndex={lineMatchOffsets[idx] ?? 0}
-                                  activeMatchIndex={clampedMatch}
-                                />
-                              </span>
-                            </div>
-                          ))}
+                          {visibleLines.map((line, idx) => {
+                            const matchStart = lineMatchOffsets[idx] ?? 0
+                            const matchEnd =
+                              idx + 1 < lineMatchOffsets.length
+                                ? lineMatchOffsets[idx + 1]!
+                                : totalMatches
+                            const hasMatches = trimmedQuery.length > 0 && matchEnd > matchStart
+                            const rowActiveMatch =
+                              hasMatches && clampedMatch >= matchStart && clampedMatch < matchEnd
+                                ? clampedMatch
+                                : -1
+                            return (
+                              <LogLineRow
+                                key={line.lineNumber}
+                                lineNumber={line.lineNumber}
+                                level={line.level}
+                                runs={line.runs}
+                                query={hasMatches ? trimmedQuery : ''}
+                                lowerQuery={hasMatches ? lowerQuery : ''}
+                                matchStartIndex={hasMatches ? matchStart : 0}
+                                activeMatchIndex={rowActiveMatch}
+                              />
+                            )
+                          })}
                         </div>
                       </>
                     )}

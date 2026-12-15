@@ -657,11 +657,12 @@ export default function MarkdownReader({
       delete handle.dataset.separator
       const applied = commit && moved ? setTocWidth(latest) : useTocWidth.getState().width
       shellEl.style.setProperty('--k-toc-width', `${applied}px`)
+      panelEl?.style.removeProperty('--k-toc-width')
       handle.setAttribute('aria-valuenow', String(applied))
       scheduleActiveHeading()
     }
 
-    // Update the CSS variable directly on pointermove (no rAF or React re-renders) for 120Hz drags.
+    // Update the CSS variable and ARIA directly on pointermove for 120Hz drags without React re-renders.
     const onMove = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return
       if (moveEvent.isTrusted && moveEvent.buttons === 0) {
@@ -672,7 +673,7 @@ export default function MarkdownReader({
       if (next === latest) return
       moved = true
       latest = next
-      shellEl.style.setProperty('--k-toc-width', `${next}px`)
+      ;(panelEl ?? shellEl).style.setProperty('--k-toc-width', `${next}px`)
       handle.setAttribute('aria-valuenow', String(next))
     }
 

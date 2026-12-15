@@ -3157,9 +3157,18 @@ export const css = /* css */ `
 .ui-as-app[data-collapsed] > .ui-as-bar--side > .ui-as-icon-btn { position: absolute; top: 0; left: 0; opacity: 0; transition: opacity 140ms ease; }
 .ui-as-app[data-collapsed] > .ui-as-bar--side > .ui-as-icon-btn { top: 10px; left: 10px; margin: 0; }
 .ui-as-app[data-collapsed] :is(.ui-as-side__tools, .ui-as-bar--side) .ui-as-icon-btn { width: 30px; }
-.ui-as-app[data-collapsed]:has(> :is(.ui-as-side, .ui-as-bar--side):hover, :is(.ui-as-side__head, .ui-as-bar--side) :focus-visible) :is(.ui-as-side__tools, .ui-as-bar--side > .ui-as-icon-btn),
+.ui-as-app[data-collapsed] > .ui-as-side:hover .ui-as-side__tools,
+.ui-as-app[data-collapsed] > .ui-as-side > .ui-as-side__head:has(:focus-visible) .ui-as-side__tools,
+.ui-as-app[data-collapsed] > .ui-as-bar--side:is(:hover, :has(:focus-visible)) > .ui-as-icon-btn,
+.ui-as-app[data-collapsed] > .ui-as-bar--side:is(:hover, :has(:focus-visible)) ~ .ui-as-side .ui-as-side__tools,
+.ui-as-app[data-collapsed] > .ui-as-bar--side:has(~ .ui-as-side:hover) > .ui-as-icon-btn,
 .ui-as-app[data-collapsed] :is(.ui-as-side__head, .ui-as-bar--side):has(> .ui-as-side__back) :is(.ui-as-side__tools, .ui-as-icon-btn) { opacity: 1; }
-.ui-as-app[data-collapsed]:has(> :is(.ui-as-side, .ui-as-bar--side):hover, :is(.ui-as-side__head, .ui-as-bar--side) :focus-visible) .ui-as-side__logo { opacity: 0; }
+.ui-as-app[data-collapsed] > .ui-as-side:hover .ui-as-side__logo,
+.ui-as-app[data-collapsed] > .ui-as-side > .ui-as-side__head:has(:focus-visible) .ui-as-side__logo,
+.ui-as-app[data-collapsed] > .ui-as-side > .ui-as-side__head:has(:focus-visible) ~ * .ui-as-side__logo,
+.ui-as-app[data-collapsed] > .ui-as-bar--side:is(:hover, :has(:focus-visible)) .ui-as-side__logo,
+.ui-as-app[data-collapsed] > .ui-as-bar--side:is(:hover, :has(:focus-visible)) ~ .ui-as-side .ui-as-side__logo,
+.ui-as-app[data-collapsed] > .ui-as-bar--side:has(~ .ui-as-side:hover) .ui-as-side__logo { opacity: 0; }
 .ui-as-app[data-collapsed] .ui-as-side__logo { transition: opacity 140ms ease; }
 .ui-as-app[data-collapsed] .ui-as-side__back { visibility: hidden; }
 

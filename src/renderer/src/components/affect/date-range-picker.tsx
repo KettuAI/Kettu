@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 import {
   applyDateRangePanelLayout,
   eventTargetsContainer,
@@ -377,6 +378,22 @@ export function DateRangePicker({
     list.scrollTo({ left, behavior: scrolled.current ? "smooth" : "auto" });
     scrolled.current = true;
   }, [open, presetAt]);
+
+  // Smooth gliding hover fill along the preset rail when the panel is open.
+  useLayoutEffect(() => {
+    const list = presetList.current;
+    if (!open || !list || !supportsFineHover()) return;
+    return attachGlideFill(list, {
+      resolve: (target) => {
+        const row = target.closest("button.ui-drpc__preset");
+        if (row && row.parentElement === list) return row.matches(":disabled") ? null : row;
+        if (target.closest(".ui-drpc__preset-custom")) return null;
+        return undefined;
+      },
+      ownsFill: (row) => row.matches('[aria-selected="true"]'),
+      followFocus: true,
+    });
+  }, [open]);
 
   // Kettu: keep the panel inside its clipping container (width cap, horizontal/vertical flip and
   // edge clamping), updating as the window, sidebar, scroll area, or panel geometry changes.
@@ -760,8 +777,8 @@ export const css = /* css */ `
 .ui-drpc__panel[data-overflow] .ui-drpc__clip { overflow-y: auto; overscroll-behavior: contain; }
 .ui-drpc__body { display: grid; grid-template-columns: 140px minmax(0, 1fr); }
 
-/* Presets: tab-style rows – gray text, the active one gets the gray fill (no gliding highlight) */
-.ui-drpc__presets { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-right: 0.5px solid var(--ui-drpc-line); }
+/* Presets: tab-style rows – gray text, the active one gets the gray fill */
+.ui-drpc__presets { position: relative; isolation: isolate; --glide-fill-bg: var(--ui-drpc-wash); display: flex; flex-direction: column; gap: 2px; padding: 4px; border-right: 0.5px solid var(--ui-drpc-line); }
 .ui-drpc__preset {
   display: flex;
   align-items: center;

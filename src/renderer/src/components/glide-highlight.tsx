@@ -133,12 +133,20 @@ export function GlideHighlight({ className, rest }: { className?: string; rest?:
     const follow = (event: Event) => {
       if (event.target !== list) measure(false)
     }
+    let rafId: number | null = null
+    const schedulePlace = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        place()
+      })
+    }
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(syncSize)
       resizeObserver.observe(list)
     }
     place()
-    const observer = new MutationObserver(place)
+    const observer = new MutationObserver(schedulePlace)
     observer.observe(list, {
       subtree: true,
       childList: true,
@@ -148,6 +156,10 @@ export function GlideHighlight({ className, rest }: { className?: string; rest?:
     // A scroll does not bubble, so a container inside the list is heard in the capture phase.
     list.addEventListener('scroll', follow, true)
     return () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
       observer.disconnect()
       resizeObserver?.disconnect()
       list.removeEventListener('scroll', follow, true)

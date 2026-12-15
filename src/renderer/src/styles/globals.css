@@ -459,8 +459,8 @@ html[data-window-translucent] .ui-as-side {
 }
 
 /* A top fade drawn over a scroller rather than masking it: Chromium repaints a scroller whose mask
-   fades its top on every streamed chunk. Goes on the scroller's positioned parent, which must
-   sit on --background; the scroller sets scroll-timeline: --scroll-fade-top y. */
+   fades its top on every streamed chunk. Goes on the scroller's positioned parent, which defaults
+   to --background (override via --scroll-fade-bg); the scroller sets scroll-timeline: --scroll-fade-top y. */
 @utility scroll-fade-top-overlay {
   timeline-scope: --scroll-fade-top;
   &::before {
@@ -471,7 +471,7 @@ html[data-window-translucent] .ui-as-side {
     top: 0;
     z-index: 1;
     height: var(--scroll-fade-size);
-    background: linear-gradient(to bottom, var(--background), transparent);
+    background: linear-gradient(to bottom, var(--scroll-fade-bg, var(--background)), transparent);
     @supports (animation-timeline: scroll()) {
       animation-name: scroll-fade-top-reveal;
       animation-duration: 1ms;
@@ -485,7 +485,7 @@ html[data-window-translucent] .ui-as-side {
 
 /* Top and bottom fades drawn as compositor-only overlays rather than masking the scroller:
    Chromium repaints a masked scroller on every scroll frame. Goes on the scroller's positioned
-   parent sitting on --background; the scroller sets scroll-timeline: --scroll-fade-y y. */
+   parent sitting on --background (or --scroll-fade-bg); the scroller sets scroll-timeline: --scroll-fade-y y. */
 @utility scroll-fade-y-overlay {
   timeline-scope: --scroll-fade-y;
   &::before,
@@ -500,7 +500,7 @@ html[data-window-translucent] .ui-as-side {
   }
   &::before {
     top: 0;
-    background: linear-gradient(to bottom, var(--background), transparent);
+    background: linear-gradient(to bottom, var(--scroll-fade-bg, var(--background)), transparent);
     @supports (animation-timeline: scroll()) {
       animation-name: scroll-fade-top-reveal;
       animation-duration: 1ms;
@@ -512,7 +512,7 @@ html[data-window-translucent] .ui-as-side {
   }
   &::after {
     bottom: 0;
-    background: linear-gradient(to top, var(--background), transparent);
+    background: linear-gradient(to top, var(--scroll-fade-bg, var(--background)), transparent);
     @supports (animation-timeline: scroll()) {
       animation-name: scroll-fade-bottom-reveal;
       animation-duration: 1ms;
@@ -545,34 +545,6 @@ html[data-window-translucent] .ui-as-side {
   --traffic-lights: 0px;
 }
 
-/* Chromium on Windows draws Fluent scrollbars with arrow buttons whenever scrollbar-width or
-   scrollbar-color is set, and its overlay scrollbars cannot be switched on from the app there.
-   The scrollbar pseudo-elements draw thin ones instead; they apply only while both are auto. */
-:root[data-platform='win32'],
-:root[data-platform='win32'] :not(.no-scrollbar) {
-  scrollbar-width: auto !important;
-  scrollbar-color: auto !important;
-}
-:root[data-platform='win32'] ::-webkit-scrollbar {
-  width: var(--scrollbar-size);
-  height: var(--scrollbar-size);
-}
-:root[data-platform='win32'] ::-webkit-scrollbar-track {
-  background: var(--scrollbar-track);
-}
-:root[data-platform='win32'] ::-webkit-scrollbar-corner {
-  background: transparent;
-}
-:root[data-platform='win32'] ::-webkit-scrollbar-thumb {
-  border: var(--scrollbar-inset) solid transparent;
-  border-radius: var(--scrollbar-radius);
-  background: var(--scrollbar-thumb) padding-box;
-}
-:root[data-platform='win32'] ::-webkit-scrollbar-thumb:hover {
-  border-width: calc(var(--scrollbar-inset) - 1px);
-  background: var(--scrollbar-thumb-hover) padding-box;
-}
-
 /* Windows and Linux: the page cannot dim the window's own controls, so a scrim starts under the
    band they sit in, which leaves the band and the controls the same shade. */
 :root[data-client='desktop']:not([data-platform='darwin'])
@@ -593,6 +565,9 @@ html[data-window-translucent] .ui-as-side {
   to {
     transform: translateX(100%);
   }
+}
+@utility animate-sheen {
+  animation: sheen calc(1.6s * var(--motion-scale)) var(--ease-standard) infinite;
 }
 
 /* The mode button's one flash of the fox when something else changed the mode. */
@@ -753,6 +728,7 @@ span[data-slot='spinner'] {
   .animate-spin,
   .animate-attention,
   .animate-breathe,
+  .animate-sheen,
   .shimmer,
   [data-caret],
   [data-sd-animate],
@@ -777,22 +753,11 @@ span[data-slot='spinner'] {
   }
 }
 :root[data-reduce-motion='always'] {
-  & *,
-  & ::before,
-  & ::after {
-    --tw-enter-translate-x: 0 !important;
-    --tw-enter-translate-y: 0 !important;
-    --tw-exit-translate-x: 0 !important;
-    --tw-exit-translate-y: 0 !important;
-    --tw-enter-scale: 1 !important;
-    --tw-exit-scale: 1 !important;
-    --tw-enter-rotate: 0 !important;
-    --tw-exit-rotate: 0 !important;
-  }
   & .animate-pulse,
   & .animate-spin,
   & .animate-attention,
   & .animate-breathe,
+  & .animate-sheen,
   & .shimmer,
   & [data-caret],
   & [data-sd-animate],
@@ -817,6 +782,10 @@ span[data-slot='spinner'] {
   & .ui-thinkc__glint,
   & .ui-stc__glint,
   & .ui-cwc__glint,
+  & .ui-atrc__status-glint,
+  & .ui-crsc__shimmer-glint,
+  & .ui-agc__shimmer::after,
+  & .ui-alc__block[data-status='running']::after,
   & .ui-shm::after,
   & .ui-shm-text__glint {
     display: none !important;
@@ -838,45 +807,35 @@ span[data-slot='spinner'] {
   }
 }
 
-/* Theme no-motion switch (--motion-none: on) disables movement and looping animations. */
-@container style(--motion-none: on) {
-  *,
-  ::before,
-  ::after {
-    --tw-enter-translate-x: 0 !important;
-    --tw-enter-translate-y: 0 !important;
-    --tw-exit-translate-x: 0 !important;
-    --tw-exit-translate-y: 0 !important;
-    --tw-enter-scale: 1 !important;
-    --tw-exit-scale: 1 !important;
-    --tw-enter-rotate: 0 !important;
-    --tw-exit-rotate: 0 !important;
-    transition-duration: 0ms !important;
-  }
-  .animate-pulse,
-  .animate-spin,
-  .animate-attention,
-  .animate-breathe,
-  .shimmer,
-  [data-caret],
-  [data-sd-animate],
-  [data-sd-animate-marker]::marker,
-  [data-jump],
-  [data-jump-dots],
-  .kettu-ring-in > svg,
-  .command-run,
-  .command-run-state__dot::before,
-  .ui-gf-bleed {
+/* Theme no-motion switch (--motion-none: on, mirrored to data-motion-none by theme-no-motion.ts)
+   disables movement and looping animations. Its universal reset lives in motion-none.css so it
+   only enters the cascade while active. */
+:root[data-motion-none] {
+  & .animate-pulse,
+  & .animate-spin,
+  & .animate-attention,
+  & .animate-breathe,
+  & .animate-sheen,
+  & .shimmer,
+  & [data-caret],
+  & [data-sd-animate],
+  & [data-sd-animate-marker]::marker,
+  & [data-jump],
+  & [data-jump-dots],
+  & .kettu-ring-in > svg,
+  & .command-run,
+  & .command-run-state__dot::before,
+  & .ui-gf-bleed {
     animation: none !important;
   }
-  [data-jump-dots] circle {
+  & [data-jump-dots] circle {
     animation-play-state: paused !important;
     transition-duration: 0s !important;
   }
-  [data-slot='collapsible-content'] {
+  & [data-slot='collapsible-content'] {
     transition-duration: 0s !important;
   }
-  [data-slot='resizable-panel-group'][data-sliding] > [data-panel] {
+  & [data-slot='resizable-panel-group'][data-sliding] > [data-panel] {
     transition: none !important;
   }
 }
@@ -885,11 +844,13 @@ span[data-slot='spinner'] {
    panel) or another app has the focus. */
 :root:is([data-page-hidden], [data-window-blurred]) {
   & .animate-pulse,
+  & .animate-ping,
   & .motion-safe\:animate-pulse,
   & .motion-safe\:animate-ping,
   & .animate-spin,
   & .animate-attention,
   & .animate-breathe,
+  & .animate-sheen,
   & .shimmer,
   & [data-caret],
   & [data-jump-dots] circle,
@@ -929,17 +890,64 @@ span[data-slot='spinner'] {
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
   & .ui-shm-text__glint > span,
+  & .ui-atrc__spin,
+  & .ui-atrc__status-glint,
+  & .ui-atrc__status-glint > span,
+  & .ui-atrc__sub[data-state='running'] .ui-atrc__dot::after,
+  & .ui-atrc__slice,
+  & .ui-agc__face[data-here]::before,
+  & .ui-agc__shimmer::after,
+  & .ui-agc__caret,
+  & .ui-alc__summary [data-kind='needs']::before,
+  & .ui-alc__curves path[data-live],
+  & .ui-alc__block[data-status='running']::after,
+  & .ui-alc__flag,
+  & .ui-crsc__pulse,
+  & .ui-crsc__mark[data-busy] i,
+  & .ui-crsc__logo[data-busy],
+  & .ui-crsc__shimmer-glint,
+  & .ui-crsc__shimmer-glint > span,
+  & .ui-mac__btn[data-busy] .ui-mac__spin,
+  & .ui-mac__eq[data-on] i,
+  & .ui-buttonc[data-loading] .ui-buttonc__label::after,
+  & .ui-buttonc__spinner,
+  & .ui-apc__spinner,
+  & .ui-as-spinner,
+  & .ui-ss-spinner,
+  & .ui-as-mic[aria-pressed='true'],
+  & .ui-gt__fill,
+  & .ui-ts__spin,
+  & .ksw-board-toggle__pulse,
+  & .ksw-lanes-toggle__status[data-kind='needs'] .ksw-lanes-toggle__dot,
   & .kettu-host-mark__dot[data-state='connecting'],
   & .kettu-wave__front,
   & .kettu-wave__back,
+  & .k-load-menu__value[data-wait]::before,
+  & .k-ef-glow[data-rank='3'] .k-ef-glow__orb,
   & .ctl-light__spin,
   & .kp-spin,
   & .kp-load::after,
   & .kp-device-state > span[data-live],
+  & .kp-cph__live i,
   & .ks-genui__wait-dot,
   & .kb-icon-spin,
   & .kb-trail-btn--autofix.is-fixing,
   & .kb-proj__name-track,
+  & .fa-tag__dots i,
+  & .kd-writer-dots,
+  & .tray-skel,
+  & .kr-spin,
+  & .k-u__sync[data-turning] svg,
+  & .rn-sk i,
+  & .ksi-kc__btn[data-pick]::after,
+  & .kco-tuck__dot,
+  & .kpv-refresh[data-busy] .kpv-turn,
+  & .kob-wires path,
+  & .k-vt-save__dot,
+  & .k-art:hover .k-art__glow i,
+  & .k-vs-band::after,
+  & .k-vs-pulse,
+  & .mx-spin,
   & .command-run-state__dot::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
   & .ks-jump[data-mark='waiting'] circle[data-cell='4'],
@@ -948,14 +956,9 @@ span[data-slot='spinner'] {
   }
 }
 
-/* Another color mode (lib/color-mode.ts): every color changes in the same frame, so elements' own
-   transitions wait, except a segmented control's thumb, still sliding to the mode just picked.
-   The window cross-fades from the old colors; with reduced motion too, as opacity remains. */
-:root[data-switching-theme] :not([data-slot='segmented-thumb']),
-:root[data-switching-theme] ::before,
-:root[data-switching-theme] ::after {
-  transition: none !important;
-}
+/* Another color mode (lib/color-mode.ts): the window cross-fades from the old colors; with
+   reduced motion too, as opacity remains. The two-frame transition freeze lives in
+   switching-theme.css so resting style recalculations never test universal selectors. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: var(--duration-slow);
@@ -977,6 +980,12 @@ span[data-slot='spinner'] {
   to {
     opacity: 1;
   }
+}
+
+/* Release finished Streamdown word-reveal animations whose end keyframes match base styles. */
+[data-sd-animate],
+[data-sd-animate-marker]::marker {
+  animation-fill-mode: backwards;
 }
 
 /* Agent prose, rendered by Streamdown, set to the thread's measurements. These rules are not in a layer, so they win over the utility
@@ -1003,15 +1012,13 @@ span[data-slot='spinner'] {
     min-width: 0;
   }
   /* Settled upper chunks of long replies skip off-screen layout, paint and accessibility work
-     even when the enclosing tail MessageScrollerItem stays content-visibility: visible. */
+     even when the enclosing tail MessageScrollerItem stays content-visibility: visible. Keep
+     auto containment on pointer hover and focus (with clip margin for focus rings and shadows);
+     open popovers, sticky blocks, Find, and reading-position restore lift it explicitly below. */
   & > .markdown-chunk[data-chunk-contain] {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 360px;
-    overflow-clip-margin: 10px;
-  }
-  & > .markdown-chunk[data-chunk-contain]:hover,
-  & > .markdown-chunk[data-chunk-contain]:focus-within {
-    content-visibility: visible;
+    overflow-clip-margin: 48px;
   }
 
   & :where(p) {

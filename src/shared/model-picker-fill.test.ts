@@ -13,6 +13,7 @@ function runUntilSettled(
     popHeight: number
     baselineHeight: number
     cardOverflow: boolean
+    rowHeight?: number
   },
   initial: ModelPickerFillState = { sig: '', count: 0, phase: 'done' },
   sig = 'open1:omp',
@@ -104,5 +105,44 @@ describe('nextModelPickerFillState', () => {
       phase: 'done',
     })
     expect(result.steps).toBeLessThanOrEqual(MODEL_PICKER_MAX_PROMOTIONS + 2)
+  })
+
+  it('promotes floor(spare / rowHeight) rows in a single grow step when rowHeight is measured', () => {
+    const rowHeight = 36
+    const initialSpare = 360
+
+    const result = runUntilSettled(40, (promoted) => ({
+      spareHeight: Math.max(0, initialSpare - promoted * rowHeight),
+      popHeight: 520,
+      baselineHeight: 520,
+      cardOverflow: false,
+      rowHeight,
+    }))
+
+    expect(result.state).toEqual({ sig: 'open1:omp', count: 10, phase: 'done' })
+    // 1 step to jump straight to 10 + 1 verification step to settle as done.
+    expect(result.steps).toBe(2)
+  })
+
+  it('shrinks back cleanly when one-step promotion overshoots due to taller promoted rows', () => {
+    const initialSpare = 160
+    const baselineHeight = 400
+    const actualRowHeight = 44
+
+    const result = runUntilSettled(20, (promoted) => {
+      const used = promoted * actualRowHeight
+      return {
+        spareHeight: Math.max(0, initialSpare - used),
+        popHeight: baselineHeight + Math.max(0, used - initialSpare),
+        baselineHeight,
+        cardOverflow: false,
+        // Before promoting, only a 32px row is visible; promoted rows measure 44px.
+        rowHeight: promoted === 0 ? 32 : actualRowHeight,
+      }
+    })
+
+    // 3 * 44 = 132 <= 160 fits; 4 * 44 = 176 overshoots.
+    expect(result.state).toEqual({ sig: 'open1:omp', count: 3, phase: 'done' })
+    expect(result.steps).toBeLessThanOrEqual(4)
   })
 })

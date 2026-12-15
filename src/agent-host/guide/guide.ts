@@ -386,7 +386,7 @@ export function serviceInstructions(
           sessionScopeNote ??
             'Sessions: start_session delegates to another session; Kettu reports when a turn ends, ' +
               'never poll; stop_session halts one. request_decision compares 2-4 visual previews; ' +
-              'post_inbox sends non-blocking inbox updates. Topic sessions.',
+              'post_inbox posts non-blocking review items to Overview. Topic sessions.',
         ]
       : []),
     ...(isGuideGroupEnabled('workflows', flags)

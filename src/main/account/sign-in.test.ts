@@ -235,18 +235,28 @@ describe('Account.signIn', () => {
       relayGroups: ['official', 'community'],
     })
 
-    // After restart from disk, knownRelayGroups() stays null until learned, while relayGroups()
-    // remains backward-compatible for UI status.
+    // After restart from disk, status() omits relayGroups and knownRelayGroups() stays null until
+    // learned, while relayGroups() remains backward-compatible for non-null callers.
     const restarted = await load()
     expect(restarted.knownRelayGroups()).toBeNull()
     expect(restarted.relayGroups()).toEqual(['community'])
+    const restartedStatus = restarted.status()
+    expect(restartedStatus.state).toBe('signed-in')
+    expect(
+      restartedStatus.state === 'signed-in' ? restartedStatus.relayGroups : null,
+    ).toBeUndefined()
 
-    // Learning groups from /api/v1/relay/token populates knownRelayGroups() from the kr1 g claim.
+    // Learning groups from /api/v1/relay/token populates both knownRelayGroups() and status().
     await restarted.relayToken()
     expect(restarted.knownRelayGroups()).toEqual(['official', 'community'])
     expect(restarted.relayGroups()).toEqual(['official', 'community'])
+    expect(restarted.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
 
-    // Reloading a different account from disk clears relayGroupsCache so entitlements do not leak.
+    // Reloading a different account from disk clears relayGroupsCache so entitlements do not leak
+    // and does not synthesize community-only in status().
     await writeAccount(file, {
       profile: { id: 'acct-2', email: 'free@example.com', name: 'Free', avatarUrl: null },
       subscription: 'free',
@@ -258,5 +268,95 @@ describe('Account.signIn', () => {
     expect(restarted.signedIn()?.id).toBe('acct-2')
     expect(restarted.knownRelayGroups()).toBeNull()
     expect(restarted.relayGroups()).toEqual(['community'])
+    const reloadedStatus = restarted.status()
+    expect(reloadedStatus.state).toBe('signed-in')
+    expect(reloadedStatus.state === 'signed-in' ? reloadedStatus.relayGroups : null).toBeUndefined()
+  })
+
+  it('hydrates status().relayGroups from /api/v1/me on startup without falsely downgrading unhydrated accounts', async () => {
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: 'active',
+      token: 'refresh-1',
+      encrypted: false,
+      plainText: true,
+    })
+
+    let meResponse: Record<string, unknown> = {
+      account: { id: 'acct-1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: { status: 'active' },
+    }
+    fetchMock.mockImplementation(async (url) => {
+      switch (new URL(url).pathname) {
+        case '/api/oauth/token':
+          return json({ access_token: 'access-1', refresh_token: 'refresh-2', expires_in: 3600 })
+        case '/api/v1/me':
+          return json(meResponse)
+        default:
+          return new Response(null, { status: 200 })
+      }
+    })
+
+    const account = await load()
+
+    // Startup from disk before /api/v1/me must omit relayGroups rather than synthesizing ['community'].
+    const beforeCheck = account.status()
+    expect(beforeCheck.state).toBe('signed-in')
+    expect(beforeCheck.state === 'signed-in' ? beforeCheck.relayGroups : null).toBeUndefined()
+    expect(account.knownRelayGroups()).toBeNull()
+
+    // When /api/v1/me omits relayGroups (or returns empty []), status() still omits relayGroups.
+    await account.check()
+    const afterOmitted = account.status()
+    expect(afterOmitted.state === 'signed-in' ? afterOmitted.relayGroups : null).toBeUndefined()
+    expect(account.knownRelayGroups()).toBeNull()
+
+    meResponse = { ...meResponse, relayGroups: [] }
+    await account.check()
+    const afterEmpty = account.status()
+    expect(afterEmpty.state === 'signed-in' ? afterEmpty.relayGroups : null).toBeUndefined()
+    expect(account.knownRelayGroups()).toBeNull()
+
+    // Once /api/v1/me reports Pro/Team groups, status() exposes them and emits a change.
+    const emittedBeforePro = statuses.length
+    meResponse = { ...meResponse, relayGroups: ['official', 'community'] }
+    await account.check()
+    expect(account.knownRelayGroups()).toEqual(['official', 'community'])
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+    expect(statuses.length).toBeGreaterThan(emittedBeforePro)
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+
+    // A later /api/v1/me omitting relayGroups or returning [] preserves already-known entitlements.
+    meResponse = {
+      account: { id: 'acct-1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: { status: 'active' },
+    }
+    await account.check()
+    expect(account.knownRelayGroups()).toEqual(['official', 'community'])
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+
+    // Confirmed downgrade to Free (['community']) updates status() and emits.
+    const emittedBeforeFree = statuses.length
+    meResponse = { ...meResponse, subscription: { status: 'none' }, relayGroups: ['community'] }
+    await account.check()
+    expect(account.knownRelayGroups()).toEqual(['community'])
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['community'],
+    })
+    expect(statuses.length).toBeGreaterThan(emittedBeforeFree)
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['community'],
+    })
   })
 })

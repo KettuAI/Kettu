@@ -4650,6 +4650,47 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
     agy.connection.close()
   })
 
+  it('strips trailing markers without leaking when a reply ends with an unclosed or inverted code fence (#6141)', async () => {
+    const agy = markerAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('show nested markdown'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+
+    const body = [
+      '```markdown',
+      '1. Example',
+      '   ```css',
+      '   a {}',
+      '   ```',
+      '```',
+      'Done',
+    ].join('\n')
+    const payload = `${body}\n<!--kettu-next: Confirm and commit-->`
+    for (let i = 0; i < payload.length; i += 3) {
+      await agy.notify({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: payload.slice(i, i + 3) },
+      })
+      for (const md of agentMarkdowns(base)) {
+        expect(md).not.toContain('<!--')
+        expect(md).not.toContain('kettu-next')
+      }
+    }
+
+    agy.end()
+    const result = await turn
+    expect(agentMarkdowns(base)).toEqual([body])
+    expect(result.markerSuggestion).toEqual({
+      text: 'Confirm and commit',
+      status: 'hit',
+    })
+    agy.connection.close()
+  })
+
   it('flushes held prose before mid-turn tool calls and preserves markers followed by update_steps', async () => {
     const agy = markerAgy()
     await agy.connection.initialize('1.0.0')

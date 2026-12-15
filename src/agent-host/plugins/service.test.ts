@@ -80,8 +80,12 @@ afterEach(async () => {
 })
 
 /** A host's libraries around the service: the settings' lists, the skills on disk, the workflows. */
-async function host(data: PluginsFile = emptyPluginsFile()) {
+async function host(
+  data: PluginsFile = emptyPluginsFile(),
+  options: { autoUpdateSafeExtensions?: boolean } = {},
+) {
   const settings = { skills: [] as MarketSkill[], servers: [] as MarketServer[] }
+  let autoUpdateSafe = options.autoUpdateSafeExtensions ?? true
   let saved = structuredClone(data)
   // What the Kettu Marketplace lists under the one listing, as the service would download it.
   const market = { version: '1.0.0', files: packageFiles() }
@@ -174,12 +178,25 @@ async function host(data: PluginsFile = emptyPluginsFile()) {
     settingChanged: (id, key) => {
       told.settings.push(`${id}:${key}`)
     },
+    autoUpdateSafeExtensions: () => autoUpdateSafe,
     changed: () => {},
   })
   await plugins.load()
   const skillFile = (id: string, name: string): string =>
     path.join(root, 'marketplace', 'skills', skillFolder(id), name, 'SKILL.md')
-  return { plugins, settings, library, market, counted, told, saved: () => saved, skillFile }
+  return {
+    plugins,
+    settings,
+    library,
+    market,
+    counted,
+    told,
+    saved: () => saved,
+    skillFile,
+    setAutoUpdateSafe: (next: boolean) => {
+      autoUpdateSafe = next
+    },
+  }
 }
 
 async function installFolder(h: Awaited<ReturnType<typeof host>>, files = packageFiles()) {
@@ -624,6 +641,61 @@ describe('updating a plugin', () => {
     expect(applied.contents.permissions).toEqual(['tools', 'sessions.content'])
     expect(h.settings.skills[0]).toMatchObject({ description: 'Better.' })
     await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  it('queues safe updates in availableUpdate when autoUpdateSafeExtensions is off and blocks privilege escalation on apply', async () => {
+    const h = await host(emptyPluginsFile(), { autoUpdateSafeExtensions: false })
+    h.market.files = packageFiles(main, { ...script, permissions: ['tools'] })
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+
+    next(
+      h,
+      '1.1.0',
+      packageFiles(
+        { ...main, 'skills/review/SKILL.md': '---\nname: review\ndescription: Improved.\n---\n' },
+        { ...script, permissions: ['tools'] },
+      ),
+    )
+    const [checked] = await h.plugins.checkUpdates()
+    expect(checked).toMatchObject({
+      revision: '1.0.0',
+      held: null,
+      availableUpdate: { version: '1.1.0', revision: '1.1.0' },
+    })
+
+    // Upstream sneaks in an extra permission before the user clicks Update: applyUpdate must refuse and hold.
+    next(h, '1.1.1', packageFiles(main, { ...script, permissions: ['tools', 'sessions.content'] }))
+    await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+    const escalated = await h.plugins.view(id)
+    expect(escalated).toMatchObject({
+      revision: '1.0.0',
+      availableUpdate: null,
+      held: { version: '1.1.1', revision: '1.1.1', permissions: ['sessions.content'] },
+    })
+
+    // A subsequent safe revision installs cleanly via applyUpdate once permissions match again.
+    next(
+      h,
+      '1.1.2',
+      packageFiles(
+        { ...main, 'skills/review/SKILL.md': '---\nname: review\ndescription: Clean.\n---\n' },
+        { ...script, permissions: ['tools'] },
+      ),
+    )
+    await h.plugins.checkUpdates(id)
+    const safeQueued = await h.plugins.view(id)
+    expect(safeQueued).toMatchObject({
+      revision: '1.0.0',
+      held: null,
+      availableUpdate: { version: '1.1.2', revision: '1.1.2' },
+    })
+    const installedNext = await h.plugins.applyUpdate(id)
+    expect(installedNext).toMatchObject({
+      revision: '1.1.2',
+      held: null,
+      availableUpdate: null,
+      previous: { revision: '1.0.0' },
+    })
   })
 
   it('keeps what a script may do at the installed version while an update waits', async () => {
@@ -1276,4 +1348,65 @@ describe("a plugin's tools, settings and storage", () => {
       }
     },
   )
+
+  it('registers memoryBackend trigger, tracks live health state, and exposes activeMemoryLayers', async () => {
+    const h = await host()
+    const memFiles = {
+      'plugin.json': JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+        name: 'memory-mem0',
+        displayName: 'Mem0 Memory',
+        version: '1.0.0',
+        description: 'Pluggable Mem0 memory backend',
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            settings: [{ key: 'apiKey', type: 'secret', title: 'API key', required: true }],
+            memoryBackend: {
+              id: 'mem0',
+              title: { en: 'Mem0', 'zh-CN': 'Mem0 记忆' },
+              description: { en: 'Cloud semantic memory' },
+              layers: ['global', 'project', 'bot'],
+              capabilities: {
+                semanticSearch: true,
+                write: true,
+                update: true,
+                delete: true,
+                sessionContext: true,
+              },
+            },
+          },
+        },
+      }),
+      'sh.kettu/main.js': 'kettu.on("memory.getStatus", () => ({ healthy: true }))',
+    }
+    const { plugin } = await installFolder(h, memFiles)
+
+    // Activation trigger registered in scripts().
+    const scripts = h.plugins.scripts()
+    expect(scripts.find((s) => s.id === plugin.id)?.activation).toContain('memoryBackend:mem0')
+
+    // Missing required secret -> needs_setup.
+    expect(h.plugins.memoryBackendOf(plugin.id)?.state).toBe('needs_setup')
+    expect(h.plugins.memoryBackends('zh-CN')[0]).toMatchObject({
+      id: `plugin:${plugin.id}:mem0`,
+      name: 'Mem0 记忆',
+      state: 'needs_setup',
+      layers: ['global', 'project', 'bot'],
+    })
+
+    // Once secret is set -> ready.
+    h.told.secrets.push('apiKey')
+    expect(h.plugins.memoryBackendOf(plugin.id)?.state).toBe('ready')
+
+    // Disabling plugin -> disabled (still visible in memoryBackends for UI status!).
+    await h.plugins.setEnabled(plugin.id, false)
+    expect(h.plugins.memoryBackendOf(plugin.id)?.state).toBe('disabled')
+    expect(h.plugins.memoryBackends('en')[0]?.state).toBe('disabled')
+
+    // activeMemoryLayers defaults to [] on installed plugin view when memoryBackend declared.
+    expect((await h.plugins.view(plugin.id)).activeMemoryLayers).toEqual([])
+  })
 })

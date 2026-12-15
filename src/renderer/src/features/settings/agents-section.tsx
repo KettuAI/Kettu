@@ -250,6 +250,13 @@ function accountIdentity(
   return null
 }
 
+/** Subscribes to a single agent's status only while the Agents list row is mounted. */
+export function AgentListItemById({ agentId }: { agentId: AgentStatus['id'] }) {
+  const { useAgentsStore } = useHostScope()
+  const status = useAgentsStore((s) => s.byId[agentId])
+  return status ? <AgentListItem status={status} /> : null
+}
+
 /** One agent in the list: its name, then its account and plan, and its plan usage at the end. */
 export function AgentListItem({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
@@ -1116,7 +1123,7 @@ function AddAgentDialog({
                           return (
                             <div
                               key={provider.id}
-                              className="kmp-arow"
+                              className="kmp-arow shrink-0 [contain-intrinsic-size:auto_40px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]"
                               data-unavail={isUnavailable ? '' : undefined}
                             >
                               <div className="kmp-arow__main kmp-arow__main--compact">

@@ -10,6 +10,7 @@ export interface ClientPort {
   start(): void
   close(): void
   onmessage: ((event: { data: unknown }) => void) | null
+  onclose?: (() => void) | null
 }
 
 /** How a client reaches main: asking for a port, and hearing about ports and resets. */

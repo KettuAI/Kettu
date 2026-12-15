@@ -67,26 +67,27 @@ export function CommandBar({
   const { t } = useTranslation('session')
   const command = blockCommand(code, language)
   const transcript = isTranscript(language)
-  const session = useSessionsStore((s) => s.byId[sessionId])
+  const projectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath)
+  const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId)
   const hostId = sessionHost(sessionId)
-  const allowed = useTerminalAllowed(session?.projectPath ?? '')
+  const allowed = useTerminalAllowed(projectPath ?? '')
   const key = replyRunKey(sessionId, command)
   const run = useReplyRunsStore((s) => s.byKey[key] ?? null)
   const starting = useReplyRunsStore((s) => key in s.starting)
   const problem = useReplyRunsStore((s) => s.problems[key] ?? null)
   const [menuOpen, setMenuOpen] = useState(false)
   const runnable =
-    !isIncomplete && session !== undefined && allowed && replyCommandProblem(command) === null
-  const agent = session ? agentName(session.agentId, hostId) : ''
+    !isIncomplete && projectPath !== undefined && allowed && replyCommandProblem(command) === null
+  const agent = agentId !== undefined ? agentName(agentId, hostId) : ''
 
   const start = async (notify: boolean) => {
-    if (!session) return
+    if (projectPath === undefined) return
     replyRunStarting(key, true)
     replyRunProblem(key, null)
     try {
       // A window hears a terminal host's terminals only once it has asked it something, and the
       // run's terminal and its first output come before the answer.
-      await loadTerminals(session.projectPath)
+      await loadTerminals(projectPath)
       const result = await host('sessions.runCommand', { sessionId, command, notify })
       replyRunStarted(key, result.terminalId, notify, platform !== 'win32')
       if (notify && !result.notified) replyRunProblem(key, t('command.notNotified', { agent }))

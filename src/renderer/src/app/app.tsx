@@ -53,6 +53,7 @@ import {
   SIDEBAR_WIDTH_MIN,
   clampSidebarWidth,
 } from '@renderer/lib/toolbar-fold'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
@@ -72,7 +73,18 @@ import { useAttentionNotices } from './attention-notices'
 import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 
-const SettingsPage = lazy(() => import('@renderer/features/settings/settings-page'))
+let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
+  null
+function loadSettingsPage() {
+  if (!settingsPageModule) {
+    settingsPageModule = import('@renderer/features/settings/settings-page').catch((error) => {
+      settingsPageModule = null
+      throw error
+    })
+  }
+  return settingsPageModule
+}
+const SettingsPage = lazy(loadSettingsPage)
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
 const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
@@ -208,6 +220,29 @@ export function App() {
   )
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
   useEffect(loadSiteIcons, [])
+  // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
+  // without mounting the modal or injecting Settings stylesheets ahead of time.
+  useEffect(() => {
+    let idleId: number | undefined
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(
+          () => {
+            void loadSettingsPage().catch(() => {})
+          },
+          { timeout: 5000 },
+        )
+      } else {
+        void loadSettingsPage().catch(() => {})
+      }
+    }, 4000)
+    return () => {
+      window.clearTimeout(timer)
+      if (idleId !== undefined && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId)
+      }
+    }
+  }, [])
   useKeyboardShortcuts()
   useAppCommands()
   useAttentionNotices()
@@ -491,17 +526,77 @@ function MainFrame() {
   // The frame's width as last laid out. The frame does not change width on a toggle, so reading it
   // here keeps the toggle from forcing a layout of the whole window inside the click.
   const appWidth = useRef(0)
+  // Cached layout values that do not depend on sidebarCollapsed, refreshed on resize and
+  // appearance/theme changes so toggling avoids forcing a synchronous style recalc.
+  const slideMetrics = useRef<{
+    frameGap: number
+    paddingRight: number
+    radius: number
+    customSideCol: boolean
+  } | null>(null)
   useToastArea('main', content)
 
   useLayoutEffect(() => {
-    const app = frame.current?.closest<HTMLElement>('.ui-as-app')
-    if (!app) return
+    const box = frame.current
+    const app = box?.closest<HTMLElement>('.ui-as-app')
+    const main = box?.parentElement
+    if (!box || !app || !main) return
+
+    const readMetrics = (): void => {
+      const frameGap = parseFloat(getComputedStyle(app).getPropertyValue('--frame-gap'))
+      const paddingRight = parseFloat(getComputedStyle(main).paddingRight)
+      const radius = parseFloat(getComputedStyle(box).borderTopLeftRadius)
+      if (
+        !Number.isFinite(frameGap) ||
+        !Number.isFinite(paddingRight) ||
+        !Number.isFinite(radius)
+      ) {
+        return
+      }
+      const customCss =
+        document.querySelector('style[data-kettu-theme-style="custom"]')?.textContent ?? ''
+      slideMetrics.current = {
+        frameGap,
+        paddingRight,
+        radius,
+        customSideCol: customCss.includes('--side-col'),
+      }
+    }
+
+    let refreshFrame = 0
+    const invalidateMetrics = (): void => {
+      slideMetrics.current = null
+      cancelAnimationFrame(refreshFrame)
+      refreshFrame = requestAnimationFrame(() => {
+        refreshFrame = 0
+        readMetrics()
+      })
+    }
+
     const observer = new ResizeObserver(([entry]) => {
       const size = entry?.borderBoxSize[0]?.inlineSize
       if (size !== undefined) appWidth.current = Math.round(size)
+      readMetrics()
     })
     observer.observe(app)
-    return () => observer.disconnect()
+
+    const unsubThemeStyle = onThemeStyleChange(invalidateMetrics)
+    const unsubSettings = useSettingsStore.subscribe((state, prev) => {
+      if (state.settings.appearance !== prev.settings.appearance) invalidateMetrics()
+    })
+    const rootObserver = new MutationObserver(invalidateMetrics)
+    rootObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-installed-theme'],
+    })
+
+    return () => {
+      cancelAnimationFrame(refreshFrame)
+      observer.disconnect()
+      unsubThemeStyle()
+      unsubSettings()
+      rootObserver.disconnect()
+    }
   }, [])
 
   useLayoutEffect(() => {
@@ -515,15 +610,30 @@ function MainFrame() {
     if (!box || !inner || !wing.current || !app || !main || prefersReducedMotion()) return
     const appW = appWidth.current || app.clientWidth
     if (appW <= NARROW_FRAME) return
+    const cached = slideMetrics.current
     // The first column's width it glides to: the sidebar's, or the desk's gap once collapsed.
-    const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
-    const side = Number.isFinite(rawSide)
-      ? rawSide
-      : (app.querySelector<HTMLElement>(':scope > .ui-as-side')?.offsetWidth ?? 0)
-    const width = appW - side - parseFloat(getComputedStyle(main).paddingRight)
+    let side: number
+    if (cached && !cached.customSideCol) {
+      if (collapsed || app.hasAttribute('data-peek')) {
+        side = cached.frameGap
+      } else {
+        const inlineSide = parseFloat(app.style.getPropertyValue('--side-w'))
+        side = Number.isFinite(inlineSide) ? inlineSide : SIDEBAR_WIDTH_DEFAULT
+      }
+    } else {
+      const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
+      side = Number.isFinite(rawSide)
+        ? rawSide
+        : (app.querySelector<HTMLElement>(':scope > .ui-as-side')?.offsetWidth ?? 0)
+    }
+    const paddingRight = cached
+      ? cached.paddingRight
+      : parseFloat(getComputedStyle(main).paddingRight)
+    const radius = cached ? cached.radius : parseFloat(getComputedStyle(box).borderTopLeftRadius)
+    const width = appW - side - paddingRight
     inner.style.width = `${width}px`
     // Over the sheets' rounded left edge, so the two meet as one sheet.
-    wing.current.style.right = `${width - parseFloat(getComputedStyle(box).borderTopLeftRadius)}px`
+    wing.current.style.right = `${width - radius}px`
     box.dataset.sliding = ''
     const end = () => {
       inner.style.width = ''

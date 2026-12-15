@@ -1,11 +1,21 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@shared/activity-workflow'
 import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
-import { archiveSession, unarchiveSession } from '@renderer/app/actions'
+import { archiveMany, unarchiveSession } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
@@ -42,6 +52,7 @@ import { useHostLabel } from './host-label'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
+import { setSidebarTabStopKey } from './tab-stop-store'
 import { TaskRow } from './task-row'
 import { useActivitySessions } from './use-activity-sessions'
 
@@ -71,6 +82,16 @@ async function setTaskArchived(taskId: string, archived: boolean): Promise<void>
   useTasksStore.getState().receive(view, useTasksStore.getState().hosts[taskId] ?? null)
 }
 
+function useStableSlice<T>(next: T[]): T[] {
+  const [kept, setKept] = useState({ from: next, list: next })
+  if (kept.from === next) return kept.list
+  const same =
+    kept.list.length === next.length && kept.list.every((item, index) => item === next[index])
+  const list = same ? kept.list : next
+  setKept({ from: next, list })
+  return list
+}
+
 /**
  * Focused sidebar list showing non-archived sessions that need attention, were interrupted by a
  * restart/update/crash, are actively running, or completed a run and await archiving.
@@ -79,6 +100,10 @@ export function ActivityView() {
   const { t } = useTranslation('sidebar')
   const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
   const [archivingCompleted, setArchivingCompleted] = useState(false)
+  const activeIdsRef = useRef(activeIds)
+  useLayoutEffect(() => {
+    activeIdsRef.current = activeIds
+  }, [activeIds])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -130,17 +155,25 @@ export function ActivityView() {
   )
   const shownId = shownDirectId ?? shownBotSessionId
 
-  const waiting = useMemo(() => items.filter((item) => item.bucket === 'waiting'), [items])
-  const interrupted = useMemo(() => items.filter((item) => item.bucket === 'interrupted'), [items])
+  const waiting = useStableSlice(
+    useMemo(() => items.filter((item) => item.bucket === 'waiting'), [items]),
+  )
+  const interrupted = useStableSlice(
+    useMemo(() => items.filter((item) => item.bucket === 'interrupted'), [items]),
+  )
   const dismissibleInterruptedIds = useMemo(
     () => collectInterruptedSessionIds(interrupted),
     [interrupted],
   )
-  const running = useMemo(
-    () => items.filter((item) => item.bucket === 'running' || item.bucket === 'background'),
-    [items],
+  const running = useStableSlice(
+    useMemo(
+      () => items.filter((item) => item.bucket === 'running' || item.bucket === 'background'),
+      [items],
+    ),
   )
-  const completed = useMemo(() => items.filter((item) => item.bucket === 'completed'), [items])
+  const completed = useStableSlice(
+    useMemo(() => items.filter((item) => item.bucket === 'completed'), [items]),
+  )
   const archivableCompleted = useMemo(
     () => collectArchivableCompletedTargets(completed),
     [completed],
@@ -157,6 +190,10 @@ export function ActivityView() {
     if (shownId && items.some((item) => item.id === shownId)) return shownId
     return items[0]!.id
   }, [items, shownId])
+  const tabStopKeyValue = tabStopId ? `session:${tabStopId}` : ''
+  useLayoutEffect(() => {
+    setSidebarTabStopKey(tabStopKeyValue)
+  }, [tabStopKeyValue])
 
   const handleMarkAllRead = () => {
     const sessionIds = collectUnreadSessionIds(completed, activeIds)
@@ -171,11 +208,12 @@ export function ActivityView() {
     if (archivingCompleted || archivableCompleted.total === 0) return
     const { sessionIds, taskIds, total } = archivableCompleted
     setArchivingCompleted(true)
-    void Promise.allSettled([
-      ...sessionIds.map((id) => archiveSession(id, true)),
-      ...taskIds.map((id) => setTaskArchived(id, true)),
+    void Promise.all([
+      archiveMany(sessionIds, true),
+      Promise.allSettled(taskIds.map((id) => setTaskArchived(id, true))),
     ])
-      .then((results) => {
+      .then(([sessionResults, taskResults]) => {
+        const results = [...sessionResults, ...taskResults]
         const doneSessions: string[] = []
         const doneTasks: string[] = []
         let firstError: string | null = null
@@ -224,19 +262,22 @@ export function ActivityView() {
     void dismissInterruptedSessions(dismissibleInterruptedIds)
   }
 
-  const handleOpenCompletedSession = (item: ActivitySession, opened: SessionSummary) => {
-    const ids = unreadIdsForOpen(item, opened, activeIds)
-    if (ids.length === 0) return
-    void markSessionsRead(ids)
-  }
+  const handleOpenCompletedSession = useCallback(
+    (item: ActivitySession, opened: SessionSummary) => {
+      const ids = unreadIdsForOpen(item, opened, activeIdsRef.current)
+      if (ids.length === 0) return
+      void markSessionsRead(ids)
+    },
+    [],
+  )
 
-  const handleOpenCompletedTask = (item: ActivityTask, opened: TaskSummary) => {
+  const handleOpenCompletedTask = useCallback((item: ActivityTask, opened: TaskSummary) => {
     if (opened.unread) {
       void updateTask(opened.id, { unread: false }).catch(() => {})
     }
-    const stepSessionIds = collectUnreadSessionIds([item], activeIds)
+    const stepSessionIds = collectUnreadSessionIds([item], activeIdsRef.current)
     if (stepSessionIds.length > 0) void markSessionsRead(stepSessionIds)
-  }
+  }, [])
 
   return (
     <section
@@ -264,7 +305,6 @@ export function ActivityView() {
               scope={ACTIVITY_WAITING_GROUP}
               label={t('activity.waiting')}
               items={waiting}
-              tabStopId={tabStopId}
               showHost={showHost}
             />
           )}
@@ -274,7 +314,6 @@ export function ActivityView() {
               scope={ACTIVITY_INTERRUPTED_GROUP}
               label={t('activity.interrupted')}
               items={interrupted}
-              tabStopId={tabStopId}
               showHost={showHost}
               action={
                 dismissibleInterruptedIds.length > 0 ? (
@@ -296,7 +335,6 @@ export function ActivityView() {
               scope={ACTIVITY_RUNNING_GROUP}
               label={t('activity.running')}
               items={running}
-              tabStopId={tabStopId}
               showHost={showHost}
             />
           )}
@@ -306,7 +344,6 @@ export function ActivityView() {
               scope={ACTIVITY_COMPLETED_GROUP}
               label={t('activity.completed')}
               items={completed}
-              tabStopId={tabStopId}
               showHost={showHost}
               onOpenSession={handleOpenCompletedSession}
               onOpenTask={handleOpenCompletedTask}
@@ -342,12 +379,11 @@ export function ActivityView() {
   )
 }
 
-function ActivitySection({
+const ActivitySection = memo(function ActivitySection({
   section,
   scope,
   label,
   items,
-  tabStopId,
   showHost,
   action,
   onOpenSession,
@@ -357,7 +393,6 @@ function ActivitySection({
   scope: string
   label: string
   items: readonly ActivityItem[]
-  tabStopId: string | null
   showHost: boolean
   action?: ReactNode
   onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
@@ -385,17 +420,15 @@ function ActivitySection({
                 <ActivityTaskItem
                   key={`task:${item.id}`}
                   item={item}
-                  tabStopId={tabStopId}
                   showHost={showHost}
-                  onOpen={onOpenTask ? (opened) => onOpenTask(item, opened) : undefined}
+                  onOpenTask={onOpenTask}
                 />
               ) : (
                 <ActivitySessionItem
                   key={item.id}
                   item={item}
-                  tabStopId={tabStopId}
                   showHost={showHost}
-                  onOpen={onOpenSession ? (opened) => onOpenSession(item, opened) : undefined}
+                  onOpenSession={onOpenSession}
                 />
               ),
             )}
@@ -405,25 +438,29 @@ function ActivitySection({
       </ul>
     </div>
   )
-}
+})
 
-function ActivityTaskItem({
+const ActivityTaskItem = memo(function ActivityTaskItem({
   item,
-  tabStopId,
   showHost,
-  onOpen,
+  onOpenTask,
 }: {
   item: ActivityTask
-  tabStopId: string | null
   showHost: boolean
-  onOpen?: (opened: TaskSummary) => void
+  onOpenTask?: (item: ActivityTask, opened: TaskSummary) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
-  const byId = useSessionsStore((s) => s.byId)
-  const workflowSummary = useMemo(
-    () => summarizeActivityWorkflow(item.task, item.stepSessions, byId),
-    [byId, item.stepSessions, item.task],
+  const itemRef = useRef(item)
+  useLayoutEffect(() => {
+    itemRef.current = item
+  }, [item])
+  const onOpen = useMemo(
+    () => (onOpenTask ? (opened: TaskSummary) => onOpenTask(itemRef.current, opened) : undefined),
+    [onOpenTask],
+  )
+  const workflowSummary = useSessionsStore(
+    useShallow((s) => summarizeActivityWorkflow(item.task, item.stepSessions, s.byId)),
   )
   const progressText = formatActivityWorkflowSummary(workflowSummary, item.task.status, {
     needsApproval: t('activity.workflowNeedsApproval'),
@@ -445,67 +482,62 @@ function ActivityTaskItem({
     item.bucket === 'interrupted'
       ? item.stepSessions.find((session) => session.interrupted != null)
       : undefined
-  const footer = interruptedStep ? <InterruptedRowActions summary={interruptedStep} /> : undefined
-  return (
-    <TaskRow
-      task={item.task}
-      tabStopId={tabStopId}
-      context={context}
-      footer={footer}
-      onOpen={onOpen}
-      flat
-    />
+  const footer = useMemo(
+    () => (interruptedStep ? <InterruptedRowActions summary={interruptedStep} /> : undefined),
+    [interruptedStep],
   )
-}
+  return <TaskRow task={item.task} context={context} footer={footer} onOpen={onOpen} flat />
+})
 
-function ActivitySessionItem({
+const ActivitySessionItem = memo(function ActivitySessionItem({
   item,
-  tabStopId,
   showHost,
-  onOpen,
+  onOpenSession,
 }: {
   item: ActivitySession
-  tabStopId: string | null
   showHost: boolean
-  onOpen?: (opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
 }) {
   if (item.botRole === 'main' && item.botId) {
     return (
       <BotMainActivityItem
         item={item}
         botId={item.botId}
-        tabStopId={tabStopId}
         showHost={showHost}
-        onOpen={onOpen}
+        onOpenSession={onOpenSession}
       />
     )
   }
   return (
-    <StandardOrBotWorkActivityItem
-      item={item}
-      tabStopId={tabStopId}
-      showHost={showHost}
-      onOpen={onOpen}
-    />
+    <StandardOrBotWorkActivityItem item={item} showHost={showHost} onOpenSession={onOpenSession} />
   )
-}
+})
 
 /** Bot 主对话活动行：左侧展示 Bot 折纸头像，副标题区分外部渠道或内置 Bot 对话。 */
-function BotMainActivityItem({
+const BotMainActivityItem = memo(function BotMainActivityItem({
   item,
   botId,
-  tabStopId,
   showHost,
-  onOpen,
+  onOpenSession,
 }: {
   item: ActivitySession
   botId: string
-  tabStopId: string | null
   showHost: boolean
-  onOpen?: (opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
+  const itemRef = useRef(item)
+  useLayoutEffect(() => {
+    itemRef.current = item
+  }, [item])
+  const onOpen = useMemo(
+    () =>
+      onOpenSession
+        ? (opened: SessionSummary) => onOpenSession(itemRef.current, opened)
+        : undefined,
+    [onOpenSession],
+  )
   const bot = useBotsStore((s) => s.byId[botId])
   const channels = useBotChannels(botId)
   const chat = bot ? botChatOfSession(bot, item.node.summary.id) : null
@@ -523,15 +555,20 @@ function BotMainActivityItem({
     showHost,
     separator: t('activity.separator'),
   })
-  const contextIcon = chat?.channel ? <ChannelMark channel={channelView} size={11} /> : undefined
-  const footer =
-    item.bucket === 'interrupted' && item.node.summary.interrupted ? (
-      <InterruptedRowActions summary={item.node.summary} />
-    ) : undefined
+  const hasChannel = Boolean(chat?.channel)
+  const contextIcon = useMemo(
+    () => (hasChannel ? <ChannelMark channel={channelView} size={11} /> : undefined),
+    [hasChannel, channelView],
+  )
+  const interruptedSummary =
+    item.bucket === 'interrupted' && item.node.summary.interrupted ? item.node.summary : null
+  const footer = useMemo(
+    () => (interruptedSummary ? <InterruptedRowActions summary={interruptedSummary} /> : undefined),
+    [interruptedSummary],
+  )
   return (
     <SessionRow
       node={item.node}
-      tabStopId={tabStopId}
       context={context}
       contextIcon={contextIcon}
       footer={footer}
@@ -539,22 +576,31 @@ function BotMainActivityItem({
       asBot
     />
   )
-}
+})
 
 /** 普通项目会话与 Bot 工作会话活动行：bot_work 左侧保持 Agent 标志，副标题前置 12px 迷你 Bot 头像且遵循只读保护。 */
-function StandardOrBotWorkActivityItem({
+const StandardOrBotWorkActivityItem = memo(function StandardOrBotWorkActivityItem({
   item,
-  tabStopId,
   showHost,
-  onOpen,
+  onOpenSession,
 }: {
   item: ActivitySession
-  tabStopId: string | null
   showHost: boolean
-  onOpen?: (opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
+  const itemRef = useRef(item)
+  useLayoutEffect(() => {
+    itemRef.current = item
+  }, [item])
+  const onOpen = useMemo(
+    () =>
+      onOpenSession
+        ? (opened: SessionSummary) => onOpenSession(itemRef.current, opened)
+        : undefined,
+    [onOpenSession],
+  )
   const botOwner = useBotsStore((s) =>
     item.botRole === 'work' && item.botId ? s.byId[item.botId] : undefined,
   )
@@ -565,27 +611,37 @@ function StandardOrBotWorkActivityItem({
     showHost,
     separator: t('activity.separator'),
   })
-  const contextIcon =
-    item.botRole === 'work' && botOwner ? (
-      <BotAvatar
-        avatar={botOwner.avatar}
-        name={botOwner.name}
-        botId={botOwner.id}
-        size={12}
-        surface="sidebar"
-      />
-    ) : undefined
-  // bot_work 对用户只读，不展示直接写入主机的「继续执行 / 忽略」按钮。
-  const footer =
+  const isBotWork = item.botRole === 'work'
+  const botAvatar = isBotWork ? botOwner?.avatar : undefined
+  const botOwnerName = isBotWork ? botOwner?.name : undefined
+  const botOwnerId = isBotWork ? botOwner?.id : undefined
+  const contextIcon = useMemo(
+    () =>
+      botOwnerId && botOwnerName !== undefined && botAvatar !== undefined ? (
+        <BotAvatar
+          avatar={botAvatar}
+          name={botOwnerName}
+          botId={botOwnerId}
+          size={12}
+          surface="sidebar"
+        />
+      ) : undefined,
+    [botAvatar, botOwnerName, botOwnerId],
+  )
+  // bot_work is read-only for users, so omit host-mutating Continue / Dismiss actions.
+  const interruptedSummary =
     item.bucket === 'interrupted' &&
     item.node.summary.interrupted &&
-    item.node.summary.origin !== 'bot_work' ? (
-      <InterruptedRowActions summary={item.node.summary} />
-    ) : undefined
+    item.node.summary.origin !== 'bot_work'
+      ? item.node.summary
+      : null
+  const footer = useMemo(
+    () => (interruptedSummary ? <InterruptedRowActions summary={interruptedSummary} /> : undefined),
+    [interruptedSummary],
+  )
   return (
     <SessionRow
       node={item.node}
-      tabStopId={tabStopId}
       context={context}
       contextIcon={contextIcon}
       statusOverride={item.botRole === 'work' ? item.status : undefined}
@@ -593,7 +649,7 @@ function StandardOrBotWorkActivityItem({
       onOpen={onOpen}
     />
   )
-}
+})
 
 function InterruptedRowActions({ summary }: { summary: SessionSummary }) {
   const { t } = useTranslation('sidebar')

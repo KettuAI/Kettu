@@ -50,7 +50,6 @@ import { planMarkdown } from '../plan-revision'
 import {
   findToolEntryId,
   mergeConfig,
-  titleWithoutAhead,
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
@@ -123,6 +122,7 @@ import { readCodexGeneratedImage } from './generated-image'
 import {
   childThreads,
   childTurnEffect,
+  cleanCodexTitle,
   isReservedCodexTitle,
   normalizeSubagentTitle,
   subagentPathTitle,
@@ -253,6 +253,8 @@ const CLOSING = /is closing; retry/i
 const CLOSING_WAIT_MS = 10_000
 // `thread/closed` can come before the refusal, so it is not waited for alone.
 const CLOSING_RETRY_MS = 200
+const ALREADY_ARCHIVED = /already archived/i
+const NOT_ARCHIVED = /not archived|already unarchived/i
 const UNSUPPORTED_RPC_METHOD =
   /\bmethod not found\b|\bunknown method\b|\bunhandled method\b|\bnot supported(?:\s+yet)?\b|\bunsupported\b|\bnot implemented\b/i
 const INVALID_TURN_REF =
@@ -368,6 +370,15 @@ function sandboxMode(policy: SandboxPolicy): SandboxMode {
   return 'workspace-write'
 }
 
+/** Codex bundled computer-use plugins disabled whenever Kettu disables native computer use. */
+const CODEX_BUNDLED_COMPUTER_USE_PLUGINS = [
+  'unified-computer-use@openai-bundled',
+  'computer-use@openai-bundled',
+] as const
+
+const CODEX_COMPUTER_USE_PLUGIN_RE = /(?:^|[-_/@])computer[-_]?use(?:$|[-_/@])|cua_repl/i
+const CODEX_COMPUTER_USE_MCP_SERVERS = ['cua_repl', 'cua'] as const
+
 type McpServerTransport = { command: string } | { url: string }
 
 interface ConfiguredMcpServers {
@@ -377,6 +388,8 @@ interface ConfiguredMcpServers {
   enabled: ReadonlySet<string>
   /** Minimal transport (`command` or `url`) from active layers, preserved on disabled overrides. */
   transports: ReadonlyMap<string, McpServerTransport>
+  /** Configured plugin ids in active layers matching Codex's computer-use / CUA plugins. */
+  computerUsePlugins: ReadonlySet<string>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -386,6 +399,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function mcpServerTable(value: unknown): Record<string, unknown> {
   if (!isRecord(value) || !isRecord(value.mcp_servers)) return {}
   return value.mcp_servers
+}
+
+function pluginTable(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || !isRecord(value.plugins)) return {}
+  return value.plugins
 }
 
 function mcpServerTransport(value: unknown): McpServerTransport | null {
@@ -411,12 +429,16 @@ function extractConfiguredMcp(
   const names = new Set<string>()
   const enabledState = new Map<string, boolean>()
   const transports = new Map<string, McpServerTransport>()
+  const computerUsePlugins = new Set<string>()
   const effective = mcpServerTable(response.config)
+  const effectivePlugins = pluginTable(response.config)
   if (Array.isArray(response.layers) && response.layers.length > 0) {
     const allLayerNames = new Set<string>()
+    const allLayerPlugins = new Set<string>()
     // Layers are returned highest precedence first; walk lowest-to-highest so overrides win.
     for (const layer of [...response.layers].reverse()) {
       const table = mcpServerTable(layer.config)
+      const plugins = pluginTable(layer.config)
       const active = projectTrusted || layer.name?.type !== 'project'
       for (const [name, raw] of Object.entries(table)) {
         allLayerNames.add(name)
@@ -430,6 +452,11 @@ function extractConfiguredMcp(
         const transport = mcpServerTransport(raw)
         if (transport) transports.set(name, transport)
       }
+      for (const pluginId of Object.keys(plugins)) {
+        allLayerPlugins.add(pluginId)
+        if (!active) continue
+        if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
+      }
     }
     // Include keys from `config.mcp_servers` that did not originate from any reported layer.
     for (const [name, raw] of Object.entries(effective)) {
@@ -439,6 +466,10 @@ function extractConfiguredMcp(
       const transport = mcpServerTransport(raw)
       if (transport) transports.set(name, transport)
     }
+    for (const pluginId of Object.keys(effectivePlugins)) {
+      if (allLayerPlugins.has(pluginId)) continue
+      if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
+    }
   } else {
     for (const [name, raw] of Object.entries(effective)) {
       names.add(name)
@@ -446,9 +477,12 @@ function extractConfiguredMcp(
       const transport = mcpServerTransport(raw)
       if (transport) transports.set(name, transport)
     }
+    for (const pluginId of Object.keys(effectivePlugins)) {
+      if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
+    }
   }
   const enabled = new Set([...names].filter((name) => enabledState.get(name) !== false))
-  return { names, enabled, transports }
+  return { names, enabled, transports, computerUsePlugins }
 }
 
 /**
@@ -522,6 +556,9 @@ function sessionConfig(
     ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
     ...(options.projectServers ?? []),
     ...autoReplaced,
+    ...(options.disableNativeComputerUse && configured !== null
+      ? CODEX_COMPUTER_USE_MCP_SERVERS.filter((name) => configured.names.has(name))
+      : []),
   ].filter((name) => !used.has(name) && (configured === null || configured.names.has(name)))
   for (const name of new Set(off)) {
     const transport = configured?.transports.get(name)
@@ -531,6 +568,16 @@ function sessionConfig(
   if (options.memory) {
     features.memories = false
     config.memories = { use_memories: false, generate_memories: false }
+  }
+  if (options.disableNativeComputerUse) {
+    features.computer_use = false
+    const disabledPlugins: Record<string, JsonValue> = Object.fromEntries(
+      CODEX_BUNDLED_COMPUTER_USE_PLUGINS.map((id) => [id, { enabled: false }]),
+    )
+    for (const pluginId of configured?.computerUsePlugins ?? []) {
+      disabledPlugins[pluginId] = { enabled: false }
+    }
+    config.plugins = disabledPlugins
   }
   return { config, dynamicMcpServers: used }
 }
@@ -842,6 +889,10 @@ export class CodexConnection implements AgentConnection {
   private threadListModelProviders = true
   /** Set once this Codex process refuses `thread/sample` (< 0.164), skipping further prediction samples. */
   private threadSampleUnsupported = false
+  /** Set once this Codex process refuses `thread/archive`, skipping further archive sync calls. */
+  private threadArchiveUnsupported = false
+  /** Set once this Codex process refuses `thread/unarchive`, skipping further unarchive sync calls. */
+  private threadUnarchiveUnsupported = false
   private initialized = false
   /** The Codex home folder `initialize` reported, for recognizing user-level config files. */
   private codexHome: string | null = null
@@ -999,6 +1050,7 @@ export class CodexConnection implements AgentConnection {
         resumeSession: true,
         closeSession: true,
         deleteSession: true,
+        archiveSession: true,
         forkSession: true,
         forkAtMessage: true,
         // app-server names no thread by itself; Codex's own clients write the titles.
@@ -1306,7 +1358,11 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<ConfiguredMcpServers | null> {
-    if ((options.mcpServers?.length ?? 0) === 0 && (options.projectServers?.length ?? 0) === 0) {
+    if (
+      (options.mcpServers?.length ?? 0) === 0 &&
+      (options.projectServers?.length ?? 0) === 0 &&
+      !options.disableNativeComputerUse
+    ) {
       return null
     }
     try {
@@ -2336,12 +2392,77 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /** Runs a thread lifecycle RPC (`thread/archive`, `thread/unarchive`, `thread/delete`), retrying while Codex finishes closing the thread. */
+  private async callThreadLifecycle<T>(method: string, threadId: string): Promise<T> {
+    const until = Date.now() + CLOSING_WAIT_MS
+    for (;;) {
+      try {
+        return await this.call<T>(method, { threadId })
+      } catch (error) {
+        const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
+        if (!closing || this.isClosed || Date.now() >= until) throw error
+        await this.closedOrAfter(threadId, CLOSING_RETRY_MS)
+      }
+    }
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     await this.call('thread/unsubscribe', { threadId: sessionId })
   }
 
+  async archiveSession(sessionId: string): Promise<void> {
+    if (this.threadArchiveUnsupported) return
+    try {
+      await this.callThreadLifecycle('thread/archive', sessionId)
+    } catch (error) {
+      if (isUnsupportedRpcError(error)) {
+        this.threadArchiveUnsupported = true
+        this.hooks.log('warn', `Codex does not support thread/archive: ${(error as Error).message}`)
+        return
+      }
+      if (
+        error instanceof AgentRequestError &&
+        (error.code === RESOURCE_NOT_FOUND || ALREADY_ARCHIVED.test(error.message))
+      ) {
+        return
+      }
+      throw error
+    }
+  }
+
+  async unarchiveSession(sessionId: string): Promise<void> {
+    if (this.threadUnarchiveUnsupported) return
+    try {
+      await this.callThreadLifecycle('thread/unarchive', sessionId)
+    } catch (error) {
+      if (isUnsupportedRpcError(error)) {
+        this.threadUnarchiveUnsupported = true
+        this.hooks.log(
+          'warn',
+          `Codex does not support thread/unarchive: ${(error as Error).message}`,
+        )
+        return
+      }
+      if (
+        error instanceof AgentRequestError &&
+        (error.code === RESOURCE_NOT_FOUND || NOT_ARCHIVED.test(error.message))
+      ) {
+        return
+      }
+      throw error
+    }
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
-    await this.call('thread/delete', { threadId: sessionId })
+    try {
+      await this.callThreadLifecycle('thread/delete', sessionId)
+    } catch (error) {
+      if (error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND) {
+        this.threads.delete(sessionId)
+        return
+      }
+      throw error
+    }
     this.threads.delete(sessionId)
   }
 
@@ -2769,6 +2890,8 @@ export class CodexConnection implements AgentConnection {
         for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
         break
       case 'thread/name/updated': {
+        if (p.threadName === undefined) return
+        if (typeof p.threadName === 'string' && isReservedCodexTitle(p.threadName)) return
         const renamed = normalizeSubagentTitle(
           typeof p.threadName === 'string' ? p.threadName : null,
         )
@@ -4056,9 +4179,7 @@ function firstUserItemText(content: readonly UserInput[]): string | null {
 function listedTitle(thread: Thread): string | null {
   for (const title of [thread.name, thread.preview]) {
     if (!title) continue
-    const collapsed = titleWithoutAhead(unwrapSubagentNotification(title))
-      .replace(/\s+/g, ' ')
-      .trim()
+    const collapsed = cleanCodexTitle(title).replace(/\s+/g, ' ').trim()
     if (collapsed !== '' && !isReservedCodexTitle(collapsed)) return collapsed
   }
   return null

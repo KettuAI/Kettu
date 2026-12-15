@@ -5,6 +5,8 @@ import {
   compareReleaseVersions,
   normalizeReleaseVersion,
   shouldDismissUpdatedNoticeOnReleaseNotesClose,
+  type BetaVerificationSnapshot,
+  type BetaVoteRequest,
   type ReleaseHighlightLang,
   type ReleaseHighlightTheme,
   type ReleaseNotes,
@@ -36,6 +38,8 @@ export interface ReleaseNotesTarget {
 
 interface UpdatesStore {
   status: UpdateStatus | null
+  /** Beta verification state for the running build (null until read). */
+  beta: BetaVerificationSnapshot | null
   /** Set for 4 s after a check the user started found nothing. */
   justChecked: boolean
   /** Closed here, or initialized already by an earlier window of this version. */
@@ -71,6 +75,7 @@ const UPDATED_NOTICE_KEY = 'updates.updatedNotice'
 
 export const useUpdatesStore = create<UpdatesStore>()(() => ({
   status: null,
+  beta: null,
   justChecked: false,
   updatedDismissed: false,
   dialogOpen: false,
@@ -298,9 +303,45 @@ function updatedNoticeDismissed(status: UpdateStatus): boolean {
   return false
 }
 
+export async function refreshBetaStatus(
+  revalidate = false,
+): Promise<BetaVerificationSnapshot | null> {
+  try {
+    const beta = await window.kettu.updates.betaStatus(revalidate)
+    useUpdatesStore.setState({ beta })
+    return beta
+  } catch {
+    return useUpdatesStore.getState().beta
+  }
+}
+
+export async function submitBetaVote(input: BetaVoteRequest): Promise<BetaVerificationSnapshot> {
+  const beta = await window.kettu.updates.betaVote(input)
+  useUpdatesStore.setState({ beta })
+  return beta
+}
+
+export async function dismissBetaPrompt(): Promise<void> {
+  const beta = await window.kettu.updates.dismissBetaPrompt()
+  useUpdatesStore.setState({ beta })
+  if (beta.status?.isActiveBeta && beta.status.myVote === null) {
+    setSettingsDot(true)
+  }
+}
+
+/** Returns whether this computer is currently running a Beta build. */
+export function useIsLocalBetaBuild(): boolean {
+  const beta = useUpdatesStore((s) => s.beta)
+  const statusChannel = useUpdatesStore((s) => s.status?.channel)
+  if (beta?.status) return beta.status.isActiveBeta
+  return statusChannel === 'beta'
+}
+
 export async function initUpdates(): Promise<void> {
   window.kettu.updates.onChanged((status) => useUpdatesStore.setState({ status }))
+  window.kettu.updates.onBetaChanged((beta) => useUpdatesStore.setState({ beta }))
   const status = await window.kettu.updates.getStatus()
   const updatedDismissed = updatedNoticeDismissed(status)
   useUpdatesStore.setState(updatedDismissed ? { status, updatedDismissed } : { status })
+  void refreshBetaStatus(false)
 }

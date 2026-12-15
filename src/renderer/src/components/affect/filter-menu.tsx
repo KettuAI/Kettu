@@ -2,6 +2,7 @@
 "use client";
 
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 
 /*
  * Filter Menu (Clean) – grouped filters with chips, in a single self-contained file.
@@ -169,6 +170,20 @@ export function FilterMenu({
       else toggle(row.group.id, row.option.id);
     }
   };
+
+  useLayoutEffect(() => {
+    const box = listRef.current;
+    if (!box || !supportsFineHover()) return;
+    return attachGlideFill(box, {
+      resolve: (target) => {
+        const row = target.closest(".ui-fmc__group-head, .ui-fmc__option");
+        if (!row || !box.contains(row)) return undefined;
+        if (row.matches(".ui-fmc__option") && !row.closest(".ui-fmc__group[data-open]")) return null;
+        return row.matches(":disabled") ? null : row;
+      },
+      followFocus: true,
+    });
+  }, []);
 
   return (
     <div className={["ui-fmc", className].filter(Boolean).join(" ")}>
@@ -436,7 +451,7 @@ const css = /* css */ `
 
 /* ---------- Groups ---------- */
 
-.ui-fmc__groups { display: grid; grid-template-columns: minmax(0, 1fr); padding: 4px; border-top: 0.5px solid var(--ui-fmc-line); }
+.ui-fmc__groups { position: relative; isolation: isolate; --glide-fill-bg: var(--ui-fmc-wash); display: grid; grid-template-columns: minmax(0, 1fr); padding: 4px; border-top: 0.5px solid var(--ui-fmc-line); }
 .ui-fmc__group-head {
   display: flex;
   align-items: center;

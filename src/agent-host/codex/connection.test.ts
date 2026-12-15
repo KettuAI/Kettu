@@ -1344,11 +1344,115 @@ describe('sessions', () => {
   })
 
   it('unsubscribes on close and deletes for good on delete', async () => {
-    const { server, connection } = await connect()
+    const { server, connection, init } = await connect()
+    expect(init.capabilities.archiveSession).toBe(true)
     await connection.closeSession('thread-3')
     await connection.deleteSession('thread-3')
     expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-3' }])
     expect(server.sent('thread/delete')).toEqual([{ threadId: 'thread-3' }])
+  })
+
+  it('propagates thread/delete errors, retries closing threads, and treats missing rollouts as idempotent (#6240)', async () => {
+    const { server, connection } = await connect()
+
+    // Active writer lock must propagate instead of being swallowed.
+    server.on('thread/delete', () => {
+      throw new FakeRpcError(-32600, 'thread thread-locked already has an active writer')
+    })
+    await expect(connection.deleteSession('thread-locked')).rejects.toBeInstanceOf(
+      AgentRequestError,
+    )
+
+    // Missing rollout is treated as idempotent cleanup.
+    server.on('thread/delete', () => {
+      throw new FakeRpcError(-32600, 'no rollout found for thread id thread-missing')
+    })
+    await expect(connection.deleteSession('thread-missing')).resolves.toBeUndefined()
+
+    // Transient closing state waits for thread/closed and retries.
+    let closingRefused = false
+    server.on('thread/delete', (params) => {
+      const threadId = params.threadId as string
+      if (closingRefused) return {}
+      closingRefused = true
+      setTimeout(() => server.notify('thread/closed', { threadId }), 0)
+      throw new FakeRpcError(
+        -32600,
+        `thread ${threadId} is closing; retry thread/delete after the thread is closed`,
+      )
+    })
+    await expect(connection.deleteSession('thread-closing')).resolves.toBeUndefined()
+    expect(
+      server
+        .sent('thread/delete')
+        .filter((params) => (params as { threadId: string }).threadId === 'thread-closing'),
+    ).toHaveLength(2)
+  })
+
+  it('syncs thread/archive and thread/unarchive with retry, idempotency, error propagation, and unsupported latch (#6240)', async () => {
+    const { server, connection } = await connect()
+
+    await connection.archiveSession('thread-a')
+    await connection.unarchiveSession('thread-a')
+    expect(server.sent('thread/archive')).toEqual([{ threadId: 'thread-a' }])
+    expect(server.sent('thread/unarchive')).toEqual([{ threadId: 'thread-a' }])
+
+    // Closing threads are retried until closed.
+    let archiveClosing = false
+    server.on('thread/archive', (params) => {
+      const threadId = params.threadId as string
+      if (archiveClosing) return {}
+      archiveClosing = true
+      setTimeout(() => server.notify('thread/closed', { threadId }), 0)
+      throw new FakeRpcError(-32600, `thread ${threadId} is closing; retry thread/archive`)
+    })
+    await expect(connection.archiveSession('thread-b')).resolves.toBeUndefined()
+    expect(
+      server
+        .sent('thread/archive')
+        .filter((params) => (params as { threadId: string }).threadId === 'thread-b'),
+    ).toHaveLength(2)
+
+    // Already archived / not archived / missing rollouts are idempotent.
+    server.on('thread/archive', () => {
+      throw new FakeRpcError(-32600, 'thread is already archived')
+    })
+    await expect(connection.archiveSession('thread-b')).resolves.toBeUndefined()
+
+    server.on('thread/unarchive', () => {
+      throw new FakeRpcError(-32600, 'thread is not archived')
+    })
+    await expect(connection.unarchiveSession('thread-b')).resolves.toBeUndefined()
+
+    // Real errors (e.g. active writer lock) propagate to caller.
+    server.on('thread/archive', () => {
+      throw new FakeRpcError(-32600, 'thread thread-c already has an active writer')
+    })
+    await expect(connection.archiveSession('thread-c')).rejects.toBeInstanceOf(AgentRequestError)
+
+    server.on('thread/unarchive', () => {
+      throw new FakeRpcError(-32600, 'thread thread-c already has an active writer')
+    })
+    await expect(connection.unarchiveSession('thread-c')).rejects.toBeInstanceOf(AgentRequestError)
+
+    // Unsupported RPC methods latch and skip further calls on older Codex builds.
+    let archiveUnsupportedCalls = 0
+    server.on('thread/archive', () => {
+      archiveUnsupportedCalls++
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    await expect(connection.archiveSession('thread-old-1')).resolves.toBeUndefined()
+    await expect(connection.archiveSession('thread-old-2')).resolves.toBeUndefined()
+    expect(archiveUnsupportedCalls).toBe(1)
+
+    let unarchiveUnsupportedCalls = 0
+    server.on('thread/unarchive', () => {
+      unarchiveUnsupportedCalls++
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    await expect(connection.unarchiveSession('thread-old-1')).resolves.toBeUndefined()
+    await expect(connection.unarchiveSession('thread-old-2')).resolves.toBeUndefined()
+    expect(unarchiveUnsupportedCalls).toBe(1)
   })
 })
 
@@ -3966,7 +4070,7 @@ describe('limits and subagents', () => {
     ])
   })
 
-  it('drops reserved Codex root names in thread/list, thread/name/updated, and root subAgentActivity (#5710)', async () => {
+  it('drops reserved Codex root names in thread/list, thread/name/updated, and root subAgentActivity (#5710, #6238)', async () => {
     const { server, connection } = await connect()
     server.on('thread/list', () => ({
       data: [
@@ -3980,6 +4084,12 @@ describe('limits and subagents', () => {
           name: '/root',
           preview: '/root',
         },
+        {
+          ...threadResponse('wrapped-root-only').thread,
+          name: '<subagent_notification>\n/root\n</subagent_notification>',
+          preview:
+            '<kettu-guide>x</kettu-guide>\n<subagent_notification>\nroot\n</subagent_notification>',
+        },
       ],
       nextCursor: null,
     }))
@@ -3988,14 +4098,22 @@ describe('limits and subagents', () => {
     expect(listed.sessions.map((s) => ({ id: s.sessionId, title: s.title }))).toEqual([
       { id: 'root-named', title: 'Investigate flaky worker' },
       { id: 'slash-root-only', title: null },
+      { id: 'wrapped-root-only', title: null },
     ])
 
     const parent = threadTarget()
     connection.register('thread-1', parent.target)
     await connection.newSession('/project')
 
+    server.notify('thread/name/updated', { threadId: 'thread-1', threadName: 'Real Parent Title' })
     server.notify('thread/name/updated', { threadId: 'thread-1', threadName: 'root' })
     server.notify('thread/name/updated', { threadId: 'thread-1', threadName: '/root' })
+    server.notify('thread/name/updated', {
+      threadId: 'thread-1',
+      threadName: '<subagent_notification>\n/root\n</subagent_notification>',
+    })
+    server.notify('thread/name/updated', { threadId: 'thread-1' })
+    server.notify('thread/name/updated', { threadId: 'thread-1', threadName: null })
     server.notify('item/started', {
       threadId: 'thread-1',
       turnId: 'turn-1',
@@ -4020,7 +4138,10 @@ describe('limits and subagents', () => {
     })
 
     await until(() => parent.effects.some((e) => e.kind === 'subagent'))
-    expect(parent.effects.filter((e) => e.kind === 'title')).toEqual([])
+    expect(parent.thread().session.title).toBe('Real Parent Title')
+    expect(parent.effects.filter((e) => e.kind === 'title')).toEqual([
+      { kind: 'title', title: 'Real Parent Title' },
+    ])
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
       { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'worker' },
     ])
@@ -6777,5 +6898,68 @@ describe('autonomous turns and dynamic MCP approvals', () => {
       'decline',
       'dismiss',
     ])
+  })
+
+  it('disables Codex native computer_use feature, bundled plugins, and cua_repl across start/resume/fork when disableNativeComputerUse is set (#6145)', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          cua_repl: { command: '/opt/codex/cua-repl', enabled: true },
+        },
+        plugins: {
+          'unified-computer-use@openai-bundled': { enabled: true },
+          'custom-computer-use@org': { enabled: true },
+          'linear@openai-api-curated': { enabled: true },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'user' },
+          config: {
+            mcp_servers: {
+              cua_repl: { command: '/opt/codex/cua-repl', enabled: true },
+            },
+            plugins: {
+              'unified-computer-use@openai-bundled': { enabled: true },
+              'custom-computer-use@org': { enabled: true },
+              'linear@openai-api-curated': { enabled: true },
+            },
+          },
+        },
+      ],
+    }))
+
+    const opened = await connection.newSession('/project', { disableNativeComputerUse: true })
+    await connection.resumeSession('thread-7', '/project', { disableNativeComputerUse: true })
+    await connection.forkSession(opened.sessionId, '/project', { disableNativeComputerUse: true })
+
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      expect(server.sent(method)[0]).toMatchObject({
+        config: {
+          features: {
+            default_mode_request_user_input: true,
+            mcp_tool_list_changed: true,
+            computer_use: false,
+          },
+          plugins: {
+            'unified-computer-use@openai-bundled': { enabled: false },
+            'computer-use@openai-bundled': { enabled: false },
+            'custom-computer-use@org': { enabled: false },
+          },
+          mcp_servers: {
+            cua_repl: { command: '/opt/codex/cua-repl', enabled: false },
+          },
+        },
+      })
+      const sentConfig = (server.sent(method)[0] as { config: Record<string, unknown> }).config
+      expect(sentConfig.plugins).not.toHaveProperty('linear@openai-api-curated')
+    }
+
+    // Without disableNativeComputerUse, Codex computer_use feature and plugins are not overridden.
+    await connection.newSession('/project', {})
+    const unrestricted = server.sent('thread/start')[1] as { config: Record<string, unknown> }
+    expect(unrestricted.config.features).not.toHaveProperty('computer_use')
+    expect(unrestricted.config).not.toHaveProperty('plugins')
   })
 })

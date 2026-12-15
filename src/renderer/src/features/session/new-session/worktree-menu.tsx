@@ -54,6 +54,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { glide } from '@renderer/lib/motion'
@@ -660,6 +661,8 @@ function Home({
   const frame = template === undefined ? null : slugFrame(template)
   const invalid = !!branch && branchProblem(branch) !== null
 
+  const localOptionLabel = localBranch || t('worktree.local')
+
   return (
     <>
       <SegmentedControl<Where>
@@ -671,7 +674,11 @@ function Home({
         options={[
           {
             value: 'local',
-            label: localBranch || t('worktree.local'),
+            label: (
+              <span className="block min-w-0 truncate" title={localOptionLabel}>
+                {localOptionLabel}
+              </span>
+            ),
             icon: <Glyph icon={localIcon} size={15} />,
           },
           {
@@ -684,7 +691,10 @@ function Home({
       {where === 'local' ? (
         <>
           {status && (
-            <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
+            <div
+              ref={attachWorktreeRowsGlide}
+              className="relative isolate mt-1.5 overflow-hidden rounded-lg shadow-card [--glide-fill-bg:var(--bg-hover)]"
+            >
               <Row
                 label={t('worktree.branch')}
                 dataSlot="local-branch-row"
@@ -732,57 +742,19 @@ function Home({
       ) : (
         <>
           {multiRepo && candidates.length > 0 && (
-            <div
-              data-slot="worktree-repo-picker"
-              className="mt-1.5 overflow-hidden rounded-lg shadow-card"
-            >
-              <div className="flex h-7 items-center justify-between gap-2 border-b border-subtle px-2.5 text-hint font-semibold text-tertiary">
-                <span className="min-w-0 truncate">{t('worktree.reposHeading')}</span>
-                <span className="flex shrink-0 items-center gap-2 font-normal">
-                  {candidates.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        selectedRepos.length === candidates.length
-                          ? onClearRepos()
-                          : onSelectAllRepos()
-                      }
-                      className="text-hint font-medium text-secondary hover:text-primary"
-                    >
-                      {selectedRepos.length === candidates.length
-                        ? t('worktree.clearRepos')
-                        : t('worktree.selectAllRepos')}
-                    </button>
-                  )}
-                  <span className="tabular">
-                    {t('worktree.reposCount', {
-                      selected: selectedRepos.length,
-                      total: candidates.length,
-                    })}
-                  </span>
-                </span>
-              </div>
-              <div className="max-h-44 overflow-y-auto overscroll-contain p-1">
-                {candidates.map((repo) => {
-                  const checked = selectedRepos.some((item) => sameRepoPath(item, repo.path))
-                  return (
-                    <WorktreeRepoRow
-                      key={repo.path}
-                      repo={repo}
-                      checked={checked}
-                      cwdSuffix={t('worktree.cwdSuffix')}
-                      onToggle={(next) => onToggleRepo(repo.path, next)}
-                    />
-                  )
-                })}
-              </div>
-              <div className="flex items-center justify-between gap-2 border-t border-subtle px-2.5 py-1.25 text-caption text-tertiary">
-                <span className="min-w-0 truncate">{t('worktree.defaultLimitHint')}</span>
-                <span className="shrink-0">{t('worktree.sameBranch')}</span>
-              </div>
-            </div>
+            <WorktreeRepoChecklist
+              candidates={candidates}
+              selectedRepos={selectedRepos}
+              onToggleRepo={onToggleRepo}
+              onSelectAllRepos={onSelectAllRepos}
+              onClearRepos={onClearRepos}
+              className="mt-1.5"
+            />
           )}
-          <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
+          <div
+            ref={attachWorktreeRowsGlide}
+            className="relative isolate mt-1.5 overflow-hidden rounded-lg shadow-card [--glide-fill-bg:var(--bg-hover)]"
+          >
             {hasBaseTarget && (
               <Row
                 label={t('worktree.basedOn')}
@@ -804,6 +776,7 @@ function Home({
             )}
             <Row
               label={t('worktree.branch')}
+              dataSlot="worktree-name-row"
               onClick={() => onPage('name')}
               divided={hasBaseTarget}
             >
@@ -889,6 +862,103 @@ function TruncatedTooltipText({
         <span className={cn('break-all', mono && 'font-mono')}>{text}</span>
       </TooltipContent>
     </Tooltip>
+  )
+}
+
+const WORKTREE_REPO_LIST_GLIDE: GlideFillOptions = {
+  resolve: (target) => target.closest('[data-slot="worktree-repo-row"]') ?? undefined,
+  followFocus: true,
+}
+
+const WORKTREE_ROWS_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest(
+      '[data-slot="local-branch-row"], [data-slot="worktree-base-row"], [data-slot="worktree-name-row"]',
+    )
+    if (row) return row.matches(':disabled') ? null : row
+    return undefined
+  },
+  followFocus: true,
+}
+
+function attachWorktreeRepoListGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, WORKTREE_REPO_LIST_GLIDE)
+}
+
+function attachWorktreeRowsGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, WORKTREE_ROWS_GLIDE)
+}
+
+/** Shared multi-repository checklist used by WorktreeMenu and workflow suggestion cards. */
+export function WorktreeRepoChecklist({
+  candidates,
+  selectedRepos,
+  onToggleRepo,
+  onSelectAllRepos,
+  onClearRepos,
+  className,
+}: {
+  candidates: readonly WorktreeRepoCandidate[]
+  selectedRepos: readonly string[]
+  onToggleRepo: (repoPath: string, checked: boolean) => void
+  onSelectAllRepos: () => void
+  onClearRepos: () => void
+  className?: string
+}) {
+  const { t } = useTranslation('session')
+  return (
+    <div
+      data-slot="worktree-repo-picker"
+      className={cn('overflow-hidden rounded-lg shadow-card', className)}
+    >
+      <div className="flex h-7 items-center justify-between gap-2 border-b border-subtle px-2.5 text-hint font-semibold text-tertiary">
+        <span className="min-w-0 truncate">{t('worktree.reposHeading')}</span>
+        <span className="flex shrink-0 items-center gap-2 font-normal">
+          {candidates.length > 1 && (
+            <button
+              type="button"
+              onClick={() =>
+                selectedRepos.length === candidates.length ? onClearRepos() : onSelectAllRepos()
+              }
+              className="text-hint font-medium text-secondary hover:text-primary"
+            >
+              {selectedRepos.length === candidates.length
+                ? t('worktree.clearRepos')
+                : t('worktree.selectAllRepos')}
+            </button>
+          )}
+          <span className="tabular">
+            {t('worktree.reposCount', {
+              selected: selectedRepos.length,
+              total: candidates.length,
+            })}
+          </span>
+        </span>
+      </div>
+      <div
+        ref={attachWorktreeRepoListGlide}
+        className="relative isolate max-h-44 overflow-x-hidden overflow-y-auto overscroll-contain p-1 [--glide-fill-bg:var(--bg-hover)]"
+      >
+        {candidates.map((repo) => {
+          const checked = selectedRepos.some((item) => sameRepoPath(item, repo.path))
+          return (
+            <WorktreeRepoRow
+              key={repo.path}
+              repo={repo}
+              checked={checked}
+              cwdSuffix={t('worktree.cwdSuffix')}
+              onToggle={(next) => onToggleRepo(repo.path, next)}
+            />
+          )
+        })}
+      </div>
+      <div className="flex items-center justify-between gap-2 border-t border-subtle px-2.5 py-1.25 text-caption text-tertiary">
+        <span className="min-w-0 truncate">{t('worktree.defaultLimitHint')}</span>
+        <span className="shrink-0">{t('worktree.sameBranch')}</span>
+      </div>
+    </div>
   )
 }
 

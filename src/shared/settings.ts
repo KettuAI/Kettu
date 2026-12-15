@@ -52,6 +52,7 @@ import {
   type TrayIconStyle,
 } from './tray-icon'
 import { cloneTrayWidgets, DEFAULT_TRAY_WIDGETS, type TrayWidgetItem } from './tray-widgets'
+import { UPDATE_CHANNELS, type UpdateChannel } from './updates'
 import type { UserFonts } from './user-fonts'
 import {
   DEFAULT_WORKING_STEPS,
@@ -103,6 +104,7 @@ export {
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
 }
+export { UPDATE_CHANNELS, type UpdateChannel }
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
 export { THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart }
 export {
@@ -413,7 +415,14 @@ export interface SettingsFile {
   // Host-wide Bot concurrency cap and agent handoff toggle.
   bots: BotGlobalSettings
   // source: where updates come from; GitHub only never reaches Kettu's download service.
-  updates: { automatic: 'download' | 'restart' | 'notify' | 'off'; source: 'auto' | 'github' }
+  // channel: machine-local release channel; excluded from cross-device config sync.
+  updates: {
+    automatic: 'download' | 'restart' | 'notify' | 'off'
+    source: 'auto' | 'github'
+    channel: UpdateChannel
+    /** Automatically update low-risk Marketplace extensions (content plugins, unchanged-permission sandbox plugins, skills, themes) with rollback preserved. */
+    autoUpdateSafeExtensions: boolean
+  }
   privacy: { hideAccount: boolean } // kept so older files still parse; loading turns it off
   // Detailed records are on until this time (ms since the epoch); null when off.
   diagnostics: { verboseUntil: number | null }
@@ -1165,7 +1174,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   startedSessions: { ...DEFAULT_STARTED_LIMITS },
   bots: { ...DEFAULT_BOT_GLOBAL_SETTINGS },
-  updates: { automatic: 'download', source: 'auto' },
+  updates: {
+    automatic: 'download',
+    source: 'auto',
+    channel: 'stable',
+    autoUpdateSafeExtensions: true,
+  },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
   usage: {
@@ -1409,6 +1423,8 @@ export interface HostSettings {
   // Kettu's download service may be asked, as for the harness compatibility manifest: off in
   // Local mode and with GitHub only as the download source.
   downloadService: boolean
+  /** Automatically apply low-risk Marketplace extension updates; defaults to true when omitted. */
+  autoUpdateSafeExtensions?: boolean
 }
 
 /** Whether Kettu injects its managed permission modes into interactive Pi sessions (off by default). */

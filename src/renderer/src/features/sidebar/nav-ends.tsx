@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { SidebarMarketplaceSignal } from '@shared/marketplace-updates'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatBadgeCount } from '@renderer/features/overview/inbox-model'
@@ -39,6 +40,29 @@ export function OverviewBadge({ waiting }: { waiting: number }) {
       <span aria-hidden className="kettu-overview-badge__dot" />
     </>
   )
+}
+
+/**
+ * Marketplace nav row end (dual-tier):
+ * - Fox-orange count pill when blocking/review items exist (`attention`)
+ * - Single quiet 7px Kettu-blue dot when only routine updates are available (`updates`)
+ */
+export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSignal }) {
+  const { t } = useTranslation('sidebar')
+  if (!signal) return null
+  if (signal.kind === 'attention') {
+    const label = t('nav.marketplaceAttention', { count: signal.count })
+    return (
+      <>
+        <span className="kettu-overview-badge__pill" title={label} aria-label={label}>
+          {formatBadgeCount(signal.count)}
+        </span>
+        <span aria-hidden className="kettu-overview-badge__dot" />
+      </>
+    )
+  }
+  const label = t('nav.marketplaceUpdates', { count: signal.count })
+  return <span className="kettu-market-signal__dot" title={label} aria-label={label} />
 }
 
 /**

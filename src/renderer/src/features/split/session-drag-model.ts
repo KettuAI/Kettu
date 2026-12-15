@@ -91,7 +91,12 @@ function fromPane(layout: Layout, data: SessionDragData): string | null {
  * The room the hint covers: half the pane on that side, or the pane; at the split's edge, the
  * strip of its whole side that the new pane takes.
  */
-function hintBox(base: Layout, place: Place, area: Box): Box | null {
+function hintBox(
+  base: Layout,
+  place: Place,
+  area: Box,
+  measured: readonly (Box & { paneId: string })[],
+): Box | null {
   if (place.paneId === null) {
     const share = edgeShare(base, place.side)
     const width = (area.right - area.left) * share
@@ -101,9 +106,12 @@ function hintBox(base: Layout, place: Place, area: Box): Box | null {
     if (place.side === 'top') return { ...area, bottom: area.top + height }
     return { ...area, top: area.bottom - height }
   }
-  const own = paneElements.get(place.paneId)
-  if (!own) return null
-  const box = rectOf(own)
+  const match = measured.find((entry) => entry.paneId === place.paneId)
+  const own = match ? null : paneElements.get(place.paneId)
+  if (!match && !own) return null
+  const box: Box = match
+    ? { left: match.left, top: match.top, right: match.right, bottom: match.bottom }
+    : rectOf(own!)
   const middleX = (box.left + box.right) / 2
   const middleY = (box.top + box.bottom) / 2
   if (place.side === 'left') return { ...box, right: middleX }
@@ -119,18 +127,26 @@ export function placeUnderPointer(
   point: { x: number; y: number },
 ): { place: Place; box: Box } | null {
   if (!data.sessionId) return null
-  const { layout, visiblePanes } = useViewStore.getState()
   if (!splitElement) return null
+  const area = rectOf(splitElement)
+  if (
+    point.x < area.left ||
+    point.x >= area.right ||
+    point.y < area.top ||
+    point.y >= area.bottom
+  ) {
+    return null
+  }
+  const { layout, visiblePanes } = useViewStore.getState()
   const from = fromPane(layout, data)
   const shown = visiblePanes.length ? visiblePanes : allPanes(layout).map((pane) => pane.id)
   const measured = shown.flatMap((paneId) => {
     const element = paneElements.get(paneId)
     return element && findPane(layout, paneId) ? [{ paneId, ...rectOf(element) }] : []
   })
-  const area = rectOf(splitElement)
   const place = dropPlace(point, measured, layout, from, area)
   if (!place) return null
-  const box = hintBox(dropBase(layout, from), place, area)
+  const box = hintBox(dropBase(layout, from), place, area, measured)
   return box ? { place, box } : null
 }
 
@@ -179,6 +195,35 @@ export function usePaneDragSource(paneId: string, sessionId: string, disabled = 
   return useDraggable({ id: `pane:${paneId}`, data, disabled })
 }
 
+function sameDrop(
+  a: { place: Place; box: Box } | null,
+  b: { place: Place; box: Box } | null,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.place.paneId === b.place.paneId &&
+    a.place.side === b.place.side &&
+    a.box.left === b.box.left &&
+    a.box.top === b.box.top &&
+    a.box.right === b.box.right &&
+    a.box.bottom === b.box.bottom
+  )
+}
+
+function setSessionDragState(
+  dragging: SessionDragData | null,
+  nextDrop: { place: Place; box: Box } | null,
+  overSidebar: boolean,
+): void {
+  const prev = useSessionDragStore.getState()
+  const drop = sameDrop(prev.drop, nextDrop) ? prev.drop : nextDrop
+  if (prev.dragging === dragging && prev.drop === drop && prev.overSidebar === overSidebar) {
+    return
+  }
+  useSessionDragStore.setState({ dragging, drop, overSidebar })
+}
+
 function updateDragPointer(data: SessionDragData, point: { x: number; y: number }): void {
   const drop = placeUnderPointer(data, point)
   if (drop) {
@@ -186,18 +231,18 @@ function updateDragPointer(data: SessionDragData, point: { x: number; y: number 
       data.groupKey && data.rowId ? { groupKey: data.groupKey, rowId: data.rowId } : null,
       null,
     )
-    useSessionDragStore.setState({ dragging: data, drop, overSidebar: false })
+    setSessionDragState(data, drop, false)
     return
   }
   if (data.groupKey && data.rowId) {
     const overSidebar = isPointOverSidebar(data.groupKey, point)
     const target = overSidebar ? reorderTargetUnderPointer(data.groupKey, data.rowId, point) : null
     setSidebarReorderState({ groupKey: data.groupKey, rowId: data.rowId }, target)
-    useSessionDragStore.setState({ dragging: data, drop: null, overSidebar })
+    setSessionDragState(data, null, overSidebar)
     return
   }
   setSidebarReorderState(null, null)
-  useSessionDragStore.setState({ dragging: data, drop: null, overSidebar: false })
+  setSessionDragState(data, null, false)
 }
 
 /** Opens the drag: tracks sidebar reordering while inside the sidebar, or split drop over panes. */

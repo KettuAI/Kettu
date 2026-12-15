@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
-import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import { CLOCK_JUMP_POLL_MS, CLOCK_JUMP_THRESHOLD_MS, watchClockJump } from './clock-jump'
 import {
@@ -481,5 +481,26 @@ describe('multi-relay recovery after stale sign-in refusal', () => {
       host.stop()
       relayToken.stop()
     }
+  })
+
+  it('extracts relayGroups from kr1 g claim when relayGroups field is omitted or empty', async () => {
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({ k: 'k1', a: 'acct-1', g: ['official', 'community'] }),
+      ),
+    )
+    const kr1 = `kr1.${payload}.sig`
+    const relayToken = new RelayToken({
+      current: async () => ({ token: 'access-1', expiresAt: Date.now() + HOUR }),
+      exchange: async () => ({ token: kr1, expiresAt: Date.now() + HOUR, relayGroups: [] }),
+      signedIn: () => true,
+      needed: () => true,
+      send: () => {},
+    })
+
+    expect(relayToken.relayGroups()).toBeNull()
+    await relayToken.ready()
+    expect(relayToken.relayGroups()).toEqual(['official', 'community'])
+    relayToken.stop()
   })
 })

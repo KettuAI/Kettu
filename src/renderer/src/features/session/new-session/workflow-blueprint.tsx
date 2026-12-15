@@ -10,7 +10,6 @@ import {
 import {
   Add01Icon,
   Alert02Icon,
-  ArrowDataTransferHorizontalIcon,
   ArrowExpand01Icon,
   ComputerIcon,
   FlowIcon,
@@ -19,7 +18,6 @@ import {
   MinusSignIcon,
   PencilEdit02Icon,
   PinIcon,
-  Shield01Icon,
   SlidersHorizontalIcon,
   SparklesIcon,
   Tick02Icon,
@@ -27,10 +25,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
+import { WORKFLOW_PERMISSION_MODES, type WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   isLocalHostAlias,
+  stepModeOf,
+  type StepMode,
   type StepPick,
   type Workflow,
   type WorkflowStep,
@@ -66,6 +67,7 @@ import {
   type EffectiveStepSpec,
 } from './workflow-picks'
 import {
+  chooseWorkflowPermissionMode,
   setDraftAutoPool,
   setDraftCircuitBreaker,
   setDraftStepModelMode,
@@ -188,7 +190,10 @@ export function WorkflowBlueprint({
   const hostAutoPool = hostWorkflows.settings?.autoModelPool ?? null
   const draftStepModelMode = useWorkflowChoice((s) => s.stepModelMode)
   const draftAutoPoolOverride = useWorkflowChoice((s) => s.autoPoolOverride)
-  const isAutoMode = draftStepModelMode === 'auto' || defaultStepAgent?.mode === 'auto'
+  const draftPermissionMode = useWorkflowChoice((s) => s.permissionMode)
+  const isAutoMode =
+    draftStepModelMode === 'auto' ||
+    (draftStepModelMode === 'default' && defaultStepAgent?.mode === 'auto')
   const effectiveAutoPool =
     draftAutoPoolOverride !== undefined ? draftAutoPoolOverride : hostAutoPool
   const { statusOf } = useAutoPoolCatalog(hostId)
@@ -212,15 +217,6 @@ export function WorkflowBlueprint({
       poolPreflight.usableCount === 0 ||
       poolPreflight.pinConflicts.length > 0 ||
       poolPreflight.reviewConflict)
-  const autoPoolBadge = !isAutoMode
-    ? t('workflow.autoPool.triggerDefault')
-    : draftAutoPoolOverride !== undefined
-      ? effectiveAutoPool === null
-        ? t('workflow.autoPool.triggerOverrideAll')
-        : t('workflow.autoPool.triggerOverrideCount', { count: effectiveAutoPool.length })
-      : effectiveAutoPool !== null
-        ? t('workflow.autoPool.triggerSettingsCount', { count: effectiveAutoPool.length })
-        : t('workflow.autoPool.triggerAll')
   const draftMaxRounds = useWorkflowChoice((s) => s.maxRounds)
   const draftMaxDuration = useWorkflowChoice((s) => s.maxDurationMinutes)
   const effectiveMaxRounds =
@@ -228,18 +224,11 @@ export function WorkflowBlueprint({
   const effectiveMaxDuration =
     draftMaxDuration !== undefined ? draftMaxDuration : (workflow.maxDurationMinutes ?? null)
   const breakerActive = effectiveMaxRounds !== null || effectiveMaxDuration !== null
-  const breakerBadge = breakerActive
-    ? [
-        effectiveMaxRounds !== null
-          ? t('workflow.card.breaker.rounds', { count: effectiveMaxRounds })
-          : null,
-        effectiveMaxDuration !== null
-          ? t('workflow.card.breaker.duration', { count: effectiveMaxDuration })
-          : null,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : t('workflow.card.breaker.unlimited')
+  const customSettingsCount =
+    (isAutoMode ? 1 : 0) +
+    (draftAutoPoolOverride !== undefined ? 1 : 0) +
+    (draftMaxRounds !== undefined || draftMaxDuration !== undefined ? 1 : 0) +
+    (draftPermissionMode !== null ? 1 : 0)
   const localAgentOptions = useAgentOptionsStore((s) => s.byId)
   const remoteAgentOptions = useAgentOptionsStore((s) => s.hosts)
 
@@ -270,8 +259,17 @@ export function WorkflowBlueprint({
   )
   const stepById = useMemo(() => new Map(workflow.steps.map((s) => [s.id, s])), [workflow.steps])
 
+  // Review steps already show their `Review` mode badge on the node itself, so omit the redundant
+  // self-loop send-back arrow (matching Flowchart & EditorDagCanvas) to prevent label overlap.
+  const drawnWorkflow = useMemo(
+    () => ({
+      ...workflow,
+      steps: workflow.steps.map((step) => ({ ...step, youReview: false })),
+    }),
+    [workflow],
+  )
   // 计算工作流结构复杂度：是否需要双行紧凑卡、封顶 Pan/Zoom 视口。
-  const probeLayout = useMemo(() => layoutFlow(workflow, STANDARD_METRICS), [workflow])
+  const probeLayout = useMemo(() => layoutFlow(drawnWorkflow, STANDARD_METRICS), [drawnWorkflow])
   const rowCounts = useMemo(() => {
     const map = new Map<number, number>()
     for (const n of probeLayout.nodes) map.set(n.row, (map.get(n.row) ?? 0) + 1)
@@ -281,8 +279,8 @@ export function WorkflowBlueprint({
   const isDenseParallel = maxParallel >= 3
   const metrics = isDenseParallel ? PARALLEL_DENSE_METRICS : STANDARD_METRICS
   const layout = useMemo(
-    () => (isDenseParallel ? layoutFlow(workflow, PARALLEL_DENSE_METRICS) : probeLayout),
-    [workflow, isDenseParallel, probeLayout],
+    () => (isDenseParallel ? layoutFlow(drawnWorkflow, PARALLEL_DENSE_METRICS) : probeLayout),
+    [drawnWorkflow, isDenseParallel, probeLayout],
   )
   const isComplex = workflow.steps.length >= 6 || maxParallel >= 3 || layout.height > 460
 
@@ -427,20 +425,19 @@ export function WorkflowBlueprint({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {/* Auto candidate pool status & per-task temporary override popover */}
+            {/* Quiet folded Execution Settings popover (zero-cockpit default) */}
             <Popover>
               <PopoverTrigger
                 render={
                   <button
                     type="button"
-                    title={t('workflow.autoPool.popoverTitle')}
-                    aria-label={t('workflow.autoPool.popoverTitle')}
+                    title={t('newSession.workflow.executionSettingsTitle')}
+                    aria-label={t('newSession.workflow.executionSettingsTitle')}
                     className={cn(
-                      'inline-flex h-6 max-w-44 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors',
+                      'inline-flex h-6 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors',
                       hasPoolWarning
                         ? 'bg-(--warning-tint) text-warning hover:opacity-90'
-                        : isAutoMode &&
-                            (effectiveAutoPool !== null || draftStepModelMode === 'auto')
+                        : customSettingsCount > 0
                           ? 'bg-(--control-on-tint) text-(--control-on) hover:opacity-90'
                           : 'bg-subtle text-tertiary hover:bg-hover hover:text-primary',
                     )}
@@ -448,24 +445,37 @@ export function WorkflowBlueprint({
                 }
               >
                 <Glyph
-                  icon={hasPoolWarning ? Alert02Icon : SparklesIcon}
+                  icon={hasPoolWarning ? Alert02Icon : SlidersHorizontalIcon}
                   size={11}
                   className="shrink-0"
                 />
-                <span className="truncate tabular-nums">{autoPoolBadge}</span>
+                <span>{t('newSession.workflow.executionSettings')}</span>
+                {customSettingsCount > 0 && !hasPoolWarning && (
+                  <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[10px] tabular-nums">
+                    {customSettingsCount}
+                  </span>
+                )}
               </PopoverTrigger>
               <PopoverContent
                 side="bottom"
                 align="end"
                 sideOffset={6}
-                className="w-80 max-w-[92vw] gap-2.5 p-3"
+                className="flex w-84 max-w-[92vw] flex-col gap-3 p-3.5"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
                   <span className="text-meta font-semibold text-primary">
-                    {t('workflow.autoPool.popoverTitle')}
+                    {t('newSession.workflow.executionSettingsTitle')}
+                  </span>
+                  <span className="text-small text-tertiary">
+                    {t('newSession.workflow.executionSettingsHint')}
                   </span>
                 </div>
-                {defaultStepAgent?.mode !== 'auto' && (
+
+                {/* 1. 2-layer model scheduling: Follow tray model vs Auto */}
+                <div className="flex flex-col gap-2">
+                  <span className="text-small font-medium text-secondary">
+                    {t('newSession.workflow.modelPolicyHeading')}
+                  </span>
                   <div
                     role="radiogroup"
                     aria-label={t('workflow.autoPool.taskStrategyLabel')}
@@ -474,11 +484,11 @@ export function WorkflowBlueprint({
                     <button
                       type="button"
                       role="radio"
-                      aria-checked={draftStepModelMode === 'default'}
-                      onClick={() => setDraftStepModelMode('default')}
+                      aria-checked={!isAutoMode}
+                      onClick={() => setDraftStepModelMode('follow')}
                       className={cn(
                         'inline-flex h-7 items-center justify-center rounded-[7px] px-2 text-small font-medium transition-colors',
-                        draftStepModelMode === 'default'
+                        !isAutoMode
                           ? 'bg-surface text-primary shadow-xs'
                           : 'text-tertiary hover:text-primary',
                       )}
@@ -488,11 +498,11 @@ export function WorkflowBlueprint({
                     <button
                       type="button"
                       role="radio"
-                      aria-checked={draftStepModelMode === 'auto'}
+                      aria-checked={isAutoMode}
                       onClick={() => setDraftStepModelMode('auto')}
                       className={cn(
                         'inline-flex h-7 items-center justify-center rounded-[7px] px-2 text-small font-medium transition-colors',
-                        draftStepModelMode === 'auto'
+                        isAutoMode
                           ? 'bg-surface text-primary shadow-xs'
                           : 'text-tertiary hover:text-primary',
                       )}
@@ -500,185 +510,176 @@ export function WorkflowBlueprint({
                       <span className="truncate">{t('workflow.autoPool.strategyAuto')}</span>
                     </button>
                   </div>
-                )}
-                {isAutoMode ? (
-                  <AutoModelPoolPicker
-                    hostId={hostId}
-                    value={effectiveAutoPool}
-                    onChange={(next) => {
-                      if (defaultStepAgent?.mode !== 'auto') setDraftStepModelMode('auto')
-                      setDraftAutoPool(next)
-                    }}
-                    inherited={{
-                      pool: hostAutoPool,
-                      isOverridden: draftAutoPoolOverride !== undefined,
-                      onReset: () => setDraftAutoPool(undefined),
-                    }}
-                    workflow={workflow}
-                    workflowPins={workflowPins}
-                    draftPins={draftPins}
-                    compact
-                  />
-                ) : (
-                  <p className="text-small leading-relaxed text-secondary">
-                    {t('workflow.autoPool.defaultModeHint')}
-                  </p>
-                )}
-              </PopoverContent>
-            </Popover>
-
-            {/* 全局熔断上限启动前覆写弹窗（默认跟随流程定义或留空不限） */}
-            <Popover>
-              <PopoverTrigger
-                render={
-                  <button
-                    type="button"
-                    title={t('workflow.card.breaker.title')}
-                    aria-label={t('workflow.card.breaker.label')}
-                    className={cn(
-                      'inline-flex h-6 max-w-44 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors',
-                      breakerActive
-                        ? 'bg-(--control-on-tint) text-(--control-on) hover:opacity-90'
-                        : 'bg-subtle text-tertiary hover:bg-hover hover:text-primary',
-                    )}
-                  />
-                }
-              >
-                <Glyph icon={Shield01Icon} size={11} className="shrink-0" />
-                <span className="truncate tabular-nums">{breakerBadge}</span>
-              </PopoverTrigger>
-              <PopoverContent
-                side="bottom"
-                align="end"
-                sideOffset={6}
-                className="w-72 max-w-[92vw] gap-2.5 p-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-meta font-semibold text-primary">
-                    {t('workflow.card.breaker.title')}
-                  </span>
-                  {breakerActive && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraftCircuitBreaker({ maxRounds: null, maxDurationMinutes: null })
-                      }
-                      className="text-small text-link hover:underline"
-                    >
-                      {t('workflow.card.breaker.reset')}
-                    </button>
+                  {isAutoMode && (
+                    <AutoModelPoolPicker
+                      hostId={hostId}
+                      value={effectiveAutoPool}
+                      onChange={(next) => {
+                        setDraftStepModelMode('auto')
+                        setDraftAutoPool(next)
+                      }}
+                      inherited={{
+                        pool: hostAutoPool,
+                        isOverridden: draftAutoPoolOverride !== undefined,
+                        onReset: () => setDraftAutoPool(undefined),
+                      }}
+                      workflow={workflow}
+                      workflowPins={workflowPins}
+                      draftPins={draftPins}
+                      compact
+                    />
                   )}
                 </div>
-                <p className="text-small leading-relaxed text-tertiary">
-                  {t('workflow.card.breaker.hint')}
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-small text-tertiary">
-                      {t('workflow.card.breaker.maxRounds')}
+
+                {/* 2. Global circuit breaker caps */}
+                <div className="flex flex-col gap-1.5 border-t border-(--border-subtle) pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-small font-medium text-secondary">
+                      {t('workflow.card.breaker.title')}
                     </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={MAX_WORKFLOW_ROUNDS}
-                      value={effectiveMaxRounds ?? ''}
-                      placeholder={t('workflow.card.breaker.placeholder')}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim()
-                        if (!raw) {
-                          setDraftCircuitBreaker({ maxRounds: null })
-                          return
+                    {breakerActive && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftCircuitBreaker({ maxRounds: null, maxDurationMinutes: null })
                         }
-                        const parsed = Number.parseInt(raw, 10)
-                        if (Number.isInteger(parsed) && parsed >= 1) {
-                          setDraftCircuitBreaker({
-                            maxRounds: Math.min(MAX_WORKFLOW_ROUNDS, parsed),
-                          })
-                        }
-                      }}
-                      className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1">
-                    <span className="text-small text-tertiary">
-                      {t('workflow.card.breaker.maxDuration')}
-                    </span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={MAX_WORKFLOW_DURATION_MINUTES}
-                      value={effectiveMaxDuration ?? ''}
-                      placeholder={t('workflow.card.breaker.placeholder')}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim()
-                        if (!raw) {
-                          setDraftCircuitBreaker({ maxDurationMinutes: null })
-                          return
-                        }
-                        const parsed = Number.parseInt(raw, 10)
-                        if (Number.isInteger(parsed) && parsed >= 1) {
-                          setDraftCircuitBreaker({
-                            maxDurationMinutes: Math.min(MAX_WORKFLOW_DURATION_MINUTES, parsed),
-                          })
-                        }
-                      }}
-                      className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
-                    />
-                  </label>
+                        className="text-small text-link hover:underline"
+                      >
+                        {t('workflow.card.breaker.reset')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-small text-tertiary">
+                        {t('workflow.card.breaker.maxRounds')}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_WORKFLOW_ROUNDS}
+                        value={effectiveMaxRounds ?? ''}
+                        placeholder={t('workflow.card.breaker.placeholder')}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim()
+                          if (!raw) {
+                            setDraftCircuitBreaker({ maxRounds: null })
+                            return
+                          }
+                          const parsed = Number.parseInt(raw, 10)
+                          if (Number.isInteger(parsed) && parsed >= 1) {
+                            setDraftCircuitBreaker({
+                              maxRounds: Math.min(MAX_WORKFLOW_ROUNDS, parsed),
+                            })
+                          }
+                        }}
+                        className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-small text-tertiary">
+                        {t('workflow.card.breaker.maxDuration')}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_WORKFLOW_DURATION_MINUTES}
+                        value={effectiveMaxDuration ?? ''}
+                        placeholder={t('workflow.card.breaker.placeholder')}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim()
+                          if (!raw) {
+                            setDraftCircuitBreaker({ maxDurationMinutes: null })
+                            return
+                          }
+                          const parsed = Number.parseInt(raw, 10)
+                          if (Number.isInteger(parsed) && parsed >= 1) {
+                            setDraftCircuitBreaker({
+                              maxDurationMinutes: Math.min(MAX_WORKFLOW_DURATION_MINUTES, parsed),
+                            })
+                          }
+                        }}
+                        className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* 3. Task-level permission mode override */}
+                <div className="flex flex-col gap-1.5 border-t border-(--border-subtle) pt-2.5">
+                  <span className="text-small font-medium text-secondary">
+                    {t('workflow.permission.label')}
+                  </span>
+                  <select
+                    value={draftPermissionMode ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value as WorkflowPermissionMode | ''
+                      chooseWorkflowPermissionMode(val === '' ? null : val)
+                    }}
+                    className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
+                  >
+                    <option value="">{t('newSession.workflow.stepPermissionFollow')}</option>
+                    {WORKFLOW_PERMISSION_MODES.map((m) => (
+                      <option key={m} value={m}>
+                        {t(`workflow.permission.modes.${m}.name`)}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </PopoverContent>
             </Popover>
 
-            {/* [DAG | List] 紧凑视图切换 */}
-            <div
-              role="tablist"
-              aria-label={t('newSession.workflow.viewSwitchLabel')}
-              className="inline-grid grid-cols-2 rounded-[7px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'dag'}
-                onClick={() => setViewMode('dag')}
-                className={cn(
-                  'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition-colors',
-                  viewMode === 'dag'
-                    ? 'bg-surface text-primary shadow-xs'
-                    : 'text-tertiary hover:text-primary',
-                )}
+            {/* Quiet [DAG | List] view toggle & Expand button */}
+            {isComplex && (
+              <div
+                role="tablist"
+                aria-label={t('newSession.workflow.viewSwitchLabel')}
+                className="inline-grid grid-cols-2 rounded-[7px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
               >
-                <Glyph icon={FlowIcon} size={11} />
-                <span>{t('newSession.workflow.viewDag')}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'list'}
-                onClick={() => setViewMode('list')}
-                className={cn(
-                  'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-2 text-[11px] font-medium transition-colors',
-                  viewMode === 'list'
-                    ? 'bg-surface text-primary shadow-xs'
-                    : 'text-tertiary hover:text-primary',
-                )}
-              >
-                <Glyph icon={LeftToRightListBulletIcon} size={11} />
-                <span>{t('newSession.workflow.viewList')}</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'dag'}
+                  onClick={() => setViewMode('dag')}
+                  className={cn(
+                    'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium transition-colors',
+                    viewMode === 'dag'
+                      ? 'bg-surface text-primary shadow-xs'
+                      : 'text-tertiary hover:text-primary',
+                  )}
+                >
+                  <Glyph icon={FlowIcon} size={11} />
+                  <span>{t('newSession.workflow.viewDag')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'list'}
+                  onClick={() => setViewMode('list')}
+                  className={cn(
+                    'inline-flex h-5 items-center justify-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium transition-colors',
+                    viewMode === 'list'
+                      ? 'bg-surface text-primary shadow-xs'
+                      : 'text-tertiary hover:text-primary',
+                  )}
+                >
+                  <Glyph icon={LeftToRightListBulletIcon} size={11} />
+                  <span>{t('newSession.workflow.viewList')}</span>
+                </button>
+              </div>
+            )}
 
-            {/* 一键 ⤢ 全屏大图审配 */}
             <button
               type="button"
               title={t('newSession.workflow.expandBlueprint')}
+              aria-label={t('newSession.workflow.expandBlueprint')}
               onClick={() => {
                 if (!selectedStepId && firstAgentStep) setSelectedStepId(firstAgentStep.id)
                 setExpanded(true)
               }}
-              className="inline-flex h-6 items-center gap-1 rounded-[7px] bg-subtle px-2 text-[11px] font-medium text-secondary transition-colors hover:bg-hover hover:text-primary"
+              className="grid size-6 place-items-center rounded-[7px] bg-subtle text-secondary transition-colors hover:bg-hover hover:text-primary"
             >
               <Glyph icon={ArrowExpand01Icon} size={11} />
-              <span className="hidden sm:inline">{t('newSession.workflow.expandShort')}</span>
             </button>
           </div>
         </div>
@@ -691,7 +692,6 @@ export function WorkflowBlueprint({
             workflow={workflow}
             isComplex={isComplex}
             isDenseParallel={isDenseParallel}
-            rowCounts={rowCounts}
             stepById={stepById}
             stepIndexById={stepIndexById}
             specsByStepId={specsByStepId}
@@ -903,7 +903,6 @@ export function WorkflowBlueprint({
               isComplex
               fullHeight
               isDenseParallel={isDenseParallel}
-              rowCounts={rowCounts}
               stepById={stepById}
               stepIndexById={stepIndexById}
               specsByStepId={specsByStepId}
@@ -956,7 +955,6 @@ function DagViewport({
   fullHeight = false,
   inlinePopover = true,
   isDenseParallel,
-  rowCounts,
   stepById,
   stepIndexById,
   specsByStepId,
@@ -980,7 +978,6 @@ function DagViewport({
   fullHeight?: boolean
   inlinePopover?: boolean
   isDenseParallel: boolean
-  rowCounts: Map<number, number>
   stepById: Map<string, WorkflowStep>
   stepIndexById: Map<string, number>
   specsByStepId: Map<string, EffectiveStepSpec>
@@ -1199,10 +1196,18 @@ function DagViewport({
           const spec = specsByStepId.get(step.id)!
           const names = resolveDisplayNames(spec)
           const remoteHost = hostLabelFor(spec.hostSpec)
-          const isParallelNode = (rowCounts.get(node.row) ?? 1) > 1
+          const stepMode: StepMode = stepModeOf(step)
           const selected = selectedStepId === step.id
+          const modeTone =
+            stepMode === 'input'
+              ? 'bg-warning-tint text-warning'
+              : stepMode === 'collab'
+                ? 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)'
+                : stepMode === 'review'
+                  ? 'bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] text-(--agent-violet)'
+                  : 'bg-subtle text-tertiary'
 
-          // H1 墨黑素雅 + 细虚线暂停框人工拍板节点（彻底告别刺眼砖红）
+          // H1 墨黑素雅 + 细虚线暂停框用户输入节点
           if (spec.kind === 'human') {
             return (
               <div
@@ -1217,10 +1222,19 @@ function DagViewport({
                     <Glyph icon={UserIcon} size={11} />
                   </span>
                   <span className="kettu-wf-node__title">{title}</span>
-                  <span className="kettu-wf-human-pill">{t('newSession.workflow.byYouNode')}</span>
+                  <span
+                    className={cn(
+                      'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                      modeTone,
+                    )}
+                  >
+                    {t(`newSession.workflow.mode.${stepMode}`)}
+                  </span>
                 </div>
                 <div className="kettu-wf-node__spec kettu-wf-node__spec--human">
-                  <span className="truncate">{t('newSession.workflow.humanPauseDesc')}</span>
+                  <span className="truncate">
+                    {step.prompt.trim() || t('newSession.workflow.humanPauseDesc')}
+                  </span>
                 </div>
               </div>
             )
@@ -1239,26 +1253,16 @@ function DagViewport({
                 selected && 'is-selected',
               )}
             >
-              {/* 上半区：圆环序号 + 清晰步骤名 + 语义标签 */}
+              {/* 上半区：序号 + 清晰步骤名 + 简洁模式标（+ 跨主机标） */}
               <div className="kettu-wf-node__head">
-                <span className="kettu-wf-disc">{index + 1}</span>
+                <span className="kettu-wf-disc">{String(index + 1).padStart(2, '0')}</span>
                 <span className="kettu-wf-node__title">{title}</span>
                 <span className="flex shrink-0 items-center gap-1">
-                  {isParallelNode && !isDenseParallel && (
-                    <span className="rounded-full bg-[color-mix(in_srgb,var(--thread-done)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--thread-done)">
-                      {t('newSession.workflow.parallelBadge')}
-                    </span>
-                  )}
-                  {step.reviewOf.length > 0 && (
-                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--agent-violet)">
-                      <Glyph icon={ArrowDataTransferHorizontalIcon} size={9.5} />
-                      <span>
-                        {isDenseParallel
-                          ? t('newSession.workflow.freshReviewShort')
-                          : t('newSession.workflow.freshReviewBadge')}
-                      </span>
-                    </span>
-                  )}
+                  <span
+                    className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-medium', modeTone)}
+                  >
+                    {t(`newSession.workflow.mode.${stepMode}`)}
+                  </span>
                   {remoteHost && (
                     <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-(--control-on-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--control-on)">
                       <Glyph icon={ComputerIcon} size={9.5} className="shrink-0" />

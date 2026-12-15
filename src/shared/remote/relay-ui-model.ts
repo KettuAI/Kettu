@@ -112,6 +112,18 @@ function partitionCloudRegions(relay: RelayReport | undefined): {
   return { officialActive, communityActive, officialAvailable, communityAvailable }
 }
 
+/**
+ * Whether an account's known cloud relay entitlements permit the Official (Pro) relay pool.
+ * Unknown or unhydrated states (`undefined`, `null`, or empty `[]`) do not falsely downgrade
+ * signed-in accounts before `/api/v1/me` or a relay token reports their groups.
+ */
+export function isOfficialRelayEntitled(
+  accountRelayGroups?: readonly RelayGroup[] | null,
+): boolean {
+  if (!accountRelayGroups || accountRelayGroups.length === 0) return true
+  return accountRelayGroups.includes('official')
+}
+
 /** Builds ordered view-model entries for the unified multi-relay settings card. */
 export function buildRelayChainEntries(input: {
   relayOrder: readonly string[]
@@ -155,7 +167,7 @@ export function buildRelayChainEntries(input: {
   const officialEntitled =
     !cloudOff &&
     signedIn &&
-    (officialActive.length > 0 || !accountRelayGroups || accountRelayGroups.includes('official'))
+    (officialActive.length > 0 || isOfficialRelayEntitled(accountRelayGroups))
 
   const officialLock: RelayLockedReason | null = cloudOff
     ? 'local'

@@ -93,6 +93,81 @@ export interface WorktreeGitDeps {
 
 const COMMIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
+/** Extracts the raw `gitdir:` target from a linked worktree `.git` file, stripping UTF-8 BOM. */
+export function parseDotGitPointer(content: string): string | null {
+  const firstLine =
+    content
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/, 1)[0]
+      ?.trim() ?? ''
+  const match = /^gitdir:\s*(.+)$/i.exec(firstLine)
+  const target = match?.[1]?.trim() ?? ''
+  return target === '' ? null : target
+}
+
+/**
+ * Resolves a Git-reported path (from `.git` `gitdir:` or `git rev-parse`) against `baseDir`,
+ * normalizing Windows backslashes, mixed separators, relative pointers, and MSYS `/c/...` paths.
+ */
+export function resolveGitPath(baseDir: string, rawPath: string, platform: Platform): string {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  let cleaned = rawPath.replace(/^\uFEFF/, '').trim()
+  if (platform === 'win32') {
+    const msys = /^\/([A-Za-z])(?:\/(.*))?$/.exec(cleaned)
+    if (msys) {
+      cleaned = `${msys[1]!.toUpperCase()}:/${msys[2] ?? ''}`
+    }
+  }
+  return p.resolve(baseDir, cleaned)
+}
+
+/** Verifies that `worktreePath` holds a valid linked-worktree `.git` file pointing to an existing directory. */
+export async function verifyWorktreeDotGit(
+  worktreePath: string,
+  platform: Platform,
+): Promise<{ ok: true; gitDir: string } | { ok: false; reason: string }> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const dotGit = p.join(worktreePath, '.git')
+  let info
+  try {
+    info = await lstat(dotGit)
+  } catch {
+    return { ok: false, reason: `Worktree at ${worktreePath} is missing .git metadata.` }
+  }
+  if (!info.isFile()) {
+    return {
+      ok: false,
+      reason: `Worktree at ${worktreePath} does not contain a linked .git pointer file.`,
+    }
+  }
+  let content: string
+  try {
+    content = await readFile(dotGit, 'utf8')
+  } catch {
+    return { ok: false, reason: `Could not read .git metadata at ${worktreePath}.` }
+  }
+  const pointer = parseDotGitPointer(content)
+  if (pointer === null) {
+    return { ok: false, reason: `Worktree .git file at ${worktreePath} has no gitdir pointer.` }
+  }
+  const gitDir = resolveGitPath(worktreePath, pointer, platform)
+  try {
+    const dirInfo = await stat(gitDir)
+    if (!dirInfo.isDirectory()) {
+      return {
+        ok: false,
+        reason: `Worktree gitdir ${gitDir} referenced by ${worktreePath} is not a directory.`,
+      }
+    }
+  } catch {
+    return {
+      ok: false,
+      reason: `Worktree gitdir ${gitDir} referenced by ${worktreePath} does not exist.`,
+    }
+  }
+  return { ok: true, gitDir }
+}
+
 /** 判断 `.git` 文件内的 `gitdir:` 指针是否指向 Git linked worktree（排除 submodule）。 */
 function isWorktreeGitdirPointer(pointer: string): boolean {
   const normalized = pointer.replace(/\\/g, '/')
@@ -234,9 +309,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       const info = await lstat(dotGit)
       if (!info.isFile()) return null
       const content = await readFile(dotGit, 'utf8')
-      const line = content.split(/\r?\n/, 1)[0]?.trim() ?? ''
-      const match = /^gitdir:\s*(.+)$/i.exec(line)
-      return match ? match[1]!.trim() : null
+      return parseDotGitPointer(content)
     } catch {
       return null
     }
@@ -412,7 +485,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       .filter((line) => line.length > 0)
     if (lines.length < 3) return { kind: 'not_linked_worktree' }
     const [rawTopLevel, rawGitDir, rawCommonDir] = lines
-    const resolveFromRequested = (value: string): string => p.resolve(requestedPath, value)
+    const resolveFromRequested = (value: string): string =>
+      resolveGitPath(requestedPath, value, platform)
     const [toplevel, gitDir, commonDir] = await Promise.all([
       canonical(resolveFromRequested(rawTopLevel!)).catch(() => resolveFromRequested(rawTopLevel!)),
       canonical(resolveFromRequested(rawGitDir!)).catch(() => resolveFromRequested(rawGitDir!)),
@@ -658,15 +732,27 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   async function createSingle(request: WorktreeRequest): Promise<WorktreeRecord> {
     const project = request.projectPath
+    const topRes = await git(project, ['rev-parse', '--show-toplevel']).catch(() => null)
+    const resolvedTop =
+      topRes && ok(topRes) && topRes.stdout.trim() !== ''
+        ? resolveGitPath(project, topRes.stdout.trim(), platform)
+        : null
+    const canonicalProject = await canonical(project).catch(() => p.resolve(project))
+    const canonicalRepoRoot = resolvedTop
+      ? await canonical(resolvedTop).catch(() => resolvedTop)
+      : canonicalProject
+    const isSubdir = isInside(canonicalProject, canonicalRepoRoot, platform)
+    const repoRoot = isSubdir ? canonicalRepoRoot : project
+
     let base: string
     let baseOid: string
     if (request.base === undefined) {
-      const resolved = await resolveDefaultBase(project)
+      const resolved = await resolveDefaultBase(repoRoot)
       if (resolved === null) throw invalidParams(t('worktree.repoUnborn', { path: project }))
       base = resolved.base
       baseOid = resolved.baseOid
     } else {
-      const resolvedOid = await resolveCommit(project, request.base)
+      const resolvedOid = await resolveCommit(repoRoot, request.base)
       if (resolvedOid === null)
         throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
       base = request.base
@@ -674,8 +760,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     const wanted = wantedBranch(request)
-    const root = await rootFor(project, request.root)
-    const taken = await takenNames(project)
+    const root = await rootFor(repoRoot, request.root)
+    const taken = await takenNames(repoRoot)
 
     for (let n = 1; n <= MAX_SUFFIX; n++) {
       const branch = n === 1 ? wanted : `${wanted}-${n}`
@@ -686,12 +772,44 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (!insideRoot(root, folder, platform)) throw invalidParams(t('worktree.outsideRoot'))
       if (await exists(folder)) continue
       const result = await git(
-        project,
+        repoRoot,
         [...longPaths, 'worktree', 'add', '-b', branch, '--', folder, baseOid],
         WORKTREE_ADD_TIMEOUT_MS,
       )
-      if (!ok(result)) throw gitError('git worktree add', result)
-      return { path: await canonical(folder), branch, base, baseOid }
+      if (!ok(result)) {
+        if (await isSafeLeftoverDir(repoRoot, folder)) {
+          await removeContainerSafely(folder, platform, {
+            retryDelaysMs: removeRetryDelaysMs,
+          }).catch(() => {})
+        }
+        await prune(repoRoot).catch(() => {})
+        throw gitError('git worktree add', result)
+      }
+      const canonicalFolder = await canonical(folder)
+      const verified = await verifyWorktreeDotGit(canonicalFolder, platform)
+      if (!verified.ok) {
+        await git(
+          repoRoot,
+          [...longPaths, 'worktree', 'remove', '--force', '--', canonicalFolder],
+          WORKTREE_REMOVE_TIMEOUT_MS,
+        ).catch(() => {})
+        await prune(repoRoot).catch(() => {})
+        if (await isSafeLeftoverDir(repoRoot, canonicalFolder)) {
+          await removeContainerSafely(canonicalFolder, platform, {
+            retryDelaysMs: removeRetryDelaysMs,
+          }).catch(() => {})
+        }
+        await git(repoRoot, ['branch', '-D', '--', branch]).catch(() => {})
+        throw new HostError('git_error', verified.reason)
+      }
+      if (isSubdir) {
+        const rel = p.relative(canonicalRepoRoot, canonicalProject)
+        const mappedCwd = p.join(canonicalFolder, rel)
+        await mkdir(mappedCwd, { recursive: true })
+        const canonicalCwd = await canonical(mappedCwd).catch(() => mappedCwd)
+        return { path: canonicalFolder, cwd: canonicalCwd, branch, base, baseOid }
+      }
+      return { path: canonicalFolder, branch, base, baseOid }
     }
     throw new HostError(
       'conflict',
@@ -813,9 +931,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
               WORKTREE_ADD_TIMEOUT_MS,
             )
             if (!ok(result)) throw gitError('git worktree add', result)
+            const canonicalEntryPath = await canonical(entry.path)
+            const verified = await verifyWorktreeDotGit(canonicalEntryPath, platform)
+            if (!verified.ok) {
+              created.push({
+                repo: entry.repo,
+                path: canonicalEntryPath,
+                base: info.base,
+                baseOid: info.baseOid,
+              })
+              throw new HostError('git_error', verified.reason)
+            }
             const recordEntry: WorktreeRepositoryRecord = {
               repo: entry.repo,
-              path: await canonical(entry.path),
+              path: canonicalEntryPath,
               base: info.base,
               baseOid: info.baseOid,
             }
@@ -1443,13 +1572,64 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       [...longPaths, 'worktree', 'add', '-b', branch, '--', targetPath, baseOid],
       WORKTREE_ADD_TIMEOUT_MS,
     )
-    if (!ok(result)) throw gitError('git worktree add', result)
+    if (!ok(result)) {
+      if (await isSafeLeftoverDir(repo, targetPath, containerRoot)) {
+        await removeContainerSafely(targetPath, platform, {
+          retryDelaysMs: removeRetryDelaysMs,
+        }).catch(() => {})
+      }
+      await prune(repo).catch(() => {})
+      throw gitError('git worktree add', result)
+    }
+    const canonicalTarget = await canonical(targetPath)
+    const verified = await verifyWorktreeDotGit(canonicalTarget, platform)
+    if (!verified.ok) {
+      await git(
+        repo,
+        [...longPaths, 'worktree', 'remove', '--force', '--', canonicalTarget],
+        WORKTREE_REMOVE_TIMEOUT_MS,
+      ).catch(() => {})
+      await prune(repo).catch(() => {})
+      if (await isSafeLeftoverDir(repo, canonicalTarget, containerRoot)) {
+        await removeContainerSafely(canonicalTarget, platform, {
+          retryDelaysMs: removeRetryDelaysMs,
+        }).catch(() => {})
+      }
+      await git(repo, ['branch', '-D', '--', branch]).catch(() => {})
+      throw new HostError('git_error', verified.reason)
+    }
     return {
       repo,
-      path: await canonical(targetPath),
+      path: canonicalTarget,
       base,
       baseOid,
     }
+  }
+
+  /**
+   * Checks a worktree target path before `recreate`: returns `'intact'` if it already holds valid
+   * registered `.git` metadata, or removes a broken leftover directory lacking `.git` so `git
+   * worktree add` can recreate cleanly (for example after Windows partial deletion).
+   */
+  async function prepareTargetForRecreate(
+    repo: string,
+    targetPath: string,
+    containerRoot?: string,
+  ): Promise<'intact' | 'ready'> {
+    if (!(await exists(targetPath))) return 'ready'
+    const verified = await verifyWorktreeDotGit(targetPath, platform)
+    if (verified.ok) {
+      const listed = await listWorktrees(repo).catch(() => [] as ListedWorktree[])
+      const canonicalTarget = await canonical(targetPath).catch(() => targetPath)
+      const registered = listed
+        .slice(1)
+        .some((entry) => !entry.prunable && samePath(entry.path, canonicalTarget, platform))
+      if (registered) return 'intact'
+    }
+    if (await isSafeLeftoverDir(repo, targetPath, containerRoot)) {
+      await removeContainerSafely(targetPath, platform, { retryDelaysMs: removeRetryDelaysMs })
+    }
+    return 'ready'
   }
 
   async function recreate(
@@ -1463,12 +1643,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if ((await branchHead(projectPath, record.branch)) === null) {
         throw notFound(t('worktree.branchGone', { branch: record.branch }))
       }
-      const result = await git(
-        projectPath,
-        [...longPaths, 'worktree', 'add', '--', record.path, record.branch],
-        WORKTREE_ADD_TIMEOUT_MS,
-      )
-      if (!ok(result)) throw gitError('git worktree add', result)
+      const state = await prepareTargetForRecreate(projectPath, record.path)
+      if (state !== 'intact') {
+        const result = await git(
+          projectPath,
+          [...longPaths, 'worktree', 'add', '--', record.path, record.branch],
+          WORKTREE_ADD_TIMEOUT_MS,
+        )
+        if (!ok(result)) throw gitError('git worktree add', result)
+        const verified = await verifyWorktreeDotGit(record.path, platform)
+        if (!verified.ok) throw new HostError('git_error', verified.reason)
+      }
+      if (record.cwd) await mkdir(record.cwd, { recursive: true })
       return
     }
 
@@ -1480,6 +1666,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         if ((await branchHead(entry.repo, record.branch)) === null) {
           throw notFound(t('worktree.branchGone', { branch: record.branch }))
         }
+        const state = await prepareTargetForRecreate(entry.repo, entry.path, record.path)
+        if (state === 'intact') return
         await mkdir(p.dirname(entry.path), { recursive: true })
         const result = await git(
           entry.repo,
@@ -1487,6 +1675,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           WORKTREE_ADD_TIMEOUT_MS,
         )
         if (!ok(result)) throw gitError('git worktree add', result)
+        const verified = await verifyWorktreeDotGit(entry.path, platform)
+        if (!verified.ok) throw new HostError('git_error', verified.reason)
       })
     }
 
@@ -1549,6 +1739,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (!ok(result)) throw gitError('git worktree prune', result)
   }
 
+  async function isIntact(record: WorktreeRecord): Promise<boolean> {
+    if (!(await isDirectory(record.path))) return false
+    if (record.cwd && !(await isDirectory(record.cwd))) return false
+    if (record.repositories && record.repositories.length > 0) {
+      for (const entry of record.repositories) {
+        if (!(await isDirectory(entry.path))) return false
+        const verified = await verifyWorktreeDotGit(entry.path, platform)
+        if (!verified.ok) return false
+      }
+      return true
+    }
+    return (await verifyWorktreeDotGit(record.path, platform)).ok
+  }
+
   return {
     rootFor,
     defaultBase,
@@ -1563,5 +1767,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     addRepository,
     recreate,
     prune,
+    isIntact,
   }
 }

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { NewSessionView } from '@renderer/features/session/new-session'
 import { PendingSessionView } from '@renderer/features/session/pending-session'
 import { ColumnScroller, HostAway, ThreadSkeleton } from '@renderer/features/session/session-states'
@@ -15,11 +16,12 @@ import { newSessionFolder, newSessionProject } from './new-session-project'
 import { usePane } from './pane-context'
 
 /** What a pane shows: a session, a session being created, or New session. */
-export function PaneContent({ paneId }: { paneId: string }) {
+export const PaneContent = memo(function PaneContent({ paneId }: { paneId: string }) {
   const view = useViewStore((s) => findPane(s.layout, paneId)?.view)
-  const pending = usePendingSession((s) => pendingForPane(s, paneId))
-  const projects = useProjectsStore((s) => s.projects)
-  const selected = useViewStore((s) => s.projectPath)
+  const isNew = view?.kind === 'new'
+  const pending = usePendingSession((s) => (isNew ? pendingForPane(s, paneId) : undefined))
+  const projects = useProjectsStore((s) => (isNew ? s.projects : null))
+  const selected = useViewStore((s) => (isNew ? s.projectPath : null))
   const listed = useSessionsStore((s) => view?.kind === 'session' && !!s.byId[view.sessionId])
   if (!view) return null
   if (pending && view.kind === 'new') {
@@ -30,7 +32,7 @@ export function PaneContent({ paneId }: { paneId: string }) {
     if (!listed && hostId !== null) return <WaitingForHost hostId={hostId} />
     return <SessionView key={`${paneId}:${view.sessionId}`} sessionId={view.sessionId} />
   }
-  const project = newSessionProject(view, selected, projects)
+  const project = newSessionProject(view, selected, projects ?? [])
   const folder = newSessionFolder(view, selected, project)
   return (
     <NewSessionView
@@ -43,7 +45,7 @@ export function PaneContent({ paneId }: { paneId: string }) {
       parentId={view.parentId ?? null}
     />
   )
-}
+})
 
 /** A pane kept from the last run for a session its host has not listed since: it waits for it. */
 function WaitingForHost({ hostId }: { hostId: string }) {

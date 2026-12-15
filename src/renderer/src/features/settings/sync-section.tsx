@@ -28,7 +28,8 @@ import {
   useSyncDialogStore,
   type SyncBackendUnavailableReason,
 } from '@renderer/stores/config-sync'
-import { closeSettings, openMarketplace, openSettings } from '@renderer/stores/view'
+import { toast } from '@renderer/components/ui/toast'
+import { closeSettings, openBot, openMarketplace, openSettings } from '@renderer/stores/view'
 import {
   ControlError,
   DangerButton,
@@ -741,6 +742,59 @@ export function SyncFreePluginBackendRow() {
           <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
             {t('sync.free.openMarketplace')}
           </SetButton>
+        </span>
+      </span>
+    </div>
+  )
+}
+
+/** Lists single-host / backup-only Bots cached in the sync vault for explicit local takeover. */
+export function SyncRemoteBotBackupsRow() {
+  const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
+  const busy = useConfigSyncStore((s) => s.busy)
+  const takeoverBot = useConfigSyncStore((s) => s.takeoverBot)
+  const backups = state?.remoteBotBackups ?? []
+  if (backups.length === 0) return null
+
+  const handleTakeover = async (botId: string, name: string) => {
+    try {
+      const takenId = await takeoverBot(botId)
+      closeSettings()
+      openBot(takenId)
+      toast(t('sync.optional.remoteBotBackups.takenToast', { name }), undefined, {
+        tone: 'success',
+      })
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), undefined, {
+        tone: 'warning',
+      })
+    }
+  }
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>{t('sync.optional.remoteBotBackups.name', { count: backups.length })}</b>
+        <small>{t('sync.optional.remoteBotBackups.description')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <span className="ks-inline-actions ks-inline-actions--wrap">
+          {backups.map((item) => (
+            <SetButton
+              key={item.id}
+              variant="secondary"
+              size="sm"
+              loading={busy === `takeover:${item.id}`}
+              disabled={busy !== null}
+              onClick={() => void handleTakeover(item.id, item.name)}
+            >
+              {t('sync.optional.remoteBotBackups.takeoverAction', {
+                name: item.name,
+                host: item.homeHostName || t('sync.optional.remoteBotBackups.otherHost'),
+              })}
+            </SetButton>
+          ))}
         </span>
       </span>
     </div>

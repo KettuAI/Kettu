@@ -584,26 +584,28 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
       <span role="status" className="sr-only">
         {announcement}
       </span>
-      <div className="kettu-plan-pop__well scroll-fade-y">
-        <DragDropProvider
-          sensors={PLAN_CARD_SENSORS}
-          onDragStart={() => setDraggedCards(shown)}
-          onDragEnd={finishDrag}
-        >
-          <div className="grid grid-cols-2 gap-1">
-            {shown.map((card, index) => (
-              <PlanLimitCard
-                key={card.key}
-                card={card}
-                index={index}
-                fullWidth={wide[index]}
-                sortHint={sortable ? sortHint : undefined}
-                dragging={draggedCards !== null}
-                onOpen={open}
-              />
-            ))}
-          </div>
-        </DragDropProvider>
+      <div className="relative overflow-hidden rounded-[calc(var(--radius)*5/3)] scroll-fade-y-overlay [--scroll-fade-bg:var(--menu-well)]">
+        <div className="kettu-plan-pop__well [scroll-timeline:--scroll-fade-y_y]">
+          <DragDropProvider
+            sensors={PLAN_CARD_SENSORS}
+            onDragStart={() => setDraggedCards(shown)}
+            onDragEnd={finishDrag}
+          >
+            <div className="grid grid-cols-2 gap-1">
+              {shown.map((card, index) => (
+                <PlanLimitCard
+                  key={card.key}
+                  card={card}
+                  index={index}
+                  fullWidth={wide[index]}
+                  sortHint={sortable ? sortHint : undefined}
+                  dragging={draggedCards !== null}
+                  onOpen={open}
+                />
+              ))}
+            </div>
+          </DragDropProvider>
+        </div>
       </div>
       <button type="button" onClick={open} className="kettu-plan-pop__row">
         <Icon icon={PieChartIcon} size={16} />

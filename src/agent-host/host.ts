@@ -132,7 +132,7 @@ import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
-import type { MemorySource } from '@shared/memory'
+import type { MemoryBackendId, MemorySource } from '@shared/memory'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
   runOf,
@@ -241,6 +241,7 @@ import {
 import { BrowserTurns } from './browser-turns'
 import { writeCommitMessage } from './commit-message'
 import { writePullRequestDraft } from './pull-request-draft'
+import { writePlannedWorkflow } from './workflow/planner'
 import {
   COMMIT_MESSAGE_ERROR_KEYS,
   formatHiddenLightTargetError,
@@ -368,6 +369,7 @@ import {
   type HttpTransport,
 } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
+import { PluginMemoryBackendDispatcher } from './plugin-runtime/memory-backend'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
 import { PluginTools } from './plugin-runtime/tools'
@@ -393,8 +395,13 @@ import {
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
 import { Projects } from './projects'
+import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside, type OutsideReader } from './outside-sessions'
-import { claudeCacheTtl, type CacheTtlReader } from './prompt-cache'
+import {
+  claudeCacheTtl,
+  createClaudeTranscriptPathCache,
+  type CacheTtlReader,
+} from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
 import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
@@ -575,6 +582,8 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
   not_found: 'not_found',
   conflict: 'conflict',
   off: 'unavailable',
+  unavailable: 'unavailable',
+  read_only: 'forbidden',
 }
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
@@ -712,6 +721,8 @@ export interface HostOptions {
   hasMainBrowser?: boolean
   /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
   isDesktopApp?: boolean
+  /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
+  liveActivityEnabled?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
 }
@@ -1301,10 +1312,17 @@ export class AgentHost {
     syncBackendOf: (pluginId) => this.plugins.syncBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+  /** Dispatcher for pluggable `memoryBackend` plugins. */
+  private readonly pluginMemoryBackends = new PluginMemoryBackendDispatcher({
+    client: this.readyPluginHost,
+    memoryBackendOf: (pluginId) => this.plugins.memoryBackendOf(pluginId),
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
   private lastProcesses = '[]'
   private sentFolders: string | null = null
   private activityTimer: NodeJS.Timeout | null = null
   private lastActivityJson = ''
+  private liveActivityEnabled: boolean
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
@@ -1312,6 +1330,7 @@ export class AgentHost {
   private constructor(private readonly options: HostOptions) {
     const { platform } = options
     this.settings = options.settings
+    this.liveActivityEnabled = options.liveActivityEnabled ?? true
     setLocale(options.settings.locale)
     this.diagnostics = new Diagnostics({ mirrorTraffic: options.mirrorTraffic ?? false })
     const log = this.diagnostics.log.bind(this.diagnostics)
@@ -1506,6 +1525,27 @@ export class AgentHost {
       apply: (patch) => this.settingsCall({ kind: 'change', patch }),
       setPluginSetting: async (pluginId, key, value) => {
         await this.plugins.setSetting(pluginId, key, value)
+      },
+      setMemorySetting: async (id, value) => {
+        const current = this.memory.providersConfig()
+        const overrides = { ...(current.layerOverrides ?? {}) }
+        if (id === 'memory.defaultBackend') {
+          if (typeof value !== 'string') throw new Error('defaultBackend must be a string')
+          await this.memory.setProviders({
+            defaultBackend: value as MemoryBackendId,
+            layerOverrides: overrides,
+          })
+        } else if (id === 'memory.layerOverrides.global') {
+          overrides.global = value === null ? null : (String(value) as MemoryBackendId)
+          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+        } else if (id === 'memory.layerOverrides.project') {
+          overrides.project = value === null ? null : (String(value) as MemoryBackendId)
+          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+        } else if (id === 'memory.layerOverrides.bot') {
+          overrides.bot = value === null ? null : (String(value) as MemoryBackendId)
+          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+        }
+        this.hub.broadcast({ type: 'plugins.changed' })
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
@@ -2239,6 +2279,13 @@ export class AgentHost {
       log,
       projects: () => this.projects.list().map(({ path, name }) => ({ path, name })),
       claudeAgents: () => this.claudeAgents(),
+      botName: (botId) => this.bots.nameOf(botId),
+      locale: () => this.settings.locale,
+      plugins: {
+        memoryBackends: (locale) => this.plugins.memoryBackends(locale),
+        memoryBackendOf: (pluginId) => this.plugins.memoryBackendOf(pluginId),
+      },
+      dispatcher: this.pluginMemoryBackends,
     })
     this.memory.onChange(() => this.hub.broadcast({ type: 'memory.changed' }))
     this.workflowLibrary = new WorkflowLibrary({
@@ -2297,10 +2344,12 @@ export class AgentHost {
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId) => this.pluginRemoved(pluginId),
+      activeMemoryLayers: (pluginId) => this.memory.activeLayersForPlugin(pluginId),
       settingChanged: async (pluginId, key) => {
         await this.pluginSettingEvent(pluginId, key, false)
         void this.bots.syncChannels()
       },
+      autoUpdateSafeExtensions: () => this.settings.autoUpdateSafeExtensions !== false,
       changed: () => {
         this.syncPluginsChanged()
         void this.pluginThemes.sync()
@@ -2349,6 +2398,7 @@ export class AgentHost {
     })
     this.computerRouter = new ComputerToolsRouter({
       local: this.computer,
+      enabled: () => this.settings.computerUse.enabled,
       resolveHost: (hostRef) => this.dispatcher.resolveHost(hostRef),
       bridge: (call) => this.hostBridgeCall(call),
       localHostName: () => this.localHostName(),
@@ -2384,7 +2434,9 @@ export class AgentHost {
           revokeSession: (sessionId, by, reason) =>
             this.workflowSuggestions.revokeSession(sessionId, by, reason),
         },
-        isStep: (sessionId) => (this.tasks?.refOf(sessionId) ?? null) !== null,
+        isStep: (sessionId) =>
+          (this.tasks?.refOf(sessionId) ?? null) !== null ||
+          this.sessions.isTaskStepSession(sessionId),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         enabled: () => this.settings.workflow.enabled !== false,
       },
@@ -2675,6 +2727,7 @@ export class AgentHost {
               ...(params.effort !== undefined ? { effort: params.effort } : {}),
               ...(params.mode !== undefined ? { mode: params.mode } : {}),
               ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
+              ...(params.role !== undefined ? { role: params.role } : {}),
               worktree: params.worktree === true,
               ...(params.repositories ? { repositories: params.repositories } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),
@@ -2937,10 +2990,12 @@ export class AgentHost {
       onTerminalConfigChanged: (agentId, cleared) =>
         this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
     })
+    const claudeTranscriptCache = createClaudeTranscriptPathCache()
     this.sessions = new SessionManager({
       platform,
       appVersion: options.appVersion,
       agents: this.agents,
+      computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
       protocolBridge: this.protocolBridge,
       projects: this.projects,
@@ -3302,7 +3357,10 @@ export class AgentHost {
               ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
               ...(record.commandTools?.skills ?? []),
             ]),
-      roles: { resolve: (ref) => this.roles.resolve(ref) },
+      roles: {
+        resolve: (ref) => this.roles.resolve(ref),
+        find: (ref) => this.roles.find(ref),
+      },
       plugins: this.pluginHooks,
       commands: {
         expand: (text, own) => this.commands.expand(text, own),
@@ -3333,6 +3391,7 @@ export class AgentHost {
             await this.env.ready()
             return this.env.agentEnv('claude-code')
           },
+          transcriptCache: claudeTranscriptCache,
           log,
         }),
       modelRequests: byHarness(
@@ -3389,6 +3448,7 @@ export class AgentHost {
             return this.env.agentEnv(agentId)
           },
           ownPids: () => new Set(this.agents.processes().map((entry) => entry.pid)),
+          transcriptCache: claudeTranscriptCache,
           log,
         }),
       idleRelease: this.idleRelease,
@@ -3901,6 +3961,7 @@ export class AgentHost {
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
+        isChatDirectlyWaiting: (sessionId) => this.sessions.isChatDirectlyWaiting(sessionId),
         workState: (sessionId) => {
           if (!this.sessions.has(sessionId)) return null
           const summary = this.sessions.summary(sessionId)
@@ -3947,7 +4008,8 @@ export class AgentHost {
       remote: (call) => this.botRemoteCall(call),
       onRemoteEventsNeeded: (needed) =>
         this.options.send({ type: 'host:bot-remote-events', needed }),
-      memoryCount: async (botId) => (await this.memory.list({ layer: 'bot', botId })).length,
+      memoryCount: async (botId) =>
+        (await this.memory.list({ layer: 'bot', botId }).catch(() => [])).length,
       memoryIndex: (botId) => this.memory.botIndex(botId),
       fetchProject: async (projectPath) => {
         await this.git?.fetch(projectPath)
@@ -4112,8 +4174,11 @@ export class AgentHost {
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
+        updateTaskMeta: (sessionId, patch) => this.sessions.updateTaskMeta(sessionId, patch),
       },
-      titleTask: (sessionId, text, language) => this.sessions.titleTask(sessionId, text, language),
+      titleTask: (sessionId, text, language, preferred) =>
+        this.sessions.titleTask(sessionId, text, language, preferred),
+      titleStep: (params) => this.sessions.titleStep(params),
       worktrees: {
         create: (projectPath, request, first) =>
           first
@@ -5151,6 +5216,10 @@ export class AgentHost {
     this.usage.setFromComputer(next.usage.fromComputer)
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.computer?.settingsChanged()
+      if (previous.computerUse.enabled !== next.computerUse.enabled) {
+        void this.artifactService.notifyBuiltinConfigChanged()
+        void this.ownSkillsChanged()
+      }
     }
     const prevFolders = configFolders(this.catalog, previous)
     const nextFolders = configFolders(this.catalog, next)
@@ -6022,6 +6091,11 @@ export class AgentHost {
     facts['harnesses.installed'] = harnesses.size
     facts['archived.sessions'] = this.sessions.archivedSessionCount()
     facts['memory.enabled'] = this.memory.enabled
+    const memoryProviders = this.memory.providersConfig()
+    facts['memory.defaultBackend'] = memoryProviders.defaultBackend
+    facts['memory.layerOverrides.global'] = memoryProviders.layerOverrides?.global ?? null
+    facts['memory.layerOverrides.project'] = memoryProviders.layerOverrides?.project ?? null
+    facts['memory.layerOverrides.bot'] = memoryProviders.layerOverrides?.bot ?? null
     facts['agents.workflow-suggest'] = this.workflowLibrary.suggest
     try {
       facts['artifacts.page-permissions'] = (await this.consents.list()).length
@@ -6065,6 +6139,9 @@ export class AgentHost {
         }
       }
     }
+    const memoryBackends = this.plugins
+      .memoryBackends(this.settings.locale)
+      .map(({ id, name, layers }) => ({ id, name, layers }))
     return {
       agents: statuses.map((status) => ({
         id: status.id,
@@ -6074,6 +6151,7 @@ export class AgentHost {
       harnesses: [...harnesses].map(([id, name]) => ({ id, name })),
       modes,
       plugins,
+      memoryBackends,
       facts,
     }
   }
@@ -7206,6 +7284,7 @@ export class AgentHost {
     this.enabledPluginIds = currentEnabled
 
     const seq = ++this.pluginSyncSeq
+    this.memory.invalidateOverviewCache()
     void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
       this.pushPluginState()
@@ -7269,13 +7348,22 @@ export class AgentHost {
     ]
   }
 
-  /** A removed plugin takes what it kept: its secrets and its storage. */
-  private pluginRemoved(pluginId: string): void {
+  /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
+  private async pluginRemoved(pluginId: string): Promise<void> {
     this.pluginStorage.forget(pluginId)
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
     this.pluginFiles.clear(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
+    await this.memory
+      .onPluginUninstalled(pluginId)
+      .catch((error: unknown) =>
+        writeLog(
+          'warn',
+          'memory',
+          `Could not reset memory routing after removing ${pluginId}: ${(error as Error).message}`,
+        ),
+      )
     if (this.pluginSecrets[pluginId] === undefined) return
     this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
       writeLog(
@@ -7753,6 +7841,63 @@ export class AgentHost {
       const reason = cause instanceof Error ? cause.message : String(cause)
       this.diagnostics.log('warn', `${agent}: could not write a commit message: ${logText(cause)}`)
       throw new HostError('agent_error', t('git.commitMessageFailed', { agent, reason }))
+    }
+  }
+
+  /** Generates or refines a `format: 2` workflow YAML in place using a hidden lightweight session. */
+  private async planWorkflow(
+    params: HostParams<'workflows.plan'>,
+  ): Promise<HostResult<'workflows.plan'>> {
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    const preferredAgentId =
+      params.agentId ??
+      (params.projectPath ? this.preferredAgent(params.projectPath) : this.settings.defaultAgent)
+    const candidates = this.lightCandidates(
+      params.projectPath ?? null,
+      preferredAgentId ? [preferredAgentId] : undefined,
+    )
+    try {
+      const { value } = await runHiddenLightTask({
+        setting: this.settings.lightModel,
+        preferredAgentId,
+        candidates,
+        inspect: (agentId) => this.inspectLightAgent(agentId),
+        ensureReady: (agentId) => this.agents.ensureReady(agentId),
+        agentName: (agentId) => this.agents.name(agentId),
+        log: (line) => this.diagnostics.log('warn', line),
+        run: async (runtime, chosen) => {
+          await mkdir(dir, { recursive: true })
+          return this.runLightWithProvider(chosen, null, null, (providerLaunch) =>
+            writePlannedWorkflow(runtime, {
+              dir,
+              model: chosen.model,
+              prompt: params.prompt,
+              ...(params.currentYaml ? { currentYaml: params.currentYaml } : {}),
+              ...(params.history ? { history: params.history } : {}),
+              ...(params.prefs ? { prefs: params.prefs } : {}),
+              ...(params.language ? { language: params.language } : {}),
+              log: (line) => this.diagnostics.log('warn', line),
+              ...(providerLaunch ? { providerLaunch } : {}),
+            }),
+          )
+        },
+      })
+      return value
+    } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, REPORT_DRAFT_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.agents.name(failedId) : 'Agent'
+      const reason = logText(cause)
+      this.diagnostics.log('warn', `${agent}: could not plan workflow: ${reason}`)
+      throw new HostError('agent_error', `${agent}: ${reason}`)
     }
   }
 
@@ -8764,9 +8909,24 @@ export class AgentHost {
     this.providerKeyCalls.clear()
   }
 
+  /** Enables or disables periodic `host:live-activity` snapshot builds based on parent demand. */
+  setLiveActivityEnabled(enabled: boolean): void {
+    if (enabled === this.liveActivityEnabled) return
+    this.liveActivityEnabled = enabled
+    if (!enabled) {
+      if (this.activityTimer) {
+        clearTimeout(this.activityTimer)
+        this.activityTimer = null
+      }
+      this.lastActivityJson = ''
+      return
+    }
+    this.reportActivity()
+  }
+
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */
   private scheduleActivity(): void {
-    if (this.stopping || this.activityTimer) return
+    if (this.stopping || !this.liveActivityEnabled || this.activityTimer) return
     this.activityTimer = setTimeout(() => {
       this.activityTimer = null
       this.reportActivity()
@@ -8775,7 +8935,7 @@ export class AgentHost {
   }
 
   private reportActivity(): void {
-    if (this.stopping) return
+    if (this.stopping || !this.liveActivityEnabled) return
     const now = Date.now()
     // 保持 `sessions.activitySummaries()` 对 `origin === 'task'` 的过滤边界不变，
     // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
@@ -8840,6 +9000,7 @@ export class AgentHost {
         this.autofix.dispose(),
         this.computer?.shutdown(),
         this.computerRouter.shutdown(),
+        stopAgyWorker(),
       ])
       await Promise.all([
         this.artifactService.stop(),
@@ -9234,6 +9395,9 @@ export class AgentHost {
       'agentInbox.later': ({ id, until }) => ({ item: this.agentInbox.later(id, until) }),
       'agentInbox.reopen': ({ id }) => ({ item: this.agentInbox.reopen(id) }),
       'agentInbox.archive': ({ id }) => ({ item: this.agentInbox.archive(id) }),
+      'agentInbox.archiveReports': (params) => ({
+        count: this.agentInbox.archiveReports(params),
+      }),
       'market.answerPublish': ({ sessionId, entryId, ...answer }, { device }) =>
         this.sessions.answerMarket(
           sessionId,
@@ -10089,10 +10253,19 @@ export class AgentHost {
       }),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
+      'roles.listEditable': async () => ({
+        roles: await this.roles.listEditable(),
+        rolesDir: this.roles.userDir,
+      }),
+      'roles.save': async (params) => ({ role: await this.roles.save(params) }),
+      'roles.delete': async ({ slug }) => {
+        await this.roles.delete(slug)
+      },
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),
       'workflows.save': (params) => this.workflowLibrary.saveUserWorkflow(params),
+      'workflows.plan': (params) => this.planWorkflow(params),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
@@ -10111,6 +10284,7 @@ export class AgentHost {
           stepModel,
           maxRounds,
           maxDurationMinutes,
+          worktree,
           language,
         },
         { device },
@@ -10125,6 +10299,7 @@ export class AgentHost {
               ...(stepModel ? { stepModel } : {}),
               ...(maxRounds !== undefined ? { maxRounds } : {}),
               ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
+              ...(worktree !== undefined ? { worktree } : {}),
               ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)
@@ -10188,6 +10363,9 @@ export class AgentHost {
         this.tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
+      'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
+      'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
+      'tasks.retriggerStep': ({ taskId, ...rest }) => this.tasks.retriggerStep(taskId, rest),
       'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
       'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
       'tasks.reopenRound': ({ taskId, roundId, note }) =>
@@ -10863,7 +11041,11 @@ export class AgentHost {
         return results
       },
       'memory.overview': () => memoryCall(() => memory.overview()),
-      'memory.list': ({ scope }) => memoryCall(() => memory.list(scope)),
+      'memory.list': ({ scope, query, offset, limit }) =>
+        memoryCall(() => memory.list(scope, { query, offset, limit })),
+      'memory.query': ({ scope, query, offset, limit }) =>
+        memoryCall(() => memory.listPage(scope, { query, offset, limit })),
+      'memory.get': ({ scope, id }) => memoryCall(() => memory.get(scope, id)),
       'memory.save': ({ scope, id, draft }) =>
         memoryCall(async () => (await memory.save(scope, id, draft, BY_USER)).entry),
       'memory.remove': ({ scope, id }) =>
@@ -10878,6 +11060,13 @@ export class AgentHost {
           await memory.setEnabled(enabled)
           if (memory.enabled !== was) sessions.memorySwitched()
         }),
+      'memory.setProviders': (providers) =>
+        memoryCall(async () => {
+          const updated = await memory.setProviders(providers)
+          this.hub.broadcast({ type: 'plugins.changed' })
+          return updated
+        }),
+      'memory.backendStatus': ({ backendId }) => memoryCall(() => memory.backendStatus(backendId)),
       'memory.importScan': () => memoryCall(() => memory.importScan()),
       'memory.import': ({ sources, global }) => memoryCall(() => memory.import(sources, global)),
       'computer.stop': ({ sessionId }) => {

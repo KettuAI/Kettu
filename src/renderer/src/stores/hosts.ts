@@ -18,6 +18,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useSettingsStore } from './settings'
+import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
 import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from './view'
 
@@ -112,10 +113,30 @@ export async function updateSshHost(id: string, version: string): Promise<void> 
 
 export const dismissSshUpdate = (id: string): void => setSshUpdate(id, null)
 
+const otherHostByStatus = new WeakMap<HostStatus, OtherHost>()
+const lastOtherHostById = new Map<string, OtherHost>()
+
 function toOtherHost(host: HostStatus): OtherHost {
+  const cachedByRef = otherHostByStatus.get(host)
+  if (cachedByRef) return cachedByRef
   const displayName = hostDisplayName(host)
   const original = hostOriginalName(host)
-  return {
+  const hostName = original ?? undefined
+  const prev = lastOtherHostById.get(host.id)
+  if (
+    prev &&
+    prev.name === displayName &&
+    prev.hostName === hostName &&
+    prev.platform === host.platform &&
+    prev.version === host.version &&
+    prev.lastOnlineAt === host.lastOnlineAt &&
+    mergeStructural(prev.connection, host.connection) === prev.connection &&
+    mergeStructural(prev.ssh, host.ssh) === prev.ssh
+  ) {
+    otherHostByStatus.set(host, prev)
+    return prev
+  }
+  const next: OtherHost = {
     id: host.id,
     name: displayName,
     ...(original ? { hostName: original } : {}),
@@ -125,6 +146,9 @@ function toOtherHost(host: HostStatus): OtherHost {
     lastOnlineAt: host.lastOnlineAt,
     ...(host.ssh ? { ssh: host.ssh } : {}),
   }
+  otherHostByStatus.set(host, next)
+  lastOtherHostById.set(host.id, next)
+  return next
 }
 
 /**
@@ -174,6 +198,7 @@ export function useLocalHostLabel(fallback: string): string {
 
 const sortedStatusHostsCache = new WeakMap<readonly HostStatus[], OtherHost[]>()
 const sortedKeptHostsCache = new WeakMap<readonly OtherHost[], OtherHost[]>()
+let lastSortedStatusHosts: OtherHost[] | null = null
 
 /** The other hosts, sorted by display name: as reported, or as kept until they are. */
 export function otherHosts(state: HostsStore): OtherHost[] {
@@ -181,7 +206,17 @@ export function otherHosts(state: HostsStore): OtherHost[] {
   if (reported) {
     let cached = sortedStatusHostsCache.get(reported)
     if (!cached) {
-      cached = reported.map(toOtherHost).sort((a, b) => a.name.localeCompare(b.name))
+      const next = reported.map(toOtherHost).sort((a, b) => a.name.localeCompare(b.name))
+      if (
+        lastSortedStatusHosts &&
+        lastSortedStatusHosts.length === next.length &&
+        lastSortedStatusHosts.every((host, index) => host === next[index])
+      ) {
+        cached = lastSortedStatusHosts
+      } else {
+        cached = next
+        lastSortedStatusHosts = next
+      }
       sortedStatusHostsCache.set(reported, cached)
     }
     return cached
@@ -377,30 +412,82 @@ export function useTerminalAllowed(projectPath: string | null): boolean {
   return useHostsStore((s) => (s.status, projectPath !== null && allowsTerminal(hostId)))
 }
 
-function noteStatus(status: HostsStatus): void {
-  for (const hostId of noteTerminalHosts(status.hosts)) void reattachTerminals(hostId)
-  useHostsStore.setState({ status })
+function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): HostsStatus {
+  if (!prev) return incoming
+  const self = mergeStructural(prev.self, incoming.self)
+  const relayNodes =
+    prev.relayNodes && incoming.relayNodes
+      ? mergeStructural(prev.relayNodes, incoming.relayNodes)
+      : incoming.relayNodes
+
+  let hosts: HostStatus[] | null = incoming.hosts
+  if (prev.hosts && incoming.hosts) {
+    const prevById = new Map<string, HostStatus>()
+    for (const host of prev.hosts) prevById.set(host.id, host)
+    let allSame = prev.hosts.length === incoming.hosts.length
+    const merged = incoming.hosts.map((nextHost, index) => {
+      const prevHost = prevById.get(nextHost.id)
+      const shared = prevHost ? mergeStructural(prevHost, nextHost) : nextHost
+      if (allSame && shared !== prev.hosts![index]) allSame = false
+      return shared
+    })
+    hosts = allSame ? prev.hosts : merged
+  }
+
+  if (
+    self === prev.self &&
+    hosts === prev.hosts &&
+    incoming.plainTextKey === prev.plainTextKey &&
+    incoming.keyFailed === prev.keyFailed &&
+    incoming.otherAccount === prev.otherAccount &&
+    relayNodes === prev.relayNodes
+  ) {
+    return prev
+  }
+
+  return {
+    self,
+    hosts,
+    plainTextKey: incoming.plainTextKey,
+    keyFailed: incoming.keyFailed,
+    ...(incoming.otherAccount !== undefined ? { otherAccount: incoming.otherAccount } : {}),
+    ...(relayNodes !== undefined ? { relayNodes } : {}),
+  }
 }
+
+function noteStatus(incoming: HostsStatus): HostsStatus {
+  const prev = useHostsStore.getState().status
+  const status = mergeHostsStatus(prev, incoming)
+  for (const hostId of noteTerminalHosts(status.hosts)) void reattachTerminals(hostId)
+  if (status !== prev) {
+    useHostsStore.setState({ status })
+  }
+  return status
+}
+
+let lastKeptJson: string | null = null
 
 /** Follows main's changes; called once at bootstrap. */
 export function initHosts(): void {
-  window.kettu.hosts.onChanged((status) => {
-    noteStatus(status)
-    if (!status.hosts) return
-    writeJson(
-      KEPT_KEY,
-      status.hosts.map((host) => {
-        const original = hostOriginalName(host)
-        return {
-          id: host.id,
-          name: hostDisplayName(host),
-          ...(original ? { hostName: original } : {}),
-          platform: host.platform,
-          version: host.version,
-          lastOnlineAt: host.lastOnlineAt,
-        }
-      }),
-    )
+  window.kettu.hosts.onChanged((incoming) => {
+    const prevHosts = useHostsStore.getState().status?.hosts ?? null
+    const status = noteStatus(incoming)
+    if (!status.hosts || (lastKeptJson !== null && status.hosts === prevHosts)) return
+    const kept = status.hosts.map((host) => {
+      const original = hostOriginalName(host)
+      return {
+        id: host.id,
+        name: hostDisplayName(host),
+        ...(original ? { hostName: original } : {}),
+        platform: host.platform,
+        version: host.version,
+        lastOnlineAt: host.lastOnlineAt,
+      }
+    })
+    const serialized = JSON.stringify(kept)
+    if (serialized === lastKeptJson) return
+    lastKeptJson = serialized
+    writeJson(KEPT_KEY, kept)
   })
 }
 

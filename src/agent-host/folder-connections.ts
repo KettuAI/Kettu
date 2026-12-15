@@ -63,6 +63,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   injectHistory?: Optional<'injectHistory'>
   answerQuestion?: Optional<'answerQuestion'>
   readLimits?: Optional<'readLimits'>
+  readLiveLimits?: Optional<'readLiveLimits'>
   request?: Optional<'request'>
   readContext?: Optional<'readContext'>
   readContextEstimates?: Optional<'readContextEstimates'>
@@ -94,6 +95,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     if (held.readAuthStatus) this.readAuthStatus = () => held.readAuthStatus!()
     if (held.answerQuestion) this.answerQuestion = (...a) => held.answerQuestion!(...a)
     if (held.readLimits) this.readLimits = () => held.readLimits!()
+    if (held.readLiveLimits) this.readLiveLimits = (existing) => held.readLiveLimits!(existing)
     if (held.request)
       this.request = <T>(method: string, params?: unknown) => held.request!<T>(method, params)
     // What a session asks goes to the connection that runs it.

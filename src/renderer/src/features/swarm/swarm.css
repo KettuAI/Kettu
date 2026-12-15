@@ -348,6 +348,52 @@
   max-width: 880px;
   margin: 0 auto;
 }
+/* Replace the stream scroller's CSS mask with compositor-only overlays on the uniform --bg-app
+   ground so streaming and scrolling never repaint the whole masked scroller. */
+.ksw-pane .ui-crsc__panel {
+  timeline-scope: --scroll-fade-y;
+}
+.ksw-pane .ui-crsc__panel::before,
+.ksw-pane .ui-crsc__panel::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset-inline: -8px;
+  z-index: 2;
+  height: 24px;
+  opacity: 0;
+}
+.ksw-pane .ui-crsc__panel::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--bg-app), transparent);
+}
+.ksw-pane .ui-crsc__panel::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--bg-app), transparent);
+}
+.ksw-pane .ui-crsc__scroll {
+  -webkit-mask: none;
+  mask: none;
+  scroll-timeline: --scroll-fade-y y;
+}
+@supports (animation-timeline: scroll()) {
+  .ksw-pane .ui-crsc__panel::before {
+    animation-name: scroll-fade-top-reveal;
+    animation-duration: 1ms;
+    animation-timing-function: ease-in-out;
+    animation-fill-mode: both;
+    animation-timeline: --scroll-fade-y;
+    animation-range: 0 calc(var(--spacing) * 24);
+  }
+  .ksw-pane .ui-crsc__panel::after {
+    animation-name: scroll-fade-bottom-reveal;
+    animation-duration: 1ms;
+    animation-timing-function: ease-in-out;
+    animation-fill-mode: both;
+    animation-timeline: --scroll-fade-y;
+    animation-range: calc(100% - var(--spacing) * 24) 100%;
+  }
+}
 /* The panel tab already names Swarm, so the lanes header needs no spark mark of its own. */
 .ksw-pane .ui-alc__spark {
   display: none;

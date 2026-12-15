@@ -338,6 +338,11 @@ export class ComputerUse {
     })
   }
 
+  /** Whether Computer use is currently enabled in host settings. */
+  isEnabled(): boolean {
+    return this.deps.settings().enabled
+  }
+
   /** Serves a tool call of `sessionId`, a subagent's already counted as the session above it. */
   async call(sessionId: string, name: string, input: unknown): Promise<CallToolResult> {
     try {
@@ -488,16 +493,17 @@ export class ComputerUse {
 
   /** The settings changed; turned off, every hold, question and the driver end. */
   settingsChanged(): void {
-    // A setup waiting on the switch goes on at once rather than at its next check.
-    if (this.setups.size > 0) void this.check().catch(() => {})
     this.syncWatch()
     const current = this.deps.settings()
     if (!current.enabled) {
+      for (const setup of [...this.setups.values()]) this.settleSetup(setup, 'declined')
       for (const requestId of [...this.waiting.keys()]) this.settle(requestId, 'timeout')
       if (this.hold) this.release(this.hold.sessionId)
       void this.deps.driver?.stop().catch(() => {})
       return
     }
+    // A setup waiting on a missing OS permission goes on at once rather than at its next check.
+    if (this.setups.size > 0) void this.check().catch(() => {})
     if (!current.allowRemoteAgentAutomation && this.hold?.remote) {
       this.release(this.hold.sessionId)
       void this.deps.driver?.stop().catch(() => {})
@@ -593,8 +599,10 @@ export class ComputerUse {
     }
     const refusal = this.deps.turnRefusal(sessionId)
     if (refusal) throw new ComputerToolError('unavailable', refusal)
+    if (!this.deps.settings().enabled) throw disabledError()
     if (this.stopped.has(sessionId)) throw stoppedError()
     await this.setUp(sessionId)
+    if (!this.deps.settings().enabled) throw disabledError()
     if (this.stopped.has(sessionId)) throw stoppedError()
     this.take(sessionId)
     if (call.pid === null) return this.listApps(driver)
@@ -637,6 +645,7 @@ export class ComputerUse {
     }
     try {
       if (this.stopped.has(sessionId)) throw stoppedError()
+      if (!this.deps.settings().enabled) throw disabledError()
       if (call.acts) this.acted(sessionId, call)
       const read = call.tool === 'computer_get_window_state'
       // Every row's frame comes back too, for placing the agent's pointer; the agent sees none.
@@ -740,6 +749,9 @@ export class ComputerUse {
     }
     try {
       if (this.stopped.has(remoteKey)) throw stoppedError()
+      if (!this.deps.settings().enabled) {
+        throw new ComputerToolError('unavailable', `Computer use was turned off on “${hostLabel}”.`)
+      }
       if (!this.deps.settings().allowRemoteAgentAutomation) {
         throw new ComputerToolError(
           'unavailable',
@@ -1320,6 +1332,14 @@ function stoppedError(): ComputerToolError {
     'stopped',
     'The user stopped computer use for this turn. Do not use the computer again until they send ' +
       'another message.',
+  )
+}
+
+function disabledError(): ComputerToolError {
+  return new ComputerToolError(
+    'unavailable',
+    'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in ' +
+      'Settings › Permissions › Computer use first.',
   )
 }
 

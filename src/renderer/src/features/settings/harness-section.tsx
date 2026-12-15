@@ -327,6 +327,15 @@ function StateDot({ label }: { label: string }) {
   )
 }
 
+/** Subscribes to a single harness status only while the Harnesses list row is mounted. */
+export function HarnessListItemById({ harnessId }: { harnessId: HarnessId }) {
+  const { useAgentsStore } = useHostScope()
+  const status = useAgentsStore((s) =>
+    harnessStatuses(s.order, s.byId).find((h) => h.harnessId === harnessId),
+  )
+  return status ? <HarnessListItem status={status} /> : null
+}
+
 /** One harness in the list: its version and how many agents use it, or what it needs first. */
 export function HarnessListItem({ status }: { status: AgentStatus }) {
   const { useAgentsStore } = useHostScope()

@@ -30,7 +30,9 @@ import {
   fitPageViewport,
   isAgentOwnedBrowserTab,
   isAnnotatableBrowserUrl,
+  isFixedFrameViewport,
   isUsableBrowserFrame,
+  maxAdaptiveViewportHeight,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
   SIZE_LINE_ROOM,
@@ -675,12 +677,20 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
         )
       : null
   const fittedPercent = fitted ? Math.round(fitted.scale * 100) : null
+  const isFixedViewport = isFixedFrameViewport(state?.viewport ?? null)
+  const isClampedAdaptive =
+    !!state?.viewport &&
+    !isFixedViewport &&
+    state.viewport.height >= maxAdaptiveViewportHeight(state.viewport.width)
+  // Adaptive-height viewports (desktop and non-mobile custom widths) expand vertically in main to
+  // fill the pane, so only treat vertical slack as letterboxed for fixed mobile presets or clamped
+  // extreme strips; this also avoids a 1-frame hatched flash while IPC viewport updates settle.
   const hasLetterbox =
     !!fitted &&
     !!frameSize &&
     (fitted.showSizeLine ||
       fitted.bounds.width < frameSize.width ||
-      fitted.bounds.height < frameSize.height)
+      ((isFixedViewport || isClampedAdaptive) && fitted.bounds.height < frameSize.height))
 
   return (
     <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
@@ -1101,16 +1111,16 @@ function PageSizeMenu({
     pct !== null && pct < 100
       ? t('viewport.scaled', { width: size.width, height: size.height, percent: pct })
       : sizeOf(size)
-  const showDesktopScale = viewport?.name === 'desktop' && percent !== null && percent < 100
+  const showInlineScale = viewport !== null && !viewport.mobile && percent !== null && percent < 100
   const tooltipDetail = viewport ? scaledOf(viewport, percent) : t('viewport.fit')
   const tooltipText = t('viewport.menuDetail', { label, detail: tooltipDetail })
-  const buttonClassName = showDesktopScale
+  const buttonClassName = showInlineScale
     ? 'kp-tool kp-size-btn app-region-no-drag'
     : 'kp-tool app-region-no-drag'
   const buttonContent = (
     <>
       <PaneIcon icon={chosen === 'custom' ? ComputerIcon : SIZE_ICONS[chosen]} />
-      {showDesktopScale && <span>{percent}%</span>}
+      {showInlineScale && <span>{percent}%</span>}
     </>
   )
   const noteOf = (mode: PanePageSizeMode): string => {
@@ -1185,7 +1195,7 @@ function PageSizeMenu({
                 <PaneIcon icon={ComputerIcon} size={16} />
                 <span className="min-w-0 flex-1 truncate">{t('viewport.custom')}</span>
                 <span className="shrink-0 text-small text-tertiary tabular-nums">
-                  {sizeOf(viewport)}
+                  {scaledOf(viewport, percent)}
                 </span>
               </DropdownMenuRadioItem>
             )}

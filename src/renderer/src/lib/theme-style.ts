@@ -143,13 +143,6 @@ const THEME_GUARD_CSS = `
   --motion-scale: 0 !important;
   --motion-none: on !important;
 }
-:root[data-reduce-motion='always'] *,
-:root[data-reduce-motion='always'] ::before,
-:root[data-reduce-motion='always'] ::after {
-  animation-duration: 0.001ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.001ms !important;
-}
 @media (prefers-reduced-transparency: reduce) {
   :root,
   [data-theme],
@@ -201,11 +194,15 @@ function ensureStyleOrder(): void {
     guardElement.setAttribute('data-kettu-sheet', 'theme-guard')
     guardElement.textContent = THEME_GUARD_CSS
   }
-  if (
-    guardElement.parentNode !== document.head ||
-    document.head.lastElementChild !== guardElement
-  ) {
+  const rmGuard = document.head.querySelector('style[data-kettu-sheet="theme-guard-reduce-motion"]')
+  const guardAtEnd = rmGuard
+    ? guardElement.parentNode === document.head &&
+      guardElement.nextElementSibling === rmGuard &&
+      document.head.lastElementChild === rmGuard
+    : guardElement.parentNode === document.head && document.head.lastElementChild === guardElement
+  if (!guardAtEnd) {
     document.head.append(guardElement)
+    if (rmGuard) document.head.append(rmGuard)
   }
 }
 

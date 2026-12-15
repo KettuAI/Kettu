@@ -9,7 +9,12 @@ import type { Platform } from '@shared/platform'
 import { canonicalClaudeModel } from '@shared/agents'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { findSessionFile as findPiSessionFile, piFolders } from './pi/session-files'
-import { cacheTtlOfLine, findClaudeTranscript, scanBackwards } from './prompt-cache'
+import {
+  cacheTtlOfLine,
+  createClaudeTranscriptPathCache,
+  scanBackwards,
+  type ClaudeTranscriptPathCache,
+} from './prompt-cache'
 import { projectsFolder } from './usage/readers/claude'
 
 /** The last request of a session's main thread, as its transcript records it. */
@@ -288,6 +293,16 @@ export async function findHolder(
   return null
 }
 
+const PI_PATH_CACHE_LIMIT = 1_000
+
+async function isRegularFile(file: string): Promise<boolean> {
+  try {
+    return (await stat(file)).isFile()
+  } catch {
+    return false
+  }
+}
+
 export function claudeOutside(deps: {
   platform: Platform
   home: string
@@ -296,14 +311,44 @@ export function claudeOutside(deps: {
   piEnv?: (agentId: AgentId) => Promise<Record<string, string | undefined>>
   /** PIDs of agent child processes started by Kettu, skipped before reading session files. */
   ownPids?: () => ReadonlySet<number>
+  /** Shared bounded cache of resolved Claude transcript file paths. */
+  transcriptCache?: ClaudeTranscriptPathCache
   log(level: 'info' | 'warn' | 'error', message: string): void
 }): OutsideReader {
+  const transcriptCache = deps.transcriptCache ?? createClaudeTranscriptPathCache()
+  const piFound = new Map<string, string>()
   const root = async (configDir: string | null): Promise<string> =>
     projectsFolder(await deps.env(), deps.home, deps.platform, configDir)
+  const resolveClaude = (
+    projectPath: string,
+    acpSessionId: string,
+    configDir: string | null,
+  ): Promise<string | null> =>
+    transcriptCache.resolve(() => root(configDir), projectPath, acpSessionId, configDir)
+  const resolvePi = async (
+    agentId: AgentId,
+    projectPath: string,
+    acpSessionId: string,
+    configDir: string | null,
+  ): Promise<string | null> => {
+    const key = `${agentId}\0${configDir ?? ''}\0${acpSessionId}`
+    let file = piFound.get(key)
+    if (!file || !(await isRegularFile(file))) {
+      if (file) piFound.delete(key)
+      const env = deps.piEnv ? await deps.piEnv(agentId) : await deps.env()
+      const folders = await piFolders(env, deps.platform, deps.home, configDir)
+      file = (await findPiSessionFile(folders, projectPath, acpSessionId)) ?? undefined
+      if (!file) return null
+      piFound.delete(key)
+      piFound.set(key, file)
+      if (piFound.size > PI_PATH_CACHE_LIMIT) piFound.delete(piFound.keys().next().value!)
+    }
+    return file
+  }
   return {
     async lastRequest(agentId, projectPath, acpSessionId, configDir) {
       if (harnessOf(agentId) !== 'claude-code') return null
-      const file = await findClaudeTranscript(await root(configDir), projectPath, acpSessionId)
+      const file = await resolveClaude(projectPath, acpSessionId, configDir)
       if (!file) return null
       try {
         return await readLastRequest(file)
@@ -321,9 +366,7 @@ export function claudeOutside(deps: {
       const harness = harnessOf(agentId)
       if (harness === 'pi') {
         try {
-          const env = deps.piEnv ? await deps.piEnv(agentId) : await deps.env()
-          const folders = await piFolders(env, deps.platform, deps.home, configDir)
-          const file = await findPiSessionFile(folders, projectPath, acpSessionId)
+          const file = await resolvePi(agentId, projectPath, acpSessionId, configDir)
           if (!file) return null
           return await readPiTail(file)
         } catch (error) {
@@ -332,7 +375,7 @@ export function claudeOutside(deps: {
         }
       }
       if (harness !== 'claude-code') return null
-      const file = await findClaudeTranscript(await root(configDir), projectPath, acpSessionId)
+      const file = await resolveClaude(projectPath, acpSessionId, configDir)
       if (!file) return null
       try {
         const own = (await deps.env()).CLAUDE_CODE_ENTRYPOINT ?? null

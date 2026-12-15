@@ -410,6 +410,8 @@ function externalInstructions(flags: GuideFlags): string {
 /** Serves the computer use tools, on a host that carries the driver. */
 export interface ComputerCalls {
   call(sessionId: string, name: string, input: unknown): Promise<CallToolResult>
+  /** Whether Computer use is currently enabled in host settings (defaults to true when omitted). */
+  enabled?(): boolean
 }
 
 // The SDK loads with the first request rather than with the host, which starts faster without it.
@@ -549,6 +551,8 @@ interface SessionGrant {
   token: string
   project: string
   sessionId: string
+  /** Tool-list revision bumped when this session's exposed tools change (e.g. step binding). */
+  toolsRevision: number
   /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
   own: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
@@ -1077,7 +1081,7 @@ export class ArtifactService {
   /** 内置 MCP 组/工具裁剪配置变化后，递增所有目录授权修订号并通知所有活跃 MCP 会话刷新工具清单。 */
   async notifyBuiltinConfigChanged(): Promise<void> {
     for (const grant of this.grants.values()) {
-      if ('sessions' in grant) grant.toolsRevision++
+      grant.toolsRevision++
     }
     await this.notifyToolsChanged()
   }
@@ -1095,6 +1099,8 @@ export class ArtifactService {
         grant.workflowExposure = nextExposure
         grant.toolsRevision++
       }
+    } else if (grant) {
+      grant.toolsRevision++
     }
     await this.notifyGrantToolsChanged(key)
   }
@@ -1214,7 +1220,7 @@ export class ArtifactService {
     const disabledSkills = this.deps.disabledBuiltinSkills?.()
     const browserNavigateOff = this.isToolDisabledForSession('browser_navigate', null)
     return {
-      computer: this.deps.computer !== undefined,
+      computer: this.computerOn,
       market: this.marketOn,
       ...(this.deps.extensions !== undefined ? { extensions: true } : {}),
       suggest: this.workflowTools?.suggests ?? false,
@@ -1227,6 +1233,11 @@ export class ArtifactService {
       ...(disabledSkills && disabledSkills.length > 0 ? { disabledSkills } : {}),
       ...(browserNavigateOff ? { browserNavigateOff: true } : {}),
     }
+  }
+
+  /** Whether Computer use is available on this host and enabled in host settings. */
+  private get computerOn(): boolean {
+    return this.deps.computer !== undefined && this.deps.computer.enabled?.() !== false
   }
 
   /** 主机上找到了设备工具，或还不知道；否则不列 device_* 工具和设备的说明。 */
@@ -1392,8 +1403,10 @@ export class ArtifactService {
       : this.skillTools
     const base = this.terminalTools?.listed(this.serviceTools) ?? this.serviceTools
     const devicesOn = this.devicesOn
+    const computerOn = this.computerOn
     const filteredBase = base.flatMap((tool) => {
       if (!devicesOn && isDeviceToolName(tool.name)) return []
+      if (!computerOn && isComputerToolName(tool.name)) return []
       if (!isSessionToolName(tool.name)) return [tool]
       const own = roleSessionTools.get(tool.name)
       return own ? [own] : []
@@ -1526,14 +1539,22 @@ export class ArtifactService {
     grant.suggests = mode === 'tool'
     grant.plan = plan
     if ('sessionId' in grant) grant.memoryEmpty ??= this.memoryListsNothing(grant)
-    const revision = 'sessions' in grant ? grant.toolsRevision : 0
+    const revision = grant.toolsRevision
     const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const isStepSession =
+      grantSessionId !== null && this.workflowTools?.isStep(grantSessionId) === true
+    // Scope per-session HTTP MCP URLs by session and workflow role so shared app-servers (such as
+    // Codex) never reuse a cached ordinary-session Kettu tool catalog on a workflow step thread.
+    const serverUrl =
+      grantSessionId !== null
+        ? `${url}?scope=${isStepSession ? 'step' : 'session'}&session=${encodeURIComponent(grantSessionId)}`
+        : url
     const effectivePlan = plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
     const hasTieredHeld =
       grant.tiered &&
       this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
     return entry(
-      url,
+      serverUrl,
       grant.token,
       this.guidePrompt(true, listing, mode, effectivePlan),
       effectivePlan,
@@ -1541,9 +1562,10 @@ export class ArtifactService {
       hasTieredHeld,
       revision,
       (name) =>
-        grantSessionId !== null
+        (this.deps.computer?.enabled?.() === false && isComputerToolName(name)) ||
+        (grantSessionId !== null
           ? this.isToolDisabledForSession(name, grantSessionId)
-          : !STEP_TOOL_NAMES.includes(name) && this.isToolDisabledForSession(name, null),
+          : !STEP_TOOL_NAMES.includes(name) && this.isToolDisabledForSession(name, null)),
     )
   }
 
@@ -1600,6 +1622,7 @@ export class ArtifactService {
         token: newToken(),
         sessionId,
         project,
+        toolsRevision: 0,
         own,
         gateway: false,
         tiered: false,
@@ -2311,7 +2334,7 @@ export class ArtifactService {
       }
       return this.deps.router.handle(req, res, caller, path)
     }
-    if (req.url !== SERVICE_PATH) return refuse(res, 404, 'Not found')
+    if (path !== SERVICE_PATH) return refuse(res, 404, 'Not found')
     const entry = this.grantEntryOf(req.headers.authorization)
     if (!entry) {
       if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
@@ -2965,6 +2988,15 @@ export class ArtifactService {
     }
     const computer = this.deps.computer
     if (computer && isComputerToolName(name)) {
+      if (!this.computerOn) {
+        const message =
+          'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.'
+        return {
+          content: [{ type: 'text', text: message }],
+          structuredContent: { code: 'unavailable', message },
+          isError: true,
+        }
+      }
       // A subagent uses the computer as the session it runs under.
       const sessionId = this.deps.browserSession?.(caller.sessionId) ?? caller.sessionId
       return computer.call(sessionId, name, input)

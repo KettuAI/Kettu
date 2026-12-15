@@ -2022,4 +2022,198 @@ describe('AgentHostSyncBridge', () => {
       await matchedReceiver.memory.list({ layer: 'project', project: '/device-b/alpha' }),
     ).toHaveLength(1)
   })
+
+  it('defers Bot-layer memory entries when the target Bot is not hosted locally', async () => {
+    const localBots = new Set<string>()
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-bot-mem-'))
+    const memory = new MemoryService({
+      root: path.join(dir, 'memory'),
+      log: () => {},
+      projects: () => [],
+      claudeAgents: () => [],
+    })
+    await memory.load()
+    const bridge = new AgentHostSyncBridge({
+      plugins: {
+        listForSync: async () => [],
+        syncUpsert: async () => ({ status: 'skipped' }),
+        syncRemove: async () => ({ removed: false }),
+      },
+      marketSkills: {
+        exportCustomSkillsForSync: async () => [],
+        syncUpsertCustomSkill: async (skill) => ({
+          id: skill.id,
+          originalId: skill.id,
+          name: skill.name,
+          description: skill.description,
+          managedDir: dir,
+          agents: skill.agents,
+          on: skill.on,
+        }),
+        syncDeleteCustomSkill: async () => false,
+        sync: async () => {},
+      },
+      bots: {
+        exportPersonasForSync: async () => [],
+        syncUpsertPersona: async () => ({ status: 'skipped' }),
+        syncDeletePersona: async () => false,
+        hasSyncableBot: async (botId) => localBots.has(botId),
+      },
+      routines: {
+        listRawForSync: async () => [],
+        syncUpsertTemplate: async () => ({ status: 'skipped' }),
+        syncDeleteTemplate: async () => false,
+      },
+      providers: {
+        list: () => [],
+        syncUpsertStructure: async () => ({ status: 'skipped' }),
+        syncRemoveStructure: async () => false,
+      },
+      memory,
+      listProjects: () => [],
+    })
+
+    const botMemory = {
+      kind: 'memory' as const,
+      layer: 'bot' as const,
+      id: 'mem-1',
+      botId: 'bot-remote1',
+      title: 'Release cadence',
+      description: 'Weekly dev to main promotion',
+      body: 'Always promote from dev after full CI.',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 10_000,
+    }
+
+    try {
+      const deferred = await bridge.applyChanges({ memoryUpserts: [botMemory] })
+      expect(deferred.outcomes?.memoryUpserts).toEqual([
+        { status: 'deferred', reason: 'unmapped_bot' },
+      ])
+      expect(await memory.list({ layer: 'bot', botId: 'bot-remote1' })).toHaveLength(0)
+
+      localBots.add('bot-remote1')
+      const applied = await bridge.applyChanges({ memoryUpserts: [botMemory] })
+      expect(applied.outcomes?.memoryUpserts).toEqual([{ status: 'applied' }])
+      expect(await memory.list({ layer: 'bot', botId: 'bot-remote1' })).toHaveLength(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('exports/imports memory E2EE entries only for builtin-routed layers and syncs memoryProviders config', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-mem-providers-'))
+    const projPath = path.join(dir, 'repo-demo')
+    const pluginId = 'p1234567890ab'
+    const externalBackendId = `plugin:${pluginId}:mem0` as const
+    const memory = new MemoryService({
+      root: path.join(dir, 'memory'),
+      log: () => {},
+      projects: () => [{ path: projPath, name: 'Repo Demo' }],
+      claudeAgents: () => [],
+    })
+    await memory.load()
+    await memory.save(
+      { layer: 'global' },
+      null,
+      { title: 'Global builtin', description: 'g', body: 'Global body' },
+      { agentId: null, sessionId: null },
+    )
+    await memory.save(
+      { layer: 'project', project: projPath },
+      null,
+      { title: 'Project builtin', description: 'p', body: 'Project body' },
+      { agentId: null, sessionId: null },
+    )
+    // Route global to an external plugin via syncApplyProviders while keeping project on builtin.
+    await memory.syncApplyProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: externalBackendId },
+    })
+
+    const bridge = new AgentHostSyncBridge({
+      plugins: {
+        listForSync: async () => [],
+        syncUpsert: async () => ({ status: 'skipped' }),
+        syncRemove: async () => ({ removed: false }),
+      },
+      marketSkills: {
+        exportCustomSkillsForSync: async () => [],
+        syncUpsertCustomSkill: async () => {
+          throw new Error('unused')
+        },
+        syncDeleteCustomSkill: async () => false,
+        sync: async () => {},
+      },
+      bots: {
+        exportPersonasForSync: async () => [],
+        syncUpsertPersona: async () => ({ status: 'skipped' }),
+        syncDeletePersona: async () => false,
+      },
+      routines: {
+        listRawForSync: async () => [],
+        syncUpsertTemplate: async () => ({ status: 'skipped' }),
+        syncDeleteTemplate: async () => false,
+      },
+      providers: {
+        list: () => [],
+        syncUpsertStructure: async () => ({ status: 'skipped' }),
+        syncRemoveStructure: async () => false,
+      },
+      memory,
+      listProjects: () => [{ path: projPath, name: 'Repo Demo' }],
+    })
+
+    try {
+      const snap = await bridge.readSnapshot()
+      // Only builtin-routed project layer is exported; externally routed global layer is omitted!
+      expect(snap.memories?.map((m) => m.layer)).toEqual(['project'])
+      expect(snap.memoryProviders).toEqual({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: externalBackendId },
+      })
+
+      // Incoming global upsert is deferred while global is routed externally; project upsert applies!
+      const applied = await bridge.applyChanges({
+        memoryUpserts: [
+          {
+            kind: 'memory',
+            layer: 'global',
+            id: 'remote-global',
+            title: 'Remote global',
+            description: '',
+            body: 'Should defer',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 20_000,
+          },
+          {
+            kind: 'memory',
+            layer: 'project',
+            id: 'remote-proj',
+            projectKey: 'repo-demo',
+            projectName: 'Repo Demo',
+            folderName: 'repo-demo',
+            title: 'Remote proj',
+            description: '',
+            body: 'Should apply',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 20_000,
+          },
+        ],
+      })
+      expect(applied.outcomes?.memoryUpserts).toEqual([
+        { status: 'deferred', reason: 'external_memory_backend' },
+        { status: 'applied' },
+      ])
+
+      // Applying memoryProviders back to builtin immediately restores global sync eligibility.
+      await bridge.applyChanges({
+        memoryProviders: { defaultBackend: 'builtin' },
+      })
+      expect(memory.providersConfig()).toEqual({ defaultBackend: 'builtin' })
+      expect(memory.isBuiltinLayer('global')).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

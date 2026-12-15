@@ -638,8 +638,7 @@ export function providerModelEffortLevels(
         })
         if (levels.length > 0) return levels
       }
-      if (model?.reasoning === true) return [...PI_DEFAULT_EFFORT_LEVELS]
-      return []
+      return [...PI_DEFAULT_EFFORT_LEVELS]
     }
     case 'opencode': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {

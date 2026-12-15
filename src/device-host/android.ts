@@ -7,8 +7,11 @@ import { connect, type Socket } from 'node:net'
 import type { Env } from '../agent-host/find-command'
 import type { DeviceInput, DeviceScreen } from '@shared/device-host'
 import { t } from '@shared/hosts-text'
+import { prepareAdbServer } from './adb-server'
 import { AnnexBToAvcc } from './annexb'
 import { parseAdbDevices, run } from './discovery'
+
+export { prepareAdbServer } from './adb-server'
 import { DriverError, type DeviceDriver, type DriverEvents } from './driver'
 import { freePort, helperPath } from './runtime'
 import {
@@ -90,6 +93,7 @@ export class AndroidDriver implements DeviceDriver {
     if (!jar) {
       throw new DriverError('helper_missing', t('devices.notInstalled', { name: 'scrcpy-server' }))
     }
+    await prepareAdbServer(this.adb, this.env)
     await run(this.adb, ['-s', this.serial, 'push', jar, DEVICE_PATH], this.env, 60_000)
     const scid = randomInt(1, 0x7fffffff).toString(16).padStart(8, '0')
     this.port = await freePort()
@@ -315,6 +319,7 @@ export async function bootEmulator(
   env: Env,
   timeoutMs = BOOT_TIMEOUT_MS,
 ): Promise<string> {
+  await prepareAdbServer(adb, env)
   const before = new Set(parseAdbDevices(await run(adb, ['devices'], env)).map((row) => row.serial))
   const child = spawn(
     emulator,

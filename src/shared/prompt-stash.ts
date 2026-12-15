@@ -1,16 +1,13 @@
-// Pure shared helpers for the Prompt Stash floating panel, search filtering, keyboard shortcut
-// gating, badge formatting, and active composer target selection.
+// Pure shared helpers for session-scoped Prompt Stash: storage constants, scope isolation with
+// legacy unscoped backward compatibility, atomic swap/clear/delete transitions, and shortcut
+// matching / focus isolation for the single dual-purpose `Alt+Shift+S` shortcut.
 
-import { foldBulk, queryWords } from './search-fold'
 import { matchesShortcutEvent, type ShortcutKeyEventLike } from './shortcuts'
 
 /** LocalStorage key shared across desktop and web (kept v1 for 100% backward compatibility). */
 export const PROMPT_STASH_STORAGE_KEY = 'kettu.prompt-stash.v1'
 
-/** Primary shortcut to slide open or collapse the right-side Prompt Stash drawer (⌘⇧S / Ctrl+Shift+S). */
-export const PROMPT_STASH_PANEL_SHORTCUT = 'Mod+Shift+S'
-
-/** Quick shortcut to stash the focused composer's current prompt (avoids Swarm Alt+S and Save Mod+S). */
+/** Dual-purpose shortcut: stash active draft when non-empty, or toggle this composer's stash tray when empty. */
 export const PROMPT_STASH_SHORTCUT = 'Alt+Shift+S'
 
 /** Maximum number of stashed prompt entries retained before oldest entries are evicted. */
@@ -19,45 +16,146 @@ export const MAX_STASHED_PROMPTS = 50
 /** Maximum UTF-16 byte budget for localStorage persistence of stashed prompts. */
 export const MAX_STASH_BYTES = 2 * 1024 * 1024
 
-/** Character length above which a stashed prompt card offers an expand/collapse preview toggle. */
+/** Character length above which a stashed prompt item offers an expand/collapse preview toggle. */
 export const STASH_PREVIEW_EXPAND_CHAR_THRESHOLD = 140
 
-/** Line count at or above which a stashed prompt card offers an expand/collapse preview toggle. */
+/** Line count at or above which a stashed prompt item offers an expand/collapse preview toggle. */
 export const STASH_PREVIEW_EXPAND_LINE_THRESHOLD = 3
 
-/** Searchable fields extracted from a stashed prompt entry. */
-export interface PromptStashSearchable {
-  readonly text: string
-  readonly preview?: string
-  readonly attachmentNames?: readonly string[]
-  readonly artifactTitles?: readonly string[]
-  readonly browserLabels?: readonly string[]
+/** Minimal shape required by pure scope-isolation and list-transition helpers. */
+export interface ScopedStashedPrompt {
+  readonly id: string
+  readonly createdAt: number
+  readonly scopeKey?: string | null
 }
 
-/** Returns whether every folded query word appears across the entry's text and metadata. */
-export function matchesStashedPromptQuery(
-  entry: PromptStashSearchable,
-  words: readonly string[],
+/**
+ * Normalizes a persisted or caller-supplied scope key: non-empty strings stay exact (preserving
+ * path characters in draft keys), while missing, non-string, or whitespace-only values map to
+ * `null` (legacy global/unscoped entry).
+ */
+export function normalizePromptStashScopeKey(scopeKey: unknown): string | null {
+  if (typeof scopeKey !== 'string') return null
+  return scopeKey.trim().length > 0 ? scopeKey : null
+}
+
+/**
+ * Returns whether an entry belongs to `scopeKey` or is a legacy unscoped entry (`scopeKey: null`)
+ * that remains visible across composers until restored or deleted.
+ */
+export function matchesPromptStashScope(
+  entry: Pick<ScopedStashedPrompt, 'scopeKey'>,
+  scopeKey: string | null | undefined,
 ): boolean {
-  if (words.length === 0) return true
-  const haystackParts: string[] = [entry.text]
-  if (entry.preview && entry.preview !== entry.text) haystackParts.push(entry.preview)
-  if (entry.attachmentNames?.length) haystackParts.push(...entry.attachmentNames)
-  if (entry.artifactTitles?.length) haystackParts.push(...entry.artifactTitles)
-  if (entry.browserLabels?.length) haystackParts.push(...entry.browserLabels)
-  const haystack = foldBulk(haystackParts.join('\n'))
-  return words.every((word) => haystack.includes(word))
+  const itemScope = normalizePromptStashScopeKey(entry.scopeKey)
+  if (itemScope === null) return true
+  const targetScope = normalizePromptStashScopeKey(scopeKey)
+  return targetScope !== null && itemScope === targetScope
 }
 
-/** Filters stashed prompts by multi-term case- and accent-insensitive substring matching. */
-export function filterStashedPrompts<T>(
+/** Filters stashed prompts visible in a given composer scope (own scope + legacy unscoped items). */
+export function filterStashedPromptsForScope<T extends Pick<ScopedStashedPrompt, 'scopeKey'>>(
   items: readonly T[],
-  query: string,
-  describe: (item: T) => PromptStashSearchable,
+  scopeKey: string | null | undefined,
 ): T[] {
-  const words = queryWords(query)
-  if (words.length === 0) return [...items]
-  return items.filter((item) => matchesStashedPromptQuery(describe(item), words))
+  return items.filter((item) => matchesPromptStashScope(item, scopeKey))
+}
+
+/**
+ * Clears all entries currently visible in `scopeKey`'s tray (items bound to `scopeKey` plus any
+ * legacy unscoped `scopeKey: null` items), while keeping every other session's scoped items intact.
+ */
+export function partitionClearStashedPromptsForScope<
+  T extends Pick<ScopedStashedPrompt, 'scopeKey'>,
+>(items: readonly T[], scopeKey: string): { remaining: T[]; removed: T[] } {
+  const targetScope = normalizePromptStashScopeKey(scopeKey)
+  if (targetScope === null) {
+    return { remaining: [...items], removed: [] }
+  }
+  const remaining: T[] = []
+  const removed: T[] = []
+  for (const item of items) {
+    if (matchesPromptStashScope(item, targetScope)) removed.push(item)
+    else remaining.push(item)
+  }
+  return { remaining, removed }
+}
+
+/**
+ * Removes ONLY entries strictly owned by `scopeKey` (used when deleting a session), leaving both
+ * other sessions' entries and legacy unscoped (`scopeKey: null`) entries untouched.
+ */
+export function partitionRemoveStashedPromptsByScope<
+  T extends Pick<ScopedStashedPrompt, 'scopeKey'>,
+>(items: readonly T[], scopeKey: string): { remaining: T[]; removed: T[] } {
+  const targetScope = normalizePromptStashScopeKey(scopeKey)
+  if (targetScope === null) {
+    return { remaining: [...items], removed: [] }
+  }
+  const remaining: T[] = []
+  const removed: T[] = []
+  for (const item of items) {
+    if (normalizePromptStashScopeKey(item.scopeKey) === targetScope) removed.push(item)
+    else remaining.push(item)
+  }
+  return { remaining, removed }
+}
+
+/**
+ * Pure atomic swap: extracts `id` (enforcing scope compatibility when `scopeKey` is provided) and
+ * optionally pushes `replacement` onto the top of the list without disturbing other sessions'
+ * entries.
+ */
+export function applySwapStashedPrompt<T extends ScopedStashedPrompt>(
+  items: readonly T[],
+  id: string,
+  replacement: T | null,
+  scopeKey?: string | null,
+  maxEntries = MAX_STASHED_PROMPTS,
+): { restored: T | null; stashed: T | null; kept: T[]; overflow: T[] } {
+  const restored = items.find((item) => item.id === id) ?? null
+  if (!restored) {
+    return { restored: null, stashed: null, kept: [...items], overflow: [] }
+  }
+  const targetScope = normalizePromptStashScopeKey(scopeKey)
+  if (targetScope !== null && !matchesPromptStashScope(restored, targetScope)) {
+    return { restored: null, stashed: null, kept: [...items], overflow: [] }
+  }
+  const remaining = items.filter((item) => item.id !== id)
+  if (!replacement) {
+    return { restored, stashed: null, kept: remaining, overflow: [] }
+  }
+  const combined = [replacement, ...remaining]
+  return {
+    restored,
+    stashed: replacement,
+    kept: combined.slice(0, maxEntries),
+    overflow: combined.slice(maxEntries),
+  }
+}
+
+/**
+ * Re-inserts removed entries (for Undo after single delete or scoped clear), skipping duplicates
+ * and preserving newest-first `createdAt` ordering within the entry cap.
+ */
+export function applyRestoreRemovedStashedPrompts<T extends ScopedStashedPrompt>(
+  items: readonly T[],
+  restoredEntries: readonly T[],
+  maxEntries = MAX_STASHED_PROMPTS,
+): { kept: T[]; overflow: T[] } {
+  if (restoredEntries.length === 0) {
+    return { kept: [...items], overflow: [] }
+  }
+  const existingIds = new Set(items.map((item) => item.id))
+  const toRestore = restoredEntries.filter((entry) => !existingIds.has(entry.id))
+  if (toRestore.length === 0) {
+    return { kept: [...items], overflow: [] }
+  }
+  const merged = [...toRestore, ...items].sort((a, b) => b.createdAt - a.createdAt)
+  return {
+    kept: merged.slice(0, maxEntries),
+    overflow: merged.slice(maxEntries),
+  }
 }
 
 /** Whether a stashed prompt's text is long enough to warrant an expand/collapse preview toggle. */
@@ -69,103 +167,47 @@ export function isLongStashedPrompt(text: string): boolean {
   return lineCount >= STASH_PREVIEW_EXPAND_LINE_THRESHOLD
 }
 
-/** Formats the subtle count badge on the collapsed right-edge floating ear (`null` when empty). */
-export function formatPromptStashBadgeCount(count: number): string | null {
-  if (!Number.isFinite(count) || count <= 0) return null
-  const whole = Math.floor(count)
-  if (whole <= 0) return null
-  return whole > 99 ? '99+' : String(whole)
-}
-
-/** Validates whether an edited or newly created prompt entry has saveable content. */
-export function canSaveStashedPromptText(
-  text: string,
-  extras?: {
-    readonly attachmentCount?: number
-    readonly artifactCount?: number
-    readonly browserAnnotationCount?: number
-  },
-): boolean {
-  if (text.trim().length > 0) return true
-  return (
-    (extras?.attachmentCount ?? 0) > 0 ||
-    (extras?.artifactCount ?? 0) > 0 ||
-    (extras?.browserAnnotationCount ?? 0) > 0
-  )
-}
-
-/** Checks whether a keyboard event matches the Prompt Stash drawer toggle shortcut (Mod+Shift+S). */
-export function isPromptStashPanelShortcutEvent(
+/** Checks whether a keyboard event matches the Prompt Stash shortcut (`Alt+Shift+S`). */
+export function isPromptStashShortcutEvent(
   event: ShortcutKeyEventLike & { repeat?: boolean },
   platform: string,
 ): boolean {
   if (event.isComposing || event.keyCode === 229 || event.repeat) return false
-  return matchesShortcutEvent(event, PROMPT_STASH_PANEL_SHORTCUT, platform)
+  return matchesShortcutEvent(event, PROMPT_STASH_SHORTCUT, platform)
 }
 
-export interface PromptStashPanelShortcutContext {
-  readonly drawerOpen: boolean
+export interface PromptStashShortcutContext {
   readonly inTerminal: boolean
   readonly inCodeEditor: boolean
-  readonly inTextInput: boolean
-  readonly inStashDrawer: boolean
+  readonly inTextInput?: boolean
   readonly settingsOpen: boolean
   readonly layerOpen: boolean
   readonly composerVisible: boolean
 }
 
 /**
- * Determines whether `Mod+Shift+S` should toggle the floating Prompt Stash drawer:
- * - Always blocked in terminals, code editors, Settings, or when a modal/menu layer is open.
- * - While the drawer is already open, allows closing even if focus is inside the drawer's own
- *   search input or edit textarea.
- * - While closed, requires a conversation/composer view and blocks unrelated form inputs.
+ * Determines whether `Alt+Shift+S` may trigger prompt stash / tray toggle: strictly isolated from
+ * terminals, code editors, unrelated form inputs, Settings, and open top-layer dialogs/menus.
  */
-export function canTriggerPromptStashPanelShortcut(
-  context: PromptStashPanelShortcutContext,
-): boolean {
-  if (context.inTerminal || context.inCodeEditor || context.settingsOpen || context.layerOpen) {
-    return false
-  }
-  if (context.drawerOpen) {
-    return !context.inTextInput || context.inStashDrawer
-  }
-  return !context.inTextInput && context.composerVisible
+export function canTriggerPromptStashShortcut(context: PromptStashShortcutContext): boolean {
+  return (
+    !context.inTerminal &&
+    !context.inCodeEditor &&
+    !context.inTextInput &&
+    !context.settingsOpen &&
+    !context.layerOpen &&
+    context.composerVisible
+  )
 }
 
-export type PromptStashEscapeAction =
-  'none' | 'cancel-create' | 'cancel-edit' | 'clear-confirm' | 'close'
+export type PromptStashEscapeAction = 'none' | 'clear-confirm' | 'close'
 
-/** Resolves layered Escape key behavior inside the open Prompt Stash drawer. */
+/** Resolves layered Escape key behavior inside the open Prompt Stash tray. */
 export function resolvePromptStashEscapeAction(state: {
   readonly open: boolean
-  readonly creating: boolean
-  readonly editingId: string | null
   readonly confirmClear: boolean
 }): PromptStashEscapeAction {
   if (!state.open) return 'none'
-  if (state.creating) return 'cancel-create'
-  if (state.editingId !== null) return 'cancel-edit'
   if (state.confirmClear) return 'clear-confirm'
   return 'close'
-}
-
-export interface RegisteredPromptStashTarget<T> {
-  readonly target: T
-  readonly focused: boolean
-  readonly order: number
-}
-
-/** Picks the currently focused composer bridge target (newest registration wins ties). */
-export function selectActivePromptStashTarget<T>(
-  entries: readonly RegisteredPromptStashTarget<T>[],
-): T | null {
-  let winner: RegisteredPromptStashTarget<T> | null = null
-  for (const entry of entries) {
-    if (!entry.focused) continue
-    if (winner === null || entry.order >= winner.order) {
-      winner = entry
-    }
-  }
-  return winner ? winner.target : null
 }

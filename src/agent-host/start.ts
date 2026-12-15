@@ -15,6 +15,7 @@ import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
+import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
@@ -74,6 +75,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       writeLog('warn', 'host', 'host:init arrived twice; ignored')
       return
     }
+    configureAgyWorker(message.agyWorkerPath ?? null)
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
@@ -94,6 +96,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       canResolveSystemProxy: message.canResolveSystemProxy === true,
       hasMainBrowser: message.hasMainBrowser === true,
       isDesktopApp: message.isDesktopApp === true,
+      ...(typeof message.liveActivityEnabled === 'boolean'
+        ? { liveActivityEnabled: message.liveActivityEnabled }
+        : {}),
       send,
       onCreated: (created) => {
         createdHost = created
@@ -615,6 +620,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       case 'host:window-pace':
         if (Number.isSafeInteger(message.windowId) && typeof message.paceMs === 'number') {
           withHost((h) => h.setWindowPace(message.windowId, message.paceMs))
+        }
+        break
+      case 'host:live-activity-enabled':
+        if (typeof message.enabled === 'boolean') {
+          const { enabled } = message
+          withHost((h) => h.setLiveActivityEnabled(enabled))
         }
         break
       case 'host:shutdown':

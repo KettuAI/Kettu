@@ -10,6 +10,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
+  Alert02Icon,
   AlertCircleIcon,
   ArrowExpand01Icon,
   ArrowLeft01Icon,
@@ -28,6 +29,7 @@ import {
   Image01Icon,
   Note01Icon,
   PlayIcon,
+  PlugSocketIcon,
   RefreshIcon,
   RoboticIcon,
   Search01Icon,
@@ -64,6 +66,7 @@ import {
   type MediaGrant,
 } from '@shared/media'
 import type { MemoryEntry } from '@shared/memory'
+import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { toast } from '@renderer/components/ui/toast'
@@ -75,9 +78,22 @@ import { playerFailure } from '@renderer/features/session/media/failure'
 import { playOneAtATime } from '@renderer/features/session/media/playback'
 import { imageSurface } from '@renderer/features/session/media/surface'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
+import {
+  EXTERNAL_MEMORY_PAGE_SIZE,
+  EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS,
+} from '@renderer/features/settings/memory-data'
+import {
+  backendDisplayName,
+  backendDotTone,
+  buildResetLayerProviders,
+  openMemoryBackendPlugin,
+  openMemoryPluginsInMarketplace,
+  resolveLayerStatus,
+} from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -90,7 +106,12 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openViewer } from '@renderer/stores/viewer'
 import { openSettings } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { refreshBotMemory, useBotMemoryStore } from './bot-memory-store'
+import {
+  loadMoreBotMemory,
+  refreshBotMemory,
+  refreshBotMemoryOverview,
+  useBotMemoryStore,
+} from './bot-memory-store'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 
 const PdfStage = lazy(() => import('@renderer/features/files/pdf-viewer'))
@@ -169,11 +190,13 @@ function ColumnSearch({
   onChange,
   placeholder,
   clearLabel,
+  badge,
 }: {
   value: string
   onChange: (value: string) => void
   placeholder: string
   clearLabel: string
+  badge?: string
 }) {
   return (
     <label className="kbp-search-box">
@@ -181,6 +204,7 @@ function ColumnSearch({
       <input
         type="search"
         value={value}
+        aria-label={placeholder}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
       />
@@ -194,11 +218,16 @@ function ColumnSearch({
           <Glyph icon={Cancel01Icon} size={12} />
         </button>
       )}
+      {badge && (
+        <span className="kbp-search-box__badge" aria-hidden>
+          {badge}
+        </span>
+      )}
     </label>
   )
 }
 
-/** Memory section body inside the Bot column: search, external proposals, and remembered entries. */
+/** Memory section body inside the Bot column: source indicator, search, proposals, and remembered entries. */
 export function BotMemorySection({
   bot,
   proposals,
@@ -206,39 +235,187 @@ export function BotMemorySection({
   bot: BotView
   proposals: BotMemoryProposal[]
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'settings'])
   const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const answer = useBotsStore((s) => s.answerMemoryProposal)
   const memoryChanges = useMemoryChanges(home)
   const chatName = useChatNameOf(bot)
   const now = useNow()
-  // 使用持久化 SWR 缓存，切回 Memory 首帧立即呈现上次列表，避免先闪空再跳出条目。
+  const hostOverview = useBotMemoryStore((s) => s.overviewByHost[home ?? ''])
+  const botStatus = hostOverview?.botLayer ?? resolveLayerStatus(null, 'bot')
+  const backends = hostOverview?.backends ?? []
+  const providers = hostOverview?.providers ?? { defaultBackend: BUILTIN_MEMORY_BACKEND_ID }
+  const isExternal = botStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID
+  const isReady = botStatus.state === 'ready'
+  const canWrite = isReady && (botStatus.capabilities?.write ?? true)
+  const hasSemantic = isReady && Boolean(botStatus.capabilities?.semanticSearch)
+  const providerName = backendDisplayName(
+    botStatus.backendId,
+    backends,
+    t('settings:memory.providers.builtinOption'),
+  )
+
+  // Persistent SWR cache avoids empty flashes when switching between Tasks / Memory / Files.
   const entries = useBotMemoryStore((s) => s.entries[bot.id])
+  const pageMeta = useBotMemoryStore((s) => s.meta[bot.id])
   const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [searchResult, setSearchResult] = useState<{
+    key: string
+    items: MemoryEntry[]
+    hasMore: boolean
+    total?: number
+    error: string | null
+  } | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [resetting, setResetting] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const searchSeqRef = useRef(0)
 
   useEffect(() => {
+    void refreshBotMemoryOverview(home).catch(() => {})
+  }, [home, memoryChanges])
+
+  useEffect(() => {
+    if (isExternal && !isReady) return
     void refreshBotMemory(bot.id).catch(() => {
-      // 仅在尚无任何缓存时落为空数组，保留已有缓存避免瞬时报错闪空。
       if (useBotMemoryStore.getState().entries[bot.id] === undefined) {
         useBotMemoryStore.setState((s) => ({
           entries: { ...s.entries, [bot.id]: [] as MemoryEntry[] },
         }))
       }
     })
-  }, [bot.id, home, memoryChanges])
+  }, [bot.id, home, memoryChanges, isExternal, isReady])
+
+  const trimmedQuery = query.trim()
+  useEffect(() => {
+    if (!isExternal || !isReady) return
+    if (trimmedQuery === debouncedQuery) return
+    const timer = window.setTimeout(
+      () => setDebouncedQuery(trimmedQuery),
+      EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [trimmedQuery, debouncedQuery, isExternal, isReady])
+
+  const searchKey =
+    isExternal && isReady && debouncedQuery !== ''
+      ? `${bot.id}\n${memoryChanges}\n${debouncedQuery}`
+      : null
+
+  useEffect(() => {
+    if (searchKey === null) return
+    const seq = ++searchSeqRef.current
+    host('memory.query', {
+      scope: { layer: 'bot', botId: bot.id },
+      query: debouncedQuery,
+      offset: 0,
+      limit: EXTERNAL_MEMORY_PAGE_SIZE,
+    }).then(
+      (page) => {
+        if (searchSeqRef.current !== seq) return
+        setSearchResult({
+          key: searchKey,
+          items: page.items,
+          hasMore: page.hasMore,
+          total: page.total,
+          error: null,
+        })
+      },
+      (reason: unknown) => {
+        if (searchSeqRef.current !== seq) return
+        setSearchResult({
+          key: searchKey,
+          items: [],
+          hasMore: false,
+          error: memoryErrorText(reason),
+        })
+      },
+    )
+    return () => {
+      searchSeqRef.current += 1
+    }
+  }, [bot.id, debouncedQuery, searchKey])
 
   const sorted = useMemo(
-    () => [...(entries ?? [])].sort((a, b) => b.updatedAt - a.updatedAt),
-    [entries],
+    () =>
+      isExternal ? (entries ?? []) : [...(entries ?? [])].sort((a, b) => b.updatedAt - a.updatedAt),
+    [entries, isExternal],
   )
+  const activeSearchResult =
+    searchKey !== null && searchResult?.key === searchKey ? searchResult : null
+  const searching = searchKey !== null && activeSearchResult === null
   const shown = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    if (isExternal) {
+      if (debouncedQuery !== '') return activeSearchResult?.items ?? []
+      return sorted
+    }
+    const q = trimmedQuery.toLowerCase()
     if (!q) return sorted
     return sorted.filter((entry) =>
       [entry.title, entry.description, entry.body].some((text) => text.toLowerCase().includes(q)),
     )
-  }, [sorted, query])
+  }, [isExternal, debouncedQuery, activeSearchResult, sorted, trimmedQuery])
+
+  const activeHasMore = isExternal
+    ? debouncedQuery !== ''
+      ? Boolean(activeSearchResult?.hasMore)
+      : Boolean(pageMeta?.hasMore)
+    : false
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !activeHasMore) return
+    setLoadingMore(true)
+    try {
+      if (searchKey !== null) {
+        const currentItems = activeSearchResult?.items ?? []
+        const page = await host('memory.query', {
+          scope: { layer: 'bot', botId: bot.id },
+          query: debouncedQuery,
+          offset: currentItems.length,
+          limit: EXTERNAL_MEMORY_PAGE_SIZE,
+        })
+        setSearchResult((prev) => {
+          if (!prev || prev.key !== searchKey) return prev
+          const seen = new Set(prev.items.map((item) => item.id))
+          return {
+            ...prev,
+            items: [...prev.items, ...page.items.filter((item) => !seen.has(item.id))],
+            hasMore: page.hasMore,
+            total: page.total ?? prev.total,
+            error: null,
+          }
+        })
+      } else {
+        await loadMoreBotMemory(bot.id)
+      }
+    } catch (caught) {
+      toast(memoryErrorText(caught), undefined, { tone: 'warning' })
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  const switchBotLayerToBuiltin = async () => {
+    if (resetting) return
+    setResetting(true)
+    try {
+      const next = buildResetLayerProviders(providers, 'bot', backends)
+      await hostAt(home, 'memory.setProviders', next)
+      await refreshBotMemoryOverview(home)
+      toast(
+        t('settings:memory.degraded.switchedBuiltinToast', {
+          layer: t('settings:memory.providers.layerShort.bot'),
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    } catch (caught) {
+      toast(memoryErrorText(caught), undefined, { tone: 'warning' })
+    } finally {
+      setResetting(false)
+    }
+  }
 
   const reload = async () => {
     await refreshBotMemory(bot.id).catch(() => entries ?? [])
@@ -268,157 +445,278 @@ export function BotMemorySection({
     openBotMemoryDoc({ botId: bot.id, mode: 'edit', entryId, from: 'chat' })
   }
 
-  const trimmedQuery = query.trim()
+  const openSourceTarget = () => {
+    if (botStatus.state === 'missing') {
+      openHostSettingsRow(home, 'memory', null, 'providers')
+    } else {
+      openMemoryBackendPlugin(botStatus.backendId, home, {
+        setup: botStatus.state === 'needs_setup',
+      })
+    }
+  }
+
   const loaded = entries !== undefined
-  const isEmpty = loaded && entries.length === 0 && proposals.length === 0
+  const isEmpty = loaded && entries.length === 0 && proposals.length === 0 && trimmedQuery === ''
+  const totalCount = isExternal && pageMeta?.total !== undefined ? pageMeta.total : sorted.length
+
+  const degradedTitleKey =
+    botStatus.state === 'needs_setup'
+      ? 'settings:memory.degraded.needsSetupTitle'
+      : botStatus.state === 'disabled'
+        ? 'settings:memory.degraded.disabledTitle'
+        : botStatus.state === 'missing'
+          ? 'settings:memory.degraded.missingTitle'
+          : 'settings:memory.degraded.errorTitle'
+  const degradedBodyKey =
+    botStatus.state === 'needs_setup'
+      ? 'settings:memory.degraded.needsSetupBody'
+      : botStatus.state === 'disabled'
+        ? 'settings:memory.degraded.disabledBody'
+        : botStatus.state === 'missing'
+          ? 'settings:memory.degraded.missingBody'
+          : 'settings:memory.degraded.errorBody'
 
   return (
     <>
-      <ColumnSearch
-        value={query}
-        onChange={setQuery}
-        placeholder={t('memory.searchPlaceholder', { name: bot.name })}
-        clearLabel={t('memory.clearSearch')}
-      />
-
-      {proposals.length > 0 && (
-        <div className="kbp-grp-v">
-          <div className="kbp-grp-v__h" data-tone="fox">
-            <span>{t('memory.pendingGroup')}</span>
-            <em>{proposals.length}</em>
-          </div>
-          {proposals.map((proposal) => {
-            const from = chatName(proposal.sessionId) ?? t('memory.outside')
-            const desc = proposal.description
-              ? `${proposal.description} ${t('memory.proposalNote')}`
-              : t('memory.proposalFromNote', { from })
-            return (
-              <div key={`${proposal.sessionId}:${proposal.entryId}`} className="kbp-ask">
-                <span className="kbp-it__tile" aria-hidden>
-                  <Glyph icon={BubbleChatIcon} size={15} />
-                </span>
-                <div className="kbp-it__main">
-                  <span className="kbp-it__t" title={proposal.title}>
-                    {proposal.title}
-                  </span>
-                  <span className="kbp-it__d">{desc}</span>
-                  <div className="kbp-ask__acts">
-                    <button
-                      type="button"
-                      className="kbp-btn"
-                      data-variant="primary"
-                      disabled={busy === proposal.entryId}
-                      onClick={() => void decide(proposal, 'remember')}
-                    >
-                      {t('memory.remember')}
-                    </button>
-                    <button
-                      type="button"
-                      className="kbp-btn"
-                      data-variant="ghost"
-                      disabled={busy === proposal.entryId}
-                      onClick={() => void decide(proposal, 'skip')}
-                    >
-                      {t('memory.skip')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
+      {isExternal && (
+        <div className="kbp-mem-source">
+          <button
+            type="button"
+            className="kbp-mem-source__pill"
+            title={providerName}
+            onClick={openSourceTarget}
+          >
+            <span className="ks-dot" data-tone={backendDotTone(botStatus.state)} aria-hidden />
+            <span className="truncate">{providerName}</span>
+            <Glyph icon={ArrowUpRight01Icon} size={11} />
+          </button>
+          <button
+            type="button"
+            className="kbp-mem-source__link"
+            onClick={() => openHostSettingsRow(home, 'memory', null, 'providers')}
+          >
+            {t('memory.providerSettings')}
+          </button>
         </div>
       )}
 
-      {isEmpty ? (
-        <div className="kbp-empty-card">
-          <Glyph icon={Idea01Icon} size={18} className="kbp-empty-card__muted" />
-          <b>{t('memory.emptyTitle')}</b>
-          <span>{t('memory.empty')}</span>
-          <button
-            type="button"
-            className="kbp-btn mt-2"
-            data-variant="primary"
-            onClick={openCreateDoc}
-          >
-            <Glyph icon={Add01Icon} size={13} />
-            {t('memory.addFirst')}
-          </button>
-        </div>
-      ) : loaded ? (
-        <div className="kbp-grp-v">
-          <div className="kbp-grp-v__h">
-            <span>
-              {trimmedQuery
-                ? t('memory.matchCount', { count: shown.length })
-                : t('memory.savedGroup')}
-            </span>
-            {!trimmedQuery && <em>{sorted.length}</em>}
-            <button type="button" className="kbp-grp-v__link" onClick={openCreateDoc}>
-              <Glyph icon={Add01Icon} size={13} />
-              <span>{t('memory.add')}</span>
+      {isExternal && !isReady ? (
+        <div className="kbp-empty-card" role="status">
+          <Glyph
+            icon={botStatus.state === 'missing' ? PlugSocketIcon : Alert02Icon}
+            size={18}
+            className="kbp-empty-card__muted"
+          />
+          <b>{t(degradedTitleKey, { provider: providerName })}</b>
+          <span>{t(degradedBodyKey, { provider: providerName })}</span>
+          {botStatus.state === 'error' && botStatus.error && (
+            <span className="kbp-empty-card__detail">{botStatus.error}</span>
+          )}
+          <div className="kbp-empty-card__acts">
+            <button
+              type="button"
+              className="kbp-btn"
+              data-variant="primary"
+              onClick={() =>
+                botStatus.state === 'missing'
+                  ? openMemoryPluginsInMarketplace(home)
+                  : openMemoryBackendPlugin(botStatus.backendId, home, {
+                      setup: botStatus.state === 'needs_setup',
+                    })
+              }
+            >
+              {botStatus.state === 'missing'
+                ? t('settings:memory.providers.browsePlugins')
+                : t('settings:memory.degraded.openPluginSettings')}
+            </button>
+            <button
+              type="button"
+              className="kbp-btn"
+              data-variant="ghost"
+              disabled={resetting}
+              onClick={() => void switchBotLayerToBuiltin()}
+            >
+              {t('settings:memory.degraded.switchToBuiltin')}
             </button>
           </div>
+        </div>
+      ) : (
+        <>
+          <ColumnSearch
+            value={query}
+            onChange={setQuery}
+            placeholder={
+              hasSemantic
+                ? t('memory.semanticSearchPlaceholder', { name: bot.name })
+                : t('memory.searchPlaceholder', { name: bot.name })
+            }
+            clearLabel={t('memory.clearSearch')}
+            badge={hasSemantic ? t('settings:memory.search.semanticBadge') : undefined}
+          />
 
-          {entries.length > 0 && shown.length === 0 && trimmedQuery && (
-            <div className="kbp-none-v">
-              <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
-              <button
-                type="button"
-                className="kbp-btn"
-                data-variant="ghost"
-                onClick={() => setQuery('')}
-              >
-                {t('memory.clearSearch')}
-              </button>
+          {proposals.length > 0 && (
+            <div className="kbp-grp-v">
+              <div className="kbp-grp-v__h" data-tone="fox">
+                <span>{t('memory.pendingGroup')}</span>
+                <em>{proposals.length}</em>
+              </div>
+              {proposals.map((proposal) => {
+                const from = chatName(proposal.sessionId) ?? t('memory.outside')
+                const desc = proposal.description
+                  ? `${proposal.description} ${t('memory.proposalNote')}`
+                  : t('memory.proposalFromNote', { from })
+                return (
+                  <div key={`${proposal.sessionId}:${proposal.entryId}`} className="kbp-ask">
+                    <span className="kbp-it__tile" aria-hidden>
+                      <Glyph icon={BubbleChatIcon} size={15} />
+                    </span>
+                    <div className="kbp-it__main">
+                      <span className="kbp-it__t" title={proposal.title}>
+                        {proposal.title}
+                      </span>
+                      <span className="kbp-it__d">{desc}</span>
+                      <div className="kbp-ask__acts">
+                        <button
+                          type="button"
+                          className="kbp-btn"
+                          data-variant="primary"
+                          disabled={busy === proposal.entryId || !canWrite}
+                          onClick={() => void decide(proposal, 'remember')}
+                        >
+                          {t('memory.remember')}
+                        </button>
+                        <button
+                          type="button"
+                          className="kbp-btn"
+                          data-variant="ghost"
+                          disabled={busy === proposal.entryId}
+                          onClick={() => void decide(proposal, 'skip')}
+                        >
+                          {t('memory.skip')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           )}
 
-          {shown.map((entry) => {
-            const byUser = entry.source.agentId === null && entry.source.sessionId === null
-            const fromChat = entry.source.sessionId ? chatName(entry.source.sessionId) : null
-            const byAgent = entry.source.agentId !== null
-            let tile: ReactNode
-            let sourceText: string
-            if (byUser) {
-              tile = <Glyph icon={UserIcon} size={15} />
-              sourceText = t('memory.byYou')
-            } else if (fromChat) {
-              tile = <Glyph icon={BubbleChatIcon} size={15} />
-              sourceText = fromChat
-            } else if (byAgent && entry.source.agentId !== null) {
-              tile = <AgentMark agent={entry.source.agentId} size={15} hostId={home} />
-              sourceText = agentName(entry.source.agentId, home)
-            } else {
-              tile = <Glyph icon={BubbleChatIcon} size={15} />
-              sourceText = t('memory.outside')
-            }
-            const desc = entry.description || bodySnippet(entry.body)
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                className="kbp-it kbp-it--btn"
-                onClick={() => openEditDoc(entry.id)}
-              >
-                <span className="kbp-it__tile" aria-hidden>
-                  {tile}
+          {isEmpty ? (
+            <div className="kbp-empty-card">
+              <Glyph icon={Idea01Icon} size={18} className="kbp-empty-card__muted" />
+              <b>{t('memory.emptyTitle')}</b>
+              <span>{t('memory.empty')}</span>
+              {canWrite && (
+                <button
+                  type="button"
+                  className="kbp-btn mt-2"
+                  data-variant="primary"
+                  onClick={openCreateDoc}
+                >
+                  <Glyph icon={Add01Icon} size={13} />
+                  {t('memory.addFirst')}
+                </button>
+              )}
+            </div>
+          ) : loaded ? (
+            <div className="kbp-grp-v">
+              <div className="kbp-grp-v__h">
+                <span>
+                  {trimmedQuery
+                    ? t('memory.matchCount', {
+                        count: activeSearchResult?.total ?? shown.length,
+                      })
+                    : t('memory.savedGroup')}
                 </span>
-                <span className="kbp-it__main">
-                  <span className="kbp-it__t" title={entry.title}>
-                    {entry.title}
-                  </span>
-                  {desc && <span className="kbp-it__d kbp-clamp-2">{desc}</span>}
-                  <span className="kbp-it__m">
-                    <span className="truncate">{sourceText}</span>
-                    <span className="kbp-sep-dot">·</span>
-                    <span>{memoryListTime(entry.updatedAt, now, t)}</span>
-                  </span>
-                </span>
-              </button>
-            )
-          })}
-        </div>
-      ) : null}
+                {!trimmedQuery && <em>{totalCount}</em>}
+                {canWrite && (
+                  <button type="button" className="kbp-grp-v__link" onClick={openCreateDoc}>
+                    <Glyph icon={Add01Icon} size={13} />
+                    <span>{t('memory.add')}</span>
+                  </button>
+                )}
+              </div>
+
+              {activeSearchResult?.error && (
+                <div className="kbp-none-v">
+                  <p>{activeSearchResult.error}</p>
+                </div>
+              )}
+
+              {!searching && !activeSearchResult?.error && shown.length === 0 && trimmedQuery && (
+                <div className="kbp-none-v">
+                  <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
+                  <button
+                    type="button"
+                    className="kbp-btn"
+                    data-variant="ghost"
+                    onClick={() => setQuery('')}
+                  >
+                    {t('memory.clearSearch')}
+                  </button>
+                </div>
+              )}
+
+              {shown.map((entry) => {
+                const byUser = entry.source.agentId === null && entry.source.sessionId === null
+                const fromChat = entry.source.sessionId ? chatName(entry.source.sessionId) : null
+                const byAgent = entry.source.agentId !== null
+                let tile: ReactNode
+                let sourceText: string
+                if (byUser) {
+                  tile = <Glyph icon={UserIcon} size={15} />
+                  sourceText = t('memory.byYou')
+                } else if (fromChat) {
+                  tile = <Glyph icon={BubbleChatIcon} size={15} />
+                  sourceText = fromChat
+                } else if (byAgent && entry.source.agentId !== null) {
+                  tile = <AgentMark agent={entry.source.agentId} size={15} hostId={home} />
+                  sourceText = agentName(entry.source.agentId, home)
+                } else {
+                  tile = <Glyph icon={BubbleChatIcon} size={15} />
+                  sourceText = t('memory.outside')
+                }
+                const desc = entry.description || bodySnippet(entry.body)
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className="kbp-it kbp-it--btn"
+                    onClick={() => openEditDoc(entry.id)}
+                  >
+                    <span className="kbp-it__tile" aria-hidden>
+                      {tile}
+                    </span>
+                    <span className="kbp-it__main">
+                      <span className="kbp-it__t" title={entry.title}>
+                        {entry.title}
+                      </span>
+                      {desc && <span className="kbp-it__d kbp-clamp-2">{desc}</span>}
+                      <span className="kbp-it__m">
+                        <span className="truncate">{sourceText}</span>
+                        <span className="kbp-sep-dot">·</span>
+                        <span>{memoryListTime(entry.updatedAt, now, t)}</span>
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
+
+              {activeHasMore && (
+                <button
+                  type="button"
+                  className="kbp-mem-more"
+                  disabled={loadingMore}
+                  onClick={() => void handleLoadMore()}
+                >
+                  {t('settings:memory.loadMore')}
+                </button>
+              )}
+            </div>
+          ) : null}
+        </>
+      )}
     </>
   )
 }

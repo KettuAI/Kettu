@@ -9,6 +9,7 @@ import {
 import type { Item } from '@shared/thread-items'
 import { isArtifactWrite } from './entries/artifact-writes'
 import { isQuietSwarmTool } from './entries/agy-tools'
+import { isCompletedImageGenerationTool } from './entries/row-pictures'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
@@ -194,22 +195,50 @@ export function markdownHeight(markdown: string): number {
   return Math.max(LINE_PX, height + BLOCK_GAP_PX * Math.max(0, blocks - 1))
 }
 
+const EMPTY_PATHS: readonly string[] = []
+// By entry, which a change replaces, so diff paths and message heights scan each version once.
+const toolDiffPaths = new WeakMap<ThreadEntry, readonly string[]>()
+const agentHeights = new WeakMap<ThreadEntry, number>()
+
+function diffPathsOfTool(entry: ThreadEntry): readonly string[] {
+  let cached = toolDiffPaths.get(entry)
+  if (cached !== undefined) return cached
+  if (entry.kind !== 'tool') {
+    toolDiffPaths.set(entry, EMPTY_PATHS)
+    return EMPTY_PATHS
+  }
+  let paths: string[] | null = null
+  for (const content of toolContentItems(entry)) {
+    const path = diffPathOf(content)
+    if (path !== null) {
+      paths ??= []
+      if (!paths.includes(path)) paths.push(path)
+    }
+  }
+  cached = paths ?? EMPTY_PATHS
+  toolDiffPaths.set(entry, cached)
+  return cached
+}
+
 /** The changed files a reply's changes card lists. */
 function changedFiles(toolIds: string[], byId: Record<string, ThreadEntry>): number {
-  const paths = new Set<string>()
+  let singlePath: string | null = null
+  let paths: Set<string> | null = null
   for (const id of toolIds) {
     const entry = byId[id]
     if (entry?.kind !== 'tool') continue
-    for (const content of toolContentItems(entry)) {
-      const path = diffPathOf(content)
-      if (path !== null) paths.add(path)
+    for (const path of diffPathsOfTool(entry)) {
+      if (paths !== null) {
+        paths.add(path)
+      } else if (singlePath === null) {
+        singlePath = path
+      } else if (singlePath !== path) {
+        paths = new Set([singlePath, path])
+      }
     }
   }
-  return paths.size
+  return paths !== null ? paths.size : singlePath !== null ? 1 : 0
 }
-
-// By entry, which a change replaces, so the thread's renders scan each message once.
-const agentHeights = new WeakMap<ThreadEntry, number>()
 
 /**
  * The height an item is laid out at until it renders: from its content where that varies, an
@@ -218,8 +247,12 @@ const agentHeights = new WeakMap<ThreadEntry, number>()
  * scrolls back through items not rendered yet.
  */
 export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undefined): number {
-  if (item.type === 'run') return 28
-  if (item.type === 'turn_steps') return 32
+  if (item.type === 'run' || item.type === 'turn_steps') {
+    const base = item.type === 'run' ? 28 : 32
+    const hasGeneratedImages =
+      byId !== undefined && item.ids.some((id) => isCompletedImageGenerationTool(byId[id]))
+    return hasGeneratedImages ? base + 172 : base
+  }
   if (item.type === 'group' || item.type === 'status') return 24
   if (item.type === 'reply') {
     const files = byId ? changedFiles(item.toolIds, byId) : 0

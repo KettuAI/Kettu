@@ -54,7 +54,12 @@ import {
 } from '@renderer/stores/preview-chat'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { focusSession, showSending, useThreadsStore } from '@renderer/stores/threads'
+import {
+  focusSession,
+  showSending,
+  useLiveSessionViewer,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { useNoteSendAvailability, type NoteDisabledReason } from './file-note-send'
 import {
@@ -179,7 +184,8 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     return latestAgentSummary(threadState) ?? phaseLabel
   }, [running, threadState, phaseLabel])
 
-  // Ensure the session thread replica is loaded so recent messages and streaming stay live.
+  // Ensure the session thread replica is loaded and stays frame-eligible while visible.
+  useLiveSessionViewer(mode !== 'hidden' ? sessionId : null)
   useEffect(() => {
     if (!threadState) void focusSession(sessionId)
   }, [sessionId, threadState])

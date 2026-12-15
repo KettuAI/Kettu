@@ -17,6 +17,7 @@ import {
   canonicalBrowserUrl,
   canonicalExternalBrowserName,
   classifyExternalChromeError,
+  customViewportFor,
   desktopViewportFor,
   DRAFT_BROWSER_PREFIX,
   effectiveBrowserPanelEngine,
@@ -50,7 +51,6 @@ import {
   SIZE_LINE_ROOM,
   type BrowserBounds,
   type DetectedDesktopBrowser,
-  type PageSize,
 } from './browser'
 
 const frameOf = (width: number, height: number, x = 0, y = 0, radius = 8): BrowserBounds => ({
@@ -133,6 +133,75 @@ describe('desktopViewportFor', () => {
       mobile: false,
     })
   })
+
+  it('keeps logical width floor while adapting height to fill resized frames (#6252)', () => {
+    const narrowed = desktopViewportFor(frameOf(780, 880), 1440)
+    expect(narrowed).toEqual({
+      name: 'desktop',
+      width: 1440,
+      height: Math.round(880 / (780 / 1440)),
+      mobile: false,
+    })
+    const fittedNarrowed = fitPageViewport(frameOf(780, 880), narrowed, SIZE_LINE_ROOM)
+    expect(fittedNarrowed.showSizeLine).toBe(false)
+    expect(fittedNarrowed.bounds).toEqual(frameOf(780, 880))
+
+    const widened = desktopViewportFor(frameOf(1600, 900), 1280)
+    expect(widened).toEqual({
+      name: 'desktop',
+      width: 1600,
+      height: 900,
+      mobile: false,
+    })
+  })
+})
+
+describe('customViewportFor (#6252)', () => {
+  it('honors requested desktop width while expanding height to fill a tall side panel', () => {
+    const frame = frameOf(789, 880, 420, 64)
+    const viewport = customViewportFor(frame, { width: 1360, height: 860 })
+    expect(viewport).toEqual({
+      name: 'custom',
+      width: 1360,
+      height: Math.round(880 / (789 / 1360)),
+      mobile: false,
+    })
+
+    const fitted = fitPageViewport(frame, viewport, SIZE_LINE_ROOM)
+    expect(fitted.showSizeLine).toBe(false)
+    expect(fitted.bounds).toEqual(frame)
+    expect(fitted.scale).toBeCloseTo(789 / 1360, 6)
+  })
+
+  it('fills full height without scaling up when pane is wider than custom width', () => {
+    const frame = frameOf(1500, 900, 100, 40)
+    const viewport = customViewportFor(frame, { width: 1024, height: 768 })
+    expect(viewport).toEqual({
+      name: 'custom',
+      width: 1024,
+      height: 900,
+      mobile: false,
+    })
+    const fitted = fitPageViewport(frame, viewport, SIZE_LINE_ROOM)
+    expect(fitted.showSizeLine).toBe(false)
+    expect(fitted.scale).toBe(1)
+    expect(fitted.bounds).toEqual({
+      x: 100 + Math.floor((1500 - 1024) / 2),
+      y: 40,
+      width: 1024,
+      height: 900,
+      radius: 8,
+    })
+  })
+
+  it('falls back to requested dimensions for degenerate frames', () => {
+    expect(customViewportFor(frameOf(0, 800), { width: 1360, height: 860 })).toEqual({
+      name: 'custom',
+      width: 1360,
+      height: 860,
+      mobile: false,
+    })
+  })
 })
 
 describe('fitPageViewport', () => {
@@ -180,7 +249,7 @@ describe('fitPageViewport', () => {
     expect(widened.bounds.x).toBeGreaterThan(400)
   })
 
-  it('preserves centered framing and bottom size caption room for tablet, phone, and custom presets', () => {
+  it('preserves centered framing and bottom size caption room only for fixed mobile presets', () => {
     const frame = frameOf(780, 920, 100, 40)
 
     const tablet = fitPageViewport(frame, PAGE_SIZES.tablet, SIZE_LINE_ROOM)
@@ -200,12 +269,11 @@ describe('fitPageViewport', () => {
       radius: 8,
     })
 
-    const custom: PageSize = { name: 'custom', width: 1024, height: 768, mobile: false }
+    const custom = customViewportFor(frame, { width: 1360, height: 860 })
     const fittedCustom = fitPageViewport(frame, custom, SIZE_LINE_ROOM)
-    expect(fittedCustom.showSizeLine).toBe(true)
-    expect(fittedCustom.bounds.width).toBe(780)
-    expect(fittedCustom.bounds.height).toBe(Math.round(768 * (780 / 1024)))
-    expect(fittedCustom.scale).toBeCloseTo(780 / 1024, 6)
+    expect(fittedCustom.showSizeLine).toBe(false)
+    expect(fittedCustom.bounds).toEqual(frame)
+    expect(fittedCustom.scale).toBeCloseTo(780 / 1360, 6)
   })
 
   it('returns native unscaled full-frame bounds for null (Fill pane)', () => {
@@ -226,13 +294,13 @@ describe('fitViewport & page size helpers', () => {
     expect(bounds.height).toBe(844)
   })
 
-  it('distinguishes fixed-frame viewports from desktop and native fill', () => {
+  it('distinguishes fixed-frame mobile viewports from desktop, custom, and native fill', () => {
     expect(isFixedFrameViewport(null)).toBe(false)
     expect(isFixedFrameViewport(PAGE_SIZES.desktop)).toBe(false)
     expect(isFixedFrameViewport(PAGE_SIZES.tablet)).toBe(true)
     expect(isFixedFrameViewport(PAGE_SIZES.phone)).toBe(true)
-    expect(isFixedFrameViewport({ name: 'custom', width: 800, height: 600, mobile: false })).toBe(
-      true,
+    expect(isFixedFrameViewport({ name: 'custom', width: 1360, height: 860, mobile: false })).toBe(
+      false,
     )
   })
 

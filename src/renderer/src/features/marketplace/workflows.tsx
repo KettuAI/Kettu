@@ -1,20 +1,15 @@
-// Workflows in the Marketplace's directory: their rows, the workflow tab's three groups, their section on
-// Installed, and adding one from a GitHub file or a .yaml file. They come from the host's workflow
-// library, not the catalogs, but for the Community group's listings not added yet.
+// Workflows in the Marketplace's directory: their rows, risk-aware Update button, and adding one
+// from a GitHub file or a .yaml file.
 
-import { lazy, Suspense, useId, useState, type CSSProperties, type FormEvent } from 'react'
-import {
-  ArrowRight01Icon,
-  File02Icon,
-  MoreHorizontalIcon,
-  Upload04Icon,
-} from '@hugeicons/core-free-icons'
+import { useId, useState, type FormEvent } from 'react'
+import { File02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { stepName, type WireWorkflowEntry } from '@shared/workflow'
-import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
+import { toast } from '@renderer/components/ui/toast'
+import { SetButton } from '@renderer/features/settings/controls'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -24,37 +19,20 @@ import {
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
-import { itemKey, parentPath } from './model'
-import type { FolderChoice } from './published-hooks'
-
-const PublishFolderDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
-)
+import { itemKey } from './model'
 import {
   addCommunityWorkflow,
   addWorkflowFile,
-  retryWorkflows,
-  setWorkflowEnabled,
+  inspectCommunityWorkflowUpdate,
   showAdded,
   useWorkflowStanding,
-  useWorkflows,
+  type InspectedWorkflowUpdate,
 } from './workflow-actions'
-import {
-  InstalledCheck,
-  ItemRow,
-  KettuMark,
-  KindTag,
-  QuietNote,
-  SkeletonRows,
-  StepsCount,
-  StepsLine,
-} from './rows'
+import { InstalledCheck, ItemRow, KettuMark, KindTag, StepsCount, StepsLine } from './rows'
 import {
   flowGroups,
   githubRepo,
@@ -63,14 +41,13 @@ import {
   listingOrigin,
   waitsForYou,
   workflowDescription,
-  workflowMatches,
   workflowName,
   workflowState,
   type WorkflowState,
 } from './workflow-model'
 import { workflowSubject } from './tile-art'
-import { ItemTile } from './tiles'
 import { PluginByline } from './plugin-ui'
+import { WorkflowUpdateReviewDialog } from './update-dialogs'
 
 /**
  * Who a workflow comes from, after its name: a publisher of the Kettu Marketplace, with the Kettu
@@ -187,7 +164,11 @@ export function WorkflowRow({
   )
 }
 
-/** Update: the listing's newer version replaces the file, and waits for approval at once. */
+/**
+ * Risk-aware Update button for a community workflow: inspects incoming revision first without
+ * touching the installed file; low-risk revisions update & approve in one step, while high-risk
+ * changes (new tools, removed review gates, remote host changes) open the centered review dialog.
+ */
 export function WorkflowUpdateButton({
   entry,
   name,
@@ -198,7 +179,7 @@ export function WorkflowUpdateButton({
   entry: WireWorkflowEntry
   name: string
   tab: MarketplaceTab
-  size?: 'md'
+  size?: 'sm' | 'md'
   /** Named on the button, as a listing's page names it. */
   version?: string
 }) {
@@ -206,192 +187,65 @@ export function WorkflowUpdateButton({
   const scope = useHostScope()
   const listingId = listingOrigin(entry)?.listingId ?? ''
   const busy = useBusy(busyKey('community', listingId))
-  return (
-    <Button
-      size={size}
-      variant={size ? 'secondary' : 'primary'}
-      loading={busy}
-      aria-label={t('row.action', { action: t('workflow.update.button'), name })}
-      onClick={() =>
-        !busy && void addCommunityWorkflow(scope, { id: listingId, name }, { update: true, tab })
-      }
-    >
-      {busy
-        ? t('community.updating')
-        : version
-          ? t('community.update', { version })
-          : t('workflow.update.button')}
-    </Button>
-  )
-}
+  const knownRisk = scope.useMarketplaceStore((s) => s.workflowUpdateRisks[entry.id])
+  const [inspecting, setInspecting] = useState(false)
+  const [reviewing, setReviewing] = useState<InspectedWorkflowUpdate | null>(null)
 
-/** Installed › Workflows 管理行：支持就地启用/隐藏开关（#2853）与本地工作流发布入口。 */
-function InstalledWorkflowRow({
-  entry,
-  onPublish,
-}: {
-  entry: WireWorkflowEntry
-  onPublish: (choice: FolderChoice) => void
-}) {
-  const { t, i18n } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const locale = i18n.language
-  const name = workflowName(entry, locale)
-  const state = workflowState(entry)
-  const workflow = entry.workflow
-  const { update, takenDown } = useWorkflowStanding(entry)
-  const enabled = entry.enabled !== false
-  const [toggling, setToggling] = useState(false)
-  const open = () =>
-    openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' })
-  const canPublish =
-    !isWeb &&
-    Boolean(entry.file) &&
-    entry.origin?.kind !== 'community' &&
-    entry.origin?.kind !== 'plugin'
-
-  const standing = update
-    ? t('workflow.newVersion', { version: update })
-    : takenDown
-      ? t('community.takenDownLine')
-      : null
-  const desc = [standing, workflow ? workflowDescription(entry, locale) : rowLine(entry)]
-    .filter(Boolean)
-    .join(' · ')
-
-  const toggle = async (next: boolean) => {
-    setToggling(true)
+  const handleClick = async () => {
+    if (busy || inspecting || !listingId) return
+    setInspecting(true)
     try {
-      await setWorkflowEnabled(scope, entry.id, next)
+      const inspected = await inspectCommunityWorkflowUpdate(scope, entry)
+      if ('error' in inspected) {
+        toast(t('toast.updateFailed', { name, error: inspected.error }), undefined, {
+          tone: 'warning',
+        })
+        return
+      }
+      if (inspected.risk === 'review') {
+        setReviewing(inspected)
+        return
+      }
+      await addCommunityWorkflow(
+        scope,
+        { id: listingId, name },
+        { update: true, approve: true, stay: true, tab },
+      )
     } finally {
-      setToggling(false)
+      setInspecting(false)
     }
   }
 
-  return (
-    <div className="k-v2-mgmt-row" data-dim={!enabled ? '' : undefined}>
-      <ItemTile subject={workflowSubject(entry)} />
-      <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
-        <span className="k-v2-mgmt-row__top">
-          <span className="k-v2-mgmt-row__title">{name}</span>
-          {state !== 'ready' && <WorkflowStateBadge state={state} />}
-          {update && (
-            <span className="k-v2-tag" data-tone="attention">
-              {t('workflow.newVersion', { version: update })}
-            </span>
-          )}
-        </span>
-        <span className="k-v2-mgmt-row__facts">
-          <WorkflowByline entry={entry} />
-          {workflow && <StepsCount count={workflow.steps.length} />}
-          {!enabled && <span>{t('installed.off')}</span>}
-        </span>
-        {desc && <span className="k-v2-mgmt-row__desc">{desc}</span>}
-      </button>
-      <div className="k-v2-mgmt-end">
-        <div className="k-v2-slot-act">
-          {update && <WorkflowUpdateButton entry={entry} name={name} tab="installed" size="md" />}
-          {canPublish && (
-            <Dropdown
-              align="end"
-              items={[
-                {
-                  label: t('v2.publishHere'),
-                  icon: Upload04Icon,
-                  onSelect: () => onPublish({ path: parentPath(entry.file!), draftId: null }),
-                },
-              ]}
-              trigger={({ open: menuOpen, toggle: toggleMenu }) => (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={t('listing.more', { name })}
-                  aria-expanded={menuOpen}
-                  onClick={toggleMenu}
-                >
-                  <Icon icon={MoreHorizontalIcon} size={15} />
-                </Button>
-              )}
-            />
-          )}
-        </div>
-        <span className="k-v2-slot-switch">
-          <SettingSwitch
-            label={t('listing.switch', { name })}
-            checked={enabled}
-            disabled={toggling}
-            onChange={(next) => void toggle(next)}
-          />
-        </span>
-        <span className="k-v2-slot-chev">
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label={t('mcp.openNamed', { name })}
-            onClick={open}
-          >
-            <Icon icon={ArrowRight01Icon} size={15} />
-          </Button>
-        </span>
-      </div>
-    </div>
-  )
-}
+  const label =
+    busy || inspecting
+      ? t('community.updating')
+      : knownRisk === 'review'
+        ? t('mcp.review')
+        : version
+          ? t('community.update', { version })
+          : t('workflow.update.button')
 
-/** Installed's workflow section: every workflow the host keeps, with enable/hide switches (B-5). */
-export function InstalledWorkflows({ query, index }: { query: string; index: number }) {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const { entries, loaded, error } = useWorkflows()
-  const locale = currentLocale()
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
-  const shown = entries.filter((entry) => workflowMatches(entry, query, locale))
-  if (loaded && query.trim() && shown.length === 0) return null
   return (
-    <section className="ui-as-int-section ui-as-rise" style={{ '--i': index } as CSSProperties}>
-      <h2 className="ui-as-int-section__title">
-        {t('installed.workflows')}
-        {shown.length > 0 && <span className="k-mkt-count">{shown.length}</span>}
-      </h2>
-      {!loaded ? (
-        <SkeletonRows rows={2} />
-      ) : error && entries.length === 0 ? (
-        <QuietNote action={<RetryButton onRetry={() => retryWorkflows(scope)} />}>
-          {t('workflow.readFailed', { error })}
-        </QuietNote>
-      ) : entries.length === 0 ? (
-        <p className="k-mkt-section-note">{t('installed.noWorkflows')}</p>
-      ) : (
-        <div className="k-v2-mgmt-list">
-          {shown.map((entry) => (
-            <InstalledWorkflowRow key={entry.id} entry={entry} onPublish={setPublishChoice} />
-          ))}
-        </div>
+    <>
+      <Button
+        size={size}
+        variant={size ? 'secondary' : 'primary'}
+        loading={busy || inspecting}
+        aria-label={t('row.action', { action: label, name })}
+        onClick={() => void handleClick()}
+      >
+        {label}
+      </Button>
+      {reviewing && (
+        <WorkflowUpdateReviewDialog
+          inspected={reviewing}
+          open
+          onOpenChange={(open) => {
+            if (!open) setReviewing(null)
+          }}
+        />
       )}
-      {publishChoice !== null && (
-        <Suspense fallback={null}>
-          <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
-        </Suspense>
-      )}
-    </section>
-  )
-}
-
-function RetryButton({ onRetry }: { onRetry: () => Promise<void> }) {
-  const { t } = useTranslation('common')
-  const [busy, setBusy] = useState(false)
-  return (
-    <Button
-      size="md"
-      variant="ghost"
-      loading={busy}
-      onClick={() => {
-        setBusy(true)
-        void onRetry().finally(() => setBusy(false))
-      }}
-    >
-      {t('actions.retry')}
-    </Button>
+    </>
   )
 }
 

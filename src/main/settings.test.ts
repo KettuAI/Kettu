@@ -5351,3 +5351,91 @@ describe('notifications.botWork setting (#5503)', () => {
     }
   })
 })
+
+describe('mergeSettings structural sharing and changedSections detection', () => {
+  it('shares references for untouched sections while cloning modified sections', () => {
+    const base = mergeSettings(DEFAULT_SETTINGS, {
+      appearance: { theme: 'dark' },
+      notifications: { turnEnded: false },
+    })
+    const patched = mergeSettings(base, {
+      notifications: { botWork: true },
+    })
+
+    // Modified section gets a new reference without mutating base.
+    expect(patched.notifications).not.toBe(base.notifications)
+    expect(patched.notifications.botWork).toBe(true)
+    expect(base.notifications.botWork).toBe(false)
+
+    // Untouched sections keep exact structural reference equality.
+    expect(patched.general).toBe(base.general)
+    expect(patched.appearance).toBe(base.appearance)
+    expect(patched.proxy).toBe(base.proxy)
+    expect(patched.remote).toBe(base.remote)
+    expect(patched.cloud).toBe(base.cloud)
+    expect(patched.mcp).toBe(base.mcp)
+    expect(patched.agents).toBe(base.agents)
+    expect(patched.shortcuts).toBe(base.shortcuts)
+    expect(patched.terminal).toBe(base.terminal)
+
+    expect(changedSections(base, patched)).toEqual(new Set(['notifications']))
+  })
+
+  it('detects no changes on identical references or value-identical patches', () => {
+    expect(changedSections(DEFAULT_SETTINGS, DEFAULT_SETTINGS)).toEqual(new Set())
+
+    const noOp = mergeSettings(DEFAULT_SETTINGS, {
+      notifications: { turnEnded: DEFAULT_SETTINGS.notifications.turnEnded },
+    })
+    expect(changedSections(DEFAULT_SETTINGS, noOp)).toEqual(new Set())
+
+    const multi = mergeSettings(DEFAULT_SETTINGS, {
+      notifications: { botWork: !DEFAULT_SETTINGS.notifications.botWork },
+      terminal: { fontSize: DEFAULT_SETTINGS.terminal.fontSize === 14 ? 12 : 14 },
+    })
+    expect(changedSections(DEFAULT_SETTINGS, multi)).toEqual(new Set(['notifications', 'terminal']))
+    expect(multi.appearance).toBe(DEFAULT_SETTINGS.appearance)
+    expect(multi.general).toBe(DEFAULT_SETTINGS.general)
+  })
+})
+
+describe('updates.channel setting', () => {
+  it('defaults to stable, validates patches, and loads legacy settings without channel cleanly', async () => {
+    expect(DEFAULT_SETTINGS.updates.channel).toBe('stable')
+
+    const toBeta = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ updates: { channel: 'beta' } }),
+    )
+    expect(toBeta.updates.channel).toBe('beta')
+    expect(changedSections(DEFAULT_SETTINGS, toBeta)).toEqual(new Set(['updates']))
+
+    for (const bad of ['canary', 'nightly', '', null, 123]) {
+      expect(() => validateSettingsPatch({ updates: { channel: bad as never } })).toThrow(
+        /"updates\.channel"/,
+      )
+    }
+
+    const tempDir = await mkdtemp(join(tmpdir(), 'kettu-settings-channel-'))
+    try {
+      await writeFile(
+        join(tempDir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          updates: { automatic: 'notify', source: 'auto' },
+        }),
+        'utf8',
+      )
+      const store = await SettingsStore.load(tempDir)
+      expect(store.get().updates.channel).toBe('stable')
+
+      store.update({ updates: { channel: 'beta' } })
+      await store.flush()
+
+      const reloaded = await SettingsStore.load(tempDir)
+      expect(reloaded.get().updates.channel).toBe('beta')
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+})

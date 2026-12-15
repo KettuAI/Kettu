@@ -19,6 +19,67 @@ export interface ViewerParts {
   viewers: Record<string, { files: string[]; languages: Record<string, string[]> }>
 }
 
+export interface EntryBackReference {
+  chunk: string
+  target: string
+  kind: 'static' | 'dynamic'
+}
+
+export interface ForbiddenViewerModule {
+  chunk: string
+  moduleId: string
+}
+
+// Renderer app-host modules that assume Electron/web-client preload globals (e.g. `window.kettu`)
+// or bundle the full desktop store/i18n graph. Standalone published viewers must never pull them in.
+const FORBIDDEN_VIEWER_MODULE_RE =
+  /(?:^|\/)src\/renderer\/src\/(?:stores\/|lib\/(?:platform|i18n|host)\.ts$)/
+
+/**
+ * Finds any emitted chunk that statically or dynamically imports a viewer entry chunk
+ * (`document.js`, `slides.js`, `sheet.js`). Entry chunks must remain roots of the module graph so
+ * lazily loaded chunks never form circular back-references into them.
+ */
+export function findEntryBackReferences(
+  chunks: ReadonlyMap<
+    string,
+    Pick<Rolldown.OutputChunk, 'fileName' | 'isEntry' | 'imports' | 'dynamicImports'>
+  >,
+): EntryBackReference[] {
+  const entries = new Set<string>()
+  for (const chunk of chunks.values()) {
+    if (chunk.isEntry) entries.add(chunk.fileName)
+  }
+  const refs: EntryBackReference[] = []
+  for (const chunk of chunks.values()) {
+    for (const target of chunk.imports) {
+      if (entries.has(target)) refs.push({ chunk: chunk.fileName, target, kind: 'static' })
+    }
+    for (const target of chunk.dynamicImports) {
+      if (entries.has(target)) refs.push({ chunk: chunk.fileName, target, kind: 'dynamic' })
+    }
+  }
+  return refs.sort((a, b) => a.chunk.localeCompare(b.chunk) || a.target.localeCompare(b.target))
+}
+
+/** Finds renderer host-bridge or app-store modules accidentally bundled into a standalone viewer. */
+export function findForbiddenViewerModules(
+  chunks: ReadonlyMap<string, Pick<Rolldown.OutputChunk, 'fileName' | 'moduleIds'>>,
+): ForbiddenViewerModule[] {
+  const found: ForbiddenViewerModule[] = []
+  for (const chunk of chunks.values()) {
+    for (const id of chunk.moduleIds) {
+      const normalized = id.replaceAll('\\', '/')
+      if (FORBIDDEN_VIEWER_MODULE_RE.test(normalized)) {
+        found.push({ chunk: chunk.fileName, moduleId: normalized })
+      }
+    }
+  }
+  return found.sort(
+    (a, b) => a.chunk.localeCompare(b.chunk) || a.moduleId.localeCompare(b.moduleId),
+  )
+}
+
 export function viewerParts(): Plugin {
   return {
     name: 'kettu:viewer-parts',
@@ -29,6 +90,20 @@ export function viewerParts(): Plugin {
       for (const item of Object.values(bundle)) {
         if (item.type === 'chunk') chunks.set(item.fileName, item)
         else if (item.fileName.endsWith('.css')) styles.set(item.fileName, String(item.source))
+      }
+      const backRefs = findEntryBackReferences(chunks)
+      if (backRefs.length > 0) {
+        const lines = backRefs.map((ref) => `  ${ref.chunk} -(${ref.kind})-> ${ref.target}`)
+        this.error(
+          `Viewer chunks must not import viewer entry files (prevents circular chunk back-references):\n${lines.join('\n')}`,
+        )
+      }
+      const forbidden = findForbiddenViewerModules(chunks)
+      if (forbidden.length > 0) {
+        const lines = forbidden.map((hit) => `  ${hit.chunk}: ${hit.moduleId}`)
+        this.error(
+          `Standalone viewer bundle pulled in renderer app-host modules (breaks published pages without window.kettu):\n${lines.join('\n')}`,
+        )
       }
       /** Whether every module of the chunk is one of `pattern`'s. */
       const only = (file: string, pattern: RegExp): boolean => {

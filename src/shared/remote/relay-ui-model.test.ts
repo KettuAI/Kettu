@@ -10,6 +10,7 @@ import {
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
   isHostOnCommunityRelay,
+  isOfficialRelayEntitled,
   moveRelaySlotByDelta,
   moveRelaySlotByIndex,
   moveRelaySlotToTop,
@@ -178,6 +179,71 @@ describe('relay-ui-model: host chain & route preview', () => {
     expect(localEntries[1]?.lockedReason).toBe('local')
     expect(localEntries[2]?.lockedReason).toBeNull()
     expect(localEntries[2]?.rank).toBe(1)
+  })
+
+  it('does not falsely lock official relay while accountRelayGroups is unhydrated, empty, or null', () => {
+    expect(isOfficialRelayEntitled(undefined)).toBe(true)
+    expect(isOfficialRelayEntitled(null)).toBe(true)
+    expect(isOfficialRelayEntitled([])).toBe(true)
+    expect(isOfficialRelayEntitled(['official'])).toBe(true)
+    expect(isOfficialRelayEntitled(['official', 'community'])).toBe(true)
+    expect(isOfficialRelayEntitled(['community'])).toBe(false)
+
+    for (const accountRelayGroups of [undefined, null, []] as const) {
+      const entries = buildRelayChainEntries({
+        relayOrder: ['official', 'community'],
+        relayMode: 'priority',
+        officialRelay: true,
+        communityRelay: true,
+        ownRelays: [],
+        cloudOff: false,
+        signedIn: true,
+        accountRelayGroups,
+      })
+      expect(entries[0]?.lockedReason).toBeNull()
+      expect(entries[0]?.enabled).toBe(true)
+      expect(entries[0]?.rank).toBe(1)
+    }
+
+    // Signed-out state still locks both cloud pools even when accountRelayGroups is omitted.
+    const signedOutEntries = buildRelayChainEntries({
+      relayOrder: ['official', 'community'],
+      relayMode: 'priority',
+      officialRelay: true,
+      communityRelay: true,
+      ownRelays: [],
+      cloudOff: false,
+      signedIn: false,
+      accountRelayGroups: undefined,
+    })
+    expect(signedOutEntries[0]?.lockedReason).toBe('signed_out')
+    expect(signedOutEntries[1]?.lockedReason).toBe('signed_out')
+
+    // An already-active official relay connection stays unlocked even if stale groups say community.
+    const activeOfficialEntries = buildRelayChainEntries({
+      relayOrder: ['official', 'community'],
+      relayMode: 'priority',
+      officialRelay: true,
+      communityRelay: true,
+      ownRelays: [],
+      cloudOff: false,
+      signedIn: true,
+      accountRelayGroups: ['community'],
+      relayReport: {
+        state: 'on',
+        relays: [
+          {
+            id: 'hk-pro',
+            url: PRO_HK,
+            group: 'official',
+            connection: { state: 'connected' },
+            rtt: 18,
+          },
+        ],
+      },
+    })
+    expect(activeOfficialEntries[0]?.lockedReason).toBeNull()
+    expect(activeOfficialEntries[0]?.enabled).toBe(true)
   })
 
   it('reorders slots safely by index, delta, and move-to-top', () => {

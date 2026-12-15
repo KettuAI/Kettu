@@ -1,7 +1,7 @@
-// Lossless YAML AST engine for Kettu `format: 1` workflows.
+// Lossless YAML AST engine for Kettu workflows (`format: 2` and backward-compatible `format: 1`).
 // Every visual edit patches only the targeted YAML AST node via `yaml`'s `parseDocument`,
-// preserving comments, key order, `locales`, `when`, `tools`, `role`, parallel `to: [...]` arrays,
-// multi-outcomes, per-outcome `limit`, and cross-host `host`/`project` declarations.
+// preserving comments, key order, `locales`, `when`, `limits`, `options` (`tools`, `role`,
+// `review_of`, `host`, `project`, `model_hint`), `input`, parallel routing, and multi-branches.
 
 import {
   Document,
@@ -20,26 +20,40 @@ import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
   MAX_SEND_BACK_LIMIT,
+  MAX_STEP_INPUT_CHOICES,
   MAX_TOOLS,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   STEP_HINT_CHARS,
   STEP_HOST_CHARS,
+  STEP_INPUT_CHOICE_CHARS,
+  STEP_INPUT_PLACEHOLDER_CHARS,
+  STEP_MODES,
+  STEP_OUTPUTS,
+  STEP_PREFIX_CHARS,
   STEP_PROJECT_CHARS,
   STEP_PROMPT_CHARS,
   WORKFLOW_DESCRIPTION_CHARS,
   WORKFLOW_FILE_BYTES,
-  WORKFLOW_FORMAT,
+  WORKFLOW_FORMAT_V1,
+  WORKFLOW_FORMAT_V2,
   WORKFLOW_NAME_CHARS,
+  WORKFLOW_SHORT_NAME_CHARS,
   isBackArrow,
   isLocalHostAlias,
   stepIndex,
+  stepModeOf,
+  stepOutputOf,
   type HandIn,
   type StepBy,
+  type StepInputConfig,
+  type StepMode,
+  type StepOutput,
   type StepTools,
   type TaskEnd,
   type Workflow,
+  type WorkflowFormat,
   type WorkflowLocale,
   type WorkflowOutcome,
   type WorkflowProblem,
@@ -82,11 +96,19 @@ export interface WorkflowAstOutcome {
 export interface WorkflowAstStep {
   id: string
   name: string
+  /** Optional custom node title prefix (v2 `prefix`); empty string means auto-numbered. */
+  prefix: string
+  /** Canonical v2 step mode (`auto` | `input` | `collab` | `review`). */
+  mode: StepMode
+  /** Canonical v2 output kind (`note` | `document`). */
+  output: StepOutput
+  /** Optional input widget settings for `mode: 'input'` steps. */
+  input: StepInputConfig | null
   prompt: string
   by: StepBy
   handIn: HandIn
   youReview: boolean
-  /** 可选：该步骤是否支持与用户进行多轮自由对话（默认 false）。 */
+  /** Optional: whether this step supports multi-turn user collaboration (default false). */
   interactive?: boolean
   hint: string
   reviewOf: string[]
@@ -99,6 +121,7 @@ export interface WorkflowAstStep {
 
 export interface WorkflowAstMetaPatch {
   name?: string
+  shortName?: string
   description?: string
   when?: string
   sendBackLimit?: number
@@ -109,6 +132,7 @@ export interface WorkflowAstMetaPatch {
 export interface WorkflowAstView {
   format: number | null
   name: string
+  shortName: string
   description: string
   when: string
   sendBackLimit: number
@@ -129,40 +153,41 @@ export interface WorkflowAstInspection {
 }
 
 export function defaultWorkflowYaml(): string {
-  return `format: 1
+  return `format: 2
 name: Feature Delivery Flow
+short_name: Feature
 description: Plan the interface, implement and verify, then review before shipping.
 steps:
   - id: plan
     name: Design & Contract
-    hand_in: document
-    you_review: true
-    hint: Architecture and scope decisions; prefer a strong reasoning model.
+    mode: review
+    output: document
     prompt: |
       Analyze the codebase and write a concise implementation plan document.
-    outcomes:
-      - name: Done
-        to: implement
+    next: implement
+    options:
+      model_hint: Architecture and scope decisions; prefer a strong reasoning model.
   - id: implement
     name: Implement & Test
-    hint: Standard implementation and verification; a balanced model works well.
+    mode: auto
     prompt: |
       Implement the approved plan cleanly and run unit/type checks.
-    outcomes:
-      - name: Done
-        to: review
+    next: review
+    options:
+      model_hint: Standard implementation and verification; a balanced model works well.
   - id: review
     name: Cross Code Review
-    hand_in: outcome
-    review_of: [implement]
-    hint: Cross-check with a different model or agent than the implementer.
+    mode: auto
     prompt: |
       Review the diff for regressions, edge cases and tests; send back if issues remain.
-    outcomes:
-      - name: Done
+    branches:
+      - label: Done
         end: done
-      - name: Needs changes
+      - label: Needs changes
         to: implement
+    options:
+      review_of: [implement]
+      model_hint: Cross-check with a different model or agent than the implementer.
 `
 }
 
@@ -307,17 +332,45 @@ function replaceStepIdInScalarOrSeq(pair: Pair | undefined, oldId: string, newId
   }
 }
 
+function isV2Root(root: YAMLMap): boolean {
+  const fmt = pairOf(root, 'format')
+  return Boolean(fmt && isScalar(fmt.value) && fmt.value.value === WORKFLOW_FORMAT_V2)
+}
+
+function getOrCreateChildMap(parent: YAMLMap, key: string): YAMLMap {
+  const existing = pairOf(parent, key)
+  if (existing && isMap(existing.value)) return existing.value
+  const map = new YAMLMap()
+  if (existing) existing.value = map
+  else parent.items.push(new Pair(new Scalar(key), map))
+  return map
+}
+
+function pruneEmptyChildMap(parent: YAMLMap, key: string): void {
+  const existing = pairOf(parent, key)
+  if (existing && isMap(existing.value) && existing.value.items.length === 0) {
+    deleteKey(parent, key)
+  }
+}
+
 function renameStepReferences(root: YAMLMap, oldId: string, newId: string): void {
   const seq = getStepsSeq(root)
   if (seq) {
     for (const item of seq.items) {
       if (!isMap(item)) continue
       replaceStepIdInScalarOrSeq(pairOf(item, 'review_of'), oldId, newId)
-      const outcomesPair = pairOf(item, 'outcomes')
-      if (outcomesPair && isSeq(outcomesPair.value)) {
-        for (const out of outcomesPair.value.items) {
-          if (!isMap(out)) continue
-          replaceStepIdInScalarOrSeq(pairOf(out, 'to'), oldId, newId)
+      const optionsPair = pairOf(item, 'options')
+      if (optionsPair && isMap(optionsPair.value)) {
+        replaceStepIdInScalarOrSeq(pairOf(optionsPair.value, 'review_of'), oldId, newId)
+      }
+      replaceStepIdInScalarOrSeq(pairOf(item, 'next'), oldId, newId)
+      for (const routingKey of ['outcomes', 'branches'] as const) {
+        const listPair = pairOf(item, routingKey)
+        if (listPair && isSeq(listPair.value)) {
+          for (const out of listPair.value.items) {
+            if (!isMap(out)) continue
+            replaceStepIdInScalarOrSeq(pairOf(out, 'to'), oldId, newId)
+          }
         }
       }
     }
@@ -326,7 +379,7 @@ function renameStepReferences(root: YAMLMap, oldId: string, newId: string): void
   if (localesPair && isMap(localesPair.value)) {
     for (const langPair of localesPair.value.items) {
       if (!isMap(langPair.value)) continue
-      for (const section of ['steps', 'outcomes'] as const) {
+      for (const section of ['steps', 'prefixes', 'outcomes', 'branches'] as const) {
         const secPair = pairOf(langPair.value, section)
         if (!secPair || !isMap(secPair.value)) continue
         const target = pairOf(secPair.value, oldId)
@@ -338,9 +391,15 @@ function renameStepReferences(root: YAMLMap, oldId: string, newId: string): void
   }
 }
 
-function buildOutcomeMap(outcome: WorkflowAstOutcome, existing?: YAMLMap): YAMLMap {
+function buildOutcomeMap(
+  outcome: WorkflowAstOutcome,
+  existing?: YAMLMap,
+  labelKey: 'name' | 'label' = 'name',
+): YAMLMap {
   const map = existing ?? new YAMLMap()
-  setScalar(map, 'name', outcome.name)
+  if (labelKey === 'label') deleteKey(map, 'name')
+  else deleteKey(map, 'label')
+  setScalar(map, labelKey, outcome.name)
   if (outcome.end) {
     deleteKey(map, 'to')
     deleteKey(map, 'limit')
@@ -364,7 +423,105 @@ function buildOutcomeMap(outcome: WorkflowAstOutcome, existing?: YAMLMap): YAMLM
   return map
 }
 
-function buildStepMap(step: WorkflowAstStep): YAMLMap {
+function writeV2Routing(map: YAMLMap, outcomes: readonly WorkflowAstOutcome[]): void {
+  deleteKey(map, 'outcomes')
+  const single = outcomes.length === 1 ? outcomes[0]! : null
+  const canUseNext =
+    single !== null &&
+    single.limit === null &&
+    (single.end !== null || single.to.length > 0) &&
+    (!single.name.trim() || single.name.trim().toLowerCase() === 'done')
+  if (canUseNext && single) {
+    deleteKey(map, 'branches')
+    if (single.end) {
+      setScalar(map, 'next', single.end)
+    } else if (single.to.length === 1) {
+      setScalar(map, 'next', single.to[0]!)
+    } else {
+      setStringList(map, 'next', single.to, { flow: true })
+    }
+    return
+  }
+  deleteKey(map, 'next')
+  const existingPair = pairOf(map, 'branches')
+  const oldItems =
+    existingPair && isSeq(existingPair.value)
+      ? existingPair.value.items.filter((item): item is YAMLMap => isMap(item))
+      : []
+  const nextSeq = new YAMLSeq()
+  if (existingPair && isSeq(existingPair.value)) {
+    nextSeq.comment = existingPair.value.comment
+    nextSeq.commentBefore = existingPair.value.commentBefore
+  }
+  outcomes.forEach((outcome, i) => {
+    nextSeq.items.push(buildOutcomeMap(outcome, oldItems[i], 'label'))
+  })
+  if (existingPair) {
+    existingPair.value = nextSeq
+  } else {
+    map.items.push(new Pair(new Scalar('branches'), nextSeq))
+  }
+}
+
+function writeV2Input(map: YAMLMap, input: StepInputConfig | null): void {
+  if (!input) {
+    deleteKey(map, 'input')
+    return
+  }
+  const inputMap = getOrCreateChildMap(map, 'input')
+  if (input.placeholder?.trim()) setScalar(inputMap, 'placeholder', input.placeholder.trim())
+  else deleteKey(inputMap, 'placeholder')
+  if (input.allowAttachments !== undefined) {
+    setScalar(inputMap, 'allow_attachments', input.allowAttachments)
+  } else {
+    deleteKey(inputMap, 'allow_attachments')
+  }
+  if (input.required !== undefined) setScalar(inputMap, 'required', input.required)
+  else deleteKey(inputMap, 'required')
+  if (input.choices && input.choices.length > 0) {
+    setStringList(inputMap, 'choices', input.choices)
+  } else {
+    deleteKey(inputMap, 'choices')
+  }
+  pruneEmptyChildMap(map, 'input')
+}
+
+function buildStepMapV2(step: WorkflowAstStep): YAMLMap {
+  const map = new YAMLMap()
+  setScalar(map, 'id', step.id)
+  setScalar(map, 'name', step.name)
+  if (step.prefix.trim()) setScalar(map, 'prefix', step.prefix.trim())
+  if (step.mode !== 'auto') setScalar(map, 'mode', step.mode)
+  if (step.mode !== 'input' && step.output === 'document') setScalar(map, 'output', 'document')
+  setScalar(map, 'prompt', step.prompt)
+  if (step.mode === 'input' && step.input) {
+    writeV2Input(map, step.input)
+  }
+  writeV2Routing(map, step.outcomes)
+  if (step.mode !== 'input') {
+    const optMap = new YAMLMap()
+    if (step.reviewOf.length > 0) setStringList(optMap, 'review_of', step.reviewOf, { flow: true })
+    if (step.hint.trim()) setScalar(optMap, 'model_hint', step.hint.trim())
+    if (step.role.trim()) setScalar(optMap, 'role', step.role.trim())
+    if (step.tools.mcp.length > 0 || step.tools.skills.length > 0) {
+      const toolsMap = new YAMLMap()
+      if (step.tools.mcp.length > 0) setStringList(toolsMap, 'mcp', step.tools.mcp)
+      if (step.tools.skills.length > 0) setStringList(toolsMap, 'skills', step.tools.skills)
+      optMap.items.push(new Pair(new Scalar('tools'), toolsMap))
+    }
+    if (step.host.trim() && !isLocalHostAlias(step.host)) {
+      setScalar(optMap, 'host', step.host.trim())
+      if (step.project.trim()) setScalar(optMap, 'project', step.project.trim())
+    }
+    if (optMap.items.length > 0) {
+      map.items.push(new Pair(new Scalar('options'), optMap))
+    }
+  }
+  return map
+}
+
+function buildStepMap(step: WorkflowAstStep, v2 = false): YAMLMap {
+  if (v2) return buildStepMapV2(step)
   const map = new YAMLMap()
   setScalar(map, 'id', step.id)
   setScalar(map, 'name', step.name)
@@ -430,6 +587,7 @@ function readPlainLocales(value: unknown): Record<string, WorkflowLocale> {
     const rec = raw as Record<string, unknown>
     const loc: WorkflowLocale = {}
     if (typeof rec.name === 'string') loc.name = rec.name
+    if (typeof rec.short_name === 'string') loc.shortName = rec.short_name
     if (typeof rec.description === 'string') loc.description = rec.description
     if (typeof rec.when === 'string') loc.when = rec.when
     if (rec.steps && typeof rec.steps === 'object' && !Array.isArray(rec.steps)) {
@@ -439,21 +597,48 @@ function readPlainLocales(value: unknown): Record<string, WorkflowLocale> {
       }
       loc.steps = steps
     }
-    if (rec.outcomes && typeof rec.outcomes === 'object' && !Array.isArray(rec.outcomes)) {
-      const outcomes: Record<string, Record<string, string>> = {}
-      for (const [stepId, map] of Object.entries(rec.outcomes as Record<string, unknown>)) {
+    if (rec.prefixes && typeof rec.prefixes === 'object' && !Array.isArray(rec.prefixes)) {
+      const prefixes: Record<string, string> = {}
+      for (const [k, v] of Object.entries(rec.prefixes as Record<string, unknown>)) {
+        if (typeof v === 'string') prefixes[k] = v
+      }
+      loc.prefixes = prefixes
+    }
+    const mergedOutcomes: Record<string, Record<string, string>> = {}
+    for (const sourceKey of ['outcomes', 'branches'] as const) {
+      const rawMap = rec[sourceKey]
+      if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue
+      for (const [stepId, map] of Object.entries(rawMap as Record<string, unknown>)) {
         if (!map || typeof map !== 'object' || Array.isArray(map)) continue
-        const named: Record<string, string> = {}
+        const named: Record<string, string> = { ...(mergedOutcomes[stepId] ?? {}) }
         for (const [k, v] of Object.entries(map as Record<string, unknown>)) {
           if (typeof v === 'string') named[k] = v
         }
-        outcomes[stepId] = named
+        mergedOutcomes[stepId] = named
       }
-      loc.outcomes = outcomes
     }
+    if (Object.keys(mergedOutcomes).length > 0) loc.outcomes = mergedOutcomes
     out[code] = loc
   }
   return out
+}
+
+function readPlainInput(value: unknown): StepInputConfig | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const rec = value as Record<string, unknown>
+  const out: StepInputConfig = {}
+  if (typeof rec.placeholder === 'string' && rec.placeholder.trim()) {
+    out.placeholder = rec.placeholder.trim()
+  }
+  if (typeof rec.allow_attachments === 'boolean') out.allowAttachments = rec.allow_attachments
+  if (typeof rec.required === 'boolean') out.required = rec.required
+  if (Array.isArray(rec.choices)) {
+    const choices = rec.choices
+      .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      .map((v) => v.trim())
+    if (choices.length > 0) out.choices = [...new Set(choices)]
+  }
+  return Object.keys(out).length > 0 ? out : null
 }
 
 function reachableFrom(workflow: Workflow, startId: string): Set<string> {
@@ -483,13 +668,19 @@ function validateView(
     if (problems.length < 50) problems.push({ at, message })
   }
 
-  if (view.format !== WORKFLOW_FORMAT) {
-    add('format', `must be ${WORKFLOW_FORMAT}`)
+  const isV2 = view.format === WORKFLOW_FORMAT_V2
+  if (view.format !== WORKFLOW_FORMAT_V1 && view.format !== WORKFLOW_FORMAT_V2) {
+    add('format', 'must be 1 or 2')
   }
   if (!view.name.trim()) {
     add('name', 'is required')
   } else if (view.name.trim().length > WORKFLOW_NAME_CHARS) {
     add('name', `exceeds ${WORKFLOW_NAME_CHARS} characters`)
+  }
+  if (view.shortName.trim().length > WORKFLOW_SHORT_NAME_CHARS) {
+    add('short_name', `exceeds ${WORKFLOW_SHORT_NAME_CHARS} characters`)
+  } else if (view.shortName && /[\r\n\u2028\u2029]/u.test(view.shortName)) {
+    add('short_name', 'must be a single line')
   }
   if (view.description.trim().length > WORKFLOW_DESCRIPTION_CHARS) {
     add('description', `exceeds ${WORKFLOW_DESCRIPTION_CHARS} characters`)
@@ -502,9 +693,22 @@ function validateView(
     view.sendBackLimit < 1 ||
     view.sendBackLimit > MAX_SEND_BACK_LIMIT
   ) {
-    add('send_back_limit', `must be between 1 and ${MAX_SEND_BACK_LIMIT}`)
+    add(
+      isV2 ? 'limits.send_back' : 'send_back_limit',
+      `must be between 1 and ${MAX_SEND_BACK_LIMIT}`,
+    )
   }
-  const rawMaxRounds = Object.hasOwn(raw, 'max_rounds') ? raw.max_rounds : undefined
+  const rawLimits =
+    isV2 && raw.limits && typeof raw.limits === 'object' && !Array.isArray(raw.limits)
+      ? (raw.limits as Record<string, unknown>)
+      : null
+  const rawMaxRounds = isV2
+    ? rawLimits && Object.hasOwn(rawLimits, 'max_rounds')
+      ? rawLimits.max_rounds
+      : undefined
+    : Object.hasOwn(raw, 'max_rounds')
+      ? raw.max_rounds
+      : undefined
   if (rawMaxRounds !== undefined && rawMaxRounds !== null) {
     if (
       typeof rawMaxRounds !== 'number' ||
@@ -512,12 +716,16 @@ function validateView(
       rawMaxRounds < 1 ||
       rawMaxRounds > MAX_WORKFLOW_ROUNDS
     ) {
-      add('max_rounds', `must be between 1 and ${MAX_WORKFLOW_ROUNDS}`)
+      add(isV2 ? 'limits.max_rounds' : 'max_rounds', `must be between 1 and ${MAX_WORKFLOW_ROUNDS}`)
     }
   }
-  const rawMaxDuration = Object.hasOwn(raw, 'max_duration_minutes')
-    ? raw.max_duration_minutes
-    : undefined
+  const rawMaxDuration = isV2
+    ? rawLimits && Object.hasOwn(rawLimits, 'max_minutes')
+      ? rawLimits.max_minutes
+      : undefined
+    : Object.hasOwn(raw, 'max_duration_minutes')
+      ? raw.max_duration_minutes
+      : undefined
   if (rawMaxDuration !== undefined && rawMaxDuration !== null) {
     if (
       typeof rawMaxDuration !== 'number' ||
@@ -525,7 +733,10 @@ function validateView(
       rawMaxDuration < 1 ||
       rawMaxDuration > MAX_WORKFLOW_DURATION_MINUTES
     ) {
-      add('max_duration_minutes', `must be between 1 and ${MAX_WORKFLOW_DURATION_MINUTES}`)
+      add(
+        isV2 ? 'limits.max_minutes' : 'max_duration_minutes',
+        `must be between 1 and ${MAX_WORKFLOW_DURATION_MINUTES}`,
+      )
     }
   }
 
@@ -543,15 +754,36 @@ function validateView(
   view.steps.forEach((step, idx) => {
     const at = `steps[${idx}]`
     const rawStep = rawSteps[idx]
-    if (
-      rawStep &&
-      typeof rawStep === 'object' &&
-      !Array.isArray(rawStep) &&
-      Object.hasOwn(rawStep, 'interactive')
-    ) {
-      const rawInteractive = (rawStep as Record<string, unknown>).interactive
+    const rawStepObj =
+      rawStep && typeof rawStep === 'object' && !Array.isArray(rawStep)
+        ? (rawStep as Record<string, unknown>)
+        : null
+    if (!isV2 && rawStepObj && Object.hasOwn(rawStepObj, 'interactive')) {
+      const rawInteractive = rawStepObj.interactive
       if (rawInteractive !== undefined && typeof rawInteractive !== 'boolean') {
         add(`${at}.interactive`, 'must be true or false')
+      }
+    }
+    if (isV2 && rawStepObj) {
+      if (
+        rawStepObj.mode !== undefined &&
+        (typeof rawStepObj.mode !== 'string' ||
+          !(STEP_MODES as readonly string[]).includes(rawStepObj.mode))
+      ) {
+        add(`${at}.mode`, 'must be auto, input, collab or review')
+      }
+      if (
+        rawStepObj.output !== undefined &&
+        (typeof rawStepObj.output !== 'string' ||
+          !(STEP_OUTPUTS as readonly string[]).includes(rawStepObj.output))
+      ) {
+        add(`${at}.output`, 'must be note or document')
+      }
+      if (rawStepObj.next !== undefined && rawStepObj.branches !== undefined) {
+        add(at, 'cannot set both next and branches')
+      }
+      if (rawStepObj.input !== undefined && rawStepObj.input !== null && step.mode !== 'input') {
+        add(`${at}.input`, 'input is only allowed when mode is input')
       }
     }
     if (!step.id || step.id.length > STEP_ID_MAX || !STEP_ID_RE.test(step.id)) {
@@ -563,64 +795,105 @@ function validateView(
       validStepIds.add(step.id)
     }
     if (!step.name.trim()) add(`${at}.name`, 'is required')
+    if (step.prefix.trim().length > STEP_PREFIX_CHARS) {
+      add(`${at}.prefix`, `exceeds ${STEP_PREFIX_CHARS} characters`)
+    } else if (step.prefix && /[\r\n\u2028\u2029]/u.test(step.prefix)) {
+      add(`${at}.prefix`, 'must be a single line')
+    }
     if (!step.prompt.trim()) add(`${at}.prompt`, 'is required')
     else if (step.prompt.trim().length > STEP_PROMPT_CHARS) {
       add(`${at}.prompt`, `exceeds ${STEP_PROMPT_CHARS} characters`)
     }
+    if (step.input) {
+      if (step.input.placeholder && step.input.placeholder.length > STEP_INPUT_PLACEHOLDER_CHARS) {
+        add(`${at}.input.placeholder`, `exceeds ${STEP_INPUT_PLACEHOLDER_CHARS} characters`)
+      }
+      if (step.input.choices && step.input.choices.length > MAX_STEP_INPUT_CHOICES) {
+        add(`${at}.input.choices`, `cannot list more than ${MAX_STEP_INPUT_CHOICES} choices`)
+      }
+      step.input.choices?.forEach((c, ci) => {
+        if (!c.trim() || c.length > STEP_INPUT_CHOICE_CHARS) {
+          add(`${at}.input.choices[${ci}]`, `must be 1-${STEP_INPUT_CHOICE_CHARS} characters`)
+        }
+      })
+    }
     if (step.hint.trim().length > STEP_HINT_CHARS) {
-      add(`${at}.hint`, `exceeds ${STEP_HINT_CHARS} characters`)
+      add(isV2 ? `${at}.options.model_hint` : `${at}.hint`, `exceeds ${STEP_HINT_CHARS} characters`)
     }
     if (step.role && !TOOL_NAME_RE.test(step.role)) {
-      add(`${at}.role`, 'invalid role name')
+      add(isV2 ? `${at}.options.role` : `${at}.role`, 'invalid role name')
     }
     if (step.host && step.host.length > STEP_HOST_CHARS) {
-      add(`${at}.host`, `exceeds ${STEP_HOST_CHARS} characters`)
+      add(isV2 ? `${at}.options.host` : `${at}.host`, `exceeds ${STEP_HOST_CHARS} characters`)
     }
     if (step.project && step.project.length > STEP_PROJECT_CHARS) {
-      add(`${at}.project`, `exceeds ${STEP_PROJECT_CHARS} characters`)
+      add(
+        isV2 ? `${at}.options.project` : `${at}.project`,
+        `exceeds ${STEP_PROJECT_CHARS} characters`,
+      )
     }
     if (step.tools.mcp.length > MAX_TOOLS) {
-      add(`${at}.tools.mcp`, `cannot list more than ${MAX_TOOLS} MCP servers`)
+      add(
+        isV2 ? `${at}.options.tools.mcp` : `${at}.tools.mcp`,
+        `cannot list more than ${MAX_TOOLS} MCP servers`,
+      )
     }
     if (step.tools.skills.length > MAX_TOOLS) {
-      add(`${at}.tools.skills`, `cannot list more than ${MAX_TOOLS} skills`)
+      add(
+        isV2 ? `${at}.options.tools.skills` : `${at}.tools.skills`,
+        `cannot list more than ${MAX_TOOLS} skills`,
+      )
     }
 
     if (step.by === 'you') {
-      if (step.handIn !== 'outcome') add(`${at}.hand_in`, 'manual step must use hand_in: outcome')
+      if (!isV2 && step.handIn !== 'outcome') {
+        add(`${at}.hand_in`, 'manual step must use hand_in: outcome')
+      }
+      if (isV2 && step.output === 'document') {
+        add(`${at}.output`, 'input step cannot use output: document')
+      }
       if (step.youReview) add(`${at}.you_review`, 'manual step cannot also set you_review')
       if (step.interactive) add(`${at}.interactive`, 'manual step cannot set interactive')
-      if (step.hint.trim()) add(`${at}.hint`, 'manual step cannot set hint')
-      if (step.reviewOf.length > 0) add(`${at}.review_of`, 'manual step cannot set review_of')
-      if (step.tools.mcp.length + step.tools.skills.length > 0) {
-        add(`${at}.tools`, 'manual step cannot declare tools')
+      if (step.hint.trim())
+        add(isV2 ? `${at}.options.model_hint` : `${at}.hint`, 'manual step cannot set hint')
+      if (step.reviewOf.length > 0) {
+        add(
+          isV2 ? `${at}.options.review_of` : `${at}.review_of`,
+          'manual step cannot set review_of',
+        )
       }
-      if (step.role.trim()) add(`${at}.role`, 'manual step cannot set role')
+      if (step.tools.mcp.length + step.tools.skills.length > 0) {
+        add(isV2 ? `${at}.options.tools` : `${at}.tools`, 'manual step cannot declare tools')
+      }
+      if (step.role.trim())
+        add(isV2 ? `${at}.options.role` : `${at}.role`, 'manual step cannot set role')
       if (step.host.trim() || step.project.trim()) {
-        add(`${at}.host`, 'manual step cannot set remote host')
+        add(isV2 ? `${at}.options.host` : `${at}.host`, 'manual step cannot set remote host')
       }
     } else if (step.project.trim() && (!step.host.trim() || isLocalHostAlias(step.host))) {
-      add(`${at}.project`, 'project requires a remote host')
+      add(isV2 ? `${at}.options.project` : `${at}.project`, 'project requires a remote host')
     }
 
+    const outField = isV2 ? 'branches' : 'outcomes'
     if (step.outcomes.length === 0) {
-      add(`${at}.outcomes`, 'must have at least one outcome')
+      add(`${at}.${outField}`, isV2 ? 'needs next or branches' : 'must have at least one outcome')
     } else {
       if (step.outcomes.length > MAX_OUTCOMES) {
-        add(`${at}.outcomes`, `cannot have more than ${MAX_OUTCOMES} outcomes`)
+        add(`${at}.${outField}`, `cannot have more than ${MAX_OUTCOMES} ${outField}`)
       }
-      if (step.handIn === 'outcome' && step.outcomes.length < 2) {
+      if (!isV2 && step.handIn === 'outcome' && step.outcomes.length < 2) {
         add(`${at}.outcomes`, 'hand_in: outcome requires at least 2 outcomes')
       }
       const seenOutcomes = new Set<string>()
       step.outcomes.forEach((outcome, oi) => {
-        const oat = `${at}.outcomes[${oi}]`
-        if (!outcome.name.trim()) add(`${oat}.name`, 'is required')
+        const oat = `${at}.${outField}[${oi}]`
+        if (!outcome.name.trim()) add(`${oat}.${isV2 ? 'label' : 'name'}`, 'is required')
         else if (outcome.name.trim().length > OUTCOME_MAX) {
-          add(`${oat}.name`, `exceeds ${OUTCOME_MAX} characters`)
+          add(`${oat}.${isV2 ? 'label' : 'name'}`, `exceeds ${OUTCOME_MAX} characters`)
         } else {
           const lower = outcome.name.trim().toLowerCase()
-          if (seenOutcomes.has(lower)) add(oat, `duplicate outcome "${outcome.name}"`)
+          if (seenOutcomes.has(lower))
+            add(oat, `duplicate ${isV2 ? 'branch' : 'outcome'} "${outcome.name}"`)
           seenOutcomes.add(lower)
         }
         if (outcome.to.length === 0 && outcome.end === null) {
@@ -651,7 +924,11 @@ function validateView(
     uniqueSteps.push({
       id,
       name: step.name || id,
+      ...(step.prefix.trim() ? { prefix: step.prefix.trim() } : {}),
+      mode: step.mode,
+      output: step.output,
       prompt: step.prompt,
+      ...(step.mode === 'input' && step.input ? { input: structuredClone(step.input) } : {}),
       by: step.by,
       handIn: step.handIn,
       youReview: step.youReview,
@@ -673,11 +950,14 @@ function validateView(
     })
   }
 
+  const wfFormat: WorkflowFormat =
+    view.format === WORKFLOW_FORMAT_V2 ? WORKFLOW_FORMAT_V2 : WORKFLOW_FORMAT_V1
   const workflow: Workflow | null =
     uniqueSteps.length > 0
       ? {
-          format: WORKFLOW_FORMAT,
+          format: wfFormat,
           name: view.name || 'Untitled Workflow',
+          ...(view.shortName.trim() ? { shortName: view.shortName.trim() } : {}),
           description: view.description,
           ...(view.when ? { when: view.when } : {}),
           locales: readPlainLocales(raw.locales),
@@ -765,24 +1045,32 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
     return { view: null, syntaxError: 'YAML root must be a mapping' }
   }
 
-  const rawSteps = Array.isArray(plain.steps) ? plain.steps : []
-  const sendBackLimit =
-    typeof plain.send_back_limit === 'number' && Number.isInteger(plain.send_back_limit)
-      ? plain.send_back_limit
-      : DEFAULT_SEND_BACK_LIMIT
-  const maxRounds =
-    typeof plain.max_rounds === 'number' &&
-    Number.isInteger(plain.max_rounds) &&
-    plain.max_rounds >= 1 &&
-    plain.max_rounds <= MAX_WORKFLOW_ROUNDS
-      ? plain.max_rounds
+  const isV2 = plain.format === WORKFLOW_FORMAT_V2
+  const rawLimits =
+    isV2 && plain.limits && typeof plain.limits === 'object' && !Array.isArray(plain.limits)
+      ? (plain.limits as Record<string, unknown>)
       : null
+  const rawSteps = Array.isArray(plain.steps) ? plain.steps : []
+  const rawSendBack = isV2 ? rawLimits?.send_back : plain.send_back_limit
+  const sendBackLimit =
+    typeof rawSendBack === 'number' && Number.isInteger(rawSendBack)
+      ? rawSendBack
+      : DEFAULT_SEND_BACK_LIMIT
+  const rawMaxRoundsVal = isV2 ? rawLimits?.max_rounds : plain.max_rounds
+  const maxRounds =
+    typeof rawMaxRoundsVal === 'number' &&
+    Number.isInteger(rawMaxRoundsVal) &&
+    rawMaxRoundsVal >= 1 &&
+    rawMaxRoundsVal <= MAX_WORKFLOW_ROUNDS
+      ? rawMaxRoundsVal
+      : null
+  const rawMaxDurVal = isV2 ? rawLimits?.max_minutes : plain.max_duration_minutes
   const maxDurationMinutes =
-    typeof plain.max_duration_minutes === 'number' &&
-    Number.isInteger(plain.max_duration_minutes) &&
-    plain.max_duration_minutes >= 1 &&
-    plain.max_duration_minutes <= MAX_WORKFLOW_DURATION_MINUTES
-      ? plain.max_duration_minutes
+    typeof rawMaxDurVal === 'number' &&
+    Number.isInteger(rawMaxDurVal) &&
+    rawMaxDurVal >= 1 &&
+    rawMaxDurVal <= MAX_WORKFLOW_DURATION_MINUTES
+      ? rawMaxDurVal
       : null
 
   const steps: WorkflowAstStep[] = rawSteps.map((item, idx) => {
@@ -791,6 +1079,66 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
       unknown
     >
     const id = typeof obj.id === 'string' ? obj.id : `step-${idx + 1}`
+    if (isV2) {
+      const mode: StepMode =
+        typeof obj.mode === 'string' && (STEP_MODES as readonly string[]).includes(obj.mode)
+          ? (obj.mode as StepMode)
+          : 'auto'
+      const output: StepOutput =
+        typeof obj.output === 'string' && (STEP_OUTPUTS as readonly string[]).includes(obj.output)
+          ? (obj.output as StepOutput)
+          : 'note'
+      const opts =
+        obj.options && typeof obj.options === 'object' && !Array.isArray(obj.options)
+          ? (obj.options as Record<string, unknown>)
+          : {}
+      const outcomes: WorkflowAstOutcome[] = []
+      if (obj.next !== undefined && obj.next !== null) {
+        if (obj.next === 'done' || obj.next === 'dropped') {
+          outcomes.push({ name: 'Done', to: [], end: obj.next, limit: null })
+        } else {
+          outcomes.push({ name: 'Done', to: readStringArray(obj.next), end: null, limit: null })
+        }
+      } else if (Array.isArray(obj.branches)) {
+        for (const entry of obj.branches) {
+          const o = (
+            entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : {}
+          ) as Record<string, unknown>
+          const end: TaskEnd | null = o.end === 'done' || o.end === 'dropped' ? o.end : null
+          const limit = typeof o.limit === 'number' && Number.isInteger(o.limit) ? o.limit : null
+          outcomes.push({
+            name: typeof o.label === 'string' ? o.label : typeof o.name === 'string' ? o.name : '',
+            to: readStringArray(o.to),
+            end,
+            limit,
+          })
+        }
+      }
+      const by: StepBy = mode === 'input' ? 'you' : 'agent'
+      const handIn: HandIn =
+        output === 'document' ? 'document' : outcomes.length >= 2 ? 'outcome' : 'note'
+      return {
+        id,
+        name: typeof obj.name === 'string' ? obj.name : '',
+        prefix: typeof obj.prefix === 'string' ? obj.prefix : '',
+        mode,
+        output,
+        input: mode === 'input' ? readPlainInput(obj.input) : null,
+        prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
+        by,
+        handIn,
+        youReview: mode === 'review',
+        interactive: mode === 'collab',
+        hint: typeof opts.model_hint === 'string' ? opts.model_hint : '',
+        reviewOf: readStringArray(opts.review_of),
+        tools: readPlainTools(opts.tools),
+        role: typeof opts.role === 'string' ? opts.role : '',
+        host: typeof opts.host === 'string' && !isLocalHostAlias(opts.host) ? opts.host : '',
+        project: typeof opts.project === 'string' ? opts.project : '',
+        outcomes,
+      }
+    }
+
     const by: StepBy = obj.by === 'you' ? 'you' : 'agent'
     const rawHandIn = obj.hand_in
     const handIn: HandIn =
@@ -799,6 +1147,11 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
         : by === 'you'
           ? 'outcome'
           : 'note'
+    const youReview = obj.you_review === true
+    const interactive = obj.interactive === true
+    const mode: StepMode =
+      by === 'you' ? 'input' : youReview ? 'review' : interactive ? 'collab' : 'auto'
+    const output: StepOutput = handIn === 'document' ? 'document' : 'note'
     const rawOutcomes = Array.isArray(obj.outcomes) ? obj.outcomes : []
     const outcomes: WorkflowAstOutcome[] = rawOutcomes.map((entry) => {
       const o = (
@@ -816,11 +1169,15 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
     return {
       id,
       name: typeof obj.name === 'string' ? obj.name : '',
+      prefix: '',
+      mode,
+      output,
+      input: null,
       prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
       by,
       handIn,
-      youReview: obj.you_review === true,
-      interactive: obj.interactive === true,
+      youReview,
+      interactive,
       hint: typeof obj.hint === 'string' ? obj.hint : '',
       reviewOf: readStringArray(obj.review_of),
       tools: readPlainTools(obj.tools),
@@ -839,6 +1196,7 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
   const baseView = {
     format: typeof plain.format === 'number' ? plain.format : null,
     name: typeof plain.name === 'string' ? plain.name : '',
+    shortName: typeof plain.short_name === 'string' ? plain.short_name : '',
     description: typeof plain.description === 'string' ? plain.description : '',
     when: typeof plain.when === 'string' ? plain.when : '',
     sendBackLimit,
@@ -864,9 +1222,14 @@ export function patchWorkflowMeta(raw: string, patch: WorkflowAstMetaPatch): str
   const { doc } = parseDoc(raw)
   if (!doc || !isMap(doc.contents)) return raw
   const root = doc.contents
+  const v2 = isV2Root(root)
 
   if (patch.name !== undefined) {
     setScalar(root, 'name', patch.name)
+  }
+  if (patch.shortName !== undefined && v2) {
+    if (patch.shortName.trim() === '') deleteKey(root, 'short_name')
+    else setScalar(root, 'short_name', patch.shortName.replace(/[\r\n\u2028\u2029]+/gu, ' ').trim())
   }
   if (patch.description !== undefined) {
     if (patch.description.trim() === '') deleteKey(root, 'description')
@@ -876,6 +1239,52 @@ export function patchWorkflowMeta(raw: string, patch: WorkflowAstMetaPatch): str
     if (patch.when.trim() === '') deleteKey(root, 'when')
     else setScalar(root, 'when', patch.when.replace(/[\r\n\u2028\u2029]+/gu, ' ').trim())
   }
+  if (v2) {
+    if (
+      patch.sendBackLimit !== undefined ||
+      patch.maxRounds !== undefined ||
+      patch.maxDurationMinutes !== undefined
+    ) {
+      const limitsMap = getOrCreateChildMap(root, 'limits')
+      if (patch.sendBackLimit !== undefined) {
+        const clamped = Math.max(1, Math.min(MAX_SEND_BACK_LIMIT, Math.trunc(patch.sendBackLimit)))
+        if (clamped === DEFAULT_SEND_BACK_LIMIT) deleteKey(limitsMap, 'send_back')
+        else setScalar(limitsMap, 'send_back', clamped)
+      }
+      if (patch.maxRounds !== undefined) {
+        if (patch.maxRounds === null || !Number.isFinite(patch.maxRounds) || patch.maxRounds < 1) {
+          deleteKey(limitsMap, 'max_rounds')
+        } else {
+          setScalar(
+            limitsMap,
+            'max_rounds',
+            Math.max(1, Math.min(MAX_WORKFLOW_ROUNDS, Math.trunc(patch.maxRounds))),
+          )
+        }
+      }
+      if (patch.maxDurationMinutes !== undefined) {
+        if (
+          patch.maxDurationMinutes === null ||
+          !Number.isFinite(patch.maxDurationMinutes) ||
+          patch.maxDurationMinutes < 1
+        ) {
+          deleteKey(limitsMap, 'max_minutes')
+        } else {
+          setScalar(
+            limitsMap,
+            'max_minutes',
+            Math.max(
+              1,
+              Math.min(MAX_WORKFLOW_DURATION_MINUTES, Math.trunc(patch.maxDurationMinutes)),
+            ),
+          )
+        }
+      }
+      pruneEmptyChildMap(root, 'limits')
+    }
+    return doc.toString(STRINGIFY_OPTS)
+  }
+
   if (patch.sendBackLimit !== undefined) {
     const clamped = Math.max(1, Math.min(MAX_SEND_BACK_LIMIT, Math.trunc(patch.sendBackLimit)))
     if (clamped === DEFAULT_SEND_BACK_LIMIT && !pairOf(root, 'send_back_limit')) {
@@ -913,9 +1322,99 @@ export function patchWorkflowMeta(raw: string, patch: WorkflowAstMetaPatch): str
 }
 
 /**
+ * Reads a step's routing outcomes from either v2 (`next` / `branches`) or v1 (`outcomes`).
+ */
+function readStepOutcomesFromMap(stepMap: YAMLMap, v2: boolean): WorkflowAstOutcome[] {
+  if (v2) {
+    const nextPair = pairOf(stepMap, 'next')
+    if (nextPair) {
+      if (isScalar(nextPair.value)) {
+        const val = String(nextPair.value.value)
+        if (val === 'done' || val === 'dropped') {
+          return [{ name: 'Done', to: [], end: val, limit: null }]
+        }
+        return val.trim() ? [{ name: 'Done', to: [val.trim()], end: null, limit: null }] : []
+      }
+      if (isSeq(nextPair.value)) {
+        const to = nextPair.value.items
+          .filter((i): i is Scalar => isScalar(i) && typeof i.value === 'string')
+          .map((i) => String(i.value).trim())
+          .filter(Boolean)
+        return to.length > 0 ? [{ name: 'Done', to, end: null, limit: null }] : []
+      }
+    }
+    const brPair = pairOf(stepMap, 'branches')
+    if (brPair && isSeq(brPair.value)) {
+      return brPair.value.items
+        .filter((item): item is YAMLMap => isMap(item))
+        .map((m) => {
+          const labelPair = pairOf(m, 'label') ?? pairOf(m, 'name')
+          const limitPair = pairOf(m, 'limit')
+          const { to, end } = readOutcomeTargets(m)
+          const limit =
+            limitPair && isScalar(limitPair.value) && typeof limitPair.value.value === 'number'
+              ? limitPair.value.value
+              : null
+          return {
+            name: labelPair && isScalar(labelPair.value) ? String(labelPair.value.value) : '',
+            to,
+            end,
+            limit,
+          }
+        })
+    }
+    return []
+  }
+  return outcomeMapsOf(stepMap).map((m) => {
+    const namePair = pairOf(m, 'name')
+    const limitPair = pairOf(m, 'limit')
+    const { to, end } = readOutcomeTargets(m)
+    const limit =
+      limitPair && isScalar(limitPair.value) && typeof limitPair.value.value === 'number'
+        ? limitPair.value.value
+        : null
+    return {
+      name: namePair && isScalar(namePair.value) ? String(namePair.value.value) : '',
+      to,
+      end,
+      limit,
+    }
+  })
+}
+
+function writeStepOutcomesToMap(
+  stepMap: YAMLMap,
+  outcomes: readonly WorkflowAstOutcome[],
+  v2: boolean,
+): void {
+  if (v2) {
+    writeV2Routing(stepMap, outcomes)
+    return
+  }
+  const existingPair = pairOf(stepMap, 'outcomes')
+  const oldItems =
+    existingPair && isSeq(existingPair.value)
+      ? existingPair.value.items.filter((item): item is YAMLMap => isMap(item))
+      : []
+  const nextSeq = new YAMLSeq()
+  if (existingPair && isSeq(existingPair.value)) {
+    nextSeq.comment = existingPair.value.comment
+    nextSeq.commentBefore = existingPair.value.commentBefore
+  }
+  outcomes.forEach((outcome, i) => {
+    nextSeq.items.push(buildOutcomeMap(outcome, oldItems[i], 'name'))
+  })
+  if (existingPair) {
+    existingPair.value = nextSeq
+  } else {
+    stepMap.items.push(new Pair(new Scalar('outcomes'), nextSeq))
+  }
+}
+
+/**
  * Losslessly patches one step in the YAML AST, preserving untouched keys, comments, locales,
- * parallel `to: [...]` arrays, `tools`, `role`, and `host`/`project`.
- * Renaming `id` cascades through all `to`, `review_of`, and `locales` references.
+ * parallel targets, `options`/`tools`/`role`/`host`/`project`, `mode`/`output`/`prefix`/`input`.
+ * Renaming `id` cascades through all routing, `review_of`, and `locales` references.
  */
 export function patchWorkflowStep(
   raw: string,
@@ -928,6 +1427,7 @@ export function patchWorkflowStep(
   const found = stepMapById(root, stepId)
   if (!found) return raw
   const { map } = found
+  const v2 = isV2Root(root)
 
   if (patch.id !== undefined && patch.id !== stepId) {
     setScalar(map, 'id', patch.id)
@@ -938,12 +1438,141 @@ export function patchWorkflowStep(
   if (patch.name !== undefined) setScalar(map, 'name', patch.name)
   if (patch.prompt !== undefined) setScalar(map, 'prompt', patch.prompt)
 
+  if (v2) {
+    if (patch.prefix !== undefined) {
+      const clean = patch.prefix.replace(/[\r\n\u2028\u2029]+/gu, ' ').trim()
+      if (!clean) deleteKey(map, 'prefix')
+      else setScalar(map, 'prefix', clean)
+    }
+    const existingModeVal = pairOf(map, 'mode')?.value
+    const existingMode: StepMode =
+      isScalar(existingModeVal) &&
+      (STEP_MODES as readonly string[]).includes(String(existingModeVal.value))
+        ? (String(existingModeVal.value) as StepMode)
+        : 'auto'
+    const nextMode: StepMode =
+      patch.mode ??
+      (patch.by === 'you'
+        ? 'input'
+        : patch.youReview === true
+          ? 'review'
+          : patch.interactive === true
+            ? 'collab'
+            : patch.by === 'agent' && existingMode === 'input'
+              ? 'auto'
+              : patch.youReview === false && existingMode === 'review'
+                ? 'auto'
+                : patch.interactive === false && existingMode === 'collab'
+                  ? 'auto'
+                  : existingMode)
+
+    if (
+      patch.mode !== undefined ||
+      patch.by !== undefined ||
+      patch.youReview !== undefined ||
+      patch.interactive !== undefined
+    ) {
+      if (nextMode === 'auto') deleteKey(map, 'mode')
+      else setScalar(map, 'mode', nextMode)
+      if (nextMode === 'input') {
+        deleteKey(map, 'output')
+        deleteKey(map, 'options')
+      } else {
+        deleteKey(map, 'input')
+      }
+    }
+
+    if (nextMode !== 'input') {
+      const nextOutput: StepOutput | undefined =
+        patch.output ??
+        (patch.handIn === 'document' ? 'document' : patch.handIn ? 'note' : undefined)
+      if (nextOutput !== undefined) {
+        if (nextOutput === 'note') deleteKey(map, 'output')
+        else setScalar(map, 'output', 'document')
+      }
+    }
+
+    if (nextMode === 'input' && patch.input !== undefined) {
+      writeV2Input(map, patch.input)
+    }
+
+    if (
+      nextMode !== 'input' &&
+      (patch.hint !== undefined ||
+        patch.reviewOf !== undefined ||
+        patch.role !== undefined ||
+        patch.tools !== undefined ||
+        patch.host !== undefined ||
+        patch.project !== undefined)
+    ) {
+      const optMap = getOrCreateChildMap(map, 'options')
+      if (patch.hint !== undefined) {
+        if (patch.hint.trim() === '') deleteKey(optMap, 'model_hint')
+        else setScalar(optMap, 'model_hint', patch.hint)
+      }
+      if (patch.reviewOf !== undefined) {
+        setStringList(optMap, 'review_of', patch.reviewOf, { flow: true })
+      }
+      if (patch.role !== undefined) {
+        if (patch.role.trim() === '') deleteKey(optMap, 'role')
+        else setScalar(optMap, 'role', patch.role.trim())
+      }
+      if (patch.tools !== undefined) {
+        const mcp = [...new Set(patch.tools.mcp.map((s) => s.trim()).filter(Boolean))]
+        const skills = [...new Set(patch.tools.skills.map((s) => s.trim()).filter(Boolean))]
+        if (mcp.length === 0 && skills.length === 0) {
+          deleteKey(optMap, 'tools')
+        } else {
+          const toolsMap = getOrCreateChildMap(optMap, 'tools')
+          setStringList(toolsMap, 'mcp', mcp)
+          setStringList(toolsMap, 'skills', skills)
+        }
+      }
+      if (patch.host !== undefined) {
+        if (!patch.host.trim() || isLocalHostAlias(patch.host)) {
+          deleteKey(optMap, 'host')
+          deleteKey(optMap, 'project')
+        } else {
+          setScalar(optMap, 'host', patch.host.trim())
+        }
+      }
+      if (patch.project !== undefined) {
+        const hostPair = pairOf(optMap, 'host')
+        const hasRemoteHost =
+          hostPair &&
+          isScalar(hostPair.value) &&
+          !isLocalHostAlias(String(hostPair.value.value ?? ''))
+        if (!hasRemoteHost || patch.project.trim() === '') {
+          deleteKey(optMap, 'project')
+        } else {
+          setScalar(optMap, 'project', patch.project.trim())
+        }
+      }
+      pruneEmptyChildMap(map, 'options')
+    }
+
+    if (patch.outcomes !== undefined) {
+      writeV2Routing(map, patch.outcomes)
+    }
+
+    return doc.toString(STRINGIFY_OPTS)
+  }
+
   const existingByVal = pairOf(map, 'by')?.value
   const currentBy: StepBy =
-    patch.by ?? (isScalar(existingByVal) && existingByVal.value === 'you' ? 'you' : 'agent')
+    patch.by ??
+    (patch.mode === 'input'
+      ? 'you'
+      : patch.mode !== undefined
+        ? 'agent'
+        : isScalar(existingByVal) && existingByVal.value === 'you'
+          ? 'you'
+          : 'agent')
 
-  if (patch.by !== undefined) {
-    if (patch.by === 'you') {
+  const patchBy: StepBy | undefined =
+    patch.by ?? (patch.mode === 'input' ? 'you' : patch.mode !== undefined ? 'agent' : undefined)
+  if (patchBy !== undefined) {
+    if (patchBy === 'you') {
       setScalar(map, 'by', 'you')
       // Clean agent-only fields so the file stays valid when switched to manual decision.
       deleteKey(map, 'hand_in')
@@ -960,10 +1589,13 @@ export function patchWorkflowStep(
     }
   }
 
-  if (patch.handIn !== undefined) {
+  const patchHandIn: HandIn | undefined =
+    patch.handIn ??
+    (patch.output === 'document' ? 'document' : patch.output === 'note' ? 'note' : undefined)
+  if (patchHandIn !== undefined) {
     const defaultHand: HandIn = currentBy === 'you' ? 'outcome' : 'note'
-    if (patch.handIn === defaultHand) deleteKey(map, 'hand_in')
-    else setScalar(map, 'hand_in', patch.handIn)
+    if (patchHandIn === defaultHand) deleteKey(map, 'hand_in')
+    else setScalar(map, 'hand_in', patchHandIn)
   }
 
   // Ensure steps requiring >=2 outcomes (`by: you` or `hand_in: outcome`) automatically get a
@@ -972,11 +1604,11 @@ export function patchWorkflowStep(
   const effectiveHandIn: HandIn =
     currentBy === 'you'
       ? 'outcome'
-      : (patch.handIn ??
+      : (patchHandIn ??
         (isScalar(existingHandVal) ? (String(existingHandVal.value) as HandIn) : 'note'))
   if (
     patch.outcomes === undefined &&
-    (patch.by === 'you' || patch.handIn === 'outcome') &&
+    (patchBy === 'you' || patchHandIn === 'outcome') &&
     effectiveHandIn === 'outcome'
   ) {
     const outPair = pairOf(map, 'outcomes')
@@ -993,13 +1625,17 @@ export function patchWorkflowStep(
     }
   }
 
-  if (patch.youReview !== undefined && currentBy !== 'you') {
-    if (patch.youReview) setScalar(map, 'you_review', true)
+  const patchYouReview =
+    patch.youReview ?? (patch.mode !== undefined ? patch.mode === 'review' : undefined)
+  if (patchYouReview !== undefined && currentBy !== 'you') {
+    if (patchYouReview) setScalar(map, 'you_review', true)
     else deleteKey(map, 'you_review')
   }
 
-  if (patch.interactive !== undefined && currentBy !== 'you') {
-    if (patch.interactive) setScalar(map, 'interactive', true)
+  const patchInteractive =
+    patch.interactive ?? (patch.mode !== undefined ? patch.mode === 'collab' : undefined)
+  if (patchInteractive !== undefined && currentBy !== 'you') {
+    if (patchInteractive) setScalar(map, 'interactive', true)
     else deleteKey(map, 'interactive')
   }
 
@@ -1057,25 +1693,7 @@ export function patchWorkflowStep(
   }
 
   if (patch.outcomes !== undefined) {
-    const existingPair = pairOf(map, 'outcomes')
-    const oldItems =
-      existingPair && isSeq(existingPair.value)
-        ? existingPair.value.items.filter((item): item is YAMLMap => isMap(item))
-        : []
-    const nextSeq = new YAMLSeq()
-    if (existingPair && isSeq(existingPair.value)) {
-      nextSeq.comment = existingPair.value.comment
-      nextSeq.commentBefore = existingPair.value.commentBefore
-    }
-    patch.outcomes.forEach((outcome, i) => {
-      const reuse = oldItems[i]
-      nextSeq.items.push(buildOutcomeMap(outcome, reuse))
-    })
-    if (existingPair) {
-      existingPair.value = nextSeq
-    } else {
-      map.items.push(new Pair(new Scalar('outcomes'), nextSeq))
-    }
+    writeStepOutcomesToMap(map, patch.outcomes, false)
   }
 
   return doc.toString(STRINGIFY_OPTS)
@@ -1132,6 +1750,7 @@ export function addWorkflowStep(
   options: {
     afterStepId?: string | null
     by?: StepBy
+    mode?: StepMode
     name?: string
     prompt?: string
     hint?: string
@@ -1142,10 +1761,12 @@ export function addWorkflowStep(
   const root = doc.contents
   const seq = getStepsSeq(root)
   if (!seq) return { yaml: raw, stepId: '' }
+  const v2 = isV2Root(root)
 
   const ids = existingStepIds(root)
-  const by: StepBy = options.by ?? 'agent'
-  const newId = uniqueStepId(new Set(ids), by === 'you' ? 'decision' : 'step')
+  const mode: StepMode = options.mode ?? (options.by === 'you' ? 'input' : 'auto')
+  const by: StepBy = mode === 'input' ? 'you' : 'agent'
+  const newId = uniqueStepId(new Set(ids), mode === 'input' ? 'input' : 'step')
   const anchorIndex = options.afterStepId ? ids.indexOf(options.afterStepId) : ids.length - 1
   const insertAt = anchorIndex >= 0 ? anchorIndex + 1 : seq.items.length
   const anchorMap =
@@ -1156,39 +1777,35 @@ export function addWorkflowStep(
   let inheritedEnd: TaskEnd | null = 'done'
 
   if (anchorMap) {
-    const outcomesPair = pairOf(anchorMap, 'outcomes')
-    if (outcomesPair && isSeq(outcomesPair.value)) {
-      // Find first forward outcome (single target or end: done) to insert cleanly inline.
-      const candidate = outcomesPair.value.items.find((item): item is YAMLMap => {
-        if (!isMap(item)) return false
-        const { to, end } = readOutcomeTargets(item)
-        if (end === 'done') return true
-        if (to.length === 1) {
-          const targetIdx = ids.indexOf(to[0]!)
-          return targetIdx > anchorIndex
-        }
-        return false
-      })
-      if (candidate) {
-        const prev = readOutcomeTargets(candidate)
-        inheritedTo = prev.to
-        inheritedEnd = prev.end
-        deleteKey(candidate, 'end')
-        deleteKey(candidate, 'limit')
-        setScalar(candidate, 'to', newId)
+    const anchorOutcomes = readStepOutcomesFromMap(anchorMap, v2)
+    const candidateIdx = anchorOutcomes.findIndex((o) => {
+      if (o.end === 'done') return true
+      if (o.to.length === 1) return ids.indexOf(o.to[0]!) > anchorIndex
+      return false
+    })
+    if (candidateIdx >= 0) {
+      const prev = anchorOutcomes[candidateIdx]!
+      inheritedTo = [...prev.to]
+      inheritedEnd = prev.end
+      anchorOutcomes[candidateIdx] = {
+        ...prev,
+        to: [newId],
+        end: null,
+        limit: null,
       }
+      writeStepOutcomesToMap(anchorMap, anchorOutcomes, v2)
     }
   }
 
   const outcomes: WorkflowAstOutcome[] = [
     {
-      name: by === 'you' ? 'Approve' : 'Done',
+      name: !v2 && by === 'you' ? 'Approve' : 'Done',
       to: inheritedTo,
       end: inheritedTo.length > 0 ? null : (inheritedEnd ?? 'done'),
       limit: null,
     },
   ]
-  if (by === 'you') {
+  if (!v2 && by === 'you') {
     outcomes.push(
       anchorId
         ? { name: 'Revise', to: [anchorId], end: null, limit: null }
@@ -1198,16 +1815,28 @@ export function addWorkflowStep(
 
   const newStep: WorkflowAstStep = {
     id: newId,
-    name: options.name ?? (by === 'you' ? 'Manual decision' : `Step ${ids.length + 1}`),
+    name:
+      options.name ??
+      (mode === 'input'
+        ? 'User input'
+        : mode === 'collab'
+          ? 'Collaborate'
+          : mode === 'review'
+            ? 'Review'
+            : `Step ${ids.length + 1}`),
+    prefix: '',
+    mode,
+    output: mode === 'review' ? 'document' : 'note',
+    input: mode === 'input' ? { allowAttachments: true, required: true } : null,
     prompt:
       options.prompt ??
-      (by === 'you'
-        ? 'Review upstream outputs and decide whether to proceed or send back.'
+      (mode === 'input'
+        ? 'Provide details, files, or choices to continue.'
         : 'Complete this stage and report the verified result.'),
     by,
-    handIn: by === 'you' ? 'outcome' : 'note',
-    youReview: false,
-    interactive: false,
+    handIn: !v2 && by === 'you' ? 'outcome' : mode === 'review' ? 'document' : 'note',
+    youReview: mode === 'review',
+    interactive: mode === 'collab',
     hint: by === 'you' ? '' : (options.hint ?? ''),
     reviewOf: [],
     tools: { mcp: [], skills: [] },
@@ -1217,12 +1846,12 @@ export function addWorkflowStep(
     outcomes,
   }
 
-  seq.items.splice(insertAt, 0, buildStepMap(newStep))
+  seq.items.splice(insertAt, 0, buildStepMap(newStep, v2))
   return { yaml: doc.toString(STRINGIFY_OPTS), stepId: newId }
 }
 
 /**
- * Adds a true parallel branch (`to: [a, b]`) starting from `fromStepId` and automatically
+ * Adds a true parallel branch (`to: [a, b]` / `next: [a, b]`) starting from `fromStepId` and automatically
  * converges the new branch onto the same downstream step (or `end: done`).
  */
 export function addParallelSplit(
@@ -1234,6 +1863,7 @@ export function addParallelSplit(
   const root = doc.contents
   const seq = getStepsSeq(root)
   if (!seq) return { yaml: raw, stepId: '' }
+  const v2 = isV2Root(root)
 
   const ids = existingStepIds(root)
   const fromIdx = ids.indexOf(fromStepId)
@@ -1241,22 +1871,18 @@ export function addParallelSplit(
   const fromMap = seq.items[fromIdx]
   if (!isMap(fromMap)) return { yaml: raw, stepId: '' }
 
-  const outcomesPair = pairOf(fromMap, 'outcomes')
-  if (!outcomesPair || !isSeq(outcomesPair.value)) return { yaml: raw, stepId: '' }
-
-  const primary = outcomesPair.value.items.find((item): item is YAMLMap => {
-    if (!isMap(item)) return false
-    const { to, end } = readOutcomeTargets(item)
-    if (end === 'done') return true
-    return to.length > 0 && to.every((t) => ids.indexOf(t) > fromIdx)
+  const fromOutcomes = readStepOutcomesFromMap(fromMap, v2)
+  const primaryIdx = fromOutcomes.findIndex((o) => {
+    if (o.end === 'done') return true
+    return o.to.length > 0 && o.to.every((t) => ids.indexOf(t) > fromIdx)
   })
-  if (!primary) return { yaml: raw, stepId: '' }
+  if (primaryIdx < 0) return { yaml: raw, stepId: '' }
+  const primary = fromOutcomes[primaryIdx]!
 
   const idSet = new Set(ids)
-  const { to, end } = readOutcomeTargets(primary)
+  const { to, end } = primary
 
   if (to.length >= 1) {
-    // Expand existing forward target(s) into a parallel fan-out array `to: [existing..., newBranch]`.
     const siblingId = to[0]!
     const siblingIdx = ids.indexOf(siblingId)
     const siblingMap =
@@ -1264,20 +1890,14 @@ export function addParallelSplit(
     let joinTo: string[] = []
     let joinEnd: TaskEnd | null = 'done'
     if (siblingMap) {
-      const sibOutcomes = pairOf(siblingMap, 'outcomes')
-      if (sibOutcomes && isSeq(sibOutcomes.value)) {
-        const sibForward = sibOutcomes.value.items.find((item): item is YAMLMap => {
-          if (!isMap(item)) return false
-          const t = readOutcomeTargets(item)
-          return (
-            t.end === 'done' || (t.to.length > 0 && t.to.every((x) => ids.indexOf(x) > siblingIdx))
-          )
-        })
-        if (sibForward) {
-          const t = readOutcomeTargets(sibForward)
-          joinTo = t.to
-          joinEnd = t.end
-        }
+      const sibOutcomes = readStepOutcomesFromMap(siblingMap, v2)
+      const sibForward = sibOutcomes.find(
+        (t) =>
+          t.end === 'done' || (t.to.length > 0 && t.to.every((x) => ids.indexOf(x) > siblingIdx)),
+      )
+      if (sibForward) {
+        joinTo = [...sibForward.to]
+        joinEnd = sibForward.end
       }
     }
 
@@ -1285,13 +1905,16 @@ export function addParallelSplit(
     const lastSiblingIdx = Math.max(...to.map((t) => ids.indexOf(t)))
     const insertAt = Math.max(fromIdx + 1, lastSiblingIdx + 1)
 
-    setStringList(primary, 'to', [...to, newId], { flow: true })
-    deleteKey(primary, 'end')
-    deleteKey(primary, 'limit')
+    fromOutcomes[primaryIdx] = { ...primary, to: [...to, newId], end: null, limit: null }
+    writeStepOutcomesToMap(fromMap, fromOutcomes, v2)
 
     const branchStep: WorkflowAstStep = {
       id: newId,
       name: `Parallel branch ${to.length + 1}`,
+      prefix: '',
+      mode: 'auto',
+      output: 'note',
+      input: null,
       prompt: 'Execute this parallel branch independently and commit before reporting.',
       by: 'agent',
       handIn: 'note',
@@ -1313,36 +1936,41 @@ export function addParallelSplit(
       ],
     }
 
-    seq.items.splice(insertAt, 0, buildStepMap(branchStep))
+    seq.items.splice(insertAt, 0, buildStepMap(branchStep, v2))
     return { yaml: doc.toString(STRINGIFY_OPTS), stepId: newId }
   }
 
-  // `fromStepId` currently ends the workflow (`end: done`) -> create two parallel branches ending at `done`.
   const idA = uniqueStepId(idSet, 'branch')
   idSet.add(idA)
   const idB = uniqueStepId(idSet, 'branch')
 
-  deleteKey(primary, 'end')
-  deleteKey(primary, 'limit')
-  setStringList(primary, 'to', [idA, idB], { flow: true })
+  fromOutcomes[primaryIdx] = { ...primary, to: [idA, idB], end: null, limit: null }
+  writeStepOutcomesToMap(fromMap, fromOutcomes, v2)
 
   const makeBranch = (id: string, label: string): YAMLMap =>
-    buildStepMap({
-      id,
-      name: label,
-      prompt: 'Execute this parallel branch independently and commit before reporting.',
-      by: 'agent',
-      handIn: 'note',
-      youReview: false,
-      interactive: false,
-      hint: '',
-      reviewOf: [],
-      tools: { mcp: [], skills: [] },
-      role: '',
-      host: '',
-      project: '',
-      outcomes: [{ name: 'Done', to: [], end: end ?? 'done', limit: null }],
-    })
+    buildStepMap(
+      {
+        id,
+        name: label,
+        prefix: '',
+        mode: 'auto',
+        output: 'note',
+        input: null,
+        prompt: 'Execute this parallel branch independently and commit before reporting.',
+        by: 'agent',
+        handIn: 'note',
+        youReview: false,
+        interactive: false,
+        hint: '',
+        reviewOf: [],
+        tools: { mcp: [], skills: [] },
+        role: '',
+        host: '',
+        project: '',
+        outcomes: [{ name: 'Done', to: [], end: end ?? 'done', limit: null }],
+      },
+      v2,
+    )
 
   seq.items.splice(fromIdx + 1, 0, makeBranch(idA, 'Parallel A'), makeBranch(idB, 'Parallel B'))
   return { yaml: doc.toString(STRINGIFY_OPTS), stepId: idA }
@@ -1357,28 +1985,23 @@ export function removeWorkflowStep(raw: string, stepId: string): string {
   const root = doc.contents
   const seq = getStepsSeq(root)
   if (!seq || seq.items.length <= 1) return raw
+  const v2 = isV2Root(root)
 
   const ids = existingStepIds(root)
   const idx = ids.indexOf(stepId)
   if (idx < 0) return raw
   const removedMap = isMap(seq.items[idx]) ? (seq.items[idx] as YAMLMap) : null
 
-  // Determine the removed step's primary forward continuation to bridge incoming edges.
   let bridgeTo: string[] = []
   let bridgeEnd: TaskEnd | null = 'done'
   if (removedMap) {
-    const outPair = pairOf(removedMap, 'outcomes')
-    if (outPair && isSeq(outPair.value)) {
-      const forward = outPair.value.items.find((item): item is YAMLMap => {
-        if (!isMap(item)) return false
-        const t = readOutcomeTargets(item)
-        return t.end !== null || t.to.some((x) => ids.indexOf(x) > idx)
-      })
-      if (forward) {
-        const t = readOutcomeTargets(forward)
-        bridgeTo = t.to.filter((x) => x !== stepId)
-        bridgeEnd = t.end
-      }
+    const removedOutcomes = readStepOutcomesFromMap(removedMap, v2)
+    const forward = removedOutcomes.find(
+      (t) => t.end !== null || t.to.some((x) => ids.indexOf(x) > idx),
+    )
+    if (forward) {
+      bridgeTo = forward.to.filter((x) => x !== stepId)
+      bridgeEnd = forward.end
     }
   }
 
@@ -1386,71 +2009,40 @@ export function removeWorkflowStep(raw: string, stepId: string): string {
 
   for (const item of seq.items) {
     if (!isMap(item)) continue
-    // Clean review_of
-    const reviewPair = pairOf(item, 'review_of')
-    if (reviewPair) {
-      const list = isScalar(reviewPair.value)
-        ? [String(reviewPair.value.value)]
-        : isSeq(reviewPair.value)
-          ? reviewPair.value.items
-              .filter((i): i is Scalar => isScalar(i))
-              .map((i) => String(i.value))
-          : []
-      if (list.includes(stepId)) {
-        setStringList(
-          item,
-          'review_of',
-          list.filter((id) => id !== stepId),
-          { flow: true },
-        )
-      }
-    }
+    removeReviewOfTarget(item, stepId)
 
-    // Rewire outcomes referencing removed stepId
-    const outcomesPair = pairOf(item, 'outcomes')
-    if (outcomesPair && isSeq(outcomesPair.value)) {
-      const nextOutcomes: YAMLMap[] = []
-      const allMaps = outcomesPair.value.items.filter((o): o is YAMLMap => isMap(o))
-      for (const outMap of allMaps) {
-        const { to } = readOutcomeTargets(outMap)
-        if (!to.includes(stepId)) {
-          nextOutcomes.push(outMap)
+    const outcomes = readStepOutcomesFromMap(item, v2)
+    if (outcomes.some((o) => o.to.includes(stepId))) {
+      const itemId = pairOf(item, 'id')
+      const fromId = itemId && isScalar(itemId.value) ? String(itemId.value.value) : ''
+      const fromIdx = ids.indexOf(fromId)
+      const wasBack = fromIdx >= idx
+      const nextOutcomes: WorkflowAstOutcome[] = []
+      for (const out of outcomes) {
+        if (!out.to.includes(stepId)) {
+          nextOutcomes.push(out)
           continue
         }
-        const remaining = to.filter((t) => t !== stepId)
-        const itemId = pairOf(item, 'id')
-        const fromId = itemId && isScalar(itemId.value) ? String(itemId.value.value) : ''
-        const fromIdx = ids.indexOf(fromId)
-        const wasBack = fromIdx >= idx
-
+        const remaining = out.to.filter((t) => t !== stepId)
         if (remaining.length > 0) {
-          setStringList(outMap, 'to', remaining, { singleAsScalar: true, flow: true })
-          nextOutcomes.push(outMap)
-        } else if (wasBack && allMaps.length > 1) {
-          // Drop redundant send-back arrow pointing solely at the deleted step.
+          nextOutcomes.push({ ...out, to: remaining })
+        } else if (wasBack && outcomes.length > 1) {
           continue
         } else if (bridgeTo.length > 0) {
-          setStringList(outMap, 'to', bridgeTo, { singleAsScalar: true, flow: true })
-          deleteKey(outMap, 'end')
-          deleteKey(outMap, 'limit')
-          nextOutcomes.push(outMap)
+          nextOutcomes.push({ ...out, to: [...bridgeTo], end: null, limit: null })
         } else {
-          deleteKey(outMap, 'to')
-          deleteKey(outMap, 'limit')
-          setScalar(outMap, 'end', bridgeEnd ?? 'done')
-          nextOutcomes.push(outMap)
+          nextOutcomes.push({ ...out, to: [], end: bridgeEnd ?? 'done', limit: null })
         }
       }
-      outcomesPair.value.items = nextOutcomes
+      writeStepOutcomesToMap(item, nextOutcomes, v2)
     }
   }
 
-  // Clean orphaned locale entries for the removed step so strict locale checks remain green.
   const localesPair = pairOf(root, 'locales')
   if (localesPair && isMap(localesPair.value)) {
     for (const langPair of localesPair.value.items) {
       if (!isMap(langPair.value)) continue
-      for (const section of ['steps', 'outcomes'] as const) {
+      for (const section of ['steps', 'prefixes', 'outcomes', 'branches'] as const) {
         const secPair = pairOf(langPair.value, section)
         if (secPair && isMap(secPair.value)) {
           deleteKey(secPair.value, stepId)
@@ -1469,38 +2061,44 @@ function outcomeMapsOf(stepMap: YAMLMap): YAMLMap[] {
   return outPair.value.items.filter((item): item is YAMLMap => isMap(item))
 }
 
-/** 读取某个步骤节点的有效交付模式，用于判断是否至少需要 2 条出口。 */
-function requiresMultiOutcomes(stepMap: YAMLMap): boolean {
+/** 读取某个步骤节点的有效交付模式，用于判断是否至少需要 2 条出口（仅 format: 1 强约束）。 */
+function requiresMultiOutcomes(stepMap: YAMLMap, v2: boolean): boolean {
+  if (v2) return false
   const byVal = pairOf(stepMap, 'by')?.value
   if (isScalar(byVal) && byVal.value === 'you') return true
   const handVal = pairOf(stepMap, 'hand_in')?.value
   return isScalar(handVal) && handVal.value === 'outcome'
 }
 
-/** 从步骤的 review_of 中移除指定的步骤 ID，避免互换位置后审查后续步骤报错。 */
+/** 从步骤的 review_of（v1 顶层或 v2 options.review_of）中移除指定的步骤 ID。 */
 function removeReviewOfTarget(stepMap: YAMLMap, targetId: string): void {
-  const reviewPair = pairOf(stepMap, 'review_of')
-  if (!reviewPair) return
-  const list = isScalar(reviewPair.value)
-    ? [String(reviewPair.value.value)]
-    : isSeq(reviewPair.value)
-      ? reviewPair.value.items.filter((i): i is Scalar => isScalar(i)).map((i) => String(i.value))
-      : []
-  if (list.includes(targetId)) {
-    setStringList(
-      stepMap,
-      'review_of',
-      list.filter((id) => id !== targetId),
-      { flow: true },
-    )
+  const cleanOn = (targetMap: YAMLMap): void => {
+    const reviewPair = pairOf(targetMap, 'review_of')
+    if (!reviewPair) return
+    const list = isScalar(reviewPair.value)
+      ? [String(reviewPair.value.value)]
+      : isSeq(reviewPair.value)
+        ? reviewPair.value.items.filter((i): i is Scalar => isScalar(i)).map((i) => String(i.value))
+        : []
+    if (list.includes(targetId)) {
+      setStringList(
+        targetMap,
+        'review_of',
+        list.filter((id) => id !== targetId),
+        { flow: true },
+      )
+    }
+  }
+  cleanOn(stepMap)
+  const optionsPair = pairOf(stepMap, 'options')
+  if (optionsPair && isMap(optionsPair.value)) {
+    cleanOn(optionsPair.value)
+    pruneEmptyChildMap(stepMap, 'options')
   }
 }
 
 /**
- * 交换相邻步骤的位置，同时保留所有注释、locales 及字段：
- * - 若两步为并行兄弟（前一步未直接单链指向后一步），仅交换声明顺序，不扰动并行拓扑；
- * - 若前一步直接单链指向后一步（线性相邻 `A -> B`），自动重接上游与 `A / B` 之间的主前向连线，
- *   并清理互换后失效的 `review_of` 与重复回指，避免上移/下移节点导致箭头倒置报错。
+ * 交换相邻步骤的位置，同时保留所有注释、locales 及字段（同时支持 format: 1 与 format: 2）。
  */
 export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): string {
   const { doc } = parseDoc(raw)
@@ -1510,6 +2108,7 @@ export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): stri
   if (!found) return raw
   const nextIndex = found.index + dir
   if (nextIndex < 0 || nextIndex >= found.seq.items.length) return raw
+  const v2 = isV2Root(root)
 
   const lo = Math.min(found.index, nextIndex)
   const hi = lo + 1
@@ -1520,31 +2119,26 @@ export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): stri
   const mapB = isMap(found.seq.items[hi]) ? (found.seq.items[hi] as YAMLMap) : null
 
   if (idA && idB && mapA && mapB) {
-    const outcomesA = outcomeMapsOf(mapA)
-    const outcomesB = outcomeMapsOf(mapB)
+    const outcomesA = readStepOutcomesFromMap(mapA, v2)
+    const outcomesB = readStepOutcomesFromMap(mapB, v2)
 
-    // 仅当 A 存在直接单链前向边 `to: B` 时视为串行相邻互换，需要智能重接线。
-    const directOutA = outcomesA.find((m) => {
-      const t = readOutcomeTargets(m)
-      return t.end === null && t.to.length === 1 && t.to[0] === idB
-    })
+    const directOutAIdx = outcomesA.findIndex(
+      (t) => t.end === null && t.to.length === 1 && t.to[0] === idB,
+    )
 
-    if (directOutA) {
-      // 找 B 的主前向出口（优先指向后置步骤或 end: done）
-      const primaryOutB =
-        outcomesB.find((m) => {
-          const t = readOutcomeTargets(m)
-          if (t.end === 'done') return true
-          return t.to.length > 0 && t.to.every((x) => ids.indexOf(x) > hi)
-        }) ??
-        outcomesB.find((m) => {
-          const t = readOutcomeTargets(m)
-          return t.end !== null
-        })
+    if (directOutAIdx >= 0) {
+      const primaryOutBIdx = (() => {
+        const fwd = outcomesB.findIndex(
+          (t) => t.end === 'done' || (t.to.length > 0 && t.to.every((x) => ids.indexOf(x) > hi)),
+        )
+        if (fwd >= 0) return fwd
+        return outcomesB.findIndex((t) => t.end !== null)
+      })()
 
-      const origB = primaryOutB
-        ? readOutcomeTargets(primaryOutB)
-        : { to: [], end: 'done' as TaskEnd }
+      const origB =
+        primaryOutBIdx >= 0
+          ? outcomesB[primaryOutBIdx]!
+          : { name: 'Done', to: [] as string[], end: 'done' as TaskEnd, limit: null }
       const inheritedTo = origB.to.filter((t) => t !== idA && t !== idB)
       const inheritedEnd: TaskEnd | null = inheritedTo.length > 0 ? null : (origB.end ?? 'done')
 
@@ -1552,63 +2146,45 @@ export function moveWorkflowStep(raw: string, stepId: string, dir: -1 | 1): stri
       for (let i = 0; i < lo; i++) {
         const item = found.seq.items[i]
         if (!isMap(item)) continue
-        for (const outMap of outcomeMapsOf(item)) {
-          const { to, end } = readOutcomeTargets(outMap)
-          if (end !== null || !to.includes(idA)) continue
-          const replaced = [...new Set(to.map((t) => (t === idA ? idB : t)))]
-          setStringList(outMap, 'to', replaced, { singleAsScalar: true, flow: true })
-        }
+        const upOutcomes = readStepOutcomesFromMap(item, v2)
+        let dirty = false
+        const updated = upOutcomes.map((out) => {
+          if (out.end !== null || !out.to.includes(idA)) return out
+          dirty = true
+          return { ...out, to: [...new Set(out.to.map((t) => (t === idA ? idB : t)))] }
+        })
+        if (dirty) writeStepOutcomesToMap(item, updated, v2)
       }
 
-      // 2) B 的主前向出口改指 A
-      if (primaryOutB) {
-        deleteKey(primaryOutB, 'end')
-        deleteKey(primaryOutB, 'limit')
-        setStringList(primaryOutB, 'to', [idA], { singleAsScalar: true, flow: true })
-      }
+      // 2) B 的主前向出口改指 A，并清理原本退回 A 的冗余出口
+      const prevUpstreamId = lo > 0 ? ids[lo - 1] : undefined
+      const needMulti = requiresMultiOutcomes(mapB, v2)
+      const nextOutcomesB: WorkflowAstOutcome[] = []
+      outcomesB.forEach((out, i) => {
+        if (i === primaryOutBIdx) {
+          nextOutcomesB.push({ ...out, to: [idA], end: null, limit: null })
+          return
+        }
+        if (out.end === null && out.to.length === 1 && out.to[0] === idA) {
+          if (prevUpstreamId) {
+            nextOutcomesB.push({ ...out, to: [prevUpstreamId] })
+          } else if (needMulti) {
+            nextOutcomesB.push({ ...out, to: [], end: 'dropped', limit: null })
+          }
+          return
+        }
+        nextOutcomesB.push(out)
+      })
+      writeStepOutcomesToMap(mapB, nextOutcomesB, v2)
 
       // 3) A 的主前向出口继承 B 原先的下游目标
-      if (inheritedTo.length > 0) {
-        deleteKey(directOutA, 'end')
-        deleteKey(directOutA, 'limit')
-        setStringList(directOutA, 'to', inheritedTo, { singleAsScalar: true, flow: true })
-      } else {
-        deleteKey(directOutA, 'to')
-        deleteKey(directOutA, 'limit')
-        setScalar(directOutA, 'end', inheritedEnd ?? 'done')
-      }
+      outcomesA[directOutAIdx] =
+        inheritedTo.length > 0
+          ? { ...outcomesA[directOutAIdx]!, to: inheritedTo, end: null, limit: null }
+          : { ...outcomesA[directOutAIdx]!, to: [], end: inheritedEnd ?? 'done', limit: null }
+      writeStepOutcomesToMap(mapA, outcomesA, v2)
 
-      // 4) 若 B 原本有退回出口指向 A（现 A 在 B 之后，且主出口已指向 A），将其重定向上游或置为放弃，避免重复出口
-      const outPairB = pairOf(mapB, 'outcomes')
-      if (outPairB && isSeq(outPairB.value)) {
-        const prevUpstreamId = lo > 0 ? ids[lo - 1] : undefined
-        const needMulti = requiresMultiOutcomes(mapB)
-        const nextItems: unknown[] = []
-        for (const rawItem of outPairB.value.items) {
-          if (!isMap(rawItem) || rawItem === primaryOutB) {
-            nextItems.push(rawItem)
-            continue
-          }
-          const t = readOutcomeTargets(rawItem)
-          if (t.end === null && t.to.length === 1 && t.to[0] === idA) {
-            if (prevUpstreamId) {
-              setStringList(rawItem, 'to', [prevUpstreamId], { singleAsScalar: true, flow: true })
-              nextItems.push(rawItem)
-            } else if (needMulti) {
-              deleteKey(rawItem, 'to')
-              deleteKey(rawItem, 'limit')
-              setScalar(rawItem, 'end', 'dropped')
-              nextItems.push(rawItem)
-            }
-            // 普通单出口步骤不再保留重复回指分支
-            continue
-          }
-          nextItems.push(rawItem)
-        }
-        outPairB.value.items = nextItems
-      }
-
-      // 5) 若 B 原本交叉审查 A，交换后 A 位于 B 之后，自动清理失效引用
+      // 4) 若 B 原本交叉审查 A，交换后 A 位于 B 之后，自动清理失效引用
       removeReviewOfTarget(mapB, idA)
     }
   }
@@ -1628,10 +2204,10 @@ function uniqueOutcomeName(existing: readonly string[], base: string): string {
 }
 
 /**
- * 无损建立或追加两个画布节点之间的 DAG 连线：
- * - 连接到终点 `end:done` / `end:dropped`：若已有同终点出口则保持不变，否则新增或切换终点出口；
- * - 连接到后置步骤（前向）：复用源步骤的主前向出口，将目标追加进 `to`（支持自动形成并行分叉 `to: [a, b]`）；
- * - 连接到自身或前置步骤（退回）：新增一条退回分支（保留原主前向路径不被覆盖）。
+ * 无损建立或追加两个画布节点之间的 DAG 连线（同时支持 format: 1 与 format: 2）：
+ * - 连接到终点 `end:done` / `end:dropped`；
+ * - 连接到后置步骤（前向或形成并行分叉）；
+ * - 连接到自身或前置步骤（退回分支）。
  */
 export function connectWorkflowSteps(
   raw: string,
@@ -1643,38 +2219,27 @@ export function connectWorkflowSteps(
   const root = doc.contents
   const found = stepMapById(root, sourceStepId)
   if (!found) return { yaml: raw, changed: false, kind: 'noop' }
+  const v2 = isV2Root(root)
 
   const ids = existingStepIds(root)
   const sourceIdx = found.index
-  let outcomesPair = pairOf(found.map, 'outcomes')
-  if (!outcomesPair || !isSeq(outcomesPair.value)) {
-    const seq = new YAMLSeq()
-    found.map.set('outcomes', seq)
-    outcomesPair = pairOf(found.map, 'outcomes')!
-  }
-  const outcomesSeq = outcomesPair.value as YAMLSeq
-  const outcomeMaps = outcomesSeq.items.filter((item): item is YAMLMap => isMap(item))
-  const existingNames = outcomeMaps.map((m) => {
-    const p = pairOf(m, 'name')
-    return p && isScalar(p.value) ? String(p.value.value) : ''
-  })
+  const outcomes = readStepOutcomesFromMap(found.map, v2)
+  const existingNames = outcomes.map((o) => o.name)
 
   // 1) 连到终点节点（end:done / end:dropped）
   if (targetNodeId === 'end:done' || targetNodeId === 'end:dropped') {
     const endKind: TaskEnd = targetNodeId === 'end:done' ? 'done' : 'dropped'
-    const already = outcomeMaps.some((m) => readOutcomeTargets(m).end === endKind)
-    if (already) return { yaml: raw, changed: false, kind: 'noop' }
-    if (outcomeMaps.length === 0) {
-      const m = new YAMLMap()
-      m.set('name', endKind === 'done' ? 'Done' : 'Dropped')
-      m.set('end', endKind)
-      outcomesSeq.items.push(m)
-    } else {
-      const m = new YAMLMap()
-      m.set('name', uniqueOutcomeName(existingNames, endKind === 'done' ? 'Done' : 'Dropped'))
-      m.set('end', endKind)
-      outcomesSeq.items.push(m)
+    if (outcomes.some((o) => o.end === endKind)) {
+      return { yaml: raw, changed: false, kind: 'noop' }
     }
+    const label =
+      outcomes.length === 0
+        ? endKind === 'done'
+          ? 'Done'
+          : 'Dropped'
+        : uniqueOutcomeName(existingNames, endKind === 'done' ? 'Done' : 'Dropped')
+    outcomes.push({ name: label, to: [], end: endKind, limit: null })
+    writeStepOutcomesToMap(found.map, outcomes, v2)
     return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'end' }
   }
 
@@ -1685,50 +2250,144 @@ export function connectWorkflowSteps(
 
   // 2) 退回连线（指向自身或前置步骤）：保留原主路径，追加一条退回出口
   if (isBack) {
-    const already = outcomeMaps.some((m) => readOutcomeTargets(m).to.includes(targetNodeId))
-    if (already) return { yaml: raw, changed: false, kind: 'noop' }
-    const m = new YAMLMap()
-    m.set('name', uniqueOutcomeName(existingNames, 'Needs revision'))
-    m.set('to', targetNodeId)
-    outcomesSeq.items.push(m)
+    if (outcomes.some((o) => o.to.includes(targetNodeId))) {
+      return { yaml: raw, changed: false, kind: 'noop' }
+    }
+    outcomes.push({
+      name: uniqueOutcomeName(existingNames, 'Needs revision'),
+      to: [targetNodeId],
+      end: null,
+      limit: null,
+    })
+    writeStepOutcomesToMap(found.map, outcomes, v2)
     return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'back' }
   }
 
   // 3) 前向连线：若任意前向出口已包含该目标则无需改动
-  const alreadyForward = outcomeMaps.some((m) => readOutcomeTargets(m).to.includes(targetNodeId))
-  if (alreadyForward) return { yaml: raw, changed: false, kind: 'noop' }
+  if (outcomes.some((o) => o.to.includes(targetNodeId))) {
+    return { yaml: raw, changed: false, kind: 'noop' }
+  }
 
-  // 寻找第一个前向出口（优先非退回出口）
-  const primary =
-    outcomeMaps.find((m) => {
-      const { to, end } = readOutcomeTargets(m)
-      return end !== null || to.every((t) => ids.indexOf(t) > sourceIdx)
-    }) ?? outcomeMaps[0]
+  const primaryIdx = (() => {
+    const idx = outcomes.findIndex(
+      (o) => o.end !== null || o.to.every((t) => ids.indexOf(t) > sourceIdx),
+    )
+    return idx >= 0 ? idx : outcomes.length > 0 ? 0 : -1
+  })()
 
-  if (!primary) {
-    const m = new YAMLMap()
-    m.set('name', 'Done')
-    m.set('to', targetNodeId)
-    outcomesSeq.items.push(m)
+  if (primaryIdx < 0) {
+    outcomes.push({ name: 'Done', to: [targetNodeId], end: null, limit: null })
+    writeStepOutcomesToMap(found.map, outcomes, v2)
     return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'forward' }
   }
 
-  const current = readOutcomeTargets(primary)
+  const current = outcomes[primaryIdx]!
   const forwardTargets = current.to.filter((t) => ids.indexOf(t) > sourceIdx)
   if (current.end !== null || forwardTargets.length === 0) {
-    // 原本指向 end 或空：转为指向该后置步骤
-    deleteKey(primary, 'end')
-    deleteKey(primary, 'limit')
-    setStringList(primary, 'to', [targetNodeId], { singleAsScalar: true, flow: true })
+    outcomes[primaryIdx] = { ...current, to: [targetNodeId], end: null, limit: null }
+    writeStepOutcomesToMap(found.map, outcomes, v2)
     return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'forward' }
   }
 
-  // 原本已有前向目标：追加形成并行分叉 `to: [a, b]`
-  const nextTo = [...forwardTargets, targetNodeId]
-  deleteKey(primary, 'end')
-  deleteKey(primary, 'limit')
-  setStringList(primary, 'to', nextTo, { singleAsScalar: true, flow: true })
+  outcomes[primaryIdx] = {
+    ...current,
+    to: [...forwardTargets, targetNodeId],
+    end: null,
+    limit: null,
+  }
+  writeStepOutcomesToMap(found.map, outcomes, v2)
   return { yaml: doc.toString(STRINGIFY_OPTS), changed: true, kind: 'parallel' }
+}
+
+/** Upgrades a valid `format: 1` workflow YAML to clean `format: 2` YAML while preserving locales. */
+export function upgradeWorkflowYamlToV2(raw: string): string {
+  const inspection = inspectWorkflowYaml(raw)
+  const view = inspection.view
+  if (!view || view.format === WORKFLOW_FORMAT_V2) return raw
+  const { doc } = parseDoc(raw)
+  if (!doc || !isMap(doc.contents)) return raw
+  const root = doc.contents
+  const nextRoot = new YAMLMap()
+  setScalar(nextRoot, 'format', WORKFLOW_FORMAT_V2)
+  setScalar(nextRoot, 'name', view.name)
+  if (view.shortName.trim()) setScalar(nextRoot, 'short_name', view.shortName.trim())
+  if (view.description.trim()) setScalar(nextRoot, 'description', view.description)
+  if (view.when.trim()) setScalar(nextRoot, 'when', view.when)
+  const limitsMap = new YAMLMap()
+  if (view.sendBackLimit !== DEFAULT_SEND_BACK_LIMIT) {
+    setScalar(limitsMap, 'send_back', view.sendBackLimit)
+  }
+  if (view.maxRounds !== null) setScalar(limitsMap, 'max_rounds', view.maxRounds)
+  if (view.maxDurationMinutes !== null) setScalar(limitsMap, 'max_minutes', view.maxDurationMinutes)
+  if (limitsMap.items.length > 0) {
+    nextRoot.items.push(new Pair(new Scalar('limits'), limitsMap))
+  }
+  const stepsSeq = new YAMLSeq()
+  for (const step of view.steps) {
+    stepsSeq.items.push(buildStepMapV2(step))
+  }
+  nextRoot.items.push(new Pair(new Scalar('steps'), stepsSeq))
+  const localesPair = pairOf(root, 'locales')
+  if (localesPair) nextRoot.items.push(localesPair)
+  const outDoc = new Document(nextRoot)
+  outDoc.commentBefore = doc.commentBefore
+  outDoc.comment = doc.comment
+  return outDoc.toString(STRINGIFY_OPTS)
+}
+
+/** Serializes an in-memory `Workflow` into clean `format: 2` YAML (e.g. for "Save as my workflow"). */
+export function serializeWorkflowToYamlV2(workflow: Workflow): string {
+  const nextRoot = new YAMLMap()
+  setScalar(nextRoot, 'format', WORKFLOW_FORMAT_V2)
+  setScalar(nextRoot, 'name', workflow.name)
+  if (workflow.shortName?.trim()) setScalar(nextRoot, 'short_name', workflow.shortName.trim())
+  if (workflow.description.trim()) setScalar(nextRoot, 'description', workflow.description)
+  if (workflow.when?.trim()) setScalar(nextRoot, 'when', workflow.when)
+  const limitsMap = new YAMLMap()
+  if (workflow.sendBackLimit !== DEFAULT_SEND_BACK_LIMIT) {
+    setScalar(limitsMap, 'send_back', workflow.sendBackLimit)
+  }
+  if (workflow.maxRounds !== undefined && workflow.maxRounds !== null) {
+    setScalar(limitsMap, 'max_rounds', workflow.maxRounds)
+  }
+  if (workflow.maxDurationMinutes !== undefined && workflow.maxDurationMinutes !== null) {
+    setScalar(limitsMap, 'max_minutes', workflow.maxDurationMinutes)
+  }
+  if (limitsMap.items.length > 0) {
+    nextRoot.items.push(new Pair(new Scalar('limits'), limitsMap))
+  }
+  const stepsSeq = new YAMLSeq()
+  for (const step of workflow.steps) {
+    stepsSeq.items.push(
+      buildStepMapV2({
+        id: step.id,
+        name: step.name,
+        prefix: step.prefix ?? '',
+        mode: stepModeOf(step),
+        output: stepOutputOf(step),
+        input: step.input ?? null,
+        prompt: step.prompt,
+        by: step.by,
+        handIn: step.handIn,
+        youReview: step.youReview,
+        interactive: step.interactive,
+        hint: step.hint ?? '',
+        reviewOf: [...step.reviewOf],
+        tools: { mcp: [...step.tools.mcp], skills: [...step.tools.skills] },
+        role: step.role ?? '',
+        host: step.host ?? '',
+        project: step.project ?? '',
+        outcomes: step.outcomes.map((o) => ({
+          name: o.name,
+          to: [...o.to],
+          end: o.end,
+          limit: o.limit,
+        })),
+      }),
+    )
+  }
+  nextRoot.items.push(new Pair(new Scalar('steps'), stepsSeq))
+  return new Document(nextRoot).toString(STRINGIFY_OPTS)
 }
 
 /** Helper to check if an outcome in a draft points back (to self or an earlier step). */

@@ -9,15 +9,17 @@ import {
   DELIVERABLE_TITLE_CHARS,
   DELIVERABLE_URL_CHARS,
   MAX_STEP_DELIVERABLES,
-  PACES,
   PICK_REASON_CHARS,
   REPORT_NOTE_CHARS,
   WORKFLOW_FILE_BYTES,
   TASK_TEXT_CHARS,
   TASK_TITLE_CHARS,
   isPace,
+  stepModeOf,
   stepName,
+  stepPrefixOf,
   usableWorkflow,
+  workflowShortName,
   workflowText,
   type StepDeliverable,
   type WorkflowEntry,
@@ -120,16 +122,6 @@ export const WORKFLOW_TOOLS: Tool[] = [
           maxLength: TASK_TITLE_CHARS,
           description: 'A short name. If omitted, Kettu titles the task when it starts.',
         },
-        pace: {
-          type: 'string',
-          enum: [...PACES],
-          description: 'Optional legacy pace hint; omitted by default.',
-        },
-        pace_reason: {
-          type: 'string',
-          maxLength: PICK_REASON_CHARS,
-          description: 'Optional one-line note on model selection complexity.',
-        },
       },
       required: ['workflow_id', 'task'],
       additionalProperties: false,
@@ -166,23 +158,21 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: CREATE_WORKFLOW_TOOL,
     title: 'Write a workflow',
     description:
-      'Writes a workflow as YAML. By default it is for the requirement at hand: Kettu keeps it ' +
-      "outside the user's library and gives its id for suggest_workflow. With keep, when the user " +
-      'asked for a workflow to keep, the user sees a card that saves it to their library. A file ' +
-      'with problems is refused with each problem and where it is; fix them and call again. ' +
-      'Format: `format: 1`, `name`, `description`, optional `send_back_limit`, optional global ' +
-      'circuit breakers `max_rounds` (max total step rounds) and `max_duration_minutes` (max ' +
-      'active runtime in minutes; omitted = unlimited), and `steps` in ' +
-      'order, the first being the start. A step has `id` (kebab-case), `name`, `prompt`, `by` ' +
-      '(agent or you), `hand_in` (document, outcome or note), `outcomes` (each a `name` with `to` ' +
-      'naming one step, several steps to run at once, or `end: done` / `end: dropped`), and ' +
-      'optionally `you_review`, `interactive` (boolean, default false; set true when the step ' +
-      "needs normal multi-turn conversation with the user before finishing), `hint`, `review_of`, `role` (a role of Kettu's, whose " +
-      "instructions the step's session is given), `host` (a paired host name or id to run the " +
-      'step on, plus optional `project` for its folder or project name) and `tools`: `mcp` and ' +
-      '`skills`, each a name Kettu has installed or a Marketplace entry that Start installs (an ' +
-      'MCP Registry server name, a skills catalog id such as owner/repo:name, or kettu:<listing>). ' +
-      'Never name an agent, harness or model.',
+      'Writes a workflow as YAML (format: 2; format: 1 is also accepted for backward compatibility). ' +
+      "By default it is for the requirement at hand: Kettu keeps it outside the user's library and " +
+      'gives its id for suggest_workflow. With keep, when the user asked for a workflow to keep, ' +
+      'the user sees a card that saves it to their library. A file with problems is refused with ' +
+      'each problem and where it is; fix them and call again. ' +
+      'Format (`format: 2`): `format: 2`, `name`, optional `short_name` (compact prefix for flat views), ' +
+      '`description`, optional `when` (one line), optional `limits`: `{ send_back?, max_rounds?, max_minutes? }`, ' +
+      'optional `locales`, and `steps` in order, the first being the start. ' +
+      'A step has `id` (kebab-case), `name`, optional `prefix` (immutable node title prefix, e.g. `01 Research`), ' +
+      '`mode` (`auto` default, `input` waits for user text/attachments/choices and triggers downstream, ' +
+      '`collab` multi-turn user-agent collaboration with an explicit Complete button, `review` pauses for user approval or send-back), ' +
+      'optional `output` (`note` default or `document`), `prompt`, optional `input` (for `mode: input`: `{ placeholder?, allow_attachments?, required?, choices? }`), ' +
+      'and routing via EITHER `next` (step id, `[step1, step2]` parallel list, `done` or `dropped`) OR ' +
+      '`branches` (`[{ label, to?, end?, limit? }]`). Optional `options` holds low-frequency engineering settings: ' +
+      '`review_of`, `tools` (`mcp`, `skills`), `host`, `project`, `role`, `model_hint`. Never name an agent, harness or model.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -421,18 +411,23 @@ function result(text: string, structured: Record<string, unknown>, error = false
 
 function workflowListing(
   workflow: Parameters<typeof workflowText>[0] & {
-    steps: Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'>[]
+    steps: (Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'> &
+      Partial<Pick<WorkflowStep, 'prefix' | 'mode' | 'output' | 'interactive' | 'handIn'>>)[]
   },
   locale: string,
 ) {
   const { name, description, when } = workflowText(workflow, locale)
   return {
     name,
+    short_name: workflowShortName(workflow, locale),
     description,
     when: when ?? null,
     steps: workflow.steps.map((step) => ({
       id: step.id,
       name: stepName(workflow, step.id, locale),
+      prefix: stepPrefixOf(workflow, step.id, locale),
+      mode: stepModeOf(step),
+      output: step.output ?? (step.handIn === 'document' ? 'document' : 'note'),
       by: step.by,
       you_review: step.youReview,
     })),
@@ -729,10 +724,13 @@ export class WorkflowTools {
     const workflowId = text(o, 'workflow_id', ID_CHARS, true)!
     const task = text(o, 'task', TASK_TEXT_CHARS, true)!
     const title = text(o, 'title', TASK_TITLE_CHARS, false)
-    const paceReason = text(o, 'pace_reason', PICK_REASON_CHARS, false)
-    const pace = o.pace === undefined ? 'balanced' : o.pace
-    if (!isPace(pace))
+    // Tolerate optional legacy pace / pace_reason fields without exposing them in new task flows.
+    if (o.pace !== undefined && !isPace(o.pace)) {
       throw new WorkflowToolError('invalid', 'pace must be quick, balanced or thorough.')
+    }
+    if (o.pace_reason !== undefined) {
+      text(o, 'pace_reason', PICK_REASON_CHARS, false)
+    }
     if (!this.deps.library.suggest) {
       throw new WorkflowToolError('not_allowed', 'The user turned off workflow suggestions.')
     }
@@ -740,8 +738,6 @@ export class WorkflowTools {
       workflowId,
       task,
       title,
-      pace,
-      paceReason,
     })
     const suggestion = {
       id: card.id,
@@ -749,8 +745,6 @@ export class WorkflowTools {
       workflow_name: card.workflow.name,
       task,
       title,
-      pace,
-      pace_reason: paceReason,
     }
     return result(
       `The user sees your suggestion to run this through "${card.workflow.name}" in card ` +

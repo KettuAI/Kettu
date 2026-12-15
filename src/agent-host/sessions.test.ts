@@ -20,7 +20,7 @@ import {
 } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
-import type { AgentManager, AgentRuntime } from './agents'
+import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
 import { Attachments } from './attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
@@ -80,7 +80,12 @@ import {
   type SessionRecord,
   type SessionsFile,
 } from './storage'
-import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake-app-server'
+import {
+  FakeAppServer,
+  FakeRpcError,
+  threadResponse,
+  turn as codexTurn,
+} from './testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
 import { formatHistoryTurn, historyPage } from './carried-context'
@@ -143,6 +148,7 @@ function manager(
     git?: SessionManagerDeps['git']
     updateAutoResumeConcurrency?: SessionManagerDeps['updateAutoResumeConcurrency']
     commands?: SessionManagerDeps['commands']
+    roles?: SessionManagerDeps['roles']
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
     onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
     mcp?: SessionManagerDeps['mcp']
@@ -156,6 +162,7 @@ function manager(
     onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
     portDevice?: SessionManagerDeps['portDevice']
     hasLocalPort?: SessionManagerDeps['hasLocalPort']
+    computerUseEnabled?: SessionManagerDeps['computerUseEnabled']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
@@ -195,6 +202,7 @@ function manager(
     portOpen: () => false,
     ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
     ...(extra.hasLocalPort ? { hasLocalPort: extra.hasLocalPort } : {}),
+    ...(extra.computerUseEnabled ? { computerUseEnabled: extra.computerUseEnabled } : {}),
     threads: (extra.threads ?? null) as ThreadStore | null,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: extra.diagnostics ?? new Diagnostics(),
@@ -227,6 +235,7 @@ function manager(
       ? { updateAutoResumeConcurrency: extra.updateAutoResumeConcurrency }
       : {}),
     ...(extra.commands ? { commands: extra.commands } : {}),
+    ...(extra.roles ? { roles: extra.roles } : {}),
     ...(extra.botChatAutoTitleEligible
       ? { botChatAutoTitleEligible: extra.botChatAutoTitleEligible }
       : {}),
@@ -8728,7 +8737,7 @@ describe('SessionManager.usages', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 20))
       await run1.sessions.shutdown()
-      await store.flush()
+      await run1.file.flush()
 
       const childSummary = run1.sessions
         .list()
@@ -33177,6 +33186,201 @@ describe('waitingBackground completion notification and unread state (#5478)', (
       expect.objectContaining({ id: 'preview-1', status: 'running', daemon: true }),
     ])
   })
+
+  it('notifies sessionActivityChanged on waitingBackground: true and narrows activeTurnSessions vs busySessions (#6277)', async () => {
+    const repo = path.join(dir, 'repo-agy-6277-hooks')
+    await mkdir(repo, { recursive: true })
+
+    const hold = makeHoldAgent()
+    const activityCalls: string[] = []
+    const clock = 1_764_500_000_000
+
+    const { sessions, agents: wiredAgents } = manager(
+      {},
+      {
+        agents: {
+          ...hold.agents,
+          sessionActivityChanged: (agentId: string) => {
+            activityCalls.push(agentId)
+          },
+        },
+        now: () => clock,
+      },
+    )
+    await sessions.load()
+    const hooks = wiredAgents.hooks as AgentSessionHooks
+    expect(hooks).toBeDefined()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run work' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+
+    // 1. Active turn: both busySessions and activeTurnSessions report 1.
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    // 2. Entering waitingBackground: true notifies sessionActivityChanged and STILL counts in
+    //    activeTurnSessions (Option A: ACP session/prompt RPC remains open).
+    activityCalls.length = 0
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-wait-bg',
+            markdown: 'Waiting for background work.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    expect(activityCalls).toContain('antigravity')
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    // 3. Turn ends with only a cron/timer scheduled job: busySessions stays 1 (for restarts/idle
+    //    protection), while activeTurnSessions drops to 0 so keyring default accounts can refresh.
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'scheduled', jobs: 1 },
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'cron-1',
+              kind: 'monitor',
+              title: 'Check health',
+              status: 'running',
+              startedAt: clock,
+              endedAt: null,
+              summary: null,
+              schedule: { mode: 'cron', cron: '*/5 * * * *', daemon: true },
+            },
+            {
+              id: 'timer-1',
+              kind: 'monitor',
+              title: 'Wait 10m',
+              status: 'running',
+              startedAt: clock,
+              endedAt: null,
+              summary: null,
+              schedule: { mode: 'timer', durationSeconds: 600 },
+            },
+          ],
+        },
+      ],
+    })
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    // 4. Clearing scheduled tasks and adding a post-turn non-blocking decision card (live.turn === null):
+    //    busySessions counts the waiting card (1), while activeTurnSessions stays 0.
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'scheduled', jobs: 0 },
+        { kind: 'tasks', tasks: [] },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(0)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    const decision = sessions.decisionCreated(created.id, {
+      title: 'Pick rollout option',
+      context: 'Choose how to proceed',
+      options: [
+        {
+          id: 'a',
+          label: 'Option A',
+          summary: 'First option',
+          then: 'Use A',
+          preview: { kind: 'artifact', artifactId: 'art-1', artifactVersion: 1 },
+        },
+        {
+          id: 'b',
+          label: 'Option B',
+          summary: 'Second option',
+          then: 'Use B',
+          preview: { kind: 'artifact', artifactId: 'art-2', artifactVersion: 1 },
+        },
+      ],
+      compare: 'side',
+      blocking: false,
+      fallbackMarkdown: 'Choose A or B',
+      fallbackImages: [],
+      blobs: [],
+    })
+    expect(decision).not.toBeNull()
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    // 5. Running non-schedule shell background task STILL counts in activeTurnSessions.
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'shell-1',
+              kind: 'shell',
+              title: 'pnpm test',
+              command: 'pnpm test',
+              status: 'running',
+              startedAt: clock,
+              endedAt: null,
+              summary: null,
+            },
+          ],
+        },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    // 6. Active subagent attached to root counts once (root-subagent deduplication matches busyCount),
+    //    and drops back to 0 once the subagent becomes idle (even while the non-blocking decision stays open).
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'tasks', tasks: [] },
+        {
+          kind: 'subagent',
+          sessionId: 'acp-sub-6277',
+          canCancel: true,
+          title: 'worker',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(1)
+
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-sub-6277',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    expect(hooks!.busySessions!('antigravity')).toBe(1)
+    expect(hooks!.activeTurnSessions!('antigravity')).toBe(0)
+
+    sessions.shutdown()
+  })
 })
 
 describe('reviving stored sessions ignores stale subagent metadata on non-subagent origins (#5839)', () => {
@@ -33771,9 +33975,39 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       reopen: () => {},
       newSession: async () => ({
         sessionId: `acp-6062-${++acpSeq}`,
-        config: [],
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'read-only',
+            choices: [
+              { value: 'read-only', name: 'Read-only' },
+              { value: 'workspace-write', name: 'Workspace write' },
+              { value: 'auto', name: 'Auto' },
+              { value: 'agent', name: 'Agent' },
+              { value: 'full-access', name: 'Full access' },
+            ],
+          },
+        ],
       }),
-      setConfigOption: async () => [],
+      setConfigOption: async (_acpId: string, configId: string, value: string) => [
+        {
+          id: configId,
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          value,
+          choices: [
+            { value: 'read-only', name: 'Read-only' },
+            { value: 'workspace-write', name: 'Workspace write' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'agent', name: 'Agent' },
+            { value: 'full-access', name: 'Full access' },
+          ],
+        },
+      ],
       loadSession: async () => ({ config: [] }),
       resumeSession: async () => ({ config: [] }),
       listSessions: async () => ({ sessions: [], nextCursor: null }),
@@ -33843,6 +34077,8 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       connection,
     }
     const agents = {
+      has: () => true,
+      assertEnabled: () => {},
       name: () => 'Codex',
       isDisabled: () => false,
       signedIn: () => {},
@@ -33919,17 +34155,62 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await vi.waitFor(() => expect(sessions.summary(silentWorkFail).lastTurn?.reason).toBe('failed'))
     expect(inbox.list({ status: 'open' })).toEqual([])
 
-    // 2. bot_main still emits auto turn-end inbox cards normally.
+    // 2. Interactive bot_main and user sessions emit zero auto report or auto failed cards.
     await sessions.queue(mainId, [{ type: 'text', text: 'Run main turn' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
+    await sessions.queue(mainId, [{ type: 'text', text: 'FAIL_TURN' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).lastTurn?.reason).toBe('failed'))
+    expect(inbox.list({ status: 'open' })).toEqual([])
+
+    // 2b. Unattended workflow step (`task`) and routine (`routine`) failures emit auto `failed` cards
+    // even when botWorkNotifications=false, and a clean follow-up turn resolves the stale failure
+    // without emitting an auto `report`.
+    const taskStep = await sessions.createStep({
+      projectPath: repo,
+      agentId: 'codex',
+      worktree: null,
+      prepare: false,
+      title: 'Step build',
+      prompt: 'FAIL_TURN',
+      task: { taskId: 'task-1', stepId: 'build', roundId: 'round-1' },
+      options: {},
+    })
     await vi.waitFor(() =>
       expect(
         inbox
           .list({ status: 'open' })
-          .some((item) => item.sessionId === mainId && item.kind === 'report'),
+          .some((item) => item.sessionId === taskStep.id && item.kind === 'failed'),
       ).toBe(true),
     )
+    await sessions.queue(taskStep.id, [{ type: 'text', text: 'Recover step cleanly' }])
+    await vi.waitFor(() => expect(sessions.summary(taskStep.id).status).toBe('ready'))
+    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === taskStep.id)).toEqual(
+      [],
+    )
 
-    // 3. Opt-in botWorkNotifications=true: bot_work emits auto report and failed cards.
+    const routineRun = await sessions.createRun({
+      projectPath: repo,
+      agentId: 'codex',
+      prompt: 'FAIL_TURN',
+      routine: { routineId: 'rt-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === routineRun.id && item.kind === 'failed'),
+      ).toBe(true),
+    )
+    await sessions.archive(routineRun.id)
+    expect(
+      inbox.list({ status: 'open' }).filter((item) => item.sessionId === routineRun.id),
+    ).toEqual([])
+
+    // 3. Opt-in botWorkNotifications=true: bot_work emits zero auto report cards on end_turn,
+    // while failed turns emit auto `failed` cards.
     hostSettings.botWorkNotifications = true
     const { sessionId: optedInOk } = await sessions.createBotWorkSession({
       projectPath: repo,
@@ -33941,12 +34222,9 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       worktree: false,
       bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-ok' },
     })
-    await vi.waitFor(() =>
-      expect(
-        inbox
-          .list({ status: 'open' })
-          .some((item) => item.sessionId === optedInOk && item.kind === 'report'),
-      ).toBe(true),
+    await vi.waitFor(() => expect(sessions.summary(optedInOk).status).toBe('ready'))
+    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === optedInOk)).toEqual(
+      [],
     )
 
     const { sessionId: optedInFail } = await sessions.createBotWorkSession({
@@ -33967,12 +34245,30 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       ).toBe(true),
     )
 
-    // Add an explicit hand_off card on optedInOk to ensure continuation only resolves auto report/failed cards.
+    const { sessionId: optedInFailCont } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'FAIL_TURN',
+      title: 'Opted-in fail continuation',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-fail-2' },
+    })
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === optedInFailCont && item.kind === 'failed'),
+      ).toBe(true),
+    )
+
+    // Add an explicit hand_off card on optedInFailCont to ensure continuation only resolves auto cards.
     const explicitDecision = inbox.add({
-      sessionId: optedInOk,
+      sessionId: optedInFailCont,
       kind: 'hand_off',
       title: 'Need approval',
-      taskTitle: 'Opted-in ok',
+      taskTitle: 'Opted-in fail continuation',
       options: [{ id: 'yes', title: 'Yes' }],
     })
 
@@ -33983,7 +34279,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     )
 
     // 5. Automated report waking bot_main must NOT clear opted-in bot_work auto cards before the user responds.
-    reportedWorkIds = [optedInOk]
+    reportedWorkIds = [optedInFailCont]
     await sessions.queue(
       mainId,
       [{ type: 'text', text: '[Bot work report]' }],
@@ -33993,8 +34289,8 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       {
         kettu: true,
         from: {
-          sessionId: optedInOk,
-          title: 'Opted-in ok',
+          sessionId: optedInFailCont,
+          title: 'Opted-in fail continuation',
           ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
         },
       },
@@ -34003,7 +34299,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     expect(
       inbox
         .list({ status: 'open' })
-        .some((item) => item.sessionId === optedInOk && item.kind === 'report'),
+        .some((item) => item.sessionId === optedInFailCont && item.kind === 'failed'),
     ).toBe(true)
 
     // 6. When the user opens a new turn in bot_main, residual auto report/failed cards on reported bot_work sessions resolve,
@@ -34012,7 +34308,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
     const remainingForWork = inbox
       .list({ status: 'open' })
-      .filter((item) => item.sessionId === optedInOk)
+      .filter((item) => item.sessionId === optedInFailCont)
     expect(remainingForWork.map((item) => item.id)).toEqual([explicitDecision.id])
 
     await sessions.shutdown()
@@ -34660,5 +34956,1063 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
     ])
 
     await sessions.shutdown()
+  })
+
+  it('wires disableNativeComputerUse into SessionOptions when computerUse.enabled is false or Kettu MCP manages computer use (#6145)', async () => {
+    let computerUseEnabled = false
+    let attachKettuMcp = false
+    const seen: SessionOptions[] = []
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async (_cwd: string, options?: SessionOptions) => {
+        seen.push(options ?? {})
+        return { sessionId: `codex-${seen.length}`, config: [] }
+      }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      init: {
+        name: 'Codex',
+        version: '0.177.4',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: true,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: true,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        computerUseEnabled: () => computerUseEnabled,
+        mcp: {
+          servers: () =>
+            attachKettuMcp
+              ? [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] }]
+              : [],
+          library: () => [],
+          detached: () => {},
+          turnEnded: () => {},
+          guide: () => '',
+        },
+        agents: {
+          name: () => 'Codex',
+          isDisabled: () => false,
+          signedIn: () => {},
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. computerUse.enabled = false (even without Kettu MCP) -> disableNativeComputerUse: true.
+    await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    expect(seen[0]?.disableNativeComputerUse).toBe(true)
+
+    // 2. computerUse.enabled = true with Kettu MCP attached -> disableNativeComputerUse: true
+    //    so Codex routes computer use through Kettu's denylist-enforced computer_* MCP tools.
+    computerUseEnabled = true
+    attachKettuMcp = true
+    await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    expect(seen[1]?.disableNativeComputerUse).toBe(true)
+
+    // 3. computerUse.enabled = true without Kettu MCP attached -> native flag not forced off.
+    attachKettuMcp = false
+    await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    expect(seen[2]?.disableNativeComputerUse).toBeUndefined()
+
+    await sessions.shutdown()
+  })
+})
+
+describe('SessionView.role and mid-conversation role switching', () => {
+  function makeRoleTestHarness(options: {
+    roles: Record<
+      string,
+      {
+        ref: string
+        title: string
+        instructions: string
+        unmetError?: string
+      }
+    >
+  }) {
+    let seq = 0
+    let msgSeq = 0
+    const createdSessions: Array<{ agentId: AgentId; acpSessionId: string }> = []
+    const resumedSessions: Array<{ agentId: AgentId; acpSessionId: string }> = []
+    const prompts: Array<{ agentId: AgentId; acpSessionId: string; text: string }> = []
+    const sessionPatches: Array<{ sessionId: string; role: unknown }> = []
+
+    const makeRuntime = (agentId: AgentId): AgentRuntime => {
+      const targets = new Map<string, SessionTarget>()
+      const defaultConfig = () => [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          value: `${agentId}-default`,
+          choices: [
+            { value: `${agentId}-default`, name: `${agentId} Default` },
+            { value: `${agentId}-pro`, name: `${agentId} Pro` },
+          ],
+        },
+      ]
+      const connection = {
+        isClosed: false,
+        register: (acpSessionId: string, target: SessionTarget) => {
+          targets.set(acpSessionId, target)
+        },
+        unregister: (acpSessionId: string) => {
+          targets.delete(acpSessionId)
+        },
+        reopen: () => {},
+        newSession: async () => {
+          const acpSessionId = `${agentId}-native-${++seq}`
+          createdSessions.push({ agentId, acpSessionId })
+          return { sessionId: acpSessionId, config: defaultConfig() }
+        },
+        resumeSession: async (acpSessionId: string) => {
+          resumedSessions.push({ agentId, acpSessionId })
+          return { config: defaultConfig() }
+        },
+        setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) =>
+          defaultConfig().map((o) => (o.id === optionId ? { ...o, value: String(value) } : o)),
+        prompt: async (acpSessionId: string, blocks: unknown[]) => {
+          const text = (blocks as Array<{ type?: string; text?: string }>)
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text ?? '')
+            .join('\n')
+          prompts.push({ agentId, acpSessionId, text })
+          const target = targets.get(acpSessionId)
+          target?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: `m:role-reply-${++msgSeq}`,
+                  markdown: `Reply from ${agentId} on ${acpSessionId}`,
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as const, tokens: null }
+        },
+        cancel: async () => {},
+        close: () => {},
+      }
+      return {
+        agentId,
+        harnessId: agentId,
+        init: {
+          agentName: agentId,
+          agentVersion: '1.0.0',
+          capabilities: {
+            loadSession: true,
+            mcpHttp: false,
+            mcpSse: false,
+            mcpStdio: false,
+            prompt: { image: false, audio: false, embeddedContext: true },
+          },
+          authMethods: [],
+          raw: null,
+        },
+        connection,
+      } as unknown as AgentRuntime
+    }
+
+    const runtimes = new Map<AgentId, AgentRuntime>([
+      ['claude-code', makeRuntime('claude-code')],
+      ['codex', makeRuntime('codex')],
+    ])
+
+    const roleDeps: SessionManagerDeps['roles'] = {
+      resolve: async (ref: string) => {
+        const found = options.roles[ref]
+        if (!found) throw new HostError('not_found', `Unknown role ${ref}`)
+        if (found.unmetError) throw new HostError('invalid_params', found.unmetError)
+        return {
+          ref: found.ref,
+          title: found.title,
+          instructions: found.instructions,
+          suggests: {},
+          needs: { skills: [], mcp: [] },
+        }
+      },
+      find: async (ref: string) => {
+        const found = options.roles[ref]
+        if (!found) return null
+        return {
+          ref: found.ref,
+          title: found.title,
+          instructions: found.instructions,
+          suggests: {},
+          needs: { skills: [], mcp: [] },
+        }
+      },
+    }
+
+    const agents = {
+      name: (id: AgentId) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+      has: (id: AgentId) => runtimes.has(id),
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      status: (id: AgentId) => ({
+        id,
+        name: id === 'claude-code' ? 'Claude Code' : 'Codex',
+        capabilities: runtimes.get(id)!.init.capabilities,
+        limits: [],
+      }),
+      runtime: (id: AgentId) => runtimes.get(id) ?? null,
+      ensureReady: async (id: AgentId) => runtimes.get(id)!,
+      refreshLimits: async () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      signedIn: () => {},
+      authRequired: () => {},
+      whileOpening: (_id: AgentId, p: Promise<unknown>) => p,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        roles: roleDeps,
+        events: {
+          patches: (batch) => {
+            for (const patch of batch.patches) {
+              if (patch.op === 'session.update' && 'role' in patch.changes) {
+                sessionPatches.push({ sessionId: batch.sessionId, role: patch.changes.role })
+              }
+            }
+          },
+        },
+      },
+    )
+
+    return { sessions, createdSessions, resumedSessions, prompts, sessionPatches }
+  }
+
+  it('exposes lightweight SessionView.role without instructions and handles same-agent enter, role switch, cross-agent preserve, and exit', async () => {
+    const repo = path.join(dir, 'repo-role-switch-flow')
+    await mkdir(repo, { recursive: true })
+    const h = makeRoleTestHarness({
+      roles: {
+        reviewer: {
+          ref: 'reviewer',
+          title: 'Code Reviewer',
+          instructions: 'SECRET_REVIEWER_INSTRUCTIONS',
+        },
+        architect: {
+          ref: 'architect',
+          title: 'Architecture Reviewer',
+          instructions: 'SECRET_ARCHITECT_INSTRUCTIONS',
+        },
+      },
+    })
+
+    await h.sessions.load()
+    try {
+      // 1. Start plain session (no role)
+      const created = await h.sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Turn 1 plain question' }],
+      })
+      const sid = created.id
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      h.sessions.watch(sid, 'port-1')
+      const snap1 = await h.sessions.open(sid)
+      expect(snap1.session.role).toBeNull()
+      expect(h.createdSessions).toHaveLength(1)
+      const firstNativeId = h.createdSessions[0]!.acpSessionId
+
+      // 2. Same-agent enter role: forces fresh native session, carries Turn 1, injects <kettu-role>, sets SessionView.role
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'claude-code',
+        role: 'reviewer',
+        content: [{ type: 'text', text: 'Turn 2 review my code' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      expect(h.createdSessions).toHaveLength(2)
+      const secondNativeId = h.createdSessions[1]!.acpSessionId
+      expect(secondNativeId).not.toBe(firstNativeId)
+      expect(h.resumedSessions).toHaveLength(0)
+
+      const prompt2 = h.prompts[1]!
+      expect(prompt2.acpSessionId).toBe(secondNativeId)
+      expect(prompt2.text).toContain('<kettu-role name="Code Reviewer">')
+      expect(prompt2.text).toContain('SECRET_REVIEWER_INSTRUCTIONS')
+      expect(prompt2.text).toContain('Turn 1 plain question')
+      expect(prompt2.text).toContain('Turn 2 review my code')
+
+      const snap2 = await h.sessions.open(sid)
+      expect(snap2.session.role).toEqual({ name: 'reviewer', title: 'Code Reviewer' })
+      expect('instructions' in (snap2.session.role as unknown as Record<string, unknown>)).toBe(
+        false,
+      )
+      expect(
+        snap2.entries.some(
+          (e) =>
+            e.kind === 'takeover' && e.agentId === 'claude-code' && e.roleTitle === 'Code Reviewer',
+        ),
+      ).toBe(true)
+
+      // 3. Switch to another agent with role omitted -> preserves current role
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'Turn 3 continue on Codex' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      const prompt3 = h.prompts[2]!
+      expect(prompt3.agentId).toBe('codex')
+      expect(prompt3.text).toContain('<kettu-role name="Code Reviewer">')
+      expect(prompt3.text).toContain('SECRET_REVIEWER_INSTRUCTIONS')
+      const snap3 = await h.sessions.open(sid)
+      expect(snap3.session.agentId).toBe('codex')
+      expect(snap3.session.role).toEqual({ name: 'reviewer', title: 'Code Reviewer' })
+
+      // 4. Switch from Role A -> Role B (same agent codex)
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'codex',
+        role: 'architect',
+        content: [{ type: 'text', text: 'Turn 4 architecture pass' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      const prompt4 = h.prompts[3]!
+      expect(prompt4.text).toContain('<kettu-role name="Architecture Reviewer">')
+      expect(prompt4.text).toContain('SECRET_ARCHITECT_INSTRUCTIONS')
+      expect(prompt4.text).not.toContain('SECRET_REVIEWER_INSTRUCTIONS')
+      const snap4 = await h.sessions.open(sid)
+      expect(snap4.session.role).toEqual({ name: 'architect', title: 'Architecture Reviewer' })
+      expect(
+        snap4.entries.some((e) => e.kind === 'takeover' && e.roleTitle === 'Architecture Reviewer'),
+      ).toBe(true)
+
+      // 5. Exit role (role: null) -> fresh native session, role cleared, clearedRoleTitle logged
+      const createdBeforeExit = h.createdSessions.length
+      await h.sessions.switchAgent({
+        sessionId: sid,
+        agentId: 'codex',
+        role: null,
+        content: [{ type: 'text', text: 'Turn 5 plain model again' }],
+      })
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      expect(h.createdSessions.length).toBe(createdBeforeExit + 1)
+      const prompt5 = h.prompts[4]!
+      expect(prompt5.text).not.toContain('<kettu-role')
+      expect(prompt5.text).toContain('Turn 5 plain model again')
+      const snap5 = await h.sessions.open(sid)
+      expect(snap5.session.role).toBeNull()
+      expect(
+        snap5.entries.some(
+          (e) => e.kind === 'takeover' && e.clearedRoleTitle === 'Architecture Reviewer',
+        ),
+      ).toBe(true)
+      await vi.waitFor(() => {
+        expect(h.sessionPatches.some((b) => b.sessionId === sid && b.role === null)).toBe(true)
+      })
+    } finally {
+      await h.sessions.shutdown()
+    }
+  })
+
+  it('rejects missing role or unmet dependencies without mutating the original session', async () => {
+    const repo = path.join(dir, 'repo-role-switch-rollback')
+    await mkdir(repo, { recursive: true })
+    const h = makeRoleTestHarness({
+      roles: {
+        reviewer: {
+          ref: 'reviewer',
+          title: 'Code Reviewer',
+          instructions: 'Review carefully.',
+        },
+        blocked: {
+          ref: 'blocked',
+          title: 'Blocked Role',
+          instructions: 'Needs missing MCP.',
+          unmetError: 'Missing required MCP server: github',
+        },
+      },
+    })
+
+    await h.sessions.load()
+    try {
+      const created = await h.sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        role: 'reviewer',
+        prompt: [{ type: 'text', text: 'Initial prompt' }],
+      })
+      const sid = created.id
+      await vi.waitFor(() => expect(h.sessions.summary(sid).status).toBe('ready'))
+
+      await expect(
+        h.sessions.switchAgent({
+          sessionId: sid,
+          agentId: 'codex',
+          role: 'does-not-exist',
+          content: [{ type: 'text', text: 'Should fail' }],
+        }),
+      ).rejects.toMatchObject({ code: 'not_found' })
+
+      await expect(
+        h.sessions.switchAgent({
+          sessionId: sid,
+          agentId: 'codex',
+          role: 'blocked',
+          content: [{ type: 'text', text: 'Should also fail' }],
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+
+      // Original session remains intact on claude-code with reviewer role and zero extra native sessions.
+      const snap = await h.sessions.open(sid)
+      expect(snap.session.agentId).toBe('claude-code')
+      expect(snap.session.role).toEqual({ name: 'reviewer', title: 'Code Reviewer' })
+      expect(h.createdSessions).toHaveLength(1)
+    } finally {
+      await h.sessions.shutdown()
+    }
+  })
+})
+
+describe('Codex lifecycle sync, root title protection, and OMP model fallback (#6238, #6240, #6242)', () => {
+  function makeThreadStore(db: ThreadDb): Partial<ThreadStore> {
+    return {
+      load: async (id) => db.load(id),
+      window: async (id, linkless) => {
+        const encoded = db.windowEncoded(id, linkless ?? false)
+        if (!encoded) return null
+        const read =
+          encoded.kind === 'parsed'
+            ? encoded.thread
+            : await decodeThreadLoad(encoded.payload, () => {})
+        return read as StoredWindow | null
+      },
+      page: async (id, before, from, images, digest) =>
+        db.page(id, before ?? null, from ?? null, images, digest),
+      tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+      entry: async (id, entryId, images) => db.entry(id, entryId, images),
+      write: async (id, change) => db.write(id, change),
+      remove: async (ids) => db.remove(ids),
+      origins: async (id) => db.origins(id),
+      putOrigin: async (id, origin) => db.putOrigin(id, origin),
+    }
+  }
+
+  it('never overwrites an existing Codex parent title with root or null when subagents are active and repairs stale root records (#6238)', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const db = ThreadDb.open(path.join(dir, 'threads-6238.db'), log)
+    try {
+      const store = sessionsFile(dir, log)
+      const baseRecord = {
+        agentId: 'codex' as const,
+        projectPath: '/repo',
+        createdAt: 1,
+        updatedAt: 1,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user' as const,
+        description: null,
+        branch: null,
+      }
+      store.save({
+        version: 1,
+        sessions: [
+          {
+            ...baseRecord,
+            id: 'stale-agent-root',
+            acpSessionId: 'thread-stale-agent',
+            title: 'root',
+            titleSource: 'agent',
+          },
+          {
+            ...baseRecord,
+            id: 'stale-written-root',
+            acpSessionId: 'thread-stale-written',
+            title: '/root',
+            titleSource: 'written',
+          },
+          {
+            ...baseRecord,
+            id: 'user-custom-root',
+            acpSessionId: 'thread-custom-root',
+            title: 'root',
+            customTitle: 'root',
+          },
+        ],
+      })
+      await store.flush()
+      db.write('stale-agent-root', {
+        head: { acpSessionId: 'thread-stale-agent', agentId: 'codex' },
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'user',
+              id: 'u:1',
+              content: [{ type: 'text', text: 'Investigate Codex subagent lifecycle' }],
+            },
+          },
+        ],
+        session: EMPTY_SESSION,
+      })
+
+      const runtime = { agentId: 'codex' as const, init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          threads: makeThreadStore(db),
+          agents: {
+            has: () => true,
+            name: () => 'Codex',
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+
+      // Stale non-custom root titles are cleared at load time while explicit customTitle stays intact.
+      expect(sessions.summary('stale-agent-root').title).toBeNull()
+      expect(sessions.summary('stale-written-root').title).toBeNull()
+      expect(sessions.summary('user-custom-root').title).toBe('root')
+
+      // Opening a repaired session recovers the first user message as its fallback title.
+      server.history.set('thread-stale-agent', [
+        {
+          turnId: 'turn-1',
+          item: {
+            type: 'userMessage',
+            id: 'u1',
+            content: [
+              { type: 'text', text: 'Investigate Codex subagent lifecycle', text_elements: [] },
+            ],
+          },
+        },
+      ])
+      const repairedSnap = await sessions.open('stale-agent-root')
+      expect(repairedSnap.session.title).toBe('Investigate Codex subagent lifecycle')
+
+      // A live top-level user Codex session with an active child subagent never loses its title
+      // to root, /root, wrapped root, or null thread/name/updated notifications.
+      const created = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Audit session title guards' }],
+      })
+      const snap = await sessions.open(created.id)
+      const parentThreadId = snap.session.acpSessionId
+      expect(sessions.summary(created.id).title).toBe('Audit session title guards')
+
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      server.notify('turn/started', { threadId: parentThreadId, turn: codexTurn('turn-1') })
+      server.notify('thread/started', {
+        thread: {
+          ...threadResponse('child-worker-1').thread,
+          parentThreadId,
+          agentNickname: 'Worker',
+        },
+      })
+      server.notify('item/started', {
+        threadId: parentThreadId,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'sa-1',
+          kind: 'started',
+          agentThreadId: 'child-worker-1',
+          agentPath: '/root/worker',
+        },
+      })
+      server.notify('thread/name/updated', { threadId: parentThreadId, threadName: 'root' })
+      server.notify('thread/name/updated', { threadId: parentThreadId, threadName: '/root' })
+      server.notify('thread/name/updated', {
+        threadId: parentThreadId,
+        threadName: '<subagent_notification>\n/root\n</subagent_notification>',
+      })
+      server.notify('thread/name/updated', { threadId: parentThreadId, threadName: null })
+      server.notify('turn/completed', {
+        threadId: parentThreadId,
+        turn: codexTurn('turn-1', 'completed'),
+      })
+
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect(sessions.summary(created.id).title).toBe('Audit session title guards')
+
+      // listImportable and importSession also ignore reserved Codex root titles.
+      server.on('thread/list', () => ({
+        data: [
+          {
+            ...threadResponse('thread-root-import').thread,
+            cwd: '/repo',
+            name: 'root',
+            preview: '/root',
+          },
+        ],
+        nextCursor: null,
+      }))
+      const listed = await sessions.listImportable('codex', '/repo', null)
+      expect(listed.sessions).toEqual([
+        expect.objectContaining({ acpSessionId: 'thread-root-import', title: null }),
+      ])
+      const imported = await sessions.importSession({
+        agentId: 'codex',
+        acpSessionId: 'thread-root-import',
+        projectPath: '/repo',
+      })
+      expect(imported.title).toBeNull()
+    } finally {
+      connection.close()
+      db.close()
+    }
+  })
+
+  it('propagates Codex thread/delete failures without dropping local state and syncs thread/archive & thread/unarchive (#6240)', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const db = ThreadDb.open(path.join(dir, 'threads-6240.db'), log)
+    const endedBatches: string[][] = []
+    try {
+      const runtime = { agentId: 'codex' as const, init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          threads: makeThreadStore(db),
+          events: {
+            ended: (ids) => endedBatches.push(ids),
+          },
+          agents: {
+            has: () => true,
+            name: () => 'Codex',
+            isDisabled: () => false,
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+
+      const created = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Lifecycle sync check' }],
+      })
+      const opened = await sessions.open(created.id)
+      const threadId = opened.session.acpSessionId!
+      expect(threadId).toBeTruthy()
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      server.notify('turn/started', { threadId, turn: codexTurn('turn-1') })
+      server.notify('turn/completed', { threadId, turn: codexTurn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 1. Archive and unarchive sync upstream thread/archive and thread/unarchive.
+      await sessions.archive(created.id)
+      expect(server.sent('thread/archive')).toEqual([{ threadId }])
+      expect(sessions.summary(created.id).archivedAt).not.toBeNull()
+
+      await sessions.unarchive(created.id)
+      expect(server.sent('thread/unarchive')).toEqual([{ threadId }])
+      expect(sessions.summary(created.id).archivedAt).toBeNull()
+
+      // 2. Re-importing an archived Codex session also syncs thread/unarchive upstream.
+      await sessions.archive(created.id)
+      expect(server.sent('thread/archive')).toHaveLength(2)
+      const reimported = await sessions.importSession({
+        agentId: 'codex',
+        acpSessionId: threadId,
+        projectPath: '/repo',
+      })
+      expect(reimported.id).toBe(created.id)
+      expect(reimported.archivedAt).toBeNull()
+      expect(server.sent('thread/unarchive')).toHaveLength(2)
+
+      // 3. Failed thread/archive rejects and leaves local archivedAt untouched.
+      server.on('thread/archive', () => {
+        throw new FakeRpcError(-32600, `thread ${threadId} already has an active writer`)
+      })
+      await expect(sessions.archive(created.id)).rejects.toBeInstanceOf(HostError)
+      expect(sessions.summary(created.id).archivedAt).toBeNull()
+
+      // Restore archive handler and verify failed thread/unarchive keeps session archived.
+      server.on('thread/archive', () => ({}))
+      await sessions.archive(created.id)
+      expect(sessions.summary(created.id).archivedAt).not.toBeNull()
+      server.on('thread/unarchive', () => {
+        throw new FakeRpcError(-32600, `thread ${threadId} already has an active writer`)
+      })
+      await expect(sessions.unarchive(created.id)).rejects.toBeInstanceOf(HostError)
+      expect(sessions.summary(created.id).archivedAt).not.toBeNull()
+      server.on('thread/unarchive', () => threadResponse(threadId))
+      await sessions.unarchive(created.id)
+
+      // 4. Failed thread/delete propagates HostError, preserves local record & thread, and skips ended().
+      endedBatches.length = 0
+      server.on('thread/delete', () => {
+        throw new FakeRpcError(-32600, `thread ${threadId} already has an active writer`)
+      })
+      await expect(sessions.delete(created.id)).rejects.toBeInstanceOf(HostError)
+      expect(sessions.has(created.id)).toBe(true)
+      expect(endedBatches).toEqual([])
+      expect(db.load(created.id)).not.toBeNull()
+
+      // 5. Missing rollout on thread/delete succeeds idempotently and removes local state.
+      server.on('thread/delete', () => {
+        throw new FakeRpcError(-32600, `no rollout found for thread id ${threadId}`)
+      })
+      await expect(sessions.delete(created.id)).resolves.toBeUndefined()
+      expect(sessions.has(created.id)).toBe(false)
+      expect(endedBatches).toEqual([[created.id]])
+      expect(db.load(created.id)).toBeNull()
+    } finally {
+      connection.close()
+      db.close()
+    }
+  })
+
+  it('preserves cached OMP history on detached deleted-model fallback and renews cleanly on follow-up prompt (#6242)', async () => {
+    for (const mode of ['resume', 'load'] as const) {
+      const db = ThreadDb.open(path.join(dir, `threads-6242-${mode}.db`), log)
+      const diagLogs: string[] = []
+      const renewedSessions: string[] = []
+      const prompted: Array<{ acpSessionId: string; text: string; model: string }> = []
+      const sessionModels = new Map<string, string>()
+      const targets = new Map<string, SessionTarget>()
+      let renewSeq = 0
+
+      try {
+        const repo = path.join(dir, `omp-fallback-${mode}`)
+        await mkdir(repo, { recursive: true })
+        const sessionId = `omp-detached-${mode}`
+        const oldAcpId = `omp-acp-old-${mode}`
+        const missingModel = 'custom-router/gpt-deleted-1'
+        const defaultModel = 'anthropic/claude-sonnet-4'
+        const altModel = 'openai/gpt-5'
+
+        const modelOption = (value: string): ConfigOption => ({
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value,
+          choices: [
+            { value: defaultModel, name: 'Claude Sonnet 4' },
+            { value: altModel, name: 'GPT-5' },
+          ],
+        })
+
+        const store = sessionsFile(dir, log)
+        store.save({
+          version: 1,
+          sessions: [
+            {
+              id: sessionId,
+              agentId: 'omp',
+              acpSessionId: oldAcpId,
+              projectPath: repo,
+              title: 'Detached OMP session',
+              model: missingModel,
+              config: { model: missingModel },
+              createdAt: 1,
+              updatedAt: 1,
+              lastViewedAt: null,
+              parentId: null,
+              origin: 'user',
+              description: null,
+              branch: null,
+            },
+          ],
+        })
+        await store.flush()
+
+        db.write(sessionId, {
+          head: { acpSessionId: oldAcpId, agentId: 'omp' },
+          entries: [
+            {
+              pos: 0,
+              entry: {
+                kind: 'user',
+                id: 'e:1',
+                content: [{ type: 'text', text: 'First question on old custom model' }],
+              },
+            },
+            {
+              pos: 1,
+              entry: {
+                kind: 'agent',
+                id: 'e:2',
+                markdown: 'Cached answer from deleted custom model.',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          session: { ...EMPTY_SESSION, config: [modelOption(missingModel)] },
+        })
+
+        const diagnostics = new Diagnostics()
+        vi.spyOn(diagnostics, 'log').mockImplementation((_level, message) => {
+          diagLogs.push(message)
+        })
+        const connection = {
+          isClosed: false,
+          register: (id: string, target: SessionTarget) => targets.set(id, target),
+          unregister: (id: string) => targets.delete(id),
+          reopen: () => {},
+          close: () => {},
+          closeSession: async () => {},
+          newSession: async () => {
+            const nextId = `omp-renewed-${mode}-${++renewSeq}`
+            renewedSessions.push(nextId)
+            sessionModels.set(nextId, defaultModel)
+            return { sessionId: nextId, config: [modelOption(defaultModel)] }
+          },
+          loadSession: async (acpId: string, _cwd: string, options?: SessionOptions) => {
+            if (acpId === oldAcpId) {
+              if (options?.allowDetachedModelFallback === false) {
+                throw new AgentRequestError(
+                  'agent_error',
+                  `Could not restore model ${missingModel}`,
+                )
+              }
+              return {
+                config: [modelOption(defaultModel)],
+                modelFallback: {
+                  missingModel,
+                  fallbackModel: defaultModel,
+                  detached: true,
+                },
+              }
+            }
+            return { config: [modelOption(sessionModels.get(acpId) ?? defaultModel)] }
+          },
+          resumeSession: async (acpId: string) => {
+            if (acpId === oldAcpId) {
+              throw new AgentRequestError('agent_error', `Could not restore model ${missingModel}`)
+            }
+            return { config: [modelOption(sessionModels.get(acpId) ?? defaultModel)] }
+          },
+          setConfigOption: async (acpId: string, optionId: string, value: string | boolean) => {
+            if (optionId === 'model' && typeof value === 'string') {
+              sessionModels.set(acpId, value)
+            }
+            return [modelOption(sessionModels.get(acpId) ?? defaultModel)]
+          },
+          prompt: async (acpId: string, blocks: PromptBlock[]) => {
+            const text = blocks
+              .filter((b): b is Extract<PromptBlock, { type: 'text' }> => b.type === 'text')
+              .map((b) => b.text)
+              .join('\n')
+            const activeModel = sessionModels.get(acpId) ?? defaultModel
+            prompted.push({ acpSessionId: acpId, text, model: activeModel })
+            targets.get(acpId)?.apply({
+              patches: [
+                {
+                  op: 'entry.add',
+                  entry: {
+                    kind: 'agent',
+                    id: `m:reply-${prompted.length}`,
+                    markdown: `Continued on ${activeModel}`,
+                    attachments: [],
+                    streaming: false,
+                  },
+                },
+              ],
+              effects: [],
+            })
+            return { stopReason: 'end_turn' as StopReason, tokens: null }
+          },
+          cancel: async () => {},
+        }
+        const runtime = {
+          agentId: 'omp' as const,
+          init: {
+            capabilities: {
+              loadSession: true,
+              resumeSession: mode === 'resume',
+              closeSession: true,
+            },
+          },
+          connection,
+        }
+        const { sessions } = manager(
+          {},
+          {
+            threads: makeThreadStore(db),
+            diagnostics,
+            agents: {
+              has: () => true,
+              name: () => 'OMP',
+              isDisabled: () => false,
+              signedIn: () => {},
+              status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+              runtime: () => runtime,
+              ensureReady: async () => runtime,
+            },
+          },
+        )
+        await sessions.load()
+
+        // 1. Opening renders cached SQLite history without logging the empty-replay warning.
+        const opened = await sessions.open(sessionId)
+        expect(opened.session.status).toBe('closed')
+        expect(opened.session.error).toBeNull()
+        expect(
+          opened.entries.some(
+            (e) => e.kind === 'agent' && e.markdown === 'Cached answer from deleted custom model.',
+          ),
+        ).toBe(true)
+        expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
+
+        // 2. Picking another active model while detached or sending directly renews on an active model
+        //    with carried history instead of failing with "Could not restore model".
+        if (mode === 'load') {
+          await sessions.setConfigOption(sessionId, 'model', altModel)
+        }
+        await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
+        await vi.waitFor(() => expect(prompted).toHaveLength(1))
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+
+        const expectedModel = mode === 'load' ? altModel : defaultModel
+        expect(prompted[0]!.acpSessionId).toBe(renewedSessions[0])
+        expect(prompted[0]!.model).toBe(expectedModel)
+        expect(prompted[0]!.text).toContain('First question on old custom model')
+        expect(prompted[0]!.text).toContain('Cached answer from deleted custom model.')
+        expect(prompted[0]!.text).toContain('Follow-up after model deletion')
+
+        const after = await sessions.open(sessionId)
+        expect(after.session.status).toBe('ready')
+        expect(after.session.error).toBeNull()
+        expect(after.session.config.find((o) => o.category === 'model')?.value).toBe(expectedModel)
+        expect(
+          after.entries.some(
+            (e) => e.kind === 'agent' && e.markdown === `Continued on ${expectedModel}`,
+          ),
+        ).toBe(true)
+
+        // 3. Cold open of an uncached OMP session whose replay returns detached with 0 entries
+        //    skips the empty-replay warning, switches off the deleted model, and accepts a prompt.
+        if (mode === 'resume') {
+          const coldId = 'omp-cold-detached'
+          const coldAcpId = oldAcpId
+          store.save({
+            version: 1,
+            sessions: [
+              {
+                id: coldId,
+                agentId: 'omp',
+                acpSessionId: coldAcpId,
+                projectPath: repo,
+                title: 'Cold detached OMP session',
+                model: missingModel,
+                config: { model: missingModel },
+                createdAt: 2,
+                updatedAt: 2,
+                lastViewedAt: null,
+                parentId: null,
+                origin: 'user',
+                description: null,
+                branch: null,
+              },
+            ],
+          })
+          await store.flush()
+          const coldMgr = manager(
+            {},
+            {
+              threads: makeThreadStore(db),
+              diagnostics,
+              agents: {
+                has: () => true,
+                name: () => 'OMP',
+                isDisabled: () => false,
+                signedIn: () => {},
+                status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+                runtime: () => runtime,
+                ensureReady: async () => runtime,
+              },
+            },
+          )
+          await coldMgr.sessions.load()
+          const coldSnap = await coldMgr.sessions.open(coldId)
+          expect(coldSnap.session.status).toBe('closed')
+          expect(coldSnap.session.error).toBeNull()
+          expect(coldSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
+            defaultModel,
+          )
+          expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
+
+          await coldMgr.sessions.queue(coldId, [
+            { type: 'text', text: 'First turn after cold open' },
+          ])
+          await vi.waitFor(() => expect(prompted).toHaveLength(2))
+          await vi.waitFor(() => expect(coldMgr.sessions.summary(coldId).status).toBe('ready'))
+          expect(prompted[1]!.model).toBe(defaultModel)
+          expect(prompted[1]!.text).toContain('First turn after cold open')
+          await coldMgr.sessions.shutdown()
+        }
+
+        await sessions.shutdown()
+      } finally {
+        db.close()
+      }
+    }
   })
 })

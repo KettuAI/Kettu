@@ -52,6 +52,7 @@ import {
   stopHarnessUpdate,
 } from './harness-updates'
 import { AppAction, CardButton, UpdateMark, UpdateNowDialog } from './update-parts'
+import { BetaMiniPill } from './beta-verification-well'
 import { runAppAction } from './update-actions'
 import { UpdateReview } from './update-review'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -439,7 +440,16 @@ function AppCard({
     <CardFrame
       label={label}
       icon={<UpdateMark agentId={null} size={ONE_MARK} />}
-      title={text.title}
+      title={
+        notice.beta ? (
+          <span className="inline-flex max-w-full items-center gap-1.5">
+            <span className="truncate">{text.title}</span>
+            <BetaMiniPill />
+          </span>
+        ) : (
+          text.title
+        )
+      }
       note={text.note}
       action={<AppAction notice={notice} />}
       below={updated > 0 && <UpdatedLine text={t('batch.updated', { count: updated })} />}
@@ -860,7 +870,16 @@ function InstallingCard({
           <UpdateMark agentId={null} size={ONE_MARK} />
         )
       }
-      title={label}
+      title={
+        run.kind === 'app' && run.notice.beta ? (
+          <span className="inline-flex max-w-full items-center gap-1.5">
+            <span className="truncate">{label}</span>
+            <BetaMiniPill />
+          </span>
+        ) : (
+          label
+        )
+      }
       note={<StepNote text={note} title={harness?.command} />}
       aside={
         percent !== null ? `${percent}%` : card.more > 0 && t('harness.more', { count: card.more })

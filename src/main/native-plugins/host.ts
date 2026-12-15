@@ -618,6 +618,10 @@ export interface NativePluginDriver {
     runState: NativePluginRunState
   }): NativePluginWhereDescriptor[]
   getSettings?(): NativePluginSettingDescriptor[]
+  /** Optional active live session count and label (e.g. Remote Desktop viewers) to guard updates. */
+  getActiveSession?(): { count: number; label?: string | null }
+  /** Optional listener notified when active session count changes so deferred updates can run once idle. */
+  onActiveSessionsChanged?(listener: (count: number) => void): () => void
 }
 
 /** 持久化在 `<userData>/native-plugins/registry.json` 中的单条本地安装状态。 */
@@ -983,12 +987,15 @@ export class ClientNativePluginHost {
   private readonly stored = new Map<NativePluginId, StoredNativePluginEntry>()
   private readonly drivers = new Map<NativePluginId, NativePluginDriver>()
   private readonly driverUnsubs = new Map<NativePluginId, () => void>()
+  private readonly driverSessionUnsubs = new Map<NativePluginId, () => void>()
   private readonly guards = new Map<NativePluginId, NativeProcessGuard>()
   private readonly installStates = new Map<NativePluginId, NativePluginInstallState>()
   private readonly installProgress = new Map<NativePluginId, NativePluginInstallProgress>()
   private readonly installErrors = new Map<NativePluginId, string>()
   private readonly inflightInstalls = new Map<NativePluginId, Promise<NativePluginRecord>>()
   private readonly checkingUpdates = new Set<NativePluginId>()
+  private readonly deferredUpdates = new Set<NativePluginId>()
+  private readonly lastCheckedAtMap = new Map<NativePluginId, number>()
   private readonly channelPluginIds: ReadonlySet<NativePluginId>
   private readonly listeners = new Set<(snapshot: NativePluginsSnapshot) => void>()
   /** 串行化 registry.json 的原子写入，防止并发操作竞争同一个 .tmp 临时文件。 */
@@ -1123,8 +1130,10 @@ export class ClientNativePluginHost {
               signal,
             })
             this.applySignedChannelManifest(manifest)
+            this.lastCheckedAtMap.set(targetId, this.now())
           } else {
             await this.refreshManifest(signal)
+            this.lastCheckedAtMap.set(targetId, this.now())
           }
         } catch (error) {
           if (error instanceof NativePluginError && error.code === 'untrusted') {
@@ -1172,6 +1181,38 @@ export class ClientNativePluginHost {
     return task
   }
 
+  /**
+   * Queues or cancels a deferred update for a native plugin while active sessions are running.
+   * When queued and no active session remains, triggers the update immediately.
+   */
+  deferUpdate(id: NativePluginId, defer = true): NativePluginRecord {
+    const entry = this.requireCompatibleEntry(id)
+    if (!defer) {
+      this.deferredUpdates.delete(id)
+      this.emitChanged()
+      return this.buildRecord(entry)
+    }
+    const record = this.buildRecord(entry)
+    if (!record.updateAvailable) {
+      this.deferredUpdates.delete(id)
+      this.emitChanged()
+      return record
+    }
+    const activeCount = this.drivers.get(id)?.getActiveSession?.().count ?? 0
+    if (activeCount <= 0) {
+      this.deferredUpdates.delete(id)
+      void this.update(id).catch((error: unknown) => {
+        this.log.warn(
+          `原生插件延迟更新立即执行失败 (${id}): ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+      return this.buildRecord(entry)
+    }
+    this.deferredUpdates.add(id)
+    this.emitChanged()
+    return this.buildRecord(entry)
+  }
+
   private hostProtocolVersionOf(id: NativePluginId): number | null {
     if (this.deps.hostProtocolVersion) return this.deps.hostProtocolVersion(id)
     if (id === DYNAMIC_ISLAND_PLUGIN_ID) return ISLAND_PROTOCOL
@@ -1182,12 +1223,37 @@ export class ClientNativePluginHost {
   /** 注册专用原生插件驱动（例如 Dynamic Island 桥接 IslandBridge）。 */
   registerDriver(driver: NativePluginDriver): void {
     this.driverUnsubs.get(driver.id)?.()
+    this.driverSessionUnsubs.get(driver.id)?.()
+    this.driverSessionUnsubs.delete(driver.id)
     this.drivers.set(driver.id, driver)
     if (driver.onRunStateChange) {
       const unsub = driver.onRunStateChange(() => {
         this.emitChanged()
       })
       this.driverUnsubs.set(driver.id, unsub)
+    }
+    if (driver.onActiveSessionsChanged) {
+      const unsub = driver.onActiveSessionsChanged((count) => {
+        this.emitChanged()
+        if (
+          count === 0 &&
+          this.deferredUpdates.has(driver.id) &&
+          !this.inflightInstalls.has(driver.id)
+        ) {
+          this.deferredUpdates.delete(driver.id)
+          const current = this.get(driver.id)
+          if (current?.updateAvailable) {
+            void this.update(driver.id).catch((error: unknown) => {
+              this.log.warn(
+                `原生插件在会话断开后自动更新失败 (${driver.id}): ${error instanceof Error ? error.message : String(error)}`,
+              )
+            })
+          } else {
+            this.emitChanged()
+          }
+        }
+      })
+      this.driverSessionUnsubs.set(driver.id, unsub)
     }
     this.emitChanged()
   }
@@ -1332,6 +1398,7 @@ export class ClientNativePluginHost {
     this.installStates.set(id, 'not-installed')
     this.installProgress.delete(id)
     this.installErrors.delete(id)
+    this.deferredUpdates.delete(id)
     await this.saveRegistry()
 
     if (driver) {
@@ -1437,6 +1504,7 @@ export class ClientNativePluginHost {
     state.previousSha256 = oldCurrentSha
     state.previousSizeBytes = oldCurrentSize
     state.updatedAt = this.now()
+    this.deferredUpdates.delete(id)
     await this.saveRegistry()
 
     if (state.enabled) {
@@ -1454,6 +1522,8 @@ export class ClientNativePluginHost {
   async dispose(): Promise<void> {
     for (const unsub of this.driverUnsubs.values()) unsub()
     this.driverUnsubs.clear()
+    for (const unsub of this.driverSessionUnsubs.values()) unsub()
+    this.driverSessionUnsubs.clear()
     await Promise.all([...this.guards.values()].map((guard) => guard.stop()))
     this.guards.clear()
   }
@@ -1632,9 +1702,11 @@ export class ClientNativePluginHost {
     }
 
     if (compareNativePluginVersions(entry.version, prev.version) <= 0) {
+      this.deferredUpdates.delete(id)
       return this.buildRecord(entry)
     }
 
+    this.deferredUpdates.delete(id)
     this.installStates.set(id, 'downloading')
     this.installErrors.delete(id)
     const initialProgress: NativePluginInstallProgress = {
@@ -2073,6 +2145,10 @@ export class ClientNativePluginHost {
       compareNativePluginVersions(latestVersion, installedVersion) > 0,
     )
 
+    const activeSession = isInstalledOnDisk ? driver?.getActiveSession?.() : undefined
+    const activeSessionCount = activeSession?.count ?? 0
+    const activeSessionLabel = activeSessionCount > 0 ? (activeSession?.label ?? null) : null
+
     return {
       id: entry.id,
       manifest: entry,
@@ -2087,6 +2163,10 @@ export class ClientNativePluginHost {
       updateAvailable,
       updateNotes: updateAvailable ? (entry.releaseNotes ?? null) : null,
       checkingUpdate: this.checkingUpdates.has(entry.id),
+      updateDeferred: updateAvailable && this.deferredUpdates.has(entry.id),
+      activeSessionCount,
+      activeSessionLabel,
+      lastCheckedAt: this.lastCheckedAtMap.get(entry.id) ?? null,
       installedPath,
       diskBytes: isInstalledOnDisk ? (state?.sizeBytes ?? null) : null,
       enabled: isInstalledOnDisk && Boolean(state?.enabled),

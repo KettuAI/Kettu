@@ -63,7 +63,7 @@ export function GitHubRefItem({
           ? `${item.owner}/${item.repo}${numberLabel} ${item.title}`
           : `${numberLabel} ${item.title}`
       }
-      className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none"
     >
       <RepositoryReferenceIcon item={item} size={14} />
       <span className="shrink-0 font-mono text-hint font-medium text-secondary tabular">

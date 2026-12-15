@@ -53,7 +53,10 @@ let leftTimer: ReturnType<typeof setTimeout> | null = null
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 // Removed on purpose, so their removal is not taken for the agent's exit.
 const discarded = new Set<string>()
-const sets = new Map<Promise<unknown>, { hostId: string | null; agentId: AgentId; gen: number }>()
+const sets = new Map<
+  Promise<unknown>,
+  { hostId: string | null; agentId: AgentId; optionId: string; gen: number }
+>()
 // Per-prepared-session serialization tail so config option RPCs never race one another.
 const optionQueues = new Map<string, Promise<void>>()
 // The latest queued value per option, avoiding duplicate flushes when a ready summary races prepare.
@@ -61,6 +64,8 @@ const queuedValues = new Map<
   string,
   { sessionId: string; gen: number; seq: number; value: string | boolean }
 >()
+// Draft-only option values (such as custom-provider thinking levels) kept out of native prepared RPCs.
+const draftOnlyOptions = new Map<string, string | boolean>()
 // The latest set of each option, so an earlier answer that lands late does not stand for it.
 const latestSet = new Map<string, number>()
 // The options the agent refused, by agent and option, until a later set answers or a send reports it.
@@ -121,6 +126,29 @@ function cancelQueuedOption(hostId: string | null, agentId: AgentId, optionId: s
   refused.delete(key)
 }
 
+function isDraftOnlyPick(
+  hostId: string | null,
+  agentId: AgentId,
+  optionId: string,
+  value: string | boolean,
+): boolean {
+  return draftOnlyOptions.get(setKey(hostId, agentId, optionId)) === value
+}
+
+function filterPreparedPicks(
+  hostId: string | null,
+  agentId: AgentId,
+  picks: Record<string, string | boolean> | undefined,
+): Record<string, string | boolean> | undefined {
+  if (!picks) return undefined
+  const out: Record<string, string | boolean> = {}
+  for (const [optionId, value] of Object.entries(picks)) {
+    if (isDraftOnlyPick(hostId, agentId, optionId, value)) continue
+    out[optionId] = value
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 /** Flushes buffered picks to the active prepared session in dependency order, one at a time. */
 function flushPicks(
   hostId: string | null,
@@ -131,7 +159,7 @@ function flushPicks(
   const prepared = preparedFor(state, hostId, agentId)
   const sessionId = prepared?.summary?.id
   if (!sessionId) return
-  const pending = picksOf(state, hostId, agentId)
+  const pending = filterPreparedPicks(hostId, agentId, picksOf(state, hostId, agentId))
   if (!pending) return
   const entries = Object.entries(pending)
   if (entries.length === 0) return
@@ -206,7 +234,11 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
     opening: true,
     error: null,
   })
-  const picks = picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId)
+  const picks = filterPreparedPicks(
+    t.hostId,
+    t.agentId,
+    picksOf(useAgentOptionsStore.getState(), t.hostId, t.agentId),
+  )
   try {
     const prepareParams = {
       agentId: t.agentId,
@@ -234,8 +266,10 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
       opening: false,
       error: null,
     })
-    for (const [optionId, value] of Object.entries(picks ?? {}))
+    for (const [optionId, value] of Object.entries(picks ?? {})) {
+      if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
       settlePick(t.hostId, t.agentId, optionId, value)
+    }
     // Picks made while it opened go to it now, serialized in dependency order.
     flushPicks(t.hostId, t.agentId, summary.prepared?.config)
   } catch (error) {
@@ -266,6 +300,12 @@ function keepDraftOptions(current: PreparedState | null, keepMode = true): void 
   if (!current || !config) return
   const kept = keepMode ? config : config.filter((option) => option.category !== 'mode')
   const key = agentKey(current.hostId, current.agentId)
+  const existing = useAgentOptionsStore.getState().picks[key]
+  for (const option of kept) {
+    if (existing?.[option.id] === undefined) {
+      draftOnlyOptions.delete(setKey(current.hostId, current.agentId, option.id))
+    }
+  }
   useAgentOptionsStore.setState((s) => ({
     picks: {
       ...s.picks,
@@ -370,6 +410,31 @@ export function preparedRemoved(sessionId: string): boolean {
   return true
 }
 
+export interface SetOptionOptions {
+  /**
+   * When false, records the pick locally and cancels any queued/refused prepared RPC without
+   * dispatching `sessions.setConfigOption` to the native prepared session. Defaults to true.
+   */
+  sendToPrepared?: boolean
+}
+
+export interface SettleOptionsParams {
+  /** Option ids whose queued or refused native prepared RPCs should be cancelled and ignored. */
+  ignoreOptionIds?: readonly string[]
+}
+
+/**
+ * Cancels any queued prepared RPC and drops any recorded refusal for `(hostId, agentId, optionId)`
+ * without clearing local draft picks.
+ */
+export function clearOptionRefused(
+  hostId: string | null,
+  agentId: AgentId,
+  optionId: string,
+): void {
+  cancelQueuedOption(hostId, agentId, optionId)
+}
+
 /**
  * Sets an option on the prepared session, showing it at once; it stays a pick until it opens. A
  * model's pick carries the effort picked before to a level the model offers, or drops it, so the
@@ -380,7 +445,15 @@ export function setOption(
   agentId: AgentId,
   optionId: string,
   value: string | boolean,
+  options?: SetOptionOptions,
 ): void {
+  if (options?.sendToPrepared === false) {
+    draftOnlyOptions.set(setKey(hostId, agentId, optionId), value)
+    cancelQueuedOption(hostId, agentId, optionId)
+    pickOption(hostId, agentId, optionId, value)
+    return
+  }
+  draftOnlyOptions.delete(setKey(hostId, agentId, optionId))
   const state = useAgentOptionsStore.getState()
   const before = picksOf(state, hostId, agentId) ?? {}
   const entry = optionsOn(state, hostId)[agentId]
@@ -400,7 +473,13 @@ export function setOption(
   for (const id of keys) {
     const prev = before[id]
     const carried = after[id]
-    if (carried === prev) continue
+    const wasDraftOnly = draftOnlyOptions.delete(setKey(hostId, agentId, id))
+    if (carried === prev) {
+      if (wasDraftOnly && carried !== undefined) {
+        sendOption(hostId, agentId, id, carried)
+      }
+      continue
+    }
     if (carried === undefined) {
       if (prev !== undefined) {
         cancelQueuedOption(hostId, agentId, id)
@@ -473,19 +552,32 @@ function sendOption(
     }
   })
   optionQueues.set(sessionId, setting)
-  sets.set(setting, { hostId, agentId, gen })
+  sets.set(setting, { hostId, agentId, optionId, gen })
 }
 
 /**
  * Waits for the options being set, so the first message goes with them. Rejects with the agent's
  * reasons when it refused a value, so the send does not go on without one the user chose.
  */
-export async function settleOptions(hostId: string | null, agentId: AgentId): Promise<void> {
+export async function settleOptions(
+  hostId: string | null,
+  agentId: AgentId,
+  options?: SettleOptionsParams,
+): Promise<void> {
+  const ignored = options?.ignoreOptionIds?.length ? new Set(options.ignoreOptionIds) : null
+  if (ignored) {
+    for (const optionId of ignored) {
+      cancelQueuedOption(hostId, agentId, optionId)
+    }
+  }
   for (;;) {
     const active = [...sets.entries()]
       .filter(
         ([, meta]) =>
-          meta.gen === preparedGen && meta.hostId === hostId && meta.agentId === agentId,
+          meta.gen === preparedGen &&
+          meta.hostId === hostId &&
+          meta.agentId === agentId &&
+          (!ignored || !ignored.has(meta.optionId)),
       )
       .map(([promise]) => promise)
     if (active.length === 0) break
@@ -493,10 +585,17 @@ export async function settleOptions(hostId: string | null, agentId: AgentId): Pr
   }
   const prefix = `${agentKey(hostId, agentId)}\0`
   const reasons = [...refused]
-    .filter(([key]) => key.startsWith(prefix))
+    .filter(([key]) => {
+      if (!key.startsWith(prefix)) return false
+      return !ignored || !ignored.has(key.slice(prefix.length))
+    })
     .map(([, message]) => message)
   if (reasons.length === 0) return
-  for (const key of refused.keys()) if (key.startsWith(prefix)) refused.delete(key)
+  for (const key of refused.keys()) {
+    if (key.startsWith(prefix) && (!ignored || !ignored.has(key.slice(prefix.length)))) {
+      refused.delete(key)
+    }
+  }
   throw new Error([...new Set(reasons)].join('\n'))
 }
 

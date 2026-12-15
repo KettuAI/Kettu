@@ -889,4 +889,150 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
       expect(lateExit).toEqual({ code: 0, signal: null })
     }
   })
+
+  it('defers native plugin updates during active sessions and auto-updates once sessions disconnect', async () => {
+    const baseDir = await makeTempDir()
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const rawPubKey = Buffer.from(
+      (publicKey.export({ format: 'jwk' }) as { x: string }).x,
+      'base64url',
+    ).toString('base64')
+
+    const v1Bytes = Buffer.from('#!/bin/sh\necho v1\n', 'utf8')
+    const v2Bytes = Buffer.from('#!/bin/sh\necho v2\n', 'utf8')
+    const bundledV1 = join(baseDir, 'bundled-rd-v1')
+    await writeFile(bundledV1, v1Bytes, { mode: 0o755 })
+
+    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')
+    const binSig = cryptoSign(
+      null,
+      updateFileMessage('kettu-remote-desktop', v2Bytes),
+      privateKey,
+    ).toString('base64')
+    const unsigned = {
+      schemaVersion: 2 as const,
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      releasedAt: '2026-12-15T00:00:00Z',
+      releases: [
+        {
+          ...rdEntry,
+          version: '1.1.0',
+          sizeBytes: v2Bytes.byteLength,
+          sha256: createHash('sha256').update(v2Bytes).digest('hex'),
+          signature: binSig,
+        },
+      ],
+    }
+    const channelManifest = {
+      ...unsigned,
+      signature: cryptoSign(null, channelManifestSigningBytes(unsigned), privateKey).toString(
+        'base64url',
+      ),
+    }
+
+    let nowMs = 1_700_000_000_000
+    let activeSessions = 1
+    const sessionListeners = new Set<(count: number) => void>()
+
+    let serveV2Manifest = false
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.76',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      bundledSource: (id) => (id === REMOTE_DESKTOP_PLUGIN_ID ? bundledV1 : null),
+      now: () => nowMs,
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) {
+          if (!serveV2Manifest) {
+            return {
+              ok: false,
+              status: 404,
+              headers: { get: () => null },
+              arrayBuffer: async () => new ArrayBuffer(0),
+              text: async () => '',
+              body: null,
+            }
+          }
+          const text = JSON.stringify(channelManifest)
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => String(Buffer.byteLength(text)) },
+            arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+            text: async () => text,
+            body: null,
+          }
+        }
+        return makeBinaryResponse(v2Bytes)
+      },
+    })
+
+    host.registerDriver({
+      id: REMOTE_DESKTOP_PLUGIN_ID,
+      getRunState: () => ({ state: 'running' }),
+      sync: () => {},
+      restart: () => {},
+      stop: () => {},
+      getActiveSession: () => ({
+        count: activeSessions,
+        label: activeSessions > 0 ? 'iPad Pro' : null,
+      }),
+      onActiveSessionsChanged: (listener) => {
+        sessionListeners.add(listener)
+        return () => sessionListeners.delete(listener)
+      },
+    })
+
+    await host.init()
+    await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installedVersion).toBe('1.0.0')
+
+    serveV2Manifest = true
+    nowMs += 5_000
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    const found = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(found.updateAvailable).toBe(true)
+    expect(found.latestVersion).toBe('1.1.0')
+    expect(found.lastCheckedAt).toBe(nowMs)
+    expect(found.activeSessionCount).toBe(1)
+    expect(found.activeSessionLabel).toBe('iPad Pro')
+
+    const deferred = host.deferUpdate(REMOTE_DESKTOP_PLUGIN_ID, true)
+    expect(deferred.updateDeferred).toBe(true)
+    expect(deferred.installedVersion).toBe('1.0.0')
+
+    const cancelled = host.deferUpdate(REMOTE_DESKTOP_PLUGIN_ID, false)
+    expect(cancelled.updateDeferred).toBe(false)
+
+    host.deferUpdate(REMOTE_DESKTOP_PLUGIN_ID, true)
+    activeSessions = 0
+    for (const cb of sessionListeners) cb(0)
+
+    await new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + 5_000
+      const poll = () => {
+        const cur = host.get(REMOTE_DESKTOP_PLUGIN_ID)
+        if (cur?.installedVersion === '1.1.0' && !cur.updateDeferred) {
+          resolve()
+          return
+        }
+        if (Date.now() > deadline) {
+          reject(new Error(`Timed out waiting for deferred update; got ${cur?.installedVersion}`))
+          return
+        }
+        setTimeout(poll, 20)
+      }
+      poll()
+    })
+
+    const finished = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(finished.installedVersion).toBe('1.1.0')
+    expect(finished.previousVersion).toBe('1.0.0')
+    expect(finished.updateAvailable).toBe(false)
+    expect(finished.updateDeferred).toBe(false)
+    await host.dispose()
+  })
 })

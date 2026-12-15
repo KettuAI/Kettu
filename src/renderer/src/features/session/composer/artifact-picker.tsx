@@ -13,6 +13,7 @@ import { Cancel01Icon, Search01Icon, StackStarIcon } from '@hugeicons/core-free-
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactSummary } from '@shared/artifacts'
+import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
@@ -375,8 +376,9 @@ export function ArtifactPickerPopover({
                   role="listbox"
                   id={listId}
                   aria-label={t('composer:artifacts.pickerTitle')}
-                  className="min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
+                  className="relative isolate min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
                 >
+                  <GlideHighlight className="-z-1" />
                   {rows.map((artifact, index) => {
                     const kind = artifactKind(artifact)
                     const highlighted = index === active
@@ -398,7 +400,7 @@ export function ArtifactPickerPopover({
                           if (index !== active) setHighlight({ key: listKey, index })
                         }}
                         onClick={() => choose(artifact)}
-                        className="flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none data-highlighted:bg-selected"
+                        className="flex min-h-8.5 cursor-default items-center gap-2 rounded-lg px-2 py-1.25 text-menu outline-none select-none"
                       >
                         <HugeiconsIcon
                           aria-hidden

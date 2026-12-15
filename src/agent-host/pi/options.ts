@@ -35,6 +35,69 @@ export function isPiMode(value: string): value is PiMode {
 // The models an extension reports are bounded, since the extension runs in the agent.
 const MAX_SCOPE = 10_000
 
+const PI_THINKING_LEVELS: readonly string[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+/**
+ * Derives the thinking levels a native Pi model supports from its `reasoning` flag and optional
+ * `thinkingLevelMap` (matching Pi's `off..high` defaults, `null` exclusions, and opt-in `xhigh`/`max`).
+ */
+export function modelThinkingLevels(model: PiModel): string[] {
+  if (model.reasoning !== true) return []
+  const map = model.thinkingLevelMap
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = map?.[level]
+    if (mapped === null) return false
+    if (level === 'xhigh' || level === 'max') return typeof mapped === 'string'
+    return true
+  })
+}
+
+function thinkingOption(levels: readonly string[], value: string): ConfigOption {
+  return {
+    id: CONFIG.level,
+    name: 'Thinking',
+    description: 'Set the reasoning effort for this session',
+    category: 'thought_level',
+    type: 'select',
+    value,
+    choices: levels.map((level) => ({ value: level, name: `Thinking: ${level}` })),
+  }
+}
+
+/**
+ * Pre-computed per-model `thought_level` options for native Pi models listed by
+ * `get_available_models` (`null` for explicit `reasoning: false`; omitted when `reasoning` is unknown).
+ */
+export function modelLevels(
+  models: readonly PiModel[],
+  scope: ReadonlySet<string> | null,
+): Record<string, ConfigOption | null> {
+  const result: Record<string, ConfigOption | null> = {}
+  for (const model of models) {
+    if (!model.provider || !model.id || model.provider.startsWith('kettu_')) continue
+    const key = modelValue(model)
+    if (scope && !scope.has(key)) continue
+    if (model.reasoning === true) {
+      const levels = modelThinkingLevels(model)
+      result[key] =
+        levels.length > 0
+          ? thinkingOption(levels, levels.includes('medium') ? 'medium' : levels[0]!)
+          : null
+    } else if (model.reasoning === false) {
+      result[key] = null
+    }
+  }
+  return result
+}
+
 /** A model as the model option names it: its provider, then its id, which may hold slashes. */
 export function modelValue(model: Pick<PiModel, 'provider' | 'id'>): string {
   return `${model.provider}/${model.id}`
@@ -168,32 +231,35 @@ export function configOptions(choices: Choices): ConfigOption[] {
       const value = choices.customLevels.includes(choices.level)
         ? choices.level
         : (carriedEffort(choices.customLevels, choices.level) ?? choices.customLevels[0]!)
-      options.push({
-        id: CONFIG.level,
-        name: 'Thinking',
-        description: 'Set the reasoning effort for this session',
-        category: 'thought_level',
-        type: 'select',
-        value,
-        choices: choices.customLevels.map((level) => ({
-          value: level,
-          name: `Thinking: ${level}`,
-        })),
-      })
+      options.push(thinkingOption(choices.customLevels, value))
     }
   } else {
-    const levels = choices.levels.includes(choices.level)
-      ? choices.levels
-      : [...choices.levels, choices.level]
-    options.push({
-      id: CONFIG.level,
-      name: 'Thinking',
-      description: 'Set the reasoning effort for this session',
-      category: 'thought_level',
-      type: 'select',
-      value: choices.level,
-      choices: levels.map((level) => ({ value: level, name: `Thinking: ${level}` })),
-    })
+    const catalogModel = choices.model
+      ? choices.models.find(
+          (m) => m.provider === choices.model!.provider && m.id === choices.model!.id,
+        )
+      : undefined
+    const activeModel = choices.model
+      ? {
+          ...catalogModel,
+          ...choices.model,
+          ...(choices.model.reasoning === undefined && catalogModel?.reasoning !== undefined
+            ? { reasoning: catalogModel.reasoning }
+            : {}),
+          ...(choices.model.thinkingLevelMap === undefined &&
+          catalogModel?.thinkingLevelMap !== undefined
+            ? { thinkingLevelMap: catalogModel.thinkingLevelMap }
+            : {}),
+        }
+      : null
+    const baseLevels =
+      choices.levels.length > 0
+        ? choices.levels
+        : activeModel?.reasoning === true
+          ? modelThinkingLevels(activeModel)
+          : []
+    const levels = baseLevels.includes(choices.level) ? baseLevels : [...baseLevels, choices.level]
+    options.push(thinkingOption(levels, choices.level))
   }
   return options
 }

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -90,6 +91,7 @@ import {
   setDraftSessionMentions,
 } from './session-mentions'
 import { useInputHistory } from './use-input-history'
+import { useStableCallback } from './use-stable-callback'
 
 // The state of the box both composers share, the session's and New session's; see PromptBox.
 
@@ -298,7 +300,9 @@ export function usePromptBox({
 
   useEffect(() => () => flushDraft(draft), [draft])
 
-  const limitError = (left: number) => setError(left > 0 ? t('attachments.limit') : null)
+  const limitError = useStableCallback((left: number) =>
+    setError(left > 0 ? t('attachments.limit') : null),
+  )
   // Another host's session uploads files/images from this computer and browses folders on that host.
   const remote = hostId !== null
 
@@ -311,7 +315,7 @@ export function usePromptBox({
       : isWeb
         ? isHostOnline(useWebHostStore.getState().host?.connection)
         : true
-  const openRemoteFolderPicker = () => {
+  const openRemoteFolderPicker = useStableCallback(() => {
     if (disabled) return
     if (full) {
       setError(t('attachments.limit'))
@@ -325,8 +329,8 @@ export function usePromptBox({
     setError(null)
     setRemoteFolderPickerMounted(true)
     setRemoteFolderPickerOpen(true)
-  }
-  const openRemoteFilePicker = () => {
+  })
+  const openRemoteFilePicker = useStableCallback(() => {
     if (disabled) return
     if (full) {
       setError(t('attachments.limit'))
@@ -349,8 +353,8 @@ export function usePromptBox({
     setError(null)
     setRemoteFilePickerMounted(true)
     setRemoteFilePickerOpen(true)
-  }
-  const pick = (kind: 'files' | 'folder') => {
+  })
+  const pick = useStableCallback((kind: 'files' | 'folder') => {
     if (disabled || picking.current) return
     if (kind === 'folder' && (remote || isWeb)) {
       openRemoteFolderPicker()
@@ -371,12 +375,12 @@ export function usePromptBox({
       .finally(() => {
         picking.current = false
       })
-  }
+  })
   // No tile shows until the capture returns, so a second click meanwhile is a no-op.
   const capturing = useRef(false)
   const resolvedSidePanel = sidePanel !== undefined ? sidePanel : sessionId
   const browserId = resolvedSidePanel
-  const screenshot = () => {
+  const screenshot = useStableCallback(() => {
     if (disabled || !browserId || capturing.current) return
     if (full) {
       setError(t('attachments.limit'))
@@ -390,7 +394,7 @@ export function usePromptBox({
       .finally(() => {
         capturing.current = false
       })
-  }
+  })
   const onEvent = useEffectEvent((event: AppEvent) => {
     if (event.kind === 'add-attachments' && focused.current) pick('files')
     if (event.kind === 'open-add-menu' && focused.current) setAddRequest((n) => n + 1)
@@ -562,24 +566,24 @@ export function usePromptBox({
     ],
   )
 
-  /** Typing changed the text: its state, its draft, and a slash list Esc closed. */
-  const changed = (next: string) => {
+  /** Typing changed the text and caret together: one store update per editor transaction. */
+  const changed = useStableCallback((next: string, caret: number | null) => {
     closeHistory()
-    source.set(next, source.caret)
+    source.set(next, caret)
     writeDraft(draft, next)
     onActivity?.()
-  }
+  })
   /** Puts `next` in the box with the caret at `at`, the end by default. */
-  const update = (next: string, at = next.length) => {
+  const update = useStableCallback((next: string, at: number = next.length) => {
     closeHistory()
     writeDraft(draft, next)
     editor.current?.setText(next, at)
     source.set(next, at)
     onActivity?.()
-  }
+  })
 
   /** Empties the box for a send. */
-  const take = (): Taken => {
+  const take = useStableCallback((): Taken => {
     closeHistory()
     // The editor's own text: keys typed just before the send may not have reached a render.
     const prompt = editor.current?.text() ?? source.text
@@ -614,9 +618,9 @@ export function usePromptBox({
       browserAnnotations: annotations,
       delegateTarget: delegate,
     }
-  }
+  })
   /** A failed send's handler: its error, and its message back in the draft above what is there. */
-  const restore =
+  const restore = useStableCallback(
     ({
       prompt,
       held,
@@ -627,18 +631,19 @@ export function usePromptBox({
       browserAnnotations: annotations,
       delegateTarget: delegate,
     }: Taken) =>
-    (e: unknown) => {
-      setError(errorMessage(e))
-      restoreDraftQuotes(draft, quotes)
-      restoreDraftSessionMentions(draft, sessionMentions)
-      putBackDraft(draft, prompt, held)
-      restoreDraftMentions(draft, mentions)
-      restoreDraftArtifactAttachments(draft, attachedArtifacts)
-      restoreDraftBrowserAnnotations(draft, annotations)
-      restoreDraftDelegateTarget(draft, delegate)
-    }
+      (e: unknown) => {
+        setError(errorMessage(e))
+        restoreDraftQuotes(draft, quotes)
+        restoreDraftSessionMentions(draft, sessionMentions)
+        putBackDraft(draft, prompt, held)
+        restoreDraftMentions(draft, mentions)
+        restoreDraftArtifactAttachments(draft, attachedArtifacts)
+        restoreDraftBrowserAnnotations(draft, annotations)
+        restoreDraftDelegateTarget(draft, delegate)
+      },
+  )
 
-  const onPaste = (event: ClipboardEvent): boolean => {
+  const onPaste = useStableCallback((event: ClipboardEvent): boolean => {
     const data = event.clipboardData
     if (!data) return false
     const files = attachPastedFiles(draft, data, hostId)
@@ -648,7 +653,14 @@ export function usePromptBox({
       files.then(limitError, (e: unknown) => setError(errorMessage(e)))
       return true
     }
-    const images = pastedImages(data)
+    // Read clipboard text at most once when checking both image-with-table pastes and long text pastes.
+    let cachedPlainText: string | undefined
+    const readPlainText = (): string => {
+      if (cachedPlainText === undefined) cachedPlainText = data.getData('text/plain')
+      return cachedPlainText
+    }
+    const hasImageFile = [...data.files].some((file) => file.type.startsWith('image/'))
+    const images = hasImageFile ? pastedImages(data, readPlainText()) : []
     if (images.length === 0) {
       const clipboardQuotes = decodeClipboardQuotes(data.getData(CLIPBOARD_QUOTES_MIME))
       if (clipboardQuotes) {
@@ -675,7 +687,7 @@ export function usePromptBox({
         return true
       }
     }
-    const long = images.length === 0 ? pastedText(data) : null
+    const long = images.length === 0 ? pastedText(data, readPlainText()) : null
     if (images.length === 0 && long === null) return false
     event.preventDefault()
     onActivity?.()
@@ -683,16 +695,16 @@ export function usePromptBox({
       long === null ? attachImages(draft, images, hostId) : attachPastedText(draft, long, hostId),
     )
     return true
-  }
+  })
 
   /** Puts a pasted text back in the box at the caret, in place of its tile. */
-  const pasteBack = (key: string, pasted: string) => {
+  const pasteBack = useStableCallback((key: string, pasted: string) => {
     pasteAsText(draft, key, pasted, (text) => editor.current?.insert(text))
     requestAnimationFrame(() => editor.current?.focus())
-  }
+  })
 
   // Picked from the side panel's artifact list where the composer has a panel; else a popover.
-  const openArtifactPicker = () => {
+  const openArtifactPicker = useStableCallback(() => {
     if (disabled) return
     onActivity?.()
     const panel = resolvedSidePanel
@@ -702,63 +714,120 @@ export function usePromptBox({
     }
     startArtifactPick({ panel, draft, hostId })
     openSingleTab(panel, 'artifacts')
-  }
+  })
 
-  const openDelegatePicker = () => {
+  const openDelegatePicker = useStableCallback(() => {
     if (disabled || !sessionId) return
     onActivity?.()
     setDelegatePickerOpen(true)
-  }
+  })
 
-  return {
-    draft,
-    sessionId,
-    sidePanel: resolvedSidePanel,
-    projectPath,
-    artifactProjectPath: artifactProjectPath !== undefined ? artifactProjectPath : projectPath,
-    noProject,
-    disabled,
-    source,
-    attachments,
-    artifacts,
-    browserAnnotations,
-    delegateTarget,
-    artifactPickerOpen,
-    setArtifactPickerOpen,
-    openArtifactPicker,
-    delegatePickerOpen,
-    setDelegatePickerOpen,
-    openDelegatePicker,
-    remoteFolderPickerOpen,
-    remoteFolderPickerMounted,
-    setRemoteFolderPickerOpen,
-    openRemoteFolderPicker,
-    remoteFilePickerOpen,
-    remoteFilePickerMounted,
-    setRemoteFilePickerOpen,
-    openRemoteFilePicker,
-    error,
-    setError,
-    update,
-    take,
-    restore,
-    editor,
-    focus: () => editor.current?.focus(),
-    changed,
-    historyPosition,
-    moveHistory,
-    leaveHistory,
-    // For the view.
-    addRequest,
-    setCaret: (caret: number | null) => source.set(source.text, caret),
-    full,
-    hostId,
-    remote,
-    pick,
-    screenshot,
-    onPaste,
-    pasteAsText: pasteBack,
-    onActivity,
-    limitError,
-  }
+  const focus = useCallback(() => {
+    editor.current?.focus()
+  }, [])
+  const setCaret = useCallback((caret: number | null) => source.set(source.text, caret), [source])
+  const stableActivity = useStableCallback(() => {
+    onActivity?.()
+  })
+  const resolvedArtifactProjectPath =
+    artifactProjectPath !== undefined ? artifactProjectPath : projectPath
+
+  return useMemo(
+    () => ({
+      draft,
+      sessionId,
+      sidePanel: resolvedSidePanel,
+      projectPath,
+      artifactProjectPath: resolvedArtifactProjectPath,
+      noProject,
+      disabled,
+      source,
+      attachments,
+      artifacts,
+      browserAnnotations,
+      delegateTarget,
+      artifactPickerOpen,
+      setArtifactPickerOpen,
+      openArtifactPicker,
+      delegatePickerOpen,
+      setDelegatePickerOpen,
+      openDelegatePicker,
+      remoteFolderPickerOpen,
+      remoteFolderPickerMounted,
+      setRemoteFolderPickerOpen,
+      openRemoteFolderPicker,
+      remoteFilePickerOpen,
+      remoteFilePickerMounted,
+      setRemoteFilePickerOpen,
+      openRemoteFilePicker,
+      error,
+      setError,
+      update,
+      take,
+      restore,
+      editor,
+      focus,
+      changed,
+      historyPosition,
+      moveHistory,
+      leaveHistory,
+      // For the view.
+      addRequest,
+      setCaret,
+      full,
+      hostId,
+      remote,
+      pick,
+      screenshot,
+      onPaste,
+      pasteAsText: pasteBack,
+      onActivity: onActivity ? stableActivity : undefined,
+      limitError,
+    }),
+    [
+      draft,
+      sessionId,
+      resolvedSidePanel,
+      projectPath,
+      resolvedArtifactProjectPath,
+      noProject,
+      disabled,
+      source,
+      attachments,
+      artifacts,
+      browserAnnotations,
+      delegateTarget,
+      artifactPickerOpen,
+      openArtifactPicker,
+      delegatePickerOpen,
+      openDelegatePicker,
+      remoteFolderPickerOpen,
+      remoteFolderPickerMounted,
+      openRemoteFolderPicker,
+      remoteFilePickerOpen,
+      remoteFilePickerMounted,
+      openRemoteFilePicker,
+      error,
+      update,
+      take,
+      restore,
+      focus,
+      changed,
+      historyPosition,
+      moveHistory,
+      leaveHistory,
+      addRequest,
+      setCaret,
+      full,
+      hostId,
+      remote,
+      pick,
+      screenshot,
+      onPaste,
+      pasteBack,
+      onActivity,
+      stableActivity,
+      limitError,
+    ],
+  )
 }

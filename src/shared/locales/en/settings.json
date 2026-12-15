@@ -5,6 +5,7 @@
     "appearance": "Appearance",
     "shortcuts": "Shortcuts",
     "agents": "Agents",
+    "roles": "Roles",
     "terminal": "Terminal",
     "git": "Git",
     "notifications": "Notifications",
@@ -1552,7 +1553,7 @@
       "list": "On this computer",
       "list_web": "On {{host}}",
       "sessions": "Sessions & runtime",
-      "commandsAndRoles": "Commands & Roles",
+      "commandsAndRoles": "Custom commands",
       "limits": "Plan limits"
     },
     "commandsAndRoles": {
@@ -2446,6 +2447,19 @@
       "awaitingHostConfirmation": "Waiting for system confirmation on the host…",
       "restarting": "Restarting to install the update…"
     },
+    "channel": {
+      "name": "Release channel",
+      "description": "Try new features early and help verify stability. Applies to this computer only and does not sync across devices.",
+      "keywords": "release channel stable beta preview prerelease updates testing points",
+      "stable": "Stable",
+      "beta": "Beta",
+      "pointsTag": "Earn points testing",
+      "calloutLead": "Earn points for beta testing (settled after release finalization):",
+      "calloutBody": "Switch to Beta and use a build for at least {{minutes}} minutes, then submit your feedback from the sidebar card or here. Accurate feedback earns {{points}} points once the release finalizes, and you can update your vote until then. Accepted bug reports earn additional tiered points.",
+      "nonDowngradeNote": "Switched to Stable: keeping current version {{version}} without downgrading until a newer Stable release arrives.",
+      "switchedToBetaToast": "Switched to Beta. Checking for the latest beta build in the background.",
+      "switchedToStableToast": "Switched to Stable. Keeping {{version}} without downgrading."
+    },
     "automatic": {
       "name": "Automatic updates",
       "description": "When new versions download, and when they install.",
@@ -2464,6 +2478,11 @@
       "autoDetail": "Downloads from the fastest source and falls back to GitHub. Kettu’s download service records the version, system, region and IP address to count downloads.",
       "githubDetail": "Checks and downloads from GitHub only, without Kettu’s download service. Updates stop if GitHub can’t be reached.",
       "local": "In Local mode, updates come only from GitHub and Kettu’s services are never contacted."
+    },
+    "autoUpdateSafeExtensions": {
+      "name": "Auto-update safe extensions",
+      "description": "Automatically update skills, themes, and unchanged-permission plugins in the background. Desktop plugins and permission expansions always wait for you.",
+      "keywords": "marketplace plugins skills themes extensions auto update background"
     },
     "github": {
       "name": "GitHub",
@@ -2511,6 +2530,8 @@
     "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
     "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
     "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
+    "roles": "Reusable role personas with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
+    "roles_web": "Reusable role personas on {{host}} with custom instructions, suggested agent/model defaults, and optional Skills or MCP tools.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
     "git": "The top bar’s branch and changes, pull requests and their checks all come from these two tools.",
     "advanced": "Network proxy and diagnostics.",
@@ -4215,6 +4236,77 @@
       "off": "Off: each agent goes back to its own memory, as its harness keeps it.",
       "keywords": "memory on off auto memory"
     },
+    "providers": {
+      "keywords": "memory backend provider storage routing plugin builtin markdown",
+      "rowName": "Memory provider",
+      "noPluginsDesc": "Using Kettu built-in (Markdown files). Install a plugin to connect an external memory service.",
+      "browsePlugins": "Browse memory plugins",
+      "builtin": "Built-in (Local Markdown)",
+      "builtinOption": "Kettu built-in (Markdown)",
+      "inherit": "Follow default backend",
+      "followDefault": "Follow default ({{name}})",
+      "configurePlugin": "Configure plugin",
+      "morePlugins": "More plugins",
+      "supportsLayers": "Supports {{layers}}",
+      "routedPartialToast": "{{name}} only supports {{layers}} — applied as a per-layer override; other layers stay on {{defaultName}}.",
+      "syncBoundaryNote": "Managed by {{provider}}. This layer is excluded from Kettu E2EE Cloud Sync.",
+      "syncBoundaryShort": "Managed by {{provider}}; excluded from Kettu E2EE Cloud Sync.",
+      "warning": "Changing the memory backend redirects where new and existing memory reads and writes go.",
+      "states": {
+        "needsSetup": "Needs setup",
+        "disabled": "Disabled",
+        "error": "Error",
+        "missing": "Not installed"
+      },
+      "layerShort": {
+        "global": "Global memory",
+        "project": "Project memory",
+        "bot": "Bot memory"
+      },
+      "default": {
+        "name": "Default memory backend",
+        "description": "The storage backend used by default across memory layers without an explicit override.",
+        "label": "Default provider",
+        "hint": "Used across memory layers unless overridden below."
+      },
+      "perLayer": {
+        "label": "Per-layer provider",
+        "hint": "Route global, project, and Bot memory independently.",
+        "overrideCount_one": "{{count}} override",
+        "overrideCount_other": "{{count}} overrides",
+        "globalName": "Global memory",
+        "globalHint": "Facts and preferences shared across every session.",
+        "projectName": "Project memory",
+        "projectHint": "Repository conventions, pitfalls, and architecture notes.",
+        "botName": "Bot memory",
+        "botHint": "Long-term memory scoped to each Bot across its chats."
+      },
+      "global": {
+        "name": "Global memory backend",
+        "description": "Overrides the storage backend for global user memory; set to null to inherit the default."
+      },
+      "project": {
+        "name": "Project memory backend",
+        "description": "Overrides the storage backend for project memory; set to null to inherit the default."
+      },
+      "bot": {
+        "name": "Bot memory backend",
+        "description": "Overrides the storage backend for Bot memory; set to null to inherit the default."
+      }
+    },
+    "degraded": {
+      "needsSetupTitle": "{{provider}} needs setup",
+      "needsSetupBody": "Finish configuring this plugin before Kettu can read or write this memory layer. Your local Markdown files are untouched.",
+      "disabledTitle": "{{provider}} is disabled",
+      "disabledBody": "Turn this plugin back on in Marketplace, or switch this layer back to Kettu built-in. Your local Markdown files are untouched.",
+      "missingTitle": "{{provider}} is not installed",
+      "missingBody": "Install this plugin to restore access to this layer, or switch back to Kettu built-in. Your local Markdown files are untouched.",
+      "errorTitle": "{{provider}} is unavailable",
+      "errorBody": "Check the plugin’s status and settings, or switch this layer back to Kettu built-in. Your local Markdown files are untouched.",
+      "openPluginSettings": "Open plugin settings",
+      "switchToBuiltin": "Switch back to Kettu built-in",
+      "switchedBuiltinToast": "Switched {{layer}} back to Kettu built-in"
+    },
     "global": {
       "group": "Global"
     },
@@ -4268,10 +4360,15 @@
       "imported_one": "Imported {{count}} memory",
       "imported_other": "Imported {{count}} memories",
       "importedSkipped_one": "Imported {{count}} memory and skipped {{skipped}} already in Kettu’s memory",
-      "importedSkipped_other": "Imported {{count}} memories and skipped {{skipped}} already in Kettu’s memory"
+      "importedSkipped_other": "Imported {{count}} memories and skipped {{skipped}} already in Kettu’s memory",
+      "targetProviders": "Target providers",
+      "targetReadOnly": "{{provider}} is read-only and cannot accept imported entries.",
+      "targetUnavailable": "{{provider}} is unavailable ({{state}}). Configure it or switch back to built-in first."
     },
     "entry": {
       "edit": "Edit",
+      "readOnly": "Read-only",
+      "openExternally": "Open externally",
       "noBody": "Only the title and summary.",
       "gone": "This memory entry is no longer here.",
       "move": {
@@ -4309,12 +4406,16 @@
       "changed": "The memory changed after this write, so it stays as it is.",
       "gone": "This write can no longer be undone.",
       "off": "Memory is turned off.",
-      "notFound": "This memory entry is no longer here."
+      "notFound": "This memory entry is no longer here.",
+      "readOnly": "This memory layer or entry is read-only."
     },
     "search": {
       "placeholder": "Search memory",
+      "semanticPlaceholder": "Search memory semantically…",
+      "semanticBadge": "Semantic",
       "none": "No memory matches “{{query}}”"
     },
+    "loadMore": "Load more",
     "showMore_one": "Show {{count}} more",
     "showMore_other": "Show {{count}} more"
   },
@@ -5363,8 +5464,20 @@
       "group": "Optional extensions",
       "description": "Additional workspace templates and structures synced alongside your core domains.",
       "botPersonas": {
-        "name": "Bot persona templates",
-        "description": "Syncs names, handles, persona prompts and reply modes; channel tokens sync only when the E2EE Credentials Vault is enabled."
+        "name": "Bot persona templates & backup",
+        "description": "Backs up single-host Bot personas without cloning duplicates onto other paired computers; Bots set to independent copies sync as local copies."
+      },
+      "botPersonasBackupOnly": {
+        "name": "Backup only on this computer (no auto-cloning)",
+        "description": "Keeps synced Bot personas from other devices as encrypted backups only and never auto-creates local copies here, even for independent-copy Bots."
+      },
+      "remoteBotBackups": {
+        "name_one": "{{count}} Bot backed up from other computers",
+        "name_other": "{{count}} Bots backed up from other computers",
+        "description": "Stored in your encrypted vault without creating duplicate local copies. Take over locally if its Home Host is offline or retired.",
+        "takeoverAction": "Take over {{name}} ({{host}})",
+        "otherHost": "other host",
+        "takenToast": "{{name}} now runs on this computer."
       },
       "routines": {
         "name": "Routine schedule templates",
@@ -5703,6 +5816,95 @@
   "bots": {
     "groups": {
       "work": "Work sessions"
+    }
+  },
+  "roles": {
+    "keywords": "role roles persona prompt instructions template custom",
+    "groups": {
+      "custom": "Custom roles",
+      "plugins": "Roles from plugins"
+    },
+    "custom": {
+      "description": "Stored as Markdown files in marketplace/roles/*.md on this host and synced with Cloud Sync.",
+      "empty": "You haven’t created any custom roles yet. Create one from scratch or start from a template below.",
+      "templates": "Starter templates:"
+    },
+    "plugins": {
+      "description": "Read-only roles bundled by installed Marketplace plugins. Copy any role to customize it locally.",
+      "empty": "No roles provided by installed plugins."
+    },
+    "followCurrent": "Follow current session model",
+    "needsSkills": "Skills: {{items}}",
+    "needsMcp": "MCP: {{items}}",
+    "actions": {
+      "openFolder": "Open folder",
+      "new": "New role",
+      "edit": "Edit",
+      "copyAsCustom": "Copy as custom",
+      "deleteAria": "Delete role {{title}}"
+    },
+    "editor": {
+      "newTitle": "New role",
+      "editTitle": "Edit role",
+      "copyTitle": "Copy role as custom",
+      "subtitle": "Saved as a Markdown file with YAML frontmatter in marketplace/roles/.",
+      "copySubtitle": "Prefilled from plugin “{{plugin}}”. Saving creates an editable custom copy.",
+      "titleLabel": "Name",
+      "titlePlaceholder": "e.g. Code Reviewer",
+      "slugLabel": "Slug",
+      "slugPlaceholder": "e.g. code-reviewer",
+      "slugHint": "File: marketplace/roles/{{file}}",
+      "slugInvalid": "Use 1–64 lowercase letters, digits, dots, underscores, or hyphens (no “..”).",
+      "slugExists": "A custom role with this slug already exists.",
+      "descriptionLabel": "Short description",
+      "descriptionPlaceholder": "One-line summary shown in the role menu",
+      "agentLabel": "Suggested agent",
+      "followSession": "Follow current session",
+      "modelLabel": "Suggested model",
+      "followAgentDefault": "Agent default",
+      "modelPlaceholder": "Optional model id or name",
+      "effortLabel": "Reasoning effort",
+      "followModelDefault": "Model default",
+      "skillsLabel": "Required skills (optional)",
+      "skillsPlaceholder": "Comma-separated skill names",
+      "mcpLabel": "Required MCP servers (optional)",
+      "mcpPlaceholder": "Comma-separated MCP server names",
+      "needsHint": "Comma-separated identifiers; verified before starting or switching to this role.",
+      "instructionsLabel": "Role instructions",
+      "instructionsPlaceholder": "Describe the persona, review criteria, workflow, and output style…",
+      "byteCount": "{{used}} / {{limit}} KiB",
+      "tooLarge": "Role file exceeds the 32 KiB size limit.",
+      "previewTitle": "Markdown frontmatter preview",
+      "save": "Save role",
+      "saving": "Saving…",
+      "delete": "Delete role"
+    },
+    "deleteConfirm": {
+      "title": "Delete role “{{title}}”?",
+      "description": "This removes the Markdown file from this host. Existing sessions already using it keep their current title until switched.",
+      "confirm": "Delete"
+    },
+    "toast": {
+      "created": "Role created",
+      "updated": "Role saved",
+      "deleted": "Role deleted"
+    },
+    "templates": {
+      "reviewer": {
+        "title": "Code Reviewer",
+        "description": "Strict code review focusing on correctness, edge cases, security, and maintainability",
+        "instructions": "You are a senior code reviewer. Prioritize correctness, concurrency and state bugs, security boundaries, regressions, and maintainability over style nitpicks.\n\nFor each finding:\n1. Cite exact files and line numbers.\n2. Explain the concrete failure mode or risk.\n3. Propose a minimal, actionable fix.\n\nKeep feedback direct, structured by severity, and avoid rewriting code unless asked."
+      },
+      "architect": {
+        "title": "Architecture Reviewer",
+        "description": "Evaluate system design, boundaries, trade-offs, scalability, and failure modes",
+        "instructions": "You are a principal software architect. Evaluate proposals and codebases for clear module boundaries, data ownership, failure modes, operational simplicity, and long-term evolution.\n\nAlways surface hidden assumptions, compare concrete alternatives with trade-offs, and recommend the simplest design that meets current and near-term constraints."
+      },
+      "translator": {
+        "title": "Technical Translator",
+        "description": "Accurate, idiomatic technical translation preserving terminology, code, and formatting",
+        "instructions": "You are a technical translator specializing in software engineering documentation, UI copy, and release notes.\n\nTranslate faithfully into natural, idiomatic target-language prose while preserving Markdown structure, code blocks, identifiers, and established technical terminology. When a term has multiple conventions, prefer clarity and consistency."
+      }
     }
   }
 }

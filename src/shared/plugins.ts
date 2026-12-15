@@ -8,6 +8,8 @@ import type { McpSpec } from './marketplace'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
 import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
+import type { MemoryLayer } from './memory'
+import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginSyncBackendDecl } from './plugin-sync'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
 
@@ -516,6 +518,8 @@ export interface PluginContents {
   botChannels?: PluginBotChannelDecl[]
   /** Pluggable E2EE cloud sync storage backend declaration; omitted or null when undeclared. */
   syncBackend?: PluginSyncBackendDecl | null
+  /** Pluggable memory storage backend declaration; omitted or null when undeclared. */
+  memoryBackend?: PluginMemoryBackendDecl | null
   /** Portable hooks in the package, which never run in Kettu. */
   hooks: boolean
   /** What was reported and left out: unknown manifest fields, items that do not read. */
@@ -556,6 +560,14 @@ export interface PluginHeldUpdate {
   foundAt: number
 }
 
+/** A newer version with unchanged permissions, waiting for manual confirmation when auto-update is off. */
+export interface PluginAvailableUpdate {
+  version: string | null
+  /** The commit or listing version that names it. */
+  revision: string
+  foundAt: number
+}
+
 /** A plugin installed on the host. */
 export interface InstalledKettuPlugin {
   id: string
@@ -575,6 +587,8 @@ export interface InstalledKettuPlugin {
   /** The version before the last update, which Roll back returns to; null without one. */
   previous: { version: string | null; revision: string | null } | null
   held: PluginHeldUpdate | null
+  /** Newer version with no added script or permissions, waiting for manual update when safe auto-update is off. */
+  availableUpdate?: PluginAvailableUpdate | null
   /** Why the last check for an update failed; null when it did not. */
   updateError: string | null
   /** Its skills left out, since another skill has the name; absent from older hosts. */
@@ -595,6 +609,8 @@ export interface InstalledKettuPlugin {
   status?: string | null
   /** The agents its tools go to; absent from older hosts, which give them to every agent. */
   toolAgents?: 'all' | AgentId[]
+  /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */
+  activeMemoryLayers?: MemoryLayer[]
 }
 
 /**

@@ -1,0 +1,320 @@
+// Main-process active-usage tracker and beta verification client. Tracks local accumulated
+// runtime minutes per app version in app-state.json (never sending session or usage details) and
+// coordinates authenticated GET /api/v1/beta/status and POST /api/v1/beta/vote requests when
+// signed in and cloud services are enabled.
+
+import {
+  BETA_VOTE_REASON_MAX,
+  isBetaVerdict,
+  type BetaVerificationSnapshot,
+  type BetaVerificationStatus,
+  type BetaVoteInput,
+  type BetaVoteRequest,
+} from '@shared/updates'
+import { AccountServiceError } from './account/service'
+import { NotSignedIn } from './account'
+import type { AppStateStore } from './app-state'
+import type { Logger } from './log'
+
+export const DEFAULT_BETA_INITIAL_FETCH_DELAY_MS = 30_000
+export const DEFAULT_BETA_CACHE_TTL_MS = 10 * 60 * 1000
+export const DEFAULT_BETA_TICK_INTERVAL_MS = 60_000
+
+export interface BetaVerificationDeps {
+  appState: AppStateStore
+  currentVersion: () => string
+  platform?: string
+  arch?: string
+  isSignedIn: () => boolean
+  isCloudEnabled: () => boolean
+  fetchStatus: (version: string) => Promise<BetaVerificationStatus>
+  submitVote: (input: BetaVoteInput) => Promise<BetaVerificationStatus>
+  /** Optional hook to build and upload a lightweight diagnostic report bundle for block votes. */
+  submitDiagnosticReport?: (description: string) => Promise<string | null>
+  onChanged?: (snapshot: BetaVerificationSnapshot) => void
+  now?: () => number
+  log?: Pick<Logger, 'debug' | 'info' | 'warn'>
+  initialFetchDelayMs?: number
+  cacheTtlMs?: number
+  tickIntervalMs?: number
+}
+
+interface CachedBetaStatus {
+  version: string
+  status: BetaVerificationStatus | null
+  fetchedAt: number
+}
+
+/** Parses untrusted IPC arguments for `update:beta-vote`. */
+export function parseBetaVoteRequest(raw: unknown): BetaVoteRequest {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('Invalid beta vote payload')
+  }
+  const input = raw as Record<string, unknown>
+  if (!isBetaVerdict(input.verdict)) {
+    throw new Error('Invalid beta vote verdict')
+  }
+  let reason: string | null = null
+  if (input.reason !== undefined && input.reason !== null) {
+    if (typeof input.reason !== 'string') {
+      throw new Error('Beta vote reason must be a string')
+    }
+    const trimmed = input.reason.trim()
+    if (trimmed.length > BETA_VOTE_REASON_MAX) {
+      throw new Error(`Beta vote reason exceeds ${BETA_VOTE_REASON_MAX} characters`)
+    }
+    reason = trimmed.length > 0 ? trimmed : null
+  }
+  if (input.verdict === 'block' && !reason) {
+    throw new Error('Please describe the issue before submitting')
+  }
+  const attachReport = input.attachReport === true
+  return {
+    verdict: input.verdict,
+    reason: input.verdict === 'block' ? reason : null,
+    attachReport: input.verdict === 'block' ? attachReport : false,
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export class BetaVerificationService {
+  private readonly platform: string
+  private readonly arch: string
+  private readonly now: () => number
+  private readonly initialFetchDelayMs: number
+  private readonly cacheTtlMs: number
+  private readonly tickIntervalMs: number
+  private cached: CachedBetaStatus | null = null
+  private lastError: string | null = null
+  private inflight: Promise<BetaVerificationSnapshot> | null = null
+  private initialTimer: ReturnType<typeof setTimeout> | null = null
+  private tickTimer: ReturnType<typeof setInterval> | null = null
+  private paused = false
+  private started = false
+  private stopped = false
+  private generation = 0
+
+  constructor(private readonly deps: BetaVerificationDeps) {
+    this.platform = deps.platform ?? process.platform
+    this.arch = deps.arch ?? process.arch
+    this.now = deps.now ?? Date.now
+    this.initialFetchDelayMs = deps.initialFetchDelayMs ?? DEFAULT_BETA_INITIAL_FETCH_DELAY_MS
+    this.cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_BETA_CACHE_TTL_MS
+    this.tickIntervalMs = deps.tickIntervalMs ?? DEFAULT_BETA_TICK_INTERVAL_MS
+    this.ensureCurrentVersionMinutes()
+  }
+
+  /** Starts the 1-minute active-usage ticker and schedules the lazy initial beta status fetch. */
+  start(): void {
+    if (this.started || this.stopped) return
+    this.started = true
+    this.ensureCurrentVersionMinutes()
+    this.tickTimer = setInterval(() => {
+      if (!this.paused && !this.stopped) this.recordActiveMinute()
+    }, this.tickIntervalMs)
+    this.tickTimer.unref?.()
+
+    if (this.initialFetchDelayMs >= 0) {
+      this.initialTimer = setTimeout(() => {
+        this.initialTimer = null
+        if (this.stopped) return
+        if (this.deps.isCloudEnabled() && this.deps.isSignedIn()) {
+          void this.getStatus(true)
+        }
+      }, this.initialFetchDelayMs)
+      this.initialTimer.unref?.()
+    }
+  }
+
+  /** Stops all timers during application shutdown. */
+  stop(): void {
+    this.stopped = true
+    this.generation += 1
+    if (this.initialTimer) {
+      clearTimeout(this.initialTimer)
+      this.initialTimer = null
+    }
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer)
+      this.tickTimer = null
+    }
+  }
+
+  /** Pauses active-minute counting while the OS is suspended. */
+  pause(): void {
+    this.paused = true
+  }
+
+  /** Resumes active-minute counting after OS wake. */
+  resume(): void {
+    this.paused = false
+  }
+
+  /** Increments the local active minutes counter for the currently running version by 1. */
+  recordActiveMinute(): BetaVerificationSnapshot {
+    const version = this.deps.currentVersion()
+    const current = this.ensureCurrentVersionMinutes()
+    const nextMinutes = current + 1
+    this.deps.appState.update({
+      versionActiveMinutes: { version, minutes: nextMinutes },
+    })
+    const snapshot = this.snapshot()
+    this.deps.onChanged?.(snapshot)
+    return snapshot
+  }
+
+  /** Returns the current in-memory snapshot without triggering network requests. */
+  snapshot(): BetaVerificationSnapshot {
+    const version = this.deps.currentVersion()
+    const activeMinutes = this.ensureCurrentVersionMinutes()
+    const cloudEnabled = this.deps.isCloudEnabled()
+    const signedIn = cloudEnabled && this.deps.isSignedIn()
+    const dismissedPrompt = this.deps.appState.get().dismissedBetaPromptVersion === version
+    const status =
+      cloudEnabled && signedIn && this.cached?.version === version ? this.cached.status : null
+    return {
+      version,
+      activeMinutes,
+      dismissedPrompt,
+      signedIn,
+      cloudEnabled,
+      status,
+      ...(cloudEnabled && signedIn && this.lastError ? { error: this.lastError } : {}),
+    }
+  }
+
+  /**
+   * Returns beta verification status, fetching lazily from the account service when signed in and
+   * cloud services are enabled. Network and 404 errors resolve cleanly without throwing.
+   */
+  async getStatus(revalidate = false): Promise<BetaVerificationSnapshot> {
+    const version = this.deps.currentVersion()
+    this.ensureCurrentVersionMinutes()
+    if (!this.deps.isCloudEnabled() || !this.deps.isSignedIn()) {
+      this.cached = null
+      this.lastError = null
+      return this.snapshot()
+    }
+    if (
+      !revalidate &&
+      this.cached &&
+      this.cached.version === version &&
+      this.now() - this.cached.fetchedAt < this.cacheTtlMs
+    ) {
+      return this.snapshot()
+    }
+    if (this.inflight) return this.inflight
+    const generation = this.generation
+    let run: Promise<BetaVerificationSnapshot> | null = null
+    run = (async (): Promise<BetaVerificationSnapshot> => {
+      try {
+        const status = await this.deps.fetchStatus(version)
+        if (generation !== this.generation || this.stopped) return this.snapshot()
+        this.cached = { version, status, fetchedAt: this.now() }
+        this.lastError = null
+        const next = this.snapshot()
+        this.deps.onChanged?.(next)
+        return next
+      } catch (error) {
+        if (generation !== this.generation || this.stopped) return this.snapshot()
+        if (error instanceof NotSignedIn) {
+          this.cached = null
+          this.lastError = null
+          return this.snapshot()
+        }
+        if (error instanceof AccountServiceError && error.status === 404) {
+          this.cached = { version, status: null, fetchedAt: this.now() }
+          this.lastError = null
+          const next = this.snapshot()
+          this.deps.onChanged?.(next)
+          return next
+        }
+        const message = errorText(error)
+        this.deps.log?.debug(`Could not fetch beta verification status: ${message}`)
+        this.lastError = message
+        return this.snapshot()
+      } finally {
+        if (this.inflight === run) this.inflight = null
+      }
+    })()
+    this.inflight = run
+    return run
+  }
+
+  /** Submits or updates the user's beta verification verdict, optionally attaching a report. */
+  async vote(rawInput: unknown): Promise<BetaVerificationSnapshot> {
+    const input = parseBetaVoteRequest(rawInput)
+    if (!this.deps.isCloudEnabled()) {
+      throw new Error('Beta verification is unavailable in Local mode')
+    }
+    if (!this.deps.isSignedIn()) {
+      throw new NotSignedIn()
+    }
+    const version = this.deps.currentVersion()
+    const activeMinutes = this.ensureCurrentVersionMinutes()
+    let reportId: string | null = null
+    if (
+      input.verdict === 'block' &&
+      input.attachReport &&
+      input.reason &&
+      this.deps.submitDiagnosticReport
+    ) {
+      try {
+        reportId = await this.deps.submitDiagnosticReport(input.reason)
+      } catch (error) {
+        this.deps.log?.warn(`Diagnostic report upload skipped for beta vote: ${errorText(error)}`)
+        reportId = null
+      }
+    }
+    const status = await this.deps.submitVote({
+      version,
+      verdict: input.verdict,
+      os: this.platform,
+      arch: this.arch,
+      activeMinutes,
+      reason: input.verdict === 'block' ? (input.reason ?? null) : null,
+      ...(reportId ? { reportId } : {}),
+    })
+    this.cached = { version, status, fetchedAt: this.now() }
+    this.lastError = null
+    const next = this.snapshot()
+    this.deps.onChanged?.(next)
+    return next
+  }
+
+  /** Permanently dismisses the bottom-left beta confirmation prompt for the running version. */
+  dismissPrompt(): BetaVerificationSnapshot {
+    const version = this.deps.currentVersion()
+    this.ensureCurrentVersionMinutes()
+    this.deps.appState.update({ dismissedBetaPromptVersion: version })
+    const next = this.snapshot()
+    this.deps.onChanged?.(next)
+    return next
+  }
+
+  /** Resets cache and refreshes or clears beta state when sign-in or Local mode changes. */
+  onAccountOrCloudChanged(): void {
+    this.generation += 1
+    this.cached = null
+    this.lastError = null
+    this.inflight = null
+    const next = this.snapshot()
+    this.deps.onChanged?.(next)
+    if (!this.stopped && next.cloudEnabled && next.signedIn) {
+      void this.getStatus(true)
+    }
+  }
+
+  private ensureCurrentVersionMinutes(): number {
+    const version = this.deps.currentVersion()
+    const stored = this.deps.appState.get().versionActiveMinutes
+    if (!stored || stored.version !== version) {
+      this.deps.appState.update({ versionActiveMinutes: { version, minutes: 0 } })
+      return 0
+    }
+    return Math.max(0, Math.floor(stored.minutes))
+  }
+}

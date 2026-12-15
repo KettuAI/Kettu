@@ -232,6 +232,14 @@ export interface NativePluginRecord {
   updateNotes?: Record<string, string> | null
   /** True while checking the remote channel manifest for updates. */
   checkingUpdate?: boolean
+  /** True when an update is queued to run automatically once active sessions end. */
+  updateDeferred?: boolean
+  /** Number of live sessions currently using this native plugin (e.g. Remote Desktop viewers). */
+  activeSessionCount?: number
+  /** Human-readable label for the active session (e.g. connected device name), when any. */
+  activeSessionLabel?: string | null
+  /** Epoch milliseconds of the most recent completed update check, or null before any check. */
+  lastCheckedAt?: number | null
   /** Managed binary path on disk, or null when not installed. */
   installedPath: string | null
   /** Disk usage in bytes on this machine, or null when not installed. */

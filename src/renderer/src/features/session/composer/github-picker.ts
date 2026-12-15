@@ -30,8 +30,14 @@ export interface GitHubRefRow {
 }
 
 const OPENING_FENCE = /^([ ]{0,3})(`{3,}|~{3,})([^\r\n]*)$/
+const FENCE_DELIMITER_LINE = /^[ ]{0,3}(?:`{3,}|~{3,})/
 // Characters inside `#query` that mean the user is typing Markdown headings (`##`), paths, or code.
 const INVALID_HASH_QUERY = /[#/:\\`]/
+
+/** Whether a single line starts with 3+ backticks or tildes (the only lines that can open or close a fence). */
+export function isFenceDelimiterLine(line: string): boolean {
+  return FENCE_DELIMITER_LINE.test(line)
+}
 
 function parseFenceOpen(line: string): { char: '`' | '~'; length: number } | null {
   const match = OPENING_FENCE.exec(line)
@@ -98,6 +104,31 @@ export function isInsideCodeFence(text: string, pos: number): boolean {
     lineStart = lineEnd + 1
   }
   return open !== null
+}
+
+/**
+ * Computes the set of 1-based line numbers inside fenced code blocks directly from an ordered
+ * line sequence (such as CodeMirror's `doc.iterLines()`) without joining the whole document.
+ */
+export function fencedCodeLinesOfIterable(lines: Iterable<string>): Set<number> {
+  const fenced = new Set<number>()
+  let open: { char: '`' | '~'; length: number } | null = null
+  let lineNumber = 1
+  for (const raw of lines) {
+    const content = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    if (!open) {
+      const opened = parseFenceOpen(content)
+      if (opened) {
+        fenced.add(lineNumber)
+        open = opened
+      }
+    } else {
+      fenced.add(lineNumber)
+      if (isFenceClose(content, open.char, open.length)) open = null
+    }
+    lineNumber++
+  }
+  return fenced
 }
 
 /**

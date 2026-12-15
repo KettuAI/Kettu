@@ -2,7 +2,16 @@
 // it ran and how it went, with search, filters by source and result, and single/bulk deletion for
 // finished records.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -109,7 +118,6 @@ export function BotWorkRecord({
   const { t } = useTranslation('bots')
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const deleteRequests = useBotsStore((s) => s.deleteRequests)
-  const sessionsById = useSessionsStore((s) => s.byId)
   const [filter, setFilter] = useState<BotRecordFilter>({ query: '', source: 'all', result: 'all' })
   const [opened, setOpened] = useState<Record<number, true>>({})
   const [selectMode, setSelectMode] = useState(false)
@@ -122,6 +130,39 @@ export function BotWorkRecord({
   const filtered = filter.query.trim() !== '' || filter.source !== 'all' || filter.result !== 'all'
   const now = useNow()
 
+  const relatedSessionIds = useMemo(() => {
+    if (offline) return [] as string[]
+    const ids = new Set<string>()
+    for (const day of days) {
+      for (const req of day.requests) {
+        if (!canDeleteBotRequest(req)) continue
+        if (req.sessionId) ids.add(req.sessionId)
+        for (const item of earlier.get(req.id) ?? []) {
+          if (item.sessionId) ids.add(item.sessionId)
+        }
+      }
+    }
+    return [...ids]
+  }, [days, earlier, offline])
+
+  const liveWorkingBySessionId = useSessionsStore(
+    useShallow((s) => {
+      const live: Record<string, boolean> = {}
+      for (const id of relatedSessionIds) {
+        const summary = s.byId[id]
+        if (
+          summary &&
+          (isWorkingSessionStatus(summary.status) ||
+            summary.workPending === true ||
+            summary.permissionCount > 0)
+        ) {
+          live[id] = true
+        }
+      }
+      return live
+    }),
+  )
+
   const deletableIds = useMemo(() => {
     const allowed = new Set<string>()
     if (offline) return allowed
@@ -129,21 +170,14 @@ export function BotWorkRecord({
       for (const req of day.requests) {
         if (!canDeleteBotRequest(req)) continue
         const attempts = [req, ...(earlier.get(req.id) ?? [])]
-        const hasLiveWorkingSession = attempts.some((item) => {
-          if (!item.sessionId) return false
-          const summary = sessionsById[item.sessionId]
-          if (!summary) return false
-          return (
-            isWorkingSessionStatus(summary.status) ||
-            summary.workPending === true ||
-            summary.permissionCount > 0
-          )
-        })
+        const hasLiveWorkingSession = attempts.some((item) =>
+          Boolean(item.sessionId && liveWorkingBySessionId[item.sessionId]),
+        )
         if (!hasLiveWorkingSession) allowed.add(req.id)
       }
     }
     return allowed
-  }, [days, earlier, offline, sessionsById])
+  }, [days, earlier, offline, liveWorkingBySessionId])
 
   const deletableVisible = useMemo(() => {
     const out: BotRequest[] = []
@@ -198,15 +232,24 @@ export function BotWorkRecord({
     setSelected(new Set())
   }
 
-  const toggleSelect = (id: string) => {
-    if (!deletableIds.has(id)) return
+  const deletableIdsRef = useRef(deletableIds)
+  useLayoutEffect(() => {
+    deletableIdsRef.current = deletableIds
+  }, [deletableIds])
+
+  const toggleSelect = useCallback((id: string) => {
+    if (!deletableIdsRef.current.has(id)) return
     setSelected((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
       return next
     })
-  }
+  }, [])
+
+  const handleDeleteOne = useCallback((request: BotRequest) => {
+    setDeleteTargets([request])
+  }, [])
 
   const toggleDaySelection = (list: readonly BotRequest[]) => {
     const endedInDay = list.filter((req) => deletableIds.has(req.id))
@@ -375,8 +418,8 @@ export function BotWorkRecord({
                           deletable={deletable}
                           selecting={selecting}
                           checked={activeSelected.has(request.id)}
-                          onToggle={() => toggleSelect(request.id)}
-                          onDelete={() => setDeleteTargets([request])}
+                          onToggle={toggleSelect}
+                          onDelete={handleDeleteOne}
                         />
                       )
                     })}
@@ -481,7 +524,7 @@ function dayTitle(day: number, now: number, t: T): string {
 }
 
 /** One job of the record: opens it in the Bot's Tasks beside its chat, or selects/deletes when ended. */
-function RecordRow({
+const RecordRow = memo(function RecordRow({
   bot,
   request,
   deletable,
@@ -495,8 +538,8 @@ function RecordRow({
   deletable: boolean
   selecting: boolean
   checked: boolean
-  onToggle: () => void
-  onDelete: () => void
+  onToggle: (id: string) => void
+  onDelete: (request: BotRequest) => void
 }) {
   const { t } = useTranslation('bots')
   const minutes = Math.round(botWorkedMs(request) / 60_000)
@@ -508,6 +551,8 @@ function RecordRow({
     .filter(Boolean)
     .join(' · ')
   const open = () => openBotTask(bot.id, 'request', request.id)
+  const handleToggle = () => onToggle(request.id)
+  const handleDelete = () => onDelete(request)
 
   return (
     <div
@@ -526,7 +571,7 @@ function RecordRow({
         aria-label={
           selecting && deletable ? t('record.toggleRow', { title: request.title }) : request.title
         }
-        onClick={selecting && deletable ? onToggle : open}
+        onClick={selecting && deletable ? handleToggle : open}
         className="k-hit"
       />
       <span className="k-thing">
@@ -539,7 +584,7 @@ function RecordRow({
               <Checkbox
                 checked={checked}
                 aria-label={t('record.selectRow', { title: request.title })}
-                onCheckedChange={onToggle}
+                onCheckedChange={handleToggle}
               />
             </span>
           )}
@@ -559,7 +604,7 @@ function RecordRow({
               label={t('record.deleteRow', { title: request.title })}
               icon={Delete02Icon}
               danger
-              onClick={onDelete}
+              onClick={handleDelete}
             />
           </span>
         )}
@@ -569,7 +614,7 @@ function RecordRow({
       </span>
     </div>
   )
-}
+})
 
 function DeleteWorkRecordsDialog({
   bot,

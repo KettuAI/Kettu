@@ -412,7 +412,7 @@
       },
       "remoteStream": {
         "name": "向已配对主机建立加密数据流",
-        "description": "通过独立数据面与已配对主机建立按插件命名空间隔离的加密字节流。"
+        "description": "通过独立数据面与已配对主机建立按插件命名空间隔离的加密字节流，并向其收件箱投递插件自有已下载文件。"
       },
       "remoteForward": {
         "name": "请求回环端口转发",
@@ -465,6 +465,8 @@
       "linksNote": "在回复里画成引用",
       "actions_other": "{{count}} 个搜索操作",
       "actionsNote": "列在搜索里",
+      "memoryBackend": "记忆提供方：{{title}}",
+      "memoryBackendNote": "支持{{layers}}记忆；可在「设置 › 记忆」中启用",
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",
@@ -518,6 +520,7 @@
       "reloadFailed": "无法重新载入 {{name}}：{{error}}",
       "updateCheckFailed": "无法检查 {{name}} 的更新：{{error}}",
       "updateHeld": "{{name}} 有一个要求更多权限的更新，查看后才会更新。",
+      "updateAvailable": "{{name}} 有新版本 v{{version}} 可用。",
       "updated": "{{name}} 已更新到 {{version}}",
       "upToDate": "{{name}} 已是最新版本",
       "rollBackFailed": "无法回退 {{name}}：{{error}}",
@@ -575,7 +578,13 @@
     "remove": {
       "title": "卸载 {{name}}？",
       "body": "它带来的内容会一起移除：技能、MCP 服务器、命令、角色和工作流。",
+      "memoryGuard": "当前正在托管{{layers}}记忆。卸载后将自动把这些记忆层切回 Kettu 内置（Markdown），不会删除你的本地文件或远端数据。",
       "confirm": "卸载"
+    },
+    "memoryLayer": {
+      "global": "全局",
+      "project": "项目",
+      "bot": "Bot"
     },
     "from": {
       "name": "来自 {{plugin}}",
@@ -626,7 +635,11 @@
       "openInSession": "在上一个会话里打开",
       "bots": "Bots",
       "botChannelNote": "在 Bot 设置中将该频道接入你的 Bot。",
-      "openBots": "前往 Bots"
+      "openBots": "前往 Bots",
+      "memory": "设置 › 记忆",
+      "memoryProvider": "记忆提供方",
+      "memoryProviderNote": "{{title}} · {{layers}}",
+      "openMemory": "打开记忆设置"
     },
     "secret": {
       "set": "已设置",
@@ -761,6 +774,7 @@
       "changed": "{{name}} 有改动；批准新版本后才能使用",
       "same": "{{name}} 已是最新",
       "failed": "无法检查 {{name}} 的更新：{{error}}",
+      "noListing": "这个工作流没有关联市场发布条目。",
       "button": "更新"
     },
     "remove": {
@@ -2760,6 +2774,53 @@
         "hint": "仅允许引用包内 assets/ 资源，禁止外链与 content 文本。",
         "appliedToast": "自定义 CSS 校验通过并已生效"
       }
+    }
+  },
+  "updates": {
+    "checkedAgo": "上次检查 {{time}}",
+    "checking": "正在检查…",
+    "checkUpdates": "检查更新",
+    "updateEllipsis": "更新…",
+    "updateKind": "更新{{kind}}",
+    "updateCount": "更新 {{count}} 项",
+    "rollBackShort": "回退",
+    "afterDisconnectShort": "断开后更新",
+    "afterDisconnectTitle": "已排队更新至 v{{version}}",
+    "afterDisconnectBody": "当前远程会话断开后将自动安装此更新。",
+    "cancelDeferred": "取消排队",
+    "availableVersionTitle": "发现新版本 {{version}}",
+    "availableGenericTitle": "发现新版本",
+    "availableSafeNote": "权限未发生变化，更新后会保留上一版本以便随时回退。",
+    "batchUpdatedAndDeferred": "已更新 {{updated}} 项 · {{deferred}} 项将在断开连接后更新",
+    "batchUpdatedAndReview": "已更新 {{updated}} 项 · {{review}} 项等待你审核",
+    "batchDeferredOnly_other": "{{count}} 项更新已排队，将在会话断开后安装",
+    "batchReviewOnly_other": "有 {{count}} 项更新涉及权限或风险变更，需要你先审核",
+    "sessionGuard": {
+      "title": "更新 {{name}}？",
+      "bodyNamed": "{{device}} 当前正在通过「{{name}}」连接此电脑。现在更新会重启服务并立即中断当前会话。",
+      "bodyCount_other": "当前有 {{count}} 台已配对设备正在通过「{{name}}」连接此电脑。现在更新会重启服务并中断活跃会话。",
+      "hint": "选择「断开后更新」可保持当前连接不中断，并在会话结束后自动完成更新。",
+      "disconnectNow": "断开并立即更新",
+      "afterDisconnect": "断开后更新",
+      "deferredToast": "「{{name}}」将在当前会话断开后自动更新。"
+    },
+    "workflowReview": {
+      "title": "审核「{{name}}」的更新",
+      "subtitle": "此次更新调整了工作流可使用的工具或人工审核关卡。在你批准前，当前已安装版本保持不变。",
+      "attentionNote": "版本 {{version}} 新增了工具权限或移除了审核步骤。",
+      "addedMcp_other": "新增 {{count}} 个 MCP 服务",
+      "addedSkills_other": "新增 {{count}} 个技能",
+      "reviewGateRemoved": "移除了人工审核步骤",
+      "reviewGateRemovedNote": "部分步骤今后将不再暂停等待你确认。",
+      "remoteHostChanged": "变更了目标运行电脑",
+      "remoteHostChangedNote": "部分步骤的目标运行主机发生了变化。",
+      "noBaseline": "缺少已批准的历史基线",
+      "noBaselineNote": "确认后将同时更新并批准启用新版本工作流。",
+      "stepsChanged": "工作流步骤有变更",
+      "stepsSummary": "新增 {{added}} 步 · 修改 {{modified}} 步 · 删除 {{removed}} 步",
+      "pinsDropped_other": "有 {{count}} 个步骤的模型固定配置因步骤变更将被重置。",
+      "keepCurrentHint": "取消不会改动你当前已安装的版本。",
+      "updateAndApprove": "更新并批准"
     }
   }
 }

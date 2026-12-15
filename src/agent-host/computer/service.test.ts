@@ -1228,3 +1228,135 @@ describe('cross-host computer use (#5903)', () => {
     expect(outgoingHolds.at(-1)).toBeNull()
   })
 })
+
+describe('strict computerUse.enabled enforcement (#6145)', () => {
+  it('refuses local execution immediately when computerUse.enabled is false without calling setUp, probing permissions, or starting the driver', async () => {
+    const driver = new FakeDriver()
+    const permissions = vi.fn(async () => ({ accessibility: false, screenRecording: false }))
+    const setupAsked = vi.fn()
+    const holds: (ComputerHold | null)[] = []
+    let enabled = false
+    const service = new ComputerUse({
+      platform: 'darwin',
+      driver,
+      self: { pids: [13], ids: ['sh.kettu.app'] },
+      settings: () => ({
+        enabled,
+        allowedApps: [{ id: 'com.apple.textedit', name: 'TextEdit' }],
+        pauseOnUse: true,
+        stopShortcut: '',
+        allowRemoteAgentAutomation: false,
+      }),
+      turnRefusal: () => null,
+      sessionTitle: () => 'Session',
+      asked: () => {},
+      settled: () => {},
+      allowAlways: () => {},
+      using: () => {},
+      permissions,
+      setupAsked,
+      setupDone: () => {},
+      setupSettled: () => {},
+      stopped: () => {},
+      handedBack: () => {},
+      paused: () => {},
+      agent: () => ({ id: 'codex', name: 'Codex' }),
+      held: (hold) => holds.push(hold),
+      log: () => {},
+    })
+
+    expect(service.isEnabled()).toBe(false)
+    const res = await service.call('s1', 'computer_list_apps', {})
+    expect(res.isError).toBe(true)
+    expect(code(res)).toBe('unavailable')
+    expect(String((res.structuredContent as { message?: string }).message ?? '')).toMatch(
+      /disabled/i,
+    )
+    expect(setupAsked).not.toHaveBeenCalled()
+    expect(permissions).not.toHaveBeenCalled()
+    expect(driver.calls).toHaveLength(0)
+    expect(holds).toHaveLength(0)
+
+    // Turning enabled back on with missing OS permissions still allows the OS permission setup flow,
+    // and flipping enabled back off settles that waiting setup immediately.
+    const setupSettled = vi.fn()
+    enabled = true
+    const service2 = new ComputerUse({
+      platform: 'darwin',
+      driver,
+      self: { pids: [13], ids: ['sh.kettu.app'] },
+      settings: () => ({
+        enabled,
+        allowedApps: [],
+        pauseOnUse: true,
+        stopShortcut: '',
+        allowRemoteAgentAutomation: false,
+      }),
+      turnRefusal: () => null,
+      sessionTitle: () => 'Session',
+      asked: () => {},
+      settled: () => {},
+      allowAlways: () => {},
+      using: () => {},
+      permissions,
+      setupAsked,
+      setupDone: () => {},
+      setupSettled,
+      stopped: () => {},
+      handedBack: () => {},
+      paused: () => {},
+      agent: () => ({ id: 'codex', name: 'Codex' }),
+      held: () => {},
+      log: () => {},
+    })
+    const pending = service2.call('s2', 'computer_list_apps', {})
+    await vi.waitFor(() => expect(setupAsked).toHaveBeenCalledTimes(1))
+    enabled = false
+    service2.settingsChanged()
+    const afterOff = await pending
+    expect(afterOff.isError).toBe(true)
+    expect(code(afterOff)).toBe('unavailable')
+    expect(setupSettled).toHaveBeenCalledWith(1, 'declined')
+  })
+
+  it('refuses local, screen vision, and cross-host calls in ComputerToolsRouter when computerUse.enabled is false', async () => {
+    const localH = harness()
+    localH.settings.enabled = false
+    const bridge = vi.fn(async () => ({ ok: true as const, data: {} }))
+    const router = new ComputerToolsRouter({
+      local: localH.service,
+      enabled: () => localH.settings.enabled,
+      resolveHost: async () => ({
+        hostId: 'h-studio',
+        name: 'Studio Mac',
+        platform: 'darwin',
+        online: true,
+        self: false,
+        projects: [],
+        agents: [],
+        load: null,
+      }),
+      bridge,
+      localHostName: () => 'Office Mac',
+      turnRefusal: () => null,
+      sessionTitle: () => 'Task',
+      agent: () => ({ id: 'codex', name: 'Codex' }),
+      using: () => {},
+      stopped: () => {},
+      log: () => {},
+    })
+
+    expect(router.enabled()).toBe(false)
+    for (const [tool, input] of [
+      ['computer_list_apps', {}],
+      ['computer_screen_snapshot', {}],
+      ['computer_list_apps', { host: 'Studio Mac' }],
+    ] as const) {
+      const res = await router.call('s1', tool, input)
+      expect(res.isError).toBe(true)
+      expect(code(res)).toBe('unavailable')
+    }
+    expect(localH.driver.calls).toHaveLength(0)
+    expect(bridge).not.toHaveBeenCalled()
+  })
+})

@@ -74,11 +74,11 @@ const on: typeof hostAt = (hostId, method, params) =>
   hostId === null ? host(method, params) : hostAt(hostId, method, params)
 
 /** The images a paste carries, unless it is table or multi-line text that also has a picture. */
-export function pastedImages(data: DataTransfer): File[] {
+export function pastedImages(data: DataTransfer, plainText?: string): File[] {
   const images = [...data.files].filter((file) => file.type.startsWith('image/'))
   if (images.length === 0) return []
   // A spreadsheet's copy holds its cells as text and a picture of them; the text is what is meant.
-  const text = data.getData('text/plain')
+  const text = plainText ?? data.getData('text/plain')
   return /[\t\n]/.test(text) ? [] : images
 }
 
@@ -198,8 +198,8 @@ async function addImage(
 }
 
 /** The text of a paste that becomes a pasted text attachment, or null when it stays text. */
-export function pastedText(data: DataTransfer): string | null {
-  const text = data.getData('text/plain')
+export function pastedText(data: DataTransfer, plainText?: string): string | null {
+  const text = plainText ?? data.getData('text/plain')
   return text.length > PASTED_TEXT_CHARS ? text : null
 }
 
@@ -723,6 +723,31 @@ export interface AttachmentsBlock {
   adding: boolean
 }
 
+/** Computes the UTF-8 byte length of `text` without allocating a `TextEncoder` or buffer. */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i += 1
+      } else {
+        // Lone surrogates encode as U+FFFD (3 bytes) in TextEncoder.
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
 /** Why the attachments keep a message from being sent, or null when they do not. */
 export function attachmentsBlock(
   items: readonly DraftAttachment[],
@@ -739,7 +764,7 @@ export function attachmentsBlock(
   // Counted as the host counts it, so a message it would refuse never leaves.
   const bytes = items.reduce(
     (sum, item) => sum + (item.attachment ? promptShare(item.attachment) : 0),
-    new TextEncoder().encode(text).byteLength,
+    utf8ByteLength(text),
   )
   if (bytes > PROMPT_BYTES) {
     return { message: i18n.t('composer:attachments.tooLarge'), adding: false }

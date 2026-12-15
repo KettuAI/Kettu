@@ -330,6 +330,40 @@ function InlineShadowSurface({
   )
 }
 
+// CSS transition properties that can shift an elevated inline surface's viewport rect (including
+// collapsible siblings above the slot), while ignoring unrelated opacity/color/background transitions.
+const LAYOUT_TRANSITION_PROPERTIES = new Set([
+  'height',
+  'max-height',
+  'min-height',
+  'width',
+  'max-width',
+  'min-width',
+  'grid-template-rows',
+  'grid-template-columns',
+  'flex-grow',
+  'flex-basis',
+  'margin',
+  'margin-top',
+  'margin-bottom',
+  'margin-left',
+  'margin-right',
+  'padding',
+  'padding-top',
+  'padding-bottom',
+  'padding-left',
+  'padding-right',
+  'top',
+  'left',
+  'right',
+  'bottom',
+  'transform',
+  'translate',
+  'gap',
+  'row-gap',
+  'column-gap',
+])
+
 interface ElevatedSurfaceNodes {
   topHost: HTMLDivElement
   topLayer: HTMLDivElement
@@ -402,6 +436,13 @@ function ElevatedInlineSurface({
     })
 
     let visibleRect: RectBox | null = null
+    let layerActive = false
+    let topLayerShown = false
+    let lastFrameWidth = ''
+    let lastSpacerHeight = ''
+    let lastTransform = ''
+    let lastClipPath = ''
+
     const readVisibleRect = (): RectBox | null => visibleRect
     const setVisibleRect = (next: RectBox | null): void => {
       const prev = visibleRect
@@ -420,8 +461,14 @@ function ElevatedInlineSurface({
 
     const hideElevated = (): void => {
       setVisibleRect(null)
-      deactivateTopLayer(layerId)
-      hideTopLayer(topLayer)
+      if (layerActive) {
+        layerActive = false
+        deactivateTopLayer(layerId)
+      }
+      if (topLayerShown) {
+        topLayerShown = false
+        hideTopLayer(topLayer)
+      }
     }
 
     const syncGeometry = (): void => {
@@ -429,25 +476,35 @@ function ElevatedInlineSurface({
         hideElevated()
         return
       }
+      // Phase 1: perform all DOM layout reads before any style or top-layer writes.
       const rect = slotHost.getBoundingClientRect()
       if (rect.width <= 0) {
         hideElevated()
         return
       }
-      frame.style.width = `${rect.width}px`
-      // Measure rendered content before hiding so an initially 0-height spacer never deadlocks.
+      const clips = collectAncestorClipRects(slotHost)
+      const viewport = { width: window.innerWidth, height: window.innerHeight }
       const content = contentRef.current
-      let height = rect.height
-      if (content) {
-        showTopLayer(topLayer)
-        const measured = Math.ceil(content.getBoundingClientRect().height)
-        if (measured > 0) {
-          height = measured
-          if (spacer.style.height !== `${measured}px`) {
-            spacer.style.height = `${measured}px`
-          }
-        }
+      const nextWidthCss = `${rect.width}px`
+      let measuredHeight = 0
+
+      // Apply width changes before measuring content height so width drags do not clip for a frame,
+      // while still performing zero DOM writes on width-unchanged scroll ticks.
+      if (lastFrameWidth !== nextWidthCss) {
+        lastFrameWidth = nextWidthCss
+        frame.style.width = nextWidthCss
       }
+
+      if (content && topLayerShown) {
+        measuredHeight = Math.ceil(content.getBoundingClientRect().height)
+      } else if (content) {
+        // Measure rendered content before hiding so an initially 0-height spacer never deadlocks.
+        showTopLayer(topLayer)
+        topLayerShown = true
+        measuredHeight = Math.ceil(content.getBoundingClientRect().height)
+      }
+
+      const height = measuredHeight > 0 ? measuredHeight : rect.height
       const nextRect: RectBox =
         height !== rect.height
           ? {
@@ -466,8 +523,6 @@ function ElevatedInlineSurface({
               width: rect.width,
               height: rect.height,
             }
-      const clips = collectAncestorClipRects(slotHost)
-      const viewport = { width: window.innerWidth, height: window.innerHeight }
       const geometry = computeClippedViewportRect(nextRect, clips, viewport)
       if (!geometry.visible) {
         hideElevated()
@@ -495,15 +550,35 @@ function ElevatedInlineSurface({
         width: Math.max(0, interRight - interLeft),
         height: Math.max(0, interBottom - interTop),
       })
-      activateTopLayer({
-        id: layerId,
-        element: topLayer,
-        tier: 'elevated-inline',
-        ownerId: ownerModalId,
-        getRect: readVisibleRect,
-      })
-      frame.style.transform = `translate3d(${geometry.left}px, ${geometry.top}px, 0)`
-      frame.style.clipPath = geometry.clipPath
+
+      // Phase 2: apply DOM writes only when values changed.
+      if (measuredHeight > 0) {
+        const nextSpacerHeight = `${measuredHeight}px`
+        if (lastSpacerHeight !== nextSpacerHeight) {
+          lastSpacerHeight = nextSpacerHeight
+          spacer.style.height = nextSpacerHeight
+        }
+      }
+      if (!layerActive) {
+        layerActive = true
+        topLayerShown = true
+        activateTopLayer({
+          id: layerId,
+          element: topLayer,
+          tier: 'elevated-inline',
+          ownerId: ownerModalId,
+          getRect: readVisibleRect,
+        })
+      }
+      const nextTransform = `translate3d(${geometry.left}px, ${geometry.top}px, 0)`
+      if (lastTransform !== nextTransform) {
+        lastTransform = nextTransform
+        frame.style.transform = nextTransform
+      }
+      if (lastClipPath !== geometry.clipPath) {
+        lastClipPath = geometry.clipPath
+        frame.style.clipPath = geometry.clipPath
+      }
     }
 
     const onWheel = (event: WheelEvent): void => {
@@ -530,13 +605,31 @@ function ElevatedInlineSurface({
       if (!settleRaf) settleRaf = requestAnimationFrame(pumpSettle)
     }
 
-    const onTransition = (): void => startSettle(260)
+    const isSlotAncestor = (target: EventTarget | null): boolean =>
+      target instanceof Node && (target === slotHost || target.contains(slotHost))
+
+    const onScroll = (event: Event): void => {
+      if (event.target !== document && event.target !== window && !isSlotAncestor(event.target)) {
+        return
+      }
+      syncGeometry()
+    }
+
+    const onTransitionRun = (event: TransitionEvent): void => {
+      if (!LAYOUT_TRANSITION_PROPERTIES.has(event.propertyName)) return
+      startSettle(260)
+    }
+
+    const onTransitionEnd = (event: TransitionEvent): void => {
+      if (!LAYOUT_TRANSITION_PROPERTIES.has(event.propertyName)) return
+      syncGeometry()
+    }
 
     frame.addEventListener('wheel', onWheel, { passive: true })
-    window.addEventListener('scroll', syncGeometry, { capture: true, passive: true })
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('resize', syncGeometry, { passive: true })
-    window.addEventListener('transitionrun', onTransition, { capture: true, passive: true })
-    window.addEventListener('transitionend', syncGeometry, { capture: true, passive: true })
+    window.addEventListener('transitionrun', onTransitionRun, { capture: true, passive: true })
+    window.addEventListener('transitionend', onTransitionEnd, { capture: true, passive: true })
     const unsubscribeSuppression = subscribeSuppression(() => {
       syncGeometry()
       startSettle(220)
@@ -556,15 +649,17 @@ function ElevatedInlineSurface({
     return () => {
       if (settleRaf) cancelAnimationFrame(settleRaf)
       frame.removeEventListener('wheel', onWheel)
-      window.removeEventListener('scroll', syncGeometry, { capture: true })
+      window.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('resize', syncGeometry)
-      window.removeEventListener('transitionrun', onTransition, { capture: true })
-      window.removeEventListener('transitionend', syncGeometry, { capture: true })
+      window.removeEventListener('transitionrun', onTransitionRun, { capture: true })
+      window.removeEventListener('transitionend', onTransitionEnd, { capture: true })
       unsubscribeSuppression()
       slotObserver.disconnect()
       ownOverlayObserver?.disconnect()
       nodesRef.current = null
       hideElevated()
+      deactivateTopLayer(layerId)
+      hideTopLayer(topLayer)
       cleanupRegistry()
       cleanupTopMirror()
       cleanupSlotMirror()

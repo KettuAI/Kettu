@@ -1,3 +1,4 @@
+import { syncSwitchingThemeStyles } from '@renderer/lib/conditional-styles'
 import { invalidateThemeNoMotion } from '@renderer/lib/theme-no-motion'
 
 export type ColorMode = 'light' | 'dark'
@@ -67,7 +68,9 @@ export function showColorMode(mode: ColorMode, fade: boolean, env?: ColorModeEnv
     synced = true
     syncDesktopColorMode(target, mode)
   }
+  const syncDomSheet = typeof document !== 'undefined' && root === document.documentElement
   const flip = (): void => {
+    if (syncDomSheet) syncSwitchingThemeStyles(true)
     root.dataset.switchingTheme = ''
     root.dataset.theme = mode
     invalidateThemeNoMotion()
@@ -76,7 +79,10 @@ export function showColorMode(mode: ColorMode, fade: boolean, env?: ColorModeEnv
   const release = (): void =>
     void target.requestAnimationFrame(() =>
       target.requestAnimationFrame(() => {
-        if (current === switches) delete root.dataset.switchingTheme
+        if (current === switches) {
+          delete root.dataset.switchingTheme
+          if (syncDomSheet) syncSwitchingThemeStyles(false)
+        }
       }),
     )
   if (fade && target.startViewTransition) {

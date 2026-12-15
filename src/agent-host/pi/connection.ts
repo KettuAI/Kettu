@@ -35,6 +35,7 @@ import {
   type ModelTokens,
   type OpenedSession,
   type PermissionAnswer,
+  type PermissionRequest,
   type PromptBlock,
   type PromptOptions,
   type PromptResult,
@@ -121,6 +122,7 @@ import {
   DEFAULT_PI_MODE,
   hasModel,
   isPiMode,
+  modelLevels,
   modelProviders,
   parseModelValue,
   parseScope,
@@ -179,6 +181,7 @@ const SUBAGENT_INSPECT_TIMEOUT_MS = 5_000
 const SUBAGENT_INSPECT_THROTTLE_MS = 2_500
 const SUBAGENT_WATCH_DEBOUNCE_MS = 250
 const SUBAGENT_WAKEUP_HANDOFF_MS = 2_000
+const SUBAGENT_EMPTY_SETTLE_MS = 80
 const PENDING_EVENTS = 2_000
 const STDERR_TAIL = 2_000
 const PAGE_SIZE = 50
@@ -310,10 +313,17 @@ function parseExitPlanPayload(
 
 /** Pending permission gate wait tracked for live re-evaluation on mode or grant changes. */
 interface PendingGate {
+  requestId: string
+  proc: Proc
+  dialog: { abort: AbortController; proc: Proc; answered: boolean }
   payload: PiPermissionGatePayload
   details: PiPermissionRequestDetails
+  request: PermissionRequest
   abort: AbortController
   autoAllowed: boolean
+  pluginDenied: boolean
+  pluginChecked: boolean
+  rechecking: boolean
 }
 
 /** The text a file held before a `write` call: null for a new file, undefined when unknown. */
@@ -359,6 +369,8 @@ interface Session {
   cancelling: boolean
   /** One of Kettu's own commands for pi runs, which a stop ends as it does a turn. */
   busy: boolean
+  /** A parent session context compaction is currently in progress. */
+  compacting: boolean
   /** A native tree branch switch is in progress for this session. */
   switching: boolean
   /** Whether Kettu's extension registered its internal tree navigation command in this process. */
@@ -381,6 +393,8 @@ interface Session {
   subagentBackgroundActive: boolean
   /** Brief handoff window keeping `backgroundRunning: true` until `subagent-notify` starts a turn. */
   subagentWakeupHandoff: ReturnType<typeof setTimeout> | null
+  /** Short grace timer before an empty `subagent-async` widget settles still-running async nodes. */
+  subagentEmptySettle: ReturnType<typeof setTimeout> | null
   /** Pending `/subagents-inspect-rpc` requests keyed by `requestId`. */
   inspectWaiters: Map<
     string,
@@ -605,6 +619,7 @@ export class PiConnection implements AgentConnection {
       turn?.reject(new AgentRequestError('closed', 'Pi stopped'))
       this.endNavigations(session, 'Pi stopped')
       this.endInspectWaiters(session)
+      this.clearSubagentEmptySettle(session)
       this.clearSubagentWakeupHandoff(session)
       this.endDialogs(session)
       this.clearExtensionUi(session)
@@ -691,8 +706,13 @@ export class PiConnection implements AgentConnection {
         if (!session.id || session.hidden) return
         const runs = parseSubagentNotifyRuns(details, content)
         if (runs.length === 0) return
-        const diffs = this.subagentRegistry(session.id).applyNotify(runs)
+        const registry = this.subagentRegistry(session.id)
+        const diffs = registry.applyNotify(runs)
         this.deliverSubagentDiffs(session, diffs, replaying)
+        if (!replaying && session.subagentEmptySettle && !registry.hasRunningAsync()) {
+          this.clearSubagentEmptySettle(session)
+          this.updateSubagentBackground(session, false)
+        }
       },
       onSubagentToolUpdate: ({ toolCallId, args, partialResult }) => {
         if (!session.id || session.hidden) return
@@ -742,6 +762,7 @@ export class PiConnection implements AgentConnection {
       turn: null,
       cancelling: false,
       busy: false,
+      compacting: false,
       switching: false,
       treeNavReady: false,
       navigations: new Map(),
@@ -753,6 +774,7 @@ export class PiConnection implements AgentConnection {
       befores: new Map(),
       subagentBackgroundActive: false,
       subagentWakeupHandoff: null,
+      subagentEmptySettle: null,
       inspectWaiters: new Map(),
       inspectQueue: Promise.resolve(),
       pendingInspectRefresh: new Set(),
@@ -818,7 +840,7 @@ export class PiConnection implements AgentConnection {
     this.assertOpen()
     const session = this.blank(cwd, options)
     await this.open(session, { kind: 'new' }, options.signal)
-    return { sessionId: session.id, config: this.config(session), ...this.harness() }
+    return { sessionId: session.id, ...this.setup(session) }
   }
 
   async resumeSession(
@@ -832,7 +854,7 @@ export class PiConnection implements AgentConnection {
     if (typeof preferred === 'string' && preferred !== '') {
       await this.syncPreferredLeaf(session, session.proc!, preferred)
     }
-    return { config: this.config(session), ...this.harness() }
+    return this.setup(session)
   }
 
   async loadSession(
@@ -847,7 +869,7 @@ export class PiConnection implements AgentConnection {
     const history = await this.syncPreferredLeaf(session, proc, preferred)
     this.replayEntries(session, history.entries, history.leafId)
     await this.readStats(session, proc)
-    return { config: this.config(session), ...this.harness() }
+    return this.setup(session)
   }
 
   /** The session with a process of its own on its file, started anew with `options`. */
@@ -965,7 +987,7 @@ export class PiConnection implements AgentConnection {
       this.replayEntries(session, entries, leafId)
       await this.readStats(session, proc)
       return {
-        setup: { config: this.config(session), ...this.harness() },
+        setup: this.setup(session),
         branches: buildPiBranches(entries, leafId),
       }
     } finally {
@@ -1146,7 +1168,7 @@ export class PiConnection implements AgentConnection {
           : commandError(error)
       }
     }
-    return { sessionId: session.id, config: this.config(session), ...this.harness() }
+    return { sessionId: session.id, ...this.setup(session) }
   }
 
   /**
@@ -1271,6 +1293,7 @@ export class PiConnection implements AgentConnection {
     this.stopSubagentWatchersForParent(sessionId)
     this.endNavigations(session, 'Pi stopped')
     this.endInspectWaiters(session)
+    this.clearSubagentEmptySettle(session)
     this.clearSubagentWakeupHandoff(session)
     this.releaseSubagentBackground(session)
     this.endDialogs(session)
@@ -1765,6 +1788,15 @@ export class PiConnection implements AgentConnection {
     return this.version ? { harnessVersion: this.version } : {}
   }
 
+  private setup(session: Session): SessionSetup {
+    const levels = modelLevels(session.models, session.scope)
+    return {
+      config: this.config(session),
+      ...this.harness(),
+      ...(Object.keys(levels).length > 0 ? { modelLevels: levels } : {}),
+    }
+  }
+
   private config(session: Session): ConfigOption[] {
     const piProvider = session.options.providerLaunch?.piProvider
     const wantedModelId = piProvider?.model || piProvider?.models[0]?.id
@@ -1885,10 +1917,12 @@ export class PiConnection implements AgentConnection {
       this.clearExtensionUi(session)
     }
     session.treeNavReady = false
+    session.compacting = false
     session.befores.clear()
     this.stopSubagentWatchersForParent(session.id)
     this.endNavigations(session, 'Pi stopped')
     this.endInspectWaiters(session)
+    this.clearSubagentEmptySettle(session)
     this.clearSubagentWakeupHandoff(session)
     this.releaseSubagentBackground(session)
     if (session.id && !session.hidden) {
@@ -2176,13 +2210,22 @@ export class PiConnection implements AgentConnection {
 
   /** Reads the model, the level pi settled on and the levels the model takes. */
   private async refresh(session: Session, proc: Proc): Promise<void> {
+    const previousModel = session.model
     const [state, levels] = await Promise.all([
       proc.rpc.request<PiState>({ type: 'get_state' }),
       proc.rpc
         .request<{ levels?: string[] }>({ type: 'get_available_thinking_levels' })
         .catch(() => null),
     ])
-    if (levels && Array.isArray(levels.levels)) session.levels = levels.levels
+    const nextModel = hasModel(state.model) ? state.model : null
+    if (levels && Array.isArray(levels.levels)) {
+      session.levels = levels.levels
+    } else if (
+      previousModel?.provider !== nextModel?.provider ||
+      previousModel?.id !== nextModel?.id
+    ) {
+      session.levels = []
+    }
     this.took(session, state)
   }
 
@@ -2232,6 +2275,13 @@ export class PiConnection implements AgentConnection {
         return
       case 'extension_ui_request':
         if (this.uiRequest(session, proc, event)) return
+        break
+      case 'compaction_start':
+        session.compacting = true
+        this.clearSubagentEmptySettle(session)
+        break
+      case 'compaction_end':
+        session.compacting = false
         break
       case 'message_start':
         this.noteUserRef(session, event.message)
@@ -2773,7 +2823,8 @@ export class PiConnection implements AgentConnection {
       proc.rpc.answer(request.id, { confirmed: false })
       return
     }
-    if (policyMode === 'full-access') {
+    const hasPlugins = Boolean(target.hasPermissionPlugins?.() && target.checkPermissionPlugin)
+    if (policyMode === 'full-access' && !hasPlugins) {
       proc.rpc.answer(request.id, { confirmed: true })
       return
     }
@@ -2797,105 +2848,122 @@ export class PiConnection implements AgentConnection {
       if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
         withdrawn = true
       } else {
-        const decision = evaluatePiPermission(
+        let decision = evaluatePiPermission(
           payload,
           permission,
           this.policyContext(session, policyMode, homeDir),
         )
         if (decision.action === 'allow') {
-          if (!dialogEntry.answered) {
-            dialogEntry.answered = true
-            proc.rpc.answer(request.id, { confirmed: true })
+          let confirmed = true
+          if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+            const pluginRequest = this.buildPiPermissionRequest(
+              target,
+              request.id,
+              payload,
+              permission,
+              permission.options,
+            )
+            const denied = await target.checkPermissionPlugin(pluginRequest, abort.signal)
+            if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
+              withdrawn = true
+            } else if (denied !== null) {
+              confirmed = false
+            }
           }
-          return
-        }
-        if (decision.action === 'deny') {
+          if (!withdrawn) {
+            if (!dialogEntry.answered) {
+              dialogEntry.answered = true
+              proc.rpc.answer(request.id, { confirmed })
+            }
+            return
+          }
+        } else if (decision.action === 'deny') {
           if (!dialogEntry.answered) {
             dialogEntry.answered = true
             proc.rpc.answer(request.id, { confirmed: false })
           }
           return
-        }
-        decisionSessionGrant = decision.sessionGrant
-        const options = optionsWithPiSessionGrant(permission.options, decision.sessionGrant)
-        const ctx = target.context()
-        const toolCallId = payload.toolCallId || `pi-gate-${request.id}`
-        const entryId = toolEntryId(ctx, toolCallId)
-        const existing = ctx.thread.byId[entryId]
-        const output: MapperOutput =
-          existing?.kind === 'tool'
-            ? {
-                patches: [
-                  {
-                    op: 'entry.update',
-                    id: entryId,
-                    changes: {
-                      title: permission.title,
-                      toolKind: permission.toolKind,
-                      locations: permission.locations,
-                      ...(existing.content.length === 0 && permission.content.length > 0
-                        ? { content: permission.content }
-                        : {}),
-                      ...(permission.rawInput !== undefined
-                        ? { rawInput: permission.rawInput }
-                        : {}),
-                      ...(permission.description !== undefined
-                        ? { description: permission.description }
-                        : {}),
-                    },
-                  },
-                ],
-                effects: [],
+        } else {
+          let pluginChecked = false
+          if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+            const preflightOptions = optionsWithPiSessionGrant(
+              permission.options,
+              decision.sessionGrant,
+            )
+            const preflightRequest = this.buildPiPermissionRequest(
+              target,
+              request.id,
+              payload,
+              permission,
+              preflightOptions,
+              { risk: decision.risk, ...(decision.reason ? { reason: decision.reason } : {}) },
+            )
+            const denied = await target.checkPermissionPlugin(preflightRequest, abort.signal)
+            if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
+              withdrawn = true
+            } else if (denied !== null) {
+              if (!dialogEntry.answered) {
+                dialogEntry.answered = true
+                proc.rpc.answer(request.id, { confirmed: false })
               }
-            : {
-                patches: [
-                  {
-                    op: 'entry.add',
-                    entry: {
-                      kind: 'tool',
-                      id: entryId,
-                      status: 'pending',
-                      permission: null,
-                      permissionResult: null,
-                      title: permission.title,
-                      toolKind: permission.toolKind,
-                      locations: permission.locations,
-                      content: permission.content,
-                      ...(permission.rawInput !== undefined
-                        ? { rawInput: permission.rawInput }
-                        : {}),
-                      ...(permission.description !== undefined
-                        ? { description: permission.description }
-                        : {}),
-                    },
-                  },
-                ],
-                effects: [],
-              }
-        pendingGate = { payload, details: permission, abort, autoAllowed: false }
-        session.pendingGates.set(request.id, pendingGate)
-        const mcpOrigin = mcpTool(payload.toolName)
-        answer = await target.requestPermission(
-          {
-            toolCallId,
-            toolEntryId: entryId,
-            output,
-            options,
-            risk: decision.risk,
-            ...(decision.reason ? { reason: decision.reason } : {}),
-            ...(permission.shell ? { shell: permission.shell } : {}),
-            ...(mcpOrigin
-              ? {
-                  mcpTool: {
-                    server: mcpOrigin.server,
-                    tool: mcpOrigin.tool,
-                    rawInput: payload.input,
-                  },
+              return
+            } else {
+              pluginChecked = true
+              // Re-evaluate in case mode or session grants changed during async plugin preflight.
+              const activeMode = session.mode ?? policyMode
+              decision = evaluatePiPermission(
+                payload,
+                permission,
+                this.policyContext(session, activeMode, homeDir),
+              )
+              if (decision.action === 'allow') {
+                if (!dialogEntry.answered) {
+                  dialogEntry.answered = true
+                  proc.rpc.answer(request.id, { confirmed: true })
                 }
-              : {}),
-          },
-          abort.signal,
-        )
+                return
+              }
+              if (decision.action === 'deny') {
+                if (!dialogEntry.answered) {
+                  dialogEntry.answered = true
+                  proc.rpc.answer(request.id, { confirmed: false })
+                }
+                return
+              }
+            }
+          }
+          if (!withdrawn) {
+            decisionSessionGrant = decision.sessionGrant
+            const options = optionsWithPiSessionGrant(permission.options, decision.sessionGrant)
+            const permissionRequest = this.buildPiPermissionRequest(
+              target,
+              request.id,
+              payload,
+              permission,
+              options,
+              {
+                risk: decision.risk,
+                ...(decision.reason ? { reason: decision.reason } : {}),
+                ...(pluginChecked ? { pluginChecked: true } : {}),
+              },
+            )
+            pendingGate = {
+              requestId: request.id,
+              proc,
+              dialog: dialogEntry,
+              payload,
+              details: permission,
+              request: permissionRequest,
+              abort,
+              autoAllowed: false,
+              pluginDenied: false,
+              pluginChecked,
+              rechecking: false,
+            }
+            session.pendingGates.set(request.id, pendingGate)
+            answer = await target.requestPermission(permissionRequest, abort.signal)
+          }
+        }
       }
     } catch {
       withdrawn = true
@@ -2903,7 +2971,14 @@ export class PiConnection implements AgentConnection {
       session.dialogs.delete(request.id)
       session.pendingGates.delete(request.id)
     }
-    if (pendingGate?.autoAllowed) {
+    if (pendingGate?.pluginDenied) {
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { confirmed: false })
+      }
+      return
+    }
+    if (pendingGate?.autoAllowed && session.proc === proc && !proc.stopping) {
       if (!dialogEntry.answered) {
         dialogEntry.answered = true
         proc.rpc.answer(request.id, { confirmed: true })
@@ -3054,19 +3129,150 @@ export class PiConnection implements AgentConnection {
     }
   }
 
+  private buildPiPermissionRequest(
+    target: SessionTarget,
+    requestId: string,
+    payload: PiPermissionGatePayload,
+    permission: PiPermissionRequestDetails,
+    options: PermissionRequest['options'],
+    meta?: {
+      risk?: 'safe' | 'risky' | 'destructive'
+      reason?: string
+      pluginChecked?: true
+    },
+  ): PermissionRequest {
+    const ctx = target.context()
+    const toolCallId = payload.toolCallId || `pi-gate-${requestId}`
+    const entryId = toolEntryId(ctx, toolCallId)
+    const existing = ctx.thread.byId[entryId]
+    const output: MapperOutput =
+      existing?.kind === 'tool'
+        ? {
+            patches: [
+              {
+                op: 'entry.update',
+                id: entryId,
+                changes: {
+                  title: permission.title,
+                  toolKind: permission.toolKind,
+                  locations: permission.locations,
+                  ...(existing.content.length === 0 && permission.content.length > 0
+                    ? { content: permission.content }
+                    : {}),
+                  ...(permission.rawInput !== undefined ? { rawInput: permission.rawInput } : {}),
+                  ...(permission.description !== undefined
+                    ? { description: permission.description }
+                    : {}),
+                },
+              },
+            ],
+            effects: [],
+          }
+        : {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: entryId,
+                  status: 'pending',
+                  permission: null,
+                  permissionResult: null,
+                  title: permission.title,
+                  toolKind: permission.toolKind,
+                  locations: permission.locations,
+                  content: permission.content,
+                  ...(permission.rawInput !== undefined ? { rawInput: permission.rawInput } : {}),
+                  ...(permission.description !== undefined
+                    ? { description: permission.description }
+                    : {}),
+                },
+              },
+            ],
+            effects: [],
+          }
+    const mcpOrigin = mcpTool(payload.toolName)
+    return {
+      toolCallId,
+      toolEntryId: entryId,
+      output,
+      options,
+      ...(meta?.risk ? { risk: meta.risk } : {}),
+      ...(meta?.reason ? { reason: meta.reason } : {}),
+      ...(meta?.pluginChecked ? { pluginChecked: true } : {}),
+      ...(permission.shell ? { shell: permission.shell } : {}),
+      ...(mcpOrigin
+        ? {
+            mcpTool: {
+              server: mcpOrigin.server,
+              tool: mcpOrigin.tool,
+              rawInput: payload.input,
+            },
+          }
+        : {}),
+    }
+  }
+
   /**
    * Re-evaluates queued permission gate cards after a live mode change or fine-grained session
    * grant so newly permitted non-destructive calls resolve without making the user click twice.
+   * Respects PLUG-7: gates that have not passed permission plugins yet run `checkPermissionPlugin`
+   * before auto-allowing.
    */
   private recheckPendingGates(session: Session): void {
     if (session.mode === null || session.pendingGates.size === 0) return
+    const target = this.targets.get(session.id)
     const ctx = this.policyContext(session, session.mode, this.homeDir())
     for (const gate of [...session.pendingGates.values()]) {
+      if (gate.autoAllowed || gate.pluginDenied || gate.rechecking) continue
       const decision = evaluatePiPermission(gate.payload, gate.details, ctx)
+      if (decision.action !== 'allow') continue
+      if (!gate.pluginChecked && target?.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+        gate.rechecking = true
+        void this.recheckGateWithPlugins(session, target, gate)
+        continue
+      }
+      gate.autoAllowed = true
+      gate.abort.abort(new Error('Allowed by updated permission policy'))
+    }
+  }
+
+  private async recheckGateWithPlugins(
+    session: Session,
+    target: SessionTarget,
+    gate: PendingGate,
+  ): Promise<void> {
+    try {
+      const denied = await target.checkPermissionPlugin!(gate.request, gate.abort.signal)
+      if (
+        gate.abort.signal.aborted ||
+        gate.dialog.answered ||
+        session.pendingGates.get(gate.requestId) !== gate ||
+        session.proc !== gate.proc ||
+        gate.proc.stopping
+      ) {
+        return
+      }
+      if (denied !== null) {
+        gate.pluginDenied = true
+        gate.abort.abort(new Error('Denied by permission plugin'))
+        return
+      }
+      gate.pluginChecked = true
+      if (session.mode === null) return
+      const decision = evaluatePiPermission(
+        gate.payload,
+        gate.details,
+        this.policyContext(session, session.mode, this.homeDir()),
+      )
       if (decision.action === 'allow') {
         gate.autoAllowed = true
         gate.abort.abort(new Error('Allowed by updated permission policy'))
       }
+    } catch {
+      // Fail closed: leave the permission card open or let cancellation settle it.
+    } finally {
+      gate.rechecking = false
     }
   }
 
@@ -3184,16 +3390,18 @@ export class PiConnection implements AgentConnection {
       request.widgetLines === null ||
       (Array.isArray(request.widgetLines) && request.widgetLines.length === 0)
     if (empty) {
-      const registry = this.subagentRegistries.get(session.id)
-      if (registry) {
-        const diffs = registry.settleAllRunning('end_turn')
-        this.deliverSubagentDiffs(session, diffs, false)
+      // `pi-subagents` temporarily hides its widget while the parent session compacts; treat an
+      // empty widget during compaction as a suspension so running async subagents stay active.
+      if (session.compacting || session.mapper.isCompacting) {
+        this.clearSubagentEmptySettle(session)
+        return true
       }
-      this.updateSubagentBackground(session, false)
+      this.scheduleSubagentEmptySettle(session)
       return true
     }
     const snapshot = parseAsyncStatusSnapshot(request.widgetLines)
     if (!snapshot) return true
+    this.clearSubagentEmptySettle(session)
     const registry = this.subagentRegistry(session.id)
     const { diffs, hasActive } = registry.applySnapshot(snapshot)
     this.deliverSubagentDiffs(session, diffs, false)
@@ -3205,6 +3413,9 @@ export class PiConnection implements AgentConnection {
       const rec = registry.get(tail.sessionId)
       const isTerminal = rec !== undefined && !rec.isRunning
       if (tail.file) {
+        if (!isTerminal && !tail.watcher && this.targets.has(tail.sessionId)) {
+          this.attachSubagentFsWatcher(tail)
+        }
         void this.syncWatchedSubagent(tail, isTerminal).then(() => {
           if (isTerminal) this.closeSubagentFsWatcher(tail)
         })
@@ -3309,6 +3520,39 @@ export class PiConnection implements AgentConnection {
     }
     this.clearSubagentWakeupHandoff(session)
     this.releaseSubagentBackground(session)
+  }
+
+  private scheduleSubagentEmptySettle(session: Session): void {
+    if (session.subagentEmptySettle || this.done || !session.id) return
+    const timer = setTimeout(() => {
+      if (session.subagentEmptySettle !== timer) return
+      session.subagentEmptySettle = null
+      if (
+        this.done ||
+        session.hidden ||
+        !session.id ||
+        session.compacting ||
+        session.mapper.isCompacting ||
+        this.sessions.get(session.id) !== session
+      ) {
+        return
+      }
+      const registry = this.subagentRegistries.get(session.id)
+      if (registry) {
+        const diffs = registry.settleAllRunning('end_turn', { asyncOnly: true })
+        this.deliverSubagentDiffs(session, diffs, false)
+      }
+      this.updateSubagentBackground(session, false)
+    }, SUBAGENT_EMPTY_SETTLE_MS)
+    timer.unref?.()
+    session.subagentEmptySettle = timer
+  }
+
+  private clearSubagentEmptySettle(session: Session): void {
+    if (session.subagentEmptySettle) {
+      clearTimeout(session.subagentEmptySettle)
+      session.subagentEmptySettle = null
+    }
   }
 
   private clearSubagentWakeupHandoff(session: Session): void {
@@ -3600,16 +3844,22 @@ export class PiConnection implements AgentConnection {
       switch (command.name) {
         case 'compact':
           // Its start and end arrive as events, which draw the divider with the summary.
-          await rpc
-            .request({
-              type: 'compact',
-              ...(command.rest ? { customInstructions: command.rest } : {}),
-            })
-            .catch((error: unknown) => {
-              if (!(error instanceof PiCommandError)) throw error
-            })
-          await session.events
-          await this.readStats(session, proc)
+          session.compacting = true
+          this.clearSubagentEmptySettle(session)
+          try {
+            await rpc
+              .request({
+                type: 'compact',
+                ...(command.rest ? { customInstructions: command.rest } : {}),
+              })
+              .catch((error: unknown) => {
+                if (!(error instanceof PiCommandError)) throw error
+              })
+            await session.events
+            await this.readStats(session, proc)
+          } finally {
+            session.compacting = false
+          }
           break
         case 'autocompact': {
           const state = await rpc.request<PiState>({ type: 'get_state' })

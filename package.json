@@ -25,6 +25,7 @@
     "dev:web:relay": "vite build -c vite.viewers.config.mts && vite -c vite.web.config.mts --mode relay",
     "build:web:relay": "vite build -c vite.viewers.config.mts && vite build -c vite.web.config.mts --mode relay",
     "fetch:device-helpers": "node tools/install/device-helpers.mjs",
+    "build:dock-tile": "node native/dock-tile-plugin/build.mjs out/dock-tile",
     "build:bridge": "node native/bridge/build.mjs out/native-plugins",
     "preview": "electron-vite preview",
     "build": "pnpm typecheck && pnpm build:only",
@@ -44,8 +45,8 @@
     "lint": "eslint --cache . && node tools/lint/css-colors.mjs && node tools/lint/css-vars.mjs && node tools/lint/contrast.mjs && node tools/lint/test-hygiene.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "package": "pnpm build && electron-builder --dir",
-    "dist:mac": "pnpm build && electron-builder --mac",
+    "package": "pnpm build && pnpm build:dock-tile && electron-builder --dir",
+    "dist:mac": "pnpm build && pnpm build:dock-tile && electron-builder --mac",
     "dist:win": "pnpm build && electron-builder --win",
     "dist:linux": "pnpm build && electron-builder --linux",
     "postinstall": "install-electron && node tools/install/app-deps.mjs",
@@ -197,7 +198,8 @@
       "streamdown@2.7.1": "patches/streamdown@2.7.1.patch",
       "agent-device@0.21.36": "patches/agent-device@0.21.36.patch",
       "pdfjs-dist@6.5.438": "patches/pdfjs-dist@6.5.438.patch",
-      "@xterm/addon-webgl@0.19.0": "patches/@xterm__addon-webgl@0.19.0.patch"
+      "@xterm/addon-webgl@0.19.0": "patches/@xterm__addon-webgl@0.19.0.patch",
+      "react-resizable-panels@4.14.7": "patches/react-resizable-panels@4.14.7.patch"
     }
   },
   "optionalDependencies": {

@@ -2,7 +2,7 @@ import {
   onProtectedOverlayChange,
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
-import { OVERLAY_LAYER } from '@renderer/stores/overlays'
+import { OVERLAY_LAYER, useOverlayStore } from '@renderer/stores/overlays'
 
 export interface RectLike {
   left: number
@@ -16,9 +16,19 @@ export interface RectLike {
 const OVERLAY_SELECTOR = `[${OVERLAY_LAYER}]`
 const POSITION_ATTRS = ['style', 'class', 'data-side', 'data-align', 'data-closed', OVERLAY_LAYER]
 const TREE_ATTRS = [OVERLAY_LAYER, 'data-closed']
+// Compact inline popup wrappers whose sub-overlays (e.g. More models flyout, Help submenu,
+// DateRangePicker panel) mount without changing useOverlayStore.open.
+const COMPACT_OVERLAY_WRAPPERS = ['ui-mdpc', 'ui-pmc', 'ui-drpc'] as const
 // Floating UI / Base UI places `transform` on the Positioner wrapping the Popup, and drag overlays
 // move a wrapper around the chip. Walk up at most two non-document ancestors to catch both.
 const MAX_ANCESTOR_DEPTH = 2
+
+const geometryListeners = new Set<() => void>()
+
+/** Notifies active browser overlay observers after an inline overlay mounts, moves, or unmounts. */
+export function notifyOverlayGeometryChange(): void {
+  for (const listener of [...geometryListeners]) listener()
+}
 
 /** Whether two non-empty rectangles intersect. */
 export function rectOverlaps(a: RectLike, b: RectLike): boolean {
@@ -87,6 +97,22 @@ function nodeHasOverlay(node: Node): boolean {
   return element.hasAttribute(OVERLAY_LAYER) || element.querySelector(OVERLAY_SELECTOR) !== null
 }
 
+function isPortalContainer(node: Node): node is Element {
+  if (node.nodeType !== 1) return false
+  const el = node as Element
+  if (el.id === 'root') return false
+  const tag = el.tagName
+  return tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'LINK'
+}
+
+function isCompactOverlayWrapper(element: Element): boolean {
+  if (element.id === 'root') return false
+  for (const cls of COMPACT_OVERLAY_WRAPPERS) {
+    if (element.classList.contains(cls)) return true
+  }
+  return false
+}
+
 function sameElements(a: ReadonlySet<Element>, b: ReadonlySet<Element>): boolean {
   if (a.size !== b.size) return false
   for (const item of a) if (!b.has(item)) return false
@@ -119,11 +145,74 @@ export function observeOverlayGeometry(
 
   let trackedOverlays = new Set<Element>()
   let trackedPositioners = new Set<Element>()
+  const observingBodyPortals = Boolean(doc?.body && root === doc.body)
+  let trackedPortals = new Set<Element>()
 
   const resizeObserver = ResizeObserverCtor ? new ResizeObserverCtor(() => onChange()) : null
   const positionObserver = MutationObserverCtor ? new MutationObserverCtor(() => onChange()) : null
 
-  const sync = (): void => {
+  const hasRelevantMutation = (mutations: MutationRecord[]): boolean => {
+    for (const mutation of mutations) {
+      if (mutation.type === 'attributes') return true
+      for (const node of mutation.addedNodes) {
+        if (nodeHasOverlay(node)) return true
+      }
+      for (const node of mutation.removedNodes) {
+        if (nodeHasOverlay(node)) return true
+      }
+    }
+    for (const overlay of trackedOverlays) {
+      if (!overlay.isConnected) return true
+    }
+    return false
+  }
+
+  let sync = (): void => {}
+
+  const portalObserver = MutationObserverCtor
+    ? new MutationObserverCtor((mutations) => {
+        if (!hasRelevantMutation(mutations)) return
+        sync()
+        onChange()
+      })
+    : null
+
+  const syncPortalContainers = (): void => {
+    if (!portalObserver || !observingBodyPortals || !doc?.body) return
+    const rawCandidates = new Set<Element>()
+    for (const child of doc.body.children) {
+      if (isPortalContainer(child)) rawCandidates.add(child)
+    }
+    // Also observe each active inline overlay (or its compact popup wrapper, never #root/layout
+    // containers) so nested sub-overlays such as .ui-mdpc__fly and .ui-pmc__side are caught.
+    for (const overlay of trackedOverlays) {
+      const parent = overlay.parentElement
+      const local =
+        parent && !isDocumentContainer(parent, root) && isCompactOverlayWrapper(parent)
+          ? parent
+          : overlay
+      rawCandidates.add(local)
+    }
+    const candidateList = [...rawCandidates]
+    const nextPortals = new Set<Element>()
+    for (const candidate of candidateList) {
+      if (candidateList.some((other) => other !== candidate && other.contains(candidate))) continue
+      nextPortals.add(candidate)
+    }
+    if (sameElements(trackedPortals, nextPortals)) return
+    portalObserver.disconnect()
+    for (const container of nextPortals) {
+      portalObserver.observe(container, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: TREE_ATTRS,
+      })
+    }
+    trackedPortals = nextPortals
+  }
+
+  sync = (): void => {
     const nextOverlays = new Set<Element>(root.querySelectorAll(OVERLAY_SELECTOR))
     if (resizeObserver) {
       for (const prev of trackedOverlays) {
@@ -148,53 +237,61 @@ export function observeOverlayGeometry(
         trackedPositioners = nextPositioners
       }
     }
+
+    if (observingBodyPortals) {
+      syncPortalContainers()
+    }
   }
 
   sync()
 
-  const treeObserver = MutationObserverCtor
-    ? new MutationObserverCtor((mutations) => {
-        let relevant = false
-        for (const mutation of mutations) {
-          if (mutation.type === 'attributes') {
-            relevant = true
-            break
-          }
-          for (const node of mutation.addedNodes) {
-            if (nodeHasOverlay(node)) {
-              relevant = true
-              break
-            }
-          }
-          if (relevant) break
-          for (const node of mutation.removedNodes) {
-            if (nodeHasOverlay(node)) {
-              relevant = true
-              break
-            }
-          }
-          if (relevant) break
-        }
-        if (!relevant) {
-          for (const overlay of trackedOverlays) {
-            if (!overlay.isConnected) {
-              relevant = true
-              break
-            }
-          }
-        }
-        if (!relevant) return
+  let bodyObserver: MutationObserver | null = null
+  if (observingBodyPortals && MutationObserverCtor && doc?.body) {
+    bodyObserver = new MutationObserverCtor((mutations) => {
+      syncPortalContainers()
+      if (!hasRelevantMutation(mutations)) return
+      sync()
+      onChange()
+    })
+    bodyObserver.observe(doc.body, { childList: true })
+  } else {
+    portalObserver?.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: TREE_ATTRS,
+    })
+  }
+
+  let commitRaf = 0
+  const schedulePostCommitSync = (): void => {
+    if (typeof requestAnimationFrame !== 'function') return
+    if (commitRaf) cancelAnimationFrame(commitRaf)
+    commitRaf = requestAnimationFrame(() => {
+      commitRaf = 0
+      sync()
+      onChange()
+    })
+  }
+
+  // Inline overlays inside #root register with useOverlayStore; re-sync immediately and after the
+  // next frame so overlays committed after synchronous store writes are always picked up.
+  let prevOpen = useOverlayStore.getState().open
+  const unsubscribeOverlays = observingBodyPortals
+    ? useOverlayStore.subscribe((state) => {
+        if (state.open === prevOpen) return
+        prevOpen = state.open
         sync()
         onChange()
+        schedulePostCommitSync()
       })
     : null
 
-  treeObserver?.observe(root, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: TREE_ATTRS,
-  })
+  const onGeometryNotify = (): void => {
+    sync()
+    onChange()
+  }
+  geometryListeners.add(onGeometryNotify)
 
   const unsubscribeProtected = onProtectedOverlayChange(() => {
     sync()
@@ -202,11 +299,19 @@ export function observeOverlayGeometry(
   })
 
   return () => {
+    if (commitRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(commitRaf)
+      commitRaf = 0
+    }
+    geometryListeners.delete(onGeometryNotify)
     unsubscribeProtected()
-    treeObserver?.disconnect()
+    unsubscribeOverlays?.()
+    bodyObserver?.disconnect()
+    portalObserver?.disconnect()
     positionObserver?.disconnect()
     resizeObserver?.disconnect()
     trackedOverlays.clear()
     trackedPositioners.clear()
+    trackedPortals.clear()
   }
 }

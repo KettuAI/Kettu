@@ -4,7 +4,9 @@
 
 import { BrowserWindow, session, type Session } from 'electron'
 import { GENUI_LIMITS, GENUI_SANDBOX_CSP } from '@shared/genui'
+import { injectSandboxedHtmlHead } from '@shared/sandbox-html-inject'
 import { encodeNativeImageToPng } from '../browser/png-encoder'
+import { limitBroadcasts } from '../events'
 import { restrictPermissions } from '../permissions'
 
 const PARTITION = 'kettu-decision-render'
@@ -43,13 +45,7 @@ function wrapHtmlForCapture(html: string): string {
   const headInject =
     `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}">` +
     '<style>html,body{margin:0;padding:0;background:#ffffff;color:#1f1f1f;font-family:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif}*,*::before,*::after{box-sizing:border-box;scrollbar-width:none !important}</style>'
-  if (/<head[\s>]/i.test(html)) {
-    return html.replace(/<head([^>]*)>/i, `<head$1>${headInject}`)
-  }
-  if (/<html[\s>]/i.test(html)) {
-    return html.replace(/<html([^>]*)>/i, `<html$1><head>${headInject}</head>`)
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${headInject}</head><body>${html}</body></html>`
+  return injectSandboxedHtmlHead(html, headInject, { fragmentHeadPrefix: '<meta charset="utf-8">' })
 }
 
 async function captureHtml(
@@ -80,6 +76,7 @@ async function captureHtml(
   })
   try {
     const contents = win.webContents
+    limitBroadcasts(contents, [])
     contents.setAudioMuted(true)
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))

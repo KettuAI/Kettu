@@ -10,6 +10,7 @@ import {
   BROWSER_NO_WINDOW,
   BROWSER_PARTITION,
   canonicalBrowserUrl,
+  customViewportFor,
   desktopViewportFor,
   fitPageViewport,
   isAnnotatableBrowserUrl,
@@ -43,6 +44,7 @@ import {
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
+import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
 import { createLogger } from '../log'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
@@ -165,8 +167,15 @@ export interface SteadyOptions {
   signal?: AbortSignal
 }
 
-/** The viewport mode chosen for a tab: native pane fill, responsive desktop, or a fixed device size. */
-type TabSizeChoice = { kind: 'fit' } | { kind: 'desktop' } | { kind: 'fixed'; size: PageSize }
+/**
+ * The viewport mode chosen for a tab: native pane fill (`fit`), responsive desktop (`desktop`),
+ * fixed-width adaptive-height custom viewport (`custom`), or a fixed-aspect mobile device preset (`fixed`).
+ */
+type TabSizeChoice =
+  | { kind: 'fit' }
+  | { kind: 'desktop' }
+  | { kind: 'custom'; size: PageSize }
+  | { kind: 'fixed'; size: PageSize }
 
 interface Tab {
   id: string
@@ -195,10 +204,11 @@ interface Tab {
   /** The size mode the agent or the user picked for this tab. */
   choice: TabSizeChoice
   /**
-   * The resolved desktop viewport frozen while an agent actively drives this tab, so resizing the
-   * panel mid-turn scales the view without reflowing the page or shifting click coordinates.
+   * Minimum desktop logical width locked while an agent actively drives this tab, keeping
+   * horizontal responsive breakpoints stable across panel resizes while logical height adapts to
+   * fill the pane with zero bottom empty space.
    */
-  frozenDesktop: PageSize | null
+  frozenDesktopWidth: number | null
   /** What its page was last told: the size it keeps and the scale it draws at; null for none. */
   told: { size: PageSize; scale: number } | null
   /** The latest size or scale its page was told and has not confirmed yet. */
@@ -443,7 +453,7 @@ function deviceCommands(size: PageSize | null): [string, Record<string, unknown>
     ]
   }
   const phone = size.name === 'phone'
-  const version = process.versions.chrome
+  const version = process.versions.chrome ?? '144.0.0.0'
   const major = version.split('.')[0]
   return [
     ['Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }],
@@ -788,9 +798,9 @@ export class BrowserViews {
       : null
     const moved = Boolean(movedSessions && movedSessions.size > 0)
     for (const tab of this.tabsOf(browser)) {
-      // Lock the first real pane frame for an agent turn that started before the pane mounted,
-      // clearing any stale pre-frame freeze so the tab recovers cleanly once settled.
-      if (first) tab.frozenDesktop = null
+      // Lock the first real pane width floor for an agent turn that started before the pane mounted,
+      // clearing any stale pre-frame lock so the tab recovers cleanly once settled.
+      if (first) tab.frozenDesktopWidth = null
       this.freezeDesktopIfNeeded(tab)
       this.place(tab)
     }
@@ -1533,7 +1543,7 @@ export class BrowserViews {
     const tab = this.selected(sessionId)
     if (!tab) return
     await this.resize(tab, () => {
-      tab.frozenDesktop = null
+      tab.frozenDesktopWidth = null
       tab.choice =
         mode === 'fit'
           ? { kind: 'fit' }
@@ -1819,12 +1829,14 @@ export class BrowserViews {
     if (!tab) throw new Error('The tab closed.')
     await this.resize(tab, () => {
       tab.used = true
-      tab.frozenDesktop = null
+      tab.frozenDesktopWidth = null
       if (size.name === 'desktop') {
         tab.choice = { kind: 'desktop' }
         this.freezeDesktopIfNeeded(tab)
-      } else {
+      } else if (size.mobile) {
         tab.choice = { kind: 'fixed', size }
+      } else {
+        tab.choice = { kind: 'custom', size }
       }
     })
     return this.viewportOf(tab) ?? AGENT_VIEWPORT
@@ -2255,7 +2267,7 @@ export class BrowserViews {
       restartWait: null,
       used: how.agent,
       choice: how.agent ? { kind: 'desktop' } : { kind: 'fit' },
-      frozenDesktop: null,
+      frozenDesktopWidth: null,
       told: null,
       sizing: null,
       frameSubscribers: new Set(),
@@ -2695,12 +2707,12 @@ export class BrowserViews {
     return this.browsers.get(tab.sessionId)?.strip.agent === tab.id
   }
 
-  /** Freezes `tab`'s resolved desktop dimensions once its browser has a usable real frame. */
+  /** Freezes `tab`'s desktop logical width floor once its browser has a usable real frame. */
   private freezeDesktopIfNeeded(tab: Tab): boolean {
-    if (!this.shouldFreezeDesktop(tab) || tab.frozenDesktop !== null) return false
+    if (!this.shouldFreezeDesktop(tab) || tab.frozenDesktopWidth !== null) return false
     const browser = this.browsers.get(tab.sessionId)
     if (!browser?.framed || !isUsableBrowserFrame(browser.bounds)) return false
-    tab.frozenDesktop = desktopViewportFor(browser.bounds)
+    tab.frozenDesktopWidth = desktopViewportFor(browser.bounds).width
     return true
   }
 
@@ -2709,8 +2721,8 @@ export class BrowserViews {
     for (const tab of this.tabsOf(browser)) {
       if (this.shouldFreezeDesktop(tab)) {
         if (this.freezeDesktopIfNeeded(tab)) this.size(tab)
-      } else if (tab.frozenDesktop !== null) {
-        tab.frozenDesktop = null
+      } else if (tab.frozenDesktopWidth !== null) {
+        tab.frozenDesktopWidth = null
         this.place(tab)
       }
     }
@@ -2723,25 +2735,27 @@ export class BrowserViews {
         return null
       case 'fixed':
         return tab.choice.size
+      case 'custom':
+        return customViewportFor(this.frameFor(tab), tab.choice.size)
       case 'desktop':
-        return tab.frozenDesktop ?? desktopViewportFor(this.frameFor(tab))
+        return desktopViewportFor(this.frameFor(tab), tab.frozenDesktopWidth ?? undefined)
     }
   }
 
-  /** Fits `tab`'s viewport in its pane frame; desktop fills the full frame with no bottom caption strip. */
+  /** Fits `tab`'s viewport in its pane frame; desktop and custom non-mobile pages fill the full height with no bottom caption strip. */
   private fitOf(tab: Tab): { bounds: BrowserBounds; scale: number; showSizeLine: boolean } {
     const frame = this.frameFor(tab)
     const viewport = this.viewportOf(tab)
-    // Fixed device presets keep room below for their size caption, in the renderer's zoomed pixels.
+    // Fixed mobile device presets keep room below for their size caption, in the renderer's zoomed pixels.
     return fitPageViewport(frame, viewport, Math.round(SIZE_LINE_ROOM * this.overlayZoom()))
   }
 
   /** Whether `tab` needs CDP device metrics emulation for its current viewport and scale. */
   private needsEmulation(tab: Tab, viewport: PageSize | null, scale: number): boolean {
     if (!viewport) return false
-    // A desktop page in a wide pane fills natively at 1:1; only emulate when frozen mid-turn so
-    // shrinking the panel during an agent turn never reflows the page.
-    if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktop === null) return false
+    // A desktop page in a wide pane fills natively at 1:1; only emulate when width-locked mid-turn
+    // so shrinking the panel during an agent turn never triggers a narrow responsive breakpoint.
+    if (viewport.name === 'desktop' && scale === 1 && tab.frozenDesktopWidth === null) return false
     return true
   }
 
@@ -3715,6 +3729,7 @@ export class BrowserViews {
           webPreferences: DEVTOOLS_WEB_PREFERENCES,
         })
     if (!popup || (typeof popup.isDestroyed === 'function' && popup.isDestroyed())) return null
+    if (popup.webContents) limitBroadcasts(popup.webContents, [])
     if (typeof popup.on === 'function') {
       popup.on('resize', () => {
         if (tab.devtoolsWindow === popup && tab.devtoolsView) {

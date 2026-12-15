@@ -1,3 +1,4 @@
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { createShellResizeDeferrer, type ShellResizeDeferrer } from './shell-resize'
 
 /** TopBar 非 `compactBar`、非 `cornered` 态下的基准左内边距（`pl-5` = 20px）。 */
@@ -48,8 +49,43 @@ export interface TopBarOuterMetrics {
   toolsWidth: number
 }
 
+let cornerInsetThemeVersion = 0
+let cornerInsetThemeSubscribed = false
+const cornerInsetCache = new Map<string, number>()
+
+function cornerInsetEnvKey(): string {
+  if (typeof document === 'undefined') return ''
+  const root = document.documentElement
+  const phone = typeof window !== 'undefined' && window.innerWidth <= 719 ? '1' : '0'
+  return [
+    root.style.getPropertyValue('--zoom'),
+    root.hasAttribute('data-installed-theme') ? '1' : '0',
+    root.getAttribute('data-theme') ?? '',
+    root.getAttribute('data-platform') ?? '',
+    root.getAttribute('data-client') ?? '',
+    root.hasAttribute('data-fullscreen') ? '1' : '0',
+    phone,
+    String(cornerInsetThemeVersion),
+  ].join('|')
+}
+
 function defaultReadPaddingLeft(bar: TopBarElementLike): number {
   if (typeof getComputedStyle !== 'function') return 0
+  if (typeof Element !== 'undefined' && bar instanceof Element) {
+    if (!cornerInsetThemeSubscribed) {
+      cornerInsetThemeSubscribed = true
+      onThemeStyleChange(() => {
+        cornerInsetThemeVersion += 1
+        cornerInsetCache.clear()
+      })
+    }
+    const key = cornerInsetEnvKey()
+    const cached = cornerInsetCache.get(key)
+    if (cached !== undefined) return cached
+    const measured = Number.parseFloat(getComputedStyle(bar).paddingLeft) || 0
+    if (measured > 0) cornerInsetCache.set(key, measured)
+    return measured
+  }
   return Number.parseFloat(getComputedStyle(bar as unknown as Element).paddingLeft) || 0
 }
 
@@ -131,12 +167,17 @@ interface SharedTopBarEntry {
   listeners: Set<TopBarMetricsListener>
   toolsWatchers: number
   observer: ResizeObserver | null
+  outerTarget: HTMLElement
+  outerBorderX: number | null
+  observedOuterWidth: number | null
   observedCorner: HTMLElement | null
+  observedCornerWidth: number | null
   observedTools: HTMLElement | null
+  observedToolsWidth: number | null
   resizeDefer: ShellResizeDeferrer
   last: TopBarOuterMetrics | null
   fresh: boolean
-  measure: () => void
+  measure: (forceDomRead: boolean) => void
   syncToolsObserver: () => void
 }
 
@@ -164,12 +205,18 @@ export function subscribeTopBarOuterMetrics(
 ): () => void {
   let entry = sharedBarEntries.get(bar)
   if (!entry) {
+    const outerTarget = bar.parentElement ?? bar
     const created: SharedTopBarEntry = {
       listeners: new Set(),
       toolsWatchers: 0,
       observer: null,
+      outerTarget,
+      outerBorderX: null,
+      observedOuterWidth: null,
       observedCorner: null,
+      observedCornerWidth: null,
       observedTools: null,
+      observedToolsWidth: null,
       resizeDefer: { defer: () => false, dispose: () => {} },
       last: null,
       fresh: false,
@@ -182,6 +229,7 @@ export function subscribeTopBarOuterMetrics(
       const nextCorner = bar.querySelector<HTMLElement>('[data-corner-space]')
       if (nextCorner === created.observedCorner) return
       if (created.observedCorner) created.observer.unobserve(created.observedCorner)
+      created.observedCornerWidth = null
       if (nextCorner) created.observer.observe(nextCorner)
       created.observedCorner = nextCorner
     }
@@ -192,14 +240,58 @@ export function subscribeTopBarOuterMetrics(
         created.toolsWatchers > 0 ? bar.querySelector<HTMLElement>('.kp-bar-tools') : null
       if (nextTools === created.observedTools) return
       if (created.observedTools) created.observer.unobserve(created.observedTools)
+      created.observedToolsWidth = null
       if (nextTools) created.observer.observe(nextTools)
       created.observedTools = nextTools
     }
 
-    const measure = () => {
+    const measure = (forceDomRead: boolean) => {
       syncCornerObserver()
       syncToolsObserver()
-      const next = measureTopBarOuterMetrics(bar)
+      let next: TopBarOuterMetrics
+      if (!forceDomRead && created.observedOuterWidth !== null) {
+        const cornerEl = created.observer
+          ? created.observedCorner
+          : bar.querySelector<HTMLElement>('[data-corner-space]')
+        const cornered = cornerEl !== null
+        const cornerSpace = !cornered
+          ? 0
+          : created.observedCornerWidth !== null
+            ? created.observedCornerWidth
+            : cornerEl.offsetWidth
+        const rawCornerInset = cornered ? defaultReadPaddingLeft(bar) : TOP_BAR_BASE_PAD_LEFT
+        const padLeft =
+          cornered && Number.isFinite(rawCornerInset) && rawCornerInset >= 0
+            ? rawCornerInset
+            : TOP_BAR_BASE_PAD_LEFT
+        let toolsWidth: number
+        if (created.observedTools !== null) {
+          toolsWidth =
+            created.observedToolsWidth !== null
+              ? created.observedToolsWidth
+              : created.observedTools.offsetWidth
+        } else if (created.toolsWatchers === 0 && created.last !== null) {
+          toolsWidth = created.last.toolsWidth
+        } else {
+          toolsWidth = bar.querySelector<HTMLElement>('.kp-bar-tools')?.offsetWidth ?? 0
+        }
+        next = {
+          outerWidth:
+            Number.isFinite(created.observedOuterWidth) && created.observedOuterWidth > 0
+              ? created.observedOuterWidth
+              : 0,
+          cornered,
+          cornerSpace: Number.isFinite(cornerSpace) && cornerSpace > 0 ? cornerSpace : 0,
+          padLeft,
+          padRight: TOP_BAR_BASE_PAD_RIGHT,
+          toolsWidth: Number.isFinite(toolsWidth) && toolsWidth > 0 ? toolsWidth : 0,
+        }
+      } else {
+        if (created.outerBorderX === null) {
+          created.outerBorderX = Math.max(0, outerTarget.offsetWidth - outerTarget.clientWidth)
+        }
+        next = measureTopBarOuterMetrics(bar)
+      }
       const prev = created.last
       created.last = next
       if (!created.fresh) {
@@ -214,12 +306,37 @@ export function subscribeTopBarOuterMetrics(
 
     created.measure = measure
     created.syncToolsObserver = syncToolsObserver
-    created.resizeDefer = createShellResizeDeferrer(bar, measure)
+    created.resizeDefer = createShellResizeDeferrer(bar, () => measure(false))
 
     if (typeof ResizeObserver !== 'undefined') {
-      created.observer = new ResizeObserver(() => {
+      created.observer = new ResizeObserver((entries) => {
+        let changed = false
+        const borderX = created.outerBorderX ?? 0
+        for (const item of entries) {
+          const width = item.borderBoxSize?.[0]?.inlineSize ?? item.contentRect.width
+          if (item.target === outerTarget) {
+            const nextOuter = Math.max(0, Math.round(width - borderX))
+            if (nextOuter !== created.observedOuterWidth) {
+              created.observedOuterWidth = nextOuter
+              changed = true
+            }
+          } else if (item.target === created.observedCorner) {
+            const nextCornerW = Math.max(0, Math.round(width))
+            if (nextCornerW !== created.observedCornerWidth) {
+              created.observedCornerWidth = nextCornerW
+              changed = true
+            }
+          } else if (item.target === created.observedTools) {
+            const nextToolsW = Math.max(0, Math.round(width))
+            if (nextToolsW !== created.observedToolsWidth) {
+              created.observedToolsWidth = nextToolsW
+              changed = true
+            }
+          }
+        }
+        if (!changed) return
         if (created.resizeDefer.defer()) return
-        measure()
+        measure(false)
       })
       observeTopBarOuterContainer(created.observer, bar)
     }
@@ -239,7 +356,7 @@ export function subscribeTopBarOuterMetrics(
     listener(entry.last)
   } else {
     const previous = entry.last
-    entry.measure()
+    entry.measure(true)
     if (previous && entry.last && sameTopBarOuterMetrics(previous, entry.last)) {
       listener(entry.last)
     }

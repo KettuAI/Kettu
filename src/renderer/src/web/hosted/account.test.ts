@@ -415,6 +415,174 @@ describe('HostedAccount refresh', () => {
   })
 })
 
+describe('HostedAccount relayGroups hydration and persistence', () => {
+  async function signInWithMe(shared: Shared, me: Me): Promise<HostedAccount> {
+    const service = api({ me: vi.fn(async () => me) })
+    const first = tab(shared, service, '/')
+    await first.account.signIn('/')
+    const pending = JSON.parse([...first.session.values()][0]!) as Record<string, string>
+    const back = tab(shared, service, `${CALLBACK_PATH}?code=c1&state=${pending.state}`)
+    for (const [key, value] of first.session) back.session.set(key, value)
+    await back.account.load()
+    return back.account
+  }
+
+  it('persists and exposes community and official/Pro relayGroups from /api/v1/me across reloads', async () => {
+    // Free / community-only account
+    const freeShared: Shared = { record: undefined, held: Promise.resolve() }
+    const freeAccount = await signInWithMe(freeShared, { ...ME, relayGroups: ['community'] })
+    expect(freeAccount.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['community'],
+    })
+    expect(freeShared.record).toMatchObject({ relayGroups: ['community'] })
+
+    // Reloading from IndexedDB keeps confirmed community-only entitlements.
+    const freeReloaded = tab(freeShared, api(), '/')
+    await freeReloaded.account.load()
+    const freeStatus = freeReloaded.account.status()
+    expect(freeStatus).toMatchObject({ state: 'signed-in', relayGroups: ['community'] })
+    // Mutating the returned array must not affect internal state.
+    if (freeStatus.state === 'signed-in') freeStatus.relayGroups?.push('official')
+    expect(freeReloaded.account.status()).toMatchObject({ relayGroups: ['community'] })
+
+    // Pro / Team account with official + community
+    const proShared: Shared = { record: undefined, held: Promise.resolve() }
+    const proAccount = await signInWithMe(proShared, {
+      ...ME,
+      subscription: 'active',
+      relayGroups: ['official', 'community'],
+    })
+    expect(proAccount.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+    expect(proShared.record).toMatchObject({ relayGroups: ['official', 'community'] })
+
+    // Official-only account
+    const officialOnlyShared: Shared = { record: undefined, held: Promise.resolve() }
+    const officialOnlyAccount = await signInWithMe(officialOnlyShared, {
+      ...ME,
+      subscription: 'active',
+      relayGroups: ['official'],
+    })
+    expect(officialOnlyAccount.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official'],
+    })
+  })
+
+  it('omits relayGroups when /api/v1/me omits it, returns empty [], or loads a legacy record', async () => {
+    const missingShared: Shared = { record: undefined, held: Promise.resolve() }
+    const missingAccount = await signInWithMe(missingShared, ME)
+    const missingStatus = missingAccount.status()
+    expect(missingStatus.state).toBe('signed-in')
+    expect(missingStatus.state === 'signed-in' ? missingStatus.relayGroups : null).toBeUndefined()
+    expect(missingShared.record).not.toHaveProperty('relayGroups')
+
+    const emptyShared: Shared = { record: undefined, held: Promise.resolve() }
+    const emptyAccount = await signInWithMe(emptyShared, { ...ME, relayGroups: [] })
+    const emptyStatus = emptyAccount.status()
+    expect(emptyStatus.state).toBe('signed-in')
+    expect(emptyStatus.state === 'signed-in' ? emptyStatus.relayGroups : null).toBeUndefined()
+    expect(emptyShared.record).not.toHaveProperty('relayGroups')
+
+    // Legacy stored record without relayGroups or with malformed empty relayGroups stays unhydrated.
+    const legacyShared: Shared = {
+      record: { ...structuredClone(SIGNED_IN), relayGroups: [] },
+      held: Promise.resolve(),
+    }
+    const legacy = tab(legacyShared, api(), '/')
+    await legacy.account.load()
+    const legacyStatus = legacy.account.status()
+    expect(legacyStatus.state).toBe('signed-in')
+    expect(legacyStatus.state === 'signed-in' ? legacyStatus.relayGroups : null).toBeUndefined()
+  })
+
+  it('updates relayGroups on check() upgrade/downgrade and preserves known groups when /me omits them', async () => {
+    const shared: Shared = {
+      record: { ...structuredClone(SIGNED_IN), relayGroups: ['community'] },
+      held: Promise.resolve(),
+    }
+    let meReply: Me = {
+      ...ME,
+      subscription: 'active',
+      relayGroups: ['official', 'community'],
+    }
+    const service = api({
+      refresh: vi.fn(async () => tokens(2)),
+      me: vi.fn(async () => meReply),
+    })
+    const { account } = tab(shared, service, '/')
+    await account.load()
+    expect(account.status()).toMatchObject({ relayGroups: ['community'] })
+
+    // Upgrade from Free to Pro via check().
+    await account.check()
+    expect(account.status()).toMatchObject({ relayGroups: ['official', 'community'] })
+    expect(shared.record).toMatchObject({ relayGroups: ['official', 'community'] })
+
+    // Later /me omitting relayGroups preserves already-known Pro groups.
+    meReply = { ...ME, subscription: 'active' }
+    await account.check()
+    expect(account.status()).toMatchObject({ relayGroups: ['official', 'community'] })
+
+    // Downgrade back to Free updates stored and exposed groups.
+    meReply = { ...ME, subscription: 'none', relayGroups: ['community'] }
+    await account.check()
+    expect(account.status()).toMatchObject({ relayGroups: ['community'] })
+    expect(shared.record).toMatchObject({ relayGroups: ['community'] })
+  })
+
+  it('persists relay token relayGroups via updateRelayGroups without clobbering rotated refresh tokens', async () => {
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    const { account } = tab(shared, api(), '/')
+    await account.load()
+
+    const emitted: ReturnType<HostedAccount['status']>[] = []
+    account.onChanged((status) => emitted.push(status))
+
+    // Another tab rotated the refresh token before relayGroups arrived.
+    shared.record = { ...structuredClone(SIGNED_IN), refreshToken: 'r9' }
+
+    await account.updateRelayGroups(['official', 'community'])
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+    expect(shared.record).toMatchObject({
+      refreshToken: 'r9',
+      relayGroups: ['official', 'community'],
+    })
+    expect(emitted).toHaveLength(1)
+
+    // Repeated identical update is a no-op (no duplicate emission).
+    await account.updateRelayGroups(['official', 'community'])
+    expect(emitted).toHaveLength(1)
+
+    // Empty array is ignored and does not wipe known entitlements.
+    await account.updateRelayGroups([])
+    expect(account.status()).toMatchObject({ relayGroups: ['official', 'community'] })
+    expect(emitted).toHaveLength(1)
+
+    // Refresh token rotation keeps persisted relayGroups intact.
+    expect(await account.accessToken()).toBe('a2')
+    expect(shared.record).toMatchObject({
+      refreshToken: 'r2',
+      relayGroups: ['official', 'community'],
+    })
+
+    // Switching to another account in storage blocks stale updateRelayGroups writes.
+    shared.record = {
+      ...structuredClone(SIGNED_IN),
+      profile: { id: 'acct_2', email: 'other@example.com', name: 'Other', avatarUrl: null },
+      refreshToken: 'r-other',
+    }
+    await account.updateRelayGroups(['community'])
+    expect(shared.record).not.toHaveProperty('relayGroups')
+  })
+})
+
 afterEach(() => {
   vi.useRealTimers()
 })

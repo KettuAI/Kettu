@@ -33,9 +33,3 @@
 :root:is([data-page-hidden], [data-window-blurred]) .ctl-light__spin {
   animation-play-state: paused !important;
 }
-
-:root[data-switching-theme] :not([data-slot='segmented-thumb']),
-:root[data-switching-theme] ::before,
-:root[data-switching-theme] ::after {
-  transition: none !important;
-}

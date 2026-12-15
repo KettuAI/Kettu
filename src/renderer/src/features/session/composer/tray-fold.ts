@@ -7,11 +7,24 @@ const FOLDS = 7
 const SQUEEZE = FOLDS + 1
 const MAX_CACHE_ENTRIES = 64
 
-// Cached fold level per `${width}|${env}|${content}` and last-known hint per `${env}|${content}`.
-const exactLevelCache = new Map<string, number>()
-const contentHintCache = new Map<string, { width: number; level: number }>()
-let lastMeasuredWidth = 0
-let lastAppliedLevel = 0
+interface TrayProfile {
+  /** Minimum tray clientWidth (+1 tolerance applied at lookup) required for each level 0..FOLDS. */
+  thresholds: number[]
+  borderX: number
+  padX: number
+}
+
+// Cached required-width profile per `${env}|${content}` so resizes pick a fold level by lookup.
+const profileCache = new Map<string, TrayProfile>()
+let fontListenerAttached = false
+
+function ensureFontInvalidation(): void {
+  if (fontListenerAttached || typeof document === 'undefined' || !document.fonts) return
+  fontListenerAttached = true
+  document.fonts.addEventListener?.('loadingdone', () => {
+    profileCache.clear()
+  })
+}
 
 function remember<K, V>(cache: Map<K, V>, key: K, value: V): void {
   cache.delete(key)
@@ -36,6 +49,131 @@ function setFoldLevel(tray: HTMLElement, from: number, to: number): void {
     for (let step = maxStep; step > to; step--) {
       tray.removeAttribute(`data-fold-${step}`)
     }
+  }
+}
+
+function stepHasEffect(tray: HTMLElement, step: number): boolean {
+  switch (step) {
+    case 1:
+      return tray.querySelector('.kettu-tray-speed__unit') !== null
+    case 2:
+      return tray.querySelector('.kettu-tray-link--host[data-remote]') !== null
+    case 3:
+      return tray.querySelector('.kettu-branch__dim') !== null
+    case 4:
+      return tray.querySelector('.kettu-tray-link--speed') !== null
+    case 5:
+      return tray.querySelector('.kettu-tray-link--project') !== null
+    case 6:
+      return tray.querySelector('.kettu-tray-quota__bar') !== null
+    case 7:
+      return (
+        tray.querySelector(
+          ".kettu-tray-quota:not([data-alert]), .kettu-tray-context:not([data-level='high'], [data-level='full']) > .kettu-tray-meter__percent",
+        ) !== null
+      )
+    default:
+      return true
+  }
+}
+
+function pickLevel(width: number, thresholds: readonly number[]): number {
+  for (let level = 0; level <= FOLDS; level++) {
+    if (thresholds[level]! <= width + 1) return level
+  }
+  return SQUEEZE
+}
+
+function measureCurrentThreshold(
+  tray: HTMLElement,
+  path: HTMLElement | undefined,
+  padLeft: number,
+  padRight: number,
+  gap: number,
+): { threshold: number; visibleCount: number } {
+  let visibleCount = 0
+  let otherSum = 0
+  let pathVisible = false
+  let pathScrollWidth = 0
+  for (let child = tray.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.tagName === 'STYLE') continue
+    const rect = child.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) continue
+    visibleCount += 1
+    if (child === path) {
+      pathVisible = true
+      pathScrollWidth = path.scrollWidth || Math.round(rect.width)
+    } else {
+      otherSum += rect.width
+    }
+  }
+  const gaps = Math.max(0, visibleCount - 1) * gap
+  if (!pathVisible) {
+    return { threshold: Math.round(padLeft + otherSum + gaps), visibleCount }
+  }
+  // Matches `path.scrollWidth <= Math.round(tray.clientWidth - otherWidth) + 1` and
+  // `tray.scrollWidth <= tray.clientWidth + 1` for integer tray clientWidth.
+  const otherWidth = padLeft + padRight + otherSum + gaps
+  const pathThreshold = pathScrollWidth - Math.floor(0.5 - otherWidth)
+  const trayThreshold = Math.round(padLeft + otherSum + gaps + pathScrollWidth)
+  return { threshold: Math.max(pathThreshold, trayThreshold), visibleCount }
+}
+
+function measureProfile(
+  tray: HTMLElement,
+  currentLevel: number,
+): { profile: TrayProfile; appliedLevel: number; cacheable: boolean; hasVisible: boolean } {
+  const firstGroup = tray.querySelector<HTMLElement>(':scope > .kettu-tray__group') ?? undefined
+  const path =
+    firstGroup && !firstGroup.classList.contains('kettu-tray__group--end') ? firstGroup : undefined
+  const errorEl = tray.querySelector<HTMLElement>(':scope > .kettu-tray__error')
+  const prevPathShrink = path ? path.style.flexShrink : ''
+  const prevErrorGrow = errorEl ? errorEl.style.flexGrow : ''
+  // Unconstrain the left path group and collapse the flexible error slot to its base size so each
+  // fold level's natural required width is measured independent of the tray's current width.
+  if (path) path.style.flexShrink = '0'
+  if (errorEl) errorEl.style.flexGrow = '0'
+
+  setFoldLevel(tray, currentLevel, 0)
+  let appliedLevel = 0
+
+  const style = getComputedStyle(tray)
+  const padLeft = Number.parseFloat(style.paddingLeft) || 0
+  const padRight = Number.parseFloat(style.paddingRight) || 0
+  const gap = Number.parseFloat(style.columnGap) || 0
+  const borderX =
+    (Number.parseFloat(style.borderLeftWidth) || 0) +
+    (Number.parseFloat(style.borderRightWidth) || 0)
+
+  const customTheme =
+    typeof document !== 'undefined' && document.documentElement.hasAttribute('data-installed-theme')
+
+  const thresholds = new Array<number>(FOLDS + 1)
+  const step0 = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
+  thresholds[0] = step0.threshold
+  const hasVisible = step0.visibleCount > 0
+  let cacheable = hasVisible
+
+  for (let step = 1; step <= FOLDS; step++) {
+    if (!customTheme && !stepHasEffect(tray, step)) {
+      thresholds[step] = thresholds[step - 1]!
+      continue
+    }
+    setFoldLevel(tray, appliedLevel, step)
+    appliedLevel = step
+    const next = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
+    thresholds[step] = next.threshold
+    if (next.visibleCount === 0) cacheable = false
+  }
+
+  if (path) path.style.flexShrink = prevPathShrink
+  if (errorEl) errorEl.style.flexGrow = prevErrorGrow
+
+  return {
+    profile: { thresholds, borderX, padX: padLeft + padRight },
+    appliedLevel,
+    cacheable,
+    hasVisible,
   }
 }
 
@@ -92,8 +230,11 @@ function trayEnvSignature(): string {
     root.dataset.textSize ?? '',
     root.style.getPropertyValue('--zoom'),
     root.hasAttribute('data-installed-theme') ? '1' : '0',
+    root.getAttribute('data-theme') ?? '',
     root.getAttribute('data-font-ui') ?? '',
-    root.getAttribute('data-font-mono') ?? '',
+    root.getAttribute('data-font-code') ?? '',
+    root.style.getPropertyValue('--user-ui-face'),
+    root.style.getPropertyValue('--user-code-face'),
     fonts,
     String(dpr),
   ].join('|')
@@ -109,93 +250,56 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
   const [tray, setTray] = useState<HTMLElement | null>(null)
   useLayoutEffect(() => {
     if (!tray) return
+    ensureFontInvalidation()
     let currentLevel = 0
-    let initialized = false
+    let observedBorderWidth: number | null = null
+    let observedContentWidth: number | null = null
 
     const groups = () => tray.querySelectorAll<HTMLElement>(':scope > .kettu-tray__group')
-    const fitsWith = (path: HTMLElement | undefined) =>
-      (!path || path.scrollWidth <= path.clientWidth + 1) &&
-      tray.scrollWidth <= tray.clientWidth + 1
+    const resolveWidth = (profile: TrayProfile | undefined): number => {
+      if (observedBorderWidth !== null) {
+        return Math.round(observedBorderWidth - (profile?.borderX ?? 0))
+      }
+      if (observedContentWidth !== null && profile) {
+        return Math.round(observedContentWidth + profile.padX)
+      }
+      return tray.clientWidth
+    }
 
     const fit = () => {
-      const envKey = trayEnvSignature()
-      const contentKey = trayContentSignature(tray)
-      const hintKey = `${envKey}|${contentKey}`
+      const hintKey = `${trayEnvSignature()}|${trayContentSignature(tray)}`
+      let profile = profileCache.get(hintKey)
 
-      // Speculatively apply the predicted level before reading clientWidth on initial mount so an
-      // exact cache hit resolves in a single layout pass.
-      if (!initialized) {
-        initialized = true
-        const hint = contentHintCache.get(hintKey)
-        const predicted =
-          hint && (lastMeasuredWidth === 0 || hint.width === lastMeasuredWidth)
-            ? hint.level
-            : lastAppliedLevel
-        setFoldLevel(tray, currentLevel, predicted)
-        currentLevel = predicted
+      if (profile) {
+        const width = resolveWidth(profile)
+        if (width <= 0) return
+        const nextLevel = pickLevel(width, profile.thresholds)
+        setFoldLevel(tray, currentLevel, nextLevel)
+        currentLevel = nextLevel
+        return
       }
 
-      const width = tray.clientWidth
-      if (width <= 0) return
+      // Verify live clientWidth before measuring so hidden/content-visibility subtrees never poison the cache.
+      if (tray.clientWidth <= 0) return
 
-      const path = groups()[0]
-      const exactKey = `${width}|${hintKey}`
-      const cached = exactLevelCache.get(exactKey)
-
-      if (cached !== undefined) {
-        setFoldLevel(tray, currentLevel, cached)
-        currentLevel = cached
-        if (cached === SQUEEZE || fitsWith(path)) {
-          lastMeasuredWidth = width
-          lastAppliedLevel = cached
-          remember(contentHintCache, hintKey, { width, level: cached })
-          return
-        }
+      const measured = measureProfile(tray, currentLevel)
+      if (!measured.hasVisible) {
+        setFoldLevel(tray, measured.appliedLevel, currentLevel)
+        return
+      }
+      profile = measured.profile
+      if (measured.cacheable) {
+        remember(profileCache, hintKey, profile)
       }
 
-      // Probe up or down from currentLevel; each fold step monotonically reduces required width,
-      // so the minimum fitting level is identical to scanning from 0.
-      if (currentLevel === SQUEEZE) {
-        tray.removeAttribute('data-squeeze')
-        currentLevel = FOLDS
+      const width = resolveWidth(profile)
+      if (width <= 0) {
+        setFoldLevel(tray, measured.appliedLevel, currentLevel)
+        return
       }
-
-      let nextLevel: number
-      if (fitsWith(path)) {
-        let step = currentLevel
-        while (step > 0) {
-          tray.removeAttribute(`data-fold-${step}`)
-          if (!fitsWith(path)) {
-            tray.setAttribute(`data-fold-${step}`, '')
-            break
-          }
-          step -= 1
-        }
-        nextLevel = step
-      } else {
-        let step = currentLevel
-        let fitted = false
-        while (step < FOLDS) {
-          step += 1
-          tray.setAttribute(`data-fold-${step}`, '')
-          if (fitsWith(path)) {
-            fitted = true
-            break
-          }
-        }
-        if (fitted) {
-          nextLevel = step
-        } else {
-          tray.setAttribute('data-squeeze', '')
-          nextLevel = SQUEEZE
-        }
-      }
-
+      const nextLevel = pickLevel(width, profile.thresholds)
+      setFoldLevel(tray, measured.appliedLevel, nextLevel)
       currentLevel = nextLevel
-      lastMeasuredWidth = width
-      lastAppliedLevel = nextLevel
-      remember(exactLevelCache, exactKey, nextLevel)
-      remember(contentHintCache, hintKey, { width, level: nextLevel })
     }
 
     // Folding resizes what is watched, so it waits a frame instead of looping inside the observer,
@@ -210,7 +314,30 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
       })
     }
     const resizeDefer = createShellResizeDeferrer(tray, schedule)
-    const sizes = new ResizeObserver(() => {
+    const sizes = new ResizeObserver((entries) => {
+      let relevant = false
+      for (const entry of entries) {
+        if (entry.target === tray) {
+          const borderW = entry.borderBoxSize?.[0]?.inlineSize
+          if (typeof borderW === 'number' && Number.isFinite(borderW)) {
+            if (borderW !== observedBorderWidth) {
+              observedBorderWidth = borderW
+              observedContentWidth = null
+              relevant = true
+            }
+          } else {
+            const contentW = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+            if (contentW !== observedContentWidth) {
+              observedContentWidth = contentW
+              observedBorderWidth = null
+              relevant = true
+            }
+          }
+        } else {
+          relevant = true
+        }
+      }
+      if (!relevant) return
       if (resizeDefer.defer()) return
       schedule()
     })
@@ -225,7 +352,9 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
     })
     for (const group of groups()) items.observe(group, { childList: true })
     const unsubTheme = onThemeStyleChange(() => {
-      exactLevelCache.clear()
+      profileCache.clear()
+      observedBorderWidth = null
+      observedContentWidth = null
       schedule()
     })
     watch()

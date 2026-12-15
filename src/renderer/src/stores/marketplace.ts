@@ -7,6 +7,7 @@ import type { KettuApi } from '@shared/ipc'
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { InstalledKettuPlugin } from '@shared/plugins'
+import type { WorkflowUpdateRisk } from '@shared/marketplace-updates'
 import {
   MARKET_KEPT_MS,
   type AgentOwnPlugins,
@@ -162,6 +163,12 @@ export interface MarketplaceStore {
   /** Upstream update check results for managed skills, indexed by skill ID. */
   skillUpdates: Record<string, SkillUpdateInfo>
   skillUpdatesLoading: boolean
+  /** Pre-classified update risk for community workflows, indexed by workflow entry ID. */
+  workflowUpdateRisks: Record<string, WorkflowUpdateRisk>
+  /** Timestamp (epoch ms) of the last completed Marketplace-wide update check, or null. */
+  lastCheckedAt: number | null
+  /** True while a manual or combined Marketplace update check is running. */
+  checkingUpdates: boolean
   /** Custom commands and roles discovered on the current host. */
   commandsAndRoles: CommandsAndRolesResult | null
   commandsAndRolesLoading: boolean
@@ -224,6 +231,13 @@ export interface MarketplaceStore {
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
+  /** Records or clears pre-inspected update risk for a community workflow entry. */
+  setWorkflowUpdateRisk(workflowId: string, risk: WorkflowUpdateRisk | null): void
+  /** Runs a combined update check across plugins, skills, community listings, and optional local native plugins. */
+  checkAllUpdates(options?: {
+    checkNative?: () => Promise<unknown>
+    hasSkills?: boolean
+  }): Promise<void>
   /** Loads custom commands and roles installed on the active host. */
   loadCommandsAndRoles(): Promise<void>
   /** Loads built-in Kettu skill details. */
@@ -274,6 +288,7 @@ export function createMarketplaceStore(
   let searchKey: string | null = null
   let installedRead = 0
   let installedAt = 0
+  let skillUpdatesAt = 0
   // When each list was last known to be within the host's keeping time.
   const readAt = { catalog: 0, skills: 0 }
   /** Short cache window (ms) for auxiliary state so view switches reuse recent reads without blocking refreshes. */
@@ -426,6 +441,9 @@ export function createMarketplaceStore(
     skillsLoading: false,
     skillUpdates: {},
     skillUpdatesLoading: false,
+    workflowUpdateRisks: {},
+    lastCheckedAt: null,
+    checkingUpdates: false,
     commandsAndRoles: null,
     commandsAndRolesLoading: false,
     builtinSkills: null,
@@ -454,6 +472,9 @@ export function createMarketplaceStore(
       s.ensureCommunity({})
       if (!s.communityInstalled || Date.now() - installedAt >= COMMUNITY_MS) {
         void s.loadCommunityInstalled()
+      }
+      if (!s.skillUpdatesLoading && Date.now() - skillUpdatesAt >= COMMUNITY_MS) {
+        void s.checkSkillUpdates()
       }
     },
     visitAuxiliary({ installed = false, item = false } = {}) {
@@ -723,8 +744,12 @@ export function createMarketplaceStore(
       try {
         const installed = await request('market.communityInstalled', refresh ? { refresh } : {})
         if (id !== installedRead) return
-        set({ communityInstalled: installed })
-        installedAt = Date.now()
+        const now = Date.now()
+        set((s) => ({
+          communityInstalled: installed,
+          lastCheckedAt: refresh || s.lastCheckedAt === null ? now : s.lastCheckedAt,
+        }))
+        installedAt = now
       } catch (e) {
         // The rows then show no update; the reason goes to the console.
         console.warn(`Could not read what came from the Kettu Marketplace: ${errorMessage(e)}`)
@@ -777,12 +802,52 @@ export function createMarketplaceStore(
       set({ skillUpdatesLoading: true })
       try {
         const res = await request('market.checkSkillUpdates', ids?.length ? { ids } : {})
+        const now = Date.now()
+        skillUpdatesAt = now
         set((s) => ({
           skillUpdates: { ...s.skillUpdates, ...res.updates },
           skillUpdatesLoading: false,
+          lastCheckedAt: s.lastCheckedAt === null ? now : Math.max(s.lastCheckedAt, now),
         }))
       } catch {
         set({ skillUpdatesLoading: false })
+      }
+    },
+    setWorkflowUpdateRisk(workflowId, risk) {
+      set((s) => {
+        if (risk === null) {
+          if (!(workflowId in s.workflowUpdateRisks)) return s
+          const next = { ...s.workflowUpdateRisks }
+          delete next[workflowId]
+          return { workflowUpdateRisks: next }
+        }
+        if (s.workflowUpdateRisks[workflowId] === risk) return s
+        return { workflowUpdateRisks: { ...s.workflowUpdateRisks, [workflowId]: risk } }
+      })
+    },
+    async checkAllUpdates(options) {
+      if (get().checkingUpdates) return
+      set({ checkingUpdates: true })
+      try {
+        const tasks: Promise<unknown>[] = [
+          request('plugins.checkUpdates', {})
+            .then(({ plugins }) => {
+              pluginsRead++
+              set({ plugins, pluginsError: null })
+            })
+            .catch(() => undefined),
+          get().loadCommunityInstalled(true),
+        ]
+        if (options?.hasSkills !== false) {
+          tasks.push(get().checkSkillUpdates())
+        }
+        if (options?.checkNative) {
+          tasks.push(options.checkNative().catch(() => undefined))
+        }
+        await Promise.allSettled(tasks)
+        set({ lastCheckedAt: Date.now() })
+      } finally {
+        set({ checkingUpdates: false })
       }
     },
     async loadCommandsAndRoles() {
@@ -826,10 +891,9 @@ export function marketKeysChanged(store: MarketplaceStoreHook = useMarketplaceSt
   if (state.keys !== null) void state.loadKeys()
 }
 
-/** The host says a plugin changed: a page that read them reads them again. */
+/** The host says a plugin changed: read them again so badges and rows stay current. */
 export function marketPluginsChanged(store: MarketplaceStoreHook = useMarketplaceStore): void {
-  const state = store.getState()
-  if (state.plugins !== null) void state.loadPlugins()
+  void store.getState().loadPlugins()
 }
 
 /** Shows a Connect's progress; null ends it. */

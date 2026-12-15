@@ -7,7 +7,7 @@ import {
   workspaceEntriesInFolder,
   type MentionBrowseFolder,
 } from '@shared/mention-menu'
-import type { ThreadState } from '@shared/thread'
+import type { ThreadEntry, ThreadState } from '@shared/thread'
 import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { loadFiles, useFilesStore, watchFiles, type ProjectFiles } from '@renderer/stores/files'
@@ -42,22 +42,151 @@ const NO_ROWS: MentionRow[] = []
 /** Higher cap when browsing a directory directly so larger folders stay browsable without truncation. */
 const BROWSE_MENTION_LIMIT = 200
 
-const usedCache = new WeakMap<
-  ThreadState,
-  { projectPath: string; known: ReadonlySet<string>; used: string[] }
->()
+interface TrackedUnsettledTool {
+  id: string
+  entry: ThreadEntry
+}
 
-/** The used files, worked out again only when this session's thread changes. */
-function usedIn(
+interface ThreadCursorSnapshot {
+  orderLength: number
+  firstId: string | null
+  lastId: string | null
+  lastSettledId: string | null
+  lastSettledEntry: ThreadEntry | undefined
+  unsettledTools: readonly TrackedUnsettledTool[]
+  revision: number
+}
+
+interface UsedFilesCacheEntry {
+  revision: number
+  projectPath: string
+  known: ReadonlySet<string>
+  used: string[]
+}
+
+const MAX_USED_CACHE = 32
+const cursorCache = new Map<string, ThreadCursorSnapshot>()
+const usedCache = new Map<string, UsedFilesCacheEntry>()
+let nextCursorRevision = 0
+
+function isUnsettledTool(entry: ThreadEntry | undefined): entry is ThreadEntry {
+  return entry?.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')
+}
+
+function isSettledEntry(entry: ThreadEntry | undefined): boolean {
+  if (!entry) return false
+  if (entry.kind === 'agent' || entry.kind === 'thought') return !entry.streaming
+  if (entry.kind === 'tool') return entry.status !== 'pending' && entry.status !== 'in_progress'
+  return true
+}
+
+function collectUnsettledTools(thread: ThreadState): TrackedUnsettledTool[] {
+  const unsettled: TrackedUnsettledTool[] = []
+  for (const id of thread.order) {
+    const entry = thread.byId[id]
+    if (isUnsettledTool(entry)) unsettled.push({ id, entry })
+  }
+  return unsettled
+}
+
+function settledCursor(thread: ThreadState): {
+  orderLength: number
+  firstId: string | null
+  lastId: string | null
+  lastSettledId: string | null
+  lastSettledEntry: ThreadEntry | undefined
+} {
+  const orderLength = thread.order.length
+  const firstId = orderLength > 0 ? thread.order[0]! : null
+  const lastId = orderLength > 0 ? thread.order[orderLength - 1]! : null
+  for (let i = orderLength - 1; i >= 0; i--) {
+    const id = thread.order[i]!
+    const entry = thread.byId[id]
+    if (isSettledEntry(entry)) {
+      return { orderLength, firstId, lastId, lastSettledId: id, lastSettledEntry: entry }
+    }
+  }
+  return { orderLength, firstId, lastId, lastSettledId: null, lastSettledEntry: undefined }
+}
+
+function matchesThreadCursor(
+  cached: ThreadCursorSnapshot,
+  cursor: ReturnType<typeof settledCursor>,
+  thread: ThreadState,
+): boolean {
+  if (
+    cached.orderLength !== cursor.orderLength ||
+    cached.firstId !== cursor.firstId ||
+    cached.lastId !== cursor.lastId ||
+    cached.lastSettledId !== cursor.lastSettledId ||
+    cached.lastSettledEntry !== cursor.lastSettledEntry
+  ) {
+    return false
+  }
+  for (const tracked of cached.unsettledTools) {
+    if (thread.byId[tracked.id] !== tracked.entry) return false
+  }
+  return true
+}
+
+/**
+ * Monotonic revision for thread-derived `@` used-file lists: skips in O(1 + k) across streaming
+ * `agent`/`thought` chunks while invalidating whenever any active/parallel tool entry updates or
+ * settles, or when entry order bounds or the last settled tail entry change.
+ */
+export function threadUsedRevision(
+  sessionId: string,
+  thread: ThreadState | null | undefined,
+): number {
+  if (!thread) return 0
+  const cursor = settledCursor(thread)
+  const cached = cursorCache.get(sessionId)
+  if (cached && matchesThreadCursor(cached, cursor, thread)) {
+    return cached.revision
+  }
+  const revision = ++nextCursorRevision
+  cursorCache.delete(sessionId)
+  cursorCache.set(sessionId, {
+    ...cursor,
+    unsettledTools: collectUnsettledTools(thread),
+    revision,
+  })
+  if (cursorCache.size > MAX_USED_CACHE) {
+    const oldest = cursorCache.keys().next().value
+    if (oldest !== undefined) cursorCache.delete(oldest)
+  }
+  return revision
+}
+
+/**
+ * The used files, cached by `threadUsedRevision` per session so streaming text chunks that only
+ * replace the `ThreadState` wrapper never rescan the whole thread, while active/parallel tool
+ * path updates invalidate immediately.
+ */
+export function usedIn(
+  sessionId: string,
   thread: ThreadState | null | undefined,
   projectPath: string,
   known: ReadonlySet<string>,
 ): string[] {
   if (!thread) return NO_PATHS
-  const hit = usedCache.get(thread)
-  if (hit && hit.projectPath === projectPath && hit.known === known) return hit.used
+  const revision = threadUsedRevision(sessionId, thread)
+  const hit = usedCache.get(sessionId)
+  if (hit && hit.revision === revision && hit.projectPath === projectPath && hit.known === known) {
+    return hit.used
+  }
   const used = usedFiles(thread, projectPath, known)
-  usedCache.set(thread, { projectPath, known, used })
+  usedCache.delete(sessionId)
+  usedCache.set(sessionId, {
+    revision,
+    projectPath,
+    known,
+    used,
+  })
+  if (usedCache.size > MAX_USED_CACHE) {
+    const oldest = usedCache.keys().next().value
+    if (oldest !== undefined) usedCache.delete(oldest)
+  }
   return used
 }
 
@@ -139,22 +268,24 @@ export function useMentionList(
   const used = useThreadsStore(
     useShallow((s) =>
       !multiRoot && typed === '' && files && projectPath
-        ? usedIn(s.replicas[sessionId]?.state, projectPath, files.known)
+        ? usedIn(sessionId, s.replicas[sessionId]?.state, projectPath, files.known)
         : NO_PATHS,
     ),
   )
-  const threadState = useThreadsStore((s) =>
-    multiRoot && typed === '' ? s.replicas[sessionId]?.state : undefined,
+  const multiUsedRevision = useThreadsStore((s) =>
+    multiRoot && typed === '' ? threadUsedRevision(sessionId, s.replicas[sessionId]?.state) : 0,
   )
 
   const multiUsedRows = useMemo(() => {
-    if (!multiRoot || typed !== '' || !byProject || !threadState) return NO_ROWS
+    if (!multiRoot || typed !== '' || !byProject || multiUsedRevision === 0) return NO_ROWS
+    const threadState = useThreadsStore.getState().replicas[sessionId]?.state
+    if (!threadState) return NO_ROWS
     const sources = roots.flatMap((root) => {
       const entry = byProject[root.path]
       return entry ? [{ rootPath: root.path, rootLabel: root.label, known: entry.known }] : []
     })
     return usedMultiRootFiles(threadState, sources)
-  }, [multiRoot, typed, byProject, threadState, roots])
+  }, [multiRoot, typed, byProject, multiUsedRevision, roots, sessionId])
 
   const matched = useMemo(() => {
     if (!typed) return NO_ROWS

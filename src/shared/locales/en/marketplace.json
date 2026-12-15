@@ -413,7 +413,7 @@
       },
       "remoteStream": {
         "name": "Open encrypted streams to paired hosts",
-        "description": "Open namespace-isolated encrypted byte streams to paired hosts over the Data Lane."
+        "description": "Open namespace-isolated encrypted streams to paired hosts over the Data Lane, and deliver plugin-owned downloaded files to their inbox."
       },
       "remoteForward": {
         "name": "Request loopback port forwards",
@@ -478,6 +478,8 @@
       "actions_one": "{{count}} Search action",
       "actions_other": "{{count}} Search actions",
       "actionsNote": "Listed in Search",
+      "memoryBackend": "Memory provider: {{title}}",
+      "memoryBackendNote": "Supports {{layers}} memory; choose it in Settings › Memory",
       "connects": "Where it connects",
       "server": "MCP server {{name}}",
       "connectsTo": "Connects to {{host}}",
@@ -532,6 +534,7 @@
       "reloadFailed": "Couldn’t reload {{name}}: {{error}}",
       "updateCheckFailed": "Couldn’t check {{name}} for an update: {{error}}",
       "updateHeld": "{{name}} has an update that asks for more. Review it to update.",
+      "updateAvailable": "{{name}} v{{version}} is available.",
       "updated": "{{name}} updated to {{version}}",
       "upToDate": "{{name}} is up to date",
       "rollBackFailed": "Couldn’t roll {{name}} back: {{error}}",
@@ -599,7 +602,13 @@
     "remove": {
       "title": "Uninstall {{name}}?",
       "body": "It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.",
+      "memoryGuard": "Currently providing {{layers}} memory. Uninstalling will automatically switch those layers back to Kettu built-in (Markdown) without deleting your local files or remote data.",
       "confirm": "Uninstall"
+    },
+    "memoryLayer": {
+      "global": "Global",
+      "project": "Project",
+      "bot": "Bot"
     },
     "from": {
       "name": "From {{plugin}}",
@@ -650,7 +659,11 @@
       "openInSession": "Open in the last session",
       "bots": "Bots",
       "botChannelNote": "Connect a Bot to this channel in Bot settings.",
-      "openBots": "Open Bots"
+      "openBots": "Open Bots",
+      "memory": "Settings › Memory",
+      "memoryProvider": "Memory provider",
+      "memoryProviderNote": "{{title}} · {{layers}}",
+      "openMemory": "Settings › Memory"
     },
     "secret": {
       "set": "Set",
@@ -785,6 +798,7 @@
       "changed": "{{name}} changed; approve the new version to use it",
       "same": "{{name}} is up to date",
       "failed": "Couldn’t check {{name}} for an update: {{error}}",
+      "noListing": "This workflow isn’t linked to a Marketplace listing.",
       "button": "Update"
     },
     "remove": {
@@ -2803,6 +2817,59 @@
         "hint": "Only assets under assets/ may be referenced; external URLs and CSS content text are blocked.",
         "appliedToast": "Custom CSS validated and applied"
       }
+    }
+  },
+  "updates": {
+    "checkedAgo": "Checked {{time}}",
+    "checking": "Checking…",
+    "checkUpdates": "Check updates",
+    "updateEllipsis": "Update…",
+    "updateKind": "Update {{kind}}",
+    "updateCount": "Update {{count}}",
+    "rollBackShort": "Roll back",
+    "afterDisconnectShort": "After disconnect",
+    "afterDisconnectTitle": "Update to v{{version}} queued",
+    "afterDisconnectBody": "Will install automatically as soon as the active remote session ends.",
+    "cancelDeferred": "Cancel",
+    "availableVersionTitle": "Version {{version}} is available",
+    "availableGenericTitle": "A newer version is available",
+    "availableSafeNote": "Permissions are unchanged. Previous version is kept for rollback.",
+    "batchUpdatedAndDeferred": "Updated {{updated}} · {{deferred}} queued after disconnect",
+    "batchUpdatedAndReview": "Updated {{updated}} · {{review}} waiting for review",
+    "batchDeferredOnly_one": "1 update queued after disconnect",
+    "batchDeferredOnly_other": "{{count}} updates queued after disconnect",
+    "batchReviewOnly_one": "1 update needs your review before installing",
+    "batchReviewOnly_other": "{{count}} updates need your review before installing",
+    "sessionGuard": {
+      "title": "Update {{name}}?",
+      "bodyNamed": "{{device}} is currently connected using {{name}}. Updating now will restart it and end the active session.",
+      "bodyCount_one": "1 paired device is currently connected using {{name}}. Updating now will restart it and end the active session.",
+      "bodyCount_other": "{{count}} paired devices are currently connected using {{name}}. Updating now will restart it and end active sessions.",
+      "hint": "Choose “Update after disconnect” to keep the current session uninterrupted and apply the update automatically once it ends.",
+      "disconnectNow": "Disconnect & update",
+      "afterDisconnect": "Update after disconnect",
+      "deferredToast": "{{name}} will update automatically after the session ends."
+    },
+    "workflowReview": {
+      "title": "Review update for {{name}}",
+      "subtitle": "This update changes what the workflow can access or removes a review step. Your current version stays untouched until you approve.",
+      "attentionNote": "Version {{version}} asks for new tools or removes a review step.",
+      "addedMcp_one": "Adds 1 new MCP server",
+      "addedMcp_other": "Adds {{count}} new MCP servers",
+      "addedSkills_one": "Adds 1 new skill",
+      "addedSkills_other": "Adds {{count}} new skills",
+      "reviewGateRemoved": "Removes a manual review step",
+      "reviewGateRemovedNote": "One or more steps will now run without pausing for your approval.",
+      "remoteHostChanged": "Changes target computer",
+      "remoteHostChangedNote": "One or more steps now target a different computer.",
+      "noBaseline": "No previously approved version",
+      "noBaselineNote": "Confirming will approve and enable the updated workflow.",
+      "stepsChanged": "Workflow steps changed",
+      "stepsSummary": "{{added}} added · {{modified}} edited · {{removed}} removed",
+      "pinsDropped_one": "1 saved step model choice will be reset because its step changed.",
+      "pinsDropped_other": "{{count}} saved step model choices will be reset because their steps changed.",
+      "keepCurrentHint": "Canceling keeps your currently installed version active.",
+      "updateAndApprove": "Update & approve"
     }
   }
 }

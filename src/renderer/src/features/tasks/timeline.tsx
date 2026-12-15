@@ -37,8 +37,7 @@ import {
   stepTitle,
   useModelText,
 } from './model'
-import { Delivered, StepsSummary } from './ended-summary'
-import { NeedCards } from './needs'
+import { StepsSummary } from './ended-summary'
 
 /** A thing on the timeline, in the order it happened: a round of a step, or a note you added. */
 type Item =
@@ -59,7 +58,6 @@ export function Timeline({ view }: { view: TaskView }) {
       <ProjectPathContext value={view.worktreePath ?? view.projectPath}>
         <div className="flex flex-col gap-5">
           <Asked view={view} />
-          <Delivered view={view} />
           <StepsSummary view={view} />
         </div>
       </ProjectPathContext>
@@ -82,7 +80,6 @@ export function Timeline({ view }: { view: TaskView }) {
             <NoteBubble key={`note:${item.at}`} text={item.text} at={item.at} />
           ),
         )}
-        <NeedCards view={view} />
         <Upcoming view={view} />
       </div>
     </ProjectPathContext>

@@ -1,0 +1,28 @@
+/* Chromium on Windows draws Fluent scrollbars with arrow buttons whenever scrollbar-width or
+   scrollbar-color is set, and its overlay scrollbars cannot be switched on from the app there.
+   The scrollbar pseudo-elements draw thin ones instead; they apply only while both are auto.
+   Injected only on win32 so macOS and Linux pay zero universal selector cost. */
+:root[data-platform='win32'],
+:root[data-platform='win32'] :not(.no-scrollbar) {
+  scrollbar-width: auto !important;
+  scrollbar-color: auto !important;
+}
+:root[data-platform='win32'] ::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+:root[data-platform='win32'] ::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+:root[data-platform='win32'] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+:root[data-platform='win32'] ::-webkit-scrollbar-thumb {
+  border: var(--scrollbar-inset) solid transparent;
+  border-radius: var(--scrollbar-radius);
+  background: var(--scrollbar-thumb) padding-box;
+}
+:root[data-platform='win32'] ::-webkit-scrollbar-thumb:hover {
+  border-width: calc(var(--scrollbar-inset) - 1px);
+  background: var(--scrollbar-thumb-hover) padding-box;
+}

@@ -3,6 +3,70 @@
    around it. The shell sets --avs-content-* (the room the content gives the cards) and
    --avs-chrome-* (the room the dock and the pill keep clear of over a canvas). */
 
+/* Keep layout offsets non-inherited so left-card resize drags restyle only the shell wrappers
+   that read them instead of the whole document, canvas, deck, or spreadsheet subtree. */
+@property --avs-left-w {
+  syntax: '*';
+  inherits: false;
+}
+@property --avs-content-l {
+  syntax: '*';
+  inherits: false;
+}
+@property --avs-content-r {
+  syntax: '*';
+  inherits: false;
+}
+@property --avs-content-b {
+  syntax: '*';
+  inherits: false;
+}
+@property --avs-chrome-l {
+  syntax: '*';
+  inherits: false;
+}
+@property --avs-chrome-r {
+  syntax: '*';
+  inherits: false;
+}
+.avs > .avs-body {
+  --avs-left-w: inherit;
+  --avs-content-l: inherit;
+  --avs-content-r: inherit;
+  --avs-content-b: inherit;
+  --avs-chrome-l: inherit;
+  --avs-chrome-r: inherit;
+}
+.avs > .avs-body > :is(.avs-card[data-side='left'], .avs-left-resizer) {
+  --avs-left-w: inherit;
+}
+.avs > .avs-body > .avs-content {
+  --avs-content-l: inherit;
+  --avs-content-r: inherit;
+  --avs-content-b: inherit;
+  --avs-chrome-l: inherit;
+  --avs-chrome-r: inherit;
+}
+.avs > .avs-body > .avs-content > :is(.avs-pill, .avs-float, .avs-dock) {
+  --avs-content-l: inherit;
+  --avs-content-r: inherit;
+  --avs-content-b: inherit;
+  --avs-chrome-l: inherit;
+  --avs-chrome-r: inherit;
+}
+.avs > .avs-body > .avs-content > .k-cv-note {
+  --avs-chrome-l: inherit;
+  --avs-chrome-r: inherit;
+}
+.avs > .avs-body > .avs-content > .avs-stage {
+  --avs-chrome-l: inherit;
+  --avs-chrome-r: inherit;
+}
+.avs > .avs-body > .avs-content > .avs-stage > :is(.k-agf-chip, .k-agf-bar) {
+  --avs-chrome-l: inherit;
+  --avs-chrome-r: inherit;
+}
+
 .avs-main {
   display: flex;
   flex-direction: column;

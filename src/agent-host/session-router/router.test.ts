@@ -6,7 +6,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { killPosixTree } from './router'
 
 const ROUTER = path.resolve('src/agent-host/session-router/router.ts')
 
@@ -1650,5 +1651,129 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
     expect(initRes.error).toBeUndefined()
     await expect.poll(() => stderr).toContain('failed to parse host JSON-RPC line')
     await expect.poll(() => stderr).toContain('failed to parse child JSON-RPC line')
+  })
+})
+
+describe('killPosixTree', () => {
+  it('kills rootPid and descendants when live and owned by selfPid', async () => {
+    const killed: Array<[number, NodeJS.Signals]> = []
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      readPs: async () => ['  50   1', ' 100  50', ' 101 100', ' 102 101', ' 200   1'].join('\n'),
+      kill: (pid, signal) => {
+        killed.push([pid, signal])
+      },
+    })
+    expect(killed).toEqual([
+      [100, 'SIGKILL'],
+      [101, 'SIGKILL'],
+      [102, 'SIGKILL'],
+    ])
+  })
+
+  it('skips ps and kills nothing when isExited() is already true', async () => {
+    const readPs = vi.fn(async () => ' 100 50\n')
+    const kill = vi.fn()
+    await killPosixTree(100, () => true, { selfPid: 50, readPs, kill })
+    expect(readPs).not.toHaveBeenCalled()
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('skips walking descendants and skips killing rootPid when isExited() flips true during ps', async () => {
+    let exited = false
+    const kill = vi.fn()
+    await killPosixTree(100, () => exited, {
+      selfPid: 50,
+      readPs: async () => {
+        exited = true
+        return [' 100  50', ' 101 100'].join('\n')
+      },
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+
+    // Also skips fallback SIGKILL when ps fails/times out after child already exited.
+    exited = false
+    await killPosixTree(100, () => exited, {
+      selfPid: 50,
+      readPs: async () => {
+        exited = true
+        throw new Error('ps timed out')
+      },
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('refuses to walk or kill a recycled rootPid whose ppid is not selfPid', async () => {
+    const kill = vi.fn()
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      // PID 100 was recycled under an unrelated parent (999) with its own child (101).
+      readPs: async () => ['  50   1', ' 100 999', ' 101 100'].join('\n'),
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+
+    // Also skips when rootPid is absent from ps altogether.
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      readPs: async () => ['  50   1', ' 101 100'].join('\n'),
+      kill,
+    })
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('falls back to killing only rootPid when ps fails and the child has not exited', async () => {
+    const killed: Array<[number, NodeJS.Signals]> = []
+    await killPosixTree(100, () => false, {
+      selfPid: 50,
+      readPs: async () => {
+        throw new Error('ENOENT')
+      },
+      kill: (pid, signal) => {
+        killed.push([pid, signal])
+      },
+    })
+    expect(killed).toEqual([[100, 'SIGKILL']])
+  })
+})
+
+describe('sh.kettu/reuse-child guest sessions', () => {
+  it('reuses an active session child without spawning a new process and closes cleanly', async () => {
+    const { dir, request } = await startRouter({ folderPerSession: true })
+    await request('initialize', { protocolVersion: 1 })
+
+    // With no active session child, reuse-child fails without spawning a process.
+    const empty = await request('session/new', {
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/reuse-child': true },
+    })
+    expect((empty._meta as unknown as { error?: { message: string } }).error?.message).toMatch(
+      /No active session process/i,
+    )
+
+    // Open a real session child, then open a reuse-child guest inside the same PID.
+    const host = await request('session/new', { cwd: dir, mcpServers: [] })
+    expect(host.sessionId).toBeTruthy()
+    const hostPid = host._meta.pid
+
+    const guest = await request('session/new', {
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/reuse-child': true },
+    })
+    expect(guest._meta.pid).toBe(hostPid)
+    // Internal router metadata is stripped before reaching the adapter.
+    expect(guest._meta.params._meta).toBeUndefined()
+
+    // Closing the guest forwards session/close without killing the host session process.
+    await request('session/close', { sessionId: guest.sessionId })
+    const followUp = await request('session/prompt', {
+      sessionId: host.sessionId,
+      prompt: [{ type: 'text', text: 'still alive' }],
+    })
+    expect(followUp._meta.pid).toBe(hostPid)
   })
 })

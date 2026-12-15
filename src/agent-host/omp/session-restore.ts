@@ -101,8 +101,13 @@ export function ompSessionRoots(
   const p = pathApi(platform)
   const effectiveHome =
     home || getEnv(env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) || os.homedir()
-  const explicitAgentDir = getEnv(env, 'PI_CODING_AGENT_DIR', platform)?.trim()
-  const configDirName = normalizeConfigDirName(getEnv(env, 'PI_CONFIG_DIR', platform))
+  const explicitAgentDir =
+    getEnv(env, 'PI_CODING_AGENT_DIR', platform)?.trim() ||
+    getEnv(env, 'OMP_CODING_AGENT_DIR', platform)?.trim() ||
+    getEnv(env, 'OMP_AGENT_DIR', platform)?.trim()
+  const configDirName = normalizeConfigDirName(
+    getEnv(env, 'PI_CONFIG_DIR', platform) ?? getEnv(env, 'OMP_CONFIG_DIR', platform),
+  )
   const ompProfile = getEnv(env, 'OMP_PROFILE', platform)
   const piProfile = getEnv(env, 'PI_PROFILE', platform)
   const profile = normalizeProfile(ompProfile !== undefined ? ompProfile : piProfile)
@@ -139,6 +144,8 @@ export function ompSessionRoots(
   const defaultAgent = p.join(baseRoot, 'agent')
   addDir(agentDirs, defaultAgent)
   addDir(sessionsDirs, p.join(defaultAgent, 'sessions'))
+  if (profile) addDir(sessionsDirs, p.join(baseRoot, 'profiles', profile, 'sessions'))
+  addDir(sessionsDirs, p.join(baseRoot, 'sessions'))
 
   return { agentDirs, sessionsDirs }
 }

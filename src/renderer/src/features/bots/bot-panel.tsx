@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -199,7 +200,7 @@ function firstRoleSentence(role: string | null | undefined): string {
  * identity header (collapsing to a single line on scroll), Tasks / Memory / Files switcher,
  * grouped items, in-column task detail and file preview, and contextual footer.
  */
-export function BotProfileColumn({
+export const BotProfileColumn = memo(function BotProfileColumn({
   bot,
   hostName,
   offlineHost,
@@ -735,7 +736,7 @@ export function BotProfileColumn({
       <CopyDialog bot={bot} request={copy} onClose={() => setCopy(null)} />
     </aside>
   )
-}
+})
 
 function chatName(chat: Pick<BotChat, 'kind' | 'title'>, t: T): string {
   if (chat.title) return chat.title

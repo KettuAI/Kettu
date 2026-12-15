@@ -5,6 +5,7 @@ import type { SettingsFile } from '@shared/settings'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import type { Theme, ThemesState } from '@shared/themes'
 import { showColorMode } from '@renderer/lib/color-mode'
+import { syncReduceMotionStyles } from '@renderer/lib/conditional-styles'
 import { invalidateThemeNoMotion } from '@renderer/lib/theme-no-motion'
 import { applyThemeStyle } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
@@ -19,6 +20,7 @@ export function applyAppearance(settings: SettingsFile): void {
   showColorMode(dark ? 'dark' : 'light', false)
   const root = document.documentElement
   root.dataset.reduceMotion = reduceMotion
+  syncReduceMotionStyles(reduceMotion)
   invalidateThemeNoMotion()
   applyUserFonts(root, fonts)
 }

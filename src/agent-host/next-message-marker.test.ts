@@ -1,0 +1,279 @@
+import { describe, expect, it } from 'vitest'
+import { AgySuggestionStripper, stripSuggestionMarker } from './next-message-marker'
+
+function streamChunks(
+  input: string,
+  chunkSize: number,
+  assertNoLeak?: (emittedSoFar: string) => void,
+): { text: string; suggestion: string | null; status: string } {
+  const stripper = new AgySuggestionStripper()
+  let emitted = ''
+  for (let i = 0; i < input.length; i += chunkSize) {
+    emitted += stripper.push(input.slice(i, i + chunkSize))
+    assertNoLeak?.(emitted)
+  }
+  const tail = stripper.finish('end')
+  return {
+    text: emitted + tail.text,
+    suggestion: tail.suggestion,
+    status: tail.status,
+  }
+}
+
+describe('AgySuggestionStripper and stripSuggestionMarker (#6141)', () => {
+  it('strips trailing marker when a backtick or tilde fence is left unclosed', () => {
+    const cases = [
+      {
+        body: '```text\nDone implementing the fix.',
+        suggestion: 'Run the unit tests',
+      },
+      {
+        body: '~~~markdown\nSummary line',
+        suggestion: 'Open the pull request',
+      },
+      {
+        body: '```text',
+        suggestion: 'Continue',
+      },
+    ]
+
+    for (const { body, suggestion } of cases) {
+      const full = `${body}\n<!--kettu-next: ${suggestion}-->`
+      expect(stripSuggestionMarker(full)).toEqual({
+        text: body,
+        suggestion,
+        status: 'hit',
+      })
+
+      for (const size of [1, 2, 5, 17]) {
+        const streamed = streamChunks(full, size, (soFar) => {
+          expect(soFar).not.toContain('<!--')
+          expect(soFar).not.toContain('kettu-next')
+        })
+        expect(streamed).toEqual({
+          text: body,
+          suggestion,
+          status: 'hit',
+        })
+      }
+    }
+  })
+
+  it('strips trailing marker after nested triple-backtick fence inversion without mid-stream leaks', () => {
+    const body = [
+      '```markdown',
+      '1. Example',
+      '   ```css',
+      '   a {}',
+      '   ```',
+      '```',
+      'Done',
+    ].join('\n')
+    const full = `${body}\n<!--kettu-next: Confirm and commit-->\n`
+
+    expect(stripSuggestionMarker(full)).toEqual({
+      text: body,
+      suggestion: 'Confirm and commit',
+      status: 'hit',
+    })
+
+    for (const size of [1, 2, 4, 11]) {
+      const streamed = streamChunks(full, size, (soFar) => {
+        expect(soFar).not.toContain('<!--')
+        expect(soFar).not.toContain('kettu-next')
+      })
+      expect(streamed).toEqual({
+        text: body,
+        suggestion: 'Confirm and commit',
+        status: 'hit',
+      })
+    }
+  })
+
+  it('handles nested 4-backtick fences both when balanced and when left open', () => {
+    const balancedBody = [
+      '````markdown',
+      '```html',
+      '<!--kettu-next: Literal example inside 4-backtick fence-->',
+      '```',
+      '````',
+    ].join('\n')
+    const balancedFull = `${balancedBody}\n<!--kettu-next: Real trailing suggestion-->`
+
+    expect(stripSuggestionMarker(balancedFull)).toEqual({
+      text: balancedBody,
+      suggestion: 'Real trailing suggestion',
+      status: 'hit',
+    })
+    for (const size of [1, 3, 7]) {
+      expect(streamChunks(balancedFull, size)).toEqual({
+        text: balancedBody,
+        suggestion: 'Real trailing suggestion',
+        status: 'hit',
+      })
+    }
+
+    // Outer 4-backtick fence closed only by a 3-backtick inner fence stays open at EOF.
+    const unclosedOuter = ['````markdown', '```js', 'console.log(1)', '```'].join('\n')
+    const unclosedFull = `${unclosedOuter}\n<!--kettu-next: Check build output-->`
+    expect(stripSuggestionMarker(unclosedFull)).toEqual({
+      text: unclosedOuter,
+      suggestion: 'Check build output',
+      status: 'hit',
+    })
+    for (const size of [1, 2, 9]) {
+      const streamed = streamChunks(unclosedFull, size, (soFar) => {
+        expect(soFar).not.toContain('<!--')
+        expect(soFar).not.toContain('kettu-next')
+      })
+      expect(streamed).toEqual({
+        text: unclosedOuter,
+        suggestion: 'Check build output',
+        status: 'hit',
+      })
+    }
+  })
+
+  it('handles list-indented and blockquote-prefixed fences cleanly', () => {
+    const listCases = [
+      ['- ```js', '  example()', '  ```'].join('\n'),
+      ['1. ```js', '   example()', '   ```'].join('\n'),
+      ['10. ```ts', '    const x = 1', '    ```'].join('\n'),
+      ['> ```js', '> example()', '> ```'].join('\n'),
+    ]
+
+    for (const body of listCases) {
+      const full = `${body}\n<!--kettu-next: Keep inspecting-->`
+      expect(stripSuggestionMarker(full)).toEqual({
+        text: body,
+        suggestion: 'Keep inspecting',
+        status: 'hit',
+      })
+      for (const size of [1, 2, 6]) {
+        const streamed = streamChunks(full, size, (soFar) => {
+          expect(soFar).not.toContain('<!--')
+          expect(soFar).not.toContain('kettu-next')
+        })
+        expect(streamed).toEqual({
+          text: body,
+          suggestion: 'Keep inspecting',
+          status: 'hit',
+        })
+      }
+    }
+
+    // Balanced list-indented fence containing literal example markers (complete and unclosed)
+    // stays verbatim.
+    const listLiteral = [
+      '- ```markdown',
+      '  <!--kettu-next: Unclosed example inside list fence',
+      '  <!--kettu-next: Complete example inside list fence-->',
+      '  ```',
+    ].join('\n')
+    expect(stripSuggestionMarker(listLiteral)).toEqual({
+      text: listLiteral,
+      suggestion: null,
+      status: 'miss',
+    })
+    expect(streamChunks(listLiteral, 1)).toEqual({
+      text: listLiteral,
+      suggestion: null,
+      status: 'miss',
+    })
+  })
+
+  it('preserves literal marker examples inside balanced code blocks verbatim', () => {
+    const balancedCases = [
+      ['```markdown', '<!--kettu-next: Inside backtick-->', '```'].join('\n'),
+      ['```markdown', '<!--kettu-next: Inside backtick-->', '', '```'].join('\n'),
+      ['```markdown', '<!--kettu-next: Example 1-->', '<!--kettu-next: Example 2-->', '```'].join(
+        '\n',
+      ),
+      ['~~~html', '<!--kettu-next: Inside tilde-->', '~~~'].join('\n'),
+      [
+        '```markdown',
+        '<!--kettu-next: Unclosed example inside balanced fence',
+        'next line',
+        '```',
+      ].join('\n'),
+      ['```markdown', `<!--kettu-next: ${'a'.repeat(2100)}-->`, '```'].join('\n'),
+      '```markdown\r\n<!--kettu-next: CRLF inside-->\r\n```',
+    ]
+
+    for (const sample of balancedCases) {
+      expect(stripSuggestionMarker(sample)).toEqual({
+        text: sample,
+        suggestion: null,
+        status: 'miss',
+      })
+      for (const size of [1, 3, 13]) {
+        expect(streamChunks(sample, size)).toEqual({
+          text: sample,
+          suggestion: null,
+          status: 'miss',
+        })
+      }
+    }
+  })
+
+  it('streams ordinary lines inside an open fence incrementally and bounds whitespace lookahead', () => {
+    const stripper = new AgySuggestionStripper()
+    expect(stripper.push('```ts\n')).toBe('```ts')
+    expect(stripper.push('const a = 1\n')).toBe('\nconst a = 1')
+    expect(stripper.push('const b = 2\n')).toBe('\nconst b = 2')
+
+    // Exceeding the in-fence leading whitespace cap flushes incrementally rather than holding forever.
+    const manyBlanks = '\n'.repeat(300)
+    const flushedBlanks = stripper.push(manyBlanks)
+    expect(flushedBlanks.length).toBeGreaterThan(0)
+
+    // A trailing marker after those blanks is still recognized and stripped cleanly.
+    expect(stripper.push('<!--kettu-next: Format the code-->')).toBe('')
+    const finished = stripper.finish('end')
+    expect(finished).toEqual({
+      text: '',
+      suggestion: 'Format the code',
+      status: 'hit',
+    })
+  })
+
+  it('handles CRLF closing fences, NONE markers, boundary flushes, and aborts cleanly', () => {
+    // CRLF closing fence + trailing marker leaves no stray CR.
+    const crlf = '```js\r\nfoo()\r\n```\r\n<!--kettu-next: Ship it-->\r\n'
+    expect(streamChunks(crlf, 1)).toEqual({
+      text: '```js\r\nfoo()\r\n```',
+      suggestion: 'Ship it',
+      status: 'hit',
+    })
+
+    // NONE marker inside an unclosed fence is stripped with miss status.
+    expect(stripSuggestionMarker('```text\ndone\n<!--kettu-next: NONE-->')).toEqual({
+      text: '```text\ndone',
+      suggestion: null,
+      status: 'miss',
+    })
+
+    // Incomplete marker without closing `-->` inside an open fence is preserved on normal end,
+    // while an aborted turn discards partial markers so they never leak.
+    const incompleteInFence = '```html\n<!--kettu-next: incomplete example'
+    expect(stripSuggestionMarker(incompleteInFence)).toEqual({
+      text: incompleteInFence,
+      suggestion: null,
+      status: 'miss',
+    })
+    const abortStripper = new AgySuggestionStripper()
+    const head = abortStripper.push('```text\nDone\n<!--kettu-next: partial')
+    const abortTail = abortStripper.finish('abort')
+    expect(head + abortTail.text).toBe('```text\nDone')
+    expect(abortTail.status).toBe('ignored')
+
+    // flushBoundary() extracts a complete trailing marker even when a fence stayed open.
+    const boundaryStripper = new AgySuggestionStripper()
+    const emitted = boundaryStripper.push('```text\nDone\n<!--kettu-next: Run lint-->')
+    expect(emitted).toBe('```text\nDone')
+    expect(boundaryStripper.flushBoundary()).toEqual({
+      text: '',
+      marker: { status: 'hit', suggestion: 'Run lint' },
+    })
+  })
+})

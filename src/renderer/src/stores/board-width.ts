@@ -91,12 +91,70 @@ export const useBoardWidth = create<{ width: number | null }>(() => ({
   width: readStoredBoardWidth(),
 }))
 
+export interface BoardStageTarget {
+  element: HTMLElement
+  overlay: boolean
+}
+
+let activeDragCount = 0
+const dragEndListeners = new Set<() => void>()
+
+/** True while any floating board width grip is being dragged directly on stage elements. */
+export function isBoardWidthDragging(): boolean {
+  return activeDragCount > 0
+}
+
+/** Suppresses per-frame grip ResizeObserver updates while a drag writes directly to stage nodes. */
+export function beginBoardWidthDrag(): void {
+  activeDragCount += 1
+}
+
+/** Ends a direct board width drag and notifies grips to refresh their bounds and ARIA once. */
+export function endBoardWidthDrag(): void {
+  if (activeDragCount === 0) return
+  activeDragCount -= 1
+  if (activeDragCount === 0) {
+    for (const listener of dragEndListeners) listener()
+  }
+}
+
+/** Subscribes to the end of a direct board width drag. */
+export function onBoardWidthDragEnd(listener: () => void): () => void {
+  dragEndListeners.add(listener)
+  return () => {
+    dragEndListeners.delete(listener)
+  }
+}
+
+/**
+ * Applies a live dragged board width directly via the non-inherited `--kb-rail-width` custom
+ * property on cached `.ks-session-stage` elements, matching the clamp rules in `board.css` without
+ * restyling the whole window or thread descendants.
+ */
+export function previewBoardWidth(targets: readonly BoardStageTarget[], width: number): void {
+  const px = `${Math.round(width)}px`
+  for (const { element, overlay } of targets) {
+    const expr = overlay
+      ? `clamp(200px, ${px}, min(560px, max(200px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 24px))))`
+      : `clamp(260px, ${px}, min(560px, max(260px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 320px))))`
+    element.style.setProperty('--kb-rail-width', expr)
+  }
+}
+
+/** Removes inline `--kb-rail-width` drag overrides once `:root` holds the committed width. */
+export function clearBoardWidthPreview(targets: readonly BoardStageTarget[]): void {
+  for (const { element } of targets) {
+    element.style.removeProperty('--kb-rail-width')
+  }
+}
+
 /** Sets the floating board width (px), or `null` to reset to the responsive default width. */
 export function setBoardWidth(width: number | null): void {
   const next =
     typeof width === 'number' && Number.isFinite(width) && width >= MIN_NARROW_OVERLAY_FLOOR
       ? Math.round(Math.min(MAX_BOARD_WIDTH, width))
       : null
+  if (useBoardWidth.getState().width === next) return
   useBoardWidth.setState({ width: next })
 }
 

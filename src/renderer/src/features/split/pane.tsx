@@ -17,7 +17,6 @@ export function Pane({
   focused,
   split,
   cornered,
-  fresh = false,
   className,
   children,
 }: {
@@ -29,8 +28,6 @@ export function Pane({
   split: boolean
   /** The top pane of the first column in view, which leaves room for the traffic lights. */
   cornered: boolean
-  /** A pane the split has just gained, which fades in; one restored at launch does not. */
-  fresh?: boolean
   className?: string
   children: ReactNode
 }) {
@@ -56,13 +53,7 @@ export function Pane({
       // The capture phase, so a press on a toggle, a permission card or the composer is the pane's.
       onPointerDownCapture={() => focusPane(paneId)}
       onFocusCapture={() => focusPane(paneId)}
-      className={cn(
-        'h-full min-h-0 min-w-0',
-        SHEET,
-        split && focused && SHEET_FOCUSED,
-        fresh && 'animate-in fade-in animation-duration-(--duration-fast)',
-        className,
-      )}
+      className={cn('h-full min-h-0 min-w-0', SHEET, split && focused && SHEET_FOCUSED, className)}
     >
       <PaneContext value={context}>{children}</PaneContext>
     </div>

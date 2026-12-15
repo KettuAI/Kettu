@@ -1,24 +1,21 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
-import { PromptStashDock } from '@renderer/features/session/composer/prompt-stash'
 import { SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { setSplitShares, setVisiblePanes, useViewStore } from '@renderer/stores/view'
 import {
-  allPanes,
   cornerPane,
   isSplit,
   resolveSplitShownPanes,
   shownLayout,
   shownMinLength,
-  type Layout,
-  type Pane,
+  type PaneView,
   type ShownNode,
   type Size,
 } from './layout'
@@ -31,8 +28,6 @@ import { registerSplitBox } from './session-drag-model'
  * The main area while sessions show: the split's tree of panes, folded to the room it has, with
  * the drop hint over the room a dragged session will take.
  */
-// The panes the split has drawn: one it has not, as a drop adds it, fades in.
-const drawn = new Set<string>(allPanes(useViewStore.getState().layout).map((pane) => pane.id))
 // 跨视图切换缓存最近一次测得的非零分屏容器尺寸，切回会话视图时首帧即可直接定位可见窗格，消除白屏空帧。
 let lastSplitSize: Size | null = null
 
@@ -122,17 +117,21 @@ export function SplitView() {
   const parts = useMemo(
     () => (
       <>
-        <Part node={visible.root} layout={layout} split={split} corner={cornerPane(visible.root)} />
+        <Part
+          node={visible.root}
+          focus={layout.focus}
+          split={split}
+          corner={cornerPane(visible.root)}
+        />
         <DropHint />
       </>
     ),
-    [visible, layout, split],
+    [visible, layout.focus, split],
   )
 
   return (
     <div ref={box} data-split-root="" className="relative h-full min-h-0 w-full">
       {parts}
-      <PromptStashDock />
     </div>
   )
 }
@@ -140,19 +139,25 @@ export function SplitView() {
 /** A shown part of the split: a pane, or a group of parts with the desk between two to resize. */
 function Part({
   node,
-  layout,
+  focus,
   split,
   corner,
 }: {
   node: ShownNode
-  layout: Layout
+  focus: string
   split: boolean
   /** The pane at the top left, which leaves room for the traffic lights. */
   corner: string
 }) {
   if (node.kind === 'pane') {
     return (
-      <Frame layout={layout} pane={node.pane} split={split} cornered={node.pane.id === corner} />
+      <Frame
+        paneId={node.pane.id}
+        view={node.pane.view}
+        focused={node.pane.id === focus}
+        split={split}
+        cornered={node.pane.id === corner}
+      />
     )
   }
   const row = node.direction === 'row'
@@ -183,7 +188,7 @@ function Part({
             style={SHEET_PANEL}
             className="min-w-0"
           >
-            <Part node={child} layout={layout} split={split} corner={corner} />
+            <Part node={child} focus={focus} split={split} corner={corner} />
           </ResizablePanel>
         </Fragment>
       ))}
@@ -191,41 +196,42 @@ function Part({
   )
 }
 
-function Frame({
-  layout,
-  pane,
+const Frame = memo(function Frame({
+  paneId,
+  view,
+  focused,
   split,
   cornered,
 }: {
-  layout: Layout
-  pane: Pane
+  paneId: string
+  view: PaneView
+  focused: boolean
   split: boolean
   cornered: boolean
 }) {
-  const name = usePaneName(pane)
-  const fresh = !drawn.has(pane.id)
-  if (fresh) drawn.add(pane.id)
+  const name = usePaneName(view)
   return (
     <PaneFrame
-      paneId={pane.id}
-      view={pane.view}
+      paneId={paneId}
+      view={view}
       name={name}
-      focused={layout.focus === pane.id}
+      focused={focused}
       split={split}
       cornered={cornered}
-      fresh={fresh}
     >
-      <PaneContent paneId={pane.id} />
+      <PaneContent paneId={paneId} />
     </PaneFrame>
   )
-}
+})
 
 /** A pane's name for assistive technology: its session's title, or New session. */
-function usePaneName(pane: Pane): string {
+function usePaneName(view: PaneView): string {
   const { t } = useTranslation('session')
-  const summary = useSessionsStore((s) =>
-    pane.view.kind === 'session' ? s.byId[pane.view.sessionId] : undefined,
-  )
-  if (pane.view.kind === 'new') return t('newSession.title')
-  return summary ? sessionTitle(summary) : t('newSession.title')
+  const title = useSessionsStore((s) => {
+    if (view.kind !== 'session') return undefined
+    const summary = s.byId[view.sessionId]
+    return summary ? (summary.title ?? '') : undefined
+  })
+  if (view.kind === 'new' || title === undefined) return t('newSession.title')
+  return sessionTitle({ title })
 }

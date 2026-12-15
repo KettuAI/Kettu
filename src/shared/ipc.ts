@@ -32,11 +32,13 @@ import type {
 } from './browser'
 import type {
   ConfigSyncApi,
+  ConfigSyncBotTakeoverFallback,
   ConfigSyncDomainKey,
   ConfigSyncRecoveryCodeResult,
   ConfigSyncResolveConflictInput,
   ConfigSyncResolveGateInput,
   ConfigSyncState,
+  ConfigSyncTakeoverBotResult,
 } from './config-sync'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
@@ -156,6 +158,8 @@ import type {
   TrayWidgetItem,
 } from './tray'
 import type {
+  BetaVerificationSnapshot,
+  BetaVoteRequest,
   ReleaseHighlightRequestOptions,
   ReleaseNotes,
   ReleaseNotesRange,
@@ -543,6 +547,10 @@ export interface IpcInvokeContract {
     result: NativePluginRecord[]
   }
   'native-plugins:update': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:defer-update': {
+    args: [id: NativePluginId, defer: boolean]
+    result: NativePluginRecord
+  }
   'native-plugins:rollback': { args: [id: NativePluginId]; result: NativePluginRecord }
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
@@ -566,6 +574,9 @@ export interface IpcInvokeContract {
     args: [version: string, options: ReleaseHighlightRequestOptions]
     result: string | null
   }
+  'update:beta-status': { args: [revalidate?: boolean]; result: BetaVerificationSnapshot }
+  'update:beta-vote': { args: [input: BetaVoteRequest]; result: BetaVerificationSnapshot }
+  'update:dismiss-beta-prompt': { args: []; result: BetaVerificationSnapshot }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
   'terminal-host:running': { args: []; result: boolean }
@@ -783,6 +794,14 @@ export interface IpcInvokeContract {
   'config-sync:set-domain-enabled': {
     args: [domain: ConfigSyncDomainKey, enabled: boolean]
     result: ConfigSyncState
+  }
+  'config-sync:set-bot-personas-backup-only': {
+    args: [backupOnly: boolean]
+    result: ConfigSyncState
+  }
+  'config-sync:takeover-bot': {
+    args: [botId: string, fallback: ConfigSyncBotTakeoverFallback | null]
+    result: ConfigSyncTakeoverBotResult
   }
   'config-sync:set-relay-push-enabled': { args: [enabled: boolean]; result: ConfigSyncState }
   'config-sync:set-auto-trust-handoff': { args: [enabled: boolean]; result: ConfigSyncState }
@@ -1040,6 +1059,7 @@ export interface IpcEventContract {
   'themes:changed': ThemesState
   'power:changed': PowerState
   'update:changed': UpdateStatus
+  'update:beta-changed': BetaVerificationSnapshot
   'app:confirm-quit': QuitRequest
   /** Dismisses an open quit confirmation dialog when resolved remotely or cancelled by main. */
   'app:confirm-quit-resolved': number
@@ -1748,6 +1768,7 @@ export interface KettuApi {
     restart(id: NativePluginId): Promise<NativePluginRecord>
     checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
     update(id: NativePluginId): Promise<NativePluginRecord>
+    deferUpdate(id: NativePluginId, defer?: boolean): Promise<NativePluginRecord>
     rollback(id: NativePluginId): Promise<NativePluginRecord>
     onChanged(listener: (snapshot: NativePluginsSnapshot) => void): () => void
   }
@@ -1781,7 +1802,11 @@ export interface KettuApi {
       version: string,
       options: ReleaseHighlightRequestOptions,
     ): Promise<string | null>
+    betaStatus(revalidate?: boolean): Promise<BetaVerificationSnapshot>
+    betaVote(input: BetaVoteRequest): Promise<BetaVerificationSnapshot>
+    dismissBetaPrompt(): Promise<BetaVerificationSnapshot>
     onChanged(listener: (status: UpdateStatus) => void): () => void
+    onBetaChanged(listener: (snapshot: BetaVerificationSnapshot) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */
   computer: {

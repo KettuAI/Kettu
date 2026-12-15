@@ -1,6 +1,6 @@
 // Deleting a Bot: what goes with it and what stays, with an export of what it knew first.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   BubbleChatIcon,
   Clock01Icon,
@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
 import { botChannelConnection, channelModeOf, type BotView } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
@@ -40,6 +41,7 @@ import { useBotChannels } from './bot-page-model'
 import './bot-pages.css'
 
 const SHOWN_PROJECTS = 2
+const NO_STRINGS: readonly string[] = []
 
 function Line({ icon, children }: { icon: IconSvgElement; children: ReactNode }) {
   return (
@@ -65,15 +67,81 @@ export function DeleteBotDialog({
   const removeBot = useBotsStore((s) => s.remove)
   const exportBot = useBotsStore((s) => s.exportBot)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
-  const requestsById = useBotsStore((s) => s.requestsById)
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null)
-  const archivedStats = useArchivedStatsStore((s) => s.byHost[archivedHostKey(botHome)] ?? null)
-  const sessionsById = useSessionsStore((s) => s.byId)
-  const routinesById = useRoutinesStore((s) => s.byId)
+  const archivedStats = useArchivedStatsStore((s) =>
+    open ? (s.byHost[archivedHostKey(botHome)] ?? null) : null,
+  )
+  const activeChatCount = useSessionsStore((s) => {
+    if (!open) return null
+    let count = 0
+    for (const session of Object.values(s.byId)) {
+      if (
+        session.bot?.botId === bot.id &&
+        session.origin === 'bot_main' &&
+        session.empty !== true &&
+        (archivedStats === null || !sessionArchived(s.byId, session.id))
+      ) {
+        count++
+      }
+    }
+    return count
+  })
+  // The work it ran in its own space goes with it; what it ran in projects stays there.
+  const keptCount = useBotsStore((s) => {
+    if (!open) return null
+    const sessions = new Set<string>()
+    for (const req of Object.values(s.requestsById)) {
+      if (req.botId === bot.id && req.sessionId && !req.workspace) sessions.add(req.sessionId)
+    }
+    return sessions.size
+  })
+  const keptProjects = useBotsStore(
+    useShallow((s) => {
+      if (!open) return NO_STRINGS
+      const projects: string[] = []
+      for (const req of Object.values(s.requestsById)) {
+        if (req.botId !== bot.id || !req.sessionId || req.workspace) continue
+        if (req.projectName && !projects.includes(req.projectName)) projects.push(req.projectName)
+      }
+      return projects
+    }),
+  )
+  const routineNames = useRoutinesStore(
+    useShallow((s) => {
+      if (!open) return NO_STRINGS
+      const names: string[] = []
+      for (const routine of Object.values(s.byId)) {
+        if (routine.botId === bot.id) names.push(routine.name)
+      }
+      return names
+    }),
+  )
   const channels = useBotChannels(bot.id)
   const [spaceBytes, setSpaceBytes] = useState<number | null>(null)
   const [exportFirst, setExportFirst] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [lastShown, setLastShown] = useState<{
+    chats: number
+    keptCount: number
+    keptProjects: readonly string[]
+    routineNames: readonly string[]
+  }>({ chats: 0, keptCount: 0, keptProjects: NO_STRINGS, routineNames: NO_STRINGS })
+
+  const liveChats =
+    activeChatCount === null
+      ? null
+      : activeChatCount + (archivedStats?.byBot[bot.id]?.mainChats ?? 0)
+  if (
+    open &&
+    liveChats !== null &&
+    keptCount !== null &&
+    (lastShown.chats !== liveChats ||
+      lastShown.keptCount !== keptCount ||
+      lastShown.keptProjects !== keptProjects ||
+      lastShown.routineNames !== routineNames)
+  ) {
+    setLastShown({ chats: liveChats, keptCount, keptProjects, routineNames })
+  }
 
   useEffect(() => {
     if (!open) return
@@ -89,28 +157,12 @@ export function DeleteBotDialog({
     }
   }, [open, bot.id, botHome, listWorkspace])
 
-  const chats = useMemo(() => {
-    const activeCount = Object.values(sessionsById).filter(
-      (s) =>
-        s.bot?.botId === bot.id &&
-        s.origin === 'bot_main' &&
-        s.empty !== true &&
-        (archivedStats === null || !sessionArchived(sessionsById, s.id)),
-    ).length
-    return activeCount + (archivedStats?.byBot[bot.id]?.mainChats ?? 0)
-  }, [sessionsById, bot.id, archivedStats])
-
-  // The work it ran in its own space goes with it; what it ran in projects stays there.
-  const kept = useMemo(() => {
-    const sessions = new Set<string>()
-    const projects: string[] = []
-    for (const req of Object.values(requestsById)) {
-      if (req.botId !== bot.id || !req.sessionId || req.workspace) continue
-      sessions.add(req.sessionId)
-      if (req.projectName && !projects.includes(req.projectName)) projects.push(req.projectName)
-    }
-    return { count: sessions.size, projects }
-  }, [requestsById, bot.id])
+  const chats = liveChats ?? lastShown.chats
+  const kept = {
+    count: keptCount ?? lastShown.keptCount,
+    projects: open ? keptProjects : lastShown.keptProjects,
+  }
+  const shownRoutines = open ? routineNames : lastShown.routineNames
 
   const sep = t('delete.sep')
   const entries = [
@@ -124,8 +176,6 @@ export function DeleteBotDialog({
     ...(bot.webhooks ?? []).map((w) => t('delete.webhook', { name: w.name })),
   ]
   const hasWebhooks = (bot.webhooks?.length ?? 0) > 0
-
-  const routines = Object.values(routinesById).filter((r) => r.botId === bot.id)
 
   const projectList = (() => {
     const names = kept.projects.slice(0, SHOWN_PROJECTS)
@@ -200,7 +250,7 @@ export function DeleteBotDialog({
             </Line>
           )}
         </ul>
-        {(kept.count > 0 || routines.length > 0) && (
+        {(kept.count > 0 || shownRoutines.length > 0) && (
           <>
             <div className="kbd__label">{t('delete.stays')}</div>
             <ul className="kbd__list">
@@ -215,15 +265,15 @@ export function DeleteBotDialog({
                   />
                 </Line>
               )}
-              {routines.length > 0 && (
+              {shownRoutines.length > 0 && (
                 <Line icon={Clock01Icon}>
-                  {routines.length === 1 ? (
-                    t('delete.routine', { name: routines[0].name })
+                  {shownRoutines.length === 1 ? (
+                    t('delete.routine', { name: shownRoutines[0] })
                   ) : (
                     <Trans
                       t={t}
                       i18nKey="delete.routines"
-                      count={routines.length}
+                      count={shownRoutines.length}
                       components={bold}
                     />
                   )}

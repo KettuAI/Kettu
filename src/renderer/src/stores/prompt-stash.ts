@@ -1,6 +1,8 @@
-// 输入框提示词主动暂存草稿箱（Prompt Stash）的状态与本地持久化存储：
-// 完整保存文本（含 `@` 文件/上下文引用）、插件 `@` 引用、已就绪附件、行内引用芯片、
-// 产物引用与页面元素引用，重启后自动恢复，且只负责暂存与恢复编辑，绝不触发自动发送。
+// Session-scoped Prompt Stash state and local persistence:
+// Preserves full draft snapshots (text with `@` mentions, plugin mentions, ready attachments,
+// inline quote chips, attached artifacts, and browser element annotations) under the backward-
+// compatible `kettu.prompt-stash.v1` key. Entries are isolated per composer `scopeKey` while
+// remaining compatible with legacy unscoped (`scopeKey: null`) items. Never auto-sends.
 
 import { create } from 'zustand'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
@@ -12,13 +14,17 @@ import {
 } from '@shared/browser'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import {
+  applyRestoreRemovedStashedPrompts,
+  applySwapStashedPrompt,
+  filterStashedPromptsForScope,
+  matchesPromptStashScope,
   MAX_STASH_BYTES,
   MAX_STASHED_PROMPTS,
-  PROMPT_STASH_PANEL_SHORTCUT,
+  normalizePromptStashScopeKey,
+  partitionClearStashedPromptsForScope,
+  partitionRemoveStashedPromptsByScope,
   PROMPT_STASH_SHORTCUT,
   PROMPT_STASH_STORAGE_KEY,
-  selectActivePromptStashTarget,
-  type RegisteredPromptStashTarget,
 } from '@shared/prompt-stash'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import {
@@ -38,17 +44,20 @@ import {
 import { normalizeLineBreaks } from '@renderer/features/session/composer/editor-selection'
 
 export {
+  filterStashedPromptsForScope,
+  matchesPromptStashScope,
   MAX_STASH_BYTES,
   MAX_STASHED_PROMPTS,
-  PROMPT_STASH_PANEL_SHORTCUT,
   PROMPT_STASH_SHORTCUT,
   PROMPT_STASH_STORAGE_KEY,
 }
 
-/** 单条已暂存提示词的完整快照。 */
+/** Snapshot of a single stashed prompt entry. */
 export interface StashedPrompt {
   id: string
   createdAt: number
+  /** Composer draft scope key (`sessionId`, `new:*`, `bot:*`); `null` for legacy unscoped items. */
+  scopeKey?: string | null
   text: string
   attachments: SavedAttachment[]
   mentions: PluginMentionRef[]
@@ -57,8 +66,10 @@ export interface StashedPrompt {
   browserAnnotations: BrowserElementAnnotation[]
 }
 
-/** 写入暂存草稿箱的输入载荷。 */
+/** Input payload written into Prompt Stash. */
 export interface StashedPromptInput {
+  /** Composer draft scope key for isolation; omitted/`null` creates a legacy unscoped entry. */
+  scopeKey?: string | null
   text: string
   attachments: readonly SavedAttachment[]
   mentions: readonly PluginMentionRef[]
@@ -72,28 +83,15 @@ interface PersistedPromptStash {
   items: StashedPrompt[]
 }
 
-/** 当前聚焦输入框暴露给右侧悬浮抽屉的实时操作句柄。 */
-export interface ActivePromptStashTarget {
-  key: string
-  canStash: boolean
-  disabled: boolean
-  stashCurrent: () => boolean
-  restoreEntry: (id: string) => void
-}
-
 interface PromptStashStore {
-  /** 按暂存时间倒序排列（最新在最前）。 */
+  /** All stashed prompt entries in reverse chronological order (newest first). */
   items: readonly StashedPrompt[]
-  /** 右侧悬浮 Prompt Stash 抽屉展开状态。 */
-  drawerOpen: boolean
-  /** 当前聚焦输入框的桥接控制句柄；无活跃可编辑输入框时为 null。 */
-  activeTarget: ActivePromptStashTarget | null
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// 匹配文本中独立的 `@` 提及词（排除邮箱等紧跟字母数字后的 `@`）。
+// Match standalone `@` mentions (excluding email addresses preceded by alphanumeric characters).
 const INLINE_MENTION_RE = /(?:^|[\s([{"'“‘，。、：；！？])[@\uFF20]([^\s@]+)/g
 
 function nextStashId(used: ReadonlySet<string>): string {
@@ -162,6 +160,7 @@ function dedupeBrowserAnnotations(
 }
 
 function normalizeInput(input: StashedPromptInput): Omit<StashedPrompt, 'id' | 'createdAt'> {
+  const scopeKey = normalizePromptStashScopeKey(input.scopeKey)
   const text = normalizeLineBreaks(input.text)
   const attachments = dedupeAttachments(input.attachments)
   const mentions = dedupeMentions(input.mentions, text)
@@ -169,6 +168,7 @@ function normalizeInput(input: StashedPromptInput): Omit<StashedPrompt, 'id' | '
   const artifacts = dedupeArtifacts(input.artifacts)
   const browserAnnotations = dedupeBrowserAnnotations(input.browserAnnotations)
   return {
+    scopeKey,
     text,
     attachments,
     mentions,
@@ -178,7 +178,7 @@ function normalizeInput(input: StashedPromptInput): Omit<StashedPrompt, 'id' | '
   }
 }
 
-/** 判断输入载荷是否包含可暂存的有效内容（非空文本、附件、产物或页面元素引用）。 */
+/** Whether an input payload contains stashable content (non-empty text, attachments, artifacts, or page annotations). */
 export function hasStashableContent(
   input: Pick<StashedPromptInput, 'text' | 'attachments' | 'artifacts' | 'browserAnnotations'>,
 ): boolean {
@@ -196,6 +196,7 @@ function parseEntry(value: unknown): StashedPrompt | null {
   ) {
     return null
   }
+  const scopeKey = normalizePromptStashScopeKey(value.scopeKey)
   const text = normalizeLineBreaks(value.text)
   const attachments = Array.isArray(value.attachments)
     ? dedupeAttachments(value.attachments.filter(isSavedAttachment))
@@ -224,6 +225,7 @@ function parseEntry(value: unknown): StashedPrompt | null {
   return {
     id: value.id,
     createdAt: value.createdAt,
+    scopeKey,
     text,
     attachments,
     mentions,
@@ -233,7 +235,7 @@ function parseEntry(value: unknown): StashedPrompt | null {
   }
 }
 
-/** 从持久化 JSON 中容错解析暂存列表：单条损坏仅忽略自身，自动去重并按上限截断。 */
+/** Fault-tolerant JSON parser for persisted stashed prompts: skips corrupt items, dedupes, and bounds count. */
 export function parseStashedPrompts(raw: unknown): StashedPrompt[] {
   const list = Array.isArray(raw)
     ? raw
@@ -253,7 +255,7 @@ export function parseStashedPrompts(raw: unknown): StashedPrompt[] {
   return out
 }
 
-/** 序列化暂存列表，超过体积上限时从最旧条目开始裁剪（至少保留最新 1 条）。 */
+/** Serializes stashed prompts, evicting oldest entries when over the storage byte budget (keeping at least 1). */
 export function serializeStashedPrompts(
   items: readonly StashedPrompt[],
   maxBytes = MAX_STASH_BYTES,
@@ -269,7 +271,7 @@ export function serializeStashedPrompts(
   return { raw, kept, evicted }
 }
 
-/** 按目标主机拆分附件：同主机附件可直接恢复，跨主机附件单独返回以便温和提示。 */
+/** Partitions attachments into host-compatible ones and cross-host ones that cannot be restored directly. */
 export function partitionAttachmentsForHost(
   attachments: readonly SavedAttachment[],
   targetHostId: string | null,
@@ -284,12 +286,12 @@ export function partitionAttachmentsForHost(
   return { compatible, otherHost }
 }
 
-/** 生成列表项的紧凑预览文本，将内联引用 token 展开为可读摘录（单行折叠空白）。 */
+/** Produces a single-line compact preview with inline quote tokens expanded into readable excerpts. */
 export function formatStashedPromptPreview(entry: Pick<StashedPrompt, 'text' | 'quotes'>): string {
   return formatStashedPromptFullText(entry).replace(/\s+/g, ' ').trim()
 }
 
-/** 生成保留换行的完整可读预览文本，将内联引用 token 展开为可读摘录。 */
+/** Produces multi-line readable preview text with inline quote tokens expanded. */
 export function formatStashedPromptFullText(entry: Pick<StashedPrompt, 'text' | 'quotes'>): string {
   const raw = entry.text
   if (!raw.trim()) return ''
@@ -307,7 +309,7 @@ export function formatStashedPromptFullText(entry: Pick<StashedPrompt, 'text' | 
   return parts.join('')
 }
 
-/** 统计暂存提示词中包含的 `@` 提及数量（文件/上下文/Bot 与插件引用合并去重）。 */
+/** Counts deduplicated `@` mentions (inline file/context/bot mentions + plugin mentions). */
 export function countStashedMentions(entry: Pick<StashedPrompt, 'text' | 'mentions'>): number {
   const words = new Set<string>()
   INLINE_MENTION_RE.lastIndex = 0
@@ -338,7 +340,7 @@ function persistItems(items: readonly StashedPrompt[]): {
   if (raw.length * 2 <= MAX_STASH_BYTES && writeRaw(PROMPT_STASH_STORAGE_KEY, raw)) {
     return { kept, evicted, persisted: true }
   }
-  // 写入失败（例如存储空间已满）时尝试进一步保留较新条目重试一次，最大限度保住最新暂存。
+  // Retry trimming older items if localStorage quota is tight so the newest stash survives.
   const trimmed = [...kept]
   const extraEvicted: StashedPrompt[] = []
   while (trimmed.length > 1) {
@@ -352,69 +354,21 @@ function persistItems(items: readonly StashedPrompt[]): {
   return { kept, evicted, persisted: false }
 }
 
-const registeredTargets = new Map<string, RegisteredPromptStashTarget<ActivePromptStashTarget>>()
-let targetOrderSeq = 0
-
-function syncActiveTarget(): void {
-  const next = selectActivePromptStashTarget([...registeredTargets.values()])
-  const prev = usePromptStashStore.getState().activeTarget
-  if (
-    prev === next ||
-    (prev !== null &&
-      next !== null &&
-      prev.key === next.key &&
-      prev.canStash === next.canStash &&
-      prev.disabled === next.disabled &&
-      prev.stashCurrent === next.stashCurrent &&
-      prev.restoreEntry === next.restoreEntry)
-  ) {
-    return
-  }
-  usePromptStashStore.setState({ activeTarget: next })
-}
-
 export const usePromptStashStore = create<PromptStashStore>()(() => ({
   items: loadFromStorage(),
-  drawerOpen: false,
-  activeTarget: null,
 }))
 
-/** 读取右侧悬浮 Prompt Stash 抽屉当前是否展开。 */
-export function isPromptStashDrawerOpen(): boolean {
-  return usePromptStashStore.getState().drawerOpen
-}
-
-/** 显式展开或收起右侧悬浮 Prompt Stash 抽屉。 */
-export function setPromptStashDrawerOpen(open: boolean): void {
-  if (usePromptStashStore.getState().drawerOpen === open) return
-  usePromptStashStore.setState({ drawerOpen: open })
-}
-
-/** 切换右侧悬浮 Prompt Stash 抽屉的展开状态。 */
-export function togglePromptStashDrawer(): void {
-  usePromptStashStore.setState((state) => ({ drawerOpen: !state.drawerOpen }))
-}
-
-/** 注册或更新当前挂载的 Composer 暂存桥接句柄（仅聚焦态成为活跃插入目标）。 */
-export function registerPromptStashTarget(target: ActivePromptStashTarget, focused: boolean): void {
-  const existing = registeredTargets.get(target.key)
-  const order = !existing || (!existing.focused && focused) ? ++targetOrderSeq : existing.order
-  registeredTargets.set(target.key, { target, focused, order })
-  syncActiveTarget()
-}
-
-/** 注销卸载的 Composer 暂存桥接句柄。 */
-export function unregisterPromptStashTarget(key: string): void {
-  if (!registeredTargets.delete(key)) return
-  syncActiveTarget()
-}
-
-/** 读取当前全部暂存条目（按时间倒序）。 */
+/** Reads all stashed entries across all scopes (newest first). */
 export function stashedPrompts(): readonly StashedPrompt[] {
   return usePromptStashStore.getState().items
 }
 
-/** 收集所有暂存条目持有的附件 ID（按 hostId 分组），供启动时向 host 续期防清理。 */
+/** Reads stashed entries visible to `scopeKey` (own scope + legacy unscoped `scopeKey: null` items). */
+export function stashedPromptsForScope(scopeKey: string | null | undefined): StashedPrompt[] {
+  return filterStashedPromptsForScope(usePromptStashStore.getState().items, scopeKey)
+}
+
+/** Collects all attachment IDs retained by stashed prompts grouped by hostId for startup TTL renewal. */
 export function stashedAttachmentIdsByHost(): Map<string | null, string[]> {
   const byHost = new Map<string | null, string[]>()
   for (const entry of stashedPrompts()) {
@@ -428,7 +382,7 @@ export function stashedAttachmentIdsByHost(): Map<string | null, string[]> {
   return byHost
 }
 
-/** 从 localStorage 重新加载暂存列表（用于初始化校验或跨标签页同步）。 */
+/** Reloads stashed prompts from localStorage (used for cross-tab storage synchronization). */
 export function reloadStashedPrompts(): readonly StashedPrompt[] {
   const next = loadFromStorage()
   usePromptStashStore.setState({ items: next })
@@ -441,7 +395,7 @@ export interface StashPromptResult {
   persisted: boolean
 }
 
-/** 将一条提示词压入暂存草稿箱顶部并持久化；若为空内容则忽略。 */
+/** Pushes a prompt snapshot onto the top of the stash and persists it; ignores empty payloads. */
 export function stashPrompt(input: StashedPromptInput, now = Date.now()): StashPromptResult {
   const normalized = normalizeInput(input)
   if (!hasStashableContent(normalized)) {
@@ -467,11 +421,15 @@ export interface TakeStashResult {
   persisted: boolean
 }
 
-/** 取出并移除指定 ID 的暂存条目（用于一键恢复到空输入框）。 */
-export function takeStashedPrompt(id: string): TakeStashResult {
+/** Extracts and removes a stashed entry by ID (enforcing scope compatibility when `scopeKey` is supplied). */
+export function takeStashedPrompt(id: string, scopeKey?: string | null): TakeStashResult {
   const current = usePromptStashStore.getState().items
   const target = current.find((item) => item.id === id) ?? null
   if (!target) return { entry: null, persisted: true }
+  const normalizedScope = normalizePromptStashScopeKey(scopeKey)
+  if (normalizedScope !== null && !matchesPromptStashScope(target, normalizedScope)) {
+    return { entry: null, persisted: true }
+  }
   const remaining = current.filter((item) => item.id !== id)
   const { kept, persisted } = persistItems(remaining)
   usePromptStashStore.setState({ items: kept })
@@ -486,8 +444,9 @@ export interface SwapStashResult {
 }
 
 /**
- * 原子化互换：取出指定 ID 的暂存条目用于恢复，同时把输入框当前未发送内容暂存到顶部，
- * 确保用户在非空输入框点击恢复时绝不丢失正在编写的草稿。
+ * Atomic swap: takes `id` to restore into the composer while pushing the composer's current draft
+ * onto the top of the stash under `currentInput.scopeKey`. Enforces scope isolation and preserves
+ * every other session's stashed items.
  */
 export function swapStashedPrompt(
   id: string,
@@ -495,29 +454,26 @@ export function swapStashedPrompt(
   now = Date.now(),
 ): SwapStashResult {
   const current = usePromptStashStore.getState().items
-  const restored = current.find((item) => item.id === id) ?? null
-  if (!restored) {
+  const normalized = normalizeInput(currentInput)
+  const replacement: StashedPrompt | null = hasStashableContent(normalized)
+    ? {
+        id: nextStashId(new Set(current.map((item) => item.id))),
+        createdAt: now,
+        ...normalized,
+      }
+    : null
+  const result = applySwapStashedPrompt(current, id, replacement, normalized.scopeKey)
+  if (!result.restored) {
     return { restored: null, stashed: null, evicted: [], persisted: true }
   }
-  const remaining = current.filter((item) => item.id !== id)
-  const normalized = normalizeInput(currentInput)
-  if (!hasStashableContent(normalized)) {
-    const { kept, persisted } = persistItems(remaining)
-    usePromptStashStore.setState({ items: kept })
-    return { restored, stashed: null, evicted: [], persisted }
-  }
-  const usedIds = new Set(current.map((item) => item.id))
-  const stashed: StashedPrompt = {
-    id: nextStashId(usedIds),
-    createdAt: now,
-    ...normalized,
-  }
-  const combined = [stashed, ...remaining]
-  const overflow = combined.slice(MAX_STASHED_PROMPTS)
-  const bounded = combined.slice(0, MAX_STASHED_PROMPTS)
-  const { kept, evicted, persisted } = persistItems(bounded)
+  const { kept, evicted, persisted } = persistItems(result.kept)
   usePromptStashStore.setState({ items: kept })
-  return { restored, stashed, evicted: [...overflow, ...evicted], persisted }
+  return {
+    restored: result.restored,
+    stashed: result.stashed,
+    evicted: [...result.overflow, ...evicted],
+    persisted,
+  }
 }
 
 export interface RemoveStashResult {
@@ -525,7 +481,7 @@ export interface RemoveStashResult {
   persisted: boolean
 }
 
-/** 单条删除指定暂存条目，返回被删条目以便按引用计数清理孤儿附件。 */
+/** Removes a single stashed entry by ID and returns it so callers can clean up orphan attachments. */
 export function removeStashedPrompt(id: string): RemoveStashResult {
   const current = usePromptStashStore.getState().items
   const removed = current.find((item) => item.id === id) ?? null
@@ -536,64 +492,47 @@ export function removeStashedPrompt(id: string): RemoveStashResult {
   return { removed, persisted }
 }
 
-/** 在抽屉中直接创建一条纯文本暂存提示词并置顶持久化。 */
-export function createStashedPrompt(text: string, now = Date.now()): StashPromptResult {
-  return stashPrompt(
-    {
-      text,
-      attachments: [],
-      mentions: [],
-      quotes: [],
-      artifacts: [],
-      browserAnnotations: [],
-    },
-    now,
-  )
-}
-
-export interface UpdateStashResult {
-  entry: StashedPrompt | null
+/** Re-inserts previously removed entries (used by Undo toasts) while preserving chronological order. */
+export function restoreRemovedStashedPrompts(entries: readonly StashedPrompt[]): {
   evicted: StashedPrompt[]
   persisted: boolean
-}
-
-/** 原地更新指定 ID 暂存提示词的文本内容（保留既有附件/产物/元素引用与列表顺序）。 */
-export function updateStashedPrompt(id: string, nextText: string): UpdateStashResult {
+} {
+  if (entries.length === 0) return { evicted: [], persisted: true }
   const current = usePromptStashStore.getState().items
-  const index = current.findIndex((item) => item.id === id)
-  if (index === -1) return { entry: null, evicted: [], persisted: true }
-  const target = current[index]!
-  const text = normalizeLineBreaks(nextText)
-  const mentions = dedupeMentions(target.mentions, text)
-  const quotes = referencedDraftQuotes(text, target.quotes)
-  if (
-    !hasStashableContent({
-      text,
-      attachments: target.attachments,
-      artifacts: target.artifacts,
-      browserAnnotations: target.browserAnnotations,
-    })
-  ) {
-    return { entry: null, evicted: [], persisted: true }
-  }
-  const updated: StashedPrompt = {
-    ...target,
-    text,
-    mentions,
-    quotes,
-  }
-  const nextItems = [...current]
-  nextItems[index] = updated
-  const { kept, evicted, persisted } = persistItems(nextItems)
+  const { kept: merged, overflow } = applyRestoreRemovedStashedPrompts(current, entries)
+  const { kept, evicted, persisted } = persistItems(merged)
   usePromptStashStore.setState({ items: kept })
-  return { entry: updated, evicted, persisted }
+  return { evicted: [...overflow, ...evicted], persisted }
 }
 
-/** 清空全部暂存条目，返回被删条目列表以便清理孤儿附件。 */
-export function clearStashedPrompts(): { removed: StashedPrompt[]; persisted: boolean } {
-  const removed = [...usePromptStashStore.getState().items]
+/**
+ * Clears all stashed entries visible in `scopeKey`'s tray (items bound to `scopeKey` plus legacy
+ * unscoped entries) without affecting other sessions.
+ */
+export function clearStashedPromptsForScope(scopeKey: string): {
+  removed: StashedPrompt[]
+  persisted: boolean
+} {
+  const current = usePromptStashStore.getState().items
+  const { remaining, removed } = partitionClearStashedPromptsForScope(current, scopeKey)
   if (removed.length === 0) return { removed: [], persisted: true }
-  const { persisted } = persistItems([])
-  usePromptStashStore.setState({ items: [] })
+  const { kept, persisted } = persistItems(remaining)
+  usePromptStashStore.setState({ items: kept })
+  return { removed, persisted }
+}
+
+/**
+ * Removes ONLY entries strictly owned by `scopeKey` (called when deleting a session), preserving
+ * other sessions' entries and legacy unscoped entries.
+ */
+export function removeStashedPromptsByScope(scopeKey: string): {
+  removed: StashedPrompt[]
+  persisted: boolean
+} {
+  const current = usePromptStashStore.getState().items
+  const { remaining, removed } = partitionRemoveStashedPromptsByScope(current, scopeKey)
+  if (removed.length === 0) return { removed: [], persisted: true }
+  const { kept, persisted } = persistItems(remaining)
+  usePromptStashStore.setState({ items: kept })
   return { removed, persisted }
 }

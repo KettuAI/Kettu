@@ -99,6 +99,8 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
   'uipi_blocked',
   'permission_lost',
   'encoder_fallback',
+  'display_asleep',
+  'no_active_display',
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
 

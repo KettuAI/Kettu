@@ -1,3 +1,4 @@
+import { useEffect, useSyncExternalStore } from 'react'
 import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import {
   serializeSessionMentionsPrompt,
@@ -28,11 +29,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { draftAttachments, type DraftAttachment } from '@renderer/stores/attachments'
-import {
-  setPromptStashDrawerOpen,
-  stashPrompt,
-  usePromptStashStore,
-} from '@renderer/stores/prompt-stash'
+import { stashPrompt } from '@renderer/stores/prompt-stash'
 import { commentsOf } from '@renderer/stores/reply-comments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -64,6 +61,7 @@ import {
 } from './drafts'
 import { contentMentions, setDraftMentions } from './plugin-mentions'
 import { setDraftSessionMentions } from './session-mentions'
+import { restoreStashedPromptInScope } from './use-prompt-stash'
 import type { Taken } from './use-prompt-box'
 
 export interface ComposerRestoreExtras {
@@ -86,9 +84,96 @@ const EMPTY_EXTRAS: ComposerRestoreExtras = {
   browserAnnotations: [],
 }
 
+interface StoppingEntry {
+  turnStartedAt: number | null
+  rpcPending: boolean
+}
+
 const sessionStates = new Map<string, TrackedSessionState>()
 const inFlightCancels = new Set<string>()
+const stoppingSessions = new Map<string, StoppingEntry>()
+const stoppingListeners = new Set<() => void>()
 let nextSnapshotSeq = 1
+
+function emitStoppingChange(): void {
+  for (const listener of stoppingListeners) listener()
+}
+
+function subscribeStopping(listener: () => void): () => void {
+  stoppingListeners.add(listener)
+  return () => {
+    stoppingListeners.delete(listener)
+  }
+}
+
+function markSessionStopping(sessionId: string, turnStartedAt: number | null): StoppingEntry {
+  const entry: StoppingEntry = { turnStartedAt, rpcPending: true }
+  stoppingSessions.delete(sessionId)
+  stoppingSessions.set(sessionId, entry)
+  if (stoppingSessions.size > MAX_TRACKED_SESSIONS) {
+    const oldest = stoppingSessions.keys().next().value
+    if (oldest !== undefined) stoppingSessions.delete(oldest)
+  }
+  emitStoppingChange()
+  return entry
+}
+
+/** Clears any local stopping indicator for `sessionId`. */
+export function clearSessionStopping(sessionId: string): void {
+  if (!stoppingSessions.delete(sessionId)) return
+  emitStoppingChange()
+}
+
+/** Whether `sessionId` currently has a local stop request pending for its active turn. */
+export function isSessionStopping(
+  sessionId: string,
+  activeRunning: boolean,
+  turnStartedAt: number | null,
+): boolean {
+  if (!activeRunning) return false
+  const entry = stoppingSessions.get(sessionId)
+  if (!entry) return false
+  if (
+    entry.turnStartedAt !== null &&
+    turnStartedAt !== null &&
+    entry.turnStartedAt !== turnStartedAt
+  ) {
+    return false
+  }
+  if (entry.turnStartedAt === null && turnStartedAt !== null && !entry.rpcPending) {
+    return false
+  }
+  return true
+}
+
+/** Prunes a stale local stopping entry once a turn leaves running or a new turn begins. */
+export function syncSessionStopping(
+  sessionId: string,
+  activeRunning: boolean,
+  turnStartedAt: number | null,
+): void {
+  if (!stoppingSessions.has(sessionId)) return
+  if (!isSessionStopping(sessionId, activeRunning, turnStartedAt)) {
+    clearSessionStopping(sessionId)
+  }
+}
+
+/** Subscribes to the local per-session stopping state for the current active turn. */
+export function useSessionStopping(
+  sessionId: string,
+  activeRunning: boolean,
+  turnStartedAt: number | null,
+): boolean {
+  const stopping = useSyncExternalStore(
+    subscribeStopping,
+    () => isSessionStopping(sessionId, activeRunning, turnStartedAt),
+    () => false,
+  )
+  useEffect(() => {
+    if (!stopping) syncSessionStopping(sessionId, activeRunning, turnStartedAt)
+  }, [sessionId, stopping, activeRunning, turnStartedAt])
+  return stopping
+}
 
 function getSessionState(sessionId: string): TrackedSessionState {
   return sessionStates.get(sessionId) ?? EMPTY_SESSION_CANCEL_RESTORE_STATE
@@ -208,6 +293,7 @@ export function trackComposerSend(
     sentAt: Date.now(),
   })
   setSessionState(sessionId, next)
+  clearSessionStopping(sessionId)
   return id
 }
 
@@ -293,12 +379,14 @@ export function trackNewSessionSend(
     sentAt: Date.now(),
   })
   setSessionState(sessionId, next)
+  clearSessionStopping(sessionId)
 }
 
 /** Clears tracked cancel-restore state for a deleted session. */
 export function clearSessionCancelRestore(sessionId: string): void {
   sessionStates.delete(sessionId)
   inFlightCancels.delete(sessionId)
+  clearSessionStopping(sessionId)
 }
 
 function notifySkippedAttachments(skipped: number): void {
@@ -333,6 +421,7 @@ function applyRestoreToComposer(
 }
 
 async function applyStashPreservingDraft(
+  sessionId: string,
   payload: RestorePayload,
   cloneHandle: ReturnType<typeof cloneSentAttachmentsForRestore> | null,
 ): Promise<void> {
@@ -343,6 +432,7 @@ async function applyStashPreservingDraft(
       ? serializeSessionMentionsPrompt(payload.text, extras.sessionMentions)
       : payload.text
   const { entry, evicted, persisted } = stashPrompt({
+    scopeKey: sessionId,
     text: stashText,
     attachments: cloned.restored,
     mentions: extras.mentions,
@@ -370,11 +460,7 @@ async function applyStashPreservingDraft(
     {
       label: i18n.t('composer:cancelRestore.restore'),
       icon: ArrowTurnBackwardIcon,
-      onClick: () => {
-        const target = usePromptStashStore.getState().activeTarget
-        if (target && !target.disabled) target.restoreEntry(entryId)
-        else setPromptStashDrawerOpen(true)
-      },
+      onClick: () => restoreStashedPromptInScope(sessionId, entryId),
     },
     skippedLine
       ? { description: skippedLine, tone: 'warning' }
@@ -382,6 +468,20 @@ async function applyStashPreservingDraft(
         ? { icon: Archive02Icon }
         : { tone: 'warning' },
   )
+}
+
+/**
+ * Whether cloning these attachments may fall back to `attachments.read`, which the host releases
+ * once `finishTurn` completes. Committed image/text blobs (`sessions.blob`) and folders survive
+ * turn cancellation indefinitely, so `sessions.cancel` can be dispatched ahead of them.
+ */
+function needsPreCancelAttachmentRead(attachments: readonly SavedAttachment[]): boolean {
+  for (const { attachment } of attachments) {
+    if (attachment.type === 'folder') continue
+    if ((attachment.type === 'image' || attachment.type === 'text') && attachment.blob) continue
+    return true
+  }
+  return false
 }
 
 /**
@@ -408,6 +508,28 @@ export function cancelTurnWithRestore(params: {
     onError,
   } = params
 
+  const threadState = useThreadsStore.getState().replicas[sessionId]?.state
+  const currentTurnStartedAt = threadState?.session.turnStartedAt ?? null
+  if (sessionActive && isSessionStopping(sessionId, true, currentTurnStartedAt)) {
+    return
+  }
+
+  const stoppingEntry = sessionActive ? markSessionStopping(sessionId, currentTurnStartedAt) : null
+  const settleStopping = (): void => {
+    if (!stoppingEntry || stoppingSessions.get(sessionId) !== stoppingEntry) return
+    if (stoppingEntry.turnStartedAt === null) {
+      stoppingEntry.turnStartedAt =
+        useThreadsStore.getState().replicas[sessionId]?.state?.session.turnStartedAt ?? null
+    }
+    stoppingEntry.rpcPending = false
+  }
+  const failStopping = (error: unknown): void => {
+    if (stoppingEntry && stoppingSessions.get(sessionId) === stoppingEntry) {
+      clearSessionStopping(sessionId)
+    }
+    onError(error)
+  }
+
   const threadSettings = useSettingsStore.getState().settings.thread
   const settings = {
     restorePrompt:
@@ -418,12 +540,11 @@ export function cancelTurnWithRestore(params: {
   }
 
   if (!allowRestore || !settings.restorePrompt || inFlightCancels.has(sessionId)) {
-    host('sessions.cancel', { sessionId }).catch(onError)
+    host('sessions.cancel', { sessionId }).then(settleStopping, failStopping)
     return
   }
 
   const currentState = getSessionState(sessionId)
-  const threadState = useThreadsStore.getState().replicas[sessionId]?.state
   const activeTurn = inspectActiveTurnUserEntry(threadState)
   const currentDraft = readCurrentDraftPresence(sessionId, liveText)
 
@@ -440,28 +561,42 @@ export function cancelTurnWithRestore(params: {
 
   if (decision.action === 'skip') {
     if (decision.nextState !== currentState) setSessionState(sessionId, decision.nextState)
-    host('sessions.cancel', { sessionId }).catch(onError)
+    host('sessions.cancel', { sessionId }).then(settleStopping, failStopping)
     return
   }
 
   inFlightCancels.add(sessionId)
-  // Kick off attachment cloning before dispatching `sessions.cancel` (without delaying cancel) so
-  // byte-backed attachment reads reach the host before turn cleanup releases the turn's records.
-  const cloneHandle =
-    decision.includeAttachments && decision.payload.attachments.length > 0
+  const shouldClone = decision.includeAttachments && decision.payload.attachments.length > 0
+  // Byte-uploaded files or uncommitted image/text attachments without a stored blob hash may fall
+  // back to `attachments.read`, which turn cleanup releases immediately on cancel; start those
+  // reads ahead of `sessions.cancel`. Committed image/text blobs and folders survive cancel, so
+  // dispatch `sessions.cancel` first and kick off cloning right after in the same tick.
+  let cloneHandle =
+    shouldClone && needsPreCancelAttachmentRead(decision.payload.attachments)
       ? cloneSentAttachmentsForRestore(sessionId, decision.payload.attachments, hostId, projectPath)
       : null
 
-  host('sessions.cancel', { sessionId })
+  const cancelRequest = host('sessions.cancel', { sessionId })
+  if (shouldClone && !cloneHandle) {
+    cloneHandle = cloneSentAttachmentsForRestore(
+      sessionId,
+      decision.payload.attachments,
+      hostId,
+      projectPath,
+    )
+  }
+
+  cancelRequest
     .then(() => {
       inFlightCancels.delete(sessionId)
+      settleStopping()
       setSessionState(sessionId, decision.nextState)
       // Re-check live draft presence right as cancel settles to guarantee no draft overwrite.
       const placement = decideRestorePlacement(readCurrentDraftPresence(sessionId))
       if (placement === 'restore_to_composer') {
         applyRestoreToComposer(sessionId, decision.payload, cloneHandle)
       } else {
-        void applyStashPreservingDraft(decision.payload, cloneHandle)
+        void applyStashPreservingDraft(sessionId, decision.payload, cloneHandle)
       }
     })
     .catch((error: unknown) => {
@@ -469,6 +604,6 @@ export function cancelTurnWithRestore(params: {
       if (cloneHandle) {
         void cloneHandle.promise.then(({ restored }) => releaseUnusedSavedAttachments(restored))
       }
-      onError(error)
+      failStopping(error)
     })
 }

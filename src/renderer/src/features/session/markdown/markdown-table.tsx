@@ -29,6 +29,7 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { BlockAction, BlockCopy } from './block-frame'
 import { downloadText } from './download'
 import {
@@ -51,11 +52,51 @@ const MODAL_BODY_CHROME_PX = 52
 const MODAL_MIN_WIDTH_PLAIN = 340
 const MODAL_MIN_WIDTH_SEARCH = 520
 
+interface ObservedInlineSize {
+  border: number
+  content: number
+}
+
 const tableMeasures = new Map<Element, Set<() => void>>()
-const tableInlineSizes = new Map<Element, number>()
+const tableInlineSizes = new Map<Element, ObservedInlineSize>()
+const tableContainerListeners = new Set<() => void>()
+const hostPadXCache = new WeakMap<HTMLElement, { envKey: string; padX: number }>()
+const frameFontSizeCache = new WeakMap<HTMLElement, { envKey: string; fontSizePx: number }>()
 let sharedTableObserver: ResizeObserver | null = null
 const deferredTableMeasures = new Set<() => void>()
 let stopTableResizeWatch: (() => void) | null = null
+let tableThemeVersion = 0
+let stopThemeStyleWatch: (() => void) | null = null
+
+function tableEnvSignature(): string {
+  if (typeof document === 'undefined') return ''
+  const root = document.documentElement
+  return [
+    root.dataset.textSize ?? '',
+    root.dataset.codeSize ?? '',
+    root.style.getPropertyValue('--zoom'),
+    root.hasAttribute('data-installed-theme') ? '1' : '0',
+    root.getAttribute('data-theme') ?? '',
+    root.getAttribute('data-font-prose') ?? '',
+    root.getAttribute('data-font-ui') ?? '',
+    String(tableThemeVersion),
+  ].join('|')
+}
+
+function subscribeTableTheme(cb: () => void): () => void {
+  tableContainerListeners.add(cb)
+  stopThemeStyleWatch ??= onThemeStyleChange(() => {
+    tableThemeVersion += 1
+    for (const listener of [...tableContainerListeners]) listener()
+  })
+  return () => {
+    tableContainerListeners.delete(cb)
+    if (tableContainerListeners.size === 0 && stopThemeStyleWatch) {
+      stopThemeStyleWatch()
+      stopThemeStyleWatch = null
+    }
+  }
+}
 
 function observeTable(targets: Element[], onResize: () => void): () => void {
   if (typeof ResizeObserver !== 'function') return () => {}
@@ -63,9 +104,11 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
     const callbacks = new Set<() => void>()
     for (const entry of entries) {
       // Horizontal layout only depends on inline width; skip vertical-only growth while rows stream.
-      const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
-      if (tableInlineSizes.get(entry.target) === width) continue
-      tableInlineSizes.set(entry.target, width)
+      const border = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+      const content = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+      const prev = tableInlineSizes.get(entry.target)
+      if (prev && prev.border === border && prev.content === content) continue
+      tableInlineSizes.set(entry.target, { border, content })
       const listeners = tableMeasures.get(entry.target)
       if (listeners) {
         for (const cb of listeners) callbacks.add(cb)
@@ -123,11 +166,33 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
   }
 }
 
-function measureContentWidth(el: HTMLElement): number {
+function cachedPadX(el: HTMLElement, envKey: string): number {
+  const cached = hostPadXCache.get(el)
+  if (cached && cached.envKey === envKey) return cached.padX
   const style = getComputedStyle(el)
   const padX =
     (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
-  return Math.max(240, Math.floor(el.clientWidth - padX))
+  hostPadXCache.set(el, { envKey, padX })
+  return padX
+}
+
+function measureContentWidth(el: HTMLElement, envKey: string): number {
+  const observed = tableInlineSizes.get(el)
+  if (observed && observed.content > 0) {
+    return Math.max(240, Math.floor(observed.content))
+  }
+  return Math.max(240, Math.floor(el.clientWidth - cachedPadX(el, envKey)))
+}
+
+function measureCellFontSize(frame: HTMLElement, envKey: string): number {
+  const cached = frameFontSizeCache.get(frame)
+  if (cached && cached.envKey === envKey) return cached.fontSizePx
+  const proseSize = Number.parseFloat(getComputedStyle(frame).fontSize)
+  const fontSizePx = Number.isFinite(proseSize)
+    ? Math.max(10.5, proseSize - 1.5)
+    : DEFAULT_CELL_FONT_SIZE
+  frameFontSizeCache.set(frame, { envKey, fontSizePx })
+  return fontSizePx
 }
 
 /**
@@ -147,18 +212,21 @@ function useContainerMetrics(frameRef: React.RefObject<HTMLDivElement | null>): 
     const host = frame?.parentElement
     if (!frame || !host) return
     const measure = () => {
-      const nextWidth = measureContentWidth(host)
-      const proseSize = Number.parseFloat(getComputedStyle(frame).fontSize)
-      const nextFont = Number.isFinite(proseSize)
-        ? Math.max(10.5, proseSize - 1.5)
-        : DEFAULT_CELL_FONT_SIZE
+      const envKey = tableEnvSignature()
+      const nextWidth = measureContentWidth(host, envKey)
+      const nextFont = measureCellFontSize(frame, envKey)
       setMetrics((prev) =>
         Math.abs(prev.width - nextWidth) < 4 && Math.abs(prev.fontSizePx - nextFont) < 0.4
           ? prev
           : { width: nextWidth, fontSizePx: nextFont },
       )
     }
-    return observeTable([host], measure)
+    const stopObserving = observeTable([host], measure)
+    const stopTheme = subscribeTableTheme(measure)
+    return () => {
+      stopTheme()
+      stopObserving()
+    }
   }, [frameRef])
   return metrics
 }
@@ -173,16 +241,47 @@ function useOverflow(ref: React.RefObject<HTMLElement | null>, depsKey: string):
     right: false,
     clientWidth: DEFAULT_CONTAINER_WIDTH,
   })
+  const scrolledRef = useRef(false)
   useEffect(() => {
     const el = ref.current
     if (!el) return
     let frame = 0
-    const measure = () => {
-      const max = el.scrollWidth - el.clientWidth
-      const next: Overflow = {
-        left: el.scrollLeft > 1,
-        right: el.scrollLeft < max - 1,
-        clientWidth: el.clientWidth,
+    const isModal = el.hasAttribute('data-table-modal-body')
+    const measure = (forceDomRead: boolean) => {
+      const child = el.firstElementChild
+      const elSize = tableInlineSizes.get(el)
+      const childSize = child ? tableInlineSizes.get(child) : undefined
+      let next: Overflow
+      if (!forceDomRead && !isModal && elSize && (!child || childSize)) {
+        const clientWidth = Math.round(elSize.content)
+        const scrollWidth = childSize
+          ? Math.max(clientWidth, Math.round(childSize.border))
+          : clientWidth
+        const max = scrollWidth - clientWidth
+        if (max <= 1) {
+          scrolledRef.current = false
+          next = { left: false, right: false, clientWidth }
+        } else if (!scrolledRef.current) {
+          next = { left: false, right: true, clientWidth }
+        } else {
+          const scrollLeft = el.scrollLeft
+          if (scrollLeft <= 1) scrolledRef.current = false
+          next = {
+            left: scrollLeft > 1,
+            right: scrollLeft < max - 1,
+            clientWidth,
+          }
+        }
+      } else {
+        const clientWidth = el.clientWidth
+        const max = el.scrollWidth - clientWidth
+        const scrollLeft = el.scrollLeft
+        if (scrollLeft <= 1) scrolledRef.current = false
+        next = {
+          left: scrollLeft > 1,
+          right: scrollLeft < max - 1,
+          clientWidth,
+        }
       }
       setOverflow((o) =>
         o.left === next.left && o.right === next.right && o.clientWidth === next.clientWidth
@@ -190,20 +289,23 @@ function useOverflow(ref: React.RefObject<HTMLElement | null>, depsKey: string):
           : next,
       )
     }
+    const onResize = () => measure(false)
     const onScroll = () => {
+      scrolledRef.current = true
       if (frame !== 0) return
       frame = requestAnimationFrame(() => {
         frame = 0
-        measure()
+        measure(true)
       })
     }
     const targets: Element[] = [el]
     if (el.firstElementChild) targets.push(el.firstElementChild)
-    const stopObserving = observeTable(targets, measure)
+    const stopObserving = observeTable(targets, onResize)
     el.addEventListener('scroll', onScroll, { passive: true })
-    const raf = requestAnimationFrame(measure)
+    const raf =
+      typeof ResizeObserver !== 'function' ? requestAnimationFrame(() => measure(true)) : 0
     return () => {
-      cancelAnimationFrame(raf)
+      if (raf !== 0) cancelAnimationFrame(raf)
       if (frame !== 0) cancelAnimationFrame(frame)
       stopObserving()
       el.removeEventListener('scroll', onScroll)

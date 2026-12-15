@@ -15,6 +15,7 @@ import {
   isJoined,
   isOwnRelay,
   newRelaySeed,
+  parseAccountRelayGroups,
   parseDeviceToRelay,
   parseHostToRelay,
   parseRelayHosts,
@@ -242,6 +243,23 @@ describe('relayTokenFamily', () => {
     ]) {
       expect(relayTokenFamily(token)).toBeNull()
     }
+  })
+})
+
+describe('parseAccountRelayGroups', () => {
+  it('preserves valid deduplicated groups and returns undefined for missing, empty, or invalid input', () => {
+    expect(parseAccountRelayGroups(['official', 'community'])).toEqual(['official', 'community'])
+    expect(parseAccountRelayGroups(['community', 'unknown', 'official', 'community'])).toEqual([
+      'community',
+      'official',
+    ])
+    expect(parseAccountRelayGroups(['community'])).toEqual(['community'])
+    expect(parseAccountRelayGroups(['official'])).toEqual(['official'])
+    expect(parseAccountRelayGroups([])).toBeUndefined()
+    expect(parseAccountRelayGroups(['bogus'])).toBeUndefined()
+    expect(parseAccountRelayGroups(undefined)).toBeUndefined()
+    expect(parseAccountRelayGroups(null)).toBeUndefined()
+    expect(parseAccountRelayGroups('official')).toBeUndefined()
   })
 })
 

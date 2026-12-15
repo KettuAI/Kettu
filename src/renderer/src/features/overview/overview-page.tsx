@@ -1,9 +1,13 @@
-// Unified Home page: merges Overview and Inbox into the 3-column affectUI Agent / Inbox
-// workbench with docked Running Now, combining blocking requests (`Needs you`) and non-blocking
-// `#5400` `agentInbox` messages (`Messages`) across local and connected remote hosts.
+// Overview v2 · Adaptive Decision Desk & Panorama Workbench:
+// - Unified 44px 3-column native TopBar (Title + multi-host scope | SegmentedControl | Context/Archive/Refresh)
+// - Smart default landing via `resolveDefaultOverviewTab`: `review` when pending > 0, `panorama` when clear
+// - On-demand 36px System Alert Strip (0px when healthy)
+// - View 1 (`review`): 288px 3-tier queue + 680px single-layer reading stage & sticky action dock + 380px on-demand context drawer
+// - View 2 (`panorama`): 1040px pulse cards, live work, 24h read-only delivery wall, Bots & upcoming routines
+// - View 3 (`done`): 820px natural-day grouped audit trail with one-click Reopen
 
 import {
-  Fragment,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -13,95 +17,94 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  Archive01Icon,
+  ArrowDown01Icon,
   ArrowLeft01Icon,
+  ArrowRight01Icon,
   ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
   ComputerIcon,
+  GitBranchIcon,
   Layers01Icon,
+  RefreshIcon,
   SidebarRightIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   defaultAgentInboxAnswerLabel,
+  isArchivableInboxReport,
   type AgentInboxAnswer,
-  type AgentInboxArtifact,
   type AgentInboxItem,
 } from '@shared/agent-inbox'
+import type { BotDeliveryAction } from '@shared/bot-delivery'
+import type { BotRequest } from '@shared/bots'
 import { decisionOptionHeading } from '@shared/decision'
-import { eventOriginTarget } from '@renderer/lib/affect-popover'
-import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import {
   blockingTagToneOf,
-  buildRunningNowTasks,
-  countUnreadOpenMessages,
+  classifyOverviewDecisionGroup,
+  groupOverviewDecisions,
   homeMessageViewModeOf,
   messageTagToneOf,
   orderBlockingItems,
+  resolveDefaultOverviewTab,
   resolveHomeKeyAction,
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
-  type HomeTab,
+  selectPendingBotWorktreeDeliveries,
   type HomeTagTone,
-  type RunningNowTaskItem,
+  type OverviewDecisionGroup,
+  type OverviewTab,
 } from '@shared/home-inbox'
-import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { useRefresh } from '@renderer/components/refresh'
+import { SegmentedControl } from '@renderer/components/segmented-control'
+import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
+import { useCornered } from '@renderer/features/shell/corner'
+import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
-import { longAgo, shortAgo } from '@renderer/lib/format'
-import { errorMessage, host, routineHost } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
-import { isMod } from '@renderer/lib/platform'
+import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { basename, longAgo, shortAgo } from '@renderer/lib/format'
+import { errorMessage, host } from '@renderer/lib/host'
+import { hostPath } from '@renderer/lib/host-paths'
+import { isMod, isWeb } from '@renderer/lib/platform'
+import {
+  queryProtectedEntryControl,
+  queryProtectedOverlayLayers,
+} from '@renderer/lib/protected-surface'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
+import { refreshLocalArtifacts } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
+import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import {
-  runningNowSessionSummaries,
-  sessionTitle,
-  useSessionsStore,
-} from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import {
-  openRoutine,
-  openSession,
-  openTask,
-  toggleSidebarActivity,
-  useViewStore,
-} from '@renderer/stores/view'
+import { refreshOpenCodeLimits } from '@renderer/stores/usage'
+import { openSession, openTask, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import {
-  HomeAgentMessageBody,
-  HomeDoneBlockingView,
-  HomeDoneMessageView,
-  HomeEnlargedPick,
-  HomeSentView,
-} from './home-agent-message'
+import { ContextDrawer, ReviewContextChips } from './context-drawer'
+import { HomeAgentMessageBody, HomeEnlargedPick, HomeSentView } from './home-agent-message'
 import {
   HomeBatchDetail,
   HomeBlockingEntryBody,
   HomeBlockingSuggestionBody,
   HomeBlockingTaskBody,
+  NativeBotDeliveryDetail,
   type AnsweredHold,
 } from './home-blocking-detail'
 import { blockingFactsOf, initialDraftForMessage, type MessageDraft } from './home-helpers'
-import {
-  HomeTaskPanel,
-  type DecidedTaskItem,
-  type HomeTaskSubject,
-  type OpenArtifactTab,
-} from './home-task-panel'
 import {
   isBatchEligible,
   liveActivityOf,
@@ -111,29 +114,58 @@ import {
   type InboxSuggestionItem,
   type SettledOutcome,
 } from './inbox-model'
-import { RunningNow } from './running-now'
+import { OverviewAlertStrip } from './overview-alerts'
+import { PanoramaView } from './panorama-view'
+import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
+import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
 import {
-  useOverviewRows,
+  matchesOverviewHostFilter,
+  useOverviewTaskRows,
   useOverviewUiStore,
+  usePanoramaLiveJobs,
   useTaskViews,
-  type DoneBlockingItem,
+  type ContextDrawerTab,
+  type ReviewFilterKind,
 } from './use-overview'
 import './overview.css'
 
 const ANSWERED_HOLD_MS = 1200
 const MESSAGE_SENT_MS = 1100
 const ACTION_WINDOW_MS = 8_000
-const AUTO_FOLD_VIEWPORT_PX = 1400
-const NARROW_WIDTH_PX = 680
+const NARROW_WIDTH_PX = 760
+const ALL_HOSTS_MENU = '\nall'
 
-type UnifiedOpenItem =
-  | { kind: 'blocking'; key: string; item: InboxRequestItem }
-  | { kind: 'message'; key: string; item: AgentInboxItem; hostId: string | null }
+type ReviewCategory = Exclude<ReviewFilterKind, 'all'>
 
-type UnifiedDoneItem =
-  | { kind: 'message'; key: string; item: AgentInboxItem; hostId: string | null; at: number }
-  | { kind: 'blocking-done'; key: string; item: DoneBlockingItem; at: number }
+type UnifiedReviewItem =
+  | {
+      kind: 'blocking'
+      key: string
+      group: OverviewDecisionGroup
+      category: ReviewCategory
+      item: InboxRequestItem
+      hostId: string | null
+      askedAt: number
+    }
+  | {
+      kind: 'bot_delivery'
+      key: string
+      group: OverviewDecisionGroup
+      category: ReviewCategory
+      request: BotRequest
+      hostId: string | null
+      askedAt: number
+    }
+  | {
+      kind: 'message'
+      key: string
+      group: OverviewDecisionGroup
+      category: ReviewCategory
+      item: AgentInboxItem
+      hostId: string | null
+      askedAt: number
+    }
 
 interface MessageSentHold {
   key: string
@@ -152,7 +184,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 const BLOCKING_POPUP_SELECTOR =
-  '[role="dialog"]:not(.ui-prc__card):not(.k-rn__panel), [role="alertdialog"], [role="menu"], [data-slot="command-dialog"]'
+  '[role="dialog"]:not(.ui-prc__card), [role="alertdialog"], [role="menu"], [data-slot="command-dialog"]'
 
 function hasBlockingPopup(): boolean {
   return (
@@ -165,17 +197,32 @@ function messageKey(id: string): string {
   return `msg:${id}`
 }
 
+function botDeliveryKey(id: string): string {
+  return `bot-delivery:${id}`
+}
+
+function categoryOfBlocking(item: InboxRequestItem): ReviewCategory {
+  if (item.requestKind === 'permission' || item.requestKind === 'access') return 'permission'
+  return 'plan'
+}
+
+function categoryOfMessage(item: AgentInboxItem): ReviewCategory {
+  if (item.kind === 'failed') return 'failure'
+  if (item.options && item.options.length > 0) return 'plan'
+  return 'delivery'
+}
+
 export default function OverviewPage() {
   const { t, i18n } = useTranslation('overview')
-  const { t: tr } = useTranslation('routines')
+  const { t: ts } = useTranslation('sidebar')
   const now = useNow()
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
+  const cornered = useCornered()
+  const remotes = useHostsStore(otherHosts)
 
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
   const sessionsById = useSessionsStore((s) => s.byId)
-  const tasksById = useTasksStore((s) => s.summaries)
-  const routinesById = useRoutinesStore((s) => s.byId)
   const botsById = useBotsStore((s) => s.byId)
   const botRequestsById = useBotsStore((s) => s.requestsById)
 
@@ -184,43 +231,53 @@ export default function OverviewPage() {
   const agentInboxLoaded = useAgentInboxStore((s) => s.loaded)
 
   const tab = useOverviewUiStore((s) => s.tab)
+  const tabLocked = useOverviewUiStore((s) => s.tabLocked)
   const setTab = useOverviewUiStore((s) => s.setTab)
+  const rawHostFilter = useOverviewUiStore((s) => s.hostFilter)
+  const setHostFilter = useOverviewUiStore((s) => s.setHostFilter)
   const pickedOpen = useOverviewUiStore((s) => s.pickedOpen)
-  const pickedDone = useOverviewUiStore((s) => s.pickedDone)
   const setPicked = useOverviewUiStore((s) => s.setPicked)
   const enlargedKey = useOverviewUiStore((s) => s.enlargedKey)
   const setEnlargedKey = useOverviewUiStore((s) => s.setEnlargedKey)
+  const queueFilter = useOverviewUiStore((s) => s.queueFilter)
+  const setQueueFilter = useOverviewUiStore((s) => s.setQueueFilter)
+  const drawerOpen = useOverviewUiStore((s) => s.drawerOpen)
+  const drawerTab = useOverviewUiStore((s) => s.drawerTab)
+  const drawerArtifactId = useOverviewUiStore((s) => s.drawerArtifactId)
+  const setDrawerOpen = useOverviewUiStore((s) => s.setDrawerOpen)
+  const setDrawerTab = useOverviewUiStore((s) => s.setDrawerTab)
+  const openDrawer = useOverviewUiStore((s) => s.openDrawer)
+  const toggleDrawer = useOverviewUiStore((s) => s.toggleDrawer)
   const deferredBlocking = useOverviewUiStore((s) => s.deferredBlocking)
   const deferBlocking = useOverviewUiStore((s) => s.deferBlocking)
   const recentDoneBlocking = useOverviewUiStore((s) => s.recentDoneBlocking)
   const recordDoneBlocking = useOverviewUiStore((s) => s.recordDoneBlocking)
-  const taskPanelManual = useOverviewUiStore((s) => s.taskPanelManual)
-  const setTaskPanelManual = useOverviewUiStore((s) => s.setTaskPanelManual)
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.overview)
 
-  const activeRows = useOverviewRows()
-  useTaskViews(activeRows)
+  // Effective host filter drops stale remote IDs and ignores filtering on single-host / web.
+  const effectiveHostFilter = useMemo(() => {
+    if (!namesHosts || isWeb || rawHostFilter === null) return null
+    if (rawHostFilter === THIS_COMPUTER) return THIS_COMPUTER
+    return remotes.some((h) => h.id === rawHostFilter) ? rawHostFilter : null
+  }, [namesHosts, rawHostFilter, remotes])
 
-  const liveBlocking = useInboxRequests(activeRows, i18n.language)
+  const activeTaskRows = useOverviewTaskRows()
+  useTaskViews(activeTaskRows)
+  const liveBlocking = useInboxRequests(activeTaskRows, i18n.language)
+  const liveJobs = usePanoramaLiveJobs(effectiveHostFilter)
 
-  // Local UI state for drafts, batch selection, confirmation holds, responsive layout, and Task panel tabs.
+  // Local transient UI state.
   const [drafts, setDrafts] = useState<Record<string, MessageDraft>>({})
   const [msgBusyId, setMsgBusyId] = useState<string | null>(null)
+  const [archivingReports, setArchivingReports] = useState(false)
   const [batchKeys, setBatchKeys] = useState<string[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
   const [answeredHold, setAnsweredHold] = useState<AnsweredHold | null>(null)
   const [messageSentHold, setMessageSentHold] = useState<MessageSentHold | null>(null)
   const [undoing, setUndoing] = useState(false)
-  const [rnOpen, setRnOpen] = useState(false)
   const [narrow, setNarrow] = useState(false)
   const [narrowView, setNarrowView] = useState<'list' | 'detail'>('list')
-  const [viewportWide, setViewportWide] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= AUTO_FOLD_VIEWPORT_PX : true,
-  )
-  const [taskTabOpen, setTaskTabOpen] = useState(true)
-  const [openArtifactTabs, setOpenArtifactTabs] = useState<OpenArtifactTab[]>([])
-  const [activePanelTabId, setActivePanelTabId] = useState<string>('task')
 
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -230,55 +287,42 @@ export default function OverviewPage() {
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const msgSentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevResetSeqRef = useRef(resetSeq)
+  const smartAppliedRef = useRef(false)
   const lastActedRef = useRef<{
     item: InboxEntryItem | InboxSuggestionItem
     index: number
     at: number
     hint?: 'allowed' | 'denied'
+    note?: string
   } | null>(null)
 
-  const taskPanelVisible = taskPanelManual ?? viewportWide
+  const refresh = useRefresh()
 
-  // Reset Home view when sidebar Home row is clicked again.
+  // Reset smart landing lock when sidebar Overview row is re-clicked.
   useEffect(() => {
     if (resetSeq === prevResetSeqRef.current) return
     prevResetSeqRef.current = resetSeq
+    smartAppliedRef.current = false
     useOverviewUiStore.getState().resetSessionView()
     setNarrowView('list')
   }, [resetSeq])
 
-  // Track viewport width for automatic Task Panel folding (< 1400px) and narrow workbench layout.
-  // Reset any manual override whenever the window crosses the 1400px breakpoint.
+  // Track narrow workbench width for compact phone/split layout.
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
-    let lastWide = typeof window !== 'undefined' ? window.innerWidth >= AUTO_FOLD_VIEWPORT_PX : true
     const measure = () => {
       const isNarrow = el.offsetWidth < NARROW_WIDTH_PX
       setNarrow((prev) => {
         if (prev !== isNarrow) setNarrowView('list')
         return isNarrow
       })
-      if (typeof window !== 'undefined') {
-        const wide = window.innerWidth >= AUTO_FOLD_VIEWPORT_PX
-        if (wide !== lastWide) {
-          lastWide = wide
-          setViewportWide(wide)
-          setTaskPanelManual(null)
-        } else {
-          setViewportWide(wide)
-        }
-      }
     }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(el)
-    window.addEventListener('resize', measure)
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', measure)
-    }
-  }, [setTaskPanelManual])
+    return () => ro.disconnect()
+  }, [])
 
   const clearBlockingHold = useCallback(() => {
     if (holdTimerRef.current !== null) {
@@ -304,10 +348,16 @@ export default function OverviewPage() {
     [],
   )
 
-  // Blocking list with in-place 1.2s Undo hold item preserved so the list doesn't jump.
+  // ---- Review queue items across blocking requests, pending Bot worktree deliveries, and agentInbox ----
+  const hostFilteredBlocking = useMemo(
+    () =>
+      liveBlocking.filter((item) => matchesOverviewHostFilter(item.hostId, effectiveHostFilter)),
+    [liveBlocking, effectiveHostFilter],
+  )
+
   const orderedLiveBlocking = useMemo(
-    () => orderBlockingItems(liveBlocking, deferredBlocking),
-    [liveBlocking, deferredBlocking],
+    () => orderBlockingItems(hostFilteredBlocking, deferredBlocking),
+    [hostFilteredBlocking, deferredBlocking],
   )
 
   const blockingList = useMemo(() => {
@@ -321,10 +371,27 @@ export default function OverviewPage() {
     return next
   }, [orderedLiveBlocking, answeredHold])
 
-  // Non-blocking open & done messages from multi-host `agentInbox`.
+  const pendingBotDeliveries = useMemo(() => {
+    const all = selectPendingBotWorktreeDeliveries(Object.values(botRequestsById))
+    const filtered = all.filter((req) =>
+      matchesOverviewHostFilter(req.targetHostId ?? null, effectiveHostFilter),
+    )
+    return orderBlockingItems(
+      filtered.map((req) => ({
+        key: botDeliveryKey(req.id),
+        askedAt: req.delivery?.reportedAt ?? req.endedAt ?? req.updatedAt,
+        request: req,
+      })),
+      deferredBlocking,
+    )
+  }, [botRequestsById, effectiveHostFilter, deferredBlocking])
+
   const openMessagesRaw = useMemo(
-    () => selectOpenAgentInboxItems(agentInboxById, now),
-    [agentInboxById, now],
+    () =>
+      selectOpenAgentInboxItems(agentInboxById, now).filter((item) =>
+        matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
+      ),
+    [agentInboxById, agentInboxHosts, effectiveHostFilter, now],
   )
 
   const openMessages = useMemo(() => {
@@ -333,31 +400,96 @@ export default function OverviewPage() {
     return [messageSentHold.item, ...openMessagesRaw]
   }, [openMessagesRaw, messageSentHold])
 
-  const unreadMessageCount = useMemo(
-    () => countUnreadOpenMessages(agentInboxById),
-    [agentInboxById],
+  const archivableReportsCount = useMemo(
+    () => openMessagesRaw.filter((item) => isArchivableInboxReport(item, false)).length,
+    [openMessagesRaw],
   )
 
-  const openItems = useMemo<UnifiedOpenItem[]>(() => {
-    const out: UnifiedOpenItem[] = []
+  const allReviewItems = useMemo<UnifiedReviewItem[]>(() => {
+    const out: UnifiedReviewItem[] = []
     for (const item of blockingList) {
-      out.push({ kind: 'blocking', key: item.key, item })
+      out.push({
+        kind: 'blocking',
+        key: item.key,
+        group: classifyOverviewDecisionGroup({ source: 'blocking' }),
+        category: categoryOfBlocking(item),
+        item,
+        hostId: item.hostId,
+        askedAt: item.askedAt,
+      })
+    }
+    for (const entry of pendingBotDeliveries) {
+      out.push({
+        kind: 'bot_delivery',
+        key: entry.key,
+        group: classifyOverviewDecisionGroup({ source: 'bot_delivery' }),
+        category: 'delivery',
+        request: entry.request,
+        hostId: entry.request.targetHostId ?? null,
+        askedAt: entry.askedAt,
+      })
     }
     for (const item of openMessages) {
       out.push({
         kind: 'message',
         key: messageKey(item.id),
+        group: classifyOverviewDecisionGroup({ source: 'inbox', kind: item.kind }),
+        category: categoryOfMessage(item),
         item,
         hostId: agentInboxHosts[item.id] ?? null,
+        askedAt: item.createdAt,
       })
     }
     return out
-  }, [blockingList, openMessages, agentInboxHosts])
+  }, [blockingList, pendingBotDeliveries, openMessages, agentInboxHosts])
 
-  const doneMessages = useMemo(() => selectDoneAgentInboxItems(agentInboxById), [agentInboxById])
+  const allGrouped = useMemo(
+    () => groupOverviewDecisions(allReviewItems, (entry) => entry.group),
+    [allReviewItems],
+  )
 
-  const doneItems = useMemo<UnifiedDoneItem[]>(() => {
-    const out: UnifiedDoneItem[] = []
+  // Reset category filter back to 'all' once total items drop to <= 3 (filter bar hides).
+  useEffect(() => {
+    if (allReviewItems.length <= 3 && queueFilter !== 'all') {
+      setQueueFilter('all')
+    }
+  }, [allReviewItems.length, queueFilter, setQueueFilter])
+
+  const visibleReviewItems = useMemo(() => {
+    if (queueFilter === 'all' || allReviewItems.length <= 3) return allReviewItems
+    return allReviewItems.filter((item) => item.category === queueFilter)
+  }, [allReviewItems, queueFilter])
+
+  const visibleGrouped = useMemo(
+    () => groupOverviewDecisions(visibleReviewItems, (entry) => entry.group),
+    [visibleReviewItems],
+  )
+
+  const flatVisibleQueue = useMemo(
+    () => [...visibleGrouped.blocking, ...visibleGrouped.delivery, ...visibleGrouped.failure],
+    [visibleGrouped],
+  )
+
+  // ---- Smart default landing (Stage 1 resolveDefaultOverviewTab) ----
+  const loading = !sessionsLoaded && !agentInboxLoaded
+  useEffect(() => {
+    if (loading || tabLocked || smartAppliedRef.current) return
+    smartAppliedRef.current = true
+    const target = resolveDefaultOverviewTab(allReviewItems.length)
+    if (tab !== target) setTab(target, false)
+  }, [loading, tabLocked, allReviewItems.length, tab, setTab])
+
+  // ---- Resolved history items (View 3) ----
+  const doneMessages = useMemo(
+    () =>
+      selectDoneAgentInboxItems(agentInboxById).filter((item) =>
+        matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
+      ),
+    [agentInboxById, agentInboxHosts, effectiveHostFilter],
+  )
+
+  const doneItems = useMemo<ResolvedHistoryEntry[]>(() => {
+    const out: ResolvedHistoryEntry[] = []
     for (const item of doneMessages) {
       out.push({
         kind: 'message',
@@ -368,6 +500,7 @@ export default function OverviewPage() {
       })
     }
     for (const item of recentDoneBlocking) {
+      if (!matchesOverviewHostFilter(item.hostId, effectiveHostFilter)) continue
       out.push({
         kind: 'blocking-done',
         key: item.key,
@@ -376,39 +509,9 @@ export default function OverviewPage() {
       })
     }
     return out.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key))
-  }, [doneMessages, agentInboxHosts, recentDoneBlocking])
+  }, [doneMessages, agentInboxHosts, recentDoneBlocking, effectiveHostFilter])
 
-  // Running Now docked task list (`Needs you` first, then `Running`, then `Paused`).
-  const runningNowTasks = useMemo(
-    () =>
-      buildRunningNowTasks({
-        tasks: tasksById,
-        sessionsById,
-        candidateSessions: runningNowSessionSummaries(sessionsById),
-        routines: routinesById,
-        bots: botsById,
-        requestsById: botRequestsById,
-        hostOfPath,
-        routineHostOf: routineHost,
-        sessionTitleOf: sessionTitle,
-        labels: {
-          waitingNeedsYou: t('home.runningNow.waitingOnYou'),
-          runningStep: t('now.working'),
-          startingStep: tr('state.starting'),
-          pausedStep: t('home.runningNow.paused'),
-          waitingBgStep: t('now.waitingBackground'),
-          untitledRoutine: tr('routine.untitled'),
-        },
-      }),
-    [tasksById, sessionsById, routinesById, botsById, botRequestsById, t, tr],
-  )
-
-  const backgroundRunningCount = useMemo(
-    () => runningNowTasks.filter((task) => task.state === 'running').length,
-    [runningNowTasks],
-  )
-
-  // Batch selection strictly restricted to safe blocking permissions.
+  // ---- Batch safe permission selection ----
   const safePermissions = useMemo(
     () =>
       blockingList.filter(
@@ -430,36 +533,35 @@ export default function OverviewPage() {
   )
   const picking = pickedBatchItems.length > 0
 
-  // Active selection resolution for Open and Done tabs.
-  const visibleKeys = useMemo(
-    () => (tab === 'open' ? openItems.map((i) => i.key) : doneItems.map((i) => i.key)),
-    [tab, openItems, doneItems],
-  )
+  // ---- Active review selection ----
+  const visibleKeys = useMemo(() => flatVisibleQueue.map((i) => i.key), [flatVisibleQueue])
 
   const activeKey = useMemo(() => {
-    if (tab === 'open') {
-      if (answeredHold) return answeredHold.key
-      if (messageSentHold) return messageSentHold.key
-      if (pickedOpen && visibleKeys.includes(pickedOpen)) return pickedOpen
-      return visibleKeys[0] ?? null
-    }
-    if (pickedDone && visibleKeys.includes(pickedDone)) return pickedDone
+    if (answeredHold) return answeredHold.key
+    if (messageSentHold) return messageSentHold.key
+    if (pickedOpen && visibleKeys.includes(pickedOpen)) return pickedOpen
     return visibleKeys[0] ?? null
-  }, [tab, answeredHold, messageSentHold, pickedOpen, pickedDone, visibleKeys])
+  }, [answeredHold, messageSentHold, pickedOpen, visibleKeys])
 
-  const selectedOpen = useMemo(
-    () => (tab === 'open' ? (openItems.find((i) => i.key === activeKey) ?? null) : null),
-    [tab, openItems, activeKey],
+  const selectedReview = useMemo(
+    () => (activeKey ? (flatVisibleQueue.find((i) => i.key === activeKey) ?? null) : null),
+    [flatVisibleQueue, activeKey],
   )
-  const selectedDone = useMemo(
-    () => (tab === 'done' ? (doneItems.find((i) => i.key === activeKey) ?? null) : null),
-    [tab, doneItems, activeKey],
-  )
+
+  // Auto-collapse drawer when nothing is selected or entering batch mode.
+  useEffect(() => {
+    if (drawerOpen && (!selectedReview || picking)) {
+      setDrawerOpen(false)
+    }
+  }, [drawerOpen, selectedReview, picking, setDrawerOpen])
 
   // Auto-mark a viewed non-blocking unread message as read after 600ms.
   const viewedUnreadMessageId =
-    selectedOpen?.kind === 'message' && selectedOpen.item.unread && !messageSentHold
-      ? selectedOpen.item.id
+    tab === 'review' &&
+    selectedReview?.kind === 'message' &&
+    selectedReview.item.unread &&
+    !messageSentHold
+      ? selectedReview.item.id
       : null
   useEffect(() => {
     if (!viewedUnreadMessageId) return
@@ -469,7 +571,7 @@ export default function OverviewPage() {
     return () => window.clearTimeout(timer)
   }, [viewedUnreadMessageId])
 
-  // Resolve enlarged visual comparison (either blocking `decision` or non-blocking visual `pick`).
+  // ---- Enlarged visual comparison (F) ----
   const enlargedBlockingMatch = useMemo(() => {
     if (!enlargedKey) return null
     return (
@@ -504,16 +606,16 @@ export default function OverviewPage() {
 
   const enlargedMessagePick = useMemo(() => {
     if (!enlargedKey || enlargedBlockingDecision) return null
-    const match = openItems.find(
-      (entry): entry is Extract<UnifiedOpenItem, { kind: 'message' }> =>
+    const match = allReviewItems.find(
+      (entry): entry is Extract<UnifiedReviewItem, { kind: 'message' }> =>
         entry.kind === 'message' &&
         entry.key === enlargedKey &&
         Boolean(entry.item.options?.some((o) => Boolean(o.preview))),
     )
     return match?.item ?? null
-  }, [enlargedKey, enlargedBlockingDecision, openItems])
+  }, [enlargedKey, enlargedBlockingDecision, allReviewItems])
 
-  // Helper to resolve tag label + tone for any item.
+  // ---- Tag label & tone helpers ----
   const blockingTagOf = useCallback(
     (item: InboxRequestItem): { label: string; tone: HomeTagTone } => {
       const tone = blockingTagToneOf(item.requestKind, item.risk)
@@ -538,6 +640,7 @@ export default function OverviewPage() {
     [t],
   )
 
+  // ---- Blocking settle hold & Undo ----
   const startBlockingHold = useCallback(
     (hold: AnsweredHold) => {
       if (holdTimerRef.current !== null) clearTimeout(holdTimerRef.current)
@@ -545,24 +648,23 @@ export default function OverviewPage() {
       holdTimerRef.current = setTimeout(() => {
         holdTimerRef.current = null
         setAnsweredHold(null)
-        if (hold.nextKey) setPicked('open', hold.nextKey)
+        if (hold.nextKey) setPicked('review', hold.nextKey)
       }, ANSWERED_HOLD_MS)
     },
     [setPicked],
   )
 
   const markActed = useCallback(
-    (item: InboxEntryItem | InboxSuggestionItem, hint?: 'allowed' | 'denied') => {
+    (item: InboxEntryItem | InboxSuggestionItem, hint?: 'allowed' | 'denied', note?: string) => {
       const index = Math.max(
         0,
         orderedLiveBlocking.findIndex((candidate) => candidate.key === item.key),
       )
-      lastActedRef.current = { item, index, at: Date.now(), hint }
+      lastActedRef.current = { item, index, at: Date.now(), hint, note }
     },
     [orderedLiveBlocking],
   )
 
-  // Detect when a locally answered blocking item settles and hold confirmation for 1.2s with Undo.
   useEffect(() => {
     const acted = lastActedRef.current
     if (!acted) return
@@ -640,6 +742,7 @@ export default function OverviewPage() {
       botId,
       title: acted.item.title,
       taskTitle: acted.item.subtitleSession,
+      note: acted.note,
       tagLabel: tag.label,
       tagTone: tag.tone,
       askedAt: acted.item.askedAt,
@@ -650,8 +753,9 @@ export default function OverviewPage() {
     })
 
     const nextBlocking = orderedLiveBlocking[acted.index]?.key ?? orderedLiveBlocking[0]?.key
+    const nextBot = pendingBotDeliveries[0]?.key ?? null
     const nextMessage = openMessagesRaw[0] ? messageKey(openMessagesRaw[0].id) : null
-    const nextKey = nextBlocking ?? nextMessage ?? null
+    const nextKey = nextBlocking ?? nextBot ?? nextMessage ?? null
 
     startBlockingHold({
       key: acted.item.key,
@@ -665,6 +769,7 @@ export default function OverviewPage() {
   }, [
     liveBlocking,
     orderedLiveBlocking,
+    pendingBotDeliveries,
     openMessagesRaw,
     enlargedKey,
     setEnlargedKey,
@@ -676,15 +781,15 @@ export default function OverviewPage() {
   ])
 
   const selectRow = useCallback(
-    (key: string, forTab: HomeTab = tab) => {
+    (key: string) => {
       clearBlockingHold()
       clearMessageSentHold()
       setBatchKeys([])
       setBatchError(null)
-      setPicked(forTab, key)
+      setPicked('review', key)
       if (narrow) setNarrowView('detail')
     },
-    [clearBlockingHold, clearMessageSentHold, setPicked, tab, narrow],
+    [clearBlockingHold, clearMessageSentHold, setPicked, narrow],
   )
 
   const scrollRowIntoView = useCallback((key: string) => {
@@ -701,7 +806,7 @@ export default function OverviewPage() {
 
   const openMessageSession = useCallback(
     (item: Pick<AgentInboxItem, 'sessionId' | 'taskId' | 'projectPath' | 'botId'>) => {
-      const summary = sessionsById[item.sessionId]
+      const summary = useSessionsStore.getState().byId[item.sessionId]
       if (summary?.origin === 'bot_main' && !summary.archivedAt && summary.bot?.botId) {
         openBotChat(summary.bot.botId, summary.id, null)
         return
@@ -716,31 +821,45 @@ export default function OverviewPage() {
       }
       if (item.taskId) openTask(item.taskId)
     },
-    [sessionsById],
+    [],
   )
 
   const openSelectedOrigin = useCallback(() => {
-    if (selectedOpen) {
-      if (selectedOpen.kind === 'blocking') {
-        if (selectedOpen.item.source === 'task') openTask(selectedOpen.item.task.id)
-        else openRequestSession(selectedOpen.item)
-      } else {
-        openMessageSession(selectedOpen.item)
-      }
+    if (!selectedReview) return
+    if (selectedReview.kind === 'blocking') {
+      if (selectedReview.item.source === 'task') openTask(selectedReview.item.task.id)
+      else openRequestSession(selectedReview.item)
       return
     }
-    if (selectedDone) {
-      if (selectedDone.kind === 'message') {
-        openMessageSession(selectedDone.item)
-      } else if (selectedDone.item.sessionId) {
-        openSession(selectedDone.item.sessionId, selectedDone.item.projectPath)
-      } else if (selectedDone.item.taskId) {
-        openTask(selectedDone.item.taskId)
-      }
+    if (selectedReview.kind === 'bot_delivery') {
+      const req = selectedReview.request
+      if (req.sessionId) openSession(req.sessionId, req.projectPath)
+      else openBotChat(req.botId, botsById[req.botId]?.mainSessionId ?? null, null)
+      return
     }
-  }, [selectedOpen, selectedDone, openMessageSession])
+    openMessageSession(selectedReview.item)
+  }, [selectedReview, openMessageSession, botsById])
 
-  // Draft management for non-blocking messages.
+  const openHistoryEntrySession = useCallback(
+    (entry: ResolvedHistoryEntry) => {
+      if (entry.kind === 'message') {
+        openMessageSession(entry.item)
+        return
+      }
+      if (entry.item.botId && !entry.item.sessionId) {
+        openBotChat(entry.item.botId, botsById[entry.item.botId]?.mainSessionId ?? null, null)
+        return
+      }
+      if (entry.item.sessionId) {
+        openSession(entry.item.sessionId, entry.item.projectPath)
+        return
+      }
+      if (entry.item.taskId) openTask(entry.item.taskId)
+    },
+    [openMessageSession, botsById],
+  )
+
+  // ---- Draft management for non-blocking messages ----
   const draftFor = useCallback(
     (item: AgentInboxItem): MessageDraft => drafts[item.id] ?? initialDraftForMessage(item),
     [drafts],
@@ -752,23 +871,23 @@ export default function OverviewPage() {
     })
   }, [])
 
-  const nextOpenKeyAfter = useCallback(
+  const nextReviewKeyAfter = useCallback(
     (excludeKey: string): string | null => {
-      const idx = openItems.findIndex((i) => i.key === excludeKey)
-      const after = openItems[idx + 1]
+      const idx = flatVisibleQueue.findIndex((i) => i.key === excludeKey)
+      const after = flatVisibleQueue[idx + 1]
       if (after && after.key !== excludeKey) return after.key
-      const before = openItems[idx - 1]
+      const before = flatVisibleQueue[idx - 1]
       if (before && before.key !== excludeKey) return before.key
-      return openItems.find((i) => i.key !== excludeKey)?.key ?? null
+      return flatVisibleQueue.find((i) => i.key !== excludeKey)?.key ?? null
     },
-    [openItems],
+    [flatVisibleQueue],
   )
 
   const finishMessageAction = useCallback(
     async (item: AgentInboxItem, answer: AgentInboxAnswer) => {
       if (msgBusyId) return
       const key = messageKey(item.id)
-      const nextKey = nextOpenKeyAfter(key)
+      const nextKey = nextReviewKeyAfter(key)
       setMsgBusyId(item.id)
       try {
         const updated =
@@ -796,7 +915,7 @@ export default function OverviewPage() {
         msgSentTimerRef.current = setTimeout(() => {
           msgSentTimerRef.current = null
           setMessageSentHold(null)
-          setPicked('open', nextKey)
+          setPicked('review', nextKey)
         }, MESSAGE_SENT_MS)
       } catch (caught) {
         toast(errorMessage(caught))
@@ -804,7 +923,7 @@ export default function OverviewPage() {
         setMsgBusyId(null)
       }
     },
-    [msgBusyId, nextOpenKeyAfter, setPicked, t],
+    [msgBusyId, nextReviewKeyAfter, setPicked, t],
   )
 
   const sendMessageAnswer = useCallback(
@@ -828,38 +947,73 @@ export default function OverviewPage() {
     [draftFor, finishMessageAction, t],
   )
 
+  const handleBotDeliveryActed = useCallback(
+    (req: BotRequest, action: BotDeliveryAction, note?: string) => {
+      const key = botDeliveryKey(req.id)
+      const nextKey = nextReviewKeyAfter(key)
+      const answerLabel =
+        action === 'merge'
+          ? req.delivery?.base
+            ? t('workbench.stage.botDeliveryMerge', { base: req.delivery.base })
+            : t('workbench.stage.botDeliveryMergeAny')
+          : action === 'push_pr'
+            ? t('workbench.stage.botDeliveryPushPr')
+            : action === 'discard'
+              ? t('workbench.stage.botDeliveryDiscard')
+              : action === 'continue'
+                ? t('workbench.stage.botDeliveryContinue')
+                : t('workbench.stage.botDeliveryDone')
+      recordDoneBlocking({
+        key: `done-bot-delivery:${req.id}:${Date.now()}`,
+        sessionId: req.sessionId,
+        taskId: null,
+        projectPath: req.projectPath,
+        hostId: req.targetHostId ?? null,
+        agentId: req.agentId,
+        agentHostId: req.targetHostId ?? null,
+        botId: req.botId,
+        title: req.delivery?.summary || req.title,
+        taskTitle: req.projectName,
+        note,
+        tagLabel: t('workbench.stage.botDeliveryTag'),
+        tagTone: 'info',
+        askedAt: req.delivery?.reportedAt ?? req.endedAt ?? req.updatedAt,
+        answeredAt: Date.now(),
+        answerLabel,
+        declined: action === 'discard',
+      })
+      toast(answerLabel)
+      if (nextKey) setPicked('review', nextKey)
+    },
+    [nextReviewKeyAfter, recordDoneBlocking, setPicked, t],
+  )
+
   const handleLaterSelected = useCallback(async () => {
-    if (!selectedOpen || answeredHold || messageSentHold) return
-    const nextKey = nextOpenKeyAfter(selectedOpen.key)
-    if (selectedOpen.kind === 'blocking') {
-      if (blockingList.length < 2 && openMessages.length === 0) {
-        toast(t('home.nudgeOnlyOne'))
-        return
-      }
-      deferBlocking(selectedOpen.key)
-      if (nextKey) setPicked('open', nextKey)
-      toast(t('home.movedToEnd'))
-      return
-    }
-    if (openItems.length < 2) {
+    if (!selectedReview || answeredHold || messageSentHold) return
+    const nextKey = nextReviewKeyAfter(selectedReview.key)
+    if (flatVisibleQueue.length < 2) {
       toast(t('home.nudgeOnlyOne'))
       return
     }
+    if (selectedReview.kind === 'blocking' || selectedReview.kind === 'bot_delivery') {
+      deferBlocking(selectedReview.key)
+      if (nextKey) setPicked('review', nextKey)
+      toast(t('home.movedToEnd'))
+      return
+    }
     try {
-      await useAgentInboxStore.getState().later(selectedOpen.item.id)
-      if (nextKey) setPicked('open', nextKey)
+      await useAgentInboxStore.getState().later(selectedReview.item.id)
+      if (nextKey) setPicked('review', nextKey)
       toast(t('home.movedToEnd'))
     } catch (caught) {
       toast(errorMessage(caught))
     }
   }, [
-    selectedOpen,
+    selectedReview,
     answeredHold,
     messageSentHold,
-    nextOpenKeyAfter,
-    blockingList.length,
-    openMessages.length,
-    openItems.length,
+    nextReviewKeyAfter,
+    flatVisibleQueue.length,
     deferBlocking,
     setPicked,
     t,
@@ -872,18 +1026,49 @@ export default function OverviewPage() {
       try {
         await useAgentInboxStore.getState().reopen(item.id)
         setDrafts((prev) => ({ ...prev, [item.id]: initialDraftForMessage(item) }))
-        setTab('open')
-        setPicked('open', messageKey(item.id))
+        setQueueFilter('all')
+        setTab('review', true)
+        setPicked('review', messageKey(item.id))
+        toast(t('workbench.history.reopenedToast'))
       } catch (caught) {
         toast(errorMessage(caught))
       } finally {
         setMsgBusyId(null)
       }
     },
-    [msgBusyId, setTab, setPicked],
+    [msgBusyId, setQueueFilter, setTab, setPicked, t],
   )
 
-  // Batch safe permissions handlers.
+  const handleArchiveReports = useCallback(async () => {
+    if (archivingReports || archivableReportsCount === 0) return
+    setArchivingReports(true)
+    try {
+      const count = await useAgentInboxStore.getState().archiveReports()
+      if (count > 0) {
+        toast(t('workbench.topbar.archivedReportsToast', { count }))
+      }
+    } catch (caught) {
+      toast(errorMessage(caught))
+    } finally {
+      setArchivingReports(false)
+    }
+  }, [archivingReports, archivableReportsCount, t])
+
+  const handleRefreshPanorama = useCallback(() => {
+    void refresh
+      .run(async () => {
+        refreshLocalArtifacts()
+        refreshOpenCodeLimits({ force: true, includeRemote: true })
+        await Promise.allSettled([
+          useAgentInboxStore.getState().load(null),
+          useRoutinesStore.getState().load(null),
+        ])
+      })
+      .then(() => toast(t('workbench.topbar.refreshedToast')))
+      .catch(() => {})
+  }, [refresh, t])
+
+  // ---- Batch safe permissions handlers ----
   const toggleBatchKey = useCallback(
     (key: string) => {
       if (!safeByKey.has(key)) return
@@ -944,7 +1129,7 @@ export default function OverviewPage() {
         return
       }
       setBatchKeys([])
-      const nextKey = openItems.find((i) => !answeredKeys.has(i.key))?.key ?? null
+      const nextKey = flatVisibleQueue.find((i) => !answeredKeys.has(i.key))?.key ?? null
       startBlockingHold({
         key: 'batch',
         item: null,
@@ -956,7 +1141,7 @@ export default function OverviewPage() {
         startedAt: Date.now(),
       })
     },
-    [batchBusy, pickedBatchItems, openItems, startBlockingHold, t],
+    [batchBusy, pickedBatchItems, flatVisibleQueue, startBlockingHold, t],
   )
 
   const handleUndo = useCallback(async () => {
@@ -972,7 +1157,7 @@ export default function OverviewPage() {
             entryId: hold.item.entryId,
           })
           refreshSessionRequests(hold.item.sessionId)
-          setPicked('open', hold.item.key)
+          setPicked('review', hold.item.key)
         } catch {
           toast(t('inbox.answered.undoFailed'))
         }
@@ -990,140 +1175,27 @@ export default function OverviewPage() {
       )
       const anyOk = results.some((r) => r.status === 'fulfilled')
       toast(t(anyOk ? 'inbox.answered.undoneToast' : 'inbox.answered.undoFailed'))
-      if (hold.nextKey) setPicked('open', hold.nextKey)
+      if (hold.nextKey) setPicked('review', hold.nextKey)
     } finally {
       setUndoing(false)
     }
   }, [answeredHold, undoing, clearBlockingHold, setPicked, t])
 
-  // Task panel artifact tab helpers.
-  const handleOpenArtifactTab = useCallback(
-    (artifact: AgentInboxArtifact, projectPath: string | null) => {
-      setOpenArtifactTabs((prev) =>
-        prev.some((tab) => tab.id === artifact.id)
-          ? prev
-          : [...prev, { id: artifact.id, title: artifact.title, projectPath }],
-      )
-      setActivePanelTabId(artifact.id)
-      setTaskPanelManual(true)
-    },
-    [setTaskPanelManual],
-  )
-
-  const handleClosePanelTab = useCallback(
-    (tabId: string) => {
-      if (tabId === 'task') {
-        if (openArtifactTabs.length === 0) {
-          setTaskPanelManual(false)
-          setTaskTabOpen(true)
-          setActivePanelTabId('task')
-        } else {
-          setTaskTabOpen(false)
-          if (activePanelTabId === 'task') {
-            setActivePanelTabId(openArtifactTabs[0]!.id)
-          }
-        }
-        return
-      }
-      const remaining = openArtifactTabs.filter((tab) => tab.id !== tabId)
-      setOpenArtifactTabs(remaining)
-      if (activePanelTabId === tabId) {
-        if (remaining.length > 0) {
-          setActivePanelTabId(remaining[remaining.length - 1]!.id)
-        } else if (taskTabOpen) {
-          setActivePanelTabId('task')
-        } else {
-          setTaskPanelManual(false)
-          setTaskTabOpen(true)
-          setActivePanelTabId('task')
-        }
-      }
-    },
-    [openArtifactTabs, activePanelTabId, taskTabOpen, setTaskPanelManual],
-  )
-
-  const handleToggleTaskPanel = useCallback(() => {
-    const next = !taskPanelVisible
-    setTaskPanelManual(next)
-    if (next && !taskTabOpen && openArtifactTabs.length === 0) {
-      setTaskTabOpen(true)
-      setActivePanelTabId('task')
-    }
-  }, [taskPanelVisible, taskTabOpen, openArtifactTabs.length, setTaskPanelManual])
-
-  // Running Now action handlers.
-  const handleOpenRunningTask = useCallback(
-    (task: RunningNowTaskItem) => {
-      if (task.state === 'needs-you') {
-        const match = blockingList.find((item) => {
-          if (task.kind === 'task' && item.source === 'task') return item.task.id === task.targetId
-          if (task.sessionId && item.source !== 'task') return item.sessionId === task.sessionId
-          return false
-        })
-        if (match) {
-          setTab('open')
-          selectRow(match.key, 'open')
-          scrollRowIntoView(match.key)
-          return
-        }
-      }
-      if (task.kind === 'task') {
-        openTask(task.targetId)
-        return
-      }
-      if (task.kind === 'routine') {
-        if (task.sessionId) openSession(task.sessionId, task.projectPath)
-        else openRoutine(task.targetId)
-        return
-      }
-      const summary = sessionsById[task.targetId]
-      if (summary?.origin === 'bot_main' && !summary.archivedAt && summary.bot?.botId) {
-        openBotChat(summary.bot.botId, summary.id, null)
-        return
-      }
-      openSession(task.targetId, task.projectPath)
-    },
-    [blockingList, setTab, selectRow, scrollRowIntoView, sessionsById],
-  )
-
-  const handlePauseRunningTask = useCallback(async (task: RunningNowTaskItem) => {
-    try {
-      if (task.kind === 'task') {
-        await host('tasks.cancel', { taskId: task.targetId })
-      } else if (task.kind === 'routine' && task.runId) {
-        await host('routines.cancelRun', { runId: task.runId })
-      } else if (task.kind === 'session') {
-        await host('sessions.cancel', { sessionId: task.targetId })
-      }
-    } catch (caught) {
-      toast(errorMessage(caught))
-    }
-  }, [])
-
-  const handleResumeRunningTask = useCallback(async (task: RunningNowTaskItem) => {
-    if (task.kind !== 'session') return
-    try {
-      await host('sessions.resumeInterrupted', { sessionId: task.targetId })
-    } catch (caught) {
-      toast(errorMessage(caught))
-    }
-  }, [])
-
-  // Keyboard shortcuts across the Home workbench.
+  // ---- Full keyboard pipeline (J/K, 1-4, Mod+Enter, L, R, F, I, E, Mod+Z, layered Esc) ----
   const canEnlargeSelected = Boolean(
-    (selectedOpen?.kind === 'blocking' &&
-      selectedOpen.item.source === 'entry' &&
-      selectedOpen.item.entry.kind === 'decision') ||
-    (selectedOpen?.kind === 'message' &&
-      Boolean(selectedOpen.item.options?.some((o) => Boolean(o.preview)))),
+    (selectedReview?.kind === 'blocking' &&
+      selectedReview.item.source === 'entry' &&
+      selectedReview.item.entry.kind === 'decision') ||
+    (selectedReview?.kind === 'message' &&
+      Boolean(selectedReview.item.options?.some((o) => Boolean(o.preview)))),
   )
 
   const selectedHasOptions = Boolean(
-    (selectedOpen?.kind === 'message' && (selectedOpen.item.options?.length ?? 0) > 0) ||
-    (selectedOpen?.kind === 'blocking' &&
-      selectedOpen.item.source === 'entry' &&
-      (selectedOpen.item.requestKind === 'question' ||
-        selectedOpen.item.requestKind === 'decision')),
+    (selectedReview?.kind === 'message' && (selectedReview.item.options?.length ?? 0) > 0) ||
+    (selectedReview?.kind === 'blocking' &&
+      selectedReview.item.source === 'entry' &&
+      (selectedReview.item.requestKind === 'question' ||
+        selectedReview.item.requestKind === 'decision')),
   )
 
   useEffect(() => {
@@ -1159,10 +1231,11 @@ export default function OverviewPage() {
         inReplyInput,
         onInteractiveControl,
         tab,
-        hasSelected: Boolean(selectedOpen || selectedDone),
+        hasSelected: Boolean(selectedReview),
         hasUndoHold: answeredHold !== null,
         isEnlarged: Boolean(enlargedBlockingDecision || enlargedMessagePick),
         canEnlarge: canEnlargeSelected,
+        drawerOpen,
         isBatching: picking,
         hasOptions: selectedHasOptions,
         isSentAnimation: messageSentHold !== null,
@@ -1183,13 +1256,21 @@ export default function OverviewPage() {
           event.preventDefault()
           if (enlargedBlockingDecision || enlargedMessagePick) {
             setEnlargedKey(null)
-          } else if (selectedOpen) {
-            setEnlargedKey(selectedOpen.key)
+          } else if (selectedReview) {
+            setEnlargedKey(selectedReview.key)
           }
           return
         case 'close-enlarge':
           event.preventDefault()
           setEnlargedKey(null)
+          return
+        case 'toggle-drawer':
+          event.preventDefault()
+          toggleDrawer()
+          return
+        case 'close-drawer':
+          event.preventDefault()
+          setDrawerOpen(false)
           return
         case 'move': {
           if (visibleKeys.length === 0) return
@@ -1220,11 +1301,11 @@ export default function OverviewPage() {
           void handleLaterSelected()
           return
         case 'pick-option': {
-          if (selectedOpen?.kind === 'message' && selectedOpen.item.options) {
-            const opt = selectedOpen.item.options[action.index]
+          if (selectedReview?.kind === 'message' && selectedReview.item.options) {
+            const opt = selectedReview.item.options[action.index]
             if (opt) {
               event.preventDefault()
-              updateDraft(selectedOpen.item, { option: opt.id })
+              updateDraft(selectedReview.item, { option: opt.id })
             }
             return
           }
@@ -1239,23 +1320,32 @@ export default function OverviewPage() {
           return
         }
         case 'decline': {
-          if (selectedOpen?.kind === 'message') {
-            if (homeMessageViewModeOf(selectedOpen.item) === 'approval') {
+          if (selectedReview?.kind === 'message') {
+            if (homeMessageViewModeOf(selectedReview.item) === 'approval') {
               event.preventDefault()
-              void finishMessageAction(selectedOpen.item, 'decline')
+              void finishMessageAction(selectedReview.item, 'decline')
             }
             return
           }
-          const deny = detailRef.current?.querySelector<HTMLButtonElement>(
-            '.ui-prc__btn--deny:not(:disabled), .ui-apc__btn--deny:not(:disabled)',
-          )
+          const denySel =
+            '[data-ov-secondary]:not(:disabled), .ui-prc__btn--deny:not(:disabled), .ui-apc__btn--deny:not(:disabled)'
+          const entryId =
+            selectedReview?.kind === 'blocking' && selectedReview.item.source === 'entry'
+              ? selectedReview.item.entryId
+              : null
+          const deny =
+            detailRef.current?.querySelector<HTMLButtonElement>(denySel) ??
+            (entryId
+              ? (queryProtectedEntryControl(entryId, denySel) as HTMLButtonElement | null)
+              : null)
           if (deny) {
             event.preventDefault()
             if (
-              selectedOpen?.kind === 'blocking' &&
-              (selectedOpen.item.source === 'entry' || selectedOpen.item.source === 'suggestion')
+              selectedReview?.kind === 'blocking' &&
+              (selectedReview.item.source === 'entry' ||
+                selectedReview.item.source === 'suggestion')
             ) {
-              markActed(selectedOpen.item, 'denied')
+              markActed(selectedReview.item, 'denied')
             }
             deny.click()
           }
@@ -1267,30 +1357,32 @@ export default function OverviewPage() {
             void handleBatchRespond('allow')
             return
           }
-          if (selectedOpen?.kind === 'message') {
+          if (selectedReview?.kind === 'message') {
             event.preventDefault()
-            sendMessageAnswer(selectedOpen.item)
+            sendMessageAnswer(selectedReview.item)
             return
           }
-          if (selectedOpen?.kind === 'blocking') {
-            if (selectedOpen.item.source === 'task') {
-              event.preventDefault()
-              openTask(selectedOpen.item.task.id)
-              return
+          const primarySel =
+            '[data-ov-primary]:not(:disabled), .ui-prc__btn--primary:not(:disabled), .ui-apc__btn--primary:not(:disabled), .ui-xcc__action:not(:disabled), .ks-dec__btn--primary:not(:disabled)'
+          const entryId =
+            selectedReview?.kind === 'blocking' && selectedReview.item.source === 'entry'
+              ? selectedReview.item.entryId
+              : null
+          const primary =
+            detailRef.current?.querySelector<HTMLButtonElement>(primarySel) ??
+            (entryId
+              ? (queryProtectedEntryControl(entryId, primarySel) as HTMLButtonElement | null)
+              : null)
+          if (primary) {
+            event.preventDefault()
+            if (
+              selectedReview?.kind === 'blocking' &&
+              (selectedReview.item.source === 'entry' ||
+                selectedReview.item.source === 'suggestion')
+            ) {
+              markActed(selectedReview.item, 'allowed')
             }
-            const primary = detailRef.current?.querySelector<HTMLButtonElement>(
-              '.ui-prc__btn--primary:not(:disabled), .ui-apc__btn--primary:not(:disabled), .ui-xcc__action:not(:disabled), .ks-dec__btn--primary:not(:disabled)',
-            )
-            if (primary) {
-              event.preventDefault()
-              if (
-                selectedOpen.item.source === 'entry' ||
-                selectedOpen.item.source === 'suggestion'
-              ) {
-                markActed(selectedOpen.item, 'allowed')
-              }
-              primary.click()
-            }
+            primary.click()
           }
         }
       }
@@ -1299,17 +1391,19 @@ export default function OverviewPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
     tab,
-    selectedOpen,
-    selectedDone,
+    selectedReview,
     answeredHold,
     enlargedBlockingDecision,
     enlargedMessagePick,
     canEnlargeSelected,
+    drawerOpen,
     picking,
     selectedHasOptions,
     messageSentHold,
     handleUndo,
     setEnlargedKey,
+    toggleDrawer,
+    setDrawerOpen,
     visibleKeys,
     activeKey,
     selectRow,
@@ -1326,153 +1420,70 @@ export default function OverviewPage() {
     sendMessageAnswer,
   ])
 
-  // Build Task Panel subject & prior decided items for the selected item.
-  const taskSubject = useMemo<HomeTaskSubject | null>(() => {
-    if (picking) return null
-    if (selectedOpen) {
-      if (selectedOpen.kind === 'blocking') {
-        const req = selectedOpen.item
-        if (req.source === 'task') {
-          return {
-            sessionId: null,
-            taskId: req.task.id,
-            taskTitle: req.task.title,
-            projectPath: req.task.projectPath,
-            hostId: req.hostId,
-            selectedBlocking: true,
-            startedAt: req.task.createdAt,
-          }
-        }
+  // ---- Context Drawer subject & clickable body chips ----
+  const drawerSubject = useMemo<ContextDrawerSubject | null>(() => {
+    if (tab !== 'review' || picking || !selectedReview) return null
+    if (selectedReview.kind === 'blocking') {
+      const req = selectedReview.item
+      if (req.source === 'task') {
         return {
-          sessionId: req.sessionId,
-          taskId: req.summary.task?.taskId ?? null,
-          taskTitle: req.subtitleSession,
-          projectPath: req.projectPath,
+          sessionId: null,
+          taskId: req.task.id,
+          projectPath: req.task.projectPath,
           hostId: req.hostId,
-          selectedBlocking: true,
-          startedAt: req.summary.createdAt,
         }
       }
-      const msg = selectedOpen.item
       return {
-        sessionId: msg.sessionId,
-        taskId: msg.taskId ?? null,
-        taskTitle: msg.taskTitle,
-        projectPath: msg.projectPath ?? '',
-        hostId: selectedOpen.hostId,
-        selectedBlocking: false,
-        itemDone: false,
-        extraArtifacts: msg.artifacts,
-        startedAt: msg.createdAt,
+        sessionId: req.sessionId,
+        workSessionId:
+          req.source === 'entry' && req.entry.kind === 'bot_work_request'
+            ? req.entry.workSessionId
+            : null,
+        taskId: req.summary.task?.taskId ?? null,
+        projectPath: req.projectPath,
+        hostId: req.hostId,
+        entryId: req.source === 'entry' ? req.entryId : null,
       }
     }
-    if (selectedDone) {
-      if (selectedDone.kind === 'message') {
-        const msg = selectedDone.item
-        return {
-          sessionId: msg.sessionId,
-          taskId: msg.taskId ?? null,
-          taskTitle: msg.taskTitle,
-          projectPath: msg.projectPath ?? '',
-          hostId: selectedDone.hostId,
-          selectedBlocking: false,
-          itemDone: true,
-          extraArtifacts: msg.done?.artifacts ?? msg.artifacts,
-          startedAt: msg.createdAt,
-        }
-      }
-      const rec = selectedDone.item
+    if (selectedReview.kind === 'bot_delivery') {
+      const req = selectedReview.request
       return {
-        sessionId: rec.sessionId,
-        taskId: rec.taskId,
-        taskTitle: rec.taskTitle,
-        projectPath: rec.projectPath,
-        hostId: rec.hostId,
-        selectedBlocking: false,
-        itemDone: true,
-        startedAt: rec.askedAt,
+        sessionId: req.sessionId,
+        taskId: null,
+        projectPath: req.projectPath,
+        hostId: req.targetHostId ?? null,
+        delivery: req.delivery ?? null,
       }
     }
-    return null
-  }, [picking, selectedOpen, selectedDone])
-
-  const decidedForSubject = useMemo<DecidedTaskItem[]>(() => {
-    if (!taskSubject) return []
-    const out: DecidedTaskItem[] = []
-    for (const d of doneItems) {
-      if (d.key === activeKey) continue
-      const sameSession =
-        taskSubject.sessionId !== null &&
-        (d.kind === 'message'
-          ? d.item.sessionId === taskSubject.sessionId
-          : d.item.sessionId === taskSubject.sessionId)
-      const sameTask =
-        taskSubject.taskId !== null &&
-        (d.kind === 'message'
-          ? d.item.taskId === taskSubject.taskId
-          : d.item.taskId === taskSubject.taskId)
-      if (!sameSession && !sameTask) continue
-      if (d.kind === 'message') {
-        out.push({
-          key: d.key,
-          question: d.item.title,
-          label:
-            d.item.done?.label ??
-            defaultAgentInboxAnswerLabel(d.item, d.item.done?.answer ?? 'archive'),
-          at: d.at,
-        })
-      } else {
-        out.push({
-          key: d.key,
-          question: d.item.title,
-          label: d.item.answerLabel,
-          at: d.at,
-        })
-      }
+    const msg = selectedReview.item
+    return {
+      sessionId: msg.sessionId,
+      taskId: msg.taskId ?? null,
+      projectPath: msg.projectPath ?? '',
+      hostId: selectedReview.hostId,
+      extraArtifacts: msg.artifacts,
     }
-    return out
-  }, [taskSubject, doneItems, activeKey])
+  }, [tab, picking, selectedReview])
 
-  // Render Agent mark / Bot avatar / Task ring for a row or header.
-  const renderMark = useCallback(
-    (opts: {
-      size: number
-      agentId?: InboxEntryItem['agentId'] | null
-      agentHostId?: string | null
-      botId?: string | null
-      task?: Extract<InboxRequestItem, { source: 'task' }>['task']
-    }): ReactNode => {
-      if (opts.task) {
-        return <TaskRing task={opts.task} size={opts.size} />
-      }
-      if (opts.botId) {
-        const bot = botsById[opts.botId]
-        if (bot) {
-          return (
-            <BotAvatar
-              avatar={bot.avatar}
-              name={bot.name}
-              botId={bot.id}
-              size={opts.size >= 18 ? 20 : 16}
-              surface="sidebar"
-            />
-          )
-        }
-      }
-      if (opts.agentId) {
-        return <AgentMark agent={opts.agentId} size={opts.size} hostId={opts.agentHostId ?? null} />
-      }
-      return <Icon icon={Layers01Icon} size={opts.size} />
+  const contextChipsData = useReviewContextChips(drawerSubject)
+
+  const handleOpenDrawerTab = useCallback(
+    (nextTab: ContextDrawerTab, artifactId?: string) => {
+      openDrawer(nextTab, artifactId ?? null)
     },
-    [botsById],
+    [openDrawer],
   )
 
-  const loading = !sessionsLoaded && !agentInboxLoaded
-  const showList = !narrow || narrowView === 'list'
-  const showDetail = !narrow || narrowView === 'detail'
-  const totalOpenCount = openItems.length
+  const contextChipsNode = drawerSubject ? (
+    <ReviewContextChips
+      chips={contextChipsData}
+      onOpenDiff={() => handleOpenDrawerTab('diff')}
+      onOpenArtifact={(id) => handleOpenDrawerTab('artifact', id)}
+      onOpenThread={() => handleOpenDrawerTab('thread')}
+    />
+  ) : null
 
-  // Live session activity for blocking 1.2s Undo hold.
+  // ---- Live session activity for blocking 1.2s Undo hold ----
   const holdFirstSessionId = answeredHold?.sessionIds[0] ?? null
   const holdReplica = useThreadsStore((s) =>
     holdFirstSessionId ? s.replicas[holdFirstSessionId] : undefined,
@@ -1488,865 +1499,1272 @@ export default function OverviewPage() {
         : null
   const holdNextItem = useMemo(() => {
     if (!answeredHold?.nextKey) return null
-    const found = openItems.find((i) => i.key === answeredHold.nextKey)
+    const found = flatVisibleQueue.find((i) => i.key === answeredHold.nextKey)
     if (!found) return null
     return {
-      title: found.kind === 'blocking' ? found.item.title : found.item.title,
+      title:
+        found.kind === 'bot_delivery'
+          ? found.request.delivery?.summary || found.request.title
+          : found.item.title,
     }
-  }, [answeredHold, openItems])
+  }, [answeredHold, flatVisibleQueue])
+
+  // ---- Host filter dropdown choices (multi-host desktop only) ----
+  const hostMenuItems = useMemo<MenuItem[]>(() => {
+    if (!namesHosts || isWeb) return []
+    const current = effectiveHostFilter ?? ALL_HOSTS_MENU
+    return [
+      {
+        label: t('workbench.topbar.allComputers'),
+        checked: current === ALL_HOSTS_MENU,
+        onSelect: () => setHostFilter(null),
+      },
+      {
+        label: hostName(null),
+        checked: current === THIS_COMPUTER,
+        divider: true,
+        onSelect: () => setHostFilter(THIS_COMPUTER),
+      },
+      ...remotes.map((remote) => ({
+        label: remote.name,
+        checked: current === remote.id,
+        description: isAway(remote.connection) ? t('idle') : undefined,
+        onSelect: () => setHostFilter(remote.id),
+      })),
+    ]
+  }, [namesHosts, effectiveHostFilter, remotes, hostName, setHostFilter, t])
+
+  const hostFilterLabel =
+    effectiveHostFilter === null
+      ? t('workbench.topbar.allComputers')
+      : effectiveHostFilter === THIS_COMPUTER
+        ? hostName(null)
+        : hostName(effectiveHostFilter)
+
+  // ---- TopBar SegmentedControl options ----
+  const topSegments = useMemo(
+    () => [
+      {
+        value: 'review' as const,
+        label: (
+          <span className="k-ov-seg-label">
+            <span>{t('workbench.tabs.review')}</span>
+            {allGrouped.counts.blocking > 0 ? (
+              <span className="k-ov-seg-count k-ov-seg-count--blocking k-ov-num">
+                {allGrouped.counts.blocking}
+              </span>
+            ) : allGrouped.counts.total > 0 ? (
+              <span className="k-ov-seg-count k-ov-seg-count--muted k-ov-num">
+                {allGrouped.counts.total}
+              </span>
+            ) : null}
+          </span>
+        ),
+      },
+      {
+        value: 'panorama' as const,
+        label: (
+          <span className="k-ov-seg-label">
+            <span>{t('workbench.tabs.panorama')}</span>
+            {liveJobs.length > 0 && (
+              <span className="k-ov-seg-count k-ov-seg-count--muted k-ov-num">
+                {t('workbench.tabs.runningCount', { count: liveJobs.length })}
+              </span>
+            )}
+          </span>
+        ),
+      },
+      {
+        value: 'done' as const,
+        label: (
+          <span className="k-ov-seg-label">
+            <span>{t('workbench.tabs.done')}</span>
+            {doneItems.length > 0 && (
+              <span className="k-ov-seg-count k-ov-seg-count--muted k-ov-num">
+                {doneItems.length}
+              </span>
+            )}
+          </span>
+        ),
+      },
+    ],
+    [allGrouped.counts.blocking, allGrouped.counts.total, liveJobs.length, doneItems.length, t],
+  )
+
+  const showList = !narrow || narrowView === 'list'
+  const showDetail = !narrow || narrowView === 'detail'
+  const canToggleContext =
+    tab === 'review' && !picking && Boolean(selectedReview) && !answeredHold && !messageSentHold
+
+  // Build selected review item's top source header + semantic title block.
+  const renderSelectedHeader = (entry: UnifiedReviewItem): ReactNode => {
+    if (entry.kind === 'blocking') {
+      const req = entry.item
+      const tag = blockingTagOf(req)
+      const isTask = req.source === 'task'
+      const summary = isTask ? null : req.summary
+      const branch = summary?.branch ?? null
+      const remoteHost =
+        (namesHosts && effectiveHostFilter === null) || req.hostId !== null
+          ? hostName(req.hostId)
+          : null
+      const botId = summary?.bot?.botId ?? null
+      const bot = botId ? botsById[botId] : undefined
+      return (
+        <>
+          <SourceBar
+            mark={
+              isTask ? (
+                <HomeMark size={16} task={req.task} />
+              ) : (
+                <HomeMark
+                  size={14}
+                  agentId={req.agentId}
+                  agentHostId={req.agentHostId}
+                  botId={botId}
+                />
+              )
+            }
+            agentLabel={
+              isTask
+                ? req.task.workflowName
+                : bot
+                  ? bot.name
+                  : agentName(req.agentId, req.agentHostId)
+            }
+            sessionTitle={req.subtitleSession}
+            branch={branch}
+            hostLabel={remoteHost}
+            timeText={longAgo(req.askedAt, now)}
+            openLabel={isTask ? t('workbench.stage.openTask') : t('workbench.stage.openSession')}
+            onOpen={openSelectedOrigin}
+          />
+          <div className="k-ov-detail-kicker">
+            <span className="k-ov-pill" data-tone={tag.tone}>
+              {tag.label}
+            </span>
+          </div>
+          <h2
+            ref={headRef}
+            className="k-ov-detail-title"
+            data-mono={req.monoTitle || undefined}
+            tabIndex={-1}
+            dir="auto"
+          >
+            {req.title}
+          </h2>
+        </>
+      )
+    }
+
+    if (entry.kind === 'bot_delivery') {
+      const req = entry.request
+      const bot = botsById[req.botId]
+      const remoteHost =
+        (namesHosts && effectiveHostFilter === null) || req.targetHostId !== null
+          ? hostName(req.targetHostId ?? null)
+          : null
+      return (
+        <>
+          <SourceBar
+            mark={
+              <HomeMark
+                size={16}
+                agentId={req.agentId}
+                agentHostId={req.targetHostId ?? null}
+                botId={req.botId}
+              />
+            }
+            agentLabel={bot?.name ?? t('source.bot')}
+            sessionTitle={req.projectName}
+            branch={req.branch}
+            hostLabel={remoteHost}
+            timeText={longAgo(entry.askedAt, now)}
+            openLabel={
+              req.sessionId ? t('workbench.stage.openSession') : t('workbench.stage.openBot')
+            }
+            onOpen={openSelectedOrigin}
+          />
+          <div className="k-ov-detail-kicker">
+            <span className="k-ov-pill" data-tone="primary">
+              {t('workbench.stage.botDeliveryTag')}
+            </span>
+          </div>
+          <h2 ref={headRef} className="k-ov-detail-title" tabIndex={-1} dir="auto">
+            {req.title}
+          </h2>
+        </>
+      )
+    }
+
+    const msg = entry.item
+    const tag = messageTagOf(msg)
+    const summary = sessionsById[msg.sessionId]
+    const botId = msg.botId ?? summary?.bot?.botId ?? null
+    const bot = botId ? botsById[botId] : undefined
+    const resolvedAgentId = msg.agentId ?? summary?.agentId ?? null
+    const remoteHost =
+      (namesHosts && effectiveHostFilter === null) || entry.hostId !== null
+        ? hostName(entry.hostId)
+        : null
+    return (
+      <>
+        <SourceBar
+          mark={
+            <HomeMark
+              size={14}
+              agentId={resolvedAgentId}
+              agentHostId={entry.hostId}
+              botId={botId}
+              sessionId={msg.sessionId}
+            />
+          }
+          agentLabel={
+            bot
+              ? bot.name
+              : msg.agentName || (resolvedAgentId ? agentName(resolvedAgentId, entry.hostId) : '')
+          }
+          sessionTitle={msg.taskTitle}
+          branch={summary?.branch ?? null}
+          hostLabel={remoteHost}
+          timeText={longAgo(msg.createdAt, now)}
+          openLabel={t('workbench.stage.openSession')}
+          onOpen={openSelectedOrigin}
+        />
+        <div className="k-ov-detail-kicker">
+          <span className="k-ov-pill" data-tone={tag.tone}>
+            {tag.label}
+          </span>
+        </div>
+        <h2 ref={headRef} className="k-ov-detail-title" tabIndex={-1} dir="auto">
+          {msg.title}
+        </h2>
+      </>
+    )
+  }
 
   return (
-    <div
-      ref={rootRef}
-      className="k-home"
-      data-narrow={narrow || undefined}
-      data-panel-open={(taskPanelVisible && !narrow) || undefined}
-    >
-      {/* ---------- Left Column: Open / Done List + Docked Running Now ---------- */}
-      {showList && (
-        <aside className="k-home-list" aria-label={t('title')}>
-          <header className="k-home-list__head app-region-drag">
-            <h1 className="k-home-list__title">
-              <span>{t('title')}</span>
-              {!loading && totalOpenCount > 0 && (
-                <span className="k-home-num k-home-list__count">{totalOpenCount}</span>
-              )}
-            </h1>
-            <div
-              className="k-home-seg app-region-no-drag"
-              role="tablist"
-              aria-label={t('home.tabsLabel')}
-            >
-              {(['open', 'done'] as const).map((nextTab) => (
-                <button
-                  key={nextTab}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === nextTab}
-                  onClick={() => {
-                    clearBlockingHold()
-                    clearMessageSentHold()
-                    setTab(nextTab)
-                  }}
-                >
-                  {t(`home.tabs.${nextTab}`)}
-                </button>
-              ))}
-            </div>
-          </header>
-
-          {loading ? (
-            <div className="k-home-rows k-home-rows--loading" aria-busy="true">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="k-home-row k-home-row--skel">
-                  <Skeleton className="size-5 rounded-full" />
-                  <div className="flex flex-1 flex-col gap-1.5">
-                    <Skeleton className="h-3.5 w-4/5" />
-                    <Skeleton className="h-3 w-3/5" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div ref={listRef} className="k-home-rows" role="listbox" aria-label={t('title')}>
-              {tab === 'open' ? (
-                <>
-                  {blockingList.length > 0 && (
-                    <section aria-label={t('home.groups.blocking')}>
-                      <div className="k-home-group" data-blocking="">
-                        <span className="k-home-group__label">
-                          {t('home.groups.blocking')}
-                          <span className="k-home-num">{blockingList.length}</span>
-                        </span>
-                        {safePermissions.length >= 2 && (
-                          <button
-                            type="button"
-                            className="k-home-group__action"
-                            onClick={selectAllSafe}
-                          >
-                            {pickedBatchItems.length === safePermissions.length
-                              ? t('inbox.batch.clearSelection')
-                              : t('home.batchSelectSafe')}
-                          </button>
-                        )}
-                      </div>
-                      {blockingList.map((item) => {
-                        const selected = !picking && item.key === activeKey
-                        const batchable = item.source === 'entry' && isBatchEligible(item)
-                        const checked = batchSet.has(item.key)
-                        const tag = blockingTagOf(item)
-                        const remoteHost =
-                          namesHosts || item.hostId !== null ? hostName(item.hostId) : null
-                        const botId =
-                          item.source !== 'task' ? (item.summary.bot?.botId ?? null) : null
-                        const sending = answeredHold?.key === item.key
-                        return (
-                          <div
-                            key={item.key}
-                            data-home-row-key={item.key}
-                            role="option"
-                            aria-selected={selected || checked}
-                            data-batchable={batchable || undefined}
-                            data-checked={checked || undefined}
-                            data-sending={sending || undefined}
-                            className="k-home-row"
-                            title={item.title}
-                            onClick={() => selectRow(item.key, 'open')}
-                          >
-                            {batchable ? (
-                              <span
-                                className="k-home-row__lead"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  toggleBatchKey(item.key)
-                                }}
-                              >
-                                <span className="k-home-row__glyph" data-agent="">
-                                  {sending ? (
-                                    <Icon icon={Tick02Icon} size={13} />
-                                  ) : (
-                                    renderMark({
-                                      size: 12,
-                                      agentId: item.agentId,
-                                      agentHostId: item.agentHostId,
-                                      botId,
-                                    })
-                                  )}
-                                </span>
-                                <span
-                                  role="checkbox"
-                                  aria-checked={checked}
-                                  aria-label={item.title}
-                                  className="k-home-row__check"
-                                  data-checked={checked || undefined}
-                                >
-                                  {checked && <Icon icon={Tick02Icon} size={11} stroke={2.6} />}
-                                </span>
-                              </span>
-                            ) : (
-                              <span
-                                className="k-home-row__glyph"
-                                data-agent={item.source !== 'task' && !sending ? '' : undefined}
-                                data-done={sending || undefined}
-                              >
-                                {sending ? (
-                                  <Icon icon={Tick02Icon} size={13} />
-                                ) : item.source === 'task' ? (
-                                  renderMark({ size: 16, task: item.task })
-                                ) : (
-                                  renderMark({
-                                    size: 12,
-                                    agentId: item.agentId,
-                                    agentHostId: item.agentHostId,
-                                    botId,
-                                  })
-                                )}
-                              </span>
-                            )}
-                            <span className="k-home-row__text">
-                              <span
-                                className="k-home-row__q"
-                                data-mono={item.monoTitle || undefined}
-                                dir="auto"
-                              >
-                                {item.title}
-                              </span>
-                              <span className="k-home-row__meta">
-                                <span className="k-home-row__tag" data-tone={tag.tone}>
-                                  {tag.label}
-                                </span>
-                                <i aria-hidden="true">·</i>
-                                <span className="k-home-row__task" dir="auto">
-                                  {item.subtitleSession}
-                                </span>
-                                {remoteHost && (
-                                  <>
-                                    <i aria-hidden="true">·</i>
-                                    <span className="k-home-row__host">{remoteHost}</span>
-                                  </>
-                                )}
-                                <i aria-hidden="true">·</i>
-                                <span className="k-home-num">{shortAgo(item.askedAt, now)}</span>
-                              </span>
-                            </span>
-                            <span
-                              className="k-home-dot"
-                              data-on={!sending || undefined}
-                              aria-hidden="true"
-                            />
-                          </div>
-                        )
-                      })}
-                    </section>
-                  )}
-
-                  {openMessages.length > 0 && (
-                    <section aria-label={t('home.groups.messages')}>
-                      <div className="k-home-group">
-                        <span className="k-home-group__label">
-                          {t('home.groups.messages')}
-                          <span className="k-home-num">{openMessages.length}</span>
-                        </span>
-                        {unreadMessageCount > 0 && (
-                          <button
-                            type="button"
-                            className="k-home-group__action"
-                            onClick={() => void useAgentInboxStore.getState().markAllRead()}
-                          >
-                            {t('home.markAllRead')}
-                          </button>
-                        )}
-                      </div>
-                      {openMessages.map((msg) => {
-                        const key = messageKey(msg.id)
-                        const selected = !picking && key === activeKey
-                        const tag = messageTagOf(msg)
-                        const msgHostId = agentInboxHosts[msg.id] ?? null
-                        const remoteHost =
-                          namesHosts || msgHostId !== null ? hostName(msgHostId) : null
-                        const sending = messageSentHold?.key === key
-                        const summary = sessionsById[msg.sessionId]
-                        const agentId = msg.agentId ?? summary?.agentId ?? null
-                        const botId = msg.botId ?? summary?.bot?.botId ?? null
-                        return (
-                          <div
-                            key={key}
-                            data-home-row-key={key}
-                            role="option"
-                            aria-selected={selected}
-                            data-sending={sending || undefined}
-                            className="k-home-row"
-                            title={msg.title}
-                            onClick={() => selectRow(key, 'open')}
-                          >
-                            <span
-                              className="k-home-row__glyph"
-                              data-agent={!sending ? '' : undefined}
-                              data-done={sending || undefined}
-                            >
-                              {sending ? (
-                                <Icon icon={Tick02Icon} size={13} />
-                              ) : (
-                                renderMark({
-                                  size: 12,
-                                  agentId,
-                                  agentHostId: msgHostId,
-                                  botId,
-                                })
-                              )}
-                            </span>
-                            <span className="k-home-row__text">
-                              <span className="k-home-row__q" dir="auto">
-                                {msg.title}
-                              </span>
-                              <span className="k-home-row__meta">
-                                <span className="k-home-row__tag" data-tone={tag.tone}>
-                                  {tag.label}
-                                </span>
-                                <i aria-hidden="true">·</i>
-                                <span className="k-home-row__task" dir="auto">
-                                  {msg.taskTitle}
-                                </span>
-                                {remoteHost && (
-                                  <>
-                                    <i aria-hidden="true">·</i>
-                                    <span className="k-home-row__host">{remoteHost}</span>
-                                  </>
-                                )}
-                                <i aria-hidden="true">·</i>
-                                <span className="k-home-num">{shortAgo(msg.createdAt, now)}</span>
-                              </span>
-                            </span>
-                            <span
-                              className="k-home-dot"
-                              data-on={(msg.unread && !sending) || undefined}
-                              aria-hidden="true"
-                            />
-                          </div>
-                        )
-                      })}
-                    </section>
-                  )}
-
-                  {openItems.length === 0 && (
-                    <p className="k-home-rows__empty">{t('home.listEmptyOpen')}</p>
-                  )}
-                </>
-              ) : doneItems.length > 0 ? (
-                doneItems.map((entry) => {
-                  const selected = entry.key === activeKey
-                  const title = entry.item.title
-                  const taskLabel = entry.item.taskTitle
-                  const chosenSummary =
-                    entry.kind === 'message'
-                      ? (entry.item.done?.label ??
-                        defaultAgentInboxAnswerLabel(
-                          entry.item,
-                          entry.item.done?.answer ?? 'archive',
-                        ))
-                      : entry.item.answerLabel
-                  return (
-                    <div
-                      key={entry.key}
-                      data-home-row-key={entry.key}
-                      role="option"
-                      aria-selected={selected}
-                      className="k-home-row"
-                      title={title}
-                      onClick={() => selectRow(entry.key, 'done')}
-                    >
-                      <span className="k-home-row__glyph" data-done="">
-                        <Icon icon={Tick02Icon} size={14} />
-                      </span>
-                      <span className="k-home-row__text">
-                        <span className="k-home-row__q" dir="auto">
-                          {title}
-                        </span>
-                        <span className="k-home-row__meta">
-                          <span className="k-home-row__task" dir="auto">
-                            {chosenSummary || taskLabel}
-                          </span>
-                          <i aria-hidden="true">·</i>
-                          <span className="k-home-num">{shortAgo(entry.at, now)}</span>
-                        </span>
-                      </span>
-                      <span className="k-home-dot" aria-hidden="true" />
-                    </div>
-                  )
-                })
-              ) : (
-                <p className="k-home-rows__empty">{t('home.listEmptyDone')}</p>
-              )}
-            </div>
-          )}
-
-          <div className="k-home-list__dock">
-            <RunningNow
-              tasks={runningNowTasks}
-              open={rnOpen}
-              onOpenChange={setRnOpen}
-              onOpen={handleOpenRunningTask}
-              onPause={(task) => void handlePauseRunningTask(task)}
-              onResume={(task) => void handleResumeRunningTask(task)}
-              onOpenAll={() => toggleSidebarActivity()}
-              labels={{
-                title: t('home.runningNow.title'),
-                running: t('home.runningNow.running'),
-                needsYou: t('home.runningNow.needsYou'),
-                needsYouOne: t('home.runningNow.needsYouOne'),
-                needsYouBadge: t('home.runningNow.needsYouBadge'),
-                paused: t('home.runningNow.paused'),
-                pausedCount: t('home.runningNow.pausedCount'),
-                done: t('home.runningNow.done'),
-                pause: t('home.runningNow.pause'),
-                resume: t('home.runningNow.resume'),
-                open: t('home.runningNow.open'),
-                openAll: t('home.runningNow.openAll'),
-                empty: t('home.runningNow.empty'),
-                idle: t('home.runningNow.idle'),
-              }}
-            />
-          </div>
-        </aside>
-      )}
-
-      {/* ---------- Middle Column: Centered Reading & Response ---------- */}
-      {showDetail && (
-        <section ref={detailRef} className="k-home-detail" aria-label={t('title')}>
-          <div className="k-home-detail__bar app-region-drag">
-            {narrow && (
-              <button
-                type="button"
-                className="k-home-btn k-home-btn--quiet app-region-no-drag"
-                onClick={() => setNarrowView('list')}
-              >
-                <Icon icon={ArrowLeft01Icon} size={15} />
-                <span>{t('title')}</span>
-              </button>
-            )}
-            <span className="k-home-detail__bar-gap" />
-            {!narrow && !taskPanelVisible && (
-              <button
-                type="button"
-                className="k-home-panel__fold app-region-no-drag"
-                title={t('home.task.showPanel')}
-                aria-label={t('home.task.showPanel')}
-                onClick={handleToggleTaskPanel}
-              >
-                <Icon icon={SidebarRightIcon} size={15} />
-              </button>
-            )}
-          </div>
-
-          {enlargedBlockingDecision ? (
-            <div
-              className="k-home-enlarged-wrap"
-              onClickCapture={(event) => {
-                const btn = (event.target as HTMLElement | null)?.closest('button')
-                if (btn?.closest('.ks-dec__actions')) {
-                  markActed(enlargedBlockingDecision.item)
-                }
-              }}
-              onKeyDownCapture={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                  markActed(enlargedBlockingDecision.item)
-                }
-              }}
-            >
-              <DecisionFullCard
-                sessionId={enlargedBlockingDecision.item.sessionId}
-                entry={enlargedBlockingDecision.entry}
-                agentName={enlargedBlockingDecision.agentDisplay}
-                enlarged
-                onCloseEnlarge={() => setEnlargedKey(null)}
-                backLabel={t('title')}
-              />
-            </div>
-          ) : enlargedMessagePick ? (
-            <div className="k-home-enlarged-wrap">
-              <HomeEnlargedPick
-                item={enlargedMessagePick}
-                value={draftFor(enlargedMessagePick).option}
-                busy={msgBusyId === enlargedMessagePick.id}
-                onPick={(id) => updateDraft(enlargedMessagePick, { option: id })}
-                onSend={() => sendMessageAnswer(enlargedMessagePick)}
-                onClose={() => setEnlargedKey(null)}
-              />
-            </div>
-          ) : loading ? (
-            <div className="k-home-col" aria-busy="true">
-              <Skeleton className="h-3.5 w-48" />
-              <Skeleton className="mt-3 h-7 w-3/4" />
-              <Skeleton className="mt-3 h-12 w-full" />
-              <Skeleton className="mt-6 h-36 w-full" />
-            </div>
-          ) : picking ? (
-            <HomeBatchDetail
-              picked={pickedBatchItems}
-              allBlocking={blockingList}
-              busy={batchBusy}
-              error={batchError}
-              onRemove={toggleBatchKey}
-              onClear={clearBatch}
-              onRespond={(decision) => void handleBatchRespond(decision)}
-            />
-          ) : answeredHold ? (
-            <article className="k-home-col">
-              {answeredHold.item && (
-                <>
-                  <DetailHeader
-                    mark={renderMark({
-                      size: 12,
-                      agentId: answeredHold.item.agentId,
-                      agentHostId: answeredHold.item.agentHostId,
-                      botId: answeredHold.item.summary.bot?.botId ?? null,
-                    })}
-                    agentLabel={agentName(answeredHold.item.agentId, answeredHold.item.agentHostId)}
-                    tag={blockingTagOf(answeredHold.item)}
-                    taskTitle={answeredHold.item.subtitleSession}
-                    hostLabel={
-                      namesHosts || answeredHold.item.hostId !== null
-                        ? hostName(answeredHold.item.hostId)
-                        : null
-                    }
-                    timeText={longAgo(answeredHold.item.askedAt, now)}
-                    onOpenSession={() => openRequestSession(answeredHold.item!)}
-                  />
-                  <h2 ref={headRef} className="k-home-q" tabIndex={-1} dir="auto">
-                    {answeredHold.item.title}
-                  </h2>
-                </>
-              )}
-              <HomeSentView
-                title={t('home.sentTitle')}
-                detail={
-                  answeredHold.batchCount !== undefined
-                    ? answeredHold.outcome.kind === 'denied'
-                      ? t('inbox.answered.batchDenied', { count: answeredHold.batchCount })
-                      : t('inbox.answered.batchAllowed', { count: answeredHold.batchCount })
-                    : answeredHold.outcome.kind === 'denied'
-                      ? t('inbox.answered.denied')
-                      : answeredHold.outcome.kind === 'allowed'
-                        ? t('inbox.answered.allowed')
-                        : t('inbox.answered.answered')
-                }
-                activity={holdActivity}
-                onUndo={() => void handleUndo()}
-                undoing={undoing}
-                nextPreview={holdNextItem}
-                onSkipWait={() => {
-                  const next = answeredHold.nextKey
-                  clearBlockingHold()
-                  if (next) setPicked('open', next)
-                }}
-              />
-            </article>
-          ) : messageSentHold ? (
-            <article className="k-home-col">
-              <DetailHeader
-                mark={renderMark({
-                  size: 12,
-                  agentId:
-                    messageSentHold.item.agentId ??
-                    sessionsById[messageSentHold.item.sessionId]?.agentId ??
-                    null,
-                  agentHostId: agentInboxHosts[messageSentHold.item.id] ?? null,
-                  botId: messageSentHold.item.botId ?? null,
-                })}
-                agentLabel={
-                  messageSentHold.item.agentName ||
-                  (messageSentHold.item.agentId
-                    ? agentName(
-                        messageSentHold.item.agentId,
-                        agentInboxHosts[messageSentHold.item.id] ?? null,
-                      )
-                    : '')
-                }
-                tag={messageTagOf(messageSentHold.item)}
-                taskTitle={messageSentHold.item.taskTitle}
-                hostLabel={
-                  namesHosts || (agentInboxHosts[messageSentHold.item.id] ?? null) !== null
-                    ? hostName(agentInboxHosts[messageSentHold.item.id] ?? null)
-                    : null
-                }
-                timeText={longAgo(messageSentHold.item.createdAt, now)}
-                onOpenSession={() => openMessageSession(messageSentHold.item)}
-              />
-              <h2 ref={headRef} className="k-home-q" tabIndex={-1} dir="auto">
-                {messageSentHold.item.title}
-              </h2>
-              <HomeSentView title={messageSentHold.title} detail={messageSentHold.detail} />
-            </article>
-          ) : selectedOpen ? (
-            selectedOpen.kind === 'blocking' ? (
-              <article key={selectedOpen.key} className="k-home-col">
-                <DetailHeader
-                  mark={
-                    selectedOpen.item.source === 'task'
-                      ? renderMark({ size: 16, task: selectedOpen.item.task })
-                      : renderMark({
-                          size: 12,
-                          agentId: selectedOpen.item.agentId,
-                          agentHostId: selectedOpen.item.agentHostId,
-                          botId: selectedOpen.item.summary.bot?.botId ?? null,
-                        })
-                  }
-                  agentLabel={
-                    selectedOpen.item.source === 'task'
-                      ? selectedOpen.item.task.workflowName
-                      : agentName(selectedOpen.item.agentId, selectedOpen.item.agentHostId)
-                  }
-                  tag={blockingTagOf(selectedOpen.item)}
-                  taskTitle={selectedOpen.item.subtitleSession}
-                  hostLabel={
-                    namesHosts || selectedOpen.item.hostId !== null
-                      ? hostName(selectedOpen.item.hostId)
-                      : null
-                  }
-                  timeText={longAgo(selectedOpen.item.askedAt, now)}
-                  openLabel={
-                    selectedOpen.item.source === 'task'
-                      ? t('detail.openTask')
-                      : t('detail.openSession')
-                  }
-                  onOpenSession={openSelectedOrigin}
-                />
-                <h2
-                  ref={headRef}
-                  className="k-home-q"
-                  data-mono={selectedOpen.item.monoTitle || undefined}
-                  tabIndex={-1}
-                  dir="auto"
-                >
-                  {selectedOpen.item.title}
-                </h2>
-                {selectedOpen.item.source === 'entry' ? (
-                  <HomeBlockingEntryBody
-                    item={selectedOpen.item}
-                    replyRef={replyRef}
-                    onMarkActed={(hint) => markActed(selectedOpen.item as InboxEntryItem, hint)}
-                    onLater={() => void handleLaterSelected()}
-                    onEnlarge={
-                      selectedOpen.item.entry.kind === 'decision'
-                        ? () => setEnlargedKey(selectedOpen.key)
-                        : undefined
-                    }
-                  />
-                ) : selectedOpen.item.source === 'suggestion' ? (
-                  <HomeBlockingSuggestionBody
-                    item={selectedOpen.item}
-                    onMarkActed={(hint) =>
-                      markActed(selectedOpen.item as InboxSuggestionItem, hint)
-                    }
-                    onLater={() => void handleLaterSelected()}
-                  />
-                ) : selectedOpen.item.source === 'task' ? (
-                  <HomeBlockingTaskBody
-                    item={selectedOpen.item}
-                    onLater={() => void handleLaterSelected()}
-                  />
-                ) : (
-                  <div className="k-home-card-skeleton" aria-busy="true">
-                    <Skeleton className="h-4 w-48" />
-                    <Skeleton className="h-24 w-full" />
-                  </div>
-                )}
-              </article>
-            ) : (
-              <article key={selectedOpen.key} className="k-home-col">
-                <DetailHeader
-                  mark={renderMark({
-                    size: 12,
-                    agentId:
-                      selectedOpen.item.agentId ??
-                      sessionsById[selectedOpen.item.sessionId]?.agentId ??
-                      null,
-                    agentHostId: selectedOpen.hostId,
-                    botId:
-                      selectedOpen.item.botId ??
-                      sessionsById[selectedOpen.item.sessionId]?.bot?.botId ??
-                      null,
-                  })}
-                  agentLabel={
-                    selectedOpen.item.agentName ||
-                    (selectedOpen.item.agentId
-                      ? agentName(selectedOpen.item.agentId, selectedOpen.hostId)
-                      : sessionsById[selectedOpen.item.sessionId]?.agentId
-                        ? agentName(
-                            sessionsById[selectedOpen.item.sessionId]!.agentId,
-                            selectedOpen.hostId,
-                          )
-                        : '')
-                  }
-                  tag={messageTagOf(selectedOpen.item)}
-                  taskTitle={selectedOpen.item.taskTitle}
-                  hostLabel={
-                    namesHosts || selectedOpen.hostId !== null
-                      ? hostName(selectedOpen.hostId)
-                      : null
-                  }
-                  timeText={longAgo(selectedOpen.item.createdAt, now)}
-                  onOpenSession={openSelectedOrigin}
-                />
-                <h2 ref={headRef} className="k-home-q" tabIndex={-1} dir="auto">
-                  {selectedOpen.item.title}
-                </h2>
-                <HomeAgentMessageBody
-                  item={selectedOpen.item}
-                  draft={draftFor(selectedOpen.item)}
-                  busy={msgBusyId === selectedOpen.item.id}
-                  replyRef={replyRef}
-                  onDraftChange={(patch) => updateDraft(selectedOpen.item, patch)}
-                  onSend={() => sendMessageAnswer(selectedOpen.item)}
-                  onDecline={() => void finishMessageAction(selectedOpen.item, 'decline')}
-                  onArchive={() => void finishMessageAction(selectedOpen.item, 'archive')}
-                  onLater={() => void handleLaterSelected()}
-                  onOpenArtifact={(art) =>
-                    handleOpenArtifactTab(art, selectedOpen.item.projectPath ?? null)
-                  }
-                  onEnlarge={
-                    selectedOpen.item.options?.some((o) => Boolean(o.preview))
-                      ? () => setEnlargedKey(selectedOpen.key)
-                      : undefined
-                  }
-                />
-              </article>
-            )
-          ) : selectedDone ? (
-            <article key={selectedDone.key} className="k-home-col">
-              {selectedDone.kind === 'message' ? (
-                <>
-                  <DetailHeader
-                    mark={renderMark({
-                      size: 12,
-                      agentId:
-                        selectedDone.item.agentId ??
-                        sessionsById[selectedDone.item.sessionId]?.agentId ??
-                        null,
-                      agentHostId: selectedDone.hostId,
-                      botId: selectedDone.item.botId ?? null,
-                    })}
-                    agentLabel={
-                      selectedDone.item.agentName ||
-                      (selectedDone.item.agentId
-                        ? agentName(selectedDone.item.agentId, selectedDone.hostId)
-                        : '')
-                    }
-                    taskTitle={selectedDone.item.taskTitle}
-                    hostLabel={
-                      namesHosts || selectedDone.hostId !== null
-                        ? hostName(selectedDone.hostId)
-                        : null
-                    }
-                    timeText={t('home.tabs.done')}
-                    done
-                    onOpenSession={openSelectedOrigin}
-                  />
-                  <h2 ref={headRef} className="k-home-q" tabIndex={-1} dir="auto">
-                    {selectedDone.item.title}
-                  </h2>
-                  <HomeDoneMessageView
-                    item={selectedDone.item}
-                    busy={msgBusyId === selectedDone.item.id}
-                    onReopen={() => void handleReopenMessage(selectedDone.item)}
-                    onOpenArtifact={(art) =>
-                      handleOpenArtifactTab(art, selectedDone.item.projectPath ?? null)
-                    }
-                  />
-                </>
-              ) : (
-                <>
-                  <DetailHeader
-                    mark={renderMark({
-                      size: 12,
-                      agentId: selectedDone.item.agentId,
-                      agentHostId: selectedDone.item.agentHostId,
-                      botId: selectedDone.item.botId,
-                    })}
-                    agentLabel={
-                      selectedDone.item.agentId
-                        ? agentName(selectedDone.item.agentId, selectedDone.item.agentHostId)
-                        : ''
-                    }
-                    taskTitle={selectedDone.item.taskTitle}
-                    hostLabel={
-                      namesHosts || selectedDone.item.hostId !== null
-                        ? hostName(selectedDone.item.hostId)
-                        : null
-                    }
-                    timeText={t('home.tabs.done')}
-                    done
-                    onOpenSession={openSelectedOrigin}
-                  />
-                  <h2 ref={headRef} className="k-home-q" tabIndex={-1} dir="auto">
-                    {selectedDone.item.title}
-                  </h2>
-                  <HomeDoneBlockingView item={selectedDone.item} />
-                </>
-              )}
-            </article>
-          ) : tab === 'open' ? (
-            <div className="k-home-center">
-              <div className="k-home-caught">
-                <svg
-                  className="k-home-sent__mark k-home-caught__mark"
-                  viewBox="0 0 24 24"
-                  width="36"
-                  height="36"
-                  aria-hidden="true"
-                >
-                  <circle className="k-home-sent__ring" cx="12" cy="12" r="10.25" />
-                  <path className="k-home-sent__tick" d="m7.6 12.3 3 3 5.8-6.2" pathLength={1} />
-                </svg>
-                <h2 ref={headRef} className="k-home-caught__title" tabIndex={-1}>
-                  {t('home.caughtUp')}
-                </h2>
-                <p className="k-home-caught__text">
-                  {backgroundRunningCount > 0
-                    ? t('home.caughtUpRunning', { count: backgroundRunningCount })
-                    : t('home.caughtUpQuiet')}
-                </p>
-                {runningNowTasks.length > 0 && (
-                  <button type="button" className="k-home-btn" onClick={() => setRnOpen(true)}>
-                    <Icon icon={CheckmarkCircle02Icon} size={15} />
-                    <span>{t('home.viewRunningNow')}</span>
+    <div ref={rootRef} className="k-ov" data-narrow={narrow || undefined}>
+      {/* ---------- 1. Unified 44px 3-Column Native TopBar ---------- */}
+      <header
+        data-kettu-region="topbar"
+        className="k-ov-topbar app-region-drag"
+        data-cornered={cornered || undefined}
+      >
+        <div className="k-ov-topbar__left">
+          {cornered && <CornerControlsSpace />}
+          <h1 className="k-ov-topbar__title">{t('title')}</h1>
+          {namesHosts && !isWeb && hostMenuItems.length > 0 && (
+            <div className="app-region-no-drag">
+              <Dropdown
+                align="start"
+                items={hostMenuItems}
+                trigger={({ open, toggle }) => (
+                  <button
+                    type="button"
+                    className="k-ov-host-btn"
+                    aria-label={`${t('workbench.topbar.computerFilter')}: ${hostFilterLabel}`}
+                    aria-expanded={open}
+                    aria-haspopup="menu"
+                    onClick={toggle}
+                  >
+                    <Icon icon={ComputerIcon} size={13} />
+                    <span className="truncate">{hostFilterLabel}</span>
+                    <Icon icon={ArrowDown01Icon} size={12} />
                   </button>
                 )}
-              </div>
-            </div>
-          ) : (
-            <div className="k-home-center">
-              <EmptyState bare title={t('home.emptyDoneTitle')} text={t('home.emptyDoneText')} />
+              />
             </div>
           )}
-        </section>
-      )}
+        </div>
 
-      {/* ---------- Right Column: Task Panel (auto-folds < 1400px) ---------- */}
-      {!narrow && taskPanelVisible && (
-        <HomeTaskPanel
-          subject={taskSubject}
-          loading={loading}
-          taskTabOpen={taskTabOpen}
-          openArtifactTabs={openArtifactTabs}
-          activeTabId={activePanelTabId}
-          decidedItems={decidedForSubject}
-          onSelectTab={setActivePanelTabId}
-          onCloseTab={handleClosePanelTab}
-          onFoldPanel={handleToggleTaskPanel}
-          onOpenArtifactTab={handleOpenArtifactTab}
-          onOpenDone={(key) => {
-            setTab('done')
-            setPicked('done', key)
-          }}
-        />
-      )}
+        <div className="k-ov-topbar__center app-region-no-drag">
+          <SegmentedControl<OverviewTab>
+            aria-label={t('workbench.tabsLabel')}
+            value={tab}
+            segments={topSegments}
+            onChange={(next) => {
+              clearBlockingHold()
+              clearMessageSentHold()
+              setTab(next, true)
+            }}
+          />
+        </div>
+
+        <div className="k-ov-topbar__right app-region-no-drag">
+          {tab === 'review' && archivableReportsCount > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={archivingReports}
+              title={t('workbench.topbar.archiveReportsHint')}
+              onClick={() => void handleArchiveReports()}
+            >
+              <Icon icon={Archive01Icon} size={14} />
+              <span>{t('workbench.topbar.archiveReports')}</span>
+            </Button>
+          )}
+          {canToggleContext && (
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-pressed={drawerOpen}
+              aria-keyshortcuts="I"
+              title={`${t('workbench.topbar.contextHint')} (I)`}
+              onClick={toggleDrawer}
+            >
+              <Icon icon={SidebarRightIcon} size={14} />
+              <span>{t('workbench.topbar.context')}</span>
+            </Button>
+          )}
+          {tab === 'panorama' && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('workbench.topbar.refresh')}
+              title={t('workbench.topbar.refresh')}
+              onClick={handleRefreshPanorama}
+            >
+              <span
+                className={refresh.phase === 'turning' ? 'inline-flex animate-spin' : 'inline-flex'}
+                aria-hidden="true"
+              >
+                <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={15} />
+              </span>
+            </Button>
+          )}
+        </div>
+      </header>
+
+      {/* ---------- 2. On-Demand System Alert Strip (0px when healthy) ---------- */}
+      <OverviewAlertStrip hostFilter={effectiveHostFilter} />
+
+      {/* ---------- 3. Main View Stage ---------- */}
+      <div className="k-ov-body">
+        {tab === 'review' ? (
+          <div className="k-ov-desk">
+            {/* Left Review Queue (288px) */}
+            {showList && (
+              <aside
+                className="k-ov-queue"
+                data-has-batch={picking || undefined}
+                aria-label={t('workbench.tabs.review')}
+              >
+                {allReviewItems.length > 3 && (
+                  <div className="k-ov-queue-filters" role="tablist">
+                    {(['all', 'permission', 'plan', 'delivery', 'failure'] as const).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={queueFilter === key}
+                        className="k-ov-filter-pill"
+                        data-active={queueFilter === key || undefined}
+                        onClick={() => setQueueFilter(key)}
+                      >
+                        {t(`workbench.filters.${key}`)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {loading ? (
+                  <div className="k-ov-queue-scroll" aria-busy="true">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <div key={i} className="k-ov-q-row k-ov-q-row--skel">
+                        <Skeleton className="size-4 rounded-full" />
+                        <div className="flex flex-1 flex-col gap-1.5">
+                          <Skeleton className="h-3.5 w-4/5" />
+                          <Skeleton className="h-3 w-3/5" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div
+                    ref={listRef}
+                    className="k-ov-queue-scroll"
+                    role="listbox"
+                    aria-label={t('workbench.tabs.review')}
+                  >
+                    {visibleGrouped.blocking.length > 0 && (
+                      <section className="k-ov-q-group" aria-label={t('workbench.groups.blocking')}>
+                        <div className="k-ov-q-group__head">
+                          <span>{t('workbench.groups.blocking')}</span>
+                          <div className="k-ov-q-group__right">
+                            {safePermissions.length >= 2 && (
+                              <button
+                                type="button"
+                                className="k-ov-q-group__act"
+                                onClick={selectAllSafe}
+                              >
+                                {pickedBatchItems.length === safePermissions.length
+                                  ? t('inbox.batch.clearSelection')
+                                  : t('home.batchSelectSafe')}
+                              </button>
+                            )}
+                            <span className="k-ov-q-group__count k-ov-num">
+                              {visibleGrouped.blocking.length}
+                            </span>
+                          </div>
+                        </div>
+                        {visibleGrouped.blocking.map((entry) => {
+                          if (entry.kind !== 'blocking') return null
+                          const tag = blockingTagOf(entry.item)
+                          const remoteHost =
+                            namesHosts && effectiveHostFilter === null
+                              ? hostName(entry.hostId)
+                              : null
+                          const projectLabel =
+                            entry.item.source === 'task'
+                              ? basename(hostPath(entry.item.task.projectPath))
+                              : entry.item.summary.scratch
+                                ? ts('project.noProject')
+                                : basename(hostPath(entry.item.projectPath))
+                          return (
+                            <QueueBlockingRow
+                              key={entry.key}
+                              item={entry.item}
+                              selected={!picking && entry.key === activeKey}
+                              checked={batchSet.has(entry.key)}
+                              sending={answeredHold?.key === entry.key}
+                              tagLabel={tag.label}
+                              tagTone={tag.tone}
+                              projectLabel={projectLabel || entry.item.subtitleSession}
+                              remoteHost={remoteHost}
+                              now={now}
+                              onSelect={selectRow}
+                              onToggleBatch={toggleBatchKey}
+                            />
+                          )
+                        })}
+                      </section>
+                    )}
+
+                    {visibleGrouped.delivery.length > 0 && (
+                      <section className="k-ov-q-group" aria-label={t('workbench.groups.delivery')}>
+                        <div className="k-ov-q-group__head">
+                          <span>{t('workbench.groups.delivery')}</span>
+                          <span className="k-ov-q-group__count k-ov-num">
+                            {visibleGrouped.delivery.length}
+                          </span>
+                        </div>
+                        {visibleGrouped.delivery.map((entry) => {
+                          const remoteHost =
+                            namesHosts && effectiveHostFilter === null
+                              ? hostName(entry.hostId)
+                              : null
+                          if (entry.kind === 'bot_delivery') {
+                            return (
+                              <QueueBotDeliveryRow
+                                key={entry.key}
+                                rowKey={entry.key}
+                                request={entry.request}
+                                selected={!picking && entry.key === activeKey}
+                                remoteHost={remoteHost}
+                                now={now}
+                                onSelect={selectRow}
+                              />
+                            )
+                          }
+                          if (entry.kind !== 'message') return null
+                          const tag = messageTagOf(entry.item)
+                          return (
+                            <QueueMessageRow
+                              key={entry.key}
+                              rowKey={entry.key}
+                              msg={entry.item}
+                              msgHostId={entry.hostId}
+                              selected={!picking && entry.key === activeKey}
+                              sending={messageSentHold?.key === entry.key}
+                              tagLabel={tag.label}
+                              tagTone={tag.tone}
+                              remoteHost={remoteHost}
+                              now={now}
+                              onSelect={selectRow}
+                            />
+                          )
+                        })}
+                      </section>
+                    )}
+
+                    {visibleGrouped.failure.length > 0 && (
+                      <section className="k-ov-q-group" aria-label={t('workbench.groups.failure')}>
+                        <div className="k-ov-q-group__head">
+                          <span>{t('workbench.groups.failure')}</span>
+                          <span className="k-ov-q-group__count k-ov-num">
+                            {visibleGrouped.failure.length}
+                          </span>
+                        </div>
+                        {visibleGrouped.failure.map((entry) => {
+                          if (entry.kind !== 'message') return null
+                          const tag = messageTagOf(entry.item)
+                          const remoteHost =
+                            namesHosts && effectiveHostFilter === null
+                              ? hostName(entry.hostId)
+                              : null
+                          return (
+                            <QueueMessageRow
+                              key={entry.key}
+                              rowKey={entry.key}
+                              msg={entry.item}
+                              msgHostId={entry.hostId}
+                              selected={!picking && entry.key === activeKey}
+                              sending={messageSentHold?.key === entry.key}
+                              tagLabel={tag.label}
+                              tagTone={tag.tone}
+                              remoteHost={remoteHost}
+                              now={now}
+                              onSelect={selectRow}
+                            />
+                          )
+                        })}
+                      </section>
+                    )}
+
+                    {flatVisibleQueue.length === 0 && (
+                      <p className="k-ov-queue-empty">
+                        {allReviewItems.length > 0
+                          ? t('workbench.queue.emptyFiltered')
+                          : t('home.listEmptyOpen')}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {picking && (
+                  <div className="k-ov-queue-batch">
+                    <span>
+                      {t('workbench.queue.batchSelected', { count: pickedBatchItems.length })}
+                    </span>
+                    <Button variant="ghost" size="xs" onClick={clearBatch}>
+                      {t('inbox.batch.clearSelection')}
+                    </Button>
+                  </div>
+                )}
+
+                {/* Quiet 36px footer replacing the old bottom-left RunningNow popover */}
+                <button
+                  type="button"
+                  className="k-ov-queue-footer"
+                  onClick={() => setTab('panorama', true)}
+                >
+                  <span className="k-ov-queue-footer__left">
+                    {liveJobs.length > 0 && (
+                      <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
+                    )}
+                    <span>
+                      {liveJobs.length > 0
+                        ? t('workbench.queue.runningFooter', { count: liveJobs.length })
+                        : t('workbench.queue.quietFooter')}
+                    </span>
+                  </span>
+                  <Icon icon={ArrowRight01Icon} size={14} />
+                </button>
+              </aside>
+            )}
+
+            {/* Center 680px Single-Layer Reading Stage */}
+            {showDetail && (
+              <section
+                ref={detailRef}
+                className="k-ov-stage"
+                aria-label={t('workbench.tabs.review')}
+              >
+                {narrow && (
+                  <div className="k-ov-narrow-bar">
+                    <Button variant="ghost" size="xs" onClick={() => setNarrowView('list')}>
+                      <Icon icon={ArrowLeft01Icon} size={14} />
+                      <span>{t('workbench.queue.backToQueue')}</span>
+                    </Button>
+                  </div>
+                )}
+
+                {enlargedBlockingDecision ? (
+                  <div
+                    className="k-ov-enlarged-wrap"
+                    onClickCapture={(event) => {
+                      const btn = (event.target as HTMLElement | null)?.closest('button')
+                      if (btn?.closest('.ks-dec__actions')) {
+                        markActed(enlargedBlockingDecision.item)
+                      }
+                    }}
+                    onKeyDownCapture={(event) => {
+                      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                        markActed(enlargedBlockingDecision.item)
+                      }
+                    }}
+                  >
+                    <DecisionFullCard
+                      sessionId={enlargedBlockingDecision.item.sessionId}
+                      entry={enlargedBlockingDecision.entry}
+                      agentName={enlargedBlockingDecision.agentDisplay}
+                      enlarged
+                      onCloseEnlarge={() => setEnlargedKey(null)}
+                      backLabel={t('title')}
+                    />
+                  </div>
+                ) : enlargedMessagePick ? (
+                  <div className="k-ov-enlarged-wrap">
+                    <HomeEnlargedPick
+                      item={enlargedMessagePick}
+                      value={draftFor(enlargedMessagePick).option}
+                      busy={msgBusyId === enlargedMessagePick.id}
+                      onPick={(id) => updateDraft(enlargedMessagePick, { option: id })}
+                      onSend={() => sendMessageAnswer(enlargedMessagePick)}
+                      onClose={() => setEnlargedKey(null)}
+                    />
+                  </div>
+                ) : loading ? (
+                  <div className="k-ov-stage-scroll">
+                    <div className="k-ov-stage-inner" aria-busy="true">
+                      <Skeleton className="h-4 w-56" />
+                      <Skeleton className="mt-4 h-7 w-3/4" />
+                      <Skeleton className="mt-3 h-12 w-full" />
+                      <Skeleton className="mt-5 h-32 w-full" />
+                    </div>
+                  </div>
+                ) : picking ? (
+                  <HomeBatchDetail
+                    picked={pickedBatchItems}
+                    allBlocking={blockingList}
+                    busy={batchBusy}
+                    error={batchError}
+                    onRemove={toggleBatchKey}
+                    onClear={clearBatch}
+                    onRespond={(decision) => void handleBatchRespond(decision)}
+                  />
+                ) : answeredHold ? (
+                  <div className="k-ov-stage-scroll">
+                    <div className="k-ov-stage-inner">
+                      {answeredHold.item && (
+                        <>
+                          <SourceBar
+                            mark={
+                              <HomeMark
+                                size={14}
+                                agentId={answeredHold.item.agentId}
+                                agentHostId={answeredHold.item.agentHostId}
+                                botId={answeredHold.item.summary.bot?.botId ?? null}
+                              />
+                            }
+                            agentLabel={agentName(
+                              answeredHold.item.agentId,
+                              answeredHold.item.agentHostId,
+                            )}
+                            sessionTitle={answeredHold.item.subtitleSession}
+                            branch={answeredHold.item.summary.branch ?? null}
+                            hostLabel={
+                              (namesHosts && effectiveHostFilter === null) ||
+                              answeredHold.item.hostId !== null
+                                ? hostName(answeredHold.item.hostId)
+                                : null
+                            }
+                            timeText={longAgo(answeredHold.item.askedAt, now)}
+                            openLabel={t('workbench.stage.openSession')}
+                            onOpen={() => openRequestSession(answeredHold.item!)}
+                          />
+                          <h2 ref={headRef} className="k-ov-detail-title" tabIndex={-1} dir="auto">
+                            {answeredHold.item.title}
+                          </h2>
+                        </>
+                      )}
+                      <HomeSentView
+                        title={t('home.sentTitle')}
+                        detail={
+                          answeredHold.batchCount !== undefined
+                            ? answeredHold.outcome.kind === 'denied'
+                              ? t('inbox.answered.batchDenied', { count: answeredHold.batchCount })
+                              : t('inbox.answered.batchAllowed', { count: answeredHold.batchCount })
+                            : answeredHold.outcome.kind === 'denied'
+                              ? t('inbox.answered.denied')
+                              : answeredHold.outcome.kind === 'allowed'
+                                ? t('inbox.answered.allowed')
+                                : t('inbox.answered.answered')
+                        }
+                        activity={holdActivity}
+                        onUndo={() => void handleUndo()}
+                        undoing={undoing}
+                        nextPreview={holdNextItem}
+                        onSkipWait={() => {
+                          const next = answeredHold.nextKey
+                          clearBlockingHold()
+                          if (next) setPicked('review', next)
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : messageSentHold ? (
+                  <div className="k-ov-stage-scroll">
+                    <div className="k-ov-stage-inner">
+                      <SourceBar
+                        mark={
+                          <HomeMark
+                            size={14}
+                            agentId={messageSentHold.item.agentId}
+                            agentHostId={agentInboxHosts[messageSentHold.item.id] ?? null}
+                            botId={messageSentHold.item.botId ?? null}
+                            sessionId={messageSentHold.item.sessionId}
+                          />
+                        }
+                        agentLabel={
+                          messageSentHold.item.agentName ||
+                          (messageSentHold.item.agentId
+                            ? agentName(
+                                messageSentHold.item.agentId,
+                                agentInboxHosts[messageSentHold.item.id] ?? null,
+                              )
+                            : '')
+                        }
+                        sessionTitle={messageSentHold.item.taskTitle}
+                        branch={null}
+                        hostLabel={
+                          (namesHosts && effectiveHostFilter === null) ||
+                          (agentInboxHosts[messageSentHold.item.id] ?? null) !== null
+                            ? hostName(agentInboxHosts[messageSentHold.item.id] ?? null)
+                            : null
+                        }
+                        timeText={longAgo(messageSentHold.item.createdAt, now)}
+                        openLabel={t('workbench.stage.openSession')}
+                        onOpen={() => openMessageSession(messageSentHold.item)}
+                      />
+                      <h2 ref={headRef} className="k-ov-detail-title" tabIndex={-1} dir="auto">
+                        {messageSentHold.item.title}
+                      </h2>
+                      <HomeSentView title={messageSentHold.title} detail={messageSentHold.detail} />
+                    </div>
+                  </div>
+                ) : selectedReview ? (
+                  selectedReview.kind === 'blocking' ? (
+                    selectedReview.item.source === 'entry' ? (
+                      <HomeBlockingEntryBody
+                        key={selectedReview.key}
+                        item={selectedReview.item}
+                        header={renderSelectedHeader(selectedReview)}
+                        contextChips={contextChipsNode}
+                        replyRef={replyRef}
+                        onMarkActed={(hint, note) =>
+                          markActed(selectedReview.item as InboxEntryItem, hint, note)
+                        }
+                        onLater={() => void handleLaterSelected()}
+                        onEnlarge={
+                          selectedReview.item.entry.kind === 'decision'
+                            ? () => setEnlargedKey(selectedReview.key)
+                            : undefined
+                        }
+                      />
+                    ) : selectedReview.item.source === 'suggestion' ? (
+                      <HomeBlockingSuggestionBody
+                        key={selectedReview.key}
+                        item={selectedReview.item}
+                        header={renderSelectedHeader(selectedReview)}
+                        contextChips={contextChipsNode}
+                        onMarkActed={(hint) =>
+                          markActed(selectedReview.item as InboxSuggestionItem, hint)
+                        }
+                        onLater={() => void handleLaterSelected()}
+                      />
+                    ) : selectedReview.item.source === 'task' ? (
+                      <HomeBlockingTaskBody
+                        key={selectedReview.key}
+                        item={selectedReview.item}
+                        header={renderSelectedHeader(selectedReview)}
+                        contextChips={contextChipsNode}
+                        onLater={() => void handleLaterSelected()}
+                      />
+                    ) : (
+                      <div className="k-ov-stage-scroll">
+                        <div className="k-ov-stage-inner">
+                          {renderSelectedHeader(selectedReview)}
+                          <div className="k-ov-card-skeleton" aria-busy="true">
+                            <Skeleton className="h-4 w-48" />
+                            <Skeleton className="h-24 w-full" />
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  ) : selectedReview.kind === 'bot_delivery' ? (
+                    <NativeBotDeliveryDetail
+                      key={selectedReview.key}
+                      request={selectedReview.request}
+                      header={renderSelectedHeader(selectedReview)}
+                      contextChips={contextChipsNode}
+                      replyRef={replyRef}
+                      onLater={() => void handleLaterSelected()}
+                      onActed={(action, note) =>
+                        handleBotDeliveryActed(selectedReview.request, action, note)
+                      }
+                    />
+                  ) : (
+                    <HomeAgentMessageBody
+                      key={selectedReview.key}
+                      item={selectedReview.item}
+                      header={renderSelectedHeader(selectedReview)}
+                      contextChips={contextChipsNode}
+                      draft={draftFor(selectedReview.item)}
+                      busy={msgBusyId === selectedReview.item.id}
+                      replyRef={replyRef}
+                      onDraftChange={(patch) => updateDraft(selectedReview.item, patch)}
+                      onSend={() => sendMessageAnswer(selectedReview.item)}
+                      onDecline={() => void finishMessageAction(selectedReview.item, 'decline')}
+                      onArchive={() => void finishMessageAction(selectedReview.item, 'archive')}
+                      onLater={() => void handleLaterSelected()}
+                      onEnlarge={
+                        selectedReview.item.options?.some((o) => Boolean(o.preview))
+                          ? () => setEnlargedKey(selectedReview.key)
+                          : undefined
+                      }
+                    />
+                  )
+                ) : (
+                  <div className="k-ov-empty-center">
+                    <div className="k-ov-empty-center__icon" aria-hidden="true">
+                      <Icon icon={CheckmarkCircle02Icon} size={20} />
+                    </div>
+                    <h2 ref={headRef} className="k-ov-empty-center__title" tabIndex={-1}>
+                      {t('home.caughtUp')}
+                    </h2>
+                    <p className="k-ov-empty-center__desc">
+                      {liveJobs.length > 0
+                        ? t('home.caughtUpRunning', { count: liveJobs.length })
+                        : t('workbench.stage.caughtUpDesc')}
+                    </p>
+                    <Button variant="default" size="sm" onClick={() => setTab('panorama', true)}>
+                      <span>{t('workbench.stage.goToPanorama')}</span>
+                      <Icon icon={ArrowRight01Icon} size={14} />
+                    </Button>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* On-Demand Right Context Preview Drawer (380px, collapsed by default) */}
+            <ContextDrawer
+              open={drawerOpen && canToggleContext}
+              subject={drawerSubject}
+              activeTab={drawerTab}
+              selectedArtifactId={drawerArtifactId}
+              onSelectTab={setDrawerTab}
+              onSelectArtifact={(id) => openDrawer('artifact', id)}
+              onClose={() => setDrawerOpen(false)}
+            />
+          </div>
+        ) : tab === 'panorama' ? (
+          <PanoramaView
+            hostFilter={effectiveHostFilter}
+            loading={loading}
+            reviewCounts={allGrouped.counts}
+            liveJobs={liveJobs}
+            onGoToReview={() => setTab('review', true)}
+          />
+        ) : (
+          <ResolvedView
+            items={doneItems}
+            busyId={msgBusyId}
+            onReopenMessage={(item) => void handleReopenMessage(item)}
+            onOpenEntrySession={openHistoryEntrySession}
+          />
+        )}
+      </div>
     </div>
   )
 }
 
-function DetailHeader({
+/* ---------- Compact Unified Source Bar (Decision Stage Top Row) ---------- */
+
+function SourceBar({
   mark,
   agentLabel,
-  tag,
-  taskTitle,
+  sessionTitle,
+  branch,
   hostLabel,
   timeText,
-  done,
   openLabel,
-  onOpenSession,
+  onOpen,
 }: {
   mark: ReactNode
   agentLabel: string
-  tag?: { label: string; tone: HomeTagTone }
-  taskTitle: string
+  sessionTitle: string
+  branch: string | null
   hostLabel: string | null
   timeText: string
-  done?: boolean
-  openLabel?: string
-  onOpenSession: () => void
+  openLabel: string
+  onOpen: () => void
 }) {
-  const { t } = useTranslation('overview')
   return (
-    <div className="k-home-meta">
-      <span
-        className="k-home-meta__glyph"
-        data-agent={!done ? '' : undefined}
-        data-done={done || undefined}
-      >
-        {done ? <Icon icon={Tick02Icon} size={13} /> : mark}
-      </span>
-      {agentLabel && <span className="k-home-meta__agent">{agentLabel}</span>}
-      {tag && !done && (
-        <span className="k-home-badge" data-tone={tag.tone}>
-          {tag.label}
+    <div className="k-ov-source-bar">
+      <div className="k-ov-source-bar__meta">
+        <span className="k-ov-source-bar__agent">
+          {mark}
+          <span>{agentLabel}</span>
         </span>
-      )}
-      <span className="k-home-meta__text">
-        <span className="k-home-meta__task" dir="auto" title={taskTitle}>
-          {taskTitle}
-        </span>
-        {hostLabel && (
-          <Fragment>
-            <i aria-hidden="true">·</i>
-            <span className="k-home-meta__host" title={hostLabel}>
-              <Icon icon={ComputerIcon} size={11} />
-              <span>{hostLabel}</span>
+        {sessionTitle && (
+          <>
+            <span className="k-ov-source-bar__sep" aria-hidden="true">
+              ·
             </span>
-          </Fragment>
+            <span className="truncate" dir="auto" title={sessionTitle}>
+              {sessionTitle}
+            </span>
+          </>
         )}
-        <i aria-hidden="true">·</i>
-        <span>{timeText}</span>
-      </span>
-      <button
-        type="button"
-        className="k-home-open-btn"
-        aria-keyshortcuts="E"
-        onClick={onOpenSession}
-      >
-        <span>{openLabel ?? t('detail.openSession')}</span>
-        <Icon icon={ArrowUpRight01Icon} size={12} />
-      </button>
+        {branch && (
+          <span className="k-ov-branch-chip k-ov-mono" title={branch}>
+            <Icon icon={GitBranchIcon} size={11} />
+            <span className="truncate">{branch}</span>
+          </span>
+        )}
+        {hostLabel && (
+          <>
+            <span className="k-ov-source-bar__sep" aria-hidden="true">
+              ·
+            </span>
+            <span>{hostLabel}</span>
+          </>
+        )}
+        <span className="k-ov-source-bar__sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="k-ov-num">{timeText}</span>
+      </div>
+      <div className="k-ov-source-bar__actions">
+        <Button variant="ghost" size="xs" aria-keyshortcuts="E" onClick={onOpen}>
+          <span>{openLabel}</span>
+          <kbd className="k-ov-kbd">E</kbd>
+          <Icon icon={ArrowUpRight01Icon} size={12} />
+        </Button>
+      </div>
     </div>
   )
 }
+
+/* ---------- Agent / Bot / Workflow Mark ---------- */
+
+const HomeMark = memo(function HomeMark({
+  size,
+  agentId,
+  agentHostId = null,
+  botId,
+  sessionId,
+  fallbackBotFromSession = true,
+  task,
+}: {
+  size: number
+  agentId?: InboxEntryItem['agentId'] | null
+  agentHostId?: string | null
+  botId?: string | null
+  sessionId?: string | null
+  fallbackBotFromSession?: boolean
+  task?: Extract<InboxRequestItem, { source: 'task' }>['task']
+}) {
+  const fallbackAgentId = useSessionsStore((s) =>
+    !task && !agentId && sessionId ? (s.byId[sessionId]?.agentId ?? null) : null,
+  )
+  const fallbackBotId = useSessionsStore((s) =>
+    !task && fallbackBotFromSession && !botId && sessionId
+      ? (s.byId[sessionId]?.bot?.botId ?? null)
+      : null,
+  )
+  const resolvedAgentId = agentId ?? fallbackAgentId
+  const resolvedBotId = botId ?? fallbackBotId
+  const bot = useBotsStore((s) => (resolvedBotId ? s.byId[resolvedBotId] : undefined))
+
+  if (task) return <TaskRing task={task} size={size} />
+  if (bot) {
+    return (
+      <BotAvatar
+        avatar={bot.avatar}
+        name={bot.name}
+        botId={bot.id}
+        size={size >= 18 ? 20 : 16}
+        surface="sidebar"
+      />
+    )
+  }
+  if (resolvedAgentId) {
+    return <AgentMark agent={resolvedAgentId} size={size} hostId={agentHostId} />
+  }
+  return <Icon icon={Layers01Icon} size={size} />
+})
+
+/* ---------- Queue Rows (2-line compact, ZERO left colored stripe) ---------- */
+
+const QueueBlockingRow = memo(function QueueBlockingRow({
+  item,
+  selected,
+  checked,
+  sending,
+  tagLabel,
+  tagTone,
+  projectLabel,
+  remoteHost,
+  now,
+  onSelect,
+  onToggleBatch,
+}: {
+  item: InboxRequestItem
+  selected: boolean
+  checked: boolean
+  sending: boolean
+  tagLabel: string
+  tagTone: HomeTagTone
+  projectLabel: string
+  remoteHost: string | null
+  now: number
+  onSelect: (key: string) => void
+  onToggleBatch: (key: string) => void
+}) {
+  const batchable = item.source === 'entry' && isBatchEligible(item)
+  const botId = item.source !== 'task' ? (item.summary.bot?.botId ?? null) : null
+  const dotTone = tagTone === 'danger' ? 'danger' : 'waiting'
+
+  return (
+    <div
+      data-home-row-key={item.key}
+      role="option"
+      tabIndex={0}
+      aria-selected={selected || checked}
+      data-selected={selected || undefined}
+      data-batchable={batchable || undefined}
+      data-checked={checked || undefined}
+      data-sending={sending || undefined}
+      className="k-ov-q-row"
+      title={item.title}
+      onClick={() => onSelect(item.key)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onSelect(item.key)
+        }
+      }}
+    >
+      <span
+        className="k-ov-q-row__slot"
+        onClick={
+          batchable
+            ? (e) => {
+                e.stopPropagation()
+                onToggleBatch(item.key)
+              }
+            : undefined
+        }
+      >
+        <span className="k-ov-q-row__mark">
+          {sending ? (
+            <Icon icon={Tick02Icon} size={14} />
+          ) : item.source === 'task' ? (
+            <HomeMark size={16} task={item.task} />
+          ) : (
+            <HomeMark
+              size={14}
+              agentId={item.agentId}
+              agentHostId={item.agentHostId}
+              botId={botId}
+            />
+          )}
+        </span>
+        {batchable && (
+          <span
+            role="checkbox"
+            aria-checked={checked}
+            aria-label={item.title}
+            className="k-ov-q-row__check"
+            data-checked={checked || undefined}
+          >
+            {checked && <Icon icon={Tick02Icon} size={11} stroke={2.6} />}
+          </span>
+        )}
+      </span>
+
+      <div className="k-ov-q-row__content">
+        <div className="k-ov-q-row__top">
+          <span className="k-ov-q-row__title" data-mono={item.monoTitle || undefined} dir="auto">
+            {item.title}
+          </span>
+          <span className="k-ov-q-row__time k-ov-mono k-ov-num">{shortAgo(item.askedAt, now)}</span>
+        </div>
+        <div className="k-ov-q-row__sub">
+          <span className="k-ov-q-row__kind" data-danger={tagTone === 'danger' || undefined}>
+            <span className="k-ov-dot" data-tone={dotTone} aria-hidden="true" />
+            <span>{tagLabel}</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="truncate" dir="auto">
+            {projectLabel}
+          </span>
+          {remoteHost && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{remoteHost}</span>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+})
+
+const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
+  rowKey,
+  request,
+  selected,
+  remoteHost,
+  now,
+  onSelect,
+}: {
+  rowKey: string
+  request: BotRequest
+  selected: boolean
+  remoteHost: string | null
+  now: number
+  onSelect: (key: string) => void
+}) {
+  const { t } = useTranslation('overview')
+  const askedAt = request.delivery?.reportedAt ?? request.endedAt ?? request.updatedAt
+  const title = request.delivery?.summary || request.title
+
+  return (
+    <div
+      data-home-row-key={rowKey}
+      role="option"
+      tabIndex={0}
+      aria-selected={selected}
+      data-selected={selected || undefined}
+      className="k-ov-q-row"
+      title={title}
+      onClick={() => onSelect(rowKey)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onSelect(rowKey)
+        }
+      }}
+    >
+      <span className="k-ov-q-row__slot">
+        <span className="k-ov-q-row__mark">
+          <HomeMark
+            size={16}
+            agentId={request.agentId}
+            agentHostId={request.targetHostId ?? null}
+            botId={request.botId}
+          />
+        </span>
+      </span>
+
+      <div className="k-ov-q-row__content">
+        <div className="k-ov-q-row__top">
+          <span className="k-ov-q-row__title" dir="auto">
+            {title}
+          </span>
+          <span className="k-ov-q-row__time k-ov-mono k-ov-num">{shortAgo(askedAt, now)}</span>
+        </div>
+        <div className="k-ov-q-row__sub">
+          <span className="k-ov-q-row__kind">
+            <span className="k-ov-dot" data-tone="primary" aria-hidden="true" />
+            <span>{t('workbench.stage.botDeliveryTag')}</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="truncate" dir="auto">
+            {request.projectName}
+          </span>
+          {remoteHost && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{remoteHost}</span>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+})
+
+const QueueMessageRow = memo(function QueueMessageRow({
+  rowKey,
+  msg,
+  msgHostId,
+  selected,
+  sending,
+  tagLabel,
+  tagTone,
+  remoteHost,
+  now,
+  onSelect,
+}: {
+  rowKey: string
+  msg: AgentInboxItem
+  msgHostId: string | null
+  selected: boolean
+  sending: boolean
+  tagLabel: string
+  tagTone: HomeTagTone
+  remoteHost: string | null
+  now: number
+  onSelect: (key: string) => void
+}) {
+  const dotTone = tagTone === 'danger' ? 'danger' : msg.unread ? 'primary' : 'ok'
+  const projectLabel = msg.projectPath ? basename(hostPath(msg.projectPath)) : msg.taskTitle
+
+  return (
+    <div
+      data-home-row-key={rowKey}
+      role="option"
+      tabIndex={0}
+      aria-selected={selected}
+      data-selected={selected || undefined}
+      data-sending={sending || undefined}
+      className="k-ov-q-row"
+      title={msg.title}
+      onClick={() => onSelect(rowKey)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onSelect(rowKey)
+        }
+      }}
+    >
+      <span className="k-ov-q-row__slot">
+        <span className="k-ov-q-row__mark">
+          {sending ? (
+            <Icon icon={Tick02Icon} size={14} />
+          ) : (
+            <HomeMark
+              size={14}
+              agentId={msg.agentId}
+              agentHostId={msgHostId}
+              botId={msg.botId}
+              sessionId={msg.sessionId}
+            />
+          )}
+        </span>
+      </span>
+
+      <div className="k-ov-q-row__content">
+        <div className="k-ov-q-row__top">
+          <span className="k-ov-q-row__title" dir="auto">
+            {msg.title}
+          </span>
+          <span className="k-ov-q-row__time k-ov-mono k-ov-num">
+            {shortAgo(msg.createdAt, now)}
+          </span>
+        </div>
+        <div className="k-ov-q-row__sub">
+          <span className="k-ov-q-row__kind" data-danger={tagTone === 'danger' || undefined}>
+            <span className="k-ov-dot" data-tone={dotTone} aria-hidden="true" />
+            <span>{tagLabel}</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="truncate" dir="auto">
+            {projectLabel}
+          </span>
+          {remoteHost && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{remoteHost}</span>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+})

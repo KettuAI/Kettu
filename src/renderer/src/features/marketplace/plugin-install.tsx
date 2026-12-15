@@ -31,7 +31,9 @@ import type {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
+import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { SetButton } from '@renderer/features/settings/controls'
+import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -268,6 +270,24 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={Search01Icon}
         title={t('plugin.holds.actions', { count: actions.length })}
         note={`${names(actions.map((action) => ({ name: languageText(action.title, locale) })))} · ${t('plugin.holds.actionsNote')}`}
+      />,
+    )
+  }
+  if (contents.memoryBackend) {
+    const locale = currentLocale()
+    const mb = contents.memoryBackend
+    const title = languageText(mb.title, locale) || mb.id
+    const layers = formatMemoryLayerNames(
+      mb.layers,
+      (layer) => t(`plugin.memoryLayer.${layer}`),
+      locale,
+    )
+    lines.push(
+      <Line
+        key="memoryBackend"
+        icon={MEMORY_GLYPH}
+        title={t('plugin.holds.memoryBackend', { title })}
+        note={t('plugin.holds.memoryBackendNote', { layers })}
       />,
     )
   }

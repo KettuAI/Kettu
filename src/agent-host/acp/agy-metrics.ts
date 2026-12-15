@@ -7,24 +7,24 @@
 
 import os from 'node:os'
 import path from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, buildSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { addTurnCacheSample } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
+import { isAgyPlaceholderModel, resolveAgyModelName } from './agy-proto'
+import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {
-  decodeAgyGenMetadata,
-  decodeAgyStepMetadata,
-  isAgyPlaceholderModel,
-  matchAgyStepGenMetadata,
-  resolveAgyModelName,
-  type AgyProtoGenMetadata,
-} from './agy-proto'
-import { sqliteWalStatSignature, statSqliteWithWal, withAgySqliteReadOnly } from './agy-sqlite'
+  readAgyDbStepSupplementFromDb,
+  readAgyGenPlaceholderMap,
+  type AgyDbStepSupplement,
+} from './agy-sqlite-queries'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR, isSafeAgyAppDataDir } from './agy-store'
 import { fromAgy } from './agy-tools'
+import { runAgyWorkerRequest } from './agy-worker-client'
+
+export { readAgyGenPlaceholderMap }
 
 /** 仅允许合法的会话 ID 字符，避免构造 transcript 路径时发生路径穿越。 */
 const SESSION_ID = /^[A-Za-z0-9_-]+$/
@@ -212,174 +212,7 @@ export async function readLatestAgyStep(file: string): Promise<AgyStepUsage | nu
   return found
 }
 
-interface AgyDbStepSupplement {
-  thinking: number | null
-  ttftMs: number | null
-  streamingMs: number | null
-  model: string | null
-}
-
-/** 单个会话数据库 `gen_metadata` 占位符映射的增量缓存项。 */
-interface GenPlaceholderCacheEntry {
-  statSig: string
-  /** 已消费的最大 `gen_metadata.idx`（空表时为 -1）。 */
-  lastGenIdx: number
-  /** 已消费时的 `gen_metadata` 行数，用于辅助识别表重建、截断或低 idx 补插。 */
-  rowCount: number
-  placeholderMap: Map<string, string>
-  /** 已通过权威 `responseModel` 确认的占位符集合，保证增量合并与全量扫描语义完全一致。 */
-  authoritative: Set<string>
-}
-
-const GEN_PLACEHOLDER_CACHE_LIMIT = 64
-const genPlaceholderCache = new Map<string, GenPlaceholderCacheEntry>()
-
-function touchGenPlaceholderCache(
-  dbFile: string,
-  entry: GenPlaceholderCacheEntry,
-): GenPlaceholderCacheEntry {
-  genPlaceholderCache.delete(dbFile)
-  genPlaceholderCache.set(dbFile, entry)
-  while (genPlaceholderCache.size > GEN_PLACEHOLDER_CACHE_LIMIT) {
-    const oldest = genPlaceholderCache.keys().next().value
-    if (oldest === undefined) break
-    genPlaceholderCache.delete(oldest)
-  }
-  return entry
-}
-
-function mergeGenIntoPlaceholderMap(
-  gen: AgyProtoGenMetadata | null | undefined,
-  placeholderMap: Map<string, string>,
-  authoritative: Set<string>,
-): void {
-  if (!gen) return
-  const resolved = resolveAgyModelName({
-    responseModel: gen.responseModel,
-    model: gen.usage?.model ?? gen.model,
-    extraModelEnum: gen.extraMeta.model_enum,
-    displayName: gen.modelDisplayName,
-  })
-  if (!resolved || isAgyPlaceholderModel(resolved)) return
-  const hasResponseModel = Boolean(
-    gen.responseModel?.trim() && !isAgyPlaceholderModel(gen.responseModel),
-  )
-  for (const raw of [gen.extraMeta.model_enum, gen.model, gen.usage?.model]) {
-    if (!isAgyPlaceholderModel(raw)) continue
-    const key = raw!.trim().toUpperCase()
-    if (!placeholderMap.has(key) || (hasResponseModel && !authoritative.has(key))) {
-      placeholderMap.set(key, resolved)
-      if (hasResponseModel) authoritative.add(key)
-    }
-  }
-}
-
-/**
- * 按 `dbFile` 增量读取并缓存 `gen_metadata` 占位符模型映射（有界 LRU）。
- * - 文件+WAL 签名未变时直接命中内存缓存（0 次 SQL 查询）；
- * - 签名变化时仅按 `WHERE idx > ?` 追加新行；
- * - 检测到表重建、截断或非尾部插入时自动回退全量扫描，保证与全量结果完全一致。
- */
-export function readAgyGenPlaceholderMap(
-  db: DatabaseSync,
-  dbFile: string,
-  statSig: string | null,
-): Map<string, string> {
-  const cached = statSig !== null ? genPlaceholderCache.get(dbFile) : undefined
-  if (cached && statSig !== null && cached.statSig === statSig) {
-    touchGenPlaceholderCache(dbFile, cached)
-    return cached.placeholderMap
-  }
-
-  let rowCount: number
-  let maxIdx: number
-  try {
-    const summary = db
-      .prepare('SELECT COUNT(*) AS cnt, MAX(idx) AS maxIdx FROM gen_metadata')
-      .get() as { cnt?: unknown; maxIdx?: unknown } | undefined
-    const cntNum = typeof summary?.cnt === 'number' ? summary.cnt : Number(summary?.cnt ?? 0)
-    rowCount = Number.isFinite(cntNum) && cntNum > 0 ? Math.trunc(cntNum) : 0
-    const maxNum =
-      summary?.maxIdx === null || summary?.maxIdx === undefined
-        ? -1
-        : typeof summary.maxIdx === 'number'
-          ? summary.maxIdx
-          : Number(summary.maxIdx)
-    maxIdx = Number.isFinite(maxNum) ? Math.trunc(maxNum) : -1
-  } catch {
-    // 兼容不含 gen_metadata 表的旧库。
-    return new Map()
-  }
-
-  if (cached && statSig !== null && rowCount === cached.rowCount && maxIdx === cached.lastGenIdx) {
-    cached.statSig = statSig
-    touchGenPlaceholderCache(dbFile, cached)
-    return cached.placeholderMap
-  }
-
-  if (cached && statSig !== null && rowCount > cached.rowCount && maxIdx >= cached.lastGenIdx) {
-    try {
-      const deltaRows = db
-        .prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC')
-        .all(cached.lastGenIdx) as { idx?: unknown; data?: unknown }[]
-      if (cached.rowCount + deltaRows.length === rowCount) {
-        for (const gRow of deltaRows) {
-          if (!gRow.data) continue
-          mergeGenIntoPlaceholderMap(
-            decodeAgyGenMetadata(gRow.data, { includeContext: false }),
-            cached.placeholderMap,
-            cached.authoritative,
-          )
-        }
-        cached.statSig = statSig
-        cached.lastGenIdx = maxIdx
-        cached.rowCount = rowCount
-        touchGenPlaceholderCache(dbFile, cached)
-        return cached.placeholderMap
-      }
-    } catch {
-      // 增量查询异常时回退全量重建。
-    }
-  }
-
-  // 全量扫描并重建缓存（首次访问、表截断/重建或出现低 idx 补插）。
-  const placeholderMap = new Map<string, string>()
-  const authoritative = new Set<string>()
-  let scannedMaxIdx = -1
-  let scannedCount: number
-  try {
-    const allGenRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all() as {
-      idx?: unknown
-      data?: unknown
-    }[]
-    scannedCount = allGenRows.length
-    for (const gRow of allGenRows) {
-      const idx = typeof gRow.idx === 'number' ? gRow.idx : Number(gRow.idx)
-      if (Number.isFinite(idx) && idx > scannedMaxIdx) scannedMaxIdx = Math.trunc(idx)
-      if (!gRow.data) continue
-      mergeGenIntoPlaceholderMap(
-        decodeAgyGenMetadata(gRow.data, { includeContext: false }),
-        placeholderMap,
-        authoritative,
-      )
-    }
-  } catch {
-    return new Map()
-  }
-
-  if (statSig !== null) {
-    touchGenPlaceholderCache(dbFile, {
-      statSig,
-      lastGenIdx: scannedMaxIdx,
-      rowCount: scannedCount,
-      placeholderMap,
-      authoritative,
-    })
-  }
-  return placeholderMap
-}
-
-/** 从本地 `conversations/<sessionId>.db` 补读单步宿主原生耗时、思考 token 与真实模型名。 */
+/** Reads per-step timing, thinking tokens, and resolved model from `conversations/<sessionId>.db`. */
 export async function readAgyDbStepSupplement(
   sessionId: string,
   stepIndex: number,
@@ -391,53 +224,15 @@ export async function readAgyDbStepSupplement(
   try {
     const dbStat = await statSqliteWithWal(dbFile).catch(() => null)
     const statSig = dbStat ? sqliteWalStatSignature(dbStat) : null
-    return await withAgySqliteReadOnly(dbFile, (db) => {
-      const row = db.prepare('SELECT metadata FROM steps WHERE idx = ? LIMIT 1').get(stepIndex) as
-        { metadata?: unknown } | undefined
-      if (!row?.metadata) return null
-      const meta = decodeAgyStepMetadata(row.metadata, stepIndex)
-      const gen = matchAgyStepGenMetadata(meta, (genIdx) => {
-        try {
-          const gRow = db
-            .prepare('SELECT data FROM gen_metadata WHERE idx = ? LIMIT 1')
-            .get(genIdx) as { data?: unknown } | undefined
-          return gRow?.data ? decodeAgyGenMetadata(gRow.data, { includeContext: false }) : null
-        } catch {
-          return null
-        }
-      })
-      const thinking =
-        meta.modelUsage?.thinkingOutputTokens ?? gen?.usage?.thinkingOutputTokens ?? null
-      const ttftMs = gen?.ttftMs ?? null
-      let streamingMs = gen?.streamingDurationMs ?? null
-      if (
-        streamingMs === null &&
-        meta.viewableAtMs !== null &&
-        meta.finishedGeneratingAtMs !== null &&
-        meta.finishedGeneratingAtMs > meta.viewableAtMs
-      ) {
-        streamingMs = meta.finishedGeneratingAtMs - meta.viewableAtMs
-      }
-      let model = resolveAgyModelName({
-        responseModel: gen?.responseModel,
-        model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model,
-        extraModelEnum: gen?.extraMeta.model_enum,
-        displayName: gen?.modelDisplayName,
-      })
-      if (!model || isAgyPlaceholderModel(model)) {
-        // 借助按 dbFile 增量缓存的 gen_metadata 占位符映射解析未知枚举（如末尾 CHECKPOINT）。
-        const placeholderMap = readAgyGenPlaceholderMap(db, dbFile, statSig)
-        const resolved = resolveAgyModelName({
-          responseModel: gen?.responseModel,
-          model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model,
-          extraModelEnum: gen?.extraMeta.model_enum,
-          displayName: gen?.modelDisplayName,
-          placeholderMap,
-        })
-        model = resolved && !isAgyPlaceholderModel(resolved) ? resolved : null
-      }
-      return { thinking, ttftMs, streamingMs, model }
+    const fromWorker = await runAgyWorkerRequest<AgyDbStepSupplement | null>({
+      op: 'stepSupplement',
+      dbFile,
+      stepIndex,
+      statSig,
     })
+    return fromWorker.handled
+      ? fromWorker.value
+      : await readAgyDbStepSupplementFromDb(dbFile, stepIndex, statSig)
   } catch {
     return null
   }

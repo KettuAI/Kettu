@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from 'react'
+import { Fragment, memo, useMemo } from 'react'
 import { AiBrain01Icon, ArrowDown01Icon, FlashIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SideChatAgent } from '@shared/agent-host'
@@ -77,7 +77,7 @@ export interface SideChatControlsProps {
  * Defaults to following the current session's active configuration and supports per-session
  * overrides (including optional cross-agent routing through the hidden path).
  */
-export function SideChatControls({
+export const SideChatControls = memo(function SideChatControls({
   sessionId,
   sessionAgentId,
   hostId,
@@ -846,4 +846,4 @@ export function SideChatControls({
       )}
     </div>
   )
-}
+})

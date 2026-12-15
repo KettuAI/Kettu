@@ -22,6 +22,7 @@ import {
   MIN_WINDOW_SIZE,
   parseWindowState,
   placeWindow,
+  roundRect,
   type Rect,
   type SavedWindowState,
   type WindowPlacement,
@@ -407,16 +408,55 @@ export function watchTheme(): void {
   nativeTheme.on('updated', onNativeThemeUpdated)
 }
 
+const CAPTURE_THROTTLE_MS = 100
+
 /** Owns window-state.json: the main window's size, position and maximized state. */
 export class WindowStateStore {
   private readonly tracked = new Set<BrowserWindow>()
   private readonly lastNormal = new WeakMap<BrowserWindow, Rect>()
   private readonly restoring = new WeakSet<BrowserWindow>()
+  private readonly pendingCapture = new Map<BrowserWindow, ReturnType<typeof setTimeout>>()
 
   private constructor(
     private saved: SavedWindowState | null,
     private readonly writer: JsonFileWriter,
   ) {}
+
+  private canCapture(window: BrowserWindow): boolean {
+    return !(
+      window.isDestroyed() ||
+      !window.isVisible() ||
+      window.isMinimized() ||
+      window.isFullScreen() ||
+      this.restoring.has(window)
+    )
+  }
+
+  private refreshLastNormal(window: BrowserWindow): void {
+    if (!this.canCapture(window) || window.isMaximized()) return
+    this.lastNormal.set(window, roundRect(window.getBounds()))
+  }
+
+  private cancelPendingCapture(window: BrowserWindow): boolean {
+    const timer = this.pendingCapture.get(window)
+    if (!timer) return false
+    clearTimeout(timer)
+    this.pendingCapture.delete(window)
+    return true
+  }
+
+  private scheduleCapture(window: BrowserWindow): void {
+    // Keep lastNormal fresh on macOS so maximizing within CAPTURE_THROTTLE_MS never saves stale bounds.
+    if (process.platform === 'darwin') {
+      this.refreshLastNormal(window)
+    }
+    if (this.pendingCapture.has(window)) return
+    const timer = setTimeout(() => {
+      this.pendingCapture.delete(window)
+      this.capture(window)
+    }, CAPTURE_THROTTLE_MS)
+    this.pendingCapture.set(window, timer)
+  }
 
   static async load(userDataPath: string): Promise<WindowStateStore> {
     const path = join(userDataPath, 'window-state.json')
@@ -457,14 +497,12 @@ export class WindowStateStore {
   }
 
   capture(window: BrowserWindow): void {
-    if (
-      window.isDestroyed() ||
-      !window.isVisible() ||
-      window.isMinimized() ||
-      window.isFullScreen() ||
-      this.restoring.has(window)
-    ) {
+    const hadPending = this.cancelPendingCapture(window)
+    if (!this.canCapture(window)) {
       return
+    }
+    if (hadPending && !window.isMaximized()) {
+      this.lastNormal.set(window, roundRect(window.getBounds()))
     }
     const workAreas = screen.getAllDisplays().map((display) => display.workArea)
     const { state, nextLastNormalBounds } = captureWindowState({
@@ -489,20 +527,25 @@ export class WindowStateStore {
 
   track(window: BrowserWindow): void {
     this.tracked.add(window)
-    const save = (): void => this.capture(window)
-    window.on('resize', save)
-    window.on('move', save)
-    window.on('maximize', save)
-    window.on('unmaximize', save)
+    const saveNow = (): void => this.capture(window)
+    const saveThrottled = (): void => this.scheduleCapture(window)
+    window.on('resize', saveThrottled)
+    window.on('move', saveThrottled)
+    window.on('maximize', saveNow)
+    window.on('unmaximize', saveNow)
     // Capture visible bounds before QuitFlow's close listener hides the window on exit.
-    window.prependListener('close', save)
+    window.prependListener('close', saveNow)
     window.once('closed', () => {
+      this.cancelPendingCapture(window)
       this.tracked.delete(window)
       this.restoring.delete(window)
     })
   }
 
   flush(): Promise<void> {
+    for (const window of Array.from(this.pendingCapture.keys())) {
+      this.capture(window)
+    }
     return this.writer.flush()
   }
 }

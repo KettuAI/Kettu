@@ -14,7 +14,10 @@ import {
   isAutoModelPool,
   isPace,
   isPickedBy,
+  isStepMode,
+  isStepOutput,
   isStepPick,
+  isStepUserInput,
   isTaskCircuitBreaker,
   isTaskStepModelPolicy,
   type AutoModelCandidate,
@@ -28,6 +31,7 @@ import {
   type RoundState,
   type SentBack,
   type StepDeliverable,
+  type StepUserInput,
   type Workflow,
   type WorkflowSource,
   type StepPick,
@@ -110,6 +114,12 @@ export interface RoundRecord {
    * `kettu-step-report` block in its reply instead of calling `report_step`.
    */
   structuredReport?: boolean
+  /** Structured user input submitted on `input` steps or retrigger actions. */
+  userInput?: StepUserInput | null
+  /** Agent-generated concise dynamic title (separate from immutable system step prefix). */
+  generatedTitle?: string | null
+  /** True once the user manually renamed this step session's suffix. */
+  titleLocked?: boolean
   /**
    * A used-up plan limit stopped its session's last turn, and when the session carries on; absent
    * from a round stored before.
@@ -125,6 +135,8 @@ export interface WaitingRecord {
   arrivals: string[]
   sentBack: SentBack | null
   retryNote: string | null
+  /** Optional structured user input carried from a retrigger into the next round. */
+  userInput?: StepUserInput | null
   blocked: BlockedReason | null
   /** The round whose agent picks who does it, while it has not. */
   picker: string | null
@@ -134,6 +146,10 @@ export interface TaskRecord {
   id: string
   projectPath: string
   title: string
+  /** True once the user explicitly provided or renamed the task title; locks out auto-title updates. */
+  titleManuallySet?: boolean
+  /** Client BCP 47 language captured at task start for auto-generated task & step titles. */
+  language?: string
   text: string
   workflowId: string
   workflowName: string
@@ -142,8 +158,10 @@ export interface TaskRecord {
   workflowHash: string
   /** Locked when the task started. */
   workflow: Workflow
-  pace: Pace
-  paceReason: string | null
+  /** Legacy pace hint kept optional for older persisted records; omitted on new tasks. */
+  pace?: Pace
+  /** Legacy pace reason kept optional for older persisted records; omitted on new tasks. */
+  paceReason?: string | null
   /** The first step's agent and the tray's option values for it. */
   first: { agentId: AgentId; options: Record<string, string | boolean> }
   /** Originating session's agent, model and effort captured at task start; absent on older records. */
@@ -401,6 +419,11 @@ function isRound(value: unknown): value is RoundRecord {
         Number.isSafeInteger(picks.refusals))) &&
     typeof value.reviewShared === 'boolean' &&
     (value.structuredReport === undefined || typeof value.structuredReport === 'boolean') &&
+    (value.userInput === undefined ||
+      value.userInput === null ||
+      isStepUserInput(value.userInput)) &&
+    (value.generatedTitle === undefined || isNullableString(value.generatedTitle)) &&
+    (value.titleLocked === undefined || typeof value.titleLocked === 'boolean') &&
     (value.limited === undefined ||
       value.limited === null ||
       (isBlocked(value.limited) && value.limited.kind === 'limit'))
@@ -415,6 +438,9 @@ function isWaiting(value: unknown): value is WaitingRecord {
     isStringList(value.arrivals) &&
     (value.sentBack === null || isSentBack(value.sentBack)) &&
     isNullableString(value.retryNote) &&
+    (value.userInput === undefined ||
+      value.userInput === null ||
+      isStepUserInput(value.userInput)) &&
     (value.blocked === null || isBlocked(value.blocked)) &&
     isNullableString(value.picker)
   )
@@ -435,6 +461,7 @@ function isLockedWorkflow(value: unknown): value is Workflow {
   return (
     isRecord(value) &&
     isString(value.name) &&
+    (value.shortName === undefined || isString(value.shortName)) &&
     Number.isSafeInteger(value.sendBackLimit) &&
     (value.maxRounds === undefined ||
       (typeof value.maxRounds === 'number' &&
@@ -451,6 +478,9 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         isRecord(step) &&
         isString(step.id) &&
         isString(step.name) &&
+        (step.prefix === undefined || isString(step.prefix)) &&
+        (step.mode === undefined || isStepMode(step.mode)) &&
+        (step.output === undefined || isStepOutput(step.output)) &&
         isString(step.prompt) &&
         (step.by === 'agent' || step.by === 'you') &&
         isString(step.handIn) &&
@@ -485,14 +515,16 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     TASK_ID.test(value.id) &&
     isString(value.projectPath) &&
     isString(value.title) &&
+    (value.titleManuallySet === undefined || typeof value.titleManuallySet === 'boolean') &&
+    (value.language === undefined || isString(value.language)) &&
     isString(value.text) &&
     isString(value.workflowId) &&
     isString(value.workflowName) &&
     SOURCES.has(value.workflowSource) &&
     isString(value.workflowHash) &&
     isLockedWorkflow(value.workflow) &&
-    isPace(value.pace) &&
-    isNullableString(value.paceReason) &&
+    (value.pace === undefined || isPace(value.pace)) &&
+    (value.paceReason === undefined || isNullableString(value.paceReason)) &&
     isRecord(first) &&
     isAgentId(first.agentId) &&
     isRecord(first.options) &&

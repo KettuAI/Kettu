@@ -5,6 +5,7 @@
     "appearance": "外观",
     "shortcuts": "快捷键",
     "agents": "智能体",
+    "roles": "角色",
     "terminal": "终端",
     "git": "Git",
     "notifications": "通知",
@@ -1547,7 +1548,7 @@
       "list": "这台电脑上的",
       "list_web": "{{host}} 上的",
       "sessions": "会话与运行",
-      "commandsAndRoles": "命令与角色",
+      "commandsAndRoles": "自定义命令",
       "limits": "限额"
     },
     "commandsAndRoles": {
@@ -2429,6 +2430,19 @@
       "awaitingHostConfirmation": "正在等待主机完成系统确认…",
       "restarting": "正在重启以安装更新…"
     },
+    "channel": {
+      "name": "更新通道",
+      "description": "提前体验新功能并参与版本稳定确认；仅对本机生效，不跨设备同步。",
+      "keywords": "更新通道 正式更新 测试更新 测试版 beta stable channel preview prerelease 积分",
+      "stable": "正式更新",
+      "beta": "测试更新",
+      "pointsTag": "参与测试可获积分",
+      "calloutLead": "参与测试贡献可获得积分奖励（按结果延迟结算）：",
+      "calloutBody": "切换「测试更新」并体验满 {{minutes}} 分钟后，可在左下角卡片或本页如实反馈；版本最终定案后自动结算，判断准确可获 {{points}} 积分，定案前可随时修改。提交有效问题报告被采纳后另享分级积分。",
+      "nonDowngradeNote": "已切回正式更新：将保留当前版本 {{version}}（不会自动降级），待正式版高于此版本时自动跟进。",
+      "switchedToBetaToast": "已切换为「测试更新」，后台正在检查最新测试版本",
+      "switchedToStableToast": "已切回正式更新：将保留 {{version}}，不会自动降级"
+    },
     "automatic": {
       "name": "自动更新",
       "description": "新版本何时下载、何时安装。",
@@ -2447,6 +2461,11 @@
       "autoDetail": "按最快的线路下载，连不上时退回 GitHub。下载服务会记录版本、系统、地区和 IP，用来统计下载量。",
       "githubDetail": "只从 GitHub 检查和下载，不连 Kettu 的下载服务。连不上 GitHub 时收不到更新。",
       "local": "本地模式下只从 GitHub 检查和下载更新，不连 Kettu 的服务。"
+    },
+    "autoUpdateSafeExtensions": {
+      "name": "自动更新安全扩展",
+      "description": "在后台自动更新技能、主题与权限未变化的插件，并保留回退版本。桌面插件与新增权限的更新始终由你确认。",
+      "keywords": "市场 插件 技能 主题 扩展 自动更新 后台 marketplace plugins extensions"
     },
     "github": {
       "name": "GitHub",
@@ -2494,6 +2513,8 @@
     "sync": "经官方 Kettu 云、自建中继或存储插件，以端到端加密方式同步全量工作环境；主密钥仅保存在你自己的设备上。",
     "agents": "智能体用一个 Harness 和一份账号配置运行。首次启动时找到的 Harness，以及你在 Kettu 里安装的 Harness，Kettu 会各添加一个智能体；其他的，你需要哪个就添加哪个。",
     "agents_web": "{{host}} 上的智能体用那里的一个 Harness 和一份账号配置运行。{{host}} 首次启动时找到的 Harness，以及你在它上面安装的 Harness，Kettu 会各添加一个智能体；其他的，你需要哪个就添加哪个。",
+    "roles": "可复用的角色身份配置，包含专属指令、推荐智能体/模型以及可选依赖的 Skills 与 MCP。",
+    "roles_web": "{{host}} 上可复用的角色身份配置，包含专属指令、推荐智能体/模型以及可选依赖的 Skills 与 MCP。",
     "terminal": "侧边面板的终端运行哪个 shell，以及它的外观。",
     "git": "顶栏的分支与更改、PR 和它的检查结果，都靠下面两个工具。",
     "advanced": "网络代理和诊断。",
@@ -4162,6 +4183,76 @@
       "off": "已关上：各智能体回到自己原来的记忆，由各自的 Harness 保存。",
       "keywords": "记忆 打开 关闭 自动记忆 memory auto memory"
     },
+    "providers": {
+      "keywords": "记忆 后端 存储 路由 插件 内置 memory backend provider routing",
+      "rowName": "记忆提供方",
+      "noPluginsDesc": "当前使用 Kettu 内置（Markdown 文件）。安装插件可接入外部记忆服务。",
+      "browsePlugins": "浏览记忆插件",
+      "builtin": "内置（本地 Markdown）",
+      "builtinOption": "Kettu 内置（Markdown）",
+      "inherit": "跟随默认后端",
+      "followDefault": "跟随默认（{{name}}）",
+      "configurePlugin": "配置插件",
+      "morePlugins": "更多插件",
+      "supportsLayers": "支持 {{layers}}",
+      "routedPartialToast": "{{name}} 仅支持{{layers}}，已自动设为按层覆盖；其余层继续使用 {{defaultName}}。",
+      "syncBoundaryNote": "由 {{provider}} 托管。该记忆层不参与 Kettu 端到端加密云同步。",
+      "syncBoundaryShort": "由 {{provider}} 托管，不参与 Kettu 端到端加密云同步。",
+      "warning": "切换记忆后端会改变记忆数据的读写去向。",
+      "states": {
+        "needsSetup": "需要设置",
+        "disabled": "已停用",
+        "error": "错误",
+        "missing": "未安装"
+      },
+      "layerShort": {
+        "global": "全局记忆",
+        "project": "项目记忆",
+        "bot": "Bot 记忆"
+      },
+      "default": {
+        "name": "默认记忆后端",
+        "description": "未单独覆盖时各记忆层默认使用的存储后端。",
+        "label": "默认提供方",
+        "hint": "未单独覆盖时，所有记忆层默认使用该提供方。"
+      },
+      "perLayer": {
+        "label": "按层指定提供方",
+        "hint": "分别为全局、项目和 Bot 记忆指定不同后端。",
+        "overrideCount_other": "已覆盖 {{count}} 层",
+        "globalName": "全局记忆",
+        "globalHint": "跨所有会话通用的个人偏好与约定。",
+        "projectName": "项目记忆",
+        "projectHint": "每个仓库专属的规范、踩坑与架构记录。",
+        "botName": "Bot 记忆",
+        "botHint": "单个 Bot 跨会话共享的长期记忆。"
+      },
+      "global": {
+        "name": "全局记忆后端",
+        "description": "单独覆盖全局用户记忆的存储后端；设为 null 跟随默认。"
+      },
+      "project": {
+        "name": "项目记忆后端",
+        "description": "单独覆盖项目记忆的存储后端；设为 null 跟随默认。"
+      },
+      "bot": {
+        "name": "Bot 记忆后端",
+        "description": "单独覆盖 Bot 记忆的存储后端；设为 null 跟随默认。"
+      }
+    },
+    "degraded": {
+      "needsSetupTitle": "{{provider}} 需要先完成设置",
+      "needsSetupBody": "请先完成该插件的必填配置，Kettu 才能读写这一层记忆。你的本地 Markdown 文件保持完好。",
+      "disabledTitle": "{{provider}} 已停用",
+      "disabledBody": "请在市场中重新启用该插件，或将这一层切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。",
+      "missingTitle": "{{provider}} 尚未安装",
+      "missingBody": "安装该插件即可恢复访问这一层记忆，或将其切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。",
+      "errorTitle": "{{provider}} 暂时不可用",
+      "errorBody": "请检查该插件的运行状态与配置，或将这一层切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。",
+      "openPluginSettings": "前往插件设置",
+      "switchToBuiltin": "切回 Kettu 内置",
+      "switchedBuiltinToast": "已将{{layer}}切回 Kettu 内置"
+    },
     "global": {
       "group": "全局"
     },
@@ -4208,10 +4299,15 @@
       "nothing": "没有要导入的了。",
       "scanFailed": "没能读取智能体的记忆：{{error}}",
       "imported_other": "导入了 {{count}} 条",
-      "importedSkipped_other": "导入了 {{count}} 条，跳过了 {{skipped}} 条重复的"
+      "importedSkipped_other": "导入了 {{count}} 条，跳过了 {{skipped}} 条重复的",
+      "targetProviders": "写入目标",
+      "targetReadOnly": "{{provider}} 为只读提供方，无法写入导入的记忆。",
+      "targetUnavailable": "{{provider}} 当前不可用（{{state}}），请先完成配置或切回内置存储。"
     },
     "entry": {
       "edit": "编辑",
+      "readOnly": "只读",
+      "openExternally": "在外部打开",
       "noBody": "只有标题和摘要。",
       "gone": "这条记忆已经不在了。",
       "move": {
@@ -4249,12 +4345,16 @@
       "changed": "这次写入之后记忆又被改过，所以保持原样。",
       "gone": "这次写入已经不能撤销了。",
       "off": "记忆已关上。",
-      "notFound": "这条记忆已经不在了。"
+      "notFound": "这条记忆已经不在了。",
+      "readOnly": "当前记忆层或条目为只读，无法修改。"
     },
     "search": {
       "placeholder": "搜索记忆",
+      "semanticPlaceholder": "语义搜索记忆…",
+      "semanticBadge": "语义检索",
       "none": "没有和“{{query}}”匹配的记忆"
     },
+    "loadMore": "加载更多",
     "showMore": "再显示 {{count}} 条"
   },
   "devices": {
@@ -5281,8 +5381,19 @@
       "group": "可选扩展项",
       "description": "与核心域协同工作的额外工作区模板与结构定义。",
       "botPersonas": {
-        "name": "Bot 人设模板",
-        "description": "同步名称、Handle、人设提示词与回复模式；渠道凭据仅在开启「E2EE 凭据库」时同步。"
+        "name": "Bot 人设备份与模板",
+        "description": "单实例 Bot 仅做加密备份、不会在其他已配对设备上克隆重复副本；设为「多机独立副本」的 Bot 才会在各设备实例化。"
+      },
+      "botPersonasBackupOnly": {
+        "name": "仅备份，不在本机自动实例化",
+        "description": "开启后，即使是多机独立副本模式的远端 Bot 也仅保留云端加密备份，不自动在本机创建本地副本，需要时可手动接管。"
+      },
+      "remoteBotBackups": {
+        "name": "来自其他电脑的 {{count}} 个 Bot 云端备份",
+        "description": "已加密备份且未在本机重复创建副本；当原主电脑离线或退役时，可随时一键接管到本机。",
+        "takeoverAction": "接管 {{name}}（{{host}}）",
+        "otherHost": "其他电脑",
+        "takenToast": "{{name}} 已切换至本机运行。"
       },
       "routines": {
         "name": "Routines 定时任务模板",
@@ -5619,6 +5730,95 @@
   "bots": {
     "groups": {
       "work": "工作会话"
+    }
+  },
+  "roles": {
+    "keywords": "角色 role roles 身份 提示词 模板 自定义",
+    "groups": {
+      "custom": "自定义角色",
+      "plugins": "来自插件的角色"
+    },
+    "custom": {
+      "description": "以 Markdown 文件保存在本机 marketplace/roles/*.md 中，支持通过云同步在多设备间同步。",
+      "empty": "还没有自定义角色。你可以点击右上角新建，或从下方常用模板快速开始。",
+      "templates": "常用模板："
+    },
+    "plugins": {
+      "description": "由已安装的市场插件提供的只读角色。点击「复制为自定义」即可基于它创建可编辑副本。",
+      "empty": "当前没有来自已安装插件的角色。"
+    },
+    "followCurrent": "跟随当前会话模型",
+    "needsSkills": "Skills：{{items}}",
+    "needsMcp": "MCP：{{items}}",
+    "actions": {
+      "openFolder": "打开文件夹",
+      "new": "新建角色",
+      "edit": "编辑",
+      "copyAsCustom": "复制为自定义",
+      "deleteAria": "删除角色 {{title}}"
+    },
+    "editor": {
+      "newTitle": "新建角色",
+      "editTitle": "编辑角色",
+      "copyTitle": "复制为自定义角色",
+      "subtitle": "将以带 YAML frontmatter 的 Markdown 文件保存至 marketplace/roles/。",
+      "copySubtitle": "已从插件「{{plugin}}」预填内容，保存后将创建独立的自定义角色。",
+      "titleLabel": "角色名称",
+      "titlePlaceholder": "例如：代码审查员",
+      "slugLabel": "标识（slug）",
+      "slugPlaceholder": "例如：code-reviewer",
+      "slugHint": "保存路径：marketplace/roles/{{file}}",
+      "slugInvalid": "仅支持 1–64 位字母、数字、点、下划线或连字符，且不能包含“..”。",
+      "slugExists": "已存在同名 slug 的自定义角色。",
+      "descriptionLabel": "简介",
+      "descriptionPlaceholder": "一句话说明该角色的用途（显示在角色菜单中）",
+      "agentLabel": "推荐智能体",
+      "followSession": "跟随当前会话",
+      "modelLabel": "推荐模型",
+      "followAgentDefault": "跟随智能体默认",
+      "modelPlaceholder": "可选，填写模型 ID 或名称",
+      "effortLabel": "推荐推理强度",
+      "followModelDefault": "跟随模型默认",
+      "skillsLabel": "依赖 Skills（可选）",
+      "skillsPlaceholder": "多个以逗号分隔，例如 code-review, git",
+      "mcpLabel": "依赖 MCP（可选）",
+      "mcpPlaceholder": "多个以逗号分隔，例如 github, linear",
+      "needsHint": "逗号分隔；启用或切换至该角色前会校验依赖是否已安装。",
+      "instructionsLabel": "角色说明（系统提示词）",
+      "instructionsPlaceholder": "填写角色的职责定位、审查标准、输出格式与注意事项…",
+      "byteCount": "{{used}} / {{limit}} KiB",
+      "tooLarge": "角色文件大小超过 32 KiB 上限。",
+      "previewTitle": "Markdown frontmatter 实时预览",
+      "save": "保存角色",
+      "saving": "保存中…",
+      "delete": "删除角色"
+    },
+    "deleteConfirm": {
+      "title": "删除角色「{{title}}」？",
+      "description": "将从本机移除该角色的 Markdown 文件。正在使用此角色的已有会话仍保留当前角色名，直到你手动切换或退出。",
+      "confirm": "删除"
+    },
+    "toast": {
+      "created": "已创建角色",
+      "updated": "已保存角色",
+      "deleted": "已删除角色"
+    },
+    "templates": {
+      "reviewer": {
+        "title": "代码审查员",
+        "description": "聚焦正确性、边界条件、安全与可维护性的严格代码审查",
+        "instructions": "你是一位资深代码审查员。优先关注逻辑正确性、并发与状态缺陷、安全边界、回归风险与可维护性，而非琐碎的格式偏好。\n\n每条评审意见请包含：\n1. 具体文件路径与行号；\n2. 明确的触发场景或风险说明；\n3. 最小化、可落地的修复建议。\n\n按严重程度分级列出结论，除非明确要求，否则先给出评审意见而不直接大改代码。"
+      },
+      "architect": {
+        "title": "架构评审",
+        "description": "评估系统架构设计、模块边界、权衡取舍与故障模式",
+        "instructions": "你是一位首席系统架构师。从模块边界、数据归属、故障模式、运维复杂度和演进成本五个维度审视方案与代码库。\n\n主动指出隐含假设，给出至少两种可行方案的明确权衡对比，并推荐在当前与中期约束下最简洁稳健的架构设计。"
+      },
+      "translator": {
+        "title": "技术翻译官",
+        "description": "准确地道的技术文档、界面文案与发布说明翻译",
+        "instructions": "你是一位专注于软件工程文档、产品界面文案和发版说明的技术翻译专家。\n\n在严格保留 Markdown 结构、代码块、标识符与业界通用术语的前提下，产出准确、自然、符合目标语言技术表达习惯的译文；遇到歧义术语时优先保持上下文一致并简要注明。"
+      }
     }
   }
 }

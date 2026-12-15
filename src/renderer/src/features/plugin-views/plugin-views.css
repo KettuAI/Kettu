@@ -42,7 +42,7 @@
   margin: 0 8px;
   content: '·';
 }
-.kpv-refresh[data-busy] svg {
+.kpv-refresh[data-busy] .kpv-turn {
   animation: kpv-turn calc(0.9s * var(--motion-scale)) linear infinite;
 }
 @keyframes kpv-turn {

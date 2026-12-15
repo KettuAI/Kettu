@@ -1,4 +1,5 @@
 import { memo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -96,8 +97,30 @@ export const UserEntry = memo(function UserEntry({
   const entry = useEntry(sessionId, entryId, 'user')
   const end = useEntry(sessionId, endId ?? '', 'turn_end')
   const animation = useEntryAnimation(sessionId, entryId)
-  const routine = useSessionsStore((s) => s.byId[sessionId]?.routine ?? null)
-  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const routine = useSessionsStore(
+    useShallow((s) => {
+      const ref = s.byId[sessionId]?.routine
+      return ref
+        ? {
+            routineId: ref.routineId,
+            runId: ref.runId,
+            trigger: ref.trigger,
+            scheduledFor: ref.scheduledFor,
+          }
+        : null
+    }),
+  )
+  const fallbackBotSummary = useSessionsStore(
+    useShallow((s) => {
+      const summary = s.byId[sessionId]
+      if (summary?.origin !== 'bot_work' || !summary.bot) return null
+      return {
+        id: summary.bot.botId,
+        name: summary.bot.botName ?? summary.bot.botHandle ?? summary.bot.botId,
+        level: 'commands' as const,
+      }
+    }),
+  )
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -139,14 +162,7 @@ export const UserEntry = memo(function UserEntry({
     )
   }
   // Persisted Bot work prompts created before `from` was stamped still belong to the Bot, not the user.
-  const fallbackBot =
-    !entry.from && !entry.kettu && summary?.origin === 'bot_work' && summary.bot
-      ? {
-          id: summary.bot.botId,
-          name: summary.bot.botName ?? summary.bot.botHandle ?? summary.bot.botId,
-          level: 'commands' as const,
-        }
-      : null
+  const fallbackBot = !entry.from && !entry.kettu ? fallbackBotSummary : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
     <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
@@ -356,7 +372,18 @@ export const SessionMessageEntry = memo(function SessionMessageEntry({
 }: EntryProps) {
   const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'session_message')
-  const sender = useSessionsStore((s) => (entry?.senderId ? s.byId[entry.senderId] : undefined))
+  const sender = useSessionsStore(
+    useShallow((s) => {
+      const summary = entry?.senderId ? s.byId[entry.senderId] : undefined
+      return summary
+        ? {
+            agentId: summary.agentId,
+            projectPath: summary.projectPath,
+            title: summary.title,
+          }
+        : null
+    }),
+  )
   const animation = useEntryAnimation(sessionId, entryId)
   if (!entry) return null
   return (

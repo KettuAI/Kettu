@@ -20,7 +20,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import { isHarnessInstalled } from '@shared/harness-install-state'
@@ -72,6 +71,7 @@ import {
   AboutHero,
   AboutUpdatesSummaryRow,
   AutomaticUpdates,
+  AutoUpdateSafeExtensions,
   ContactEmailText,
   CopyContactEmail,
   DownloadSource,
@@ -79,6 +79,7 @@ import {
   JoinWeChat,
   NewIssue,
   RefreshWebCache,
+  ReleaseChannelRow,
 } from './about-section'
 import { UpdatesHero, UpdatesOverview } from './updates-section'
 import { AppIconTiles } from './app-icon-section'
@@ -94,7 +95,7 @@ import { useUserCommandsRolesRows } from './user-commands-roles'
 import { useWorkflowRows } from './workflow-settings'
 import { useBotSettingsRows } from './bot-settings'
 import {
-  AgentListItem,
+  AgentListItemById,
   AgentPage,
   AgentsFooter,
   AgentsGroupActions,
@@ -103,7 +104,7 @@ import {
 import {
   HarnessesFooter,
   HarnessGroupActions,
-  HarnessListItem,
+  HarnessListItemById,
   HarnessPage,
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
@@ -128,14 +129,14 @@ import {
   AddHostButton,
   AutoUpdateSshDaemonsSwitch,
   ConnectPhoneButton,
-  HostRow,
+  HostRowById,
   HostsLoading,
   HostsNote,
   OtherAccountHosts,
-  SelfRow,
+  SelfRowFromStore,
   ThisComputerNameChoice,
 } from './hosts-section'
-import { ClientRelayNodesSummary } from './client-relay-nodes'
+import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
   KettuSharingAccount,
@@ -1053,219 +1054,263 @@ export function useAgentsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
   const { useAgentsStore } = useHostScope()
-  const agents = useAgentsStore(useShallow((s) => usableAgents(s.order, s.byId)))
-  const sessions = group('sessions', t('agents.groups.sessions'))
-  const sessionRows: RowDef[] = [
-    {
-      id: 'default-agent',
-      setting: 'general.default-agent',
-      group: sessions,
-      render: () => <DefaultAgent />,
-    },
-    {
-      id: 'session-titles',
-      setting: 'general.session-titles',
-      group: sessions,
-      render: () => <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />,
-    },
-    {
-      id: 'continue-after-limit',
-      setting: 'general.continue-after-limit',
-      group: sessions,
-      render: () => (
-        <GeneralSwitch field="continueAfterLimit" label={t('general.continueAfterLimit.name')} />
-      ),
-    },
-    {
-      id: 'prompt-suggestions',
-      setting: 'general.prompt-suggestions',
-      group: sessions,
-      render: () => (
-        <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
-      ),
-    },
-    {
-      id: 'strict-permissions',
-      setting: 'general.strict-permissions',
-      group: sessions,
-      render: () => (
-        <GeneralSwitch field="strictPermissions" label={t('general.strictPermissions.name')} />
-      ),
-    },
-    {
-      id: 'agent-passwords',
-      setting: 'general.agent-passwords',
-      group: sessions,
-      render: () => (
-        <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
-      ),
-    },
-    {
-      id: 'light-model',
-      setting: 'general.light-model',
-      group: sessions,
-      render: () => <LightModelChoice label={t('general.lightModel.name')} />,
-    },
-    {
-      id: 'localize-upstream-titles',
-      setting: 'general.localize-upstream-titles',
-      group: sessions,
-      render: () => (
-        <GeneralSwitch
-          field="localizeUpstreamTitles"
-          label={t('general.localizeUpstreamTitles.name')}
-        />
-      ),
-    },
-    {
-      id: 'session-title-constraints',
-      setting: 'general.session-title-constraints',
-      group: sessions,
-      layout: 'block',
-      render: (text) => (
-        <SessionTitleConstraintsField
-          text={text}
-          label={t('general.sessionTitleConstraints.name')}
-        />
-      ),
-    },
-    {
-      id: 'thinking-translation-model',
-      setting: 'general.thinking-translation-model',
-      group: sessions,
-      render: () => (
-        <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
-      ),
-    },
-  ]
+  const agentMetaKey = useAgentsStore((s) =>
+    usableAgents(s.order, s.byId)
+      .map(
+        (status) =>
+          `${status.id}\0${status.name}\0${status.account?.label ?? ''}\0${status.harnessName} ${
+            status.account?.kind === 'none' ? '' : (status.account?.email ?? '')
+          }`,
+      )
+      .join('\n'),
+  )
   const idleRows = useIdleSessionRows()
   const startedRows = useStartedSessionRows()
   const workflowRows = useWorkflowRows()
   const botRows = useBotSettingsRows()
   const userCommandsRolesRows = useUserCommandsRolesRows()
-  // The footer goes under the list, so the workflow groups after it keep their own notes.
-  const list: GroupDef =
-    agents.length === 0
-      ? {
-          id: 'agents',
-          label: t('agents.groups.list', onHost),
-          actions: <AgentsGroupActions />,
-          unlabeled: true,
-          note: <AgentsFooter />,
-        }
-      : {
-          id: 'agents',
-          label: t('agents.groups.list', onHost),
-          count: agents.length,
-          actions: <AgentsGroupActions />,
-          note: <AgentsFooter />,
-        }
-  const row = (status: AgentStatus): RowDef => ({
-    id: status.id,
-    setting: 'agents.agents',
-    item: {
-      name: status.name,
-      ...(status.account?.label ? { description: status.account.label } : {}),
-      keywords: `${status.harnessName} ${
-        status.account?.kind === 'none' ? '' : (status.account?.email ?? '')
-      }`,
-    },
-    group: list,
-    layout: 'custom',
-    render: () => <AgentListItem status={status} />,
-    open: () => openAgentSettings(status.id),
-  })
-  return {
-    id: 'agents',
-    title: t('sections.agents'),
-    description: t('pages.agents', onHost),
-    icon: AiBrain01Icon,
-    rows: [
-      ...(agents.length === 0
-        ? ([
-            {
-              id: 'no-agents',
-              setting: 'agents.agents',
-              item: { name: t('agents.empty.title'), keywords: t('agents.empty.keywords') },
-              group: list,
-              layout: 'custom' as const,
-              render: () => <NoAgents />,
-            },
-          ] satisfies RowDef[])
-        : ([
-            ...agents.map(row),
-            {
-              // Search still finds it; the list's head carries the one Add agent.
-              id: 'add-agent',
-              setting: 'agents.add-agent',
-              group: list,
-              searchOnly: true,
-              layout: 'custom' as const,
-              render: () => null,
-            },
-          ] satisfies RowDef[])),
-      ...sessionRows,
-      ...idleRows,
-      ...startedRows,
-      ...workflowRows,
-      ...botRows,
-      ...userCommandsRolesRows,
-    ],
-    itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
-  }
+
+  return useMemo(() => {
+    const agentMeta = agentMetaKey
+      ? agentMetaKey.split('\n').map((line) => {
+          const [id, name, accountLabel, keywords] = line.split('\0')
+          return {
+            id: id as AgentId,
+            name: name ?? '',
+            accountLabel: accountLabel ?? '',
+            keywords: keywords ?? '',
+          }
+        })
+      : []
+    const sessions = group('sessions', t('agents.groups.sessions'))
+    const sessionRows: RowDef[] = [
+      {
+        id: 'default-agent',
+        setting: 'general.default-agent',
+        group: sessions,
+        render: () => <DefaultAgent />,
+      },
+      {
+        id: 'session-titles',
+        setting: 'general.session-titles',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />
+        ),
+      },
+      {
+        id: 'continue-after-limit',
+        setting: 'general.continue-after-limit',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch field="continueAfterLimit" label={t('general.continueAfterLimit.name')} />
+        ),
+      },
+      {
+        id: 'prompt-suggestions',
+        setting: 'general.prompt-suggestions',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
+        ),
+      },
+      {
+        id: 'strict-permissions',
+        setting: 'general.strict-permissions',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch field="strictPermissions" label={t('general.strictPermissions.name')} />
+        ),
+      },
+      {
+        id: 'agent-passwords',
+        setting: 'general.agent-passwords',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
+        ),
+      },
+      {
+        id: 'light-model',
+        setting: 'general.light-model',
+        group: sessions,
+        render: () => <LightModelChoice label={t('general.lightModel.name')} />,
+      },
+      {
+        id: 'localize-upstream-titles',
+        setting: 'general.localize-upstream-titles',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch
+            field="localizeUpstreamTitles"
+            label={t('general.localizeUpstreamTitles.name')}
+          />
+        ),
+      },
+      {
+        id: 'session-title-constraints',
+        setting: 'general.session-title-constraints',
+        group: sessions,
+        layout: 'block',
+        render: (text) => (
+          <SessionTitleConstraintsField
+            text={text}
+            label={t('general.sessionTitleConstraints.name')}
+          />
+        ),
+      },
+      {
+        id: 'thinking-translation-model',
+        setting: 'general.thinking-translation-model',
+        group: sessions,
+        render: () => (
+          <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+        ),
+      },
+    ]
+    // The footer goes under the list, so the workflow groups after it keep their own notes.
+    const list: GroupDef =
+      agentMeta.length === 0
+        ? {
+            id: 'agents',
+            label: t('agents.groups.list', onHost),
+            actions: <AgentsGroupActions />,
+            unlabeled: true,
+            note: <AgentsFooter />,
+          }
+        : {
+            id: 'agents',
+            label: t('agents.groups.list', onHost),
+            count: agentMeta.length,
+            actions: <AgentsGroupActions />,
+            note: <AgentsFooter />,
+          }
+    const row = (item: (typeof agentMeta)[number]): RowDef => ({
+      id: item.id,
+      setting: 'agents.agents',
+      item: {
+        name: item.name,
+        ...(item.accountLabel ? { description: item.accountLabel } : {}),
+        keywords: item.keywords,
+      },
+      group: list,
+      layout: 'custom',
+      render: () => <AgentListItemById agentId={item.id} />,
+      open: () => openAgentSettings(item.id),
+    })
+    return {
+      id: 'agents',
+      title: t('sections.agents'),
+      description: t('pages.agents', onHost),
+      icon: AiBrain01Icon,
+      rows: [
+        ...(agentMeta.length === 0
+          ? ([
+              {
+                id: 'no-agents',
+                setting: 'agents.agents',
+                item: { name: t('agents.empty.title'), keywords: t('agents.empty.keywords') },
+                group: list,
+                layout: 'custom' as const,
+                render: () => <NoAgents />,
+              },
+            ] satisfies RowDef[])
+          : ([
+              ...agentMeta.map(row),
+              {
+                // Search still finds it; the list's head carries the one Add agent.
+                id: 'add-agent',
+                setting: 'agents.add-agent',
+                group: list,
+                searchOnly: true,
+                layout: 'custom' as const,
+                render: () => null,
+              },
+            ] satisfies RowDef[])),
+        ...sessionRows,
+        ...idleRows,
+        ...startedRows,
+        ...workflowRows,
+        ...botRows,
+        ...userCommandsRolesRows,
+      ],
+      itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
+    }
+  }, [agentMetaKey, t, onHost, idleRows, startedRows, workflowRows, botRows, userCommandsRolesRows])
 }
 
 export function useHarnessesSection(): SectionDef {
   const { t } = useTranslation('settings')
   const { useAgentsStore } = useHostScope()
-  const harnesses = useAgentsStore(useShallow((s) => harnessStatuses(s.order, s.byId)))
+  const harnessMetaKey = useAgentsStore((s) =>
+    harnessStatuses(s.order, s.byId)
+      .map(
+        (h) =>
+          `${h.harnessId}\0${h.harnessName}\0${isHarnessInstalled(h) ? '1' : '0'}\0${
+            h.update || h.cli?.update ? '1' : '0'
+          }`,
+      )
+      .join('\n'),
+  )
   const environment = useAgentsStore((s) => s.environment)
-  // Installed: its program is on the machine, too old or waiting for Node.js included, with any
-  // package Kettu adds for it.
-  const installed = harnesses.filter(isHarnessInstalled)
-  const missing = harnesses.filter((h) => !installed.includes(h))
-  const groups = {
-    installed: {
-      id: 'installed',
-      label: t('harnesses.groups.installed'),
-      count: installed.length,
-      actions: <HarnessGroupActions />,
-    },
-    missing: { id: 'missing', label: t('harnesses.groups.notInstalled'), count: missing.length },
-  }
-  const row = (status: AgentStatus, group: GroupDef): RowDef => ({
-    id: status.harnessId,
-    setting: 'harnesses.installed',
-    item: { name: status.harnessName },
-    group,
-    layout: 'custom',
-    render: () => <HarnessListItem status={status} />,
-    open: () => openHarnessSettings(status.harnessId),
-  })
-  const updates = harnesses.filter((h) => h.update || h.cli?.update)
-  return {
-    id: 'harnesses',
-    title: t('sections.harnesses'),
-    description: t('pages.harnesses'),
-    icon: PackageIcon,
-    rows: [
-      ...installed.map((h) => row(h, groups.installed)),
-      ...missing.map((h) => row(h, groups.missing)),
-      {
-        id: 'environment',
-        setting: 'harnesses.environment',
-        description: environmentText(t, environment),
-        searchOnly: true,
-        render: () => null,
+
+  return useMemo(() => {
+    const items = harnessMetaKey
+      ? harnessMetaKey.split('\n').map((line) => {
+          const [harnessId, harnessName, installedFlag, updateFlag] = line.split('\0')
+          return {
+            harnessId: harnessId as HarnessId,
+            harnessName: harnessName ?? '',
+            installed: installedFlag === '1',
+            hasUpdate: updateFlag === '1',
+          }
+        })
+      : []
+    const installed = items.filter((h) => h.installed)
+    const missing = items.filter((h) => !h.installed)
+    const groups = {
+      installed: {
+        id: 'installed',
+        label: t('harnesses.groups.installed'),
+        count: installed.length,
+        actions: <HarnessGroupActions />,
       },
-    ],
-    footer: <HarnessesFooter />,
-    itemPage: (harnessId) => <HarnessPage harnessId={harnessId as HarnessId} />,
-    mark:
-      updates.length > 0
-        ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
-        : undefined,
-  }
+      missing: { id: 'missing', label: t('harnesses.groups.notInstalled'), count: missing.length },
+    }
+    const row = (item: (typeof items)[number], grp: GroupDef): RowDef => ({
+      id: item.harnessId,
+      setting: 'harnesses.installed',
+      item: { name: item.harnessName },
+      group: grp,
+      layout: 'custom',
+      render: () => <HarnessListItemById harnessId={item.harnessId} />,
+      open: () => openHarnessSettings(item.harnessId),
+    })
+    const updates = items.filter((h) => h.hasUpdate)
+    return {
+      id: 'harnesses',
+      title: t('sections.harnesses'),
+      description: t('pages.harnesses'),
+      icon: PackageIcon,
+      rows: [
+        ...installed.map((h) => row(h, groups.installed)),
+        ...missing.map((h) => row(h, groups.missing)),
+        {
+          id: 'environment',
+          setting: 'harnesses.environment',
+          description: environmentText(t, environment),
+          searchOnly: true,
+          render: () => null,
+        },
+      ],
+      footer: <HarnessesFooter />,
+      itemPage: (harnessId) => <HarnessPage harnessId={harnessId as HarnessId} />,
+      mark:
+        updates.length > 0
+          ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
+          : undefined,
+    }
+  }, [harnessMetaKey, environment, t])
 }
 
 export function useTerminalSection(): SectionDef {
@@ -1529,7 +1574,7 @@ export function useBrowserSection(): SectionDef {
 
 export function useUpdatesSection(): SectionDef {
   const { t } = useTranslation(['settings', 'updates'])
-  const status = useUpdatesStore((s) => s.status)
+  const statusKind = useUpdatesStore((s) => s.status?.state.kind ?? null)
   const fleet = useFleetCombinedView()
   const updatable = useHostHas('updates')
   const githubOnly = useGitHubOnly()
@@ -1545,118 +1590,135 @@ export function useUpdatesSection(): SectionDef {
     : 0
   const availableCount = !isWeb
     ? fleet.combined.totalTriggerable
-    : status?.state.kind === 'available' || status?.state.kind === 'ready'
+    : statusKind === 'available' || statusKind === 'ready'
       ? 1
       : 0
-  const badge =
-    attentionCount > 0 ? attentionCount : availableCount > 0 ? availableCount : undefined
-  const badgeTone: 'attention' | 'info' | undefined =
-    attentionCount > 0 ? 'attention' : availableCount > 0 ? 'info' : undefined
 
-  const overview = group('updates-overview', t('settings:about.groups.updates'), {
-    unlabeled: true,
-    plain: true,
-  })
-  const preferences = group('updates-preferences', t('settings:about.groups.preferences'))
+  return useMemo(() => {
+    const badge =
+      attentionCount > 0 ? attentionCount : availableCount > 0 ? availableCount : undefined
+    const badgeTone: 'attention' | 'info' | undefined =
+      attentionCount > 0 ? 'attention' : availableCount > 0 ? 'info' : undefined
 
-  return {
-    id: 'updates',
-    title: t('settings:sections.updates'),
-    description: t('settings:pages.updates', onHost),
-    icon: RefreshIcon,
-    hero: <UpdatesHero />,
-    ...(badge !== undefined ? { badge, badgeTone } : {}),
-    ...(badge !== undefined
-      ? {
-          mark:
-            attentionCount > 0
-              ? t('settings:about.updates.summaryAttention', { count: attentionCount })
-              : t('settings:about.updates.summaryAvailable', { count: availableCount }),
-        }
-      : {}),
-    rows: [
-      {
-        id: 'update',
-        setting: 'about.update',
-        group: overview,
-        layout: 'custom',
-        render: () => <UpdatesOverview />,
-      },
-      ...(updatable === false || status?.state.kind === 'off'
-        ? []
-        : ([
-            {
-              id: 'automatic',
-              setting: 'about.automatic',
-              group: preferences,
-              render: () => <AutomaticUpdates />,
-            },
-            {
-              id: 'source',
-              setting: 'about.source',
-              description: cloudOffHere
-                ? t('settings:about.source.local')
-                : githubOnly
-                  ? t('settings:about.source.githubDetail')
-                  : t('settings:about.source.autoDetail'),
-              group: preferences,
-              render: () => <DownloadSource />,
-            },
-          ] satisfies RowDef[])),
-    ],
-  }
+    const overview = group('updates-overview', t('settings:about.groups.updates'), {
+      unlabeled: true,
+      plain: true,
+    })
+    const preferences = group('updates-preferences', t('settings:about.groups.preferences'))
+
+    return {
+      id: 'updates',
+      title: t('settings:sections.updates'),
+      description: t('settings:pages.updates', onHost),
+      icon: RefreshIcon,
+      hero: <UpdatesHero />,
+      ...(badge !== undefined ? { badge, badgeTone } : {}),
+      ...(badge !== undefined
+        ? {
+            mark:
+              attentionCount > 0
+                ? t('settings:about.updates.summaryAttention', { count: attentionCount })
+                : t('settings:about.updates.summaryAvailable', { count: availableCount }),
+          }
+        : {}),
+      rows: [
+        {
+          id: 'update',
+          setting: 'about.update',
+          group: overview,
+          layout: 'custom',
+          render: () => <UpdatesOverview />,
+        },
+        ...(updatable === false || statusKind === 'off'
+          ? []
+          : ([
+              {
+                id: 'channel',
+                setting: 'about.channel',
+                group: preferences,
+                layout: 'block',
+                render: () => <ReleaseChannelRow />,
+              },
+              {
+                id: 'automatic',
+                setting: 'about.automatic',
+                group: preferences,
+                render: () => <AutomaticUpdates />,
+              },
+              {
+                id: 'source',
+                setting: 'about.source',
+                description: cloudOffHere
+                  ? t('settings:about.source.local')
+                  : githubOnly
+                    ? t('settings:about.source.githubDetail')
+                    : t('settings:about.source.autoDetail'),
+                group: preferences,
+                render: () => <DownloadSource />,
+              },
+            ] satisfies RowDef[])),
+        {
+          id: 'auto-update-safe-extensions',
+          setting: 'about.auto-update-safe-extensions',
+          group: preferences,
+          render: () => <AutoUpdateSafeExtensions />,
+        },
+      ],
+    }
+  }, [attentionCount, availableCount, updatable, statusKind, cloudOffHere, githubOnly, onHost, t])
 }
 
 export function useAboutSection(): SectionDef {
   const { t } = useTranslation('settings')
-  const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
-  const web = group('web', t('about.groups.web'))
-  const updates = group('updates', t('about.groups.updates'))
-  const contact = group('contact', t('about.groups.contact'))
-  return {
-    id: 'about',
-    title: t('sections.about'),
-    description: t('pages.about'),
-    icon: InformationCircleIcon,
-    hero: <AboutHero info={info} />,
-    rows: [
-      ...(isWeb
-        ? ([
-            {
-              id: 'web-cache',
-              setting: 'about.web-cache',
-              group: web,
-              render: () => <RefreshWebCache />,
-            },
-          ] satisfies RowDef[])
-        : []),
-      {
-        id: 'about-updates-summary',
-        setting: 'about.update',
-        group: updates,
-        layout: 'block',
-        unsearched: true,
-        render: () => <AboutUpdatesSummaryRow status={status} />,
-      },
-      { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
-      {
-        id: 'email',
-        setting: 'about.email',
-        rich: <ContactEmailText />,
-        group: contact,
-        render: () => <CopyContactEmail />,
-      },
-      { id: 'x', setting: 'about.x', group: contact, render: () => <FollowOnX /> },
-      { id: 'wechat', setting: 'about.wechat', group: contact, render: () => <JoinWeChat /> },
-      {
-        id: 'github',
-        setting: 'about.github',
-        searchOnly: true,
-        render: () => null,
-      },
-    ],
-  }
+  return useMemo(() => {
+    const web = group('web', t('about.groups.web'))
+    const updates = group('updates', t('about.groups.updates'))
+    const contact = group('contact', t('about.groups.contact'))
+    return {
+      id: 'about',
+      title: t('sections.about'),
+      description: t('pages.about'),
+      icon: InformationCircleIcon,
+      hero: <AboutHero info={info} />,
+      rows: [
+        ...(isWeb
+          ? ([
+              {
+                id: 'web-cache',
+                setting: 'about.web-cache',
+                group: web,
+                render: () => <RefreshWebCache />,
+              },
+            ] satisfies RowDef[])
+          : []),
+        {
+          id: 'about-updates-summary',
+          setting: 'about.update',
+          group: updates,
+          layout: 'block',
+          unsearched: true,
+          render: () => <AboutUpdatesSummaryRow />,
+        },
+        { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
+        {
+          id: 'email',
+          setting: 'about.email',
+          rich: <ContactEmailText />,
+          group: contact,
+          render: () => <CopyContactEmail />,
+        },
+        { id: 'x', setting: 'about.x', group: contact, render: () => <FollowOnX /> },
+        { id: 'wechat', setting: 'about.wechat', group: contact, render: () => <JoinWeChat /> },
+        {
+          id: 'github',
+          setting: 'about.github',
+          searchOnly: true,
+          render: () => null,
+        },
+      ],
+    }
+  }, [info, t])
 }
 
 export function useArchivedSection(): SectionDef {
@@ -1784,8 +1846,28 @@ export function useHostsSection(): SectionDef {
 function useDesktopHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
-  const status = useHostsStore((s) => s.status)
-  const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
+  const hostsMetaKey = useHostsStore((s) => {
+    const st = s.status
+    if (!st) return ''
+    const origin = mainRelayOrigin(st.relayNodes)
+    const hostsPart =
+      st.hosts === null
+        ? 'NULL'
+        : st.hosts
+            .map(
+              (h) =>
+                `${h.id}\x1f${hostDisplayName(h)}\x1f${hostLine(t, h, origin, st.relayNodes)}\x1f${h.ssh ? '1' : '0'}`,
+            )
+            .join('\x1e')
+    return [
+      st.self.name,
+      st.self.systemName ?? '',
+      st.self.version ?? '',
+      String(st.otherAccount ?? 0),
+      st.relayNodes && st.relayNodes.official.length > 0 ? '1' : '0',
+      hostsPart,
+    ].join('\0')
+  })
   const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
   const ownRelayActive = useSettingsStore((s) =>
@@ -1798,177 +1880,187 @@ function useDesktopHostsSection(): SectionDef {
     if (!active) return
     void loadHosts()
   }, [active])
-  const hosts = status?.hosts
-  const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
-  const list = group('hosts', t('hosts.connectedGroup'), {
-    count: status ? 1 + (hosts?.length ?? 0) : undefined,
-    actions: (
-      <>
-        <ConnectPhoneButton />
-        <AddHostButton />
-      </>
-    ),
-    note: <HostsNote />,
-  })
-  const rows: RowDef[] = [
-    {
-      id: 'hosts',
-      setting: 'hosts.hosts',
-      searchOnly: true,
-      render: () => null,
-    },
-    {
-      id: 'add-host',
-      setting: 'hosts.add-host',
-      searchOnly: true,
-      render: () => null,
-    },
-    {
-      id: 'this-computer',
-      setting: 'hosts.this-computer',
-      item: {
-        name: status?.self.name ?? t('hosts.self.label'),
-        description: [
-          t('hosts.self.label'),
-          status?.self.systemName && status.self.systemName !== status.self.name
-            ? status.self.systemName
-            : null,
-          status?.self.version ? t('hosts.version', { version: status.self.version }) : null,
-        ]
-          .filter((part): part is string => !!part)
-          .join(' \u00b7 '),
-      },
-      group: list,
-      layout: 'custom',
-      render: () => (status ? <SelfRow self={status.self} /> : <HostsLoading />),
-    },
-    ...(hosts ?? []).map((host): RowDef => ({
-      id: host.id,
-      setting: 'hosts.hosts',
-      item: {
-        name: hostDisplayName(host),
-        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes), status?.relayNodes),
-      },
-      group: list,
-      layout: 'custom',
-      render: () => <HostRow host={host} />,
-      open: () => openSettingsItem('hosts', host.id),
-    })),
-  ]
-  const folded = status?.otherAccount ?? 0
-  if (folded > 0) {
-    rows.push({
-      id: 'hosts-other-account',
-      setting: 'hosts.hosts',
-      group: list,
-      layout: 'custom',
-      render: () => <OtherAccountHosts count={folded} />,
-    })
-  }
-  if (status && hosts === null) {
-    rows.push({
-      id: 'hosts-loading',
-      setting: 'hosts.hosts',
-      group: list,
-      layout: 'custom',
-      render: () => <HostsLoading />,
-    })
-  }
-  const found = discovered?.state === 'ok' ? discovered.hosts : []
-  const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
-  const accountTotal = found.length + computers.length
-  const account = group('account-hosts', t('hosts.account.group'), {
-    count: accountTotal > 0 ? accountTotal : undefined,
-    actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
-    note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
-  })
-  // Placed directly below connected computers so 1-click discovery (account or own relay) is never buried.
-  if (!cloudOff || ownRelayActive) {
-    rows.push(
-      {
-        id: 'account-hosts',
-        setting: 'hosts.account-hosts',
-        group: account,
-        layout: 'custom',
-        searchOnly: accountTotal > 0,
-        render: () => <AccountHostsState discovered={discovered} />,
-      },
-      ...found.map((host): RowDef => ({
-        id: `account-${host.relayId}`,
-        setting: 'hosts.account-hosts',
-        item: { name: host.name, description: platformName(host.platform) },
-        group: account,
-        layout: 'custom',
-        render: () => <AccountHostRow host={host} />,
-      })),
-      ...computers.map((computer): RowDef => ({
-        id: `account-${computer.state}-${computer.name}`,
-        setting: 'hosts.account-hosts',
-        item: {
-          name: computer.name,
-          description: t(
-            computer.state === 'added'
-              ? 'hosts.account.computer.added'
-              : computer.state === 'remote_off'
-                ? 'hosts.account.computer.remoteOff'
-                : 'hosts.state.offline',
-          ),
-        },
-        group: account,
-        layout: 'custom',
-        render: () => <AccountComputerRow computer={computer} />,
-      })),
-    )
-  }
-  const relayNodes = status?.relayNodes
-  if (!cloudOff && relayNodes && relayNodes.official.length > 0) {
-    const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
-    rows.push({
-      id: 'relay-nodes',
-      setting: 'hosts.relay-nodes',
-      group: relayNodesGroup,
-      layout: 'custom',
-      render: () => (
-        <ClientRelayNodesSummary
-          nodes={relayNodes}
-          preference={relayPreference}
-          onSelect={async (next) => {
-            await window.kettu.settings.update({ remote: { relayPreference: next } })
-          }}
-          onMeasure={() => window.kettu.hosts.measureRelays()}
-        />
+
+  return useMemo(() => {
+    const hasStatus = hostsMetaKey !== ''
+    const parts = hasStatus ? hostsMetaKey.split('\0') : []
+    const selfName = hasStatus ? parts[0]! : undefined
+    const selfSystemName = hasStatus && parts[1] ? parts[1] : undefined
+    const selfVersion = hasStatus && parts[2] ? parts[2] : undefined
+    const folded = hasStatus ? Number(parts[3] ?? '0') : 0
+    const hasOfficialRelayNodes = hasStatus && parts[4] === '1'
+    const hostsRaw = hasStatus ? (parts[5] ?? '') : ''
+    const hostsNull = hasStatus && hostsRaw === 'NULL'
+    const hostItems =
+      hasStatus && !hostsNull && hostsRaw !== ''
+        ? hostsRaw.split('\x1e').map((entry) => {
+            const [id, name, description, sshFlag] = entry.split('\x1f')
+            return {
+              id: id ?? '',
+              name: name ?? '',
+              description: description ?? '',
+              hasSsh: sshFlag === '1',
+            }
+          })
+        : []
+    const hasSshHosts = hostItems.some((host) => host.hasSsh)
+    const list = group('hosts', t('hosts.connectedGroup'), {
+      count: hasStatus ? 1 + hostItems.length : undefined,
+      actions: (
+        <>
+          <ConnectPhoneButton />
+          <AddHostButton />
+        </>
       ),
+      note: <HostsNote />,
     })
-  }
-  rows.push({
-    id: 'this-computer-name',
-    setting: 'hosts.this-computer-name',
-    group: group('naming', t('hosts.naming.group')),
-    render: () => <ThisComputerNameChoice label={t('hosts.naming.name')} />,
-  })
-  // Only render the SSH daemon auto-update switch when at least one SSH host exists.
-  if (hasSshHosts) {
-    const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
+    const rows: RowDef[] = [
+      {
+        id: 'hosts',
+        setting: 'hosts.hosts',
+        searchOnly: true,
+        render: () => null,
+      },
+      {
+        id: 'add-host',
+        setting: 'hosts.add-host',
+        searchOnly: true,
+        render: () => null,
+      },
+      {
+        id: 'this-computer',
+        setting: 'hosts.this-computer',
+        item: {
+          name: selfName ?? t('hosts.self.label'),
+          description: [
+            t('hosts.self.label'),
+            selfSystemName && selfSystemName !== selfName ? selfSystemName : null,
+            selfVersion ? t('hosts.version', { version: selfVersion }) : null,
+          ]
+            .filter((part): part is string => !!part)
+            .join(' \u00b7 '),
+        },
+        group: list,
+        layout: 'custom',
+        render: () => <SelfRowFromStore />,
+      },
+      ...hostItems.map((host): RowDef => ({
+        id: host.id,
+        setting: 'hosts.hosts',
+        item: {
+          name: host.name,
+          description: host.description,
+        },
+        group: list,
+        layout: 'custom',
+        render: () => <HostRowById hostId={host.id} />,
+        open: () => openSettingsItem('hosts', host.id),
+      })),
+    ]
+    if (folded > 0) {
+      rows.push({
+        id: 'hosts-other-account',
+        setting: 'hosts.hosts',
+        group: list,
+        layout: 'custom',
+        render: () => <OtherAccountHosts count={folded} />,
+      })
+    }
+    if (hostsNull) {
+      rows.push({
+        id: 'hosts-loading',
+        setting: 'hosts.hosts',
+        group: list,
+        layout: 'custom',
+        render: () => <HostsLoading />,
+      })
+    }
+    const found = discovered?.state === 'ok' ? discovered.hosts : []
+    const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
+    const accountTotal = found.length + computers.length
+    const account = group('account-hosts', t('hosts.account.group'), {
+      count: accountTotal > 0 ? accountTotal : undefined,
+      actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
+      note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
+    })
+    // Placed directly below connected computers so 1-click discovery (account or own relay) is never buried.
+    if (!cloudOff || ownRelayActive) {
+      rows.push(
+        {
+          id: 'account-hosts',
+          setting: 'hosts.account-hosts',
+          group: account,
+          layout: 'custom',
+          searchOnly: accountTotal > 0,
+          render: () => <AccountHostsState discovered={discovered} />,
+        },
+        ...found.map((host): RowDef => ({
+          id: `account-${host.relayId}`,
+          setting: 'hosts.account-hosts',
+          item: { name: host.name, description: platformName(host.platform) },
+          group: account,
+          layout: 'custom',
+          render: () => <AccountHostRow host={host} />,
+        })),
+        ...computers.map((computer): RowDef => ({
+          id: `account-${computer.state}-${computer.name}`,
+          setting: 'hosts.account-hosts',
+          item: {
+            name: computer.name,
+            description: t(
+              computer.state === 'added'
+                ? 'hosts.account.computer.added'
+                : computer.state === 'remote_off'
+                  ? 'hosts.account.computer.remoteOff'
+                  : 'hosts.state.offline',
+            ),
+          },
+          group: account,
+          layout: 'custom',
+          render: () => <AccountComputerRow computer={computer} />,
+        })),
+      )
+    }
+    if (!cloudOff && hasOfficialRelayNodes) {
+      const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
+      rows.push({
+        id: 'relay-nodes',
+        setting: 'hosts.relay-nodes',
+        group: relayNodesGroup,
+        layout: 'custom',
+        render: () => <ClientRelayNodesSummaryFromStore />,
+      })
+    }
     rows.push({
-      id: 'auto-update-ssh-daemons',
-      setting: 'hosts.auto-update-ssh-daemons',
-      group: sshUpdates,
-      render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
+      id: 'this-computer-name',
+      setting: 'hosts.this-computer-name',
+      group: group('naming', t('hosts.naming.group')),
+      render: () => <ThisComputerNameChoice label={t('hosts.naming.name')} />,
     })
-  }
-  return {
-    id: 'hosts',
-    title: t('sections.hosts'),
-    description: t('pages.hosts'),
-    icon: ServerStack02Icon,
-    hero: (
-      <PageHeader id="settings-hosts" title={t('sections.hosts')}>
-        {t('pages.hosts')}
-      </PageHeader>
-    ),
-    rows,
-    itemPage: (id: string) => <HostPage id={id} />,
-  }
+    // Only render the SSH daemon auto-update switch when at least one SSH host exists.
+    if (hasSshHosts) {
+      const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
+      rows.push({
+        id: 'auto-update-ssh-daemons',
+        setting: 'hosts.auto-update-ssh-daemons',
+        group: sshUpdates,
+        render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
+      })
+    }
+    return {
+      id: 'hosts',
+      title: t('sections.hosts'),
+      description: t('pages.hosts'),
+      icon: ServerStack02Icon,
+      hero: (
+        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
+          {t('pages.hosts')}
+        </PageHeader>
+      ),
+      rows,
+      itemPage: (id: string) => <HostPage id={id} />,
+    }
+  }, [hostsMetaKey, discovered, cloudOff, ownRelayActive, t])
 }
 
 export { useRemoteSection } from './remote-section-def'

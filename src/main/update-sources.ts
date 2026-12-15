@@ -2,8 +2,8 @@
 // Kettu's download service signs, with GitHub always last, and a release key's signature on every
 // update file, which the app checks whichever source served it.
 
-import { createPublicKey, verify, type KeyObject } from 'node:crypto'
-import { RELEASES_URL } from '@shared/updates'
+import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto'
+import { compareReleaseVersions, RELEASES_URL, type UpdateChannel } from '@shared/updates'
 import KEYS from './update-keys.json'
 
 /** Kettu's download service, laid out as GitHub's releases. */
@@ -16,11 +16,30 @@ export interface UpdateSource {
   url: string
 }
 
+export interface StableChannelPolicy {
+  version: string | null // X.Y.Z
+  fallbackVersion: string | null // X.Y.Z
+  rolloutPercent: number // integer 0..100
+  paused: boolean
+}
+
+export interface BetaChannelPolicy {
+  version: string | null // X.Y.Z
+  paused: boolean
+}
+
+export interface ReleaseChannelsPolicy {
+  stable: StableChannelPolicy
+  beta: BetaChannelPolicy
+  blockedVersions: string[] // array of X.Y.Z, max 32
+}
+
 export interface SourceList {
   serial: number
   sources: UpdateSource[] // in the order to try them, GitHub last
   connectTimeoutSeconds: number
   stallSeconds: number // a download without progress for this long moves on to the next source
+  channels?: ReleaseChannelsPolicy
 }
 
 /** The list as the service signs it and app-state.json keeps it. */
@@ -48,7 +67,10 @@ export const SOURCES_KEYS: readonly string[] = [KEYS.sources.current, KEYS.sourc
 const MAX_SOURCES = 8
 const MAX_LIST_LENGTH = 64 * 1024
 const MAX_URL_LENGTH = 2048
+const MAX_BLOCKED_VERSIONS = 32
 const SOURCE_ID = /^[a-z0-9-]{1,32}$/
+const RELEASE_SEMVER = /^\d+\.\d+\.\d+$/
+const GITHUB_TAG_SEMVER = /^v?(\d+\.\d+\.\d+)$/
 const BASE64URL = /^[A-Za-z0-9_-]+$/
 // 64 bytes in standard base64, then the one newline readers ignore.
 const SIGNATURE_FILE = /^([A-Za-z0-9+/]{86}==)\n?$/
@@ -130,9 +152,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isOptionalReleaseVersion(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && RELEASE_SEMVER.test(value))
+}
+
+function readChannels(value: unknown): ReleaseChannelsPolicy | string {
+  if (!isRecord(value)) return 'its channels policy is not an object'
+  const { stable, beta, blockedVersions } = value
+  if (!isRecord(stable)) return 'its stable channel policy is not an object'
+  if (
+    !isOptionalReleaseVersion(stable.version) ||
+    !isOptionalReleaseVersion(stable.fallbackVersion)
+  ) {
+    return 'its stable channel versions are not X.Y.Z or null'
+  }
+  if (
+    typeof stable.rolloutPercent !== 'number' ||
+    !Number.isInteger(stable.rolloutPercent) ||
+    stable.rolloutPercent < 0 ||
+    stable.rolloutPercent > 100
+  ) {
+    return 'its stable rolloutPercent is not an integer from 0 to 100'
+  }
+  if (typeof stable.paused !== 'boolean') {
+    return 'its stable paused flag is not a boolean'
+  }
+  if (!isRecord(beta)) return 'its beta channel policy is not an object'
+  if (!isOptionalReleaseVersion(beta.version)) {
+    return 'its beta channel version is not X.Y.Z or null'
+  }
+  if (typeof beta.paused !== 'boolean') {
+    return 'its beta paused flag is not a boolean'
+  }
+  if (
+    !Array.isArray(blockedVersions) ||
+    blockedVersions.length > MAX_BLOCKED_VERSIONS ||
+    !blockedVersions.every(
+      (item): item is string => typeof item === 'string' && RELEASE_SEMVER.test(item),
+    )
+  ) {
+    return `its blockedVersions is not an array of at most ${MAX_BLOCKED_VERSIONS} X.Y.Z versions`
+  }
+  return {
+    stable: {
+      version: stable.version,
+      fallbackVersion: stable.fallbackVersion,
+      rolloutPercent: stable.rolloutPercent,
+      paused: stable.paused,
+    },
+    beta: {
+      version: beta.version,
+      paused: beta.paused,
+    },
+    blockedVersions: [...blockedVersions],
+  }
+}
+
 function readList(document: unknown): SourceList | string {
   if (!isRecord(document)) return 'the list is not an object'
-  const { serial, sources, connectTimeoutSeconds, stallSeconds } = document
+  const { serial, sources, connectTimeoutSeconds, stallSeconds, channels } = document
   if (!Number.isSafeInteger(serial) || (serial as number) < 1) {
     return 'its serial is not a positive integer'
   }
@@ -151,11 +229,18 @@ function readList(document: unknown): SourceList | string {
   if (!isTimeout(connectTimeoutSeconds) || !isTimeout(stallSeconds)) {
     return 'its timeouts are not whole seconds from 1 to 120'
   }
+  let parsedChannels: ReleaseChannelsPolicy | undefined
+  if (channels !== undefined) {
+    const checked = readChannels(channels)
+    if (typeof checked === 'string') return checked
+    parsedChannels = checked
+  }
   return {
     serial: serial as number,
     sources: withGitHubLast(read),
     connectTimeoutSeconds,
     stallSeconds,
+    ...(parsedChannels ? { channels: parsedChannels } : {}),
   }
 }
 
@@ -257,8 +342,73 @@ export function latestFileUrl(source: UpdateSource, name: string): string {
   return `${source.url}/latest/download/${encodeURIComponent(name)}`
 }
 
+export function betaLatestFileUrl(source: UpdateSource, name: string): string {
+  return `${source.url}/beta/latest/download/${encodeURIComponent(name)}`
+}
+
 export function releaseFileUrl(source: UpdateSource, version: string, name: string): string {
   return `${source.url}/download/v${encodeURIComponent(version)}/${encodeURIComponent(name)}`
+}
+
+/** Deterministic local staged rollout bucket in 0..99, computed strictly from local seed and version. */
+export function rolloutBucket(seed: string, version: string): number {
+  return createHash('sha256').update(`${seed}:${version}`, 'utf8').digest().readUInt32BE(0) % 100
+}
+
+export interface ResolveChannelTargetOptions {
+  channel: UpdateChannel
+  seed: string
+  manual: boolean
+}
+
+/**
+ * Resolves the eligible release version for a client under a signed channel policy.
+ * Blocked versions are rejected for both automatic and manual checks; manual checks on stable
+ * bypass rollout percentage bucketing unless the release is paused or blocked.
+ */
+export function resolveChannelTarget(
+  policy: ReleaseChannelsPolicy,
+  options: ResolveChannelTargetOptions,
+): string | null {
+  const blocked = new Set(policy.blockedVersions)
+  const usable = (version: string | null): string | null =>
+    version !== null && RELEASE_SEMVER.test(version) && !blocked.has(version) ? version : null
+
+  if (options.channel === 'stable') {
+    const fallback = usable(policy.stable.fallbackVersion)
+    const primary = policy.stable.paused ? null : usable(policy.stable.version)
+    if (!primary) return fallback
+    if (options.manual) return primary
+    if (rolloutBucket(options.seed, primary) < policy.stable.rolloutPercent) return primary
+    return fallback
+  }
+
+  const candidateBeta = policy.beta.paused ? null : usable(policy.beta.version)
+  const candidateStable =
+    (!policy.stable.paused ? usable(policy.stable.version) : null) ??
+    usable(policy.stable.fallbackVersion)
+  if (candidateBeta && candidateStable) {
+    return compareReleaseVersions(candidateBeta, candidateStable) >= 0
+      ? candidateBeta
+      : candidateStable
+  }
+  return candidateBeta ?? candidateStable
+}
+
+/** Picks the highest non-draft X.Y.Z release (including prereleases) from a GitHub Releases API array. */
+export function highestGitHubReleaseVersion(items: readonly unknown[]): string | null {
+  let highest: string | null = null
+  for (const item of items) {
+    if (!isRecord(item) || item.draft === true) continue
+    const rawTag = typeof item.tag_name === 'string' ? item.tag_name.trim() : ''
+    const match = GITHUB_TAG_SEMVER.exec(rawTag)
+    if (!match) continue
+    const version = match[1]!
+    if (!highest || compareReleaseVersions(version, highest) > 0) {
+      highest = version
+    }
+  }
+  return highest
 }
 
 /** What the updater's requests say they are, which tells the service an update from a download. */

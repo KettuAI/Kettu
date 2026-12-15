@@ -4,6 +4,9 @@
 
 import type { Platform } from './platform'
 
+/** Maximum payload size (10 MiB) a plugin may deliver via `remote.inbox.send`, matching `PluginFiles`. */
+export const PLUGIN_REMOTE_INBOX_MAX_BYTES = 10 * 1024 * 1024
+
 /** Tier 2 插件入站跨机消息事件名，同时作为持有 `remote.stream` 权限插件的激活触发器。 */
 export const PLUGIN_REMOTE_MESSAGE_EVENT = 'remote.message'
 
@@ -82,7 +85,7 @@ export type PluginRemoteCall =
   | { kind: 'forward.close'; tunnelId: string }
   | { kind: 'forward.list' }
   | { kind: 'inbox.status' }
-  | { kind: 'inbox.send'; hostId: string; filePath: string; fileName?: string }
+  | { kind: 'inbox.send'; hostId: string; fileName: string; dataBase64: string }
   | { kind: 'stream.send'; hostId: string; channel: string; payload: unknown }
 
 /** 跨进程桥接的插件远程数据调用应答。 */

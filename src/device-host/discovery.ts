@@ -8,6 +8,7 @@ import path from 'node:path'
 import { findCommand, getEnv, isExecutableFile, type Env } from '../agent-host/find-command'
 import type { DeviceKind, DevicePlatform, DeviceProblem, DeviceState } from '@shared/device-host'
 import type { Platform } from '@shared/platform'
+import { prepareAdbServer } from './adb-server'
 
 export interface Tools {
   xcrun: string | null
@@ -254,6 +255,7 @@ export async function listAndroid(tools: Tools, env: Env): Promise<FoundDevice[]
   const found: FoundDevice[] = []
   const runningAvds = new Set<string>()
   if (tools.adb) {
+    await prepareAdbServer(tools.adb, env)
     const rows = parseAdbDevices(await run(tools.adb, ['devices', '-l'], env).catch(() => ''))
     for (const row of rows) {
       const emulator = row.serial.startsWith('emulator-')

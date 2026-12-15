@@ -120,13 +120,29 @@ export interface DeviceAgentActs {
   at: ControlPoint | null
 }
 
-function dataUrl(png: ArrayBuffer): string {
+const pngUrlCache = new WeakMap<ArrayBuffer, string>()
+const pngUrlCleanup =
+  typeof FinalizationRegistry !== 'undefined' && typeof URL !== 'undefined'
+    ? new FinalizationRegistry<string>((url) => URL.revokeObjectURL(url))
+    : null
+
+function pngObjectUrl(png: ArrayBuffer): string {
+  const cached = pngUrlCache.get(png)
+  if (cached) return cached
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const url = URL.createObjectURL(new Blob([png], { type: 'image/png' }))
+    pngUrlCache.set(png, url)
+    pngUrlCleanup?.register(png, url)
+    return url
+  }
   const bytes = new Uint8Array(png)
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   }
-  return `data:image/png;base64,${btoa(binary)}`
+  const url = `data:image/png;base64,${btoa(binary)}`
+  pngUrlCache.set(png, url)
+  return url
 }
 
 /**
@@ -167,8 +183,8 @@ export function DeviceFrame({
     () =>
       frame?.images.map((image) => ({
         ...image,
-        src: dataUrl(image.png),
-        downSrc: image.button?.down ? dataUrl(image.button.down) : null,
+        src: pngObjectUrl(image.png),
+        downSrc: image.button?.down ? pngObjectUrl(image.button.down) : null,
       })) ?? [],
     [frame],
   )

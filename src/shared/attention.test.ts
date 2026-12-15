@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest'
+import {
+  ATTENTION_SETTING,
+  attentionNotice,
+  attentionNoticeCommand,
+  attentionNoticeKey,
+  attentionSoundScenario,
+  attentionTarget,
+} from './attention'
+import type { HostAttention } from './remote/host-admin'
+
+describe('attentionNotice and workflow task navigation (#6204)', () => {
+  it('maps workflow task-needs-you and task-ended messages to in-window notices with task navigation', () => {
+    const needsYou: HostAttention = {
+      kind: 'task-needs-you',
+      taskId: 't-abc123456789',
+      sessionId: 'step-sess-1',
+      title: 'Release workflow',
+      body: 'Approve deployment step',
+    }
+    const notice = attentionNotice(needsYou)
+    expect(notice).toEqual({
+      kind: 'task-needs-you',
+      taskId: 't-abc123456789',
+      sessionId: 'step-sess-1',
+      title: 'Release workflow',
+      body: 'Approve deployment step',
+    })
+    expect(attentionNoticeKey(notice!)).toBe('task:t-abc123456789')
+    expect(attentionNoticeCommand(notice!)).toEqual({
+      kind: 'open-task',
+      taskId: 't-abc123456789',
+    })
+    expect(attentionTarget(needsYou)).toEqual({
+      key: attentionNoticeKey(notice!),
+      command: attentionNoticeCommand(notice!),
+    })
+    expect(ATTENTION_SETTING[notice!.kind]).toBe('permission')
+    expect(attentionSoundScenario(needsYou)).toBe('approval')
+
+    const ended: HostAttention = {
+      kind: 'task-ended',
+      taskId: 't-xyz987654321',
+      title: 'Nightly QA',
+      body: 'Workflow completed',
+    }
+    const endedNotice = attentionNotice(ended, 'Mac Studio · Nightly QA')
+    expect(endedNotice).toEqual({
+      kind: 'task-ended',
+      taskId: 't-xyz987654321',
+      title: 'Mac Studio · Nightly QA',
+      body: 'Workflow completed',
+    })
+    expect('sessionId' in endedNotice!).toBe(false)
+    expect(attentionNoticeKey(endedNotice!)).toBe('task:t-xyz987654321')
+    expect(attentionNoticeCommand(endedNotice!)).toEqual({
+      kind: 'open-task',
+      taskId: 't-xyz987654321',
+    })
+    expect(ATTENTION_SETTING[endedNotice!.kind]).toBe('turnEnded')
+    expect(attentionSoundScenario(ended)).toBe('turnEnded')
+  })
+
+  it('preserves session attention notice mapping and open-session navigation payload', () => {
+    const turnEnded: HostAttention = {
+      kind: 'turn-ended',
+      sessionId: 'sess-1',
+      title: 'Fix bug',
+      body: 'Done',
+    }
+    const notice = attentionNotice(turnEnded)
+    expect(notice).toEqual({
+      kind: 'turn-ended',
+      sessionId: 'sess-1',
+      title: 'Fix bug',
+      body: 'Done',
+    })
+    expect(attentionNoticeKey(notice!)).toBe('sess-1')
+    expect(attentionNoticeCommand(notice!)).toEqual({
+      kind: 'open-session',
+      sessionId: 'sess-1',
+    })
+  })
+
+  it('rejects malformed task/session notices and omits non-toast kinds', () => {
+    expect(
+      attentionNotice({
+        kind: 'task-needs-you',
+        taskId: '',
+        title: 'Empty task id',
+        body: 'Needs review',
+      }),
+    ).toBeNull()
+
+    // Empty optional sessionId on a valid task notice is ignored rather than leaking an invalid id.
+    const withoutBadSession = attentionNotice({
+      kind: 'task-ended',
+      taskId: 't-valid',
+      sessionId: '',
+      title: 'Build',
+      body: 'Finished',
+    })
+    expect(withoutBadSession).toEqual({
+      kind: 'task-ended',
+      taskId: 't-valid',
+      title: 'Build',
+      body: 'Finished',
+    })
+
+    expect(
+      attentionNotice({
+        kind: 'routine-paused',
+        agentId: 'claude-code',
+        title: 'Routine paused',
+        body: 'Limit reached',
+      }),
+    ).toBeNull()
+    expect(
+      attentionNotice({
+        kind: 'plan-limit',
+        agentId: 'claude-code',
+        key: 'claude-5h',
+        level: 'near',
+        usedPercent: 80,
+        title: 'Plan limit',
+        body: '80% used',
+      }),
+    ).toBeNull()
+  })
+
+  it('clips oversized title and body consistently with attentionText', () => {
+    const longTitle = 'A'.repeat(150)
+    const longBody = 'B'.repeat(450)
+    const notice = attentionNotice({
+      kind: 'task-needs-you',
+      taskId: 't-clip',
+      title: longTitle,
+      body: longBody,
+    })
+    expect(notice).not.toBeNull()
+    expect(notice!.title).toHaveLength(120)
+    expect(notice!.title.endsWith('…')).toBe(true)
+    expect(notice!.body).toHaveLength(400)
+    expect(notice!.body.endsWith('…')).toBe(true)
+  })
+})

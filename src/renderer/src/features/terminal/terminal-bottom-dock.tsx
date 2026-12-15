@@ -35,7 +35,7 @@ import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { tabSensors } from '@renderer/components/tab-sensors'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { AlertDialog } from '@renderer/components/ui/alert-dialog'
 import {
   ContextMenu,
@@ -149,6 +149,16 @@ export function TerminalBottomDock({
   const [dragging, setDragging] = useState(false)
   const dockRef = useRef<HTMLDivElement>(null)
   const resizerRef = useRef<HTMLDivElement>(null)
+  const liveHeightRef = useRef<number | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => dragCleanupRef.current?.(), [])
+
+  useLayoutEffect(() => {
+    const live = liveHeightRef.current
+    if (live === null || !dockRef.current) return
+    dockRef.current.style.height = `${live}px`
+  })
 
   useLayoutEffect(() => {
     const container = containerRef.current
@@ -178,30 +188,107 @@ export function TerminalBottomDock({
 
   const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || availableHeight <= 0) return
+    const ownDock = dockRef.current
+    if (!ownDock) return
+    dragCleanupRef.current?.()
     event.preventDefault()
     const handle = event.currentTarget
-    handle.setPointerCapture(event.pointerId)
+    const pointerId = event.pointerId
+    handle.setPointerCapture(pointerId)
     const startY = event.clientY
     const startHeight = height
     const room = availableHeight
+    const measureOtherDockRoom = (element: HTMLElement): number => {
+      const parent = element.parentElement
+      const prev = element.previousElementSibling
+      const gap = prev instanceof HTMLElement ? prev.offsetHeight : 0
+      return parent ? Math.max(0, parent.clientHeight - gap) : 0
+    }
+    const dockRooms = new Map<HTMLElement, number>()
+    for (const element of document.querySelectorAll<HTMLElement>(
+      '[data-kettu-region="bottom-dock"]',
+    )) {
+      dockRooms.set(element, element === ownDock ? room : measureOtherDockRoom(element))
+    }
+    const releaseShellResize = beginShellResize(containerRef.current ?? ownDock)
+    handle.setAttribute('data-separator', 'active')
+    let latest = startHeight
+    let moved = false
+    let finished = false
     setDragging(true)
 
-    const onMove = (moveEvent: PointerEvent) => {
-      const next = dragBottomTerminalHeight(startHeight, room, moveEvent.clientY - startY)
-      setBottomTerminalHeight(next)
-    }
-    const onEnd = () => {
-      setDragging(false)
-      handle.removeEventListener('pointermove', onMove)
-      handle.removeEventListener('pointerup', onEnd)
-      handle.removeEventListener('pointercancel', onEnd)
-      if (handle.hasPointerCapture(event.pointerId)) {
-        handle.releasePointerCapture(event.pointerId)
+    const applyLiveHeight = (targetHeight: number) => {
+      const elements = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-kettu-region="bottom-dock"]'),
+      )
+      for (const element of elements) {
+        if (!dockRooms.has(element)) {
+          dockRooms.set(element, element === ownDock ? room : measureOtherDockRoom(element))
+        }
+      }
+      for (const element of elements) {
+        const dockRoom = dockRooms.get(element) ?? 0
+        const applied =
+          element === ownDock || dockRoom <= 0
+            ? targetHeight
+            : clampBottomTerminalHeight(targetHeight, dockRoom)
+        element.style.height = `${applied}px`
       }
     }
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.isTrusted && moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
+      const next = dragBottomTerminalHeight(startHeight, room, moveEvent.clientY - startY)
+      if (next === latest) return
+      moved = true
+      latest = next
+      liveHeightRef.current = next
+      applyLiveHeight(next)
+      handle.setAttribute('aria-valuenow', String(next))
+    }
+
+    const finish = (commit: boolean) => {
+      if (finished) return
+      finished = true
+      handle.removeEventListener('pointermove', onMove)
+      handle.removeEventListener('pointerup', onUp)
+      handle.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      window.removeEventListener('blur', onUp)
+      dragCleanupRef.current = null
+      if (handle.hasPointerCapture(pointerId)) {
+        handle.releasePointerCapture(pointerId)
+      }
+      liveHeightRef.current = null
+      if (commit && moved) {
+        setBottomTerminalHeight(latest)
+      } else if (!commit && moved) {
+        const stored = useBottomTerminalHeight.getState().height
+        for (const [element, dockRoom] of dockRooms) {
+          const restored = dockRoom > 0 ? clampBottomTerminalHeight(stored, dockRoom) : stored
+          element.style.height = `${restored}px`
+        }
+        const restoredOwn = room > 0 ? clampBottomTerminalHeight(stored, room) : stored
+        handle.setAttribute('aria-valuenow', String(restoredOwn))
+      }
+      handle.removeAttribute('data-separator')
+      setDragging(false)
+      releaseShellResize()
+    }
+
+    const onUp = () => finish(true)
+    const onCancel = () => finish(false)
+
+    dragCleanupRef.current = () => finish(true)
     handle.addEventListener('pointermove', onMove)
-    handle.addEventListener('pointerup', onEnd)
-    handle.addEventListener('pointercancel', onEnd)
+    handle.addEventListener('pointerup', onUp)
+    handle.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
+    window.addEventListener('blur', onUp)
   }
 
   const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -225,8 +312,12 @@ export function TerminalBottomDock({
         aria-valuemax={bounds.max}
         aria-valuenow={height}
         title={t('panel.resizeHint')}
+        data-slot="resizable-handle"
         data-separator={dragging ? 'active' : undefined}
         className="kp-dock-resizer app-region-no-drag"
+        onMouseDown={(event) => {
+          if (event.button === 0) event.preventDefault()
+        }}
         onPointerDown={onResizePointerDown}
         onDoubleClick={resetBottomTerminalHeight}
         onKeyDown={onResizeKeyDown}

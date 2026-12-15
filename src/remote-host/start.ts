@@ -60,7 +60,7 @@ import {
   isOwnRelayId,
   isRelayHostId,
   isRelayRoutingMode,
-  parseRelayGroups,
+  parseAccountRelayGroups,
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
@@ -390,7 +390,9 @@ export function startRemoteHost(
         }
       : null
   const dataLaneRouter = new DataLaneRouter()
-  const windowEvents = new DirectWindowEvents()
+  const windowEvents = new DirectWindowEvents({
+    forwardRequest: (hostId, message) => client?.sendDirectRequest(hostId, message) ?? false,
+  })
   let hostName = ''
   let systemName = ''
   // 已配对设备默认允许使用终端，握手时始终向客户端同步该状态
@@ -1541,6 +1543,7 @@ export function startRemoteHost(
     current: Serving | null,
     reason: 'remote_off' | 'stopping',
   ): Promise<null> {
+    liveActivity = null
     if (!current) return null
     if (live === current) live = null
     userForwards.dropActive('Remote access stopped')
@@ -1705,7 +1708,7 @@ export function startRemoteHost(
       communityEnabled = hasExplicitPools
         ? message.relay.communityEnabled === true
         : message.relay.enabled === true
-      relayGroupsFromMain = parseRelayGroups(message.relay.relayGroups) ?? null
+      relayGroupsFromMain = parseAccountRelayGroups(message.relay.relayGroups) ?? null
       relayMode = isRelayRoutingMode(message.relay.mode)
         ? message.relay.mode
         : !hasExplicitPools && communityEnabled && ownRelays.length === 1
@@ -1920,7 +1923,7 @@ export function startRemoteHost(
           communityEnabled = message.enabled === true
         }
         if (message.relayGroups !== undefined) {
-          relayGroupsFromMain = parseRelayGroups(message.relayGroups) ?? null
+          relayGroupsFromMain = parseAccountRelayGroups(message.relayGroups) ?? null
         }
         if (isRelayRoutingMode(message.mode)) {
           relayMode = message.mode
@@ -2381,6 +2384,7 @@ export function startRemoteHost(
       case 'remote-host:plugin-tunnels-close': {
         if (typeof message.pluginId === 'string' && message.pluginId.length > 0) {
           remoteBridge.closePluginTunnels(message.pluginId, 'Plugin disabled or uninstalled')
+          remoteBridge.abortPluginInboxTransfers(message.pluginId, 'Plugin disabled or uninstalled')
         }
         break
       }

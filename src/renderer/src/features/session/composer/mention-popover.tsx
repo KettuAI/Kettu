@@ -234,7 +234,7 @@ export function BrowseFilesMentionItem({
       onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onHighlight}
       onClick={onChoose}
-      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none"
     >
       <Glyph icon={Folder01Icon} className="size-3.75 shrink-0 text-icon" />
       <span className="min-w-0 flex-1 truncate">
@@ -297,7 +297,7 @@ export function DelegateAgentMentionItem({
         if (selectable) onChoose(agent)
       }}
       className={cn(
-        'flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected',
+        'flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none',
         !selectable && 'opacity-50',
       )}
     >
@@ -360,7 +360,7 @@ export function ProjectSessionMentionItem({
       onMouseMove={onHighlight}
       onClick={() => onChoose(row)}
       title={`${row.title}\n${row.projectPath}${row.hostName ? ` · ${row.hostName}` : ''}\n${row.sessionId}`}
-      className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none"
     >
       <Glyph icon={BubbleChatIcon} className="size-3.75 shrink-0 text-icon" />
       <span className="flex min-w-0 flex-1 items-baseline gap-2 truncate">
@@ -428,7 +428,7 @@ export function MentionItem({
       onClick={() => onChoose(row)}
       title={fullPath}
       className={cn(
-        'flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md pl-2 text-menu outline-none select-none data-highlighted:bg-selected',
+        'flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md pl-2 text-menu outline-none select-none',
         showOpenFolder ? 'pr-1' : 'pr-2',
       )}
     >
@@ -565,7 +565,7 @@ export function BrowserTabMentionItem({
       onMouseMove={onHighlight}
       onClick={() => onChoose(row)}
       title={row.url ? `${row.name}\n${row.url}` : row.name}
-      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none"
     >
       <Glyph icon={GlobalIcon} className="size-3.75 shrink-0 text-icon" />
       <span className="min-w-0 flex-1 truncate">
@@ -647,7 +647,7 @@ export function PluginItem({
       onMouseMove={onHighlight}
       onClick={() => onChoose(row)}
       title={item.subtitle ? `${item.title}\n${item.subtitle}` : item.title}
-      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none"
     >
       <Glyph
         icon={VIEW_ICONS[item.icon ?? group.decl.icon ?? 'tag']}

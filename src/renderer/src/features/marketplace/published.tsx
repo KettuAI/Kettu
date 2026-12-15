@@ -209,7 +209,13 @@ function YouContent({
           <header className="mx-profile">
             <span className="mx-av" data-size="lg" aria-hidden="true">
               {identity.avatar ? (
-                <img src={identity.avatar} alt="" draggable={false} />
+                <img
+                  src={identity.avatar}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                />
               ) : (
                 identity.initial || publisher?.handle.charAt(0).toUpperCase() || '?'
               )}

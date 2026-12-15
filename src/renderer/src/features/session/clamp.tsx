@@ -8,11 +8,15 @@ import { cn } from '@renderer/lib/utils'
 interface Measured {
   el: HTMLElement
   setHeight: (height: number) => void
+  height: number
+  maxHeight: number
+  open: boolean
 }
 
 const measuredBy = new Map<Element, Measured>()
+const lastBlockSizes = new WeakMap<Element, number>()
 let sharedObserver: ResizeObserver | null = null
-// Heights measured out of view, committed on the next frame.
+// Heights committed on the next frame (out-of-view clamps or changes that keep visible clamp state).
 const later = new Map<Measured, number>()
 let laterFrame = 0
 // Clamps resized while the shell is actively dragged are measured once when the drag finishes.
@@ -27,35 +31,66 @@ function commitLater(): void {
 }
 
 function flushMeasured(changed: Iterable<Measured>): void {
-  const now: [Measured, number][] = []
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
+  const samples: { m: Measured; nextHeight: number; inView: boolean }[] = []
+
+  // Phase 1: batch all layout reads across changed Clamp instances before any DOM/React write.
   for (const m of changed) {
     if (!m.el.isConnected) continue
+    const nextHeight = m.el.scrollHeight
+    if (nextHeight === m.height) continue
     const box = m.el.getBoundingClientRect()
-    if (box.bottom > 0 && box.top < window.innerHeight) now.push([m, m.el.scrollHeight])
-    else later.set(m, m.el.scrollHeight)
+    const inView = box.bottom > 0 && box.top < viewportHeight
+    samples.push({ m, nextHeight, inView })
   }
+  if (samples.length === 0) return
+
+  // Phase 2: apply writes. Only Clamps in view whose clamped/tall boundary flips need synchronous
+  // React commit so their first paint (or threshold crossing) matches in the same frame; expanded
+  // height updates sync inline maxHeight directly and defer React state to the next frame.
+  const syncNow: [Measured, number][] = []
+  for (const { m, nextHeight, inView } of samples) {
+    const prevHeight = m.height
+    m.height = nextHeight
+    if (!inView) {
+      later.set(m, nextHeight)
+      continue
+    }
+    const prevTall = prevHeight > m.maxHeight + 24
+    const nextTall = nextHeight > m.maxHeight + 24
+    if (prevTall !== nextTall) {
+      later.delete(m)
+      syncNow.push([m, nextHeight])
+      continue
+    }
+    if (nextTall && m.open) {
+      m.el.style.maxHeight = `${nextHeight}px`
+    }
+    later.set(m, nextHeight)
+  }
+
   if (later.size > 0 && laterFrame === 0) laterFrame = requestAnimationFrame(commitLater)
-  if (now.length === 0) return
+  if (syncNow.length === 0) return
   flushSync(() => {
-    for (const [m, height] of now) m.setHeight(height)
+    for (const [m, height] of syncNow) m.setHeight(height)
   })
 }
 
 /**
- * One observer for every Clamp. Its callback runs after layout and before paint: it reads every
- * changed height while the layout is clean, so a mount forces no layout of its own. A Clamp in
- * view commits at once in one synchronous render, so its first paint is already clamped. One out
- * of view, as a page of history is, commits on the next frame: a change of layout from here
- * would leave the thread's own observers' notices undelivered until then, which the browser
- * reports as a ResizeObserver loop. Measuring in each Clamp's layout effect instead laid out the
- * whole thread once per commit of a long history.
+ * One observer for every Clamp. Its callback runs after layout and before paint: it skips targets
+ * whose block size did not change, batches reads before writes, and only runs `flushSync` when an
+ * in-view Clamp crosses its clamped threshold so its first paint is already clamped.
  */
 function observer(): ResizeObserver {
   sharedObserver ??= new ResizeObserver((entries) => {
     const changed = new Set<Measured>()
     for (const entry of entries) {
       const measured = measuredBy.get(entry.target)
-      if (measured) changed.add(measured)
+      if (!measured) continue
+      const blockSize = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+      if (lastBlockSizes.get(entry.target) === blockSize) continue
+      lastBlockSizes.set(entry.target, blockSize)
+      changed.add(measured)
     }
     if (changed.size === 0) return
     if (isShellResizing()) {
@@ -111,6 +146,7 @@ export function Clamp({
 }) {
   const { t } = useTranslation('session')
   const ref = useRef<HTMLDivElement>(null)
+  const innerRef = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   const [open, setOpen] = useState(defaultOpen || forceOpenNonce > 0)
   const [seenKey, setSeenKey] = useState(resetKey)
@@ -126,18 +162,41 @@ export function Clamp({
     if (forceOpenNonce > 0) setOpen(true)
   }
 
+  const measuredRef = useRef<Measured | null>(null)
+  const latestPropsRef = useRef({ maxHeight, open })
+
+  useLayoutEffect(() => {
+    latestPropsRef.current = { maxHeight, open }
+    const measured = measuredRef.current
+    if (measured) {
+      measured.maxHeight = maxHeight
+      measured.open = open
+    }
+  }, [maxHeight, open])
+
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const measured = { el, setHeight }
-    // The children too: the clamped box itself stops growing at its max-height.
-    const targets = el.children ? [el, ...el.children] : [el]
+    const inner = innerRef.current
+    if (!el || !inner || typeof ResizeObserver === 'undefined') return
+    const measured: Measured = {
+      el,
+      setHeight,
+      height: 0,
+      maxHeight: latestPropsRef.current.maxHeight,
+      open: latestPropsRef.current.open,
+    }
+    measuredRef.current = measured
+    // Observe the inner wrapper too: the clamped box stops growing at max-height, and a stable
+    // wrapper stays observed when Suspense swaps its fallback for Diff or Markdown.
+    const targets = [el, inner]
     for (const target of targets) {
       measuredBy.set(target, measured)
       observer().observe(target)
     }
     return () => {
+      measuredRef.current = null
       later.delete(measured)
+      deferredDuringResize.delete(measured)
       if (later.size === 0 && laterFrame !== 0) {
         cancelAnimationFrame(laterFrame)
         laterFrame = 0
@@ -145,10 +204,13 @@ export function Clamp({
       for (const target of targets) {
         sharedObserver?.unobserve(target)
         measuredBy.delete(target)
+        lastBlockSizes.delete(target)
       }
       if (measuredBy.size === 0 && sharedObserver) {
         sharedObserver.disconnect()
         sharedObserver = null
+        stopShellResizeWatch?.()
+        stopShellResizeWatch = null
       }
     }
   }, [])
@@ -162,7 +224,15 @@ export function Clamp({
       size="xs"
       aria-expanded={open}
       className={cn('self-start', buttonClassName)}
-      onClick={() => setOpen((o) => !o)}
+      onClick={() => {
+        const m = measuredRef.current
+        if (m && later.has(m)) {
+          const pending = later.get(m)!
+          later.delete(m)
+          setHeight(pending)
+        }
+        setOpen((o) => !o)
+      }}
     >
       {open ? (less ?? t('clamp.less')) : (more ?? t('clamp.more'))}
     </Button>
@@ -178,7 +248,9 @@ export function Clamp({
         )}
         style={{ maxHeight: clamped ? maxHeight : tall ? height : undefined }}
       >
-        {children}
+        <div ref={innerRef} className="min-w-0">
+          {children}
+        </div>
       </div>
       {hasFooterExtra ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

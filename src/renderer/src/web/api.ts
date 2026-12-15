@@ -702,6 +702,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       getRecoveryCode: () => unsupported('view the E2EE sync recovery code from the browser'),
       setEnabled: (enabled) => admin('sync.setEnabled', { enabled }),
       setDomainEnabled: (domain, enabled) => admin('sync.setDomain', { domain, enabled }),
+      setBotPersonasBackupOnly: (backupOnly) =>
+        admin('sync.setBotPersonasBackupOnly', { backupOnly }),
+      takeoverBot: (botId, fallback) =>
+        admin('sync.takeoverBot', fallback ? { botId, fallback } : { botId }),
       setRelayPushEnabled: () => unsupported('toggle E2EE sync relay push from the browser'),
       setAutoTrustKeyHandoff: (enabled) => admin('sync.setAutoTrustHandoff', { enabled }),
       setRequireExecutableGate: (enabled) => admin('sync.setRequireExecutableGate', { enabled }),
@@ -907,6 +911,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       restart: () => unsupported('restart a native desktop plugin'),
       checkUpdates: async () => [],
       update: () => unsupported('update a native desktop plugin'),
+      deferUpdate: () => unsupported('defer a native desktop plugin update'),
       rollback: () => unsupported('roll back a native desktop plugin'),
       onChanged: never,
     },
@@ -976,7 +981,25 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           return null
         }
       },
+      betaStatus: async () => ({
+        version: '',
+        activeMinutes: 0,
+        dismissedPrompt: false,
+        signedIn: false,
+        cloudEnabled: false,
+        status: null,
+      }),
+      betaVote: () => unsupported('submit beta verification'),
+      dismissBetaPrompt: async () => ({
+        version: '',
+        activeMinutes: 0,
+        dismissedPrompt: true,
+        signedIn: false,
+        cloudEnabled: false,
+        status: null,
+      }),
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+      onBetaChanged: () => () => {},
     },
     // Computer use drives the apps of the host; paired devices can only read its status.
     computer: {

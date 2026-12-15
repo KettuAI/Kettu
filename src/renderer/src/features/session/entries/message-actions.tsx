@@ -304,7 +304,9 @@ export const ReplyFooter = memo(
       ) : undefined
     return (
       <>
-        <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
+        {toolIds.length > 0 && (
+          <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
+        )}
         {end && end.stopReason !== 'end_turn' && (
           <TurnEndTag
             stopReason={end.stopReason}

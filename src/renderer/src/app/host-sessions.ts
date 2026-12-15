@@ -17,7 +17,7 @@ import {
   qualifySessionBot,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { readJson, writeRaw } from '@renderer/lib/storage'
+import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
 import { forgetHostAgents, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
 import { clearHostFileClipboard } from '@renderer/stores/files'
@@ -29,16 +29,26 @@ import { clearHostSessionBrowserTabs } from '@renderer/stores/session-browser-ta
 import { remotePersistedSummaries, sameSummary, useSessionsStore } from '@renderer/stores/sessions'
 import { endTerminals, reattachTerminals, takeTerminalEvent } from '@renderer/stores/terminals'
 
-const CACHE_KEY = 'hosts.sessions'
+const LEGACY_CACHE_KEY = 'hosts.sessions'
+const CACHE_INDEX_KEY = 'hosts.sessions.hosts'
+const CACHE_HOST_PREFIX = 'hosts.sessions:'
 
 /** How long changes gather before the kept lists are written again. */
 const SAVE_MS = 2000
 
+/** What this computer keeps of one other host's lists. */
+export interface HostListEntry {
+  sessions: SessionSummary[]
+  projects: Project[]
+  projectGroups?: ProjectGroup[]
+}
+
 /** What this computer keeps of each other host's lists, by its id. */
-export type HostLists = Record<
-  string,
-  { sessions: SessionSummary[]; projects: Project[]; projectGroups?: ProjectGroup[] }
->
+export type HostLists = Record<string, HostListEntry>
+
+function hostCacheKey(hostId: string): string {
+  return `${CACHE_HOST_PREFIX}${hostId}`
+}
 
 export interface HostSessionHandlers {
   /** One of a host's events, its folders named as the window names them. */
@@ -101,6 +111,7 @@ function forget(hostId: string): void {
   forgetHostGit(hostId)
   clearHostSessionBrowserTabs(hostId)
   clearHostFileClipboard(hostId)
+  markHostsDirty([hostId])
 }
 
 async function readLists(hostId: string): Promise<void> {
@@ -179,93 +190,359 @@ export function persistedHostLists(
   return lists
 }
 
-function hasRemotePersistedSessionChange(
+function changedRemoteSessionHosts(
   prevById: Record<string, SessionSummary>,
   nextById: Record<string, SessionSummary>,
-): boolean {
+): Set<string> | null {
   const prevRemote = remotePersistedSummaries(prevById)
   const nextRemote = remotePersistedSummaries(nextById)
-  // 纯本地会话心跳更新时，增量索引保持远端会话数组引用不变，直接 O(1) 跳过。
-  if (prevRemote === nextRemote) return false
-  if (prevRemote.length !== nextRemote.length) return true
-  let prevByKey: Map<string, SessionSummary> | null = null
-  for (let i = 0; i < nextRemote.length; i++) {
-    const next = nextRemote[i]!
-    const prevAtSame = prevRemote[i]
-    if (prevAtSame === next) continue
-    if (prevAtSame && prevAtSame.id === next.id) {
-      if (!sameSummary(persistedSummary(prevAtSame), persistedSummary(next))) return true
+  if (prevRemote === nextRemote) return null
+  const dirty = new Set<string>()
+  const note = (summary: SessionSummary): void => {
+    const hostId = hostOfPath(summary.projectPath)
+    if (hostId !== null) dirty.add(hostId)
+  }
+  if (prevRemote.length === nextRemote.length) {
+    let aligned = true
+    for (let i = 0; i < nextRemote.length; i++) {
+      const next = nextRemote[i]!
+      const prev = prevRemote[i]!
+      if (prev === next) continue
+      if (prev.id !== next.id) {
+        aligned = false
+        break
+      }
+      if (!sameSummary(persistedSummary(prev), persistedSummary(next))) {
+        note(next)
+        if (prev.projectPath !== next.projectPath) note(prev)
+      }
+    }
+    if (aligned) return dirty.size > 0 ? dirty : null
+  }
+  const prevByKey = new Map<string, SessionSummary>()
+  for (const item of prevRemote) prevByKey.set(item.id, item)
+  const seen = new Set<string>()
+  for (const next of nextRemote) {
+    seen.add(next.id)
+    const prev = prevByKey.get(next.id)
+    if (!prev) {
+      note(next)
       continue
     }
-    if (!prevByKey) {
-      prevByKey = new Map()
-      for (const item of prevRemote) prevByKey.set(item.id, item)
-    }
-    const prev = prevByKey.get(next.id)
-    if (!prev) return true
     if (prev === next) continue
-    if (!sameSummary(persistedSummary(prev), persistedSummary(next))) return true
+    if (!sameSummary(persistedSummary(prev), persistedSummary(next))) {
+      note(next)
+      if (prev.projectPath !== next.projectPath) note(prev)
+    }
   }
-  return false
+  for (const prev of prevRemote) {
+    if (!seen.has(prev.id)) note(prev)
+  }
+  return dirty.size > 0 ? dirty : null
 }
 
-function hasRemoteProjectChange(
+function changedRemoteProjectHosts(
   prevProjects: readonly Project[],
   nextProjects: readonly Project[],
-): boolean {
-  const prevRemote = prevProjects.filter((project) => hostOfPath(project.path) !== null)
-  const nextRemote = nextProjects.filter((project) => hostOfPath(project.path) !== null)
-  if (prevRemote.length !== nextRemote.length) return true
-  for (let i = 0; i < prevRemote.length; i++) {
-    if (prevRemote[i] !== nextRemote[i]) return true
+  prevGroups: Readonly<Record<string, ProjectGroup[]>>,
+  nextGroups: Readonly<Record<string, ProjectGroup[]>>,
+): Set<string> | null {
+  const dirty = new Set<string>()
+  if (prevProjects !== nextProjects) {
+    const groupByHost = (list: readonly Project[]): Map<string, Project[]> => {
+      const map = new Map<string, Project[]>()
+      for (const project of list) {
+        const hostId = hostOfPath(project.path)
+        if (hostId === null) continue
+        let bucket = map.get(hostId)
+        if (!bucket) map.set(hostId, (bucket = []))
+        bucket.push(project)
+      }
+      return map
+    }
+    const prevByHost = groupByHost(prevProjects)
+    const nextByHost = groupByHost(nextProjects)
+    const hosts = new Set([...prevByHost.keys(), ...nextByHost.keys()])
+    for (const hostId of hosts) {
+      const a = prevByHost.get(hostId) ?? []
+      const b = nextByHost.get(hostId) ?? []
+      if (a.length !== b.length) {
+        dirty.add(hostId)
+        continue
+      }
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) {
+          dirty.add(hostId)
+          break
+        }
+      }
+    }
   }
-  return false
+  if (prevGroups !== nextGroups) {
+    const hosts = new Set([...Object.keys(prevGroups), ...Object.keys(nextGroups)])
+    for (const hostId of hosts) {
+      if (hostId !== '' && prevGroups[hostId] !== nextGroups[hostId]) dirty.add(hostId)
+    }
+  }
+  return dirty.size > 0 ? dirty : null
+}
+
+function persistedHostSlices(
+  targetHosts: ReadonlySet<string>,
+  byId: Record<string, SessionSummary>,
+  projects: readonly Project[],
+  projectGroups: Readonly<Record<string, ProjectGroup[]>>,
+): Map<string, HostListEntry> {
+  const slices = new Map<string, HostListEntry>()
+  const of = (hostId: string): HostListEntry => {
+    let entry = slices.get(hostId)
+    if (!entry) slices.set(hostId, (entry = { sessions: [], projects: [] }))
+    return entry
+  }
+  for (const summary of remotePersistedSummaries(byId)) {
+    const hostId = hostOfPath(summary.projectPath)
+    if (hostId !== null && targetHosts.has(hostId)) {
+      of(hostId).sessions.push(persistedSummary(summary))
+    }
+  }
+  for (const project of projects) {
+    const hostId = hostOfPath(project.path)
+    if (hostId !== null && targetHosts.has(hostId)) {
+      of(hostId).projects.push(project)
+    }
+  }
+  for (const hostId of targetHosts) {
+    const groups = projectGroups[hostId]
+    const entry = slices.get(hostId)
+    if (entry && Array.isArray(groups) && groups.length > 0) {
+      entry.projectGroups = groups
+    }
+  }
+  return slices
+}
+
+function readRaw(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
-let saved = ''
+let idleHandle: number | null = null
+const dirtyHosts = new Set<string>()
+const savedByHost = new Map<string, string>()
+let pendingLegacyCleanup = false
+let indexDirty = false
 
-function save(): void {
-  saveTimer = null
+function flushDirtyHosts(): void {
+  idleHandle = null
+  if (dirtyHosts.size === 0 && !pendingLegacyCleanup && !indexDirty) return
+  const targets = new Set(dirtyHosts)
+  dirtyHosts.clear()
   const projectsState = useProjectsStore.getState()
-  const lists = persistedHostLists(
+  const slices = persistedHostSlices(
+    targets,
     useSessionsStore.getState().byId,
     projectsState.projects,
     projectsState.projectGroups,
   )
-  const text = JSON.stringify(lists)
-  if (text === saved) return
-  if (writeRaw(CACHE_KEY, text)) saved = text
+  let indexChanged = false
+  const failedPayloads = new Map<string, string>()
+  for (const hostId of targets) {
+    const slice = slices.get(hostId)
+    if (!slice) {
+      removeKey(hostCacheKey(hostId))
+      if (savedByHost.delete(hostId)) indexChanged = true
+      continue
+    }
+    const text = JSON.stringify(slice)
+    if (text === savedByHost.get(hostId)) continue
+    if (writeRaw(hostCacheKey(hostId), text)) {
+      if (!savedByHost.has(hostId)) indexChanged = true
+      savedByHost.set(hostId, text)
+    } else {
+      failedPayloads.set(hostId, text)
+    }
+  }
+  if (pendingLegacyCleanup) {
+    const rollbackMigration = (rawLegacy: string): void => {
+      for (const hostId of savedByHost.keys()) {
+        removeKey(hostCacheKey(hostId))
+        dirtyHosts.add(hostId)
+      }
+      savedByHost.clear()
+      for (const hostId of failedPayloads.keys()) dirtyHosts.add(hostId)
+      writeRaw(LEGACY_CACHE_KEY, rawLegacy)
+    }
+
+    if (failedPayloads.size > 0) {
+      const rawLegacy = readRaw(LEGACY_CACHE_KEY)
+      if (rawLegacy === null) {
+        for (const hostId of failedPayloads.keys()) dirtyHosts.add(hostId)
+        return
+      }
+      // Free the legacy blob before retrying per-host writes; restore it if the retry still fails.
+      removeKey(LEGACY_CACHE_KEY)
+      for (const [hostId, text] of [...failedPayloads]) {
+        if (writeRaw(hostCacheKey(hostId), text)) {
+          savedByHost.set(hostId, text)
+          failedPayloads.delete(hostId)
+        }
+      }
+      if (failedPayloads.size > 0) {
+        rollbackMigration(rawLegacy)
+        return
+      }
+      const indexText = JSON.stringify([...savedByHost.keys()])
+      if (writeRaw(CACHE_INDEX_KEY, indexText)) {
+        indexDirty = false
+        pendingLegacyCleanup = false
+      } else {
+        rollbackMigration(rawLegacy)
+      }
+      return
+    }
+
+    const indexText = JSON.stringify([...savedByHost.keys()])
+    if (writeRaw(CACHE_INDEX_KEY, indexText)) {
+      indexDirty = false
+      removeKey(LEGACY_CACHE_KEY)
+      pendingLegacyCleanup = false
+      return
+    }
+    const rawLegacy = readRaw(LEGACY_CACHE_KEY)
+    if (rawLegacy === null) {
+      indexDirty = true
+      return
+    }
+    removeKey(LEGACY_CACHE_KEY)
+    if (writeRaw(CACHE_INDEX_KEY, indexText)) {
+      indexDirty = false
+      pendingLegacyCleanup = false
+    } else {
+      rollbackMigration(rawLegacy)
+    }
+    return
+  }
+
+  for (const hostId of failedPayloads.keys()) dirtyHosts.add(hostId)
+  if (indexChanged || indexDirty) {
+    const indexText = JSON.stringify([...savedByHost.keys()])
+    indexDirty = !writeRaw(CACHE_INDEX_KEY, indexText)
+  }
+}
+
+function scheduleIdleFlush(): void {
+  if (idleHandle !== null) return
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    idleHandle = window.requestIdleCallback(flushDirtyHosts, { timeout: SAVE_MS })
+  } else {
+    idleHandle = setTimeout(flushDirtyHosts, 0) as unknown as number
+  }
 }
 
 function scheduleSave(): void {
-  saveTimer ??= setTimeout(save, SAVE_MS)
+  saveTimer ??= setTimeout(() => {
+    saveTimer = null
+    scheduleIdleFlush()
+  }, SAVE_MS)
+}
+
+function markHostsDirty(hosts: Iterable<string>): void {
+  let added = false
+  for (const hostId of hosts) {
+    if (!hostId) continue
+    dirtyHosts.add(hostId)
+    added = true
+  }
+  if (added) scheduleSave()
+}
+
+function readCachedHostLists(): { kept: HostLists; migratedFromLegacy: boolean } {
+  savedByHost.clear()
+  let indexRaw: string | null
+  try {
+    indexRaw = localStorage.getItem(CACHE_INDEX_KEY)
+  } catch {
+    indexRaw = null
+  }
+  if (indexRaw !== null) {
+    const kept: HostLists = {}
+    try {
+      const hostIds = JSON.parse(indexRaw) as unknown
+      if (Array.isArray(hostIds)) {
+        for (const hostId of hostIds) {
+          if (typeof hostId !== 'string' || !hostId) continue
+          const raw = localStorage.getItem(hostCacheKey(hostId))
+          if (raw === null) continue
+          try {
+            const parsed = JSON.parse(raw) as HostListEntry
+            if (Array.isArray(parsed?.sessions) && Array.isArray(parsed.projects)) {
+              kept[hostId] = parsed
+              savedByHost.set(hostId, raw)
+            }
+          } catch {
+            // Skip malformed per-host entry without discarding other hosts.
+          }
+        }
+      }
+    } catch {
+      return { kept: {}, migratedFromLegacy: false }
+    }
+    return { kept, migratedFromLegacy: false }
+  }
+  const legacy = readJson<HostLists>(LEGACY_CACHE_KEY, {})
+  return { kept: legacy, migratedFromLegacy: Object.keys(legacy).length > 0 }
 }
 
 /** Lists what was kept, follows each host's connection, and keeps the lists as they change. */
 export function initHostSessions(handlers: HostSessionHandlers): void {
-  const kept = readJson<HostLists>(CACHE_KEY, {})
+  const { kept, migratedFromLegacy } = readCachedHostLists()
+  const cachedHostIds = new Set<string>()
+  const allCachedSessions: SessionSummary[] = []
+  const allCachedProjects: Project[] = []
+  const cachedGroups: Record<string, ProjectGroup[]> = {}
+
   for (const [hostId, lists] of Object.entries(kept)) {
     if (!Array.isArray(lists?.sessions) || !Array.isArray(lists.projects)) continue
+    cachedHostIds.add(hostId)
     for (const summary of lists.sessions) qualifySessionBot(hostId, summary)
     learnSessionHosts(
       hostId,
       lists.sessions.map((summary) => summary.id),
     )
-    useSessionsStore.getState().setAll(lists.sessions, hostId)
-    useProjectsStore.getState().setAll(lists.projects, hostId)
+    allCachedSessions.push(...lists.sessions)
+    allCachedProjects.push(...lists.projects)
     if (Array.isArray(lists.projectGroups)) {
-      useProjectsStore.getState().setProjectGroups(hostId, lists.projectGroups)
+      cachedGroups[hostId] = lists.projectGroups
     }
   }
-  const initialProjects = useProjectsStore.getState()
-  saved = JSON.stringify(
-    persistedHostLists(
-      useSessionsStore.getState().byId,
-      initialProjects.projects,
-      initialProjects.projectGroups,
-    ),
-  )
+
+  if (allCachedSessions.length > 0) {
+    useSessionsStore.getState().upsertMany(allCachedSessions, { hydrated: true })
+  }
+  if (cachedHostIds.size > 0) {
+    useProjectsStore.setState((state) => {
+      const others = state.projects.filter((project) => {
+        const hostId = hostOfPath(project.path)
+        return hostId === null || !cachedHostIds.has(hostId)
+      })
+      const hasGroups = Object.keys(cachedGroups).length > 0
+      return {
+        projects: [...others, ...allCachedProjects],
+        ...(hasGroups ? { projectGroups: { ...state.projectGroups, ...cachedGroups } } : {}),
+      }
+    })
+  }
+  pendingLegacyCleanup = false
+  indexDirty = false
+  if (migratedFromLegacy) {
+    pendingLegacyCleanup = true
+    if (cachedHostIds.size > 0) markHostsDirty(cachedHostIds)
+    else scheduleSave()
+  }
 
   window.kettu.hosts.onSession((hostId, change) => {
     switch (change.kind) {
@@ -308,20 +585,20 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
     }
   })
   useSessionsStore.subscribe((state, previous) => {
-    if (
-      state.byId !== previous.byId &&
-      hasRemotePersistedSessionChange(previous.byId, state.byId)
-    ) {
-      scheduleSave()
-    }
+    if (state.byId === previous.byId) return
+    const changed = changedRemoteSessionHosts(previous.byId, state.byId)
+    if (changed) markHostsDirty(changed)
   })
   useProjectsStore.subscribe((state, previous) => {
-    if (
-      (state.projects !== previous.projects &&
-        hasRemoteProjectChange(previous.projects, state.projects)) ||
-      state.projectGroups !== previous.projectGroups
-    ) {
-      scheduleSave()
+    if (state.projects === previous.projects && state.projectGroups === previous.projectGroups) {
+      return
     }
+    const changed = changedRemoteProjectHosts(
+      previous.projects,
+      state.projects,
+      previous.projectGroups,
+      state.projectGroups,
+    )
+    if (changed) markHostsDirty(changed)
   })
 }

@@ -21,6 +21,7 @@ export function useUpdates() {
   const statuses = useAgentsStore(useShallow((s) => usableAgents(s.order, s.byId)))
   const taskErrors = useAgentsStore((s) => s.taskErrors)
   const status = useUpdatesStore((s) => s.status)
+  const isLocalBeta = useUpdatesStore((s) => s.beta?.status?.isActiveBeta === true)
   const updatedSeen = useUpdatesStore((s) => s.updatedDismissed)
   const waiting = useUpdatesStore((s) => s.harnessWaiting)
   const queued = useUpdatesStore((s) => s.harnessQueued)
@@ -30,7 +31,7 @@ export function useUpdates() {
   // Harness updates are this computer's, so only its per-harness counts matter.
   const sessionCounts = useSessionsStore(useShallow((s) => localHarnessCounts(s.byId)))
   const input: UpdatesInput = {
-    app: appUpdateNotice(status, updatedSeen),
+    app: appUpdateNotice(status, updatedSeen, isLocalBeta),
     statuses,
     taskErrors,
     sessions: NO_SESSIONS,

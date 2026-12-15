@@ -24,7 +24,7 @@ import {
   AgySessionGrants,
   buildSessionGrantOption,
   evaluateAgyCommand,
-  parseShellCommand,
+  matchesCommandGrant,
   SESSION_ALLOW_OPTION_ID,
   type AgyRiskLevel,
   type AgySessionGrantScope,
@@ -279,24 +279,6 @@ function isDestructiveFileIntent(toolCall: acp.ToolCallUpdate): boolean {
   }
   const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : ''
   return /^(?:Delete|Move)\b/i.test(title)
-}
-
-function matchesCommandGrant(
-  command: string,
-  shell: 'posix' | 'powershell',
-  grants: AgySessionGrants,
-): boolean {
-  const parsed = parseShellCommand(command, shell)
-  if (parsed.unparseable || parsed.clauses.length === 0 || parsed.substitutions.length > 0) {
-    return false
-  }
-  return parsed.clauses.every(
-    (clause) =>
-      clause.words.length > 0 &&
-      clause.writeRedirects.length === 0 &&
-      clause.heredocBody === null &&
-      grants.allowsCommandWords(clause.words),
-  )
 }
 
 /**

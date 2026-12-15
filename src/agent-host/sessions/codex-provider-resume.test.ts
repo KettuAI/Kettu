@@ -122,7 +122,7 @@ async function createCodexHarness(params?: {
   codexTomlText?: string
   seedSessions?: (repoDir: string) => SessionRecord[]
   seedThreadsOnDisk?: Record<string, ThreadStateOnDisk>
-  seedStoredTurn?: { sessionId: string; userText: string }
+  seedStoredTurn?: { sessionId: string; userText: string; acpSessionId?: string }
   disableReadSessionProvider?: boolean
   deferPrompts?: boolean
 }) {
@@ -416,6 +416,7 @@ async function createCodexHarness(params?: {
     changed: () => {},
   })
   await optionsStore.load()
+  optionsStore.started('codex', makeConfig('gpt-5.4'), repoDir)
 
   const fakeRuntime = {
     init: {
@@ -472,7 +473,7 @@ async function createCodexHarness(params?: {
             return {
               head: {
                 agentId: 'codex',
-                acpSessionId: 'drifted-direct-a',
+                acpSessionId: params.seedStoredTurn!.acpSessionId ?? 'drifted-direct-a',
                 projectPath: repoDir,
               },
               session: {
@@ -1076,5 +1077,186 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
     })
     await vi.waitFor(() => expect(h.prompts).toHaveLength(5))
     expect(h.prompts[4]?.modelProvider).toBe('openai')
+  })
+
+  it('recovers when a deleted custom kettu_<id> provider session switches back to official OpenAI without terminal isolation (#5896)', async () => {
+    // Legacy/unpinned Codex chat on disk bound to deleted kettu_danew, with no terminal.enabled
+    // and no kettu_* in config.toml (shouldIsolateOfficialCodex === false).
+    const h = await createCodexHarness({
+      providers: [makeCodexProvider('844621257-qq-com', 'Provider B', 'gpt-5-b')],
+      agentProvidersConfig: { bindings: [] },
+      codexConfig: {
+        activeProvider: 'openai',
+        configuredProviders: new Set(['openai']),
+        signedInOpenAI: true,
+      },
+      disableReadSessionProvider: true,
+      seedThreadsOnDisk: {
+        'thr-danew-1': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
+        'thr-danew-2': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
+        'thr-danew-3': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
+      },
+      seedStoredTurn: {
+        sessionId: 'sess-danew-cached',
+        acpSessionId: 'thr-danew-3',
+        userText: 'prior turn on danew',
+      },
+      seedSessions: (repoDir) => [
+        {
+          id: 'sess-danew-official',
+          agentId: 'codex',
+          acpSessionId: 'thr-danew-1',
+          projectPath: repoDir,
+          title: 'Danew Chat 1',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'sess-danew-direct-model',
+          agentId: 'codex',
+          acpSessionId: 'thr-danew-2',
+          projectPath: repoDir,
+          title: 'Danew Chat 2',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          provider: { providerId: 'danew', model: 'gpt-5-danew', protocol: 'responses' },
+        },
+        {
+          id: 'sess-danew-cached',
+          agentId: 'codex',
+          acpSessionId: 'thr-danew-3',
+          projectPath: repoDir,
+          title: 'Danew Chat Cached',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+
+    // 1) Opening before switching still reports the missing provider clearly.
+    const failedOpen = await h.sessions.open('sess-danew-official')
+    expect(failedOpen.session.status).toBe('failed')
+    expect(failedOpen.session.error?.message).toMatch(/kettu_danew/)
+
+    // 2) Switching back to official OpenAI via setProvider(null) + setConfigOption recovers cleanly.
+    await h.sessions.setProvider('sess-danew-official', null)
+    await h.sessions.setConfigOption('sess-danew-official', 'model', 'gpt-5.4')
+    await h.sessions.prompt('sess-danew-official', [{ type: 'text', text: 'continue on official' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+    expect(h.prompts[0]?.modelProvider).toBe('openai')
+
+    // 3) Cached history session: switching back to official carries conversation into fresh openai thread.
+    await h.sessions.setProvider('sess-danew-cached', null)
+    await h.sessions.setConfigOption('sess-danew-cached', 'model', 'gpt-5.4')
+    await h.sessions.prompt('sess-danew-cached', [{ type: 'text', text: 'continue with carry' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    expect(h.prompts[1]?.modelProvider).toBe('openai')
+    expect(h.injectedHistory).toHaveLength(1)
+    expect(h.injectedHistory[0]?.messages.some((m) => m.text.includes('prior turn on danew'))).toBe(
+      true,
+    )
+
+    // 4) Direct model switch via setConfigOption when the previously bound custom provider was deleted.
+    await h.sessions.setConfigOption('sess-danew-direct-model', 'model', 'gpt-5.4')
+    await h.sessions.prompt('sess-danew-direct-model', [{ type: 'text', text: 'direct official' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(3))
+    expect(h.prompts[2]?.modelProvider).toBe('openai')
+  })
+
+  it('recovers when a deleted custom kettu_<id> provider session switches to another configured provider on both live and cold open (#5896)', async () => {
+    const providerB = makeCodexProvider('844621257-qq-com', 'Provider B', 'gpt-5-b')
+    const h = await createCodexHarness({
+      providers: [providerB],
+      agentProvidersConfig: {
+        bindings: [{ providerId: providerB.id, mainModel: 'gpt-5-b' }],
+      },
+      codexConfig: {
+        activeProvider: 'openai',
+        configuredProviders: new Set(['openai']),
+        signedInOpenAI: false,
+      },
+      disableReadSessionProvider: true,
+      seedThreadsOnDisk: {
+        'thr-deleted-a': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
+        'thr-deleted-cold': { modelProvider: 'kettu_danew', model: 'gpt-5-danew' },
+      },
+      seedStoredTurn: {
+        sessionId: 'sess-deleted-to-b',
+        acpSessionId: 'thr-deleted-a',
+        userText: 'earlier context before credits ran out',
+      },
+      seedSessions: (repoDir) => [
+        {
+          id: 'sess-deleted-to-b',
+          agentId: 'codex',
+          acpSessionId: 'thr-deleted-a',
+          projectPath: repoDir,
+          title: 'Switch To Provider B',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          provider: { providerId: 'danew', model: 'gpt-5-danew', protocol: 'responses' },
+        },
+        {
+          id: 'sess-cold-switched',
+          agentId: 'codex',
+          acpSessionId: 'thr-deleted-cold',
+          projectPath: repoDir,
+          title: 'Cold Open Switched To B',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          imported: true,
+          provider: { providerId: providerB.id, model: 'gpt-5-b', protocol: 'responses' },
+        },
+      ],
+    })
+
+    // 1) Switch from deleted danew to Provider B via setProvider -> starts fresh thread on B with carried history.
+    await h.sessions.setProvider(
+      'sess-deleted-to-b',
+      { providerId: providerB.id, model: 'gpt-5-b', protocol: 'responses' },
+      true,
+    )
+    await h.sessions.prompt('sess-deleted-to-b', [{ type: 'text', text: 'continue on B' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+    expect(h.prompts[0]?.modelProvider).toBe('kettu_844621257-qq-com')
+    expect(h.injectedHistory).toHaveLength(1)
+    expect(
+      h.injectedHistory[0]?.messages.some((m) =>
+        m.text.includes('earlier context before credits ran out'),
+      ),
+    ).toBe(true)
+
+    // 2) Cold open() on a session already targeting Provider B while its old disk thread used deleted kettu_danew.
+    const opened = await h.sessions.open('sess-cold-switched')
+    expect(opened.session.status).toBe('ready')
+    expect(opened.session.provider?.providerId).toBe(providerB.id)
+    await h.sessions.prompt('sess-cold-switched', [{ type: 'text', text: 'send after cold open' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    expect(h.prompts[1]?.modelProvider).toBe('kettu_844621257-qq-com')
   })
 })

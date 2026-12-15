@@ -91,6 +91,27 @@ describe('runWindowsInstaller', () => {
     expect(calls[0]!.args.at(-1)).toBe('/D=D:\\Apps\\Kettu')
   })
 
+  it('propagates the spawned NSIS child PID on direct launch for update handoff tracking', async () => {
+    const spawn: WindowsSpawn = () => {
+      const child = Object.assign(makeChildProcess(), { pid: 7890 })
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    }
+
+    const result = await runWindowsInstaller({
+      installerPath:
+        'C:\\Users\\me\\AppData\\Local\\kettu-updater\\pending\\Kettu-0.1.76-x64-setup.exe',
+      isSilent: true,
+      isForceRunAfter: true,
+      isAdminRightsRequired: false,
+      installDirectory: 'C:\\Users\\me\\AppData\\Local\\Programs\\Kettu',
+      canWriteDir: async () => true,
+      spawn,
+    })
+
+    expect(result).toEqual({ kind: 'launched', elevated: false, pid: 7890 })
+  })
+
   it('falls back to elevate.exe when direct spawn requires elevation and reports UAC cancellation', async () => {
     let attempt = 0
     const onAwaitingHostConfirmation = vi.fn()

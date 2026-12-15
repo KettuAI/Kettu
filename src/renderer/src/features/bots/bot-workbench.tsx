@@ -108,7 +108,8 @@ import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox } from '@renderer/features/session/composer/prompt-box'
-import { PromptStashDock } from '@renderer/features/session/composer/prompt-stash'
+import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
+import { PromptStashTrigger } from '@renderer/features/session/composer/prompt-stash-trigger'
 import { usePromptStash } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
@@ -133,7 +134,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { botHost, errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage, hostOfBotKey } from '@renderer/lib/host'
 import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod, isWeb } from '@renderer/lib/platform'
@@ -164,6 +165,8 @@ import {
   type BotSheetMeasurement,
 } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sidebar-dedupe'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
   botEmptyStartKey,
   isDefaultBotEmptyStart,
@@ -244,7 +247,21 @@ const TerminalBottomDock = lazy(() =>
  */
 export default function BotWorkbench({ botId }: { botId: string }) {
   const { t } = useTranslation('bots')
-  const bot = useBotsStore((s) => s.byId[botId])
+  const liveBot = useBotsStore((s) => s.byId[botId])
+  const backupHostId = hostOfBotKey(botId)
+  const backupBot = useConfigSyncStore((s) => {
+    if (liveBot || !backupHostId) return undefined
+    const rawId = rawBotIdFromKey(botId)
+    return s.state?.remoteBotBackups?.find((b) => b.id === rawId && b.homeHostId === backupHostId)
+  })
+  const bot = useMemo(
+    () =>
+      liveBot ??
+      (backupBot && backupHostId
+        ? synthesizeOfflineBackupBotView(backupBot, backupHostId)
+        : undefined),
+    [liveBot, backupBot, backupHostId],
+  )
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const loadMemoryProposals = useBotsStore((s) => s.loadMemoryProposals)
@@ -253,18 +270,31 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
   const chat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
   const chatSessionId = chat?.sessionId ?? null
-  const mainSummary = useSessionsStore((s) =>
-    bot?.mainSessionId ? s.byId[bot.mainSessionId] : undefined,
+  const mainSessionId = bot?.mainSessionId ?? null
+  const hasChatSummary = useSessionsStore((s) =>
+    chatSessionId ? Boolean(s.byId[chatSessionId]) : false,
   )
-  const chatSummary = useSessionsStore((s) => (chatSessionId ? s.byId[chatSessionId] : undefined))
+  const hasPlaceSummary = useSessionsStore((s) =>
+    Boolean((chatSessionId && s.byId[chatSessionId]) || (mainSessionId && s.byId[mainSessionId])),
+  )
+  const placeProjectPath = useSessionsStore((s) => {
+    const summary =
+      (chatSessionId ? s.byId[chatSessionId] : undefined) ??
+      (mainSessionId ? s.byId[mainSessionId] : undefined)
+    return summary?.projectPath ?? null
+  })
+  const chatIdle = useSessionsStore((s) => {
+    const status = chatSessionId ? s.byId[chatSessionId]?.status : undefined
+    return status !== 'running' && status !== 'awaiting_permission'
+  })
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
-  const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId)
+  const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId) ?? backupHostId
   const home = useOtherHost(homeHostId)
-  const offline = !!home && isAway(home.connection)
+  const offline = Boolean(home && isAway(home.connection)) || Boolean(!liveBot && backupBot)
   const localName = useLocalHostLabel(t('thisComputer'))
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
-  const hostName = home?.name ?? selfName ?? webHostName ?? localName
+  const hostName = home?.name ?? backupBot?.homeHostName ?? selfName ?? webHostName ?? localName
   const settingsPage = useViewStore((s) => (s.botManage?.botId === botId ? s.botManage.page : null))
   const memoryDoc = useBotPanelStore((s) => (s.memoryDoc?.botId === botId ? s.memoryDoc : null))
   const recordShown =
@@ -294,7 +324,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       preferredWidth,
     ),
   )
-  const [liveWidth, setLiveWidth] = useState<number | null>(null)
+  const [liveIconsOnly, setLiveIconsOnly] = useState<boolean | null>(null)
   const [resizing, setResizing] = useState(false)
 
   const hasBot = Boolean(bot)
@@ -471,13 +501,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   // Fetch pending memory proposals even when the column is collapsed so the top bar waiting count stays accurate.
   useEffect(() => {
-    if (!hasBot) return
+    if (!hasBot || offline) return
     void loadMemoryProposals(botId).catch(() => {})
-  }, [botId, hasBot, loadMemoryProposals])
+  }, [botId, hasBot, offline, loadMemoryProposals])
 
   // Refresh session list if the active chat session is not yet cached locally.
   const missingChatKey =
-    chatSessionId && !chatSummary ? `${homeHostId ?? ''}\0${chatSessionId}` : null
+    chatSessionId && !hasChatSummary ? `${homeHostId ?? ''}\0${chatSessionId}` : null
   const waitingInitialLocalSessions = homeHostId === null && !sessionsLoaded
   const needsChatSync =
     missingChatKey !== null &&
@@ -504,16 +534,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }, [homeHostId, chatSessionId, missingChatKey, needsChatSync])
 
   useEffect(() => {
+    if (offline) return
     void refreshTargets(homeHostId)
-  }, [homeHostId, refreshTargets])
+  }, [homeHostId, offline, refreshTargets])
 
   const panel = chatSessionId ?? bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
     setBotPagePanel(botId, panel)
   }, [botId, panel])
 
-  const placeSummary = chatSummary ?? mainSummary
-  const needsFolder = !!bot && !placeSummary
+  const needsFolder = !!bot && !hasPlaceSummary && !offline
   useEffect(() => {
     if (!needsFolder) return
     let stale = false
@@ -528,8 +558,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       stale = true
     }
   }, [botId, homeHostId, needsFolder, listWorkspace])
-  const projectPath =
-    placeSummary?.projectPath ?? (folder?.botId === botId ? folder.path : null) ?? null
+  const projectPath = placeProjectPath ?? (folder?.botId === botId ? folder.path : null) ?? null
 
   // Bottom-docked terminal support inside the Bot chat column.
   const terminalAllowed = useTerminalAllowed(projectPath ?? '')
@@ -597,6 +626,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     [panel, projectPath, terminalAllowed],
   )
 
+  const handleCloseColumn = useCallback(() => {
+    // Release focus inside the column before hiding so aria-hidden never traps focus.
+    const active = document.activeElement
+    if (active instanceof HTMLElement && slotRef.current?.contains(active)) {
+      active.blur()
+    }
+    if (floating) setBotPanelOverlay(botId, false)
+    else setBotPanelOpen(botId, false)
+  }, [botId, floating])
+
   if (!bot || !chat) {
     return (
       <div
@@ -621,8 +660,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     memoryDoc === null &&
     !recordShown
 
-  const effectiveDockedWidth = liveWidth ?? dockedWidth
-  const iconsOnly = effectiveDockedWidth < ICONS_ONLY_BOT_PANEL_WIDTH
+  const iconsOnly = liveIconsOnly ?? dockedWidth < ICONS_ONLY_BOT_PANEL_WIDTH
 
   const handleOpenColumn = () => {
     if (chatSessionId && rightDrawerOpen) {
@@ -630,15 +668,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     }
     if (floating) setBotPanelOverlay(bot.id, true)
     else setBotPanelOpen(bot.id, true)
-  }
-  const handleCloseColumn = () => {
-    // 收起前释放列内按钮焦点，避免在祖先挂上 aria-hidden 时触发无障碍焦点阻塞警告。
-    const active = document.activeElement
-    if (active instanceof HTMLElement && slotRef.current?.contains(active)) {
-      active.blur()
-    }
-    if (floating) setBotPanelOverlay(bot.id, false)
-    else setBotPanelOpen(bot.id, false)
   }
   const handleToggleBrowser = () => {
     if (!chatSessionId) return
@@ -674,12 +703,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     />
   )
   const strip = <ChatStrip bot={bot} chats={openChats} shown={chat} />
-  const banner = <BotStateBanner bot={bot} home={home} hostName={hostName} />
+  const banner = <BotStateBanner bot={bot} home={home} hostName={hostName} offline={offline} />
   const awayBar = offline ? (
     <BotLockedComposer placeholder={t('state.offlineComposer', { host: hostName })} />
   ) : undefined
-  const chatIdle =
-    chatSummary?.status !== 'running' && chatSummary?.status !== 'awaiting_permission'
   const lockedBar =
     bot.paused && chatIdle ? (
       <BotLockedComposer placeholder={t('state.pausedComposer', { name: bot.name })} />
@@ -711,7 +738,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         <BotWorkRecord bot={bot} homeName={hostName} offline={offline} />
       </div>
     )
-  } else if (chatSessionId && chatSummary) {
+  } else if (chatSessionId && hasChatSummary) {
     content = (
       <SessionView
         key={chatSessionId}
@@ -794,7 +821,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
               >
                 {content}
               </ErrorBoundary>
-              {!memoryDoc && !settingsPage && !recordShown && <PromptStashDock />}
             </div>
           </OverlayBoundaryContext>
           {showBottomTerminal && projectPath && (
@@ -848,7 +874,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                     setDockedGlide(null)
                     setResizing(true)
                   }}
-                  onLiveWidth={setLiveWidth}
+                  onLiveIconsOnly={setLiveIconsOnly}
                   onResizeEnd={() => setResizing(false)}
                 />
                 <BotProfileColumn
@@ -2283,8 +2309,6 @@ export function BotEmptyComposer({
     box,
     agentName: botAgentName,
     commands,
-    onStash: stash.stashCurrent,
-    canStash: stash.canStash,
   })
 
   const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
@@ -2430,6 +2454,19 @@ export function BotEmptyComposer({
       data-locked={bot.paused || offline || undefined}
     >
       <ChatComposer
+        top={
+          stash.items.length > 0 ? (
+            <PromptStashTray
+              scopeKey={draft}
+              items={stash.items}
+              hasDraft={stash.canStash}
+              disabled={stash.disabled}
+              onRestore={stash.restoreEntry}
+              onRemove={stash.removeEntry}
+              onClearAll={stash.clearAll}
+            />
+          ) : undefined
+        }
         field={
           <PromptBox
             box={box}
@@ -2470,21 +2507,27 @@ export function BotEmptyComposer({
         }
         voice={false}
         send={
-          blocked && holdsMessage ? (
-            <Tooltip>
-              <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                <SendButton disabled label={t('workbench.send')} />
-              </TooltipTrigger>
-              <TooltipContent>{blocked}</TooltipContent>
-            </Tooltip>
-          ) : (
-            <SendButton
-              disabled={!canSend}
-              busy={sending}
-              label={t('workbench.send')}
-              onClick={() => void submitFirstPrompt()}
+          <span className="kettu-send-group">
+            <PromptStashTrigger
+              visible={stash.canStash && !stash.disabled}
+              onStash={stash.stashCurrent}
             />
-          )
+            {blocked && holdsMessage ? (
+              <Tooltip>
+                <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                  <SendButton disabled label={t('workbench.send')} />
+                </TooltipTrigger>
+                <TooltipContent>{blocked}</TooltipContent>
+              </Tooltip>
+            ) : (
+              <SendButton
+                disabled={!canSend}
+                busy={sending}
+                label={t('workbench.send')}
+                onClick={() => void submitFirstPrompt()}
+              />
+            )}
+          </span>
         }
         labels={{
           composer: placeholder,
@@ -2551,7 +2594,10 @@ export function BotEmptyComposer({
         </div>
         <div className="flex max-h-full min-h-0 shrink flex-col" style={{ paddingRight: gutter }}>
           <div className="flex min-h-0 flex-col px-8 pb-6">
-            <div className="kbw-chat-dock mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col">
+            <div
+              data-thread-column=""
+              className="kbw-chat-dock mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col"
+            >
               {composer}
             </div>
           </div>

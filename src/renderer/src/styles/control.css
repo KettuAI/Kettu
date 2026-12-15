@@ -385,8 +385,9 @@
 
 /* ---------- The light along a surface an agent uses ---------- */
 /* Inside: along the inner edge of what fills its view, such as a page. Outside: around a thing Kettu
-   shows, such as a phone or an app's window, never over its content. The colors turn on a layer of
-   their own inside each ring, so nothing repaints while they turn. */
+   shows, such as a phone or an app's window, never over its content. Soft glow layers use a cached
+   9-slice equidistant perimeter mask so corners never stack brighter than straight edges and no
+   per-frame Gaussian blur runs while the conic gradient rotates. */
 .ctl-light {
   --ctl-light-w: 10px;
   --ctl-light-r: 12px;
@@ -416,7 +417,14 @@
   border-radius: var(--ctl-light-r);
   contain: layout style paint;
 }
-/* A ring drawn as a border, so its inner edge follows the corner's radius. */
+/* Masked perimeter veil holding a rotating gradient without per-frame blur or corner stacking. */
+.ctl-light__veil {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+/* A thin hairline ring drawn as a border, so its inner edge follows the corner's exact radius. */
 .ctl-light__ring {
   position: absolute;
   inset: 0;
@@ -431,29 +439,30 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  width: calc(142cqmax + 80px);
-  height: calc(142cqmax + 80px);
+  width: calc(145cqmax + 80px);
+  height: calc(145cqmax + 80px);
   translate: -50% -50%;
+  /* 2-fold symmetric warm palette keeps opposite edges and all four corners balanced on any aspect ratio. */
   background: conic-gradient(
-    var(--control-light-1),
-    var(--control-light-2) 25%,
-    var(--control-light-3) 50%,
-    var(--control-light-4) 75%,
-    var(--control-light-1)
+    var(--control-light-1) 0%,
+    var(--control-light-2) 12.5%,
+    var(--control-light-3) 25%,
+    var(--control-light-4) 37.5%,
+    var(--control-light-1) 50%,
+    var(--control-light-2) 62.5%,
+    var(--control-light-3) 75%,
+    var(--control-light-4) 87.5%,
+    var(--control-light-1) 100%
   );
-  animation: ctl-light-turn calc(14s * var(--motion-scale)) linear infinite;
+  animation: ctl-light-turn calc(16s * var(--motion-scale)) linear infinite;
 }
 .ctl-light__glow {
   opacity: var(--control-light-glow);
-  filter: blur(10px);
   mix-blend-mode: var(--control-light-blend);
-  --ctl-light-ring: var(--ctl-light-w);
 }
 .ctl-light__core {
   opacity: var(--control-light-core);
-  filter: blur(2.5px);
   mix-blend-mode: var(--control-light-blend);
-  --ctl-light-ring: calc(var(--ctl-light-w) * 0.32);
 }
 /* 窗口失焦时保持静态边缘光晕，暂停大尺寸锥形渐变持续旋转以降低后台 GPU 消耗。 */
 .ctl-light[data-paused] .ctl-light__spin {
@@ -463,49 +472,45 @@
   opacity: 0.55;
   --ctl-light-ring: 1.5px;
 }
+/* Continuous flowing specular sheen (70%–100%) so corners never drop out into dark gaps. */
 .ctl-light__rim .ctl-light__spin {
   background: conic-gradient(
-    var(--control-light-1),
-    transparent 12%,
-    transparent 22%,
-    var(--control-light-2) 32%,
-    var(--control-light-3) 42%,
-    transparent 54%,
-    transparent 64%,
-    var(--control-light-4) 76%,
-    var(--control-light-1)
+    var(--control-light-1) 0%,
+    color-mix(in srgb, var(--control-light-2) 72%, transparent) 12.5%,
+    var(--control-light-3) 25%,
+    color-mix(in srgb, var(--control-light-4) 70%, transparent) 37.5%,
+    var(--control-light-1) 50%,
+    color-mix(in srgb, var(--control-light-2) 72%, transparent) 62.5%,
+    var(--control-light-3) 75%,
+    color-mix(in srgb, var(--control-light-4) 70%, transparent) 87.5%,
+    var(--control-light-1) 100%
   );
 }
-/* Each action: a flare where it lands. */
+/* Each action: a localized radial flare along the nearest perimeter edge. */
 .ctl-light__flare {
-  filter: blur(10px);
   mix-blend-mode: var(--control-light-blend);
   animation: ctl-light-flare calc(1100ms * var(--motion-scale)) var(--ease-out-quint) both;
-  --ctl-light-ring: 22px;
 }
-.ctl-light__flare .ctl-light__ring {
-  opacity: 0.7;
+.ctl-light__flare-fill {
+  position: absolute;
+  inset: 0;
+  opacity: 0.72;
   background: radial-gradient(
-      circle 180px at var(--ctl-light-x, 50%) var(--ctl-light-y, 50%),
-      var(--control-light-1),
-      var(--control-light-2) 40%,
-      transparent 78%
-    )
-    border-box;
+    circle 190px at var(--ctl-light-x, 50%) var(--ctl-light-y, 50%),
+    var(--control-light-1),
+    var(--control-light-2) 42%,
+    transparent 80%
+  );
 }
 .ctl-light[data-place='outside'] .ctl-light__glow {
-  inset: -6px;
-  border-radius: calc(var(--ctl-light-r) + 6px);
-  opacity: 0.95;
-  filter: blur(12px);
-  --ctl-light-ring: calc(var(--ctl-light-w) * 2.2);
+  inset: calc(var(--ctl-light-out-glow, 24px) * -1);
+  border-radius: calc(var(--ctl-light-r) + var(--ctl-light-out-glow, 24px));
+  opacity: 0.92;
 }
 .ctl-light[data-place='outside'] .ctl-light__core {
-  inset: -2px;
-  border-radius: calc(var(--ctl-light-r) + 2px);
-  opacity: 0.7;
-  filter: blur(4px);
-  --ctl-light-ring: calc(var(--ctl-light-w) * 0.5);
+  inset: calc(var(--ctl-light-out-core, 8px) * -1);
+  border-radius: calc(var(--ctl-light-r) + var(--ctl-light-out-core, 8px));
+  opacity: 0.68;
 }
 .ctl-light[data-place='outside'] .ctl-light__rim {
   inset: -1px;
@@ -513,12 +518,18 @@
   opacity: 0.8;
 }
 .ctl-light[data-place='outside'] .ctl-light__flare {
-  inset: -10px;
-  border-radius: calc(var(--ctl-light-r) + 10px);
-  --ctl-light-ring: 30px;
+  inset: calc(var(--ctl-light-out-flare, 30px) * -1);
+  border-radius: calc(var(--ctl-light-r) + var(--ctl-light-out-flare, 30px));
 }
-.ctl-light[data-place='outside'] .ctl-light__flare .ctl-light__ring {
+.ctl-light[data-place='outside'] .ctl-light__flare-fill {
   opacity: 0.9;
+  background: radial-gradient(
+    circle 210px at calc(var(--ctl-light-x, 50%) + var(--ctl-light-out-flare, 30px))
+      calc(var(--ctl-light-y, 50%) + var(--ctl-light-out-flare, 30px)),
+    var(--control-light-1),
+    var(--control-light-2) 42%,
+    transparent 80%
+  );
 }
 @keyframes ctl-light-turn {
   to {
@@ -566,8 +577,16 @@
   }
 }
 :root[data-reduce-motion='always'] {
-  & :is(.ctl-light, .ctl-light *, .ctl-pill__in, .ctl-pill-nudge),
-  & :is(.ctl-pill-nudge *, .ctl-bubble, .ctl-click, .ctl-pointer__ring) {
+  &
+    :is(
+      .ctl-light,
+      .ctl-light__spin,
+      .ctl-pill__in,
+      .ctl-pill-nudge,
+      .ctl-bubble,
+      .ctl-click,
+      .ctl-pointer__ring
+    ) {
     animation: none !important;
   }
   & :is(.ctl-pill, .ctl-action) {

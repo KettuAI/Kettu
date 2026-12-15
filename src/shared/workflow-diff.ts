@@ -4,6 +4,8 @@
 
 import {
   isLocalHostAlias,
+  stepModeOf,
+  stepOutputOf,
   type StepBy,
   type StepPick,
   type StepTools,
@@ -13,11 +15,21 @@ import {
 } from './workflow'
 
 export type WorkflowMetaField =
-  'name' | 'description' | 'when' | 'send_back_limit' | 'max_rounds' | 'max_duration_minutes'
+  | 'name'
+  | 'short_name'
+  | 'description'
+  | 'when'
+  | 'send_back_limit'
+  | 'max_rounds'
+  | 'max_duration_minutes'
 
 export type StepChangeKind =
   | 'name'
+  | 'prefix'
   | 'prompt'
+  | 'mode'
+  | 'output'
+  | 'input'
   | 'by'
   | 'hand_in'
   | 'you_review'
@@ -116,7 +128,13 @@ function allTools(workflow: Workflow): { mcp: string[]; skills: string[] } {
 function diffStep(prev: WorkflowStep, next: WorkflowStep): ModifiedStepSummary | null {
   const changes: StepChangeKind[] = []
   if (prev.name !== next.name) changes.push('name')
+  if ((prev.prefix ?? '') !== (next.prefix ?? '')) changes.push('prefix')
   if (prev.prompt.trim() !== next.prompt.trim()) changes.push('prompt')
+  if (stepModeOf(prev) !== stepModeOf(next)) changes.push('mode')
+  if (stepOutputOf(prev) !== stepOutputOf(next)) changes.push('output')
+  if (JSON.stringify(prev.input ?? null) !== JSON.stringify(next.input ?? null)) {
+    changes.push('input')
+  }
   if (prev.by !== next.by) changes.push('by')
   if (prev.handIn !== next.handIn) changes.push('hand_in')
   if (prev.youReview !== next.youReview) changes.push('you_review')
@@ -200,6 +218,7 @@ export function diffWorkflows(
 
   const metaChanged: WorkflowMetaField[] = []
   if (prev.name !== next.name) metaChanged.push('name')
+  if ((prev.shortName ?? '') !== (next.shortName ?? '')) metaChanged.push('short_name')
   if (prev.description.trim() !== next.description.trim()) metaChanged.push('description')
   if ((prev.when ?? '').trim() !== (next.when ?? '').trim()) metaChanged.push('when')
   if (prev.sendBackLimit !== next.sendBackLimit) metaChanged.push('send_back_limit')

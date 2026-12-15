@@ -3,8 +3,9 @@
 // service-managed daemons, and SSH-managed daemons), enforces safe confirmation and restart
 // ordering (this computer always restarts last), and reconciles versions across disconnects.
 
-import { useMemo } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import {
   deriveFleetCombinedView,
   deriveFleetHarnessSummary,
@@ -65,7 +66,7 @@ import {
 import { errorMessage, hostAt, terminalsAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
-import { useNow } from '@renderer/lib/use-now'
+import { clockTime, subscribeClock } from '@renderer/lib/use-now'
 import { checkHostAgentUpdates, usableAgents, useAgentsStore } from './agents'
 import { syncHostScopeAgents } from './host-scope'
 import { updateSshHost, useHostsStore } from './hosts'
@@ -2098,7 +2099,12 @@ export function computeFleetHarnessSummary(): FleetHarnessSummary {
 
 /** Reactive hook returning the live cross-host harness update summary. */
 export function useFleetHarnessSummary(): FleetHarnessSummary {
-  const hostsStatus = useHostsStore((s) => s.status)
+  const hosts = useHostsStore(
+    useShallow((s) => ({
+      self: s.status?.self ?? null,
+      hosts: s.status?.hosts ?? null,
+    })),
+  )
   const localById = useAgentsStore((s) => s.byId)
   const localOrder = useAgentsStore((s) => s.order)
   const localTaskErrors = useAgentsStore((s) => s.taskErrors)
@@ -2114,7 +2120,7 @@ export function useFleetHarnessSummary(): FleetHarnessSummary {
     () => computeFleetHarnessSummary(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      hostsStatus,
+      hosts,
       localById,
       localOrder,
       localTaskErrors,
@@ -2220,22 +2226,52 @@ export function computeFleetSummary(now: number): FleetSummary {
   })
 }
 
+const noopSubscribe = (): (() => void) => () => {}
+const zeroTime = (): number => 0
+
 /** Reactive hook returning the live fleet update summary for Settings, Sidebar, and About. */
 export function useFleetSummary(): FleetSummary {
-  const hostsStatus = useHostsStore((s) => s.status)
-  const sshUpdates = useHostsStore((s) => s.sshUpdates)
+  const hosts = useHostsStore(
+    useShallow((s) => ({
+      self: s.status?.self ?? null,
+      hosts: s.status?.hosts ?? null,
+      sshUpdates: s.sshUpdates,
+    })),
+  )
   const localStatus = useUpdatesStore((s) => s.status)
-  const harnessInstalling = useUpdatesStore((s) => s.fleetHarnessInstalling)
-  const harnessQueued = useUpdatesStore((s) => s.fleetHarnessQueued)
-  const fleet = useFleetUpdatesStore()
+  const remoteHarnessBlocking = useUpdatesStore(
+    (s) =>
+      s.fleetHarnessInstalling.some((key) => !key.startsWith(`${fleetHarnessHostKey(null)}\0`)) ||
+      s.fleetHarnessQueued.some((key) => !key.startsWith(`${fleetHarnessHostKey(null)}\0`)),
+  )
+  const fleet = useFleetUpdatesStore(
+    useShallow((s) => ({
+      checkingAll: s.checkingAll,
+      batchActive: s.batchActive,
+      batchMembers: s.batchMembers,
+      batchSkipped: s.batchSkipped,
+      legacySshWaiting: s.legacySshWaiting,
+      hostInfos: s.hostInfos,
+      remoteStatuses: s.remoteStatuses,
+      restartSessions: s.restartSessions,
+      completed: s.completed,
+      localErrors: s.localErrors,
+    })),
+  )
   // The summary reads only how many sessions run on each host, so other session updates pass.
   const busy = useSessionsStore((s) => busyKey(s.byId))
-  const now = useNow()
+  const hasRestartSessions = Object.keys(fleet.restartSessions).length > 0
+  // Only listen to the 30 s clock while at least one host restart session is being timed.
+  const now = useSyncExternalStore(
+    hasRestartSessions ? subscribeClock : noopSubscribe,
+    hasRestartSessions ? clockTime : zeroTime,
+    zeroTime,
+  )
 
   return useMemo(
     () => computeFleetSummary(now),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [hostsStatus, sshUpdates, localStatus, harnessInstalling, harnessQueued, fleet, busy, now],
+    [hosts, localStatus, remoteHarnessBlocking, fleet, busy, now],
   )
 }
 
@@ -2252,13 +2288,26 @@ export interface FleetSidebarState {
 export function useFleetCombinedView(): FleetSidebarState {
   const summary = useFleetSummary()
   const harnesses = useFleetHarnessSummary()
-  const dismissedKey = useFleetUpdatesStore((s) => s.dismissedVersion)
-  const dismissedTaskIds = useFleetUpdatesStore((s) => s.dismissedTaskIds)
-  const batchActive = useFleetUpdatesStore((s) => s.batchActive)
-  const pendingConfirmHarnesses = useFleetUpdatesStore((s) => s.pendingConfirmHarnesses)
-  const storeLastCheckedAt = useFleetUpdatesStore((s) => s.lastCheckedAt)
-  const remoteStatuses = useFleetUpdatesStore((s) => s.remoteStatuses)
-  const localStatus = useUpdatesStore((s) => s.status)
+  const {
+    dismissedKey,
+    dismissedTaskIds,
+    batchActive,
+    pendingConfirmHarnesses,
+    storeLastCheckedAt,
+    remoteStatuses,
+  } = useFleetUpdatesStore(
+    useShallow((s) => ({
+      dismissedKey: s.dismissedVersion,
+      dismissedTaskIds: s.dismissedTaskIds,
+      batchActive: s.batchActive,
+      pendingConfirmHarnesses: s.pendingConfirmHarnesses,
+      storeLastCheckedAt: s.lastCheckedAt,
+      remoteStatuses: s.remoteStatuses,
+    })),
+  )
+  const localCheckedAt = useUpdatesStore((s) =>
+    s.status?.state.kind === 'idle' ? s.status.state.checkedAt : null,
+  )
 
   const combined = useMemo(
     () =>
@@ -2273,11 +2322,8 @@ export function useFleetCombinedView(): FleetSidebarState {
 
   const lastCheckedAt = useMemo(() => {
     let latest = storeLastCheckedAt
-    if (localStatus?.state.kind === 'idle' && localStatus.state.checkedAt !== null) {
-      latest =
-        latest === null
-          ? localStatus.state.checkedAt
-          : Math.max(latest, localStatus.state.checkedAt)
+    if (localCheckedAt !== null) {
+      latest = latest === null ? localCheckedAt : Math.max(latest, localCheckedAt)
     }
     for (const status of Object.values(remoteStatuses)) {
       if (status.state.kind === 'idle' && status.state.checkedAt !== null) {
@@ -2285,7 +2331,7 @@ export function useFleetCombinedView(): FleetSidebarState {
       }
     }
     return latest
-  }, [storeLastCheckedAt, localStatus, remoteStatuses])
+  }, [storeLastCheckedAt, localCheckedAt, remoteStatuses])
 
   return {
     summary,

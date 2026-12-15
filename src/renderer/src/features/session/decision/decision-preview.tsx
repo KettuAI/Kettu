@@ -23,23 +23,10 @@ import {
   type DecisionOption,
   type DecisionOptionPreview,
 } from '@shared/decision'
-import { GENUI_SANDBOX_CSP } from '@shared/genui'
+import { wrapDecisionSandboxedHtml } from '@shared/genui'
 import { host } from '@renderer/lib/host'
 import { useStoredImage } from '../media/stored-image'
 import { optionShortTag } from './helpers'
-
-function wrapSandboxedHtml(html: string): string {
-  const csp =
-    `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}">` +
-    '<style>:root{color-scheme:light}html,body{margin:0;padding:0;background:Canvas;color:CanvasText;font-family:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif;overflow:hidden}*,*::before,*::after{box-sizing:border-box}</style>'
-  if (/<head[\s>]/i.test(html)) {
-    return html.replace(/<head([^>]*)>/i, `<head$1>${csp}`)
-  }
-  if (/<html[\s>]/i.test(html)) {
-    return html.replace(/<html([^>]*)>/i, `<html$1><head>${csp}</head>`)
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${csp}</head><body>${html}</body></html>`
-}
 
 function useHtmlPreviewText(sessionId: string, htmlBlob: string | null): string | null {
   const key = htmlBlob ? `${sessionId}:${htmlBlob}` : null
@@ -71,7 +58,7 @@ function useIsolatedHtmlFrame(html: string | null): {
   const useIsolated = desktopGenUi !== null || isDesktop
   const [opened, setOpened] = useState<{ html: string; url: string } | null>(null)
 
-  const doc = useMemo(() => (html ? wrapSandboxedHtml(html) : null), [html])
+  const doc = useMemo(() => (html ? wrapDecisionSandboxedHtml(html) : null), [html])
 
   useEffect(() => {
     if (!useIsolated || !desktopGenUi || !doc) return

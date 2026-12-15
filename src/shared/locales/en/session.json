@@ -7,6 +7,7 @@
     "needsApproval": "Needs approval",
     "pending": "Pending",
     "running": "Running",
+    "stopping": "Stopping",
     "done": "Done",
     "failed": "Failed",
     "cancelled": "Cancelled"
@@ -137,7 +138,7 @@
     "send_message": "Send message",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
-    "post_inbox": "Post inbox message",
+    "post_inbox": "Post to Overview",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
@@ -907,10 +908,10 @@
     },
     "decisionUndo": "Undid the last choice",
     "inboxAnswer": {
-      "withLabel": "Replied from inbox: {{label}}",
-      "withLabelAndNote": "Replied from inbox: {{label}} — {{note}}",
-      "withNote": "Replied from inbox: {{note}}",
-      "bare": "Replied from inbox"
+      "withLabel": "Replied from Overview: {{label}}",
+      "withLabelAndNote": "Replied from Overview: {{label}} — {{note}}",
+      "withNote": "Replied from Overview: {{note}}",
+      "bare": "Replied from Overview"
     },
     "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
     "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
@@ -1644,7 +1645,31 @@
       "stepFixedOption": "Pin model",
       "stepAutoWithHint": "Model selection hint: {{hint}}",
       "stepAutoNoHint": "The handing-off agent selects the best model from your prompt complexity and remaining limits.",
-      "stepFixedAgentLabel": "Pinned agent & model:"
+      "stepFixedAgentLabel": "Pinned agent & model:",
+      "executionSettings": "Settings",
+      "executionSettingsTitle": "Execution settings",
+      "executionSettingsHint": "Optional overrides for this run — defaults work out of the box.",
+      "autoTrayLabel": "Auto",
+      "autoTrayHint": "Agents pick the best model for each step automatically. Click to adjust.",
+      "autoApproveNotice": "Approves automatically when started",
+      "autoInstallNotice": "Installs & approves automatically when started",
+      "aiPlanTitle": "Plan a workflow in place",
+      "aiPlanInputPlaceholder": "Describe the steps you want (e.g. brief input, collaborative design, parallel build & test, final review)…",
+      "aiPlanButton": "Plan workflow",
+      "aiPlanning": "Planning workflow…",
+      "aiRefinePlaceholder": "Ask AI to refine steps (e.g. add a human input step, run tests in parallel)…",
+      "aiRefineButton": "Refine",
+      "aiRegenerate": "Reset draft",
+      "aiOpenInEditor": "Edit in DAG editor",
+      "aiDraftReadyHint": "Blueprint ready — enter your task below and click Start to run.",
+      "aiDraftCapMeta": "Planned · {{count}} steps",
+      "startRun": "Start",
+      "mode": {
+        "auto": "Auto",
+        "input": "Input",
+        "collab": "Collab",
+        "review": "Review"
+      }
     }
   },
   "signIn": {
@@ -1684,6 +1709,12 @@
     "title": "{{agent}} took over",
     "carried_one": "{{agent}} took over · with the earlier turn",
     "carried_other": "{{agent}} took over · with {{count}} earlier turns",
+    "roleTitle": "{{agent}} switched to role “{{role}}”",
+    "roleCarried_one": "{{agent}} switched to role “{{role}}” · with the earlier turn",
+    "roleCarried_other": "{{agent}} switched to role “{{role}}” · with {{count}} earlier turns",
+    "roleClearedTitle": "{{agent}} exited role “{{role}}”",
+    "roleClearedCarried_one": "{{agent}} exited role “{{role}}” · with the earlier turn",
+    "roleClearedCarried_other": "{{agent}} exited role “{{role}}” · with {{count}} earlier turns",
     "omitted_one": "What it was given. 1 earlier turn was left out; it can read it with the history tool.",
     "omitted_other": "What it was given. {{count}} earlier turns were left out; it can read them with the history tool.",
     "whole": "What it was given.",
@@ -2353,7 +2384,15 @@
       "usesMore": "Uses some more than doing it here",
       "usesMuchMore": "Uses a lot more than doing it here",
       "worktree": "New worktree",
+      "worktreeChooseRepos": "New worktree · Choose repos",
       "projectFolder": "In the project folder",
+      "workspacePicker": {
+        "label": "Where the workflow runs",
+        "local": "Project folder",
+        "localHint": "Runs directly in the project folder without creating a worktree.",
+        "localMultiHint": "Runs directly in the project folder without creating a worktree. Switch to New worktree to select specific repositories.",
+        "worktreeHint": "Creates a new branch and worktree for this workflow so your current workspace stays untouched."
+      },
       "agentSteps_one": "{{count}} step by agents",
       "agentSteps_other": "{{count}} steps by agents",
       "waits_one": "Waits for you once",

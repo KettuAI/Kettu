@@ -26,6 +26,8 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
+import type { SessionSummary } from '@shared/agent-host'
 import { Trans } from '@renderer/components/trans'
 import {
   isConfigSshServer,
@@ -272,7 +274,20 @@ export function SshServersPage() {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
   const { snapshot, leases, forwards, loaded, loading, error } = useHostSshState(scope.hostId)
-  const sessionsById = useSessionsStore((s) => s.byId)
+  const leaseSessionIds = useMemo(
+    () => [...new Set(leases.map((lease) => lease.sessionId))],
+    [leases],
+  )
+  const sessionsById = useSessionsStore(
+    useShallow((s) => {
+      const map: Record<string, SessionSummary | undefined> = {}
+      for (const id of leaseSessionIds) {
+        const summary = s.byId[id]
+        if (summary) map[id] = summary
+      }
+      return map
+    }),
+  )
 
   useEffect(() => {
     void refreshSshVault(scope)

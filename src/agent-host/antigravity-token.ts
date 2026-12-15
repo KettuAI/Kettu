@@ -72,6 +72,8 @@ export interface AgyLogIdentity {
 export interface AgyObservedIdentity extends AgyLogIdentity {
   /** Opaque fingerprint of the local file/log state that produced this observation, or null. */
   sourceKey: string | null
+  /** Whether `<home>/.gemini/antigravity-cli/antigravity-oauth-token` holds a usable file token. */
+  tokenUsable?: boolean
 }
 
 function pathMod(platform: Platform): path.PlatformPath {
@@ -680,8 +682,8 @@ export async function readDefaultAgyObservedIdentity(
     readAgyTokenSummary(tokenPath),
   ])
 
-  const tokenUsable = Boolean(tokenInfo?.isFile() && tokenSummary.usable && tokenSummary.email)
-  if (tokenUsable && tokenInfo && tokenSummary.email) {
+  const tokenFileUsable = Boolean(tokenInfo?.isFile() && tokenSummary.usable)
+  if (tokenFileUsable && tokenInfo && tokenSummary.email) {
     const tokenMtimeMs = tokenInfo.mtimeMs
     const latestLogTimeMs = Math.max(log.observedAtMs ?? 0, log.mtimeMs ?? 0)
     const preferTokenFile =
@@ -696,6 +698,29 @@ export async function readDefaultAgyObservedIdentity(
         email: tokenSummary.email,
         usesFileStorage: true,
         sourceKey: `token:${tokenMtimeMs}:${tokenInfo.size}:${hashIdentityValue(tokenSummary.email)}`,
+        tokenUsable: true,
+      }
+    }
+  }
+
+  // When a file-backed default account runs `agy usage --json` in the isolated probe home and the
+  // local token file carries no embedded email, read newer CLI-log email updates from the probe
+  // home without letting the probe's forced file-storage flag override `usesFileStorage`.
+  if (tokenFileUsable && log.usesFileStorage === true) {
+    const probeLog = await readAgyLogObservation(
+      antigravityUsageProbeHome(home, platform),
+      platform,
+    )
+    if (probeLog.email !== null) {
+      const probeSort = probeLog.observedAtMs ?? probeLog.mtimeMs ?? -1
+      const logSort = log.observedAtMs ?? log.mtimeMs ?? -1
+      if (log.email === null || probeSort > logSort) {
+        return {
+          email: probeLog.email,
+          usesFileStorage: true,
+          sourceKey: probeLog.sourceKey ? `probe-${probeLog.sourceKey}` : null,
+          tokenUsable: true,
+        }
       }
     }
   }
@@ -704,5 +729,6 @@ export async function readDefaultAgyObservedIdentity(
     email: log.email,
     usesFileStorage: log.usesFileStorage,
     sourceKey: log.sourceKey,
+    tokenUsable: tokenFileUsable,
   }
 }
