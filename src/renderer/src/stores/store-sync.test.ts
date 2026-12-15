@@ -6,6 +6,7 @@ import type { FileDiff } from '@shared/git'
 import type {
   AgentId,
   Attachment,
+  ConfigOption,
   HarnessId,
   SessionSnapshot,
   ThreadEntry,
@@ -2120,6 +2121,267 @@ describe('renderer store async synchronization races', () => {
       expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toMatchObject([
         { hostId: 'host-a', agentId: 'codex', ended: 'updated' },
       ])
+    })
+  })
+
+  describe('New Session custom-provider effort picks vs native prepared sessions (#6306)', () => {
+    function makePreparedSummary(
+      id: string,
+      agentId: AgentId,
+      config: ConfigOption[],
+    ): SessionSummary {
+      return {
+        id,
+        agentId,
+        projectPath: '/project',
+        scratch: false,
+        title: null,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        prepared: { openedAt: 1, config, commands: [], notices: [] },
+      }
+    }
+
+    it('keeps custom-provider effort picks local without dispatching to or being reverted by a native prepared session', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+
+      const nativeConfig: ConfigOption[] = [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'auto',
+          choices: [
+            { value: 'auto', name: 'Auto' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'native/plain',
+          choices: [
+            { value: 'native/plain', name: 'Native Plain' },
+            { value: 'native/reasoner', name: 'Native Reasoner' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          value: 'off',
+          choices: [{ value: 'off', name: 'Thinking: off' }],
+        },
+      ]
+
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: {
+          pi: {
+            agentId: 'pi',
+            config: nativeConfig,
+            levels: {
+              'native/reasoner': {
+                id: 'thought_level',
+                name: 'Thinking',
+                category: 'thought_level',
+                type: 'select',
+                value: 'medium',
+                choices: [
+                  { value: 'off', name: 'Thinking: off' },
+                  { value: 'low', name: 'Thinking: low' },
+                  { value: 'medium', name: 'Thinking: medium' },
+                  { value: 'high', name: 'Thinking: high' },
+                ],
+              },
+            },
+            noLevels: ['native/plain'],
+            remembered: {},
+            observedAt: 1,
+            pinned: [],
+            recent: [],
+          },
+        },
+      })
+
+      const setOptionCalls: { sessionId: string; optionId: string; value: string | boolean }[] = []
+      const failingNativeEffort = deferred<unknown>()
+      let failFirstEffort = true
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.prepare') {
+          return Promise.resolve(makePreparedSummary('prep-1', 'pi', nativeConfig))
+        }
+        if (method === 'sessions.setConfigOption') {
+          const call = params as { sessionId: string; optionId: string; value: string | boolean }
+          setOptionCalls.push(call)
+          if (call.optionId === 'thought_level' && call.value === 'high' && failFirstEffort) {
+            failFirstEffort = false
+            return failingNativeEffort.promise
+          }
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'pi',
+        projectPath: '/project',
+        parentId: null,
+      })
+
+      // First trigger an in-flight native effort RPC that will reject (e.g. before switching to a custom provider).
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high')
+      expect(setOptionCalls).toEqual([
+        { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
+      ])
+
+      // Now select a custom-provider thinking level with sendToPrepared: false.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'max', { sendToPrepared: false })
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'pi')).toEqual({
+        thought_level: 'max',
+      })
+      // Must NOT send another sessions.setConfigOption RPC to the native prepared session.
+      expect(setOptionCalls).toHaveLength(1)
+
+      // Even after the earlier native RPC fails, the draft-only custom pick must stay intact and settle cleanly.
+      failingNativeEffort.reject(new Error('Thinking level high is not supported by native/plain'))
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'pi')).toEqual({
+        thought_level: 'max',
+      })
+      await expect(
+        preparedMod.settleOptions(null, 'pi', { ignoreOptionIds: ['thought_level'] }),
+      ).resolves.toBeUndefined()
+
+      // Building create options preserves the custom-provider thought_level pick over the native 'off' prepared value.
+      const state = optionsMod.useAgentOptionsStore.getState()
+      const picks = optionsMod.picksOf(state, null, 'pi')
+      const baseOptions = startOptionsMod.startValues(state.byId.pi, picks, {
+        startMode: true,
+        prepared: state.prepared?.summary?.prepared?.config,
+      })
+      const createOptions = { ...baseOptions, thought_level: picks?.thought_level }
+      expect(createOptions.thought_level).toBe('max')
+
+      // Switching back to a native reasoning model clears draft-only tracking and flushes the carried level.
+      preparedMod.setOption(null, 'pi', 'model', 'native/reasoner')
+      await preparedMod.settleOptions(null, 'pi')
+      expect(setOptionCalls).toEqual([
+        { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
+        { sessionId: 'prep-1', optionId: 'model', value: 'native/reasoner' },
+        { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
+      ])
+    })
+
+    it('preserves draft-only effort picks across an in-flight native sessions.prepare and ignores stale thought_level refusals', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+
+      const nativeConfig: ConfigOption[] = [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'auto',
+          choices: [
+            { value: 'auto', name: 'Auto' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          value: 'off',
+          choices: [{ value: 'off', name: 'Thinking: off' }],
+        },
+      ]
+
+      const prepDeferred = deferred<SessionSummary>()
+      const prepareCalls: Record<string, unknown>[] = []
+      const setOptionCalls: { optionId: string; value: string | boolean }[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.prepare') {
+          prepareCalls.push(params ?? {})
+          return prepDeferred.promise
+        }
+        if (method === 'sessions.setConfigOption') {
+          const call = params as { optionId: string; value: string | boolean }
+          setOptionCalls.push({ optionId: call.optionId, value: call.value })
+          if (call.optionId === 'thought_level') {
+            return Promise.reject(new Error('Unsupported thinking level'))
+          }
+          if (call.optionId === 'mode' && call.value === 'plan') {
+            return Promise.reject(new Error('Plan mode unavailable'))
+          }
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Draft-only custom-provider effort pick set before prepare starts is omitted from sessions.prepare.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high', { sendToPrepared: false })
+      const preparing = preparedMod.prepare({
+        hostId: null,
+        agentId: 'pi',
+        projectPath: '/project',
+        parentId: null,
+      })
+      expect(prepareCalls).toEqual([{ agentId: 'pi', projectPath: '/project' }])
+
+      // Updating the draft-only effort while prepare is still opening keeps it out of flushPicks.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'max', { sendToPrepared: false })
+      prepDeferred.resolve(makePreparedSummary('prep-2', 'pi', nativeConfig))
+      await preparing
+      await flushMicrotasks()
+
+      expect(setOptionCalls).toEqual([])
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'pi')).toEqual({
+        thought_level: 'max',
+      })
+
+      // A stale refusal on thought_level is ignored when settleOptions ignores thought_level,
+      // while a refusal on mode still surfaces.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high')
+      preparedMod.setOption(null, 'pi', 'mode', 'plan')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      await expect(
+        preparedMod.settleOptions(null, 'pi', { ignoreOptionIds: ['thought_level'] }),
+      ).rejects.toThrow('Plan mode unavailable')
+
+      // After clearing a thought_level refusal via clearOptionRefused, settleOptions resolves cleanly.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      preparedMod.clearOptionRefused(null, 'pi', 'thought_level')
+      await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
     })
   })
 })

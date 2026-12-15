@@ -6,6 +6,7 @@ export interface PiModel {
   name?: string
   provider: string
   reasoning?: boolean
+  thinkingLevelMap?: Record<string, string | null>
   input?: string[]
   contextWindow?: number
 }

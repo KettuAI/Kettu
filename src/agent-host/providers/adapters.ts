@@ -378,7 +378,7 @@ function buildPiModelEntry(
   return {
     id: m.id,
     name: m.name ?? m.id,
-    reasoning: m.reasoning === true || piLevels.length > 0,
+    reasoning: m.reasoning !== false,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -617,17 +617,12 @@ export function buildSessionProviderLaunch(
                 id: model,
                 name: model,
                 contextWindow: contextWindow ?? undefined,
-                reasoning: false,
               },
             ]
       const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
       if (!piModels.some((m) => m.id === model)) {
         piModels.unshift(
-          buildPiModelEntry(
-            { id: model, name: model, contextWindow, reasoning: false },
-            model,
-            contextWindow,
-          ),
+          buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow),
         )
       }
       const headers: Record<string, string> = { ...customHeaders }
@@ -1064,7 +1059,6 @@ export async function writeTerminalProviderConfig(
                     id: model,
                     name: model,
                     contextWindow: contextWindow ?? undefined,
-                    reasoning: false,
                   },
                 ]
           const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
