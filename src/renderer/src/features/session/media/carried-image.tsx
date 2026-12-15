@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from 'react'
+import { useContext, useRef, useState, type ReactNode } from 'react'
 import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -28,6 +28,9 @@ export function CarriedImage({
   index,
   image,
   className,
+  buttonClassName,
+  badge,
+  ariaLabel,
   quiet = false,
 }: {
   sessionId: string
@@ -35,6 +38,9 @@ export function CarriedImage({
   index: number
   image: CarriedImageRef
   className?: string
+  buttonClassName?: string
+  badge?: ReactNode
+  ariaLabel?: string
   quiet?: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
@@ -79,7 +85,7 @@ export function CarriedImage({
     <button
       ref={frame}
       type="button"
-      aria-label={t('media.openImage', { name: '' }).trim()}
+      aria-label={ariaLabel ?? t('media.openImage', { name: '' }).trim()}
       data-viewer-key={key}
       onClick={(event) =>
         openViewer({
@@ -90,10 +96,14 @@ export function CarriedImage({
           from: event.currentTarget,
         })
       }
-      className={cn(FRAME, 'group/media block w-fit max-w-full cursor-zoom-in focus-ring')}
+      className={cn(
+        FRAME,
+        'group/media block cursor-zoom-in focus-ring',
+        buttonClassName ?? 'w-fit max-w-full',
+      )}
     >
       {src ? (
-        <img alt="" src={src} className={cn('block', className)} />
+        <img alt="" src={src} decoding="async" className={cn('block', className)} />
       ) : (
         <span className={cn('block size-24', className)}>
           {/* Shown only when the picture takes a while, so a quick one never flashes. */}
@@ -102,6 +112,7 @@ export function CarriedImage({
           </span>
         </span>
       )}
+      {badge}
       <FrameRing />
     </button>
   )

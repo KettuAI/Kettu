@@ -25,9 +25,10 @@ import {
 } from '@renderer/stores/thought-translations'
 import { isFresh, useThreadsStore } from '@renderer/stores/threads'
 import { FileAccessDoneBadge } from './file-access-entry'
+import { GeneratedImageGallery } from './generated-images'
 import { thoughtTitle, toolLabel } from './helpers'
 import { MemoryStep } from './memory-entry'
-import { entryPictures } from './row-pictures'
+import { entryPictures, isCompletedImageGenerationTool } from './row-pictures'
 import { RowThumbs } from './row-thumbs'
 import { ThoughtTranslationHeaderAction } from './thought-translation'
 import { ThoughtBody, ToolBody, ToolSummary } from './tool-call-parts'
@@ -252,6 +253,8 @@ export function StepCard({
   if (entry.kind === 'tool') {
     const label = toolLabel(entry, projectPath, entry.status === 'completed')
     const pictures = entryPictures(entry, projectPath)
+    const showGeneratedGallery =
+      !rail && !open && pictures.length > 0 && isCompletedImageGenerationTool(entry)
     if (note === undefined && deniedOnItsOwn) {
       note = t('permission.answer.deniedOutsideScope')
     } else if (note === undefined && scopedBy === 'bot') {
@@ -275,24 +278,31 @@ export function StepCard({
       note
     )
     return (
-      <ToolCallCard
-        {...facts}
-        open={open}
-        openOnError={openOnError}
-        name={label.verb ?? label.target ?? entry.title}
-        summary={summaryNode}
-        trail={
-          pictures.length > 0 ? <RowThumbs sessionId={sessionId} pictures={pictures} /> : undefined
-        }
-      >
-        {toolHasBody(entry, projectPath) ? (
-          opened ? (
-            <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
-          ) : null
-        ) : (
-          false
+      <>
+        <ToolCallCard
+          {...facts}
+          open={open}
+          openOnError={openOnError}
+          name={label.verb ?? label.target ?? entry.title}
+          summary={summaryNode}
+          trail={
+            pictures.length > 0 && !showGeneratedGallery ? (
+              <RowThumbs sessionId={sessionId} pictures={pictures} />
+            ) : undefined
+          }
+        >
+          {toolHasBody(entry, projectPath) ? (
+            opened ? (
+              <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
+            ) : null
+          ) : (
+            false
+          )}
+        </ToolCallCard>
+        {showGeneratedGallery && (
+          <GeneratedImageGallery sessionId={sessionId} pictures={pictures} />
         )}
-      </ToolCallCard>
+      </>
     )
   }
   if (entry.kind === 'memory' && isMemoryStep(entry)) {

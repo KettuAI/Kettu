@@ -116,13 +116,15 @@ export function SegmentedControl<T extends string = string>({
   const measure = () => {
     const els = buttons();
     if (!els.length || !track.current) return;
+    if (fullWidth) {
+      track.current.style.removeProperty("--ui-segc-min");
+      els.forEach((b) => (b.style.width = ""));
+      return;
+    }
     const cs = getComputedStyle(els[0]);
     const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
     const widths = els.map((b) => (b.firstElementChild as HTMLElement).offsetWidth + pad);
-    if (fullWidth) {
-      track.current.style.setProperty("--ui-segc-min", `${Math.max(...widths)}px`);
-      els.forEach((b) => (b.style.width = ""));
-    } else els.forEach((b, i) => (b.style.width = `${widths[i]}px`));
+    els.forEach((b, i) => (b.style.width = `${widths[i]}px`));
   };
 
   /** Moves the pill (or line) under the active option. Without `animate` it follows at once – unless a glide is still running */
@@ -473,8 +475,11 @@ const css = /* css */ `
 }
 /* When it scrolls, swipes scroll it instead of dragging the indicator */
 .ui-segc[data-overflow] .ui-segc__track { touch-action: pan-x pan-y; }
-/* Equal segments, each as wide as the widest one needs */
-.ui-segc[data-full] .ui-segc__track { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(var(--ui-segc-min), 1fr); }
+/* Equal segments filling the container; long labels truncate inside their track */
+.ui-segc[data-full] .ui-segc__track { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
+.ui-segc[data-full] .ui-segc__opt { min-width: 0; }
+.ui-segc[data-full] .ui-segc__content { flex: 0 1 auto; max-width: 100%; min-width: 0; }
+.ui-segc[data-full] .ui-segc__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-segc[data-ready] .ui-segc__track { transition: --ui-segc-min 200ms var(--ui-segc-ease); }
 
 /* An option */
@@ -503,7 +508,7 @@ const css = /* css */ `
 
 .ui-segc__content { display: inline-flex; flex: none; align-items: center; gap: 6px; }
 .ui-segc[data-size="sm"] .ui-segc__content { gap: 5px; }
-.ui-segc__icon { display: grid; place-items: center; width: var(--ui-segc-icon); height: var(--ui-segc-icon); color: rgba(0, 0, 0, 0.447); transition: color 90ms ease; }
+.ui-segc__icon { display: grid; flex: none; place-items: center; width: var(--ui-segc-icon); height: var(--ui-segc-icon); color: rgba(0, 0, 0, 0.447); transition: color 90ms ease; }
 .ui-segc__opt[data-active] .ui-segc__icon { color: var(--ui-segc-ink); }
 .ui-segc__icon svg, .ui-segc__icon img { width: 100%; height: 100%; }
 /* Images fill the tile without leaving it, whatever their shape */
@@ -513,6 +518,7 @@ const css = /* css */ `
 
 .ui-segc__count {
   display: inline-grid;
+  flex: none;
   place-items: center;
   min-width: 16px;
   height: 16px;
@@ -530,6 +536,7 @@ const css = /* css */ `
 .ui-segc[data-size="sm"] .ui-segc__count { min-width: 14px; height: 14px; padding: 0 3px; border-radius: 4px; font-size: 10px; line-height: 14px; }
 .ui-segc__badge {
   display: inline-flex;
+  flex: none;
   align-items: center;
   height: 18px;
   padding: 0 6px;

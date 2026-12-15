@@ -917,13 +917,17 @@ export function ModelPicker({
     }
     if (!pop) return;
     const card = cardRef.current;
-    const cardOverflow = card ? card.scrollHeight > card.clientHeight + 1 : false;
+    const list = listRef.current;
+    const cardOverflow = Boolean(
+      (card && card.scrollHeight > card.clientHeight + 1) ||
+        (list && list.scrollHeight > list.clientHeight + 1),
+    );
 
     if (!fillList || busy || cardBody || more.length === 0) {
       if (hasRail) {
         const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
         openMinHeightRef.current = nextMin;
-        pop.style.minHeight = `${nextMin}px`;
+        pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
       }
       return;
     }
@@ -932,7 +936,7 @@ export function ModelPicker({
       const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
       if (hasRail) {
         openMinHeightRef.current = base;
-        pop.style.minHeight = `${base}px`;
+        pop.style.minHeight = `min(${base}px, var(--ui-mdpc-room, ${base}px))`;
       }
       baselineHeightRef.current = pop.offsetHeight;
     }
@@ -970,7 +974,7 @@ export function ModelPicker({
     if (hasRail) {
       const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
       openMinHeightRef.current = nextMin;
-      pop.style.minHeight = `${nextMin}px`;
+      pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
     }
   }, [isOpen, hasRail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.phase]);
 
@@ -1298,7 +1302,7 @@ export function ModelPicker({
     if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
-  }, [active, isOpen]);
+  }, [active, isOpen, cardKey]);
 
   /* ---------- Keyboard ---------- */
 
@@ -2242,13 +2246,14 @@ const css = /* css */ `
 :where(.dark, [data-theme="dark"]) .ui-mdpc__glyph { background: #2a2a2d; }
 
 /* ----- Kettu ----- */
-/* The list of models never scrolls; only a window too short for the whole menu scrolls the menu above its last row */
+/* The model list scrolls independently so the header stays fixed at top and effort/settings stay pinned at bottom */
 .ui-mdpc__pop { display: flex; flex-direction: column; max-height: var(--ui-mdpc-room, none); }
 .ui-mdpc__card { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
-.ui-mdpc__pop[data-tight] .ui-mdpc__card { overflow-y: auto; overscroll-behavior: contain; }
+.ui-mdpc__pop[data-tight] .ui-mdpc__card { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .ui-mdpc__card > *, .ui-mdpc__foot { flex: none; }
 .ui-mdpc__card > .ui-mdpc__spring { flex: 1 1 auto; min-height: 0; }
-.ui-mdpc__card > .ui-mdpc__list { max-height: none; overflow: visible; }
+.ui-mdpc__card > .ui-mdpc__list { flex: 0 1 auto; min-height: 0; max-height: min(360px, 50vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; align-content: start; }
+.ui-mdpc__pop[data-rail] > .ui-mdpc__card > .ui-mdpc__list { max-height: none; }
 /* Gliding highlight behind the hovered/active row in both the main list and More models */
 .ui-mdpc__fly-list { position: relative; }
 .ui-mdpc__fill { position: absolute; left: 0; right: 0; top: 0; height: 0; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-mdpc-fill); opacity: 0; pointer-events: none; transition: transform 190ms var(--ui-mdpc-glide), height 190ms var(--ui-mdpc-glide), opacity 160ms ease-out; }

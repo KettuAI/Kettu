@@ -6,8 +6,8 @@ import {
   type ThreadEntry,
 } from '@shared/thread'
 import { thoughtTitle, toolStep, type RunStep } from './helpers'
-import type { RowPicture } from './row-pictures'
-import { runPictures, stepFacts, type StepFacts } from './tool-call-model'
+import { splitStepPictures, type RowPicture } from './row-pictures'
+import { stepFacts, type StepFacts } from './tool-call-model'
 
 const EMPTY_DIFFS: readonly AnyToolContent[] = []
 const EMPTY_PICTURES: readonly RowPicture[] = []
@@ -29,6 +29,7 @@ export interface RunSnapshot {
   items: readonly RunItemSnapshot[]
   diffs: readonly AnyToolContent[]
   pictures: readonly RowPicture[]
+  generatedPictures: readonly RowPicture[]
   lastThoughtTitle: string | null
 }
 
@@ -104,7 +105,8 @@ export function sameRunSnapshot(a: RunSnapshot, b: RunSnapshot): boolean {
     a.lastThoughtTitle !== b.lastThoughtTitle ||
     a.items.length !== b.items.length ||
     !sameDiffs(a.diffs, b.diffs) ||
-    !samePictures(a.pictures, b.pictures)
+    !samePictures(a.pictures, b.pictures) ||
+    !samePictures(a.generatedPictures, b.generatedPictures)
   ) {
     return false
   }
@@ -150,8 +152,17 @@ export function buildRunSnapshot(
     items.push({ id: entry.id, kind: entry.kind, facts, step })
   }
 
+  const { pictures, generated } = splitStepPictures(shown, projectPath)
+  const generatedPictures = generated.length > 0 ? generated : EMPTY_PICTURES
+
   if (shown.length <= 1) {
-    return { items, diffs: EMPTY_DIFFS, pictures: EMPTY_PICTURES, lastThoughtTitle: null }
+    return {
+      items,
+      diffs: EMPTY_DIFFS,
+      pictures: pictures.length > 0 ? pictures : EMPTY_PICTURES,
+      generatedPictures,
+      lastThoughtTitle: null,
+    }
   }
 
   const diffs: AnyToolContent[] = []
@@ -161,7 +172,6 @@ export function buildRunSnapshot(
       if (isDiffContentItem(item)) diffs.push(item)
     }
   }
-  const pictures = runPictures(shown, projectPath)
   let lastThoughtTitle: string | null = null
   if (running || latest) {
     for (let i = shown.length - 1; i >= 0; i--) {
@@ -175,6 +185,7 @@ export function buildRunSnapshot(
     items,
     diffs: diffs.length > 0 ? diffs : EMPTY_DIFFS,
     pictures: pictures.length > 0 ? pictures : EMPTY_PICTURES,
+    generatedPictures,
     lastThoughtTitle,
   }
 }
