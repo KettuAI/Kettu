@@ -108,7 +108,8 @@ import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox } from '@renderer/features/session/composer/prompt-box'
-import { PromptStashDock } from '@renderer/features/session/composer/prompt-stash'
+import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
+import { PromptStashTrigger } from '@renderer/features/session/composer/prompt-stash-trigger'
 import { usePromptStash } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
@@ -820,7 +821,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
               >
                 {content}
               </ErrorBoundary>
-              {!memoryDoc && !settingsPage && !recordShown && <PromptStashDock />}
             </div>
           </OverlayBoundaryContext>
           {showBottomTerminal && projectPath && (
@@ -2309,8 +2309,6 @@ export function BotEmptyComposer({
     box,
     agentName: botAgentName,
     commands,
-    onStash: stash.stashCurrent,
-    canStash: stash.canStash,
   })
 
   const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
@@ -2456,6 +2454,19 @@ export function BotEmptyComposer({
       data-locked={bot.paused || offline || undefined}
     >
       <ChatComposer
+        top={
+          stash.items.length > 0 ? (
+            <PromptStashTray
+              scopeKey={draft}
+              items={stash.items}
+              hasDraft={stash.canStash}
+              disabled={stash.disabled}
+              onRestore={stash.restoreEntry}
+              onRemove={stash.removeEntry}
+              onClearAll={stash.clearAll}
+            />
+          ) : undefined
+        }
         field={
           <PromptBox
             box={box}
@@ -2496,21 +2507,27 @@ export function BotEmptyComposer({
         }
         voice={false}
         send={
-          blocked && holdsMessage ? (
-            <Tooltip>
-              <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                <SendButton disabled label={t('workbench.send')} />
-              </TooltipTrigger>
-              <TooltipContent>{blocked}</TooltipContent>
-            </Tooltip>
-          ) : (
-            <SendButton
-              disabled={!canSend}
-              busy={sending}
-              label={t('workbench.send')}
-              onClick={() => void submitFirstPrompt()}
+          <span className="kettu-send-group">
+            <PromptStashTrigger
+              visible={stash.canStash && !stash.disabled}
+              onStash={stash.stashCurrent}
             />
-          )
+            {blocked && holdsMessage ? (
+              <Tooltip>
+                <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                  <SendButton disabled label={t('workbench.send')} />
+                </TooltipTrigger>
+                <TooltipContent>{blocked}</TooltipContent>
+              </Tooltip>
+            ) : (
+              <SendButton
+                disabled={!canSend}
+                busy={sending}
+                label={t('workbench.send')}
+                onClick={() => void submitFirstPrompt()}
+              />
+            )}
+          </span>
         }
         labels={{
           composer: placeholder,

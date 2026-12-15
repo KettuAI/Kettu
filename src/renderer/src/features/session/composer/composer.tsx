@@ -102,7 +102,7 @@ import { isSwarmBoardCommand, resolveSwarmModelLabel } from '@renderer/features/
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { ComposerTray } from '../composer-tray'
+import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
 import { useSessionView } from '../use-thread'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeTrayTag } from '../worktree/worktree-tag'
@@ -161,6 +161,7 @@ import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
+import { PromptStashTrigger } from './prompt-stash-trigger'
 import { usePromptStash } from './use-prompt-stash'
 import {
   CACHE_NOTICE_MIN_TOKENS,
@@ -263,6 +264,7 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer,
   showBackground,
   swarmWorker,
+  stash,
 }: {
   sessionId: string
   state?: ReactNode
@@ -271,6 +273,7 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer: boolean
   showBackground: boolean
   swarmWorker?: SwarmMemberInfo
+  stash?: ComposerTrayStashProps
 }) {
   const trayData = useThreadsStore(
     useShallow((s) => {
@@ -304,6 +307,7 @@ const ComposerTopTray = memo(function ComposerTopTray({
       computerView={trayData.computer}
       showBackground={showBackground}
       swarmWorker={swarmWorker}
+      stash={stash}
     />
   )
 })
@@ -1410,13 +1414,15 @@ function ComposerInner({
     }
     return true
   }
-  const stash = usePromptStash({ box, hostId, disabled: starting })
+  const stash = usePromptStash({
+    box,
+    hostId,
+    disabled: starting || heldOutside || (mustSwitch && !pending),
+  })
   const add = useAddMenu({
     box,
     agentName,
     commands,
-    onStash: stash.stashCurrent,
-    canStash: stash.canStash,
     ...(canDelegate ? { onDelegate: box.openDelegatePicker, delegateDisabled } : {}),
     ...(crossHostMenu.visible
       ? {
@@ -2667,6 +2673,15 @@ function ComposerInner({
       onClick={() => send()}
     />
   )
+  const sendWithStash = (
+    <span className="kettu-send-group">
+      <PromptStashTrigger
+        visible={stash.canStash && !stash.disabled}
+        onStash={stash.stashCurrent}
+      />
+      {sendControl}
+    </span>
+  )
   const shownError =
     error ??
     (blocked && !blocked.adding ? blocked.message : null) ??
@@ -2851,6 +2866,24 @@ function ComposerInner({
       stableRemoveBotHandoff,
     ],
   )
+  const trayStash = useMemo<ComposerTrayStashProps>(
+    () => ({
+      items: stash.items,
+      hasDraft: stash.canStash,
+      disabled: stash.disabled,
+      onRestore: stash.restoreEntry,
+      onRemove: stash.removeEntry,
+      onClearAll: stash.clearAll,
+    }),
+    [
+      stash.items,
+      stash.canStash,
+      stash.disabled,
+      stash.restoreEntry,
+      stash.removeEntry,
+      stash.clearAll,
+    ],
+  )
   const topTray = useMemo(
     () => (
       <ComposerTopTray
@@ -2861,6 +2894,7 @@ function ComposerInner({
         showComputer={trayShowComputer}
         showBackground={trayShowBackground}
         swarmWorker={swarmWorker}
+        stash={trayStash}
       />
     ),
     [
@@ -2871,6 +2905,7 @@ function ComposerInner({
       trayShowComputer,
       trayShowBackground,
       swarmWorker,
+      trayStash,
     ],
   )
   const footTray = useMemo(
@@ -3079,7 +3114,7 @@ function ComposerInner({
         }
         models={[]}
         voice={false}
-        send={sendControl}
+        send={sendWithStash}
         labels={{
           composer: swarmWorker
             ? tSession('swarm.workerBar.inputLabel', { name: swarmWorker.name })
