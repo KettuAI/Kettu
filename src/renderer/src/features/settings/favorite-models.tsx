@@ -52,7 +52,7 @@ interface FavoriteModelItem {
 }
 
 const DEFERRED_MODEL_ROW_CLASS =
-  'k-row [contain-intrinsic-size:auto_48px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]'
+  'k-row shrink-0 [contain-intrinsic-size:auto_48px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]'
 
 /**
  * An agent's favorite models, which lead its model menu's first page in the order dragged here:

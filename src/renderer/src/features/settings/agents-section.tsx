@@ -1123,7 +1123,7 @@ function AddAgentDialog({
                           return (
                             <div
                               key={provider.id}
-                              className="kmp-arow [contain-intrinsic-size:auto_40px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]"
+                              className="kmp-arow shrink-0 [contain-intrinsic-size:auto_40px] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]"
                               data-unavail={isUnavailable ? '' : undefined}
                             >
                               <div className="kmp-arow__main kmp-arow__main--compact">
