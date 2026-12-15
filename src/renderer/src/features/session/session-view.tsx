@@ -1043,22 +1043,15 @@ function SessionBody({
                         {/* An agent removed or turned off: the session goes on with another one. */}
                         <Composer
                           key={sessionId}
-                          session={session}
+                          sessionId={sessionId}
                           agentName={name}
                           mustSwitch={agentRemoved || agentOff}
                           swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                          top={
-                            <ComposerTray
-                              key={sessionId}
-                              state={stateRow}
-                              session={session}
-                              agentId={summary.agentId}
-                              hostId={hostId}
-                              computerView={computer ? (session.computer ?? null) : null}
-                              showBackground={!showFloatingBoard && !swarmDirect}
-                              swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                            />
-                          }
+                          trayState={stateRow}
+                          trayAgentId={summary.agentId}
+                          trayHostId={hostId}
+                          trayShowComputer={computer}
+                          trayShowBackground={!showFloatingBoard && !swarmDirect}
                         />
                       </div>
                     ) : (

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { ThreadEntry, ThreadState } from '@shared/thread'
 import { loadOlder, useThreadsStore } from '@renderer/stores/threads'
 import type { ComposerEditorHandle } from './editor'
+import { useStableCallback } from './use-stable-callback'
 
 /** Where the message in the box sits among the session's sent messages. */
 export interface InputHistoryPosition {
@@ -106,13 +107,13 @@ export function useInputHistory({
   useEffect(() => close, [close, sessionId, disabled])
 
   /** Ends the browsing and puts the draft back. */
-  const leave = () => {
+  const leave = useStableCallback(() => {
     const current = browsing.current
     close()
     if (current) onRecall(current.draft)
-  }
+  })
 
-  const move = (forward: boolean): boolean => {
+  const move = useStableCallback((forward: boolean): boolean => {
     const input = editor.current
     if (!sessionId || disabled || !input) return false
     const current = browsing.current
@@ -187,7 +188,7 @@ export function useInputHistory({
     }
 
     return seek()
-  }
+  })
 
   return { position, move, close, leave }
 }

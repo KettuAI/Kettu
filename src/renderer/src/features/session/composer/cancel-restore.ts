@@ -385,6 +385,20 @@ async function applyStashPreservingDraft(
 }
 
 /**
+ * Whether cloning these attachments may fall back to `attachments.read`, which the host releases
+ * once `finishTurn` completes. Committed image/text blobs (`sessions.blob`) and folders survive
+ * turn cancellation indefinitely, so `sessions.cancel` can be dispatched ahead of them.
+ */
+function needsPreCancelAttachmentRead(attachments: readonly SavedAttachment[]): boolean {
+  for (const { attachment } of attachments) {
+    if (attachment.type === 'folder') continue
+    if ((attachment.type === 'image' || attachment.type === 'text') && attachment.blob) continue
+    return true
+  }
+  return false
+}
+
+/**
  * Cancels the active turn via `sessions.cancel` and, when opted in via Settings > Conversation,
  * restores the interrupted prompt (and optional attachments) into the composer without overwriting
  * any existing unsent draft. Never alters the underlying `sessions.cancel` protocol.
@@ -445,14 +459,27 @@ export function cancelTurnWithRestore(params: {
   }
 
   inFlightCancels.add(sessionId)
-  // Kick off attachment cloning before dispatching `sessions.cancel` (without delaying cancel) so
-  // byte-backed attachment reads reach the host before turn cleanup releases the turn's records.
-  const cloneHandle =
-    decision.includeAttachments && decision.payload.attachments.length > 0
+  const shouldClone = decision.includeAttachments && decision.payload.attachments.length > 0
+  // Byte-uploaded files or uncommitted image/text attachments without a stored blob hash may fall
+  // back to `attachments.read`, which turn cleanup releases immediately on cancel; start those
+  // reads ahead of `sessions.cancel`. Committed image/text blobs and folders survive cancel, so
+  // dispatch `sessions.cancel` first and kick off cloning right after in the same tick.
+  let cloneHandle =
+    shouldClone && needsPreCancelAttachmentRead(decision.payload.attachments)
       ? cloneSentAttachmentsForRestore(sessionId, decision.payload.attachments, hostId, projectPath)
       : null
 
-  host('sessions.cancel', { sessionId })
+  const cancelRequest = host('sessions.cancel', { sessionId })
+  if (shouldClone && !cloneHandle) {
+    cloneHandle = cloneSentAttachmentsForRestore(
+      sessionId,
+      decision.payload.attachments,
+      hostId,
+      projectPath,
+    )
+  }
+
+  cancelRequest
     .then(() => {
       inFlightCancels.delete(sessionId)
       setSessionState(sessionId, decision.nextState)

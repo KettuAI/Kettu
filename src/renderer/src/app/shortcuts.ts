@@ -6,12 +6,16 @@ import {
 } from '@shared/prompt-stash'
 import { stepZoom, type ZoomStep } from '@shared/settings'
 import {
+  CUSTOMIZABLE_SHORTCUT_IDS,
   isCustomizedShortcut,
   matchesShortcutEvent,
   pageHandlesCustomizableShortcut,
+  parseShortcut,
   resolveShortcut,
   shouldAllowShortcutInFocus,
   type CustomizableShortcutId,
+  type CustomShortcutOverrides,
+  type ParsedShortcut,
   type ShortcutFocusContext,
   type ShortcutKeyEventLike,
 } from '@shared/shortcuts'
@@ -194,6 +198,69 @@ export function canTriggerPromptStashShortcut(context: {
   )
 }
 
+interface CompiledShortcut {
+  binding: string
+  parsed: ParsedShortcut
+  wantMeta: boolean
+  wantCtrl: boolean
+  pageHandles: boolean
+  customized: boolean
+}
+
+type CompiledShortcutTable = Record<CustomizableShortcutId, CompiledShortcut | null>
+
+const compiledByClient = new Map<
+  string,
+  {
+    defaults: CompiledShortcutTable | null
+    overrides: WeakMap<CustomShortcutOverrides, CompiledShortcutTable>
+  }
+>()
+
+function buildCompiledShortcuts(
+  overrides: CustomShortcutOverrides | null | undefined,
+  client: 'desktop' | 'web',
+): CompiledShortcutTable {
+  const mac = platform === 'darwin'
+  const table = {} as CompiledShortcutTable
+  for (const id of CUSTOMIZABLE_SHORTCUT_IDS) {
+    const binding = resolveShortcut(id, overrides)
+    const parsed = parseShortcut(binding)
+    table[id] = parsed
+      ? {
+          binding,
+          parsed,
+          wantMeta: mac ? parsed.mod : false,
+          wantCtrl: mac ? parsed.ctrl : parsed.mod || parsed.ctrl,
+          pageHandles: pageHandlesCustomizableShortcut(id, overrides, platform, client),
+          customized: isCustomizedShortcut(id, overrides, platform),
+        }
+      : null
+  }
+  return table
+}
+
+function compiledShortcutsFor(
+  overrides: CustomShortcutOverrides | null | undefined,
+  client: 'desktop' | 'web',
+): CompiledShortcutTable {
+  let bucket = compiledByClient.get(client)
+  if (!bucket) {
+    bucket = { defaults: null, overrides: new WeakMap() }
+    compiledByClient.set(client, bucket)
+  }
+  if (!overrides) {
+    if (!bucket.defaults) bucket.defaults = buildCompiledShortcuts(undefined, client)
+    return bucket.defaults
+  }
+  let cached = bucket.overrides.get(overrides)
+  if (!cached) {
+    cached = buildCompiledShortcuts(overrides, client)
+    bucket.overrides.set(overrides, cached)
+  }
+  return cached
+}
+
 /**
  * 全局应用快捷键分发器：
  * - 核心 15 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
@@ -232,14 +299,22 @@ export function useKeyboardShortcuts(): void {
 
       const view = useViewStore.getState()
       const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+      const compiled = compiledShortcutsFor(overrides, client)
       const inTerminal = focus.inTerminal
 
       const matchCustom = (id: CustomizableShortcutId): boolean => {
-        const binding = resolveShortcut(id, overrides)
-        if (!matchesShortcutEvent(event, binding, platform)) return false
-        if (!pageHandlesCustomizableShortcut(id, overrides, platform, client)) return false
-        const customized = isCustomizedShortcut(id, overrides, platform)
-        return shouldAllowShortcutInFocus(id, binding, focus, platform, customized)
+        const entry = compiled[id]
+        if (!entry || !entry.pageHandles) return false
+        if (
+          event.metaKey !== entry.wantMeta ||
+          event.ctrlKey !== entry.wantCtrl ||
+          event.altKey !== entry.parsed.alt ||
+          event.shiftKey !== entry.parsed.shift
+        ) {
+          return false
+        }
+        if (!matchesShortcutEvent(event, entry.binding, platform)) return false
+        return shouldAllowShortcutInFocus(id, entry.binding, focus, platform, entry.customized)
       }
 
       const resolveTerminalPanel = (): string | null => {
