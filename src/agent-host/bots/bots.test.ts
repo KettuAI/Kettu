@@ -4154,8 +4154,8 @@ describe('BotManager & BotTools', () => {
       { kind: 'computer', hostId: null, level: 'full' },
     ])
 
-    // Local owner dispatch (default source.kind = 'main') runs at the grant and forwards mode and serviceTier.
-    await manager.dispatch({
+    // Local owner dispatch (default source.kind = 'main') runs at the grant and forwards mode, serviceTier, and role.
+    const reqWithRole = await manager.dispatch({
       botId: bot.id,
       targetHostId: null,
       projectPath: '/Users/dev/app',
@@ -4164,12 +4164,33 @@ describe('BotManager & BotTools', () => {
       agentId: 'codex',
       mode: 'agent-full-access',
       serviceTier: 'fast',
+      role: 'reviewer',
     })
+    expect(reqWithRole.role).toBe('reviewer')
     expect(sessions.bridge.createWorkSession).toHaveBeenLastCalledWith(
       expect.objectContaining({
         level: 'full',
         mode: 'agent-full-access',
+        role: 'reviewer',
         options: { service_tier: 'fast' },
+      }),
+    )
+
+    // Workspace dispatch also preserves and forwards explicit role.
+    const wsReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Workspace role review',
+      prompt: 'Review notes in bot workspace',
+      agentId: 'codex',
+      role: 'reviewer',
+    })
+    expect(wsReq.role).toBe('reviewer')
+    expect(sessions.bridge.createWorkSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        role: 'reviewer',
       }),
     )
 

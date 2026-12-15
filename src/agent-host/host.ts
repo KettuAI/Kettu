@@ -2685,6 +2685,7 @@ export class AgentHost {
               ...(params.effort !== undefined ? { effort: params.effort } : {}),
               ...(params.mode !== undefined ? { mode: params.mode } : {}),
               ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
+              ...(params.role !== undefined ? { role: params.role } : {}),
               worktree: params.worktree === true,
               ...(params.repositories ? { repositories: params.repositories } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),

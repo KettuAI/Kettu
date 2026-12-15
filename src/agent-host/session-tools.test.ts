@@ -7309,3 +7309,433 @@ describe('start_session replaces and archive_completed_subsessions (#5825)', () 
     })
   })
 })
+
+function makeToolDeps(overrides: {
+  sessions: ToolSession[]
+  limits?: StartedSessionLimits
+  agents?: AgentStatus[]
+  agentOptions?: (agentId: AgentStatus['id']) => AgentOptions | null
+  roles?: KettuRole[]
+  role?: (ref: string) => Promise<KettuRole | null>
+  start?: SessionToolsDeps['start']
+  archiveNow?: SessionToolsDeps['archiveNow']
+  botIdOfSession?: SessionToolsDeps['botIdOfSession']
+  botDispatch?: SessionToolsDeps['botDispatch']
+  dispatcher?: Partial<SessionDispatcher>
+}): SessionTools {
+  const list = overrides.sessions
+  const defaultAgents: AgentStatus[] = overrides.agents ?? [
+    {
+      id: 'codex',
+      name: 'Codex',
+      state: 'ready',
+      capabilities: {},
+    } as AgentStatus,
+  ]
+  const roles = overrides.roles ?? []
+  return new SessionTools({
+    info: (id: string) => list.find((item) => item.id === id) ?? null,
+    list: () => list,
+    started: (id: string) => list.filter((item) => item.startedBy === id),
+    limits: () => overrides.limits ?? DEFAULT_STARTED_LIMITS,
+    name: (id: string) => list.find((item) => item.id === id)?.title ?? id,
+    agentName: (id: string) => list.find((item) => item.id === id)?.agentId ?? 'Codex',
+    agentLabel: (id: string) => id,
+    agents: () => defaultAgents,
+    roles: async () => roles,
+    role: overrides.role ?? (async (ref: string) => roles.find((item) => item.ref === ref) ?? null),
+    mode: async () => null,
+    starterRank: () => 4,
+    startMode: () => undefined,
+    choices: async () => ({ model: null, effort: null }),
+    carried: () => ({}),
+    agentOptions: overrides.agentOptions ?? (() => null),
+    readOptions: async () => {},
+    held: () => false,
+    lastReply: async () => null,
+    history: async () => ({ total: 0, turns: [] }),
+    work: () => [],
+    start: overrides.start ?? (async () => 'started-1'),
+    send: async () => ({ delivered: 'sent' }),
+    stop: async () => ({
+      stoppedTurn: false,
+      clearedQueue: 0,
+      stoppedSubagents: [],
+      stoppedSessions: [],
+      stoppedTasks: [],
+      alreadyIdle: true,
+    }),
+    rename: () => {},
+    archiveNow: overrides.archiveNow ?? (async () => {}),
+    archiveAfterTurn: () => {},
+    unarchive: async () => {},
+    markRead: () => ({ cleared: true, attention: 'none', when: 'now' }),
+    ...(overrides.botIdOfSession ? { botIdOfSession: overrides.botIdOfSession } : {}),
+    ...(overrides.botDispatch ? { botDispatch: overrides.botDispatch } : {}),
+    ...(overrides.dispatcher ? { dispatcher: overrides.dispatcher as SessionDispatcher } : {}),
+  } as unknown as SessionToolsDeps)
+}
+
+describe('parallel start_session child limits (#5966)', () => {
+  function setupParallelQuota(limits: { working: number | null; unarchived: number | null }) {
+    const records: ToolSession[] = [session('starter', null)]
+    let seq = 0
+    const startMock = vi.fn(async (ownerId: string, params: { prompt: string }) => {
+      await Promise.resolve()
+      const id = `child-${++seq}`
+      records.push({
+        ...session(id, ownerId),
+        title: params.prompt,
+        status: 'starting',
+        archived: false,
+      })
+      return id
+    })
+    const tools = makeToolDeps({
+      sessions: records,
+      limits: { ...limits, reports: null },
+      start: startMock,
+    })
+    return { tools, records, startMock }
+  }
+
+  it('enforces working concurrency = 1 across 5 parallel start_session calls', async () => {
+    const { tools, records, startMock } = setupParallelQuota({ working: 1, unarchived: null })
+    const results = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        tools.call(caller, 'start_session', { prompt: `Parallel working ${i}` }),
+      ),
+    )
+
+    const outcomes = results.map((r) =>
+      r.isError ? (r.structuredContent as { code?: string }).code : 'started',
+    )
+    expect(outcomes.filter((code) => code === 'started')).toHaveLength(1)
+    expect(outcomes.filter((code) => code === 'limit')).toHaveLength(4)
+    expect(startMock).toHaveBeenCalledTimes(1)
+    expect(records.filter((r) => r.startedBy === 'starter')).toHaveLength(1)
+  })
+
+  it('enforces unarchived child limit = 1 across 5 parallel start_session calls', async () => {
+    const { tools, records, startMock } = setupParallelQuota({ working: null, unarchived: 1 })
+    const results = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        tools.call(caller, 'start_session', { prompt: `Parallel unarchived ${i}` }),
+      ),
+    )
+
+    const outcomes = results.map((r) =>
+      r.isError ? (r.structuredContent as { code?: string }).code : 'started',
+    )
+    expect(outcomes.filter((code) => code === 'started')).toHaveLength(1)
+    expect(outcomes.filter((code) => code === 'limit')).toHaveLength(4)
+    expect(startMock).toHaveBeenCalledTimes(1)
+    expect(records.filter((r) => r.startedBy === 'starter')).toHaveLength(1)
+  })
+
+  it('releases reserved slots when an in-flight start fails and prevents double-claiming replaces', async () => {
+    const idleChild: ToolSession = {
+      ...session('idle-1', 'starter'),
+      status: 'ready',
+      archived: false,
+    }
+    const records: ToolSession[] = [session('starter', null), idleChild]
+    let failFirst = true
+    let seq = 0
+    const archived: string[] = []
+    const tools = makeToolDeps({
+      sessions: records,
+      limits: { working: 1, unarchived: 1, reports: null },
+      start: async (ownerId: string) => {
+        await Promise.resolve()
+        if (failFirst) {
+          failFirst = false
+          throw new HostError('invalid_params', 'simulated start failure')
+        }
+        const id = `replacement-${++seq}`
+        records.push({ ...session(id, ownerId), status: 'starting', archived: false })
+        return id
+      },
+      archiveNow: async (targetId: string) => {
+        archived.push(targetId)
+        const target = records.find((r) => r.id === targetId)
+        if (target) target.archived = true
+      },
+    })
+
+    // First start fails during deps.start -> reservation must be released.
+    const failed = await tools.call(caller, 'start_session', {
+      prompt: 'Fails first',
+      replaces: ['idle-1'],
+    })
+    expect(failed.isError).toBe(true)
+    expect(failed.structuredContent).toMatchObject({ code: 'invalid' })
+
+    // Two concurrent replacement starts targeting the same idle child -> only one succeeds.
+    const [first, second] = await Promise.all([
+      tools.call(caller, 'start_session', { prompt: 'Replace A', replaces: ['idle-1'] }),
+      tools.call(caller, 'start_session', { prompt: 'Replace B', replaces: ['idle-1'] }),
+    ])
+    const outcomes = [first, second].map((r) =>
+      r.isError ? (r.structuredContent as { code?: string }).code : 'started',
+    )
+    expect(outcomes.filter((x) => x === 'started')).toHaveLength(1)
+    expect(outcomes.filter((x) => x === 'limit')).toHaveLength(1)
+    expect(archived).toEqual(['idle-1'])
+  })
+})
+
+describe('Bot start_session explicit role validation and forwarding (#5967)', () => {
+  const botCaller: Caller = { sessionId: 'bot-main', project: '/bot' }
+  const reviewerRole: KettuRole = {
+    ref: 'reviewer',
+    title: 'Code Reviewer',
+    description: 'Reviews diffs for regressions',
+    suggests: { agent: 'codex', model: 'gpt-5.4', effort: 'high' },
+    origin: { kind: 'user' },
+  }
+
+  function makeBotRoleHarness(options?: {
+    roles?: KettuRole[]
+    remoteRoles?: { id: string; name: string; description: string; agent?: string }[]
+  }) {
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (params) => ({
+      requestId: 'req-role-1',
+      sessionId: 'work-role-1',
+      status: 'running',
+      targetHostName: params.hostId ? 'Remote Box' : 'Local',
+      projectName: params.workspace ? 'Bot' : 'App',
+      projectPath: params.projectPath || '/bot',
+      ...(params.workspace ? { workspace: true } : {}),
+      branch: null,
+      error: null,
+    }))
+    const roles = options?.roles ?? [reviewerRole]
+    const roleSpy = vi.fn(async (ref: string) => roles.find((r) => r.ref === ref) ?? null)
+    const tools = makeToolDeps({
+      sessions: [{ ...session('bot-main', null), origin: 'bot_main', botId: 'bot-1' }],
+      agents: [
+        { id: 'claude-code', name: 'Claude Code', state: 'ready', capabilities: {} } as AgentStatus,
+        { id: 'codex', name: 'Codex', state: 'ready', capabilities: {} } as AgentStatus,
+      ],
+      agentOptions: (agentId) =>
+        agentId === 'codex'
+          ? {
+              agentId,
+              observedAt: 1,
+              config: [
+                {
+                  id: 'model',
+                  name: 'Model',
+                  category: 'model',
+                  type: 'select',
+                  value: 'gpt-5.4',
+                  choices: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+                },
+                {
+                  id: 'thought_level',
+                  name: 'Effort',
+                  category: 'thought_level',
+                  type: 'select',
+                  value: 'medium',
+                  choices: [
+                    { value: 'medium', name: 'Medium' },
+                    { value: 'high', name: 'High' },
+                  ],
+                },
+              ],
+              levels: {},
+              remembered: {},
+            }
+          : null,
+      roles,
+      role: roleSpy,
+      botIdOfSession: (id) => (id === 'bot-main' ? 'bot-1' : null),
+      botDispatch,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'Local',
+            platform: 'darwin',
+            self: true,
+            online: true,
+            projects: [],
+          },
+          {
+            hostId: 'remote-1',
+            name: 'Remote Box',
+            platform: 'linux',
+            self: false,
+            online: true,
+            projects: [{ path: '/srv/app', name: 'app' }],
+          },
+        ],
+        resolveHost: async (name: string) =>
+          name === 'Remote Box'
+            ? {
+                hostId: 'remote-1',
+                name: 'Remote Box',
+                platform: 'linux',
+                self: false,
+                online: true,
+                projects: [{ path: '/srv/app', name: 'app' }],
+              }
+            : null,
+        resolveProject: (_host: unknown, param: string) => ({ path: param, name: 'app' }),
+        listRemoteAgents: async () => ({
+          agents: [
+            {
+              id: 'codex',
+              name: 'Codex',
+              harnessId: 'codex',
+              harnessName: 'Codex',
+              status: 'ready',
+              offersFullAccess: true,
+              models: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['medium', 'high'] }],
+              efforts: ['medium', 'high'],
+            },
+          ],
+          roles: options?.remoteRoles ?? [
+            {
+              id: 'reviewer',
+              name: 'Code Reviewer',
+              description: 'Remote review role',
+              agent: 'codex',
+            },
+          ],
+        }),
+      } as unknown as Partial<SessionDispatcher>,
+    })
+    return { tools, botDispatch, roleSpy }
+  }
+
+  it('rejects a nonexistent role with not_found instead of silently discarding it', async () => {
+    const { tools, botDispatch, roleSpy } = makeBotRoleHarness()
+    const res = await tools.call(botCaller, 'start_session', {
+      prompt: 'Review this change',
+      role: 'nonexistent-role',
+    })
+
+    expect(roleSpy).toHaveBeenCalledWith('nonexistent-role')
+    expect(res.isError).toBe(true)
+    expect(res.structuredContent).toMatchObject({ code: 'not_found' })
+    expect(botDispatch).not.toHaveBeenCalled()
+  })
+
+  it('resolves a valid local role, applies its suggestions, and forwards role to botDispatch', async () => {
+    const { tools, botDispatch } = makeBotRoleHarness()
+    const res = await tools.call(botCaller, 'start_session', {
+      prompt: 'Review this change',
+      role: 'reviewer',
+    })
+
+    expect(res.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        role: 'reviewer',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'high',
+      }),
+    )
+    expect(res.structuredContent).toMatchObject({
+      role: 'Code Reviewer',
+      agent: 'codex',
+    })
+    expect(text(res)).toContain('The role Code Reviewer set')
+  })
+
+  it('validates and forwards explicit role for online remote Bot dispatches', async () => {
+    const { tools, botDispatch } = makeBotRoleHarness()
+
+    const missing = await tools.call(botCaller, 'start_session', {
+      host: 'Remote Box',
+      project: '/srv/app',
+      prompt: 'Review remote change',
+      role: 'missing-remote-role',
+    })
+    expect(missing.isError).toBe(true)
+    expect(missing.structuredContent).toMatchObject({ code: 'not_found' })
+    expect(botDispatch).not.toHaveBeenCalled()
+
+    const ok = await tools.call(botCaller, 'start_session', {
+      host: 'Remote Box',
+      project: '/srv/app',
+      prompt: 'Review remote change',
+      role: 'reviewer',
+    })
+    expect(ok.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostId: 'remote-1',
+        projectPath: '/srv/app',
+        role: 'reviewer',
+        agentId: 'codex',
+      }),
+    )
+    expect(ok.structuredContent).toMatchObject({ role: 'Code Reviewer' })
+  })
+})
+
+describe('start_session worktree metadata and error reporting (#5899)', () => {
+  it('includes worktree_path and branch in start_session and get_session output and maps git_error cleanly', async () => {
+    const records: ToolSession[] = [session('starter', null)]
+    const tools = makeToolDeps({
+      sessions: records,
+      start: async (ownerId, params) => {
+        if (params.prompt === 'non-git') {
+          throw new HostError('git_error', 'git rev-parse: fatal: not a git repository')
+        }
+        records.push({
+          ...session('wt-child', ownerId),
+          title: 'Isolated Child',
+          worktreePath: '/repo-worktrees/kettu-child-1',
+          worktreeBranch: 'kettu/child-1',
+        })
+        return 'wt-child'
+      },
+    })
+
+    const validator = new AjvJsonSchemaValidator()
+    const startSchema = SESSION_TOOLS.find((t) => t.name === 'start_session')!.outputSchema!
+    const getSchema = SESSION_TOOLS.find((t) => t.name === 'get_session')!.outputSchema!
+    const checkStart = validator.getValidator(startSchema as never)
+    const checkGet = validator.getValidator(getSchema as never)
+
+    const started = await tools.call(caller, 'start_session', {
+      prompt: 'Run in isolated worktree',
+      worktree: true,
+    })
+    expect(started.isError).toBeUndefined()
+    expect(checkStart(started.structuredContent).valid).toBe(true)
+    expect(text(started)).toContain('/repo-worktrees/kettu-child-1')
+    expect(text(started)).toContain('kettu/child-1')
+    expect(started.structuredContent).toMatchObject({
+      id: 'wt-child',
+      worktree_path: '/repo-worktrees/kettu-child-1',
+      branch: 'kettu/child-1',
+    })
+
+    const got = await tools.call(caller, 'get_session', { id: 'wt-child' })
+    expect(got.isError).toBeUndefined()
+    expect(checkGet(got.structuredContent).valid).toBe(true)
+    expect(text(got)).toContain('/repo-worktrees/kettu-child-1')
+    expect(text(got)).toContain('kettu/child-1')
+    expect(got.structuredContent).toMatchObject({
+      id: 'wt-child',
+      worktree_path: '/repo-worktrees/kettu-child-1',
+      branch: 'kettu/child-1',
+    })
+
+    const gitFail = await tools.call(caller, 'start_session', {
+      prompt: 'non-git',
+      worktree: true,
+    })
+    expect(gitFail.isError).toBe(true)
+    expect(checkStart(gitFail.structuredContent).valid).toBe(true)
+    expect(gitFail.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(text(gitFail)).toContain('not a git repository')
+  })
+})
