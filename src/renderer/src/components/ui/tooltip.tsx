@@ -1,5 +1,6 @@
 'use client'
 
+import { createContext, useCallback, useContext, useMemo, useState } from 'react'
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
@@ -11,20 +12,71 @@ import { useOverlayRoot } from '@renderer/stores/overlays'
 // a tooltip keeps out of it: the band is --title-bar high, and the rest stays at Base UI's 5.
 const CLEAR_OF_BAND = { top: 40, right: 5, bottom: 5, left: 5 }
 
+interface TooltipPresence {
+  open: boolean
+  mounted: boolean
+}
+
+const TooltipPresenceContext = createContext<TooltipPresence | null>(null)
+
 function TooltipProvider({ delay = 0, ...props }: TooltipPrimitive.Provider.Props) {
   return <TooltipPrimitive.Provider data-slot="tooltip-provider" delay={delay} {...props} />
 }
 
-function Tooltip({ open, defaultOpen, onOpenChange, ...props }: TooltipPrimitive.Root.Props) {
-  const change = useOverlayRoot(open, defaultOpen, onOpenChange)
+function Tooltip({
+  open,
+  defaultOpen,
+  disabled,
+  onOpenChange,
+  onOpenChangeComplete,
+  ...props
+}: TooltipPrimitive.Root.Props) {
+  const [selfOpen, setSelfOpen] = useState(open ?? defaultOpen ?? false)
+  const isOpen = !disabled && (open ?? selfOpen)
+  const [mounted, setMounted] = useState(isOpen)
+  if (isOpen && !mounted) {
+    setMounted(true)
+  }
+
+  const overlayChange = useOverlayRoot(open, defaultOpen, onOpenChange)
+  const handleOpenChange = useCallback<NonNullable<TooltipPrimitive.Root.Props['onOpenChange']>>(
+    (next, details) => {
+      overlayChange(next, details)
+      if (!details.isCanceled) {
+        setSelfOpen(next)
+        if (next) setMounted(true)
+      }
+    },
+    [overlayChange],
+  )
+  const handleOpenChangeComplete = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        setSelfOpen(false)
+        setMounted(false)
+      }
+      onOpenChangeComplete?.(nextOpen)
+    },
+    [onOpenChangeComplete],
+  )
+
+  const presence = useMemo<TooltipPresence | null>(
+    () => (props.handle !== undefined ? null : { open: isOpen, mounted }),
+    [props.handle, isOpen, mounted],
+  )
+
   return (
-    <TooltipPrimitive.Root
-      data-slot="tooltip"
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={change}
-      {...props}
-    />
+    <TooltipPresenceContext.Provider value={presence}>
+      <TooltipPrimitive.Root
+        data-slot="tooltip"
+        open={open}
+        defaultOpen={defaultOpen}
+        disabled={disabled}
+        onOpenChange={handleOpenChange}
+        onOpenChangeComplete={handleOpenChangeComplete}
+        {...props}
+      />
+    </TooltipPresenceContext.Provider>
   )
 }
 
@@ -32,20 +84,33 @@ function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
   return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
 }
 
-function TooltipContent({
+type TooltipContentProps = TooltipPrimitive.Popup.Props &
+  Pick<
+    TooltipPrimitive.Positioner.Props,
+    'align' | 'alignOffset' | 'anchor' | 'side' | 'sideOffset'
+  >
+
+function TooltipContent(props: TooltipContentProps) {
+  const presence = useContext(TooltipPresenceContext)
+  if (presence !== null && !presence.open && !presence.mounted) {
+    return null
+  }
+  return (
+    <TooltipContentPortal disableAnchorTracking={presence !== null && !presence.open} {...props} />
+  )
+}
+
+function TooltipContentPortal({
   className,
   side = 'top',
   sideOffset = 4,
   align = 'center',
   alignOffset = 0,
   anchor,
+  disableAnchorTracking,
   children,
   ...props
-}: TooltipPrimitive.Popup.Props &
-  Pick<
-    TooltipPrimitive.Positioner.Props,
-    'align' | 'alignOffset' | 'anchor' | 'side' | 'sideOffset'
-  >) {
+}: TooltipContentProps & { disableAnchorTracking?: boolean }) {
   const protectedContainer = useProtectedContainer()
   return (
     <TooltipPrimitive.Portal container={protectedContainer ?? undefined}>
@@ -57,6 +122,7 @@ function TooltipContent({
           anchor={anchor}
           side={side}
           sideOffset={sideOffset}
+          disableAnchorTracking={disableAnchorTracking}
           collisionPadding={hasBand ? CLEAR_OF_BAND : undefined}
           className="isolate z-(--layer-menu)"
         >

@@ -68,6 +68,7 @@ export function getEnclosingStickyGroupOffset(element: HTMLElement | null): numb
 function updateThreadStickyActive(viewport: HTMLElement, active: boolean): void {
   const thread = viewport.closest<HTMLElement>('.ks-thread')
   if (!thread) return
+  if (thread.hasAttribute('data-sticky-active') === active) return
   if (active) thread.setAttribute('data-sticky-active', '')
   else thread.removeAttribute('data-sticky-active')
 }
@@ -79,8 +80,10 @@ function runRegistryCheck(registry: ViewportStickyRegistry): void {
     updateThreadStickyActive(viewport, false)
     return
   }
+  // Phase 1: batch all layout reads across registered sticky blocks before any writes.
   const viewportTop = viewport.getBoundingClientRect().top
   let stuckCount = 0
+  const changes: [RegisteredStickyBlock, boolean][] = []
   for (const entry of entries) {
     if (!entry.root.isConnected || !entry.header.isConnected) continue
     const rect = entry.root.getBoundingClientRect()
@@ -96,8 +99,12 @@ function runRegistryCheck(registry: ViewportStickyRegistry): void {
     if (nextStuck) stuckCount++
     if (nextStuck !== entry.stuck) {
       entry.stuck = nextStuck
-      entry.onStuckChange(nextStuck)
+      changes.push([entry, nextStuck])
     }
+  }
+  // Phase 2: apply state and attribute writes together.
+  for (const [entry, nextStuck] of changes) {
+    entry.onStuckChange(nextStuck)
   }
   updateThreadStickyActive(viewport, stuckCount > 0)
 }
@@ -310,13 +317,20 @@ export function useCollapsibleSticky({
     if (!root || !header || !content || typeof ResizeObserver === 'undefined') return
 
     const viewport = findScrollContainer(root)
+    let observedContentH: number | null = null
+    let observedHeaderH: number | null = null
+    let observedViewportH: number | undefined = undefined
+    let appliedGroupHeadH: number | null = null
+
     const update = (): void => {
-      const contentHeight = content.scrollHeight || content.offsetHeight
+      const contentHeight = observedContentH ?? (content.scrollHeight || content.offsetHeight)
+      const viewportHeight =
+        observedViewportH !== undefined ? observedViewportH : viewport?.clientHeight
       const next = shouldEnableCollapsibleSticky({
         kind,
         open: true,
         contentHeight,
-        viewportHeight: viewport?.clientHeight,
+        viewportHeight,
         previouslyEnabled: stickyRef.current,
       })
       if (next !== stickyRef.current) {
@@ -324,8 +338,9 @@ export function useCollapsibleSticky({
         setMeasuredSticky(next)
       }
       if (kind === 'group') {
-        const headerHeight = Math.round(header.offsetHeight)
-        if (headerHeight > 0) {
+        const headerHeight = observedHeaderH ?? Math.round(header.offsetHeight)
+        if (headerHeight > 0 && headerHeight !== appliedGroupHeadH) {
+          appliedGroupHeadH = headerHeight
           root.style.setProperty('--ui-tcc-group-head-h', `${headerHeight}px`)
         }
       }
@@ -333,7 +348,30 @@ export function useCollapsibleSticky({
     }
 
     const resizeDefer = createShellResizeDeferrer(root, update)
-    const ro = new ResizeObserver(() => {
+    const ro = new ResizeObserver((entries) => {
+      let changed = false
+      for (const entry of entries) {
+        if (entry.target === content) {
+          const nextH = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height)
+          if (nextH !== observedContentH) {
+            observedContentH = nextH
+            changed = true
+          }
+        } else if (entry.target === header) {
+          const nextH = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height)
+          if (nextH !== observedHeaderH) {
+            observedHeaderH = nextH
+            changed = true
+          }
+        } else if (entry.target === viewport) {
+          const nextH = Math.round(entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height)
+          if (nextH !== observedViewportH) {
+            observedViewportH = nextH
+            changed = true
+          }
+        }
+      }
+      if (!changed) return
       if (resizeDefer.defer()) return
       update()
     })
