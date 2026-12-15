@@ -294,3 +294,230 @@ export interface HostFsStatResult extends HostFsEntry {
   mimeType?: string
   isText?: boolean
 }
+
+/**
+ * Coherent preview, draft, and save state for the host file browser. Every async read and write
+ * carries the request generation (`seq`), `hostId`, and file `path` it started with so stale
+ * responses can never overwrite a newer selection or mix one file's version with another's path.
+ */
+export interface HostFilePreviewState {
+  seq: number
+  hostId: string | null
+  selected: HostFsEntry | null
+  preview: FileContent | null
+  draftText: string | null
+  loading: boolean
+  error: string | null
+  saving: boolean
+}
+
+export type HostFilePreviewAction =
+  | { type: 'clear'; seq: number; hostId: string | null }
+  | { type: 'clearIfPath'; seq: number; hostId: string | null; path: string }
+  | { type: 'startRead'; seq: number; hostId: string | null; entry: HostFsEntry }
+  | {
+      type: 'finishRead'
+      seq: number
+      hostId: string | null
+      path: string
+      content: FileContent
+    }
+  | { type: 'failRead'; seq: number; hostId: string | null; path: string; error: string }
+  | { type: 'editDraft'; text: string }
+  | { type: 'startSave'; seq: number; hostId: string | null; path: string }
+  | {
+      type: 'finishSave'
+      seq: number
+      hostId: string | null
+      path: string
+      savedText: string
+      version: string
+    }
+  | { type: 'failSave'; seq: number; hostId: string | null; path: string }
+
+export interface HostFileSaveTarget {
+  seq: number
+  hostId: string | null
+  path: string
+  text: string
+  version: string
+}
+
+export function createHostFilePreviewState(hostId: string | null): HostFilePreviewState {
+  return {
+    seq: 0,
+    hostId,
+    selected: null,
+    preview: null,
+    draftText: null,
+    loading: false,
+    error: null,
+    saving: false,
+  }
+}
+
+function matchesActivePreview(
+  state: HostFilePreviewState,
+  seq: number,
+  hostId: string | null,
+  path: string,
+): boolean {
+  return (
+    state.seq === seq &&
+    state.hostId === hostId &&
+    state.selected !== null &&
+    state.selected.path === path
+  )
+}
+
+export function hostFilePreviewReducer(
+  state: HostFilePreviewState,
+  action: HostFilePreviewAction,
+): HostFilePreviewState {
+  switch (action.type) {
+    case 'clear':
+      if (action.seq < state.seq) return state
+      return {
+        seq: action.seq,
+        hostId: action.hostId,
+        selected: null,
+        preview: null,
+        draftText: null,
+        loading: false,
+        error: null,
+        saving: false,
+      }
+    case 'clearIfPath':
+      if (
+        action.seq < state.seq ||
+        state.hostId !== action.hostId ||
+        state.selected?.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        seq: action.seq,
+        hostId: action.hostId,
+        selected: null,
+        preview: null,
+        draftText: null,
+        loading: false,
+        error: null,
+        saving: false,
+      }
+    case 'startRead':
+      if (action.seq < state.seq) return state
+      return {
+        seq: action.seq,
+        hostId: action.hostId,
+        selected: action.entry,
+        preview: null,
+        draftText: null,
+        loading: true,
+        error: null,
+        saving: false,
+      }
+    case 'finishRead':
+      if (
+        !matchesActivePreview(state, action.seq, action.hostId, action.path) ||
+        action.content.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        preview: action.content,
+        draftText: action.content.kind === 'text' ? action.content.text : null,
+        loading: false,
+        error: null,
+      }
+    case 'failRead':
+      if (!matchesActivePreview(state, action.seq, action.hostId, action.path)) return state
+      return {
+        ...state,
+        loading: false,
+        error: action.error,
+      }
+    case 'editDraft':
+      if (
+        !state.selected ||
+        state.preview?.kind !== 'text' ||
+        state.preview.path !== state.selected.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        draftText: action.text,
+      }
+    case 'startSave':
+      if (
+        !matchesActivePreview(state, action.seq, action.hostId, action.path) ||
+        state.preview?.kind !== 'text' ||
+        state.preview.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        saving: true,
+      }
+    case 'finishSave':
+      if (
+        !matchesActivePreview(state, action.seq, action.hostId, action.path) ||
+        state.preview?.kind !== 'text' ||
+        state.preview.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        preview: {
+          ...state.preview,
+          text: action.savedText,
+          version: action.version,
+        },
+        saving: false,
+      }
+    case 'failSave':
+      if (!matchesActivePreview(state, action.seq, action.hostId, action.path)) return state
+      return {
+        ...state,
+        saving: false,
+      }
+  }
+}
+
+export function isHostFilePreviewDirty(state: HostFilePreviewState): boolean {
+  return (
+    state.selected !== null &&
+    state.preview?.kind === 'text' &&
+    state.preview.path === state.selected.path &&
+    state.draftText !== null &&
+    state.draftText !== state.preview.text
+  )
+}
+
+export function getHostFileSaveTarget(
+  state: HostFilePreviewState,
+  hostId: string | null,
+): HostFileSaveTarget | null {
+  if (
+    state.saving ||
+    state.loading ||
+    state.hostId !== hostId ||
+    !state.selected ||
+    state.preview?.kind !== 'text' ||
+    state.preview.path !== state.selected.path ||
+    state.draftText === null
+  ) {
+    return null
+  }
+  return {
+    seq: state.seq,
+    hostId: state.hostId,
+    path: state.preview.path,
+    text: state.draftText,
+    version: state.preview.version,
+  }
+}

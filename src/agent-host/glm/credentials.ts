@@ -6,7 +6,12 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from '../find-command'
-import { isObject, readSettings } from '../settings-file'
+import {
+  isObject,
+  readSettings,
+  uniqueAtomicTempPath,
+  withSettingsFileLock,
+} from '../settings-file'
 import { notifyStorageWrite } from '../storage'
 
 /** Environment variable that overrides GLM Agent's stored credentials file. */
@@ -69,7 +74,7 @@ async function writeCredentialsAtomic(
   file: string,
   content: Record<string, unknown>,
 ): Promise<void> {
-  const temp = `${file}.kettu-${process.pid}-${Date.now()}.tmp`
+  const temp = uniqueAtomicTempPath(file)
   try {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
     await writeFile(temp, `${JSON.stringify(content, null, 2)}\n`, { mode: 0o600 })
@@ -85,20 +90,24 @@ async function writeCredentialsAtomic(
 
 /** Saves `z_ai_api_key` into GLM Agent's `credentials.json`, preserving any other JSON fields. */
 export async function writeGlmKey(file: string, key: string): Promise<void> {
-  const current = await readSettings(file)
-  await writeCredentialsAtomic(file, { ...current, [CREDENTIAL_FIELD]: key })
+  await withSettingsFileLock(file, async () => {
+    const current = await readSettings(file)
+    await writeCredentialsAtomic(file, { ...current, [CREDENTIAL_FIELD]: key })
+  })
 }
 
 /** Removes `z_ai_api_key` from GLM Agent's `credentials.json`, deleting the file if nothing remains. */
 export async function clearGlmKey(file: string): Promise<void> {
-  const current = await readSettings(file)
-  if (!(CREDENTIAL_FIELD in current)) return
-  const next = { ...current }
-  delete next[CREDENTIAL_FIELD]
-  if (Object.keys(next).length === 0) {
-    await rm(file, { force: true })
-    notifyStorageWrite(file, true)
-    return
-  }
-  await writeCredentialsAtomic(file, next)
+  await withSettingsFileLock(file, async () => {
+    const current = await readSettings(file)
+    if (!(CREDENTIAL_FIELD in current)) return
+    const next = { ...current }
+    delete next[CREDENTIAL_FIELD]
+    if (Object.keys(next).length === 0) {
+      await rm(file, { force: true })
+      notifyStorageWrite(file, true)
+      return
+    }
+    await writeCredentialsAtomic(file, next)
+  })
 }

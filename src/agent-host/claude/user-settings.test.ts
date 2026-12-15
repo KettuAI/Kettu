@@ -279,4 +279,19 @@ describe("a Claude Code agent's default permission mode", () => {
     )
     expect(await readClaudeDefaultMode(file, repo, true)).toBe('plan')
   })
+
+  it('preserves unrelated keys across concurrent writeClaudeSetting calls (#6159)', async () => {
+    await put({ env: { KEEP: '1' } })
+    await Promise.all([
+      writeClaudeSetting(file, { setting: 'autoCompactWindow', model: sonnet.id, value: 400000 }),
+      writeClaudeSetting(file, { setting: 'promptCacheTtl', value: '1h' }),
+      writeClaudeSetting(file, { setting: 'autoCompactWindow', model: null, value: 500000 }),
+    ])
+    expect(await saved()).toEqual({
+      env: { KEEP: '1' },
+      autoCompactWindow: 500000,
+      promptCacheTtl: '1h',
+      modelSettings: { [sonnet.id]: { autoCompactWindow: 400000 } },
+    })
+  })
 })

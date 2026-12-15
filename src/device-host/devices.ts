@@ -120,6 +120,10 @@ export class DeviceManager {
   private tools: Tools | null = null
   private found = new Map<DeviceId, FoundDevice>()
   private readonly leases = new Map<DeviceId, string>()
+  /** Monotonic per-device lease/lifecycle generation to invalidate stale close/shutdown paths. */
+  private readonly leaseGenerations = new Map<DeviceId, number>()
+  /** In-flight OS shutdown commands so a concurrent open waits for power-off before rebooting. */
+  private readonly shuttingDown = new Map<DeviceId, Promise<void>>()
   /**
    * Simulators and emulators this host booted, which shut down once no session holds them, each
    * with the id it is listed under while shut down: a simulator's own, an emulator's AVD.
@@ -262,7 +266,21 @@ export class DeviceManager {
     return this.found.get(id) ?? null
   }
 
+  private generation(id: DeviceId): number {
+    return this.leaseGenerations?.get(id) ?? 0
+  }
+
+  private bumpGeneration(id: DeviceId): number {
+    const next = this.generation(id) + 1
+    this.leaseGenerations?.set(id, next)
+    return next
+  }
+
   async open(id: DeviceId, sessionId: string): Promise<DeviceInfo> {
+    while (this.shuttingDown?.has(id)) {
+      await this.shuttingDown.get(id)?.catch(() => undefined)
+      await this.list()
+    }
     let found = this.found.get(id)
     if (!found) {
       await this.list()
@@ -275,6 +293,7 @@ export class DeviceManager {
     }
     this.checkRoom(id, sessionId)
     this.leases.set(id, sessionId)
+    this.bumpGeneration(id)
     this.saveLeases()
     const tools = await this.loadTools()
     const env = await this.deps.env()
@@ -416,6 +435,7 @@ export class DeviceManager {
       this.controls.forget(id)
       this.dropWatchers(id)
       this.leases.set(id, sessionId)
+      this.bumpGeneration(id)
       this.saveLeases()
       this.broadcastList()
       void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
@@ -442,7 +462,8 @@ export class DeviceManager {
     await this.restored
     if (this.leases.get(id) !== sessionId) return
     this.leases.delete(id)
-    const booted = this.booted.delete(id)
+    const closeGen = this.bumpGeneration(id)
+    const wasBooted = this.booted.has(id)
     this.saveLeases()
     this.abortRunnerProbe(id)
     this.controls.forget(id)
@@ -451,7 +472,12 @@ export class DeviceManager {
       this.stopLive(id),
       this.deps.closeAgentDevice?.(sessionId, id).catch(() => undefined),
     ])
-    if (shutdown || booted) await this.shutDown(id)
+    // Another session may have reopened the device while teardown was awaiting; never shut it down
+    // or drop host-booted tracking out from under the new holder.
+    if (this.leases.has(id) || this.generation(id) !== closeGen) return
+    if (shutdown || wasBooted || this.booted.has(id)) {
+      await this.shutDown(id, closeGen)
+    }
     await this.list()
   }
 
@@ -474,8 +500,11 @@ export class DeviceManager {
       this.leases.delete(id)
       if (down) this.leases.set(down, sessionId)
     }
+    const shutdownGen = this.bumpGeneration(id)
     this.saveLeases()
     await this.stopLive(id)
+    if (this.generation(id) !== shutdownGen) return
+    if (down === id ? this.leases.get(id) !== sessionId : this.leases.has(id)) return
     await this.shutDown(id)
     await this.list()
   }
@@ -487,41 +516,62 @@ export class DeviceManager {
   async endSessions(sessionIds: string[]): Promise<void> {
     await this.restored
     const ended = new Set(sessionIds)
-    const booted: DeviceId[] = []
+    const booted: Array<{ id: DeviceId; gen: number }> = []
     for (const [id, sessionId] of [...this.leases]) {
       if (!ended.has(sessionId)) continue
       this.leases.delete(id)
+      const gen = this.bumpGeneration(id)
       this.abortRunnerProbe(id)
       this.controls.forget(id)
       this.dropWatchers(id)
-      if (this.booted.delete(id)) booted.push(id)
+      if (this.booted.has(id)) booted.push({ id, gen })
     }
     this.saveLeases()
     this.broadcastList()
     await this.deps.endAgentSessions?.(sessionIds).catch(() => undefined)
     if (booted.length === 0) return
     await Promise.all(
-      booted.map(async (id) => {
+      booted.map(async ({ id, gen }) => {
+        if (this.leases.has(id) || this.generation(id) !== gen) return
         await this.stopLive(id)
-        await this.shutDown(id)
+        if (this.leases.has(id) || this.generation(id) !== gen) return
+        await this.shutDown(id, gen)
       }),
     )
     await this.list()
   }
 
-  private async shutDown(id: DeviceId): Promise<void> {
+  private async shutDown(id: DeviceId, expectedGen?: number): Promise<void> {
+    const stale = (): boolean =>
+      expectedGen !== undefined && (this.leases.has(id) || this.generation(id) !== expectedGen)
+    if (stale()) return
     // A host that just started has not listed yet.
     if (!this.found.has(id)) await this.list()
+    if (stale()) return
     const found = this.found.get(id)
     if (!found) return
     const tools = await this.loadTools()
     const env = await this.deps.env()
-    if (found.kind === 'simulator' && tools.xcrun) {
-      await shutdownSimulator(tools.xcrun, found.target, env)
+    if (stale()) return
+    if (this.booted.delete(id)) this.saveLeases()
+
+    const runShutdown = async (): Promise<void> => {
+      if (found.kind === 'simulator' && tools.xcrun) {
+        await shutdownSimulator(tools.xcrun, found.target, env)
+      }
+      if (found.kind === 'emulator' && tools.adb) {
+        await run(tools.adb, ['-s', found.target, 'emu', 'kill'], env).catch(() => undefined)
+      }
     }
-    if (found.kind === 'emulator' && tools.adb) {
-      await run(tools.adb, ['-s', found.target, 'emu', 'kill'], env).catch(() => undefined)
-    }
+
+    const previous = this.shuttingDown?.get(id)
+    const pending = (previous ? previous.catch(() => undefined) : Promise.resolve())
+      .then(() => runShutdown())
+      .finally(() => {
+        if (this.shuttingDown?.get(id) === pending) this.shuttingDown.delete(id)
+      })
+    this.shuttingDown?.set(id, pending)
+    await pending
   }
 
   holder(id: DeviceId): string | null {
@@ -1179,6 +1229,7 @@ export class DeviceManager {
     await live.driver
       .stop()
       .catch((error: unknown) => this.deps.log(`Cannot stop a stream: ${String(error)}`))
+    if (this.live.has(id)) return
     for (const port of this.portsOf(id)) {
       this.deps.emit(port, { type: 'device.stream', deviceId: id, state: 'stopped' })
     }

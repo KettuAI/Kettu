@@ -2,7 +2,7 @@
 // Claude Code、Codex、OpenCode、Pi 统一由静态模型服务商库管理。
 
 import { t } from './i18n'
-import { isObject, readSettings, writeSettings } from './settings-file'
+import { isObject, readSettings, withSettingsFileLock, writeSettings } from './settings-file'
 
 /** 厂商专属 API Key 表单输入。 */
 export interface ApiKeyInput {
@@ -30,10 +30,12 @@ export function checkApiKey(input: ApiKeyInput): ApiKeyInput {
 
 /** 将 Codebuddy Code 的密钥写入其 settings.json，保留其它字段。 */
 export async function writeCodebuddyKey(file: string, input: ApiKeyInput): Promise<void> {
-  const settings = await readSettings(file)
-  const env = isObject(settings.env) ? { ...settings.env } : {}
-  env.CODEBUDDY_API_KEY = input.key
-  await writeSettings(file, { ...settings, env })
+  await withSettingsFileLock(file, async () => {
+    const settings = await readSettings(file)
+    const env = isObject(settings.env) ? { ...settings.env } : {}
+    env.CODEBUDDY_API_KEY = input.key
+    await writeSettings(file, { ...settings, env })
+  })
 }
 
 /** 清理 writeCodebuddyKey 写入的变量；若 env 变空则一并移除 env 键。 */
@@ -42,13 +44,15 @@ export async function clearCodebuddyKey(file: string): Promise<void> {
 }
 
 async function clearEnvKeys(file: string, names: readonly string[]): Promise<void> {
-  const settings = await readSettings(file)
-  if (!isObject(settings.env)) return
-  const env = { ...settings.env }
-  if (!names.some((name) => name in env)) return
-  for (const name of names) delete env[name]
-  const next = { ...settings }
-  if (Object.keys(env).length > 0) next.env = env
-  else delete next.env
-  await writeSettings(file, next)
+  await withSettingsFileLock(file, async () => {
+    const settings = await readSettings(file)
+    if (!isObject(settings.env)) return
+    const env = { ...settings.env }
+    if (!names.some((name) => name in env)) return
+    for (const name of names) delete env[name]
+    const next = { ...settings }
+    if (Object.keys(env).length > 0) next.env = env
+    else delete next.env
+    await writeSettings(file, next)
+  })
 }

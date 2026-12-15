@@ -13,7 +13,7 @@ import {
 } from '@shared/agents'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
-import { isObject, readSettings, writeSettings } from '../settings-file'
+import { isObject, readSettings, withSettingsFileLock, writeSettings } from '../settings-file'
 import { allowsBypassPermissions, availableModes, defaultModeFromSettings } from './config'
 import type { PermissionMode } from './sdk'
 
@@ -172,14 +172,16 @@ function withTtl(
 /** Writes one change into the settings file, keeping everything else in it. */
 export async function writeClaudeSetting(file: string, input: ClaudeSettingChange): Promise<void> {
   const change = checkClaudeSetting(input)
-  const settings = await readSettings(file)
-  const next =
-    change.setting === 'promptCacheTtl'
-      ? withTtl(settings, change.value)
-      : change.model === null
-        ? withDefaultWindow(settings, change.value)
-        : withWindow(file, settings, change.model, change.value)
-  if (next) await writeSettings(file, next)
+  await withSettingsFileLock(file, async () => {
+    const settings = await readSettings(file)
+    const next =
+      change.setting === 'promptCacheTtl'
+        ? withTtl(settings, change.value)
+        : change.model === null
+          ? withDefaultWindow(settings, change.value)
+          : withWindow(file, settings, change.model, change.value)
+    if (next) await writeSettings(file, next)
+  })
 }
 
 const CLAUDE_MODE_RANK: Readonly<Record<PermissionMode, number>> = {

@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { addLogSecret } from '@shared/log/process-log'
+import { uniqueAtomicTempPath } from './settings-file'
 
 export const EXTERNAL_TOKEN_FILE = 'external-mcp-token'
 const TOKEN_PREFIX = 'kettu_mcp_'
@@ -27,7 +28,7 @@ function isPrivateMode(mode: number): boolean {
 /** 原子写入 0600 权限的外部 MCP 令牌文件。 */
 async function writeTokenFile(file: string, token: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  const temp = uniqueAtomicTempPath(file)
   try {
     await writeFile(temp, `${token}\n`, { mode: 0o600 })
     if (process.platform !== 'win32') await chmod(temp, 0o600)
