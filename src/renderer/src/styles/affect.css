@@ -2364,6 +2364,42 @@ li[data-row-exit='dust'] > * {
 .kettu-plan-pop .kettu-plan-card[data-dragging] {
   cursor: grabbing;
 }
+.kettu-plan-card__pools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  row-gap: 8px;
+  margin-top: 8px;
+}
+.kettu-plan-card__pool {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.kettu-plan-card__pool:nth-child(odd) {
+  padding-right: 9px;
+}
+.kettu-plan-card__pool:nth-child(even) {
+  padding-left: 9px;
+  border-left: var(--hairline) solid var(--border-subtle);
+}
+.kettu-plan-card__pool-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(10.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
+  line-height: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-plan-card__pool-body {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
 .kettu-plan-pop__row {
   display: flex;
   align-items: center;

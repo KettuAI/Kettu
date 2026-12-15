@@ -4,8 +4,11 @@ import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
 import {
+  formatPlanPoolTitle,
+  groupPlanCardModelPools,
   summarizeAgentPlanLimits,
   windowParts,
+  type PlanCardModelGroup,
   type SecondaryPoolExhaustion,
 } from '@shared/plan-limits'
 import { planName } from '@shared/session-groups'
@@ -16,6 +19,7 @@ import { planTier } from '@renderer/lib/plan-tier'
 import { ONLINE_HOSTS, THIS_COMPUTER } from '@renderer/stores/view'
 
 export { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
+export { formatPlanPoolTitle, type PlanCardModelGroup }
 
 /** Who the account row and its menu name. */
 export interface Identity {
@@ -463,6 +467,16 @@ export function popoverCards(
  */
 export function hasModelGroups(card: PlanCard): boolean {
   return card.windows.some((w) => w.model !== null && w.window === 'five_hour')
+}
+
+/**
+ * Splits a multi-pool model-group card into side-by-side pool columns in upstream first-seen
+ * order, keeping each pool's sorted window order. Returns null when the card should stay on the
+ * single-ring layout.
+ */
+export function planCardModelGroups(card: PlanCard): PlanCardModelGroup<CardWindow>[] | null {
+  if (!hasModelGroups(card)) return null
+  return groupPlanCardModelPools(card.windows)
 }
 
 /**

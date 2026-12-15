@@ -11,8 +11,10 @@ import {
   formatCompactWindowLabel,
   formatCountdown,
   formatExhaustedSecondaryPools,
+  formatPlanPoolTitle,
   formatPlanReset,
   formatPlanResetShort,
+  groupPlanCardModelPools,
   holdingLimit,
   isLimitExhausted,
   limitsForModel,
@@ -950,5 +952,152 @@ describe('resolvePlanCardFaceLayout', () => {
       hasFooterRows: true,
       centerBody: false,
     })
+  })
+})
+
+describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
+  it('strips trailing Model/Models suffix and abbreviates standalone "and" to " & "', () => {
+    expect(formatPlanPoolTitle('Gemini')).toBe('Gemini')
+    expect(formatPlanPoolTitle('Gemini Models')).toBe('Gemini')
+    expect(formatPlanPoolTitle('Gemini model')).toBe('Gemini')
+    expect(formatPlanPoolTitle('Claude and GPT')).toBe('Claude & GPT')
+    expect(formatPlanPoolTitle('Claude and GPT models')).toBe('Claude & GPT')
+    expect(formatPlanPoolTitle('  Claude   AND   GPT   Models  ')).toBe('Claude & GPT')
+    expect(formatPlanPoolTitle('Alpha and Beta and Gamma models')).toBe('Alpha & Beta & Gamma')
+    expect(formatPlanPoolTitle('Command R Models')).toBe('Command R')
+    expect(formatPlanPoolTitle('Standard')).toBe('Standard')
+    expect(formatPlanPoolTitle('Models')).toBe('Models')
+    expect(formatPlanPoolTitle('   ')).toBe('')
+  })
+
+  it('groups multi-pool windows in upstream first-seen order while preserving sorted window order', () => {
+    const windows = [
+      { id: 'seven_day_gemini_models', window: 'seven_day', model: 'Gemini Models', percent: 62 },
+      { id: 'five_hour_gemini_models', window: 'five_hour', model: 'Gemini Models', percent: 18 },
+      {
+        id: 'seven_day_claude_and_gpt_models',
+        window: 'seven_day',
+        model: 'Claude and GPT models',
+        percent: 100,
+      },
+      {
+        id: 'five_hour_claude_and_gpt_models',
+        window: 'five_hour',
+        model: 'Claude and GPT models',
+        percent: 45,
+      },
+    ]
+
+    const groups = groupPlanCardModelPools(windows)
+    expect(groups).toEqual([
+      {
+        key: 'gemini',
+        fullName: 'Gemini Models',
+        title: 'Gemini',
+        windows: [windows[0], windows[1]],
+      },
+      {
+        key: 'claude & gpt',
+        fullName: 'Claude and GPT models',
+        title: 'Claude & GPT',
+        windows: [windows[2], windows[3]],
+      },
+    ])
+
+    const reversed = [windows[2]!, windows[3]!, windows[0]!, windows[1]!]
+    expect(groupPlanCardModelPools(reversed)?.map((group) => group.title)).toEqual([
+      'Claude & GPT',
+      'Gemini',
+    ])
+  })
+
+  it('normalizes casing and spacing within a pool and supports asymmetric or 3+ pool counts', () => {
+    const asymmetric = [
+      { id: 'seven_day_gemini', window: 'seven_day', model: 'Gemini Models' },
+      { id: 'five_hour_gemini', window: 'five_hour', model: '  gemini  models ' },
+      { id: 'seven_day_claude_gpt', window: 'seven_day', model: 'Claude and GPT' },
+    ]
+    const asymmetricGroups = groupPlanCardModelPools(asymmetric)
+    expect(asymmetricGroups).toHaveLength(2)
+    expect(asymmetricGroups?.[0]).toEqual({
+      key: 'gemini',
+      fullName: 'Gemini Models',
+      title: 'Gemini',
+      windows: [asymmetric[0], asymmetric[1]],
+    })
+    expect(asymmetricGroups?.[1]).toEqual({
+      key: 'claude & gpt',
+      fullName: 'Claude and GPT',
+      title: 'Claude & GPT',
+      windows: [asymmetric[2]],
+    })
+
+    const threePools = [
+      { id: 'seven_day_gemini', window: 'seven_day', model: 'Gemini Models' },
+      { id: 'five_hour_gemini', window: 'five_hour', model: 'Gemini Models' },
+      { id: 'seven_day_claude', window: 'seven_day', model: 'Claude Models' },
+      { id: 'five_hour_claude', window: 'five_hour', model: 'Claude Models' },
+      { id: 'seven_day_gpt', window: 'seven_day', model: 'GPT Models' },
+      { id: 'five_hour_gpt', window: 'five_hour', model: 'GPT Models' },
+    ]
+    expect(groupPlanCardModelPools(threePools)?.map((group) => group.title)).toEqual([
+      'Gemini',
+      'Claude',
+      'GPT',
+    ])
+  })
+
+  it('returns null for single-pool, plan-wide, balance-only, or mixed-shape cards', () => {
+    expect(groupPlanCardModelPools([])).toBeNull()
+
+    // Single-pool multi-window account (e.g. Gemini only)
+    expect(
+      groupPlanCardModelPools([
+        { id: 'seven_day_gemini_models', window: 'seven_day', model: 'Gemini Models' },
+        { id: 'five_hour_gemini_models', window: 'five_hour', model: 'Gemini Models' },
+      ]),
+    ).toBeNull()
+
+    // Plan-wide accounts (Codex / OpenCode / Claude Code)
+    expect(
+      groupPlanCardModelPools([
+        { id: 'seven_day', window: 'seven_day', model: null },
+        { id: 'five_hour', window: 'five_hour', model: null },
+      ]),
+    ).toBeNull()
+
+    // Plan-wide plus per-model weekly slices (Claude Code)
+    expect(
+      groupPlanCardModelPools([
+        { id: 'seven_day', window: 'seven_day', model: null },
+        { id: 'seven_day_opus', window: 'seven_day', model: 'Opus' },
+        { id: 'five_hour', window: 'five_hour', model: null },
+      ]),
+    ).toBeNull()
+
+    // Scoped weekly slices only without any scoped 5-hour model group
+    expect(
+      groupPlanCardModelPools([
+        { id: 'seven_day_opus', window: 'seven_day', model: 'Opus' },
+        { id: 'seven_day_sonnet', window: 'seven_day', model: 'Sonnet' },
+      ]),
+    ).toBeNull()
+
+    // Mixed scoped pools + top-level unscoped window falls back cleanly
+    expect(
+      groupPlanCardModelPools([
+        { id: 'seven_day', window: 'seven_day', model: null },
+        { id: 'five_hour_gemini_models', window: 'five_hour', model: 'Gemini Models' },
+        { id: 'five_hour_claude_models', window: 'five_hour', model: 'Claude Models' },
+      ]),
+    ).toBeNull()
+
+    // Malformed blank model name falls back cleanly
+    expect(
+      groupPlanCardModelPools([
+        { id: 'five_hour_blank', window: 'five_hour', model: '   ' },
+        { id: 'five_hour_gemini_models', window: 'five_hour', model: 'Gemini Models' },
+      ]),
+    ).toBeNull()
   })
 })
