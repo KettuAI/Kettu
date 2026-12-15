@@ -78,6 +78,7 @@ import {
 import type { VendorUsage } from './vendor-usage/common'
 import type { ToolListing } from './tool-gateway'
 import {
+  ANTIGRAVITY_ACP_USAGE_VERSION,
   ANTIGRAVITY_PLAN_SIGN_INS,
   ANTIGRAVITY_USAGE_VERSION,
   antigravityAuthStateFile,
@@ -822,6 +823,8 @@ class Slot {
   /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */
   limitsRunProbesPlan = false
   limitsReadAt = 0
+  /** Whether this Antigravity slot was busy on the previous activity check, to detect busy->idle flushes. */
+  agyWasBusy = false
   /** Earliest timestamp for the next non-forced limits read after a transient failure. */
   limitsNextReadAt = 0
   /** 最近一次瞬时配额读取失败的时间戳，供已过期窗口按短间隔提前重试。 */
@@ -1454,8 +1457,11 @@ export class AgentManager {
   private limitsTimer: ReturnType<typeof setInterval> | null = null
   private openCodeWatchEnabled = false
   private readonly openCodeWatchers = new Map<AgentId, () => void>()
-  /** 待在微任务中补刷配额的 Antigravity 目录映射，值为 true 表示空闲后也主动刷新到期/超冷却配额。 */
-  private readonly deferredLimitsHomes = new Map<string, boolean>()
+  /** 待在微任务中补刷配额的 Antigravity 目录映射，记录是否需在空闲后主动跟进刷新。 */
+  private readonly deferredLimitsHomes = new Map<
+    string,
+    { triggerFresh: boolean; becameIdle: boolean }
+  >()
   private stopped = false
   private readonly cliVersions: CliVersions
   private readonly agyLogin = new AntigravityLoginManager()
@@ -3579,7 +3585,7 @@ export class AgentManager {
         ) {
           continue
         }
-        if (this.antigravityUsageBusy(slot)) {
+        if (this.shouldDeferAntigravityUsage(slot)) {
           this.deferAntigravityLimits(slot)
           continue
         }
@@ -5176,9 +5182,12 @@ export class AgentManager {
   sessionActivityChanged(agentId: AgentId): void {
     const slot = this.slots.get(agentId)
     if (!slot) return
-    // 会话从忙碌转为空闲时，除了补刷此前延后的请求，也立即跟进已过冷却或已过期的 Antigravity 配额。
-    this.scheduleDeferredLimitsFlush(slot, true)
     const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    const wasBusy = slot.agyWasBusy
+    slot.agyWasBusy = busy > 0
+    const becameIdle = wasBusy && busy === 0
+    // 会话从忙碌转为空闲时，除了补刷此前延后的请求，也立即跟进已过短防抖或已过期的 Antigravity 配额。
+    this.scheduleDeferredLimitsFlush(slot, true, becameIdle)
     if (busy === 0 && slot.proxyRestartPending && !this.stopped) {
       this.scheduleProxyPendingFlush(slot)
     }
@@ -5469,7 +5478,34 @@ export class AgentManager {
         slot.accountRefused = true
         this.emit(slot)
       },
-      ...(slot.def.id === 'antigravity' ? { isBusy: () => this.antigravityBusy(slot) } : {}),
+      ...(slot.def.id === 'antigravity'
+        ? {
+            isBusy: () => this.antigravityBusy(slot),
+            limitsObserved: (limits: PlanLimit[], now: number) => {
+              if (limits.length === 0 || throughGateway(slot)) return
+              const merged = limits.map((limit) => {
+                if (limit.models && limit.models.length > 0) return limit
+                const existing = slot.limits.get(limit.window)
+                const models = existing?.models
+                const resetsAt =
+                  limit.resetsAt !== null &&
+                  existing?.resetsAt !== null &&
+                  existing?.resetsAt !== undefined &&
+                  Math.abs(existing.resetsAt - limit.resetsAt) < 60_000
+                    ? existing.resetsAt
+                    : limit.resetsAt
+                return {
+                  ...limit,
+                  resetsAt,
+                  ...(models && models.length > 0 ? { models: [...models] } : {}),
+                }
+              })
+              this.applyVendorUsage(slot, { limits: merged, balances: [] }, now)
+              this.resetLimitsBackoff(slot)
+              this.limitsReadEnded(slot, null)
+            },
+          }
+        : {}),
     }
   }
 
@@ -5983,7 +6019,7 @@ export class AgentManager {
       slot.limitsDeferred = false
       return
     }
-    if (!force && this.antigravityUsageBusy(slot)) {
+    if (!force && this.shouldDeferAntigravityUsage(slot)) {
       this.deferAntigravityLimits(slot)
       return
     }
@@ -6852,10 +6888,21 @@ export class AgentManager {
     if (beforeSync.accountSwitched || slot.agyPlanNeedsRefresh) {
       await this.releaseAfterAntigravitySwitch(slot)
     }
-    // 独立文件 Token 账号会在不含 conversations 的探针目录内执行，不与活跃会话冲突；仅默认账号需检查忙碌状态。
-    if (!force && this.antigravityUsageBusy(slot)) {
-      this.deferAntigravityLimits(slot)
-      return
+    // 独立文件 Token 账号会在不含 conversations 的探针目录内执行，不与活跃会话冲突；
+    // 忙碌期若 agy 1.5.31+ 已运行活跃 ACP 进程，则优先通过同进程 `/usage` 实时读取，不拉起新子进程。
+    if (this.antigravityUsageBusy(slot)) {
+      if (antigravityLimitsRead(method) === 'none') return
+      if ((!force || !probePlan) && this.canReadAntigravityOverAcp(slot)) {
+        const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
+        if (liveLimits && liveLimits.length > 0) {
+          this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+          return
+        }
+      }
+      if (!force) {
+        this.deferAntigravityLimits(slot)
+        return
+      }
     }
     let signInProbed = false
     if (ownHome) {
@@ -6891,8 +6938,15 @@ export class AgentManager {
     const baseEnv = { ...this.startEnv(slot), ...command.env }
     const env = ownHome ? withHome(baseEnv, ownHome, this.deps.platform) : baseEnv
     await mkdir(this.deps.reportsDir, { recursive: true })
-    // 在拉起 `agy usage --json` 前再次复核默认账号是否刚进入忙碌状态，防止等待预检期间发生并发冲突。
+    // 在拉起 `agy usage --json` 前再次复核是否刚进入忙碌状态，优先走同进程 ACP `/usage` 避免冲突。
     if (!force && this.antigravityUsageBusy(slot)) {
+      if (this.canReadAntigravityOverAcp(slot)) {
+        const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
+        if (liveLimits && liveLimits.length > 0) {
+          this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+          return
+        }
+      }
       this.deferAntigravityLimits(slot)
       return
     }
@@ -7099,7 +7153,32 @@ export class AgentManager {
     return antigravityLimitsRead(slot.signInMethod) === 'read'
   }
 
+  /**
+   * Whether `slot` can read refreshed plan limits in-process via `agy acp` 1.5.31+'s `/usage`
+   * slash command on an already-running session child without spawning a second `agy` process.
+   */
+  private canReadAntigravityOverAcp(slot: Slot): boolean {
+    if (slot.def.id !== 'antigravity') return false
+    const runtime = slot.runtime
+    if (!runtime || runtime.connection.isClosed || !runtime.connection.readLiveLimits) return false
+    if (this.hooks.liveSessions(slot.id) <= 0) return false
+    const version =
+      runtime.init.version ??
+      slot.init?.version ??
+      this.programVersion(
+        slot.h,
+        slot.h.detection?.state === 'available' ? slot.h.detection.spec : null,
+      )
+    return versionAtLeast(version, ANTIGRAVITY_ACP_USAGE_VERSION)
+  }
+
+  /** Whether reading Antigravity limits right now must be deferred due to busy sessions. */
+  private shouldDeferAntigravityUsage(slot: Slot): boolean {
+    return this.antigravityUsageBusy(slot) && !this.canReadAntigravityOverAcp(slot)
+  }
+
   private deferAntigravityLimits(slot: Slot): void {
+    slot.agyWasBusy = true
     if (slot.limitsDeferred) return
     slot.limitsDeferred = true
     this.deps.diagnostics.event(slot.id, 'limits read deferred', 'busy sessions')
@@ -7108,12 +7187,12 @@ export class AgentManager {
   /**
    * 在微任务中补刷 Antigravity 配额，确保连续 turn 切换稳定后再触发：
    * - `triggerFresh = false`：仅补刷之前因忙碌被延后的读取；
-   * - `triggerFresh = true`（会话活动状态变化时）：账号进入空闲瞬间，若已有窗口过期或距上次读取已满冷却期，也主动跟进刷新。
+   * - `triggerFresh = true`（会话活动状态变化时）：账号进入空闲瞬间，若此前被延后、刚从忙碌转空闲，或已有窗口过期/超冷却，立即跟进刷新。
    */
-  private scheduleDeferredLimitsFlush(slot: Slot, triggerFresh = false): void {
+  private scheduleDeferredLimitsFlush(slot: Slot, triggerFresh = false, becameIdle = false): void {
     if (this.stopped || slot.def.id !== 'antigravity') return
     const targetHome = pathKey(this.antigravityHome(slot).home, this.deps.platform)
-    let hasCandidate = triggerFresh
+    let hasCandidate = triggerFresh || becameIdle
     if (!hasCandidate) {
       for (const peer of this.slots.values()) {
         if (peer.def.id !== 'antigravity' || !peer.limitsDeferred) continue
@@ -7126,20 +7205,21 @@ export class AgentManager {
     if (!hasCandidate) return
     const existing = this.deferredLimitsHomes.get(targetHome)
     if (existing !== undefined) {
-      if (triggerFresh && !existing) this.deferredLimitsHomes.set(targetHome, true)
+      if (triggerFresh) existing.triggerFresh = true
+      if (becameIdle) existing.becameIdle = true
       return
     }
-    this.deferredLimitsHomes.set(targetHome, triggerFresh)
+    this.deferredLimitsHomes.set(targetHome, { triggerFresh, becameIdle })
     queueMicrotask(() => {
-      const shouldTriggerFresh = this.deferredLimitsHomes.get(targetHome) === true
+      const pending = this.deferredLimitsHomes.get(targetHome)
       this.deferredLimitsHomes.delete(targetHome)
-      if (this.stopped) return
+      if (this.stopped || !pending) return
       const now = Date.now()
       for (const peer of this.slots.values()) {
         if (peer.def.id !== 'antigravity') continue
         if (pathKey(this.antigravityHome(peer).home, this.deps.platform) !== targetHome) continue
         if (this.isDisabled(peer.id) || peer.limitsRun) continue
-        if (this.antigravityUsageBusy(peer)) continue
+        if (this.shouldDeferAntigravityUsage(peer)) continue
         const expired = this.hasExpiredLimits(peer, now)
         if (
           throughGateway(peer) ||
@@ -7150,20 +7230,27 @@ export class AgentManager {
           peer.limitsDeferred = false
           continue
         }
-        const expiredCooldownMs = Math.min(this.timings.limitsMs, 15_000)
+        const shortDebounceMs = Math.min(this.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
+        const skipCooldown =
+          peer.limitsDeferred ||
+          (pending.becameIdle &&
+            this.canReadAntigravityInBackground(peer) &&
+            now - peer.limitsReadAt >= shortDebounceMs)
         const freshDue =
-          shouldTriggerFresh &&
+          pending.triggerFresh &&
           this.canReadAntigravityInBackground(peer) &&
-          ((expired && now - peer.limitsReadAt >= expiredCooldownMs) ||
+          ((expired && now - peer.limitsReadAt >= shortDebounceMs) ||
             now - peer.limitsReadAt >= this.timings.limitsMs)
-        if (!peer.limitsDeferred && !freshDue) continue
-        this.refreshLimits(peer.id).catch((error: unknown) => {
-          const message = (error as Error).message
-          this.deps.diagnostics.log(
-            'warn',
-            `${peer.name}: the deferred plan limits read failed: ${message}`,
-          )
-        })
+        if (!skipCooldown && !freshDue) continue
+        this.refreshLimits(peer.id, skipCooldown ? { skipCooldown: true } : undefined).catch(
+          (error: unknown) => {
+            const message = (error as Error).message
+            this.deps.diagnostics.log(
+              'warn',
+              `${peer.name}: the deferred plan limits read failed: ${message}`,
+            )
+          },
+        )
       }
     })
   }

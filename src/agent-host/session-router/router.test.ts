@@ -1738,3 +1738,42 @@ describe('killPosixTree', () => {
     expect(killed).toEqual([[100, 'SIGKILL']])
   })
 })
+
+describe('sh.kettu/reuse-child guest sessions', () => {
+  it('reuses an active session child without spawning a new process and closes cleanly', async () => {
+    const { dir, request } = await startRouter({ folderPerSession: true })
+    await request('initialize', { protocolVersion: 1 })
+
+    // With no active session child, reuse-child fails without spawning a process.
+    const empty = await request('session/new', {
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/reuse-child': true },
+    })
+    expect((empty._meta as unknown as { error?: { message: string } }).error?.message).toMatch(
+      /No active session process/i,
+    )
+
+    // Open a real session child, then open a reuse-child guest inside the same PID.
+    const host = await request('session/new', { cwd: dir, mcpServers: [] })
+    expect(host.sessionId).toBeTruthy()
+    const hostPid = host._meta.pid
+
+    const guest = await request('session/new', {
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/reuse-child': true },
+    })
+    expect(guest._meta.pid).toBe(hostPid)
+    // Internal router metadata is stripped before reaching the adapter.
+    expect(guest._meta.params._meta).toBeUndefined()
+
+    // Closing the guest forwards session/close without killing the host session process.
+    await request('session/close', { sessionId: guest.sessionId })
+    const followUp = await request('session/prompt', {
+      sessionId: host.sessionId,
+      prompt: [{ type: 'text', text: 'still alive' }],
+    })
+    expect(followUp._meta.pid).toBe(hostPid)
+  })
+})

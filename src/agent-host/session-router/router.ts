@@ -140,6 +140,8 @@ const PARENT_SESSION_META = 'sh.kettu/parent-session'
 const WAIT_EXIT_META = 'sh.kettu/wait-exit'
 // 在 `session/new`、`session/load`、`session/resume`、`session/fork` 响应的 `_meta` 中回传当前会话所属子进程的 `{ pid, startedAt }`。
 const SESSION_PROCESS_META = 'sh.kettu/session-process'
+// 供 `session/new` 要求复用已存在的活跃会话子进程来创建临时 guest 会话（绝不拉起新进程）。
+const REUSE_CHILD_META = 'sh.kettu/reuse-child'
 // Safe single-segment value for per-session value flags (no path traversal or shell metacharacters).
 const SAFE_SESSION_ARG_VALUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
@@ -330,6 +332,20 @@ function takeWaitExit(params: unknown): { params: unknown; waitExit: boolean } {
   return { params: forward, waitExit: asked === true }
 }
 
+/** 从请求中剥离 `sh.kettu/reuse-child` 内部元信息，避免透传给底层适配器。 */
+function takeReuseChild(params: unknown): { params: unknown; reuseChild: boolean } {
+  if (typeof params !== 'object' || params === null) return { params, reuseChild: false }
+  const meta = (params as { _meta?: unknown })._meta
+  if (typeof meta !== 'object' || meta === null || !(REUSE_CHILD_META in meta)) {
+    return { params, reuseChild: false }
+  }
+  const { [REUSE_CHILD_META]: asked, ...rest } = meta as Record<string, unknown>
+  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
+  if (Object.keys(rest).length > 0) forward._meta = rest
+  else delete forward._meta
+  return { params: forward, reuseChild: asked === true }
+}
+
 /** Whether a program's help lists `flag` as a word of its own. */
 function listsFlag(help: string, flag: string): boolean {
   return help.split(/[\s,=]+/).includes(flag)
@@ -457,6 +473,8 @@ export class SessionRouter {
   private readonly sessions = new Map<string, Child>()
   /** Sessions that run in another session's child, such as its sub-agents, by their id. */
   private readonly guests = new Map<string, Child>()
+  /** Guest sessions created via `sh.kettu/reuse-child` that forward `session/close` to their host. */
+  private readonly closeableGuests = new Set<string>()
   /** The requests the router made to the host for its children, by the id it gave them. */
   private readonly hostRequests = new Map<JsonRpcId, { child: Child; deferred: Deferred }>()
   private control: Child | null = null
@@ -877,10 +895,20 @@ export class SessionRouter {
 
   /** Forgets the sessions that ran in `child`, which went or is going. */
   private dropGuests(child: Child): void {
-    for (const [id, host] of this.guests) if (host === child) this.guests.delete(id)
+    for (const [id, host] of this.guests) {
+      if (host === child) {
+        this.guests.delete(id)
+        this.closeableGuests.delete(id)
+      }
+    }
   }
 
   private async newSession(id: JsonRpcId, params: unknown): Promise<void> {
+    const reuse = takeReuseChild(params)
+    if (reuse.reuseChild) {
+      const clean = takeSessionArgs(takeFlag(reuse.params).params).params
+      return this.newGuest(id, clean)
+    }
     let child: Child | null = null
     try {
       const flag = takeFlag(params)
@@ -997,6 +1025,48 @@ export class SessionRouter {
   }
 
   /**
+   * Creates a temporary guest session inside an already-running session child without spawning a
+   * new adapter process (used for in-process `/usage` quota reads during busy sessions).
+   */
+  private async newGuest(id: JsonRpcId, params: unknown): Promise<void> {
+    let host: Child | null = null
+    for (const candidate of this.sessions.values()) {
+      if (!candidate.ending && !candidate.gone && !candidate.poisonedModelTable) {
+        host = candidate
+        break
+      }
+    }
+    if (!host) {
+      return this.sendError(id, {
+        code: SESSION_NOT_FOUND,
+        message: 'No active session process to reuse',
+      })
+    }
+    try {
+      const answer = await this.request(host, 'session/new', params)
+      if (answer.error) return this.sendError(id, answer.error)
+      const sessionId = (answer.result as { sessionId?: unknown } | null)?.sessionId
+      if (typeof sessionId !== 'string' || sessionId === '') {
+        return this.sendError(id, {
+          code: INTERNAL_ERROR,
+          message: 'session/new answered with no session id',
+        })
+      }
+      if (host.gone) {
+        return this.sendError(id, {
+          code: INTERNAL_ERROR,
+          message: 'The agent process exited',
+        })
+      }
+      this.guests.set(sessionId, host)
+      this.closeableGuests.add(sessionId)
+      this.sendResult(id, withSessionProcess(answer.result, host))
+    } catch (error) {
+      this.sendError(id, failureOf(error))
+    }
+  }
+
+  /**
    * Opens a session in the child of `parent`, which runs it, such as a sub-agent the parent's
    * program started: no process starts or ends for it, and its messages go through that child.
    */
@@ -1028,7 +1098,21 @@ export class SessionRouter {
     const { params: cleanParams, waitExit } = takeWaitExit(params)
     const sessionId = sessionIdOf(cleanParams)
     // A session in another's process is only forgotten: ending the process would end its host.
-    if (sessionId !== null && this.guests.delete(sessionId)) return this.sendResult(id, {})
+    if (sessionId !== null && this.guests.has(sessionId)) {
+      const host = this.guests.get(sessionId)
+      this.guests.delete(sessionId)
+      const shouldForwardClose = this.closeableGuests.delete(sessionId)
+      if (shouldForwardClose && host && !host.ending && !host.gone) {
+        await Promise.race([
+          this.request(host, 'session/close', cleanParams).catch(() => {}),
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
+            timer.unref?.()
+          }),
+        ])
+      }
+      return this.sendResult(id, {})
+    }
     const child = sessionId === null ? undefined : this.sessions.get(sessionId)
     if (sessionId !== null && child) {
       this.sessions.delete(sessionId)
@@ -1057,7 +1141,10 @@ export class SessionRouter {
   private async deleteSession(id: JsonRpcId, params: unknown): Promise<void> {
     const sessionId = sessionIdOf(params)
     const child = sessionId === null ? undefined : this.sessions.get(sessionId)
-    if (sessionId !== null) this.guests.delete(sessionId)
+    if (sessionId !== null) {
+      this.guests.delete(sessionId)
+      this.closeableGuests.delete(sessionId)
+    }
     try {
       if (sessionId !== null && child) {
         this.sessions.delete(sessionId)
