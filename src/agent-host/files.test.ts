@@ -1132,4 +1132,55 @@ describe('FilesService read and write size limits', () => {
       .catch((error: unknown) => error)
     expect(isDirectoryReadError(allowedErr)).toBe(true)
   })
+
+  it('serializes concurrent saves against the same base version so the second conflicts', async () => {
+    const { root, files } = await setup()
+    for (let i = 0; i < 20; i++) {
+      const name = `concurrent-${i}.txt`
+      await files.create(root, name, 'file')
+      await files.write(root, name, 'base', null)
+      const base = await files.read(root, name, true)
+      expect(base.kind).toBe('text')
+      if (base.kind !== 'text') continue
+
+      const outcomes = await Promise.allSettled([
+        files.write(root, name, 'window A', base.version),
+        files.write(root, name, 'window B', base.version),
+      ])
+      const fulfilled = outcomes.filter(
+        (result): result is PromiseFulfilledResult<{ version: string; size: number }> =>
+          result.status === 'fulfilled',
+      )
+      const rejected = outcomes.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      )
+      expect(fulfilled).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0]!.reason).toMatchObject({ code: 'conflict' })
+
+      const after = await files.read(root, name, true)
+      expect(after.kind).toBe('text')
+      if (after.kind === 'text') {
+        expect(after.version).toBe(fulfilled[0]!.value.version)
+        expect(after.text).toBe(outcomes[0]!.status === 'fulfilled' ? 'window A' : 'window B')
+      }
+    }
+
+    // Two concurrent writes targeting the same file via a symlink alias also serialize.
+    await files.create(root, 'real.txt', 'file')
+    await files.write(root, 'real.txt', 'initial', null)
+    await symlink(path.join(root, 'real.txt'), path.join(root, 'alias.txt'))
+    const base = await files.read(root, 'real.txt', true)
+    expect(base.kind).toBe('text')
+    if (base.kind === 'text') {
+      const outcomes = await Promise.allSettled([
+        files.write(root, 'real.txt', 'via real', base.version),
+        files.write(root, 'alias.txt', 'via alias', base.version),
+      ])
+      expect(outcomes.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+      const rejected = outcomes.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0]!.reason).toMatchObject({ code: 'conflict' })
+    }
+  })
 })

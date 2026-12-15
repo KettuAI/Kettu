@@ -384,6 +384,7 @@ export class Attachments {
   private readonly now: () => number
   private readonly records = new Map<string, AttachmentRecord>()
   private readonly grants = new Map<string, AttachmentGrant & { at: number }>()
+  private readonly fileLocks = new Map<string, Promise<void>>()
 
   constructor(private readonly options: AttachmentsOptions) {
     this.now = options.now ?? Date.now
@@ -409,7 +410,10 @@ export class Attachments {
     if (this.records.size !== data.attachments.length) this.save()
     const kept = savedNames(this.records.values())
     for (const name of await this.files(this.dir)) {
-      if (!kept.has(name)) await this.removeFile(path.join(this.dir, name))
+      if (kept.has(name)) continue
+      await this.withFileLock(name, async () => {
+        if (!this.isNameHeld(name)) await this.removeFile(path.join(this.dir, name))
+      })
     }
     for (const name of await this.files(this.sentDir)) {
       const file = path.join(this.sentDir, name)
@@ -448,17 +452,15 @@ export class Attachments {
       name: source.name,
       mimeType,
     }
-    const record: AttachmentRecord = {
+    const record = await this.addSavedRecord(data, named, (hash) => ({
       id: randomUUID(),
       ...named,
       size: data.byteLength,
-      hash: await this.saveBytes(data, named),
+      hash,
       path: null,
       thumb: image ? thumb : null,
       addedAt: this.now(),
-    }
-    this.records.set(record.id, record)
-    this.save()
+    }))
     return attachmentOf(record)
   }
 
@@ -474,17 +476,15 @@ export class Attachments {
       mimeType: source.mimeType,
       extension: TEXT_EXTENSIONS.get(source.mimeType) ?? '.txt',
     } as const
-    const record: AttachmentRecord = {
+    const record = await this.addSavedRecord(data, named, (hash) => ({
       id: randomUUID(),
       ...named,
       size: data.byteLength,
-      hash: await this.saveBytes(data, named),
+      hash,
       path: null,
       thumb: textThumb(text),
       addedAt: this.now(),
-    }
-    this.records.set(record.id, record)
-    this.save()
+    }))
     return attachmentOf(record)
   }
 
@@ -523,6 +523,8 @@ export class Attachments {
         size: null,
         hash: null,
       }
+      this.records.set(record.id, record)
+      this.save()
     } else {
       const extension = path.extname(name).toLowerCase()
       const named = OTHER_TYPES[extension] ?? null
@@ -531,14 +533,12 @@ export class Attachments {
         (named && MODEL_IMAGE_TYPES.includes(named) ? ATTACHMENT_BYTES : EMBED_BYTES)
           ? await readGranted(resolved.real, name)
           : null
-      record = await this.buildFileRecord(added, name, extension, resolved.size, read, thumb)
+      record = await this.addFileRecord(added, name, extension, resolved.size, read, thumb)
     }
-    this.records.set(record.id, record)
-    this.save()
     return attachmentOf(record)
   }
 
-  private async buildFileRecord(
+  private async addFileRecord(
     filePath: string,
     name: string,
     extension: string,
@@ -550,14 +550,14 @@ export class Attachments {
     const named = OTHER_TYPES[extension] ?? null
     const image = read && named && MODEL_IMAGE_TYPES.includes(named) ? modelImageType(read) : null
     if (read && image) {
-      return {
+      return this.addSavedRecord(read, { type: 'image', name, mimeType: image }, (hash) => ({
         ...base,
         type: 'image',
         mimeType: image,
         size: read.byteLength,
-        hash: await this.saveBytes(read, { type: 'image', name, mimeType: image }),
+        hash,
         thumb,
-      }
+      }))
     }
     // Found to be text or not when it was small enough to read; otherwise named by its extension.
     const text = read !== null && read.byteLength <= EMBED_BYTES && textOf(read) !== null
@@ -566,7 +566,10 @@ export class Attachments {
         ? (TEXT_TYPES[extension] ?? 'text/plain')
         : (named ?? 'application/octet-stream')
       : (TEXT_TYPES[extension] ?? named)
-    return { ...base, type: 'file', mimeType, size, hash: null }
+    const record: AttachmentRecord = { ...base, type: 'file', mimeType, size, hash: null }
+    this.records.set(record.id, record)
+    this.save()
+    return record
   }
 
   /**
@@ -631,9 +634,7 @@ export class Attachments {
       }
     }
 
-    const record = await this.buildFileRecord(canonical, name, extension, info.size, read, thumb)
-    this.records.set(record.id, record)
-    this.save()
+    const record = await this.addFileRecord(canonical, name, extension, info.size, read, thumb)
     return attachmentOf(record)
   }
 
@@ -729,23 +730,30 @@ export class Attachments {
     const record = this.get(id)
     if (record.type !== 'image') throw invalidParams(`${record.name} is not an image`)
     let next: AttachmentRecord = { ...record, thumb }
-    if (scaled) {
-      if (!MODEL_IMAGE_TYPES.includes(scaled.mimeType)) {
-        throw invalidParams(`${scaled.mimeType} is not an image type a model takes`)
-      }
-      const data = new Uint8Array(scaled.bytes)
-      const named = { type: 'image', name: record.name, mimeType: scaled.mimeType } as const
-      const hash = await this.saveBytes(data, named)
+    if (!scaled) {
+      this.records.set(id, next)
+      this.save()
+      return attachmentOf(next)
+    }
+    if (!MODEL_IMAGE_TYPES.includes(scaled.mimeType)) {
+      throw invalidParams(`${scaled.mimeType} is not an image type a model takes`)
+    }
+    const data = new Uint8Array(scaled.bytes)
+    const named = { type: 'image', name: record.name, mimeType: scaled.mimeType } as const
+    const hash = createHash('sha256').update(data).digest('hex')
+    const name = fileName({ ...named, hash })
+    await this.withFileLock(name, async () => {
+      await this.writeBytesFile(data, name)
       next = { ...next, mimeType: scaled.mimeType, size: data.byteLength, hash }
-    }
-    // Removed while the bytes were written: the new copy goes too.
-    if (this.records.get(id) !== record) {
-      if (scaled) await this.dropUnheld([next])
-      throw notFound(t('session.attachmentMissing'))
-    }
-    this.records.set(id, next)
-    this.save()
-    if (scaled) await this.dropUnheld([record])
+      // Removed while the bytes were written: drop only if no other record holds them.
+      if (this.records.get(id) !== record) {
+        if (!this.isNameHeld(name)) await this.removeFile(path.join(this.dir, name))
+        throw notFound(t('session.attachmentMissing'))
+      }
+      this.records.set(id, next)
+      this.save()
+    })
+    await this.dropUnheld([record])
     return attachmentOf(next)
   }
 
@@ -858,25 +866,74 @@ export class Attachments {
     return path.join(this.dir, fileName(record))
   }
 
-  private async saveBytes(data: Uint8Array, named: Omit<Named, 'hash'>): Promise<string> {
-    const hash = createHash('sha256').update(data).digest('hex')
-    const file = this.bytesPath({ ...named, hash })
+  private async withFileLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.fileLocks.get(name) ?? Promise.resolve()
+    let release!: () => void
+    const next = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.fileLocks.set(name, next)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.fileLocks.get(name) === next) this.fileLocks.delete(name)
+    }
+  }
+
+  private isNameHeld(name: string): boolean {
+    for (const record of this.records.values()) {
+      if (record.hash && fileName(record) === name) return true
+    }
+    return false
+  }
+
+  private async writeBytesFile(data: Uint8Array, name: string): Promise<void> {
+    const file = path.join(this.dir, name)
     try {
       await mkdir(this.dir, { recursive: true, mode: 0o700 })
-      await writeFile(file, data, { mode: 0o600 })
+      const existing = await stat(file).catch(() => null)
+      if (!existing?.isFile() || existing.size !== data.byteLength) {
+        await writeFile(file, data, { mode: 0o600 })
+      }
       notifyStorageWrite(file, true)
     } catch (error) {
       notifyStorageWrite(file, false, error)
       throw error
     }
-    return hash
+  }
+
+  /**
+   * Serializes saving bytes and registering the record per content-addressed filename so a
+   * concurrent release of a duplicate record cannot remove newly added bytes.
+   */
+  private async addSavedRecord(
+    data: Uint8Array,
+    named: Omit<Named, 'hash'>,
+    build: (hash: string) => AttachmentRecord,
+  ): Promise<AttachmentRecord> {
+    const hash = createHash('sha256').update(data).digest('hex')
+    const name = fileName({ ...named, hash })
+    return this.withFileLock(name, async () => {
+      await this.writeBytesFile(data, name)
+      const record = build(hash)
+      this.records.set(record.id, record)
+      this.save()
+      return record
+    })
   }
 
   /** Removes the saved bytes of these records that no record still holds. */
   private async dropUnheld(records: readonly AttachmentRecord[]): Promise<void> {
-    const kept = savedNames(this.records.values())
+    const names = new Set<string>()
     for (const record of records) {
-      if (record.hash && !kept.has(fileName(record))) await this.removeFile(this.bytesPath(record))
+      if (record.hash) names.add(fileName(record))
+    }
+    for (const name of names) {
+      await this.withFileLock(name, async () => {
+        if (!this.isNameHeld(name)) await this.removeFile(path.join(this.dir, name))
+      })
     }
   }
 

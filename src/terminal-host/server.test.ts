@@ -112,4 +112,64 @@ describe('terminal-host PortServer', () => {
     expect(input).toHaveBeenCalledWith('1:1', { id: 't1', data: 'ls\r' })
     expect(windowPort.sent).toEqual([])
   })
+
+  it('tracks port liveness and drops responses after a port closes mid-request', async () => {
+    let resolveCreate!: (value: { id: string }) => void
+    const create = vi.fn(
+      () =>
+        new Promise<{ id: string }>((resolve) => {
+          resolveCreate = resolve
+        }),
+    )
+    const onClose = vi.fn()
+    const handlers: Handlers = {
+      'terminals.create': create,
+      'terminals.list': vi.fn(),
+      'terminals.assign': vi.fn(),
+      'terminals.attach': vi.fn(),
+      'terminals.detach': vi.fn(),
+      'terminals.input': vi.fn(),
+      'terminals.resize': vi.fn(),
+      'terminals.ack': vi.fn(),
+      'terminals.kill': vi.fn(),
+      'terminals.restart': vi.fn(),
+      'terminals.rename': vi.fn(),
+      'terminals.takeOver': vi.fn(),
+      'terminals.handBack': vi.fn(),
+    }
+    const server = new PortServer(handlers, onClose, vi.fn())
+    const windowPort = fakePort()
+    server.attach(windowPort.port, 1)
+
+    expect(server.isOpen('1:1')).toBe(true)
+
+    windowPort.receive({
+      type: 'request',
+      id: 1,
+      method: 'terminals.create',
+      params: { projectPath: '/work/app', cols: 80, rows: 24 },
+    })
+    await Promise.resolve()
+    expect(create).toHaveBeenCalledTimes(1)
+
+    // Close the port before terminals.create resolves.
+    windowPort.port.close()
+    expect(server.isOpen('1:1')).toBe(false)
+    expect(onClose).toHaveBeenCalledWith('1:1')
+
+    resolveCreate({ id: 'term-1' })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // No stale response is sent to the closed port, and further requests on it are ignored.
+    expect(windowPort.sent).toEqual([])
+    windowPort.receive({
+      type: 'request',
+      id: 2,
+      method: 'terminals.list',
+      params: {},
+    })
+    await Promise.resolve()
+    expect(handlers['terminals.list']).not.toHaveBeenCalled()
+  })
 })
