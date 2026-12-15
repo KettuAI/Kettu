@@ -350,17 +350,26 @@ export function BoardContent({
     clearBoardFocusRequest(focusRequest.seq)
   }, [focusRequest, sessionId])
 
-  const subagents = boardSubagents(children)
+  const subagents = useMemo(() => boardSubagents(children), [children])
   const idKey = subagents.map((child) => child.id).join(' ')
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key stands for the ids
   const ids = useMemo(() => subagents.map((child) => child.id), [idKey])
   const digests = useSubagentDigests(ids)
 
-  const liveAgents = subagents.filter(subagentRunning)
-  const endedAgents = subagents.filter((child) => !subagentRunning(child))
+  const liveAgents = useMemo(() => subagents.filter(subagentRunning), [subagents])
+  const endedAgents = useMemo(
+    () => subagents.filter((child) => !subagentRunning(child)),
+    [subagents],
+  )
   const orderedTasks = useMemo(() => backgroundOrder(tasks), [tasks])
-  const liveTasks = orderedTasks.filter((task) => task.status === 'running')
-  const endedTasks = orderedTasks.filter((task) => task.status !== 'running')
+  const liveTasks = useMemo(
+    () => orderedTasks.filter((task) => task.status === 'running'),
+    [orderedTasks],
+  )
+  const endedTasks = useMemo(
+    () => orderedTasks.filter((task) => task.status !== 'running'),
+    [orderedTasks],
+  )
   const sessionHarness = summary && isAgentId(summary.agentId) ? harnessOf(summary.agentId) : null
   const projectFolder = workFolder ?? summary?.projectPath ?? ''
   const sessionCommandRuns = useMemo(
@@ -378,6 +387,9 @@ export function BoardContent({
     () => sessionCommandRuns.filter((run) => !run.isBackground),
     [sessionCommandRuns],
   )
+  const openRunLogs = useCallback((runId: string) => {
+    setOpenLogRunId(runId)
+  }, [])
   const live = liveAgents.length + liveTasks.length
   const compact = live > ROOMY
 
@@ -785,10 +797,6 @@ export function BoardContent({
     }
 
     if (id === 'terminals') {
-      const openRunLogs = (runId?: string) => {
-        const targetId = runId ?? sessionCommandRuns[0]?.id ?? null
-        if (targetId) setOpenLogRunId(targetId)
-      }
       const hasBackground = orderedTasks.length > 0
       const failedEnded = hasBackground
         ? endedTasks.filter((task) => task.status === 'failed').length
@@ -838,7 +846,10 @@ export function BoardContent({
                 className="kb-sec-header-action"
                 title={t('actions.logsHint')}
                 aria-label={t('actions.logsHint')}
-                onClick={() => openRunLogs()}
+                onClick={() => {
+                  const firstId = sessionCommandRuns[0]?.id
+                  if (firstId) setOpenLogRunId(firstId)
+                }}
               >
                 <PaneIcon icon={ArrowExpand01Icon} size={11} />
                 <span>{t('actions.logs')}</span>
@@ -1157,7 +1168,7 @@ export function BoardContent({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setOpenLogRunId(null)
         }}
-        onSelectRun={(runId) => setOpenLogRunId(runId)}
+        onSelectRun={setOpenLogRunId}
       />
     ) : null
 

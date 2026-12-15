@@ -35,6 +35,12 @@ function escalatedWorkSet(
   return set
 }
 
+/** Active workflow task rows only; avoids subscribing Home to every session/bot/routine tick. */
+export function useOverviewTaskRows(): OverviewRow[] {
+  const tasks = useTasksStore((s) => s.summaries)
+  return useMemo(() => overviewRows(tasks, []), [tasks])
+}
+
 /** Active rows (tasks, sessions, running routines) across all connected hosts. */
 export function useOverviewRows(): OverviewRow[] {
   const tasks = useTasksStore((s) => s.summaries)

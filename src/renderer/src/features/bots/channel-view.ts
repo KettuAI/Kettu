@@ -1,6 +1,7 @@
 // A Bot's chat channels as its chats need them: a channel's view and name, and what its channels
 // wait on the owner for.
 
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   botChannelConnection,
@@ -39,17 +40,19 @@ export interface ChannelWaits {
 /** What a Bot's channels wait on the owner for. */
 export function useChannelWaits(bot: BotView): ChannelWaits {
   const channels = useBotChannels(bot.id)
-  const byKey = new Map(channels.map((channel) => [channel.channelKey, channel]))
-  return {
-    replies: [...(bot.channelReplies ?? [])]
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map((reply) => ({ reply, channel: byKey.get(reply.channelKey) })),
-    asking: channels.flatMap((channel) =>
-      (botChannelConnection(channel, bot.id)?.groups ?? [])
-        .filter((group) => group.state === 'asking')
-        .map((group) => ({ channel, group })),
-    ),
-  }
+  return useMemo(() => {
+    const byKey = new Map(channels.map((channel) => [channel.channelKey, channel]))
+    return {
+      replies: [...(bot.channelReplies ?? [])]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map((reply) => ({ reply, channel: byKey.get(reply.channelKey) })),
+      asking: channels.flatMap((channel) =>
+        (botChannelConnection(channel, bot.id)?.groups ?? [])
+          .filter((group) => group.state === 'asking')
+          .map((group) => ({ channel, group })),
+      ),
+    }
+  }, [bot.id, bot.channelReplies, channels])
 }
 
 /** Whether a Bot uses a channel: it has its own bot there, or the channel is on for it. */

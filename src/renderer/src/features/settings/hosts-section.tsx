@@ -472,6 +472,18 @@ function HostEnd({ host }: { host: HostStatus }) {
   )
 }
 
+/** Subscribes to this computer's host status only while the Computers list row is mounted. */
+export function SelfRowFromStore() {
+  const self = useHostsStore((s) => s.status?.self ?? null)
+  return self ? <SelfRow self={self} /> : <HostsLoading />
+}
+
+/** Subscribes to a single remote host's status only while its row is mounted. */
+export function HostRowById({ hostId }: { hostId: string }) {
+  const host = useHostsStore((s) => s.status?.hosts?.find((h) => h.id === hostId) ?? null)
+  return host ? <HostRow host={host} /> : null
+}
+
 /** This computer, first in the list; supports inline renaming synced with `remote.name`. */
 export function SelfRow({ self }: { self: HostsStatus['self'] }) {
   const { t } = useTranslation('settings')

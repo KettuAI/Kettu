@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { memo, useId, useState } from 'react'
 import { ArrowUpRight01Icon, Cancel01Icon, StopIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
@@ -18,7 +18,7 @@ import { TaskDetail } from './task-detail'
 import { useTaskOutput } from './use-task-output'
 
 /** A sub-agent that ended, rendered inside the Agents section's `+N` history drawer. */
-export function EndedAgent({
+export const EndedAgent = memo(function EndedAgent({
   child,
   digest,
 }: {
@@ -49,7 +49,7 @@ export function EndedAgent({
       </span>
     </button>
   )
-}
+})
 
 const TASK_STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' } as const
 
@@ -57,7 +57,7 @@ const TASK_STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' } a
  * A command that ended, rendered inside the Terminals section's `+N` history drawer.
  * Clicking opens its command and tail output in place.
  */
-export function EndedTask({
+export const EndedTask = memo(function EndedTask({
   sessionId,
   task,
   onOpenLogs,
@@ -130,12 +130,12 @@ export function EndedTask({
       </Fold>
     </div>
   )
-}
+})
 
 /**
  * 会话内非后台普通命令的紧凑历史行：点击直接打开居中完整运行记录弹窗定位该条命令。
  */
-export function EndedCommandRow({
+export const EndedCommandRow = memo(function EndedCommandRow({
   run,
   onOpenLogs,
 }: {
@@ -182,4 +182,4 @@ export function EndedCommandRow({
       </button>
     </div>
   )
-}
+})

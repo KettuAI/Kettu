@@ -70,8 +70,12 @@ import { setBotRecord } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useProjectsStore } from '@renderer/stores/projects'
-import { archivedSessions, useSessionsStore } from '@renderer/stores/sessions'
+import { archivedProjects, useProjectsStore } from '@renderer/stores/projects'
+import {
+  archivedSessions,
+  projectGroupSummaries,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { openBot, openSearch, openSession } from '@renderer/stores/view'
 import {
   agentFacets,
@@ -231,10 +235,6 @@ export function ArchivedSection() {
   const archivedStats = useArchivedStatsStore((s) => s.byHost[hostKey] ?? null)
   const statsVersion = useArchivedStatsStore((s) => s.version[hostKey] ?? 0)
   const now = useNow()
-  const byId = useSessionsStore((s) => s.byId)
-  const legacyArchived = useSessionsStore(
-    useShallow((s) => (supportsLazy ? [] : archivedSessions(s.byId, hostId))),
-  )
   const projects = useProjectsStore((s) => s.projects)
   const requestsById = useBotsStore((s) => s.requestsById)
 
@@ -252,6 +252,53 @@ export function ArchivedSection() {
   const [loadedProjectItems, setLoadedProjectItems] = useState<
     ReadonlyMap<string, ArchivedSessionItem[]>
   >(() => new Map())
+
+  const archivedProjectList = useMemo(() => archivedProjects(projects, hostId), [projects, hostId])
+  const byId = useSessionsStore(
+    useShallow((s) => {
+      const map: Record<string, SessionSummary> = {}
+      const addWithAncestors = (summary: SessionSummary) => {
+        let cur: SessionSummary | undefined = summary
+        while (cur && !map[cur.id]) {
+          map[cur.id] = cur
+          cur = cur.parentId ? s.byId[cur.parentId] : undefined
+        }
+      }
+      if (!supportsLazy) {
+        for (const summary of archivedSessions(s.byId, hostId)) {
+          addWithAncestors(summary)
+        }
+      }
+      for (const project of archivedProjectList) {
+        for (const summary of projectGroupSummaries(s.byId, project, hostId, projects)) {
+          addWithAncestors(summary)
+        }
+      }
+      for (const items of loadedProjectItems.values()) {
+        for (const item of items) {
+          const live = s.byId[item.summary.id]
+          if (live) addWithAncestors(live)
+        }
+      }
+      if (Object.keys(map).length > 0) {
+        let grew = true
+        while (grew) {
+          grew = false
+          for (const summary of Object.values(s.byId)) {
+            if (!map[summary.id] && summary.parentId && map[summary.parentId]) {
+              map[summary.id] = summary
+              grew = true
+            }
+          }
+        }
+      }
+      return map
+    }),
+  )
+  const legacyArchived = useMemo(
+    () => (supportsLazy ? [] : archivedSessions(byId, hostId)),
+    [supportsLazy, byId, hostId],
+  )
   const [deleteDialog, setDeleteDialog] = useState<{
     entries: ArchivedEntry[]
     skippedRunning: number

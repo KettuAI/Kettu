@@ -1,8 +1,9 @@
 // What a kept MCP server's page shows of it as Kettu runs it: the instances running and who gets
 // it on Overview, then its tools, its recent calls and its processes' logs, each in a tab.
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -46,7 +47,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { changeServer, goesTo, setServerAgents } from './actions'
 import { McpToolChangesBanner, McpToolChangesDialog } from './mcp-tool-changes'
-import { useAgentName, useMcpToolChanges } from './hooks'
+import { startVisiblePoll, useAgentName, useMcpToolChanges } from './hooks'
 import { McpSignIn } from './mcp-library'
 import { homeShort } from './model'
 
@@ -57,16 +58,27 @@ export function McpRunning({ server }: { server: MarketServer }) {
   const { t } = useTranslation('marketplace')
   const { request } = useHostScope()
   const [instances, setInstances] = useState<McpInstanceInfo[] | null>(null)
-  const read = useCallback(() => {
-    request('market.mcpInstances', { serverId: server.id })
-      .then(setInstances)
-      .catch(() => setInstances([]))
-  }, [request, server.id])
+  const lastJsonRef = useRef<string | undefined>(undefined)
+  const mountedRef = useRef(true)
   useEffect(() => {
-    read()
-    const timer = setInterval(read, REFRESH_MS)
-    return () => clearInterval(timer)
-  }, [read])
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const applyInstances = useCallback((next: McpInstanceInfo[]) => {
+    if (!mountedRef.current) return
+    const serialized = JSON.stringify(next)
+    if (serialized === lastJsonRef.current) return
+    lastJsonRef.current = serialized
+    setInstances(next)
+  }, [])
+  const read = useCallback(() => {
+    void request('market.mcpInstances', { serverId: server.id })
+      .then(applyInstances)
+      .catch(() => applyInstances([]))
+  }, [request, server.id, applyInstances])
+  useEffect(() => startVisiblePoll(read, REFRESH_MS), [read])
   const running = (instances ?? []).filter((instance) => instance.running)
   const stop = (instance: McpInstanceInfo) => {
     request('market.mcpStop', { serverId: server.id, instance: instance.id })
@@ -407,22 +419,30 @@ export function McpCallsTab({ server }: { server: MarketServer }) {
   const [query, setQuery] = useState('')
   const [calls, setCalls] = useState<McpCallRecord[] | null>(null)
   const [open, setOpen] = useState<number | null>(null)
+  const lastJsonRef = useRef<string | undefined>(undefined)
   useEffect(() => {
     let live = true
-    const read = () =>
-      request('market.mcpCalls', {
+    const apply = (next: McpCallRecord[]) => {
+      if (!live) return
+      const serialized = JSON.stringify(next)
+      if (serialized === lastJsonRef.current) return
+      lastJsonRef.current = serialized
+      setCalls(next)
+    }
+    const read = () => {
+      void request('market.mcpCalls', {
         serverId: server.id,
         failed,
         since: Date.now() - RANGES[range],
         ...(query.trim() ? { query: query.trim() } : {}),
       })
-        .then((result) => live && setCalls(result.calls))
-        .catch(() => live && setCalls([]))
-    void read()
-    const timer = setInterval(() => void read(), REFRESH_MS)
+        .then((result) => apply(result.calls))
+        .catch(() => apply([]))
+    }
+    const stopPoll = startVisiblePoll(read, REFRESH_MS)
     return () => {
       live = false
-      clearInterval(timer)
+      stopPoll()
     }
   }, [request, server.id, failed, range, query])
   return (
@@ -610,26 +630,49 @@ export function McpLogsTab({ server }: { server: MarketServer }) {
   const { request } = useHostScope()
   const [logs, setLogs] = useState<McpServerLog[] | null>(null)
   const [chosen, setChosen] = useState<string | null>(null)
+  const lastJsonRef = useRef<string | undefined>(undefined)
   useEffect(() => {
     let live = true
-    const read = () =>
-      request('market.mcpLogs', { serverId: server.id })
-        .then((found) => live && setLogs(found))
-        .catch(() => live && setLogs([]))
-    void read()
-    const timer = setInterval(() => void read(), REFRESH_MS)
+    const apply = (next: McpServerLog[]) => {
+      if (!live) return
+      const serialized = JSON.stringify(next)
+      if (serialized === lastJsonRef.current) return
+      lastJsonRef.current = serialized
+      setLogs(next)
+    }
+    const read = () => {
+      void request('market.mcpLogs', { serverId: server.id })
+        .then(apply)
+        .catch(() => apply([]))
+    }
+    const stopPoll = startVisiblePoll(read, REFRESH_MS)
     return () => {
       live = false
-      clearInterval(timer)
+      stopPoll()
     }
   }, [request, server.id])
-  const sessions = useSessionsStore((s) => s.byId)
+  const logSessionIds = useMemo(
+    () =>
+      logs
+        ? [...new Set(logs.map((item) => item.sessionId).filter((id): id is string => Boolean(id)))]
+        : [],
+    [logs],
+  )
+  const sessionTitles = useSessionsStore(
+    useShallow((s) => {
+      const titles: Record<string, string | null | undefined> = {}
+      for (const id of logSessionIds) {
+        titles[id] = s.byId[id]?.title
+      }
+      return titles
+    }),
+  )
   if (logs === null) return null
   if (logs.length === 0) return <p className="k-mcp-muted k-mcp-empty">{t('mcp.page.noLogs')}</p>
   const log = logs.find((item) => item.instance === chosen) ?? logs.at(-1)!
   const label = (item: McpServerLog) =>
     [
-      (item.sessionId && sessions[item.sessionId]?.title) || homeShort(item.folder),
+      (item.sessionId && sessionTitles[item.sessionId]) || homeShort(item.folder),
       item.running ? t('mcp.page.live') : t('mcp.page.ended'),
     ].join(' · ')
   const copy = () => {

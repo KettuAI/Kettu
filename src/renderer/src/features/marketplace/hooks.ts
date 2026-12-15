@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -10,6 +10,7 @@ import {
 import type { McpServerInsight, McpToolChanges } from '@shared/mcp-insight'
 import type { AgentId } from '@shared/thread'
 import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
@@ -307,10 +308,41 @@ export function useTransportName(spec: McpSpec): string {
 
 const INSIGHT_MS = 5_000
 
+/** Runs `read` on an interval only while the page is visible, refreshing immediately on return. */
+export function startVisiblePoll(read: () => void, intervalMs: number): () => void {
+  let timer: ReturnType<typeof setInterval> | null = null
+  const start = () => {
+    if (timer !== null) return
+    timer = setInterval(read, intervalMs)
+  }
+  const stop = () => {
+    if (timer === null) return
+    clearInterval(timer)
+    timer = null
+  }
+  if (!isPageHidden()) {
+    read()
+    start()
+  }
+  const unsubscribe = subscribePageVisibility((hidden) => {
+    if (hidden) {
+      stop()
+    } else {
+      read()
+      start()
+    }
+  })
+  return () => {
+    unsubscribe()
+    stop()
+  }
+}
+
 /** The server's insight from its host, read again while the page shows it and when it changes. */
 export function useMcpInsight(server: MarketServer): McpServerInsight | null {
   const { request, useMarketplaceStore } = useHostScope()
   const [insight, setInsight] = useState<McpServerInsight | null>(null)
+  const lastJsonRef = useRef<string | undefined>(undefined)
   const toolChanges = useMarketplaceStore((s) => s.mcpToolChanges[server.id])
   const changed = JSON.stringify([
     server.toolsOff,
@@ -321,15 +353,22 @@ export function useMcpInsight(server: MarketServer): McpServerInsight | null {
   ])
   useEffect(() => {
     let live = true
-    const read = () =>
-      request('market.mcpInsight', { serverId: server.id })
-        .then((found) => live && setInsight(found[0] ?? null))
+    const read = () => {
+      void request('market.mcpInsight', { serverId: server.id })
+        .then((found) => {
+          if (!live) return
+          const next = found[0] ?? null
+          const serialized = JSON.stringify(next)
+          if (serialized === lastJsonRef.current) return
+          lastJsonRef.current = serialized
+          setInsight(next)
+        })
         .catch(() => undefined)
-    void read()
-    const timer = setInterval(() => void read(), INSIGHT_MS)
+    }
+    const stopPoll = startVisiblePoll(read, INSIGHT_MS)
     return () => {
       live = false
-      clearInterval(timer)
+      stopPoll()
     }
   }, [request, server.id, changed])
   return insight

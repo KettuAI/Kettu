@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { subagentRunning } from '@shared/session-groups'
 import type { StopReason, ThreadEntry, ToolEntry } from '@shared/thread'
+import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { errorMessage, host } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { focusSession, useThreadsStore } from '@renderer/stores/threads'
@@ -92,6 +93,8 @@ interface Read {
 }
 
 const READS_KEPT = 100
+const MAX_CONCURRENT_READS = 4
+const subagentReadQueue = createConcurrencyQueue(MAX_CONCURRENT_READS)
 const reads = new Map<string, Read>()
 const reading = new Map<string, Promise<void>>()
 const listeners = new Set<() => void>()
@@ -114,25 +117,27 @@ export function readSubagent(
   if (reads.get(child.id)?.key === key) return Promise.resolve()
   const pending = reading.get(child.id)
   if (pending) return pending
-  const run = host('sessions.snapshot', { sessionId: child.id, from: 0 })
-    .then((snapshot) => {
-      reads.delete(child.id)
-      reads.set(child.id, {
-        key,
-        digest: digestOf(
-          snapshot.entries,
-          snapshot.older === null,
-          snapshot.session.subagent?.canCancel ?? false,
-        ),
-      })
-      // The oldest read goes first: a Map keeps the order of insertion.
-      for (const id of reads.keys()) {
-        if (reads.size <= READS_KEPT) break
-        reads.delete(id)
-      }
-      readsVersion++
-      for (const listener of listeners) listener()
+  const task = subagentReadQueue.enqueue(async () => {
+    if (reads.get(child.id)?.key === key) return
+    const snapshot = await host('sessions.snapshot', { sessionId: child.id, from: 0 })
+    reads.delete(child.id)
+    reads.set(child.id, {
+      key,
+      digest: digestOf(
+        snapshot.entries,
+        snapshot.older === null,
+        snapshot.session.subagent?.canCancel ?? false,
+      ),
     })
+    // The oldest read goes first: a Map keeps the order of insertion.
+    for (const id of reads.keys()) {
+      if (reads.size <= READS_KEPT) break
+      reads.delete(id)
+    }
+    readsVersion++
+    for (const listener of listeners) listener()
+  })
+  const run = task.promise
     .catch((error: unknown) => {
       console.warn(`Could not read sub-agent ${child.id}: ${errorMessage(error)}`)
     })

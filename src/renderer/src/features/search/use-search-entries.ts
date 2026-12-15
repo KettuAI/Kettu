@@ -298,6 +298,15 @@ function useLazyArchivedSessions(includeArchived: boolean, query: string): Sessi
   return includeArchived && lazyHosts.length > 0 ? state.summaries : []
 }
 
+interface CachedSessionSearchEntry {
+  lineOf: ReturnType<typeof useSessionLine>
+  isArchivedRow: boolean
+  trailing: string
+  entry: SearchEntry
+}
+
+const sessionEntryCache = new WeakMap<SessionSummary, CachedSessionSearchEntry>()
+
 function useSessionEntries(includeArchived: boolean, query: string): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
@@ -329,16 +338,33 @@ function useSessionEntries(includeArchived: boolean, query: string): SearchEntry
         return
       }
       seen.add(summary.id)
-      const { title, project, host, meta } = lineOf(summary)
-      const hostId = hostOfSession(summary)
       const isArchivedRow = includeArchived && archived
       const age = shortAgo(summary.updatedAt)
-      out.push({
+      const trailing = isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age
+      const cached = sessionEntryCache.get(summary)
+      if (cached && cached.lineOf === lineOf && cached.isArchivedRow === isArchivedRow) {
+        if (cached.trailing === trailing) {
+          out.push(cached.entry)
+          return
+        }
+        const refreshed: SearchEntry = { ...cached.entry, trailing }
+        sessionEntryCache.set(summary, {
+          lineOf,
+          isArchivedRow,
+          trailing,
+          entry: refreshed,
+        })
+        out.push(refreshed)
+        return
+      }
+      const { title, project, host, meta } = lineOf(summary)
+      const hostId = hostOfSession(summary)
+      const entry: SearchEntry = {
         kind: 'session',
         key: `session:${summary.id}`,
         title,
         meta,
-        trailing: isArchivedRow ? `${archivedTag} \u00b7 ${age}` : age,
+        trailing,
         haystack: haystackOf(title, project, host, summary.branch, summary.description),
         primary: haystackOf(title),
         at: summary.updatedAt,
@@ -347,7 +373,9 @@ function useSessionEntries(includeArchived: boolean, query: string): SearchEntry
         agentId: summary.agentId,
         hostId,
         ...(isArchivedRow ? { archived: true, summary } : {}),
-      })
+      }
+      sessionEntryCache.set(summary, { lineOf, isArchivedRow, trailing, entry })
+      out.push(entry)
     }
     for (const summary of Object.values(byId)) pushSummary(summary, false)
     if (includeArchived) {

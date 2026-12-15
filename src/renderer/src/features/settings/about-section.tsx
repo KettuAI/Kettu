@@ -347,13 +347,21 @@ export function UpdateRow({
 }
 
 /** Compact summary line in Settings › About linking cleanly to the dedicated Settings › Updates page. */
-export function AboutUpdatesSummaryRow({ status }: { status: UpdateStatus | null }) {
+export function AboutUpdatesSummaryRow({ status }: { status?: UpdateStatus | null }) {
   const { t } = useTranslation('settings')
+  const storeKind = useUpdatesStore((s) =>
+    status === undefined ? (s.status?.state.kind ?? null) : null,
+  )
+  const storeCurrent = useUpdatesStore((s) =>
+    status === undefined ? (s.status?.current ?? null) : null,
+  )
+  const stateKind = status === undefined ? storeKind : (status?.state.kind ?? null)
+  const current = status === undefined ? storeCurrent : (status?.current ?? null)
   const fleet = useFleetCombinedView()
   const attentionCount = !isWeb ? fleet.combined.totalAttention : 0
   const availableCount = !isWeb
     ? fleet.combined.totalTriggerable
-    : status?.state.kind === 'available' || status?.state.kind === 'ready'
+    : stateKind === 'available' || stateKind === 'ready'
       ? 1
       : 0
 
@@ -363,9 +371,7 @@ export function AboutUpdatesSummaryRow({ status }: { status: UpdateStatus | null
       : availableCount > 0
         ? t('about.updates.summaryAvailable', { count: availableCount })
         : t('about.updates.upToDate')
-  const detail = status?.current
-    ? t('about.updates.summaryVersion', { version: status.current })
-    : null
+  const detail = current ? t('about.updates.summaryVersion', { version: current }) : null
 
   return (
     <div className="k-line">
@@ -377,11 +383,11 @@ export function AboutUpdatesSummaryRow({ status }: { status: UpdateStatus | null
         {detail && <small className="k-num">{detail}</small>}
       </span>
       <span className="ui-sg-control">
-        {status?.current && (
+        {current && (
           <SetButton
             onClick={() =>
               openReleaseNotes({
-                version: status.current,
+                version: current,
                 fromVersion: null,
                 context: 'about',
                 overDialog: true,
