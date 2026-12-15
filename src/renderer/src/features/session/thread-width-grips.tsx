@@ -13,8 +13,14 @@ import { useTranslation } from 'react-i18next'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
+  beginThreadWidthDrag,
+  clearThreadWidthPreview,
   dragThreadWidth,
+  endThreadWidthDrag,
+  isThreadWidthDragging,
   MIN_WIDTH,
+  onThreadWidthDragEnd,
+  previewThreadWidth,
   resetThreadWidth,
   setThreadWidth,
   stepThreadWidth,
@@ -57,14 +63,25 @@ function useSize(outer: RefObject<HTMLDivElement | null>, box: RefObject<HTMLDiv
       )
     }
     measure()
+    let deferredByDrag = false
     const resizeDefer = createShellResizeDeferrer(room, measure)
     const observer = new ResizeObserver(() => {
+      if (isThreadWidthDragging()) {
+        deferredByDrag = true
+        return
+      }
       if (resizeDefer.defer()) return
+      measure()
+    })
+    const unsubscribeDragEnd = onThreadWidthDragEnd(() => {
+      if (!deferredByDrag) return
+      deferredByDrag = false
       measure()
     })
     observer.observe(room)
     observer.observe(column)
     return () => {
+      unsubscribeDragEnd()
       resizeDefer.dispose()
       observer.disconnect()
     }
@@ -138,15 +155,31 @@ export function WidthGrip({
 }) {
   const { t } = useTranslation('session')
   const preset = useSettingsStore((s) => s.settings.appearance.conversationWidth)
-  // Where a drag started: the pointer's x and the width then, with the room measured then.
-  const drag = useRef<{ x: number; from: Size } | null>(null)
+  // Where a drag started: pointer x, starting bounds, cached `.ks-session` targets, and last width.
+  const drag = useRef<{
+    x: number
+    from: Size
+    sessions: HTMLElement[]
+    last: number | null
+  } | null>(null)
   // Cached vertical track geometry measured on pointer enter/down so pointermove never forces reflow.
   const boundsRef = useRef<{ top: number; height: number } | null>(null)
   const lastOffsetRef = useRef<number | null>(null)
   const [dragging, setDragging] = useState(false)
   const keyboardFocused = useRef(false)
 
-  useEffect(() => () => onActiveChange?.(false), [onActiveChange])
+  useEffect(
+    () => () => {
+      const current = drag.current
+      if (current) {
+        drag.current = null
+        clearThreadWidthPreview(current.sessions)
+        endThreadWidthDrag()
+      }
+      onActiveChange?.(false)
+    },
+    [onActiveChange],
+  )
 
   const syncActive = (nextDragging: boolean, nextKeyboardFocused: boolean): void => {
     onActiveChange?.(nextDragging || nextKeyboardFocused)
@@ -173,22 +206,36 @@ export function WidthGrip({
     if (event.button !== 0) return
     syncGripY(event.currentTarget, event.clientY, true)
     event.currentTarget.setPointerCapture(event.pointerId)
-    drag.current = { x: event.clientX, from: size }
+    const sessions = Array.from(document.querySelectorAll<HTMLElement>('.ks-session'))
+    drag.current = { x: event.clientX, from: size, sessions, last: null }
+    beginThreadWidthDrag()
     setDragging(true)
     syncActive(true, keyboardFocused.current)
   }
   const move = (event: PointerEvent<HTMLDivElement>) => {
     syncGripY(event.currentTarget, event.clientY, false)
     const current = drag.current
-    if (current) {
-      setThreadWidth(
-        dragThreadWidth(current.from.width, current.from.most, side, event.clientX - current.x),
-      )
-    }
+    if (!current) return
+    const next = dragThreadWidth(
+      current.from.width,
+      current.from.most,
+      side,
+      event.clientX - current.x,
+    )
+    if (next === current.last) return
+    current.last = next
+    previewThreadWidth(current.sessions, next)
   }
   const up = () => {
+    const current = drag.current
+    if (!current) return
     drag.current = null
     boundsRef.current = null
+    if (current.last !== null) {
+      setThreadWidth(current.last)
+    }
+    clearThreadWidthPreview(current.sessions)
+    endThreadWidthDrag()
     setDragging(false)
     syncActive(false, keyboardFocused.current)
   }
@@ -236,6 +283,7 @@ export function WidthGrip({
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
+      onLostPointerCapture={up}
       onFocus={focus}
       onBlur={blur}
       onDoubleClick={resetThreadWidth}

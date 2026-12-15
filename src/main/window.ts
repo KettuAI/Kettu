@@ -407,16 +407,35 @@ export function watchTheme(): void {
   nativeTheme.on('updated', onNativeThemeUpdated)
 }
 
+const CAPTURE_THROTTLE_MS = 100
+
 /** Owns window-state.json: the main window's size, position and maximized state. */
 export class WindowStateStore {
   private readonly tracked = new Set<BrowserWindow>()
   private readonly lastNormal = new WeakMap<BrowserWindow, Rect>()
   private readonly restoring = new WeakSet<BrowserWindow>()
+  private readonly pendingCapture = new Map<BrowserWindow, ReturnType<typeof setTimeout>>()
 
   private constructor(
     private saved: SavedWindowState | null,
     private readonly writer: JsonFileWriter,
   ) {}
+
+  private cancelPendingCapture(window: BrowserWindow): void {
+    const timer = this.pendingCapture.get(window)
+    if (!timer) return
+    clearTimeout(timer)
+    this.pendingCapture.delete(window)
+  }
+
+  private scheduleCapture(window: BrowserWindow): void {
+    if (this.pendingCapture.has(window)) return
+    const timer = setTimeout(() => {
+      this.pendingCapture.delete(window)
+      this.capture(window)
+    }, CAPTURE_THROTTLE_MS)
+    this.pendingCapture.set(window, timer)
+  }
 
   static async load(userDataPath: string): Promise<WindowStateStore> {
     const path = join(userDataPath, 'window-state.json')
@@ -457,6 +476,7 @@ export class WindowStateStore {
   }
 
   capture(window: BrowserWindow): void {
+    this.cancelPendingCapture(window)
     if (
       window.isDestroyed() ||
       !window.isVisible() ||
@@ -489,20 +509,25 @@ export class WindowStateStore {
 
   track(window: BrowserWindow): void {
     this.tracked.add(window)
-    const save = (): void => this.capture(window)
-    window.on('resize', save)
-    window.on('move', save)
-    window.on('maximize', save)
-    window.on('unmaximize', save)
+    const saveNow = (): void => this.capture(window)
+    const saveThrottled = (): void => this.scheduleCapture(window)
+    window.on('resize', saveThrottled)
+    window.on('move', saveThrottled)
+    window.on('maximize', saveNow)
+    window.on('unmaximize', saveNow)
     // Capture visible bounds before QuitFlow's close listener hides the window on exit.
-    window.prependListener('close', save)
+    window.prependListener('close', saveNow)
     window.once('closed', () => {
+      this.cancelPendingCapture(window)
       this.tracked.delete(window)
       this.restoring.delete(window)
     })
   }
 
   flush(): Promise<void> {
+    for (const window of Array.from(this.pendingCapture.keys())) {
+      this.capture(window)
+    }
     return this.writer.flush()
   }
 }

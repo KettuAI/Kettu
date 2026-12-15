@@ -1,6 +1,13 @@
 /* Unified collapsible Table of Contents (TOC) trigger and panel for Markdown file preview and
    document artifacts. Uses theme tokens exclusively so light and dark modes stay balanced. */
 
+/* Keep the TOC width non-inherited so resize drags restyle only the docked TOC card instead of
+   the entire Markdown document subtree. */
+@property --k-toc-width {
+  syntax: '*';
+  inherits: false;
+}
+
 .k-toc-trigger {
   display: inline-flex;
   flex: none;
@@ -77,6 +84,7 @@
   max-height: min(520px, calc(100% - 16px));
 }
 .k-toc-panel[data-docked] {
+  --k-toc-width: inherit;
   position: relative;
   z-index: 2;
   flex: none;

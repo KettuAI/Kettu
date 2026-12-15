@@ -149,6 +149,16 @@ export function TerminalBottomDock({
   const [dragging, setDragging] = useState(false)
   const dockRef = useRef<HTMLDivElement>(null)
   const resizerRef = useRef<HTMLDivElement>(null)
+  const liveHeightRef = useRef<number | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => dragCleanupRef.current?.(), [])
+
+  useLayoutEffect(() => {
+    const live = liveHeightRef.current
+    if (live === null || !dockRef.current) return
+    dockRef.current.style.height = `${live}px`
+  })
 
   useLayoutEffect(() => {
     const container = containerRef.current
@@ -178,30 +188,82 @@ export function TerminalBottomDock({
 
   const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || availableHeight <= 0) return
+    const ownDock = dockRef.current
+    if (!ownDock) return
+    dragCleanupRef.current?.()
     event.preventDefault()
     const handle = event.currentTarget
-    handle.setPointerCapture(event.pointerId)
+    const pointerId = event.pointerId
+    handle.setPointerCapture(pointerId)
     const startY = event.clientY
     const startHeight = height
     const room = availableHeight
+    const docks = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-kettu-region="bottom-dock"]'),
+    ).map((element) => {
+      if (element === ownDock) return { element, room }
+      const parent = element.parentElement
+      const prev = element.previousElementSibling
+      const gap = prev instanceof HTMLElement ? prev.offsetHeight : 0
+      const otherRoom = parent ? Math.max(0, parent.clientHeight - gap) : 0
+      return { element, room: otherRoom }
+    })
+    let latest = startHeight
+    let moved = false
+    let finished = false
     setDragging(true)
+
+    const applyLiveHeight = (targetHeight: number) => {
+      for (const { element, room: dockRoom } of docks) {
+        const applied =
+          element === ownDock || dockRoom <= 0
+            ? targetHeight
+            : clampBottomTerminalHeight(targetHeight, dockRoom)
+        element.style.height = `${applied}px`
+      }
+    }
 
     const onMove = (moveEvent: PointerEvent) => {
       const next = dragBottomTerminalHeight(startHeight, room, moveEvent.clientY - startY)
-      setBottomTerminalHeight(next)
+      if (next === latest) return
+      moved = true
+      latest = next
+      liveHeightRef.current = next
+      applyLiveHeight(next)
     }
-    const onEnd = () => {
-      setDragging(false)
+
+    const finish = (commit: boolean) => {
+      if (finished) return
+      finished = true
       handle.removeEventListener('pointermove', onMove)
-      handle.removeEventListener('pointerup', onEnd)
-      handle.removeEventListener('pointercancel', onEnd)
-      if (handle.hasPointerCapture(event.pointerId)) {
-        handle.releasePointerCapture(event.pointerId)
+      handle.removeEventListener('pointerup', onUp)
+      handle.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      dragCleanupRef.current = null
+      if (handle.hasPointerCapture(pointerId)) {
+        handle.releasePointerCapture(pointerId)
       }
+      liveHeightRef.current = null
+      if (commit && moved) {
+        setBottomTerminalHeight(latest)
+      } else if (!commit && moved) {
+        const stored = useBottomTerminalHeight.getState().height
+        for (const { element, room: dockRoom } of docks) {
+          const restored = dockRoom > 0 ? clampBottomTerminalHeight(stored, dockRoom) : stored
+          element.style.height = `${restored}px`
+        }
+      }
+      setDragging(false)
     }
+
+    const onUp = () => finish(true)
+    const onCancel = () => finish(false)
+
+    dragCleanupRef.current = () => finish(false)
     handle.addEventListener('pointermove', onMove)
-    handle.addEventListener('pointerup', onEnd)
-    handle.addEventListener('pointercancel', onEnd)
+    handle.addEventListener('pointerup', onUp)
+    handle.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
   }
 
   const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
