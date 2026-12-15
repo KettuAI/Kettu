@@ -2,7 +2,7 @@
 // ends the pauses a plan limit near its end puts on an agent's routines of one model.
 
 import type { PlanLimit } from '@shared/agent-host'
-import { nextRuns, occurrencesBetween } from '@shared/schedule'
+import { nextRuns, occurrencesBetween, systemTimeZone } from '@shared/schedule'
 import type { Schedule } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 
@@ -67,6 +67,8 @@ export interface SchedulerRoutine {
 
 export interface SchedulerDeps {
   clock: RoutineClock
+  /** Host fallback IANA time zone for schedules without an explicit `timeZone`. */
+  timeZone?: () => string
   routines(): readonly SchedulerRoutine[]
   /**
    * A scheduled time came due. `trigger` is catch-up when `count` times were missed, and `at`
@@ -126,7 +128,7 @@ export class RoutineScheduler {
   nextRunAt(routine: SchedulerRoutine, now = this.deps.clock.now()): number | null {
     if (!routine.enabled || this.pauses.has(keyOf(routine.agentId, routine.model))) return null
     const after = Math.max(routine.checkedThrough, now)
-    return nextRuns(routine.schedule, after, { count: 1 })[0]?.at ?? null
+    return nextRuns(routine.schedule, after, { count: 1, timeZone: this.timeZone() })[0]?.at ?? null
   }
 
   pauseOf(agentId: AgentId, model: string | null): LimitPause | null {
@@ -191,7 +193,12 @@ export class RoutineScheduler {
     this.gapped = false
     for (const routine of this.deps.routines()) {
       if (!routine.enabled) continue
-      const span = occurrencesBetween(routine.schedule, routine.checkedThrough, now)
+      const span = occurrencesBetween(
+        routine.schedule,
+        routine.checkedThrough,
+        now,
+        this.timeZone(),
+      )
       if (!span) continue
       const missed = gap || span.count > 1
       this.deps.accounted(routine.id, span.last.at)
@@ -213,7 +220,12 @@ export class RoutineScheduler {
           continue
         }
         // The time at the reset itself is the first that may run.
-        const span = occurrencesBetween(routine.schedule, routine.checkedThrough, pause.until - 1)
+        const span = occurrencesBetween(
+          routine.schedule,
+          routine.checkedThrough,
+          pause.until - 1,
+          this.timeZone(),
+        )
         if (!span) continue
         this.deps.accounted(routine.id, span.last.at)
         this.deps.due(
@@ -258,7 +270,7 @@ export class RoutineScheduler {
       if (!routine.enabled) continue
       // A paused routine's times still come due, so they are skipped and accounted for.
       const after = Math.max(routine.checkedThrough, now)
-      const run = nextRuns(routine.schedule, after, { count: 1 })[0]
+      const run = nextRuns(routine.schedule, after, { count: 1, timeZone: this.timeZone() })[0]
       if (run && (next === null || run.at < next)) next = run.at
     }
     for (const pause of this.pauses.values()) {
@@ -275,6 +287,10 @@ export class RoutineScheduler {
     if (this.timer === null) return
     this.deps.clock.clearTimeout(this.timer)
     this.timer = null
+  }
+
+  private timeZone(): string {
+    return this.deps.timeZone?.() ?? systemTimeZone()
   }
 }
 

@@ -7,12 +7,24 @@ import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
-import { nextRuns } from '@shared/schedule'
+import { nextRuns, validateSchedule } from '@shared/schedule'
+import type { AgentManager } from '../agents'
+import type { AgentConnection } from '../connection'
+import { Diagnostics } from '../diagnostics'
 import { setLocale } from '../i18n'
-import { routinesFile, type JsonFile, type RoutinesFile } from '../storage'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager, type SessionEvents } from '../sessions'
+import {
+  returnedFile,
+  routinesFile,
+  sessionsFile,
+  type JsonFile,
+  type RoutinesFile,
+} from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
-import type { RoutineSessions, RunTurnResult } from './hooks'
+import type { RoutineSessionHooksRef, RoutineSessions, RunTurnResult } from './hooks'
 import { RoutinesManager, type RoutineBotBridge } from './manager'
 
 const ID = 'r-0123456789ab'
@@ -141,6 +153,8 @@ class FakeRuns {
 function setup(overrides?: {
   file?: JsonFile<RoutinesFile>
   initialRoutines?: Routine[]
+  now?: number
+  timeZone?: () => string
   bots?: RoutineBotBridge
   platform?: Platform
   timings?: { minuteMs: number }
@@ -177,7 +191,7 @@ function setup(overrides?: {
   const live = new Set<string>()
   let project: Promise<void> = Promise.resolve()
   let creating: Promise<void> = Promise.resolve()
-  let now = NOW
+  let now = overrides?.now ?? NOW
   let timer: (() => void) | null = null
   const createdRuns: Parameters<RoutineSessions['createRun']>[0][] = []
   const cancelledSessions: string[] = []
@@ -223,6 +237,7 @@ function setup(overrides?: {
     },
     ...(overrides?.bots ? { bots: overrides.bots } : {}),
     ...(overrides?.platform ? { platform: overrides.platform } : {}),
+    ...(overrides?.timeZone ? { timeZone: overrides.timeZone } : {}),
     ...(overrides?.timings ? { timings: overrides.timings } : {}),
     ...(overrides?.limitView ? { limitView: overrides.limitView } : {}),
     log: () => {},
@@ -953,5 +968,496 @@ describe('RoutinesManager', () => {
     await settle()
     expect(readLimitsDisabled).not.toHaveBeenCalled()
     expect(hDisabled.createdRuns).toHaveLength(1)
+  })
+
+  it('keeps a newly rescheduled future one-off enabled when an older scheduled run finishes (#5977)', async () => {
+    const startAt = Date.parse('2026-12-15T08:59:00Z')
+    const firstDue = Date.parse('2026-12-15T09:00:00Z')
+    const secondDue = Date.parse('2026-12-16T09:00:00Z')
+    const onceRoutine: Routine = {
+      ...ROUTINE,
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-12-15T09:00', timeZone: 'UTC' },
+      },
+      createdAt: startAt,
+      updatedAt: startAt,
+      checkedThrough: startAt,
+    }
+    const h = setup({
+      initialRoutines: [onceRoutine],
+      now: startAt,
+      timeZone: () => 'UTC',
+    })
+    await h.manager.load()
+    h.manager.start()
+
+    // Trigger the first one-off run and let it enter running state.
+    h.advance(firstDue)
+    await settle()
+    expect(h.createdRuns).toHaveLength(1)
+    const firstSession = [...h.live][0]!
+    h.manager.hooks.turnStarted(firstSession)
+    await settle()
+
+    // While the first run is active, reschedule the routine to a future one-off.
+    const rescheduled = await h.manager.update(ID, {
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-12-16T09:00', timeZone: 'UTC' },
+      },
+    })
+    expect(rescheduled.enabled).toBe(true)
+    expect(rescheduled.nextRunAt).toBe(secondDue)
+
+    // Completing the older run must NOT disable the newly rescheduled future one-off.
+    h.manager.hooks.turnEnded(firstSession, ENDED)
+    await settle()
+    const afterFirst = (await h.manager.list()).routines[0]!
+    expect(afterFirst.enabled).toBe(true)
+    expect(afterFirst.state).toBe('on')
+    expect(afterFirst.nextRunAt).toBe(secondDue)
+    expect(h.saved.at(-1)?.routines[0]?.enabled).toBe(true)
+
+    // Advancing to the new due time executes the new one-off, and completing it disables the routine.
+    h.advance(secondDue)
+    await settle()
+    expect(h.createdRuns).toHaveLength(2)
+    const secondSession = [...h.live][1]!
+    h.manager.hooks.turnStarted(secondSession)
+    h.manager.hooks.turnEnded(secondSession, ENDED)
+    await settle()
+    const afterSecond = (await h.manager.list()).routines[0]!
+    expect(afterSecond.enabled).toBe(false)
+    expect(afterSecond.state).toBe('done')
+    expect(afterSecond.nextRunAt).toBeNull()
+    expect(h.saved.at(-1)?.routines[0]?.enabled).toBe(false)
+  })
+
+  it('keeps a new future one-off enabled when a recurring run finishes or a stale queued run is skipped (#5977)', async () => {
+    const startAt = Date.parse('2026-12-14T08:59:00Z') // Monday in UTC
+    const recurringDue = Date.parse('2026-12-14T09:00:00Z')
+    const futureDue = Date.parse('2026-12-16T09:00:00Z')
+    const recurring: Routine = {
+      ...ROUTINE,
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1], time: '09:00', timeZone: 'UTC' },
+      },
+      createdAt: startAt,
+      updatedAt: startAt,
+      checkedThrough: startAt,
+    }
+    const h = setup({
+      initialRoutines: [recurring],
+      now: startAt,
+      timeZone: () => 'UTC',
+    })
+    await h.manager.load()
+    h.manager.start()
+
+    h.advance(recurringDue)
+    await settle()
+    const sessionId = [...h.live][0]!
+    h.manager.hooks.turnStarted(sessionId)
+    await settle()
+
+    // Convert the active recurring routine to a future one-off.
+    const converted = await h.manager.update(ID, {
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-12-16T09:00', timeZone: 'UTC' },
+      },
+    })
+    expect(converted.enabled).toBe(true)
+    expect(converted.nextRunAt).toBe(futureDue)
+
+    // Completing the recurring run must leave the future one-off enabled.
+    h.manager.hooks.turnEnded(sessionId, ENDED)
+    await settle()
+    const view = (await h.manager.list()).routines[0]!
+    expect(view.enabled).toBe(true)
+    expect(view.nextRunAt).toBe(futureDue)
+
+    // Also verify skipHeld on a stale run does not disable a rescheduled future one-off.
+    let currentLimits: PlanLimit[] = []
+    const limitsGate = deferred()
+    const staleOnce: Routine = {
+      ...ROUTINE,
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-12-15T09:00', timeZone: 'UTC' },
+      },
+      createdAt: Date.parse('2026-12-15T08:59:00Z'),
+      updatedAt: Date.parse('2026-12-15T08:59:00Z'),
+      checkedThrough: Date.parse('2026-12-15T08:59:00Z'),
+    }
+    const hSkip = setup({
+      initialRoutines: [staleOnce],
+      now: Date.parse('2026-12-15T08:59:00Z'),
+      timeZone: () => 'UTC',
+      limits: () => currentLimits,
+      readLimits: async () => {
+        await limitsGate.promise
+      },
+    })
+    await hSkip.manager.load()
+    hSkip.manager.start()
+    hSkip.advance(Date.parse('2026-12-15T09:00:00Z'))
+    await settle()
+
+    // Reschedule while the due run is paused awaiting plan-limit refresh.
+    await hSkip.manager.update(ID, {
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-12-16T09:00', timeZone: 'UTC' },
+      },
+    })
+    currentLimits = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: Date.parse('2026-12-15T12:00:00Z'),
+        state: 'reached',
+        observedAt: Date.parse('2026-12-15T09:00:00Z'),
+      },
+    ]
+    limitsGate.resolve()
+    await settle()
+    const afterSkip = (await hSkip.manager.list()).routines[0]!
+    expect(afterSkip.enabled).toBe(true)
+    expect(afterSkip.lastRun?.status).toBe('skipped')
+  })
+
+  it('never dispatches the first prompt when a starting routine is cancelled during project resolution or session setup (#5978)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-routines-cancel-start-'))
+    const routineHooksRef: RoutineSessionHooksRef = { current: null }
+    let resolveDirGate = deferred()
+    let newSessionGate: { promise: Promise<void>; resolve: () => void } | null = null
+    let attachGate: { promise: Promise<void>; resolve: () => void } | null = null
+    let prePromptGate: { promise: Promise<void>; resolve: () => void } | null = null
+    const calls: string[] = []
+    const removedHidden: string[] = []
+    let acpSeq = 0
+
+    const fakeConnection: Partial<AgentConnection> = {
+      isClosed: false,
+      hiddenSessions: true,
+      newSession: async () => {
+        calls.push('newSession:start')
+        if (newSessionGate) await newSessionGate.promise
+        calls.push('newSession:done')
+        return { sessionId: `acp-${++acpSeq}`, config: [] }
+      },
+      removeHidden: async (sid) => {
+        removedHidden.push(sid)
+      },
+      closeSession: async (sid) => {
+        removedHidden.push(sid)
+      },
+      prompt: async () => {
+        calls.push('prompt')
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      cancel: async () => {
+        calls.push('cancel')
+      },
+      register: () => {},
+      unregister: () => {},
+    }
+    const fakeRuntime = {
+      init: {
+        capabilities: {
+          loadSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: fakeConnection,
+    }
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        name: () => 'Pi',
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({
+          isDefault: true,
+          capabilities: fakeRuntime.init.capabilities,
+          limits: [],
+          signIn: 'signed-in',
+          account: null,
+        }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => fakeRuntime,
+        ensureReady: async () => fakeRuntime,
+        authRequired: () => {},
+        signedIn: () => {},
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        find: () => null,
+        resolveDirectory: async (folder: string) => {
+          await resolveDirGate.promise
+          return folder
+        },
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => true, create: async () => dir } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      routine: routineHooksRef,
+      memory: {
+        enabled: true,
+        index: async () => {
+          if (attachGate && !calls.includes('newSession:done')) {
+            calls.push('attach:wait')
+            await attachGate.promise
+            calls.push('attach:done')
+          } else if (prePromptGate && calls.includes('newSession:done')) {
+            calls.push('prePrompt:wait')
+            await prePromptGate.promise
+            calls.push('prePrompt:done')
+          }
+          return null
+        },
+      } as never,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () =>
+        ({
+          startModes: {},
+          sessionTitles: false,
+          lightModel: { mode: 'small' },
+        }) as never,
+    })
+
+    const store = new FakeRuns()
+    const piRoutine: Routine = { ...ROUTINE, agentId: 'pi', projectPath: dir }
+    const manager = new RoutinesManager({
+      userDataPath: dir,
+      file: {
+        status: 'ok',
+        backupPath: null,
+        load: async () => ({ version: 1, routines: [piRoutine] }),
+        save: () => {},
+        flush: async () => {},
+      } as unknown as JsonFile<RoutinesFile>,
+      threads: store as unknown as ThreadStore,
+      sessions: {
+        createRun: (params) => sessions.createRun(params),
+        cancel: (sessionId) => sessions.cancel(sessionId),
+        delete: (sessionId) => sessions.delete(sessionId),
+        has: (sessionId) => sessions.has(sessionId),
+        summary: (sessionId) => (sessions.has(sessionId) ? sessions.summary(sessionId) : null),
+      },
+      agents: {
+        limits: () => [],
+        modelOption: () => undefined,
+        readLimits: async () => {},
+        name: () => 'Pi',
+      },
+      log: () => {},
+      events: {
+        changed: () => {},
+        removed: () => {},
+        run: () => {},
+        working: () => {},
+        attention: () => {},
+        paused: () => {},
+      },
+      resolveProject: async (folder) => folder,
+      now: () => NOW,
+    })
+    routineHooksRef.current = manager.hooks
+
+    try {
+      await manager.load()
+
+      // Case 1: Stop arrives while projects.resolveDirectory is still pending (no sessionId yet).
+      const run1 = await manager.runNow(ID)
+      expect(run1.sessionId).toBeNull()
+      await manager.cancelRun(run1.id)
+      resolveDirGate.resolve()
+      await settle()
+
+      expect(calls).toEqual([])
+      const view1 = (await manager.list()).routines[0]!
+      expect(view1.activeRun).toBeNull()
+      expect(view1.lastRun?.id).toBe(run1.id)
+      expect(view1.lastRun?.status).toBe('cancelled')
+      expect(view1.lastRun?.error).toBeNull()
+
+      // Case 2: Stop arrives after sessionCreated while connection.newSession is still pending.
+      resolveDirGate = deferred()
+      resolveDirGate.resolve()
+      newSessionGate = deferred()
+      const run2 = await manager.runNow(ID)
+      await vi.waitFor(() => expect(calls).toEqual(['newSession:start']))
+      await manager.cancelRun(run2.id)
+      newSessionGate.resolve()
+      await settle()
+
+      expect(calls).toEqual(['newSession:start', 'newSession:done'])
+      expect(removedHidden).toEqual(['acp-1'])
+      const view2 = (await manager.list()).routines[0]!
+      expect(view2.activeRun).toBeNull()
+      expect(view2.lastRun?.id).toBe(run2.id)
+      expect(view2.lastRun?.status).toBe('cancelled')
+      expect(view2.lastRun?.error).toBeNull()
+
+      // Case 3: Stop arrives during attachOptions before connection.newSession is called.
+      newSessionGate = null
+      attachGate = deferred()
+      calls.length = 0
+      const run3 = await manager.runNow(ID)
+      await vi.waitFor(() => expect(calls).toContain('attach:wait'))
+      await manager.cancelRun(run3.id)
+      attachGate.resolve()
+      await settle()
+
+      expect(calls).toEqual(['attach:wait', 'attach:done'])
+      const view3 = (await manager.list()).routines[0]!
+      expect(view3.activeRun).toBeNull()
+      expect(view3.lastRun?.id).toBe(run3.id)
+      expect(view3.lastRun?.status).toBe('cancelled')
+      expect(view3.lastRun?.error).toBeNull()
+
+      // Case 4: Stop arrives after openTurn while runTurn is still preparing pre-prompt context.
+      attachGate = null
+      prePromptGate = deferred()
+      calls.length = 0
+      const run4 = await manager.runNow(ID)
+      await vi.waitFor(() => expect(calls).toContain('prePrompt:wait'))
+      await manager.cancelRun(run4.id)
+      prePromptGate.resolve()
+      await settle()
+
+      expect(calls).toEqual([
+        'newSession:start',
+        'newSession:done',
+        'prePrompt:wait',
+        'prePrompt:done',
+      ])
+      expect(calls).not.toContain('prompt')
+      expect(calls).not.toContain('cancel')
+      const view4 = (await manager.list()).routines[0]!
+      expect(view4.activeRun).toBeNull()
+      expect(view4.lastRun?.id).toBe(run4.id)
+      expect(view4.lastRun?.status).toBe('cancelled')
+      expect(view4.lastRun?.error).toBeNull()
+    } finally {
+      await manager.shutdown()
+      sessions.shutdown()
+      await sessions.flush()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('agrees across client/host time zones and rejects past one-offs instead of accepting enabled=true, nextRunAt=null (#5979)', async () => {
+    const now = Date.parse('2026-12-15T08:59:00Z') // 16:59 in Asia/Shanghai
+    const expectedAt = Date.parse('2026-12-15T09:00:00Z')
+    const baseDraft = {
+      name: 'Remote check',
+      prompt: 'Read status',
+      agentId: 'pi' as const,
+      projectPath: '/isolated-project',
+      options: [],
+      scope: { level: 'read' as const, web: false },
+      timeLimitMinutes: 60 as const,
+      keptRunSessions: 100 as const,
+    }
+
+    const h = setup({
+      initialRoutines: [],
+      now,
+      timeZone: () => 'Asia/Shanghai',
+    })
+    await h.manager.load()
+    h.manager.start()
+
+    expect((await h.manager.list()).timeZone).toBe('Asia/Shanghai')
+
+    // 1. Timezone-less past one-off (09:00 Asia/Shanghai = 01:00 UTC < 08:59 UTC) must be rejected.
+    await expect(
+      h.manager.create({
+        ...baseDraft,
+        trigger: { kind: 'schedule', schedule: { kind: 'once', at: '2026-12-15T09:00' } },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect((await h.manager.list()).routines).toHaveLength(0)
+
+    // 2. Explicit client time zone ('UTC') matches client validation/preview and fires on the host.
+    const zonedOnce = { kind: 'once' as const, at: '2026-12-15T09:00', timeZone: 'UTC' }
+    expect(validateSchedule(zonedOnce, now, 'UTC')).toBeNull()
+    const clientPreview = nextRuns(zonedOnce, now, { count: 1, timeZone: 'UTC' })[0]!.at
+    expect(clientPreview).toBe(expectedAt)
+
+    const createdOnce = await h.manager.create({
+      ...baseDraft,
+      trigger: { kind: 'schedule', schedule: zonedOnce },
+    })
+    expect(createdOnce.enabled).toBe(true)
+    expect(createdOnce.nextRunAt).toBe(clientPreview)
+
+    // Advancing to the previewed instant fires the routine on the Asia/Shanghai host.
+    h.advance(expectedAt)
+    await settle()
+    expect(h.createdRuns).toHaveLength(1)
+    expect(h.createdRuns[0]?.routine.scheduledFor).toBe(expectedAt)
+
+    // Complete it so it disables, then verify re-enabling a past one-off is rejected while renaming works.
+    const sessionId = [...h.live][0]!
+    h.manager.hooks.turnStarted(sessionId)
+    h.manager.hooks.turnEnded(sessionId, ENDED)
+    await settle()
+    expect((await h.manager.list()).routines[0]?.enabled).toBe(false)
+
+    await expect(h.manager.update(createdOnce.id, { enabled: true })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(
+      h.manager.update(createdOnce.id, {
+        trigger: { kind: 'schedule', schedule: { kind: 'once', at: '2026-12-15T09:00' } },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    const renamed = await h.manager.update(createdOnce.id, { name: 'Completed remote check' })
+    expect(renamed.name).toBe('Completed remote check')
+    expect(renamed.enabled).toBe(false)
+
+    // 3. Repeat schedules with explicit timeZone agree between UTC client preview and Asia/Shanghai host.
+    const zonedWeekly = {
+      kind: 'weekly' as const,
+      days: [2],
+      time: '09:00',
+      timeZone: 'UTC',
+    }
+    const createdWeekly = await h.manager.create({
+      ...baseDraft,
+      name: 'Weekly UTC check',
+      trigger: { kind: 'schedule', schedule: zonedWeekly },
+    })
+    expect(createdWeekly.nextRunAt).toBe(
+      nextRuns(zonedWeekly, expectedAt, { count: 1, timeZone: 'UTC' })[0]!.at,
+    )
+
+    // 4. Legacy schedules without timeZone still evaluate in the host's own time zone.
+    const legacyOnce = await h.manager.create({
+      ...baseDraft,
+      name: 'Host-local check',
+      trigger: { kind: 'schedule', schedule: { kind: 'once', at: '2026-12-15T18:00' } },
+    })
+    expect(legacyOnce.nextRunAt).toBe(Date.parse('2026-12-15T10:00:00Z'))
   })
 })

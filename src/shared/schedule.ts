@@ -1,7 +1,7 @@
 // Schedules: when a routine runs, in local time, and the words the interface uses for them.
 
 import type { Locale } from './locale'
-import type { Schedule } from './routines'
+import { isTimeZone, type Schedule } from './routines'
 
 export const MINUTE = 60_000
 export const DAY = 24 * 60 * MINUTE
@@ -60,6 +60,37 @@ export function systemTimeZone(): string {
   } catch {
     return 'UTC'
   }
+}
+
+/** The IANA time zone a schedule's civil times belong to, falling back to `fallback` or the system zone. */
+export function scheduleTimeZone(schedule: Schedule, fallback?: string): string {
+  if (schedule.kind !== 'every' && schedule.timeZone !== undefined) return schedule.timeZone
+  return fallback ?? systemTimeZone()
+}
+
+/** Attaches an explicit IANA time zone to a civil-time schedule if it does not already carry one. */
+export function withScheduleTimeZone(schedule: Schedule, timeZone = systemTimeZone()): Schedule {
+  if (schedule.kind === 'every' || schedule.timeZone !== undefined) return schedule
+  return { ...schedule, timeZone }
+}
+
+/** Formats an instant as 'YYYY-MM-DD' in `timeZone`. */
+export function localDateString(at: number, timeZone = systemTimeZone()): string {
+  const local = localTimeOf(isTimeZone(timeZone) ? timeZone : systemTimeZone(), at)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${local.year}-${pad(local.month)}-${pad(local.day)}`
+}
+
+/** Resolves a one-off schedule to its scheduled epoch ms instant, or null if malformed. */
+export function resolveOnceAt(
+  schedule: Extract<Schedule, { kind: 'once' }>,
+  fallbackTimeZone?: string,
+): number | null {
+  const civil = onceCivil(schedule.at)
+  if (!civil) return null
+  const zone = scheduleTimeZone(schedule, fallbackTimeZone)
+  if (!isTimeZone(zone)) return null
+  return resolveCivil(zone, civil).at
 }
 
 interface Civil {
@@ -489,8 +520,9 @@ export function nextRuns(
 ): ScheduledRun[] {
   const count = options.count ?? 1
   const until = options.until ?? Number.POSITIVE_INFINITY
-  const timeZone = options.timeZone ?? systemTimeZone()
+  const timeZone = scheduleTimeZone(schedule, options.timeZone)
   if (count <= 0 || !Number.isFinite(after) || until <= after) return []
+  if (schedule.kind !== 'every' && !isTimeZone(timeZone)) return []
   switch (schedule.kind) {
     case 'once':
       return nextOnce(schedule.at, after, until, timeZone)
@@ -584,12 +616,14 @@ export function occurrencesBetween(
   timeZone = systemTimeZone(),
 ): Occurrences | null {
   if (!(until > after)) return null
+  const zone = scheduleTimeZone(schedule, timeZone)
+  if (schedule.kind !== 'every' && !isTimeZone(zone)) return null
   const floor = Math.max(after, until - HORIZON)
   switch (schedule.kind) {
     case 'once': {
       const civil = onceCivil(schedule.at)
       if (!civil) return null
-      const run = resolveCivil(timeZone, civil)
+      const run = resolveCivil(zone, civil)
       return run.at > after && run.at <= until ? { first: run, last: run, count: 1 } : null
     }
     case 'every': {
@@ -617,9 +651,9 @@ export function occurrencesBetween(
       }
     }
     case 'weekly':
-      return weeklyOccurrences(schedule, after, until, timeZone)
+      return weeklyOccurrences(schedule, after, until, zone)
     case 'cron':
-      return cronOccurrences(schedule.expression, after, until, timeZone)
+      return cronOccurrences(schedule.expression, after, until, zone)
   }
 }
 
@@ -640,6 +674,10 @@ export function validateSchedule(
   now = Date.now(),
   timeZone = systemTimeZone(),
 ): ScheduleProblem | null {
+  const zone = scheduleTimeZone(schedule, timeZone)
+  if (schedule.kind !== 'every' && !isTimeZone(zone)) {
+    return { reason: 'format', field: 'time', detail: 'use a valid time zone' }
+  }
   switch (schedule.kind) {
     case 'once': {
       const civil = onceCivil(schedule.at)
@@ -649,9 +687,9 @@ export function validateSchedule(
           ? { reason: 'format', field: 'time', detail: 'use HH:mm' }
           : { reason: 'format', field: 'date', detail: 'choose a date' }
       }
-      const run = resolveCivil(timeZone, civil)
+      const run = resolveCivil(zone, civil)
       if (run.at > now) return null
-      const today = localTimeOf(timeZone, now)
+      const today = localTimeOf(zone, now)
       const sameDay =
         today.year === civil.year && today.month === civil.month && today.day === civil.day
       return { reason: 'past', field: sameDay ? 'time' : 'date' }
@@ -673,7 +711,7 @@ export function validateSchedule(
       if (!Number.isFinite(schedule.from) || schedule.from < 0) {
         return { reason: 'format', field: 'every', detail: 'a start time' }
       }
-      const runs = nextRuns(schedule, now, { count: 1, until: now + HORIZON, timeZone })
+      const runs = nextRuns(schedule, now, { count: 1, until: now + HORIZON, timeZone: zone })
       return runs.length === 0 ? { reason: 'never', field: 'every' } : null
     }
     case 'weekly': {
@@ -694,7 +732,7 @@ export function validateSchedule(
     case 'cron': {
       const cron = parseCron(schedule.expression)
       if ('reason' in cron) return cron
-      const runs = nextRuns(schedule, now, { count: 200, until: now + HORIZON, timeZone })
+      const runs = nextRuns(schedule, now, { count: 200, until: now + HORIZON, timeZone: zone })
       if (runs.length === 0) return { reason: 'never', field: 'expression' }
       for (let index = 1; index < runs.length; index++) {
         if (runs[index]!.at - runs[index - 1]!.at < MIN_GAP) {

@@ -1374,7 +1374,32 @@ function routineTrigger(value: unknown): {
   if (!isRecord(value) || value.kind !== 'schedule' || !isSchedule(value.schedule)) {
     throw invalidParams('trigger must be a schedule')
   }
-  return { kind: 'schedule', schedule: value.schedule }
+  const s = value.schedule
+  let schedule: import('@shared/routines').Schedule
+  switch (s.kind) {
+    case 'once':
+      schedule = { kind: 'once', at: s.at, ...(s.timeZone ? { timeZone: s.timeZone } : {}) }
+      break
+    case 'every':
+      schedule = { kind: 'every', minutes: s.minutes, from: s.from }
+      break
+    case 'weekly':
+      schedule = {
+        kind: 'weekly',
+        days: [...s.days],
+        time: s.time,
+        ...(s.timeZone ? { timeZone: s.timeZone } : {}),
+      }
+      break
+    case 'cron':
+      schedule = {
+        kind: 'cron',
+        expression: s.expression,
+        ...(s.timeZone ? { timeZone: s.timeZone } : {}),
+      }
+      break
+  }
+  return { kind: 'schedule', schedule }
 }
 
 function routineScope(value: unknown): import('@shared/routines').PermissionScope {

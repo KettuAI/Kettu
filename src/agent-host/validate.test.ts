@@ -1776,6 +1776,72 @@ describe('routine requests', () => {
     })
     rejects(() => posix['routines.update']({ routineId, changes: { botId: 123 } }))
   })
+
+  it('validates optional schedule.timeZone on routine create and update (#5979)', () => {
+    const routineId = 'r-0123456789ab'
+    expect(
+      posix['routines.create']({
+        ...draft,
+        trigger: {
+          kind: 'schedule',
+          schedule: { kind: 'once', at: '2026-12-15T09:00', timeZone: 'UTC' },
+        },
+      }),
+    ).toMatchObject({
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-12-15T09:00', timeZone: 'UTC' },
+      },
+    })
+    expect(
+      posix['routines.update']({
+        routineId,
+        changes: {
+          trigger: {
+            kind: 'schedule',
+            schedule: { kind: 'cron', expression: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },
+          },
+        },
+      }),
+    ).toEqual({
+      routineId,
+      changes: {
+        trigger: {
+          kind: 'schedule',
+          schedule: { kind: 'cron', expression: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },
+        },
+      },
+    })
+    // Legacy schedules without timeZone remain accepted.
+    expect(
+      posix['routines.create']({
+        ...draft,
+        trigger: { kind: 'schedule', schedule: { kind: 'once', at: '2026-12-15T09:00' } },
+      }),
+    ).toMatchObject({
+      trigger: { kind: 'schedule', schedule: { kind: 'once', at: '2026-12-15T09:00' } },
+    })
+    rejects(() =>
+      posix['routines.create']({
+        ...draft,
+        trigger: {
+          kind: 'schedule',
+          schedule: { kind: 'once', at: '2026-12-15T09:00', timeZone: 'Invalid/Zone' },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['routines.update']({
+        routineId,
+        changes: {
+          trigger: {
+            kind: 'schedule',
+            schedule: { kind: 'every', minutes: 60, from: 0, timeZone: 'UTC' },
+          },
+        },
+      }),
+    )
+  })
 })
 
 describe('promptContent', () => {
