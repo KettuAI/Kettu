@@ -395,4 +395,69 @@ describe('Indexer streaming deferral and crash recovery', () => {
       db.close()
     }
   })
+
+  it('removes stale indexed rows when a position is overwritten by a non-searchable entry and checkpoints durable writes', () => {
+    const { threadFile, indexFile } = tempPaths()
+    let now = 30_000
+    const db = ThreadDb.open(
+      threadFile,
+      () => {},
+      () => now,
+    )
+    const index = SearchIndex.open(indexFile, () => {})
+    const indexer = new Indexer(db, index, indexFile, () => {})
+
+    try {
+      commitWrite(db, indexer, 's-sync', {
+        head,
+        entries: [
+          { pos: 0, entry: user('u0', 'Sync question') },
+          { pos: 1, entry: agent('a1', 'STALE_AGENT_PHANTOM', false) },
+        ],
+        checkpoint: true,
+      })
+      expect(
+        index.find(queryWords('STALE_AGENT_PHANTOM')).map((c) => [c.sessionId, c.pos]),
+      ).toEqual([['s-sync', 1]])
+
+      // Overwrite pos 1 with a non-searchable notice via cut + durable checkpoint.
+      now += 1_000
+      const notice: ThreadEntry = {
+        kind: 'notice',
+        id: 'n1',
+        severity: 'error',
+        title: 'OpenCode stopped',
+        cause: 'agent_stopped',
+      }
+      commitWrite(db, indexer, 's-sync', {
+        head,
+        cut: 1,
+        entries: [{ pos: 1, entry: notice }],
+        checkpoint: true,
+      })
+      expect(index.find(queryWords('STALE_AGENT_PHANTOM'))).toEqual([])
+      expect(index.mark('s-sync')).toBe(db.threadState('s-sync')!.updatedAt)
+
+      // Direct non-cut write placing a non-searchable entry at an already-indexed position must
+      // also drop any stale row in search-3.db so search never outpaces committed entries.
+      now += 1_000
+      commitWrite(db, indexer, 's-sync', {
+        head,
+        entries: [{ pos: 2, entry: agent('a2', 'OVERWRITTEN_BY_NOTICE', false) }],
+      })
+      expect(index.find(queryWords('OVERWRITTEN_BY_NOTICE'))).toHaveLength(1)
+      indexer.written(
+        's-sync',
+        {
+          head,
+          entries: [{ pos: 2, entry: { ...notice, id: 'n2' } }],
+        },
+        db.threadState('s-sync')!.updatedAt,
+      )
+      expect(index.find(queryWords('OVERWRITTEN_BY_NOTICE'))).toEqual([])
+    } finally {
+      indexer.stop()
+      db.close()
+    }
+  })
 })

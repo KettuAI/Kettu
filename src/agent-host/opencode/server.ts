@@ -50,6 +50,13 @@ export type StartServer = (context: HostedContext, signal?: AbortSignal) => Prom
 export class SseParser {
   private buffer = ''
 
+  private extract(block: string): string | null {
+    const data = block
+      .split('\n')
+      .flatMap((line) => (line.startsWith('data:') ? [line.slice(5).replace(/^ /, '')] : []))
+    return data.length > 0 ? data.join('\n') : null
+  }
+
   push(chunk: string): string[] {
     this.buffer += chunk.replace(/\r\n?/g, '\n')
     const events: string[] = []
@@ -58,11 +65,18 @@ export class SseParser {
       if (end < 0) return events
       const block = this.buffer.slice(0, end)
       this.buffer = this.buffer.slice(end + 2)
-      const data = block
-        .split('\n')
-        .flatMap((line) => (line.startsWith('data:') ? [line.slice(5).replace(/^ /, '')] : []))
-      if (data.length > 0) events.push(data.join('\n'))
+      const data = this.extract(block)
+      if (data !== null) events.push(data)
     }
+  }
+
+  /** Emits any remaining buffered event block when the stream closes without a trailing blank line. */
+  flush(): string[] {
+    if (this.buffer === '') return []
+    const tail = this.buffer
+    this.buffer = ''
+    const data = this.extract(tail)
+    return data !== null ? [data] : []
   }
 }
 
@@ -129,21 +143,29 @@ export function httpApi(url: string, password: string, fetcher: typeof fetch = f
         )
         timer.unref?.()
       }
+      const emit = (items: readonly string[]): void => {
+        for (const data of items) {
+          let event: ServerEvent
+          try {
+            event = JSON.parse(data) as ServerEvent
+          } catch {
+            continue
+          }
+          if (typeof event?.type === 'string') onEvent(event)
+        }
+      }
       try {
         watch()
         for (;;) {
           const { done, value } = await reader.read()
-          if (done) return
-          watch()
-          for (const data of parser.push(decoder.decode(value, { stream: true }))) {
-            let event: ServerEvent
-            try {
-              event = JSON.parse(data) as ServerEvent
-            } catch {
-              continue
-            }
-            if (typeof event?.type === 'string') onEvent(event)
+          if (done) {
+            const tail = decoder.decode()
+            if (tail) emit(parser.push(tail))
+            emit(parser.flush())
+            return
           }
+          watch()
+          emit(parser.push(decoder.decode(value, { stream: true })))
         }
       } finally {
         if (timer) clearTimeout(timer)

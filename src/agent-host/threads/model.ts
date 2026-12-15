@@ -296,6 +296,8 @@ export interface ThreadWrite {
   blobs?: StoredBlob[]
   /** Extra session blob hashes kept across a `replace` write (e.g. non-blocking inbox previews). */
   keepBlobs?: string[]
+  /** Requests a passive WAL checkpoint right after commit so main DB stays synced before search indexing. */
+  checkpoint?: boolean
 }
 
 export interface StoredBlob {

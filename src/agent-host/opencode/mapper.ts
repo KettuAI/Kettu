@@ -105,7 +105,7 @@ export function textEntryId(messageId: string, ordinal: number): string {
   return ordinal === 0 ? `m:${messageId}` : `m:${messageId}.${ordinal}`
 }
 
-function partMessageKey(messageId: string, ordinal: number): string {
+export function partMessageKey(messageId: string, ordinal: number): string {
   return ordinal === 0 ? messageId : `${messageId}.${ordinal}`
 }
 
