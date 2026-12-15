@@ -1,5 +1,6 @@
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -240,7 +241,7 @@ const POPOVER_COLLISION_AVOIDANCE = {
 } as const
 
 /** The prompt box: what shows on its top edge, the attachments, then the text and its popovers. */
-export function PromptBox({
+export const PromptBox = memo(function PromptBox({
   box,
   agentId,
   hostId,
@@ -296,8 +297,24 @@ export function PromptBox({
   const [mentionDismissed, setMentionDismissed] = useState<number | null>(null)
   // The `#` whose GitHub reference picker Esc or a click elsewhere closed.
   const [hashDismissed, setHashDismissed] = useState<number | null>(null)
-  // While an input method composes: whether a mention or `#` picker was open when it started.
+  // Track IME composition in a ref so ordinary words do not trigger two state updates; mirror
+  // into React state only while a mention or `#` trigger is active so picker visibility stays exact.
+  const composingRef = useRef<{ open: boolean } | null>(null)
   const [composition, setComposition] = useState<{ open: boolean } | null>(null)
+  useEffect(
+    () =>
+      source.subscribe(() => {
+        const active = composingRef.current
+        if (!active) return
+        if (
+          mentionAt(source.text, source.caret) !== null ||
+          hashRefAt(source.text, source.caret) !== null
+        ) {
+          setComposition((prev) => (prev === active ? prev : active))
+        }
+      }),
+    [source],
+  )
   const [popover, setPopover] = useState<PopoverView | null>(null)
   const [viewing, setViewing] = useState<TextDialogTarget | null>(null)
   const otherHost = useOtherHost(hostId)
@@ -333,33 +350,26 @@ export function PromptBox({
     [box.noProject, projectPath, projects],
   )
   const ownerPath = ownerProject?.path ?? null
-  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
-  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
-  const statusMap = useGitStore((s) => s.status)
-  const activeRepoRoot = useMemo(
-    () =>
-      !box.noProject && projectPath
-        ? resolveActiveRepository({
-            project: ownerProject,
-            summaries,
-            sessionFolder: projectPath,
-            selectedRepo,
-          })
-        : null,
-    [box.noProject, projectPath, ownerProject, summaries, selectedRepo],
-  )
-  const githubReposKey = useMemo(() => {
+  const githubReposKey = useGitStore((s) => {
     if (box.noProject || !projectPath) return ''
+    const summaries = ownerPath ? s.repositories[ownerPath] : undefined
+    const selectedRepo = ownerPath ? s.selectedRepo[ownerPath] : undefined
+    const activeRepoRoot = resolveActiveRepository({
+      project: ownerProject,
+      summaries,
+      sessionFolder: projectPath,
+      selectedRepo,
+    })
     const { repos, currentRepo } = collectProjectGitHubRepos({
       project: ownerProject,
       sessionFolder: projectPath,
       activeRepoRoot,
-      statusMap,
+      statusMap: s.status,
       summaries,
     })
     const cur = currentRepo ? `${currentRepo.owner}/${currentRepo.repo}` : ''
     return `${cur}\0${repos.map((r) => `${r.owner}/${r.repo}`).join(',')}`
-  }, [box.noProject, projectPath, ownerProject, activeRepoRoot, statusMap, summaries])
+  })
   const { githubRepos, currentGitHubRepo } = useMemo(() => {
     if (!githubReposKey) return { githubRepos: [], currentGitHubRepo: null }
     const sep = githubReposKey.indexOf('\0')
@@ -493,9 +503,9 @@ export function PromptBox({
     () => grantedSessions.rows.map((session) => ({ kind: 'project_session', session })),
     [grantedSessions.rows],
   )
-  const botsById = useBotsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => (shown && !fileBrowseMode ? s.byId : null))
   const botRows = useMemo<BotMentionRow[]>(() => {
-    if (!shown || !mention || fileBrowseMode) return []
+    if (!shown || !mention || fileBrowseMode || !botsById) return []
     const q = mention.query.trim().toLowerCase()
     const limit =
       q === '' && (delegateAgentRows.length > 0 || projectSessionRows.length > 0) ? 4 : 6
@@ -1067,7 +1077,7 @@ export function PromptBox({
         box.remoteFolderPickerOpen ||
         box.remoteFilePickerOpen ||
         viewing !== null,
-      composing: composition !== null,
+      composing: composingRef.current !== null,
       attachments: draftAttachments(draft),
       hidden: chips.hidden,
     })
@@ -1161,8 +1171,15 @@ export function PromptBox({
               box.onActivity?.()
             }}
             onBlur={blur}
-            onCompositionStart={() => setComposition({ open: mentionOpen || hashOpen })}
-            onCompositionEnd={() => setComposition(null)}
+            onCompositionStart={() => {
+              const next = { open: mentionOpen || hashOpen }
+              composingRef.current = next
+              if (mentionKey !== null || hashKey !== null) setComposition(next)
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = null
+              setComposition((prev) => (prev === null ? prev : null))
+            }}
           />
         </div>
       </div>
@@ -1613,7 +1630,7 @@ export function PromptBox({
       <TextDialog target={viewing} onClose={() => setViewing(null)} />
     </>
   )
-}
+})
 
 /**
  * A slash command's row: its name as the box draws it, what it does in the next column, and where

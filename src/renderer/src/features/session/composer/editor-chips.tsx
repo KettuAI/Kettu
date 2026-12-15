@@ -16,6 +16,7 @@ import {
   type ChangeSet,
   type Extension,
   type Line,
+  type Text,
   type TransactionSpec,
 } from '@codemirror/state'
 import {
@@ -39,8 +40,13 @@ import {
   findQuoteTokens,
   serializeComposerQuotes,
 } from './draft-quotes'
-import { fencedCodeLines, hashRefAt, isInsideCodeFence } from './github-picker'
-import { slashAt } from './slash'
+import {
+  fencedCodeLinesOfIterable,
+  hashRefAt,
+  isFenceDelimiterLine,
+  isInsideCodeFence,
+} from './github-picker'
+import { findSortedSkillTokens, slashAt, sortSkillNames } from './slash'
 
 export interface ChipHooks extends ChipContext {
   /** The pointer rests on a chip, or left the one it was on. */
@@ -61,8 +67,33 @@ export interface ChipHooks extends ChipContext {
   hostId?: string | null
 }
 
+const NO_FENCED_LINES: ReadonlySet<number> = new Set()
+
+function hasGitHubContext(hooks: ChipHooks | null): boolean {
+  return !!(hooks?.githubRepo || hooks?.githubRepos?.length)
+}
+
+function fencedCodeLinesOfDoc(doc: Text): Set<number> {
+  const iter = doc.iterLines()
+  return fencedCodeLinesOfIterable({
+    [Symbol.iterator]() {
+      return {
+        next() {
+          const step = iter.next()
+          return step.done ? { done: true, value: undefined } : { done: false, value: step.value }
+        },
+      }
+    },
+  })
+}
+
 export const chipHooks = Facet.define<ChipHooks, ChipHooks | null>({
-  combine: (values) => values.at(-1) ?? null,
+  combine: (values) => {
+    const hooks = values.at(-1) ?? null
+    if (!hooks) return null
+    if (hooks.sortedSkills || !hooks.skills || hooks.skills.length === 0) return hooks
+    return { ...hooks, sortedSkills: sortSkillNames(hooks.skills) }
+  },
 })
 
 class Plain extends RangeValue {}
@@ -152,15 +183,6 @@ function linksOnLine(lineText: string, hooks: ChipHooks | null, inCodeFence: boo
   return findLinks(lineText, githubRepo, githubRepos)
 }
 
-function isLineInCodeFence(
-  state: EditorState,
-  lineNumber: number,
-  hooks: ChipHooks | null,
-): boolean {
-  if (!hooks?.githubRepo && !hooks?.githubRepos?.length) return false
-  return fencedCodeLines(state.doc.toString()).has(lineNumber)
-}
-
 function hasIntactLinkChip(
   line: Line,
   chip: LinkChip,
@@ -174,14 +196,19 @@ function hasIntactLinkChip(
   )
 }
 
-function isLinkIntactAfterInsert(state: EditorState, chip: LinkChip, inserted: string): boolean {
+function isLinkIntactAfterInsert(
+  state: EditorState,
+  chip: LinkChip,
+  inserted: string,
+  fenced: ReadonlySet<number>,
+): boolean {
   const hooks = state.facet(chipHooks)
   const line = state.doc.lineAt(chip.from)
   if (chip.to > line.to) return false
   const relFrom = chip.from - line.from
   const relTo = chip.to - line.from
   const candidate = line.text.slice(0, relTo) + inserted + line.text.slice(relTo)
-  const inCodeFence = isLineInCodeFence(state, line.number, hooks)
+  const inCodeFence = fenced.has(line.number)
   return linksOnLine(candidate, hooks, inCodeFence).some(
     (link) => link.from === relFrom && link.to === relTo && link.url === chip.url,
   )
@@ -294,7 +321,7 @@ const linkBoundaryInputHandler = EditorView.inputHandler.of((view, from, to, tex
     (entry): entry is LinkChip => entry.kind === 'link' && entry.to === from,
   )
   if (!chip) return false
-  if (isLinkIntactAfterInsert(view.state, chip, text)) return false
+  if (isLinkIntactAfterInsert(view.state, chip, text, plugin.fenced)) return false
   const separated = ` ${text}`
   view.dispatch({
     changes: { from, to, insert: separated },
@@ -436,6 +463,7 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
       : {
           commands: [],
           ...(hooks.skills ? { skills: hooks.skills } : {}),
+          ...(hooks.sortedSkills ? { sortedSkills: hooks.sortedSkills } : {}),
           resolve: hooks.resolve,
           ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
           ...(hooks.resolveSession ? { resolveSession: hooks.resolveSession } : {}),
@@ -448,43 +476,103 @@ function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] 
 }
 
 /** Every chip in the text, typed ones included, in order. */
-function findAll(state: EditorState): Chip[] {
+function findAll(state: EditorState, fenced: ReadonlySet<number>): Chip[] {
   const hooks = state.facet(chipHooks)
   if (!hooks) return []
-  const hasGitHub = !!(hooks.githubRepo || hooks.githubRepos?.length)
-  const fenced = hasGitHub ? fencedCodeLines(state.doc.toString()) : null
   const chips: Chip[] = []
   for (let n = 1; n <= state.doc.lines; n++) {
-    chips.push(...chipsOfLine(state.doc.line(n), hooks, fenced?.has(n) ?? false))
+    chips.push(...chipsOfLine(state.doc.line(n), hooks, fenced.has(n)))
   }
   return chips
 }
 
-/** The chips after an edit: those on lines it left alone moved with the text, the rest found again. */
-function refind(found: readonly Chip[], update: ViewUpdate): Chip[] {
+interface RefindResult {
+  chips: Chip[]
+  fenced: ReadonlySet<number>
+}
+
+/**
+ * The chips after an edit: those on lines it left alone moved with the text, the rest found again.
+ * Falls back to `findAll` only when an edited old or new line is a fence delimiter that can change
+ * fence parity; otherwise maintains the cached fenced line set incrementally without `doc.toString()`.
+ */
+function refind(
+  found: readonly Chip[],
+  prevFenced: ReadonlySet<number>,
+  update: ViewUpdate,
+): RefindResult {
   const hooks = update.state.facet(chipHooks)
-  if (!hooks) return []
-  const { doc } = update.state
-  if (hooks.githubRepo || hooks.githubRepos?.length) {
-    const text = doc.toString()
-    const beforeText = update.startState.doc.toString()
-    if (
-      text.includes('```') ||
-      text.includes('~~~') ||
-      beforeText.includes('```') ||
-      beforeText.includes('~~~')
-    ) {
-      return findAll(update.state)
-    }
-  }
+  if (!hooks) return { chips: [], fenced: NO_FENCED_LINES }
+  const oldDoc = update.startState.doc
+  const doc = update.state.doc
+  const trackFences = hasGitHubContext(hooks)
   const touched: { from: number; to: number }[] = []
-  update.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
-    const from = doc.lineAt(fromB).from
-    const to = doc.lineAt(toB).to
+  const changedLineSpans: {
+    oldStart: number
+    oldEnd: number
+    newStart: number
+    newEnd: number
+  }[] = []
+  let fenceTouched = false
+
+  update.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    const newStartLine = doc.lineAt(fromB)
+    const newEndLine = doc.lineAt(toB)
     const last = touched.at(-1)
-    if (last && from <= last.to + 1) last.to = Math.max(last.to, to)
-    else touched.push({ from, to })
+    if (last && newStartLine.from <= last.to + 1) last.to = Math.max(last.to, newEndLine.to)
+    else touched.push({ from: newStartLine.from, to: newEndLine.to })
+
+    if (!trackFences || fenceTouched) return
+    const oldStartLine = oldDoc.lineAt(fromA)
+    const oldEndLine = oldDoc.lineAt(toA)
+    for (let n = oldStartLine.number; n <= oldEndLine.number; n++) {
+      if (isFenceDelimiterLine(oldDoc.line(n).text)) {
+        fenceTouched = true
+        return
+      }
+    }
+    for (let n = newStartLine.number; n <= newEndLine.number; n++) {
+      if (isFenceDelimiterLine(doc.line(n).text)) {
+        fenceTouched = true
+        return
+      }
+    }
+    changedLineSpans.push({
+      oldStart: oldStartLine.number,
+      oldEnd: oldEndLine.number,
+      newStart: newStartLine.number,
+      newEnd: newEndLine.number,
+    })
   })
+
+  if (trackFences && fenceTouched) {
+    const nextFenced = fencedCodeLinesOfDoc(doc)
+    return { chips: findAll(update.state, nextFenced), fenced: nextFenced }
+  }
+
+  let nextFenced: ReadonlySet<number> = trackFences ? prevFenced : NO_FENCED_LINES
+  if (trackFences && prevFenced.size > 0 && oldDoc.lines !== doc.lines) {
+    // No fence delimiter was touched, so untouched lines keep their fence status at mapped line
+    // numbers and every line created inside a changed span inherits that span's entry fence status.
+    const remapped = new Set<number>()
+    for (const oldLineNumber of prevFenced) {
+      if (
+        changedLineSpans.some(
+          (span) => oldLineNumber >= span.oldStart && oldLineNumber <= span.oldEnd,
+        )
+      ) {
+        continue
+      }
+      const mappedPos = update.changes.mapPos(oldDoc.line(oldLineNumber).from, 1)
+      remapped.add(doc.lineAt(mappedPos).number)
+    }
+    for (const span of changedLineSpans) {
+      if (!prevFenced.has(span.oldStart)) continue
+      for (let n = span.newStart; n <= span.newEnd; n++) remapped.add(n)
+    }
+    nextFenced = remapped
+  }
+
   const hit = (pos: number) => touched.some((range) => pos >= range.from && pos <= range.to)
   const chips: Chip[] = []
   for (const chip of found) {
@@ -496,11 +584,11 @@ function refind(found: readonly Chip[], update: ViewUpdate): Chip[] {
   for (const range of touched) {
     for (let pos = range.from; pos <= range.to;) {
       const line = doc.lineAt(pos)
-      chips.push(...chipsOfLine(line, hooks))
+      chips.push(...chipsOfLine(line, hooks, nextFenced.has(line.number)))
       pos = line.to + 1
     }
   }
-  return chips.sort((a, b) => a.from - b.from)
+  return { chips: chips.sort((a, b) => a.from - b.from), fenced: nextFenced }
 }
 
 /** The draft attachments the chips stand for, by key. */
@@ -594,7 +682,11 @@ function slashTypingAt(view: EditorView, head: number): { from: number; to: numb
   const found = slashAt(line.text, rel)
   if (!found) return null
   const hooks = view.state.facet(chipHooks)
-  if (hooks?.skills && hooks.skills.length > 0) {
+  if (hooks?.sortedSkills && hooks.sortedSkills.length > 0) {
+    for (const token of findSortedSkillTokens(line.text, hooks.sortedSkills)) {
+      if (token.from === found.start && rel > token.to) return null
+    }
+  } else if (hooks?.skills && hooks.skills.length > 0) {
     for (const token of findSkillTokens(line.text, hooks.skills)) {
       if (token.from === found.start && rel > token.to) return null
     }
@@ -647,6 +739,7 @@ interface PinnedLink {
 
 const chipPlugin = ViewPlugin.fromClass(
   class {
+    fenced: ReadonlySet<number>
     found: Chip[]
     drawn: Drawn
     keys: ReadonlySet<string> = new Set()
@@ -655,7 +748,10 @@ const chipPlugin = ViewPlugin.fromClass(
     pinnedTimer: ReturnType<typeof setTimeout> | null = null
     hovered: HTMLElement | null = null
     constructor(readonly view: EditorView) {
-      this.found = findAll(view.state)
+      this.fenced = hasGitHubContext(view.state.facet(chipHooks))
+        ? fencedCodeLinesOfDoc(view.state.doc)
+        : NO_FENCED_LINES
+      this.found = findAll(view.state, this.fenced)
       this.drawn = draw(view, this.found, null)
       this.report(view.state)
     }
@@ -686,7 +782,7 @@ const chipPlugin = ViewPlugin.fromClass(
       const line = doc.lineAt(chip.from)
       if (chip.to > line.to) return
       const hooks = state.facet(chipHooks)
-      const inCodeFence = isLineInCodeFence(state, line.number, hooks)
+      const inCodeFence = this.fenced.has(line.number)
       const intact = hasIntactLinkChip(line, chip, hooks, inCodeFence)
       if (!intact && chip.to < line.to && !/\s/.test(doc.sliceString(chip.to, chip.to + 1))) {
         this.view.dispatch({
@@ -770,10 +866,19 @@ const chipPlugin = ViewPlugin.fromClass(
         hooks?.resolveQuote !== before?.resolveQuote ||
         hooks?.resolveSession !== before?.resolveSession ||
         hooks?.githubRepo?.owner !== before?.githubRepo?.owner ||
-        hooks?.githubRepo?.repo !== before?.githubRepo?.repo
+        hooks?.githubRepo?.repo !== before?.githubRepo?.repo ||
+        hooks?.githubRepos !== before?.githubRepos
       const deleted = update.docChanged ? wholeChipsDeleted(update, this.found) : null
-      if (rescan) this.found = findAll(update.state)
-      else if (update.docChanged) this.found = refind(this.found, update)
+      if (rescan) {
+        this.fenced = hasGitHubContext(hooks)
+          ? fencedCodeLinesOfDoc(update.state.doc)
+          : NO_FENCED_LINES
+        this.found = findAll(update.state, this.fenced)
+      } else if (update.docChanged) {
+        const next = refind(this.found, this.fenced, update)
+        this.fenced = next.fenced
+        this.found = next.chips
+      }
       if (this.pinned) {
         const pinned = this.pinned.chip
         const kept = this.found.filter((chip) => chip.to <= pinned.from || chip.from >= pinned.to)

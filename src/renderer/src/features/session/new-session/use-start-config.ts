@@ -53,26 +53,28 @@ export function useStartConfig(
   )
 }
 
+const EMPTY_START_MODELS: ReadonlyMap<AgentId, ConfigOption | undefined> = new Map()
+
 /** The model each of the agents on the host named starts a new session with, as the options say. */
 export function useStartModels(
   hostId: string | null,
   agentIds: readonly AgentId[],
 ): ReadonlyMap<AgentId, ConfigOption | undefined> {
-  const entries = useAgentOptionsStore((s) => optionsOn(s, hostId))
-  const allPicks = useAgentOptionsStore((s) => s.picks)
-  const prepared = useAgentOptionsStore((s) => s.prepared)
-  return useMemo(
-    () =>
-      new Map(
-        agentIds.map((id) => {
-          const config = resolveStartConfig(
-            entries[id],
-            picksOf({ picks: allPicks }, hostId, id),
-            preparedFor({ prepared }, hostId, id)?.summary?.prepared,
-          )
-          return [id, config?.find((o) => o.category === 'model' && isSelect(o))]
-        }),
-      ),
-    [entries, allPicks, prepared, hostId, agentIds],
-  )
+  const active = agentIds.length > 0
+  const entries = useAgentOptionsStore((s) => (active ? optionsOn(s, hostId) : null))
+  const allPicks = useAgentOptionsStore((s) => (active ? s.picks : null))
+  const prepared = useAgentOptionsStore((s) => (active ? s.prepared : null))
+  return useMemo(() => {
+    if (!active || !entries || !allPicks || !prepared) return EMPTY_START_MODELS
+    return new Map(
+      agentIds.map((id) => {
+        const config = resolveStartConfig(
+          entries[id],
+          picksOf({ picks: allPicks }, hostId, id),
+          preparedFor({ prepared }, hostId, id)?.summary?.prepared,
+        )
+        return [id, config?.find((o) => o.category === 'model' && isSelect(o))]
+      }),
+    )
+  }, [active, entries, allPicks, prepared, hostId, agentIds])
 }

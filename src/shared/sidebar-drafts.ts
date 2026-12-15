@@ -189,6 +189,9 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
   const key = (sessionId: string) => `${prefix}${sessionId}`
 
   const memory = new Map<string, TDraft>()
+  // Tracks drafts with unpersisted edits or failed/oversized writes so clean flushed drafts can
+  // stay cached in `memory` without blocking cross-window storage synchronization.
+  const dirty = new Set<string>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
   const safeStorage = (): DraftKeyValueStorage | null => {
@@ -243,11 +246,16 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
     const timer = timers.get(sessionId)
     if (timer) clearTimeout(timer)
     timers.delete(sessionId)
+    if (!dirty.has(sessionId)) return
     const draft = memory.get(sessionId)
-    if (draft === undefined) return
+    if (draft === undefined) {
+      dirty.delete(sessionId)
+      return
+    }
     if (options.isEmptyForPersistence(draft)) {
       removeStored(key(sessionId))
       memory.delete(sessionId)
+      dirty.delete(sessionId)
       tracker.setDrafted(sessionId, false)
       return
     }
@@ -262,7 +270,9 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
       const storage = safeStorage()
       if (storage) {
         storage.setItem(key(sessionId), value)
-        memory.delete(sessionId)
+        // Keep the flushed draft in memory so the next keystroke avoids re-reading and parsing storage.
+        memory.set(sessionId, persisted)
+        dirty.delete(sessionId)
       }
     } catch (error) {
       options.onWarn?.(`Could not save the draft for ${sessionId}; keeping it in memory`, error)
@@ -272,6 +282,7 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
 
   const write = (sessionId: string, draft: TDraft): void => {
     memory.set(sessionId, draft)
+    dirty.add(sessionId)
     tracker.setDrafted(sessionId, hasDraftContent(draft))
     const timer = timers.get(sessionId)
     if (timer) clearTimeout(timer)
@@ -286,20 +297,31 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
     if (timer) clearTimeout(timer)
     timers.delete(sessionId)
     memory.delete(sessionId)
+    dirty.delete(sessionId)
     removeStored(key(sessionId))
     tracker.setDrafted(sessionId, false)
   }
 
   const handleStorageChange = (eventKey: string | null, newValue: string | null): void => {
     if (eventKey === null) {
+      for (const sessionId of [...memory.keys()]) {
+        if (!dirty.has(sessionId)) memory.delete(sessionId)
+      }
       tracker.rehydrate()
       return
     }
     if (!eventKey.startsWith(prefix)) return
     const sessionId = eventKey.slice(prefix.length)
-    if (!isTrackableSessionDraftId(sessionId) || memory.has(sessionId)) return
-    const drafted = newValue !== null && hasDraftContent(options.parse(newValue))
-    tracker.setDrafted(sessionId, drafted)
+    if (dirty.has(sessionId)) return
+    if (newValue === null) {
+      memory.delete(sessionId)
+      if (isTrackableSessionDraftId(sessionId)) tracker.setDrafted(sessionId, false)
+      return
+    }
+    const parsed = options.parse(newValue)
+    memory.set(sessionId, parsed)
+    if (!isTrackableSessionDraftId(sessionId)) return
+    tracker.setDrafted(sessionId, hasDraftContent(parsed))
   }
 
   return {

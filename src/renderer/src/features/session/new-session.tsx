@@ -1,11 +1,13 @@
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
 import {
@@ -87,13 +89,12 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { newestLimits } from '@renderer/lib/plan-readings'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
-import { draftAttachments } from '@renderer/stores/attachments'
+import { draftAttachments, selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import {
   agentKey,
   optionsLoaded,
@@ -103,13 +104,7 @@ import {
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
 import { hasUsableBoundProvider, useAgentProviderConfig } from '@renderer/stores/agent-providers'
-import {
-  agentName,
-  agentsOn,
-  usableAgents,
-  useAgentsStore,
-  usePlanReadings,
-} from '@renderer/stores/agents'
+import { agentName, agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { loadProjectRepositories, receiveGitStatus, useGitStore } from '@renderer/stores/git'
 import {
   isProjectRepository,
@@ -153,9 +148,13 @@ import { useFileDrop } from './attachments/use-file-drop'
 import {
   formatAttachedArtifactsPrompt,
   keepHostArtifactAttachments,
+  useDraftArtifactAttachments,
 } from './composer/artifact-attachments'
 import { attachmentContent, attachmentsBlock } from './composer/attachments'
-import { formatBrowserAnnotationsPrompt } from './composer/browser-annotations'
+import {
+  formatBrowserAnnotationsPrompt,
+  useDraftBrowserAnnotations,
+} from './composer/browser-annotations'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './composer/chips'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
@@ -172,9 +171,11 @@ import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { usePromptStash } from './composer/use-prompt-stash'
+import { useAgentNewestLimits } from './composer/use-agent-plan-limits'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
-import { useBoxText, usePromptBox } from './composer/use-prompt-box'
+import { useBoxText, usePromptBox, type BoxText } from './composer/use-prompt-box'
+import { useStableCallback } from './composer/use-stable-callback'
 import {
   buildHostTargetChange,
   buildProjectTargetChange,
@@ -256,6 +257,86 @@ import { StatusGlint, TurnDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 
+function draftHoldsMessage(key: string): boolean {
+  const live = draftAttachments(key)
+  return hasMessage(
+    readDraft(key),
+    live.length > 0 ? live : readDraftAttachments(key),
+    readDraftArtifacts(key),
+    readDraftBrowserAnnotations(key),
+  )
+}
+
+/**
+ * Bridges live `BoxText` updates from `DraftComposer` to sibling/child `holdsMessage` consumers
+ * (`StartList`, `StarLine`) in the same synchronous commit without re-rendering `NewSessionView`.
+ */
+class DraftTextBridge {
+  private draftKey: string | null = null
+  private source: BoxText | null = null
+  private detach: (() => void) | null = null
+  private readonly listeners = new Set<() => void>()
+
+  attach(draftKey: string | null, source: BoxText | null): void {
+    if (this.draftKey === draftKey && this.source === source) return
+    this.detach?.()
+    this.detach = null
+    this.draftKey = draftKey
+    this.source = source
+    if (source) {
+      this.detach = source.subscribe(() => this.emit())
+    }
+    this.emit()
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  liveText(draftKey: string): string | null {
+    return this.draftKey === draftKey && this.source ? this.source.text : null
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) listener()
+  }
+}
+
+function useDraftHoldsMessage(bridge: DraftTextBridge, draftKey: string): boolean {
+  const attachments = useAttachmentsStore(selectDraft(draftKey))
+  const artifacts = useDraftArtifactAttachments(draftKey)
+  const browserAnnotations = useDraftBrowserAnnotations(draftKey)
+  const read = () => {
+    const live = bridge.liveText(draftKey)
+    if (live === null) return draftHoldsMessage(draftKey)
+    return hasMessage(live, attachments, artifacts, browserAnnotations)
+  }
+  return useSyncExternalStore(bridge.subscribe, read, read)
+}
+
+const StartListSlot = memo(function StartListSlot({
+  bridge,
+  draftKey,
+}: {
+  bridge: DraftTextBridge
+  draftKey: string
+}) {
+  const hidden = useDraftHoldsMessage(bridge, draftKey)
+  return <StartList hidden={hidden} />
+})
+
+const StarLineSlot = memo(function StarLineSlot({
+  bridge,
+  draftKey,
+}: {
+  bridge: DraftTextBridge
+  draftKey: string
+}) {
+  const hidden = useDraftHoldsMessage(bridge, draftKey)
+  return <StarLine hidden={hidden} />
+})
+
 /**
  * The New session screen, on affectUI's start screen: a greeting, then the Chat Composer with the
  * permission mode, model and Send over the text and the project, the agent and the branch on its
@@ -306,28 +387,7 @@ export function NewSessionView({
     hostId,
     parentId,
   })
-  const draftHoldsMessage = (key: string) => {
-    const live = draftAttachments(key)
-    return hasMessage(
-      readDraft(key),
-      live.length > 0 ? live : readDraftAttachments(key),
-      readDraftArtifacts(key),
-      readDraftBrowserAnnotations(key),
-    )
-  }
-  // From the kept draft, so a draft left on an earlier visit hides Pick up from the start.
-  const [holdsMessageState, setHoldsMessageState] = useState<{ key: string; holds: boolean }>(
-    () => ({
-      key: draftKey,
-      holds: draftHoldsMessage(draftKey),
-    }),
-  )
-  const holdsMessage =
-    holdsMessageState.key === draftKey ? holdsMessageState.holds : draftHoldsMessage(draftKey)
-  const handleInput = useCallback(
-    (holds: boolean) => setHoldsMessageState({ key: draftKey, holds }),
-    [draftKey],
-  )
+  const [draftBridge] = useState(() => new DraftTextBridge())
 
   const drop = useFileDrop(draftKey, false)
   const cornered = usePane()?.cornered
@@ -378,13 +438,13 @@ export function NewSessionView({
             folder={folder}
             noProject={noProject}
             parent={parent}
-            onInput={handleInput}
+            draftBridge={draftBridge}
           >
-            {!inWorkflowMode && <StartList hidden={holdsMessage} />}
+            {!inWorkflowMode && <StartListSlot bridge={draftBridge} draftKey={draftKey} />}
           </DraftComposer>
         </section>
       </ColumnScroller>
-      {!parent && !inWorkflowMode && <StarLine hidden={holdsMessage} />}
+      {!parent && !inWorkflowMode && <StarLineSlot bridge={draftBridge} draftKey={draftKey} />}
       <DropOverlay shown={drop.over} starting={false} agentName="" />
     </div>
   )
@@ -441,7 +501,7 @@ function DraftComposer({
   folder,
   noProject,
   parent,
-  onInput,
+  draftBridge,
   children,
 }: {
   draftKey: string
@@ -454,8 +514,8 @@ function DraftComposer({
   folder: string | null
   noProject: boolean
   parent: SessionSummary | undefined
-  /** Told on each change whether the draft holds what Send takes. */
-  onInput: (holdsMessage: boolean) => void
+  /** Shared live text bridge so Pick up / StarLine hide in the same commit without re-rendering NewSessionView. */
+  draftBridge: DraftTextBridge
   children?: ReactNode
 }) {
   const { t } = useTranslation('session')
@@ -469,8 +529,7 @@ function DraftComposer({
     setProjectErrorState(message ? { key: draftKey, message } : null)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const status = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
-  const readings = usePlanReadings()
-  const limits = status ? newestLimits(readings, status) : undefined
+  const limits = useAgentNewestLimits(hostId, agentId)
   // Resolve the initial agent from the target host's own defaultAgent setting, safely falling back
   // to the host's first startable agent when its default is unavailable (or its sole agent when unset).
   const hostDefault = useHostDefaultAgent(hostId)
@@ -502,7 +561,6 @@ function DraftComposer({
     (s) => hostId === null && s.loaded && usableAgents(s.order, s.byId).length === 0,
   )
   const guide = useGuideStatuses()
-  const now = useNow()
   const name = agentId ? agentName(agentId, hostId) : null
   // A sub-session of a session started with No project shares its parent's scratch folder.
   const inScratch = noProject || !!parent?.scratch
@@ -785,12 +843,18 @@ function DraftComposer({
       effort: effortVal ? String(effortVal) : null,
     }
   }, [agentId, model, effort])
-  // A used-up window of another model does not hold the picked one back.
-  const tightest =
-    !displayProvider && !agentOfficialDisabled && limits
-      ? tightestLimit(limitsForModel(limits, model), now)
-      : null
-  const reached = tightest?.state === 'reached' ? tightest : null
+  // A used-up window of another model does not hold the picked one back. Select only the reached
+  // limit index and formatted reset time from the 30 s clock so idle DraftComposer never re-renders.
+  const reachedLimitKey = useClock((now) => {
+    if (displayProvider || agentOfficialDisabled || !limits || limits.length === 0) return ''
+    const tightest = tightestLimit(limitsForModel(limits, model), now)
+    if (tightest?.state !== 'reached' || !tightest.resetsAt) return ''
+    return `${limits.indexOf(tightest)}:${resetTime(tightest.resetsAt, now)}`
+  })
+  const reachedSep = reachedLimitKey.indexOf(':')
+  const reached =
+    reachedSep > 0 && limits ? (limits[Number(reachedLimitKey.slice(0, reachedSep))] ?? null) : null
+  const reachedResetTime = reachedSep > 0 ? reachedLimitKey.slice(reachedSep + 1) : ''
   // An agent that must sign in first opens no session until it has, which is known once this
   // computer's agents are read after launch.
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
@@ -868,7 +932,11 @@ function DraftComposer({
     if (!isPhoneWindow()) editor.current?.focus()
   }, [editor])
 
-  useEffect(() => onInput(holdsMessage), [holdsMessage, onInput])
+  // Attach after `usePromptBox`'s draft-switch effect so `box.source` already holds `draftKey`'s text.
+  useEffect(() => {
+    draftBridge.attach(draftKey, box.source)
+    return () => draftBridge.attach(null, null)
+  }, [draftBridge, draftKey, box.source])
 
   // 选中工作流后，按用户当前所选模型（及单步 Pin 覆盖）直接启动任务，关闭前台自动选模型。
   const startTask = async (
@@ -1375,6 +1443,20 @@ function DraftComposer({
     if (targetAgentId !== agentId) choose(targetAgentId)
   }
 
+  const stableKeyDown = useStableCallback(onKeyDown)
+  const stableChooseRole = useStableCallback(chooseRole)
+  const stablePick = useStableCallback(pick)
+  const stablePickModel = useStableCallback(handlePickModel)
+  const stableSelectProvider = useStableCallback(handleSelectProvider)
+  const stableModelMenuOpenChange = useStableCallback((open: boolean) => {
+    if (!open) return
+    void loadKettuRoles(hostId)
+    refreshOnMenu(
+      hostId,
+      railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
+    )
+  })
+
   return (
     <>
       {noAgent && guide && <AgentGuide statuses={guide} />}
@@ -1411,7 +1493,7 @@ function DraftComposer({
                       reached.extraUsage
                         ? 'prompt.placeholder.limitExtraUsage'
                         : 'prompt.placeholder.limitReached',
-                      { limit: limitPhrase(reached), time: resetTime(reached.resetsAt) },
+                      { limit: limitPhrase(reached), time: reachedResetTime },
                     )
                   : workflowMode
                     ? selection === null
@@ -1425,7 +1507,7 @@ function DraftComposer({
               }
               label={name ? t('newSession.messageAgent', { agent: name }) : t('newSession.message')}
               size={COMPOSER_EDITOR_SIZE}
-              onKeyDown={onKeyDown}
+              onKeyDown={stableKeyDown}
             />
           }
           onFieldFocus={box.focus}
@@ -1448,20 +1530,13 @@ function DraftComposer({
                 readingCurrent={config === null && readingOptions}
                 roles={workflowMode ? undefined : roles}
                 activeRoleRef={role?.ref ?? null}
-                onChooseRole={chooseRole}
+                onChooseRole={stableChooseRole}
                 activeProvider={displayProvider}
                 hasTurns={false}
-                onChangeOption={pick}
-                onPickModel={handlePickModel}
-                onPickProvider={handleSelectProvider}
-                onOpenChange={(open) => {
-                  if (!open) return
-                  void loadKettuRoles(hostId)
-                  refreshOnMenu(
-                    hostId,
-                    railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
-                  )
-                }}
+                onChangeOption={stablePick}
+                onPickModel={stablePickModel}
+                onPickProvider={stableSelectProvider}
+                onOpenChange={stableModelMenuOpenChange}
               />
             )
           }

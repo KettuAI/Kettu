@@ -7,7 +7,7 @@ import {
   workspaceEntriesInFolder,
   type MentionBrowseFolder,
 } from '@shared/mention-menu'
-import type { ThreadState } from '@shared/thread'
+import type { ThreadEntry, ThreadState } from '@shared/thread'
 import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
 import { loadFiles, useFilesStore, watchFiles, type ProjectFiles } from '@renderer/stores/files'
@@ -42,22 +42,77 @@ const NO_ROWS: MentionRow[] = []
 /** Higher cap when browsing a directory directly so larger folders stay browsable without truncation. */
 const BROWSE_MENTION_LIMIT = 200
 
-const usedCache = new WeakMap<
-  ThreadState,
-  { projectPath: string; known: ReadonlySet<string>; used: string[] }
->()
+interface UsedFilesCacheEntry {
+  orderLength: number
+  lastSettledId: string | null
+  lastSettledEntry: ThreadEntry | undefined
+  projectPath: string
+  known: ReadonlySet<string>
+  used: string[]
+}
 
-/** The used files, worked out again only when this session's thread changes. */
+const MAX_USED_CACHE = 32
+const usedCache = new Map<string, UsedFilesCacheEntry>()
+
+function isSettledEntry(entry: ThreadEntry | undefined): boolean {
+  if (!entry) return false
+  if (entry.kind === 'agent' || entry.kind === 'thought') return !entry.streaming
+  if (entry.kind === 'tool') return entry.status !== 'pending' && entry.status !== 'in_progress'
+  return true
+}
+
+function settledCursor(thread: ThreadState): {
+  orderLength: number
+  lastSettledId: string | null
+  lastSettledEntry: ThreadEntry | undefined
+} {
+  for (let i = thread.order.length - 1; i >= 0; i--) {
+    const id = thread.order[i]!
+    const entry = thread.byId[id]
+    if (isSettledEntry(entry)) {
+      return { orderLength: thread.order.length, lastSettledId: id, lastSettledEntry: entry }
+    }
+  }
+  return { orderLength: thread.order.length, lastSettledId: null, lastSettledEntry: undefined }
+}
+
+/**
+ * The used files, cached by `(order.length, last settled entry)` per session so streaming text
+ * chunks that only replace the `ThreadState` wrapper never rescan the whole thread.
+ */
 function usedIn(
+  sessionId: string,
   thread: ThreadState | null | undefined,
   projectPath: string,
   known: ReadonlySet<string>,
 ): string[] {
   if (!thread) return NO_PATHS
-  const hit = usedCache.get(thread)
-  if (hit && hit.projectPath === projectPath && hit.known === known) return hit.used
+  const { orderLength, lastSettledId, lastSettledEntry } = settledCursor(thread)
+  const hit = usedCache.get(sessionId)
+  if (
+    hit &&
+    hit.orderLength === orderLength &&
+    hit.lastSettledId === lastSettledId &&
+    hit.lastSettledEntry === lastSettledEntry &&
+    hit.projectPath === projectPath &&
+    hit.known === known
+  ) {
+    return hit.used
+  }
   const used = usedFiles(thread, projectPath, known)
-  usedCache.set(thread, { projectPath, known, used })
+  usedCache.delete(sessionId)
+  usedCache.set(sessionId, {
+    orderLength,
+    lastSettledId,
+    lastSettledEntry,
+    projectPath,
+    known,
+    used,
+  })
+  if (usedCache.size > MAX_USED_CACHE) {
+    const oldest = usedCache.keys().next().value
+    if (oldest !== undefined) usedCache.delete(oldest)
+  }
   return used
 }
 
@@ -139,22 +194,28 @@ export function useMentionList(
   const used = useThreadsStore(
     useShallow((s) =>
       !multiRoot && typed === '' && files && projectPath
-        ? usedIn(s.replicas[sessionId]?.state, projectPath, files.known)
+        ? usedIn(sessionId, s.replicas[sessionId]?.state, projectPath, files.known)
         : NO_PATHS,
     ),
   )
-  const threadState = useThreadsStore((s) =>
-    multiRoot && typed === '' ? s.replicas[sessionId]?.state : undefined,
+  const multiUsedCursor = useThreadsStore(
+    useShallow((s) => {
+      if (!multiRoot || typed !== '') return null
+      const state = s.replicas[sessionId]?.state
+      return state ? settledCursor(state) : null
+    }),
   )
 
   const multiUsedRows = useMemo(() => {
-    if (!multiRoot || typed !== '' || !byProject || !threadState) return NO_ROWS
+    if (!multiRoot || typed !== '' || !byProject || !multiUsedCursor) return NO_ROWS
+    const threadState = useThreadsStore.getState().replicas[sessionId]?.state
+    if (!threadState) return NO_ROWS
     const sources = roots.flatMap((root) => {
       const entry = byProject[root.path]
       return entry ? [{ rootPath: root.path, rootLabel: root.label, known: entry.known }] : []
     })
     return usedMultiRootFiles(threadState, sources)
-  }, [multiRoot, typed, byProject, threadState, roots])
+  }, [multiRoot, typed, byProject, multiUsedCursor, roots, sessionId])
 
   const matched = useMemo(() => {
     if (!typed) return NO_ROWS

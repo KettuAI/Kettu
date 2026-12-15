@@ -271,9 +271,9 @@ export function ComposerEditor({
   /** 文本区最小高度、内边距与行高（支持 CSS 长度或无单位行高比例）。 */
   size: { minHeight: string; padding: string; lineHeight?: string }
   popover: PopoverAria | null
-  /** Typing changed the text; setText does not call it. */
-  onChange: (text: string) => void
-  /** Typing or the pointer moved the caret, or null while a range is selected. */
+  /** Typing changed the text and caret together; setText does not call it. */
+  onChange: (text: string, caret: number | null) => void
+  /** The pointer or navigation moved the caret without changing text, or null while a range is selected. */
   onCaret: (caret: number | null) => void
   /** True when the key was handled, which keeps it from the editor. */
   onKeyDown: (event: KeyboardEvent) => boolean
@@ -302,6 +302,16 @@ export function ComposerEditor({
     popover,
     chipContext,
   })
+  // Tracks the last values applied to each compartment so mount-time effects skip redundant transactions.
+  const applied = useRef<{
+    placeholder: string
+    suggestion: string | null
+    disabled: boolean
+    chipContext: ChipHooks
+    label: string
+    listId: string | undefined
+    activeId: string | undefined
+  } | null>(null)
   const changed = useEffectEvent(onChange)
   const moved = useEffectEvent(onCaret)
   const keyDown = useEffectEvent(onKeyDown)
@@ -387,8 +397,10 @@ export function ComposerEditor({
           parts.chips.of(chipHooks.of(first.chipContext)),
           EditorView.updateListener.of((update) => {
             if (update.transactions.some((tr) => tr.annotation(fromBox))) return
-            if (update.docChanged) changed(update.state.doc.toString())
-            if (update.docChanged || update.selectionSet) {
+            if (update.docChanged) {
+              const main = update.state.selection.main
+              changed(update.state.doc.toString(), main.empty ? main.head : null)
+            } else if (update.selectionSet) {
               const main = update.state.selection.main
               moved(main.empty ? main.head : null)
             }
@@ -397,27 +409,58 @@ export function ComposerEditor({
       }),
     })
     view.current = editor
+    applied.current = {
+      placeholder: first.placeholder,
+      suggestion: first.suggestion,
+      disabled: first.disabled,
+      chipContext: first.chipContext,
+      label: first.label,
+      listId: first.popover?.listId,
+      activeId: first.popover?.activeId,
+    }
     return () => {
       editor.destroy()
       view.current = null
+      applied.current = null
     }
   }, [parts])
 
   // Reconfigure before paint so clearing the editor on send never flashes the previous suggestion.
   useLayoutEffect(() => {
+    const prev = applied.current
+    if (prev && prev.placeholder === placeholder && prev.suggestion === suggestion) return
+    if (prev) {
+      prev.placeholder = placeholder
+      prev.suggestion = suggestion
+    }
     view.current?.dispatch({
       effects: parts.placeholder.reconfigure(emptyBox(placeholder, suggestion)),
     })
   }, [parts, placeholder, suggestion])
   useEffect(() => {
+    const prev = applied.current
+    if (prev && prev.disabled === disabled) return
+    if (prev) prev.disabled = disabled
     view.current?.dispatch({ effects: parts.editable.reconfigure(editability(disabled)) })
   }, [parts, disabled])
   useEffect(() => {
+    const prev = applied.current
+    if (prev && prev.chipContext === chipContext) return
+    if (prev) prev.chipContext = chipContext
     view.current?.dispatch({ effects: parts.chips.reconfigure(chipHooks.of(chipContext)) })
   }, [parts, chipContext])
   const listId = popover?.listId
   const activeId = popover?.activeId
   useEffect(() => {
+    const prev = applied.current
+    if (prev && prev.label === label && prev.listId === listId && prev.activeId === activeId) {
+      return
+    }
+    if (prev) {
+      prev.label = label
+      prev.listId = listId
+      prev.activeId = activeId
+    }
     const aria = listId ? { listId, activeId } : null
     view.current?.dispatch({ effects: parts.attributes.reconfigure(attributes(label, aria)) })
   }, [parts, label, listId, activeId])

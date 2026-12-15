@@ -10,6 +10,7 @@ import {
   useSettingsStore,
 } from '@renderer/stores/settings'
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -138,7 +139,8 @@ import {
 import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { formatShortcut } from '@renderer/lib/platform'
-import { useNow } from '@renderer/lib/use-now'
+import { useClock } from '@renderer/lib/use-now'
+import { usePlanReadingsWhen } from '@renderer/features/session/composer/use-agent-plan-limits'
 import { cn } from '@renderer/lib/utils'
 import {
   agentKey,
@@ -155,7 +157,7 @@ import {
   useHostModelProviders,
   useRecentMenuModels,
 } from '@renderer/stores/agent-providers'
-import { agentName as lookupAgentName, usePlanReadings } from '@renderer/stores/agents'
+import { agentName as lookupAgentName } from '@renderer/stores/agents'
 import {
   isPageHidden,
   isWindowBlurred,
@@ -349,7 +351,12 @@ function overlayConfig(
   return base.map((opt) => (opt.id in overrides ? { ...opt, value: overrides[opt.id]! } : opt))
 }
 
-export function AgentModelPicker({
+const EMPTY_AGENT_IDS: readonly AgentId[] = []
+const EMPTY_TAGS: ReadonlyMap<AgentId, AgentTag | null> = new Map()
+// Matches ModelPicker's 240 ms close transition so rail dots and badges stay steady while fading out.
+const POPUP_CLOSE_SETTLE_MS = 260
+
+export const AgentModelPicker = memo(function AgentModelPicker({
   hostId,
   agentId,
   agents,
@@ -394,6 +401,22 @@ export function AgentModelPicker({
 
   const [innerOpen, setInnerOpen] = useState(false)
   const isOpen = controlledOpen ?? innerOpen
+  const [settlingClose, setSettlingClose] = useState(false)
+  const [wasOpenForSettling, setWasOpenForSettling] = useState(isOpen)
+  if (wasOpenForSettling !== isOpen) {
+    setWasOpenForSettling(isOpen)
+    if (isOpen) {
+      if (settlingClose) setSettlingClose(false)
+    } else if (!prefersReducedMotion()) {
+      setSettlingClose(true)
+    }
+  }
+  useEffect(() => {
+    if (!settlingClose) return
+    const timer = window.setTimeout(() => setSettlingClose(false), POPUP_CLOSE_SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [settlingClose])
+  const popupActive = isOpen || settlingClose
   const defaultViewedSlot = useCallback((): RailSlot => {
     if (activeAgentId && agents.some((a) => a.id === activeAgentId)) return activeAgentId
     const firstStartable = agents.find(canStart)
@@ -543,35 +566,46 @@ export function AgentModelPicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, hostId])
 
-  // Tags & limits for rail alert dots, tooltips, and head badges.
-  const now = useNow()
+  // Tags & limits for rail alert dots, tooltips, and head badges (only needed while popup is visible).
+  const now = useClock((t) => (popupActive ? t : 0))
   const limitView = useLimitView()
-  const readings = usePlanReadings()
-  const agentIds = useMemo(() => agents.map((a) => a.id), [agents])
-  const startModels = useStartModels(hostId, agentIds)
-  const tags = useMemo(
-    () =>
-      new Map(
-        agents.map((status) => {
-          const cfg = hostProviderConfigs[status.id]
-          const officialDisabled =
-            supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
-          const hasBoundProvider = hasUsableBoundProvider(status.harnessId, cfg, hostProviders)
-          return [
-            status.id,
-            agentTag(status, {
-              now,
-              view: limitView,
-              limits: newestLimits(readings, status),
-              model: startModels.get(status.id),
-              officialDisabled,
-              hasBoundProvider,
-            }),
-          ]
-        }),
-      ),
-    [agents, now, limitView, readings, startModels, hostProviderConfigs, hostProviders],
+  const readings = usePlanReadingsWhen(popupActive)
+  const agentIds = useMemo(
+    () => (popupActive ? agents.map((a) => a.id) : EMPTY_AGENT_IDS),
+    [popupActive, agents],
   )
+  const startModels = useStartModels(hostId, agentIds)
+  const tags = useMemo<ReadonlyMap<AgentId, AgentTag | null>>(() => {
+    if (!popupActive) return EMPTY_TAGS
+    return new Map(
+      agents.map((status) => {
+        const cfg = hostProviderConfigs[status.id]
+        const officialDisabled =
+          supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
+        const hasBoundProvider = hasUsableBoundProvider(status.harnessId, cfg, hostProviders)
+        return [
+          status.id,
+          agentTag(status, {
+            now,
+            view: limitView,
+            limits: newestLimits(readings, status),
+            model: startModels.get(status.id),
+            officialDisabled,
+            hasBoundProvider,
+          }),
+        ]
+      }),
+    )
+  }, [
+    popupActive,
+    agents,
+    now,
+    limitView,
+    readings,
+    startModels,
+    hostProviderConfigs,
+    hostProviders,
+  ])
   const shownTag = shownId ? (tags.get(shownId) ?? null) : null
 
   const nameOf = useCallback(
@@ -2252,7 +2286,7 @@ export function AgentModelPicker({
       </div>
     </AgentMarkHost.Provider>
   )
-}
+})
 
 /** Where a model row comes from, as the card head tells it: plan and account, or provider and balance. */
 interface RowSource {
