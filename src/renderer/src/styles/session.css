@@ -996,6 +996,39 @@
 .ui-tcc-group[data-open] > .ui-tcc-group__top > .ui-tcc__trail {
   display: none;
 }
+/* Ordered 1-4-up inline thumbnail gallery surfaced beneath collapsed image-generation tool steps. */
+.ks-gen-gallery-wrap {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 600px;
+  margin-top: var(--space-2);
+  margin-bottom: calc(6px * var(--spacing-scale));
+}
+.ks-gen-gallery {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}
+.ks-gen-gallery[data-count='1'] {
+  display: flex;
+  align-items: flex-start;
+}
+.ks-gen-gallery[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 440px;
+}
+.ks-gen-gallery[data-count='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ks-gen-gallery[data-count='4'] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@container (max-width: 420px) {
+  .ks-gen-gallery[data-count='3'],
+  .ks-gen-gallery[data-count='4'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .ks-tool-note {
   color: var(--thread-muted);
 }

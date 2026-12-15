@@ -9,6 +9,7 @@ import {
 import type { Item } from '@shared/thread-items'
 import { isArtifactWrite } from './entries/artifact-writes'
 import { isQuietSwarmTool } from './entries/agy-tools'
+import { isCompletedImageGenerationTool } from './entries/row-pictures'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
@@ -246,8 +247,12 @@ function changedFiles(toolIds: string[], byId: Record<string, ThreadEntry>): num
  * scrolls back through items not rendered yet.
  */
 export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undefined): number {
-  if (item.type === 'run') return 28
-  if (item.type === 'turn_steps') return 32
+  if (item.type === 'run' || item.type === 'turn_steps') {
+    const base = item.type === 'run' ? 28 : 32
+    const hasGeneratedImages =
+      byId !== undefined && item.ids.some((id) => isCompletedImageGenerationTool(byId[id]))
+    return hasGeneratedImages ? base + 172 : base
+  }
   if (item.type === 'group' || item.type === 'status') return 24
   if (item.type === 'reply') {
     const files = byId ? changedFiles(item.toolIds, byId) : 0

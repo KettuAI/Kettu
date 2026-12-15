@@ -16733,6 +16733,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   min-height: 0;
 }
 .kettu-agent-picker .ui-mdpc__pop[data-rail] > .ui-mdpc__card {
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -17336,6 +17337,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 .kettu-agent-picker .ui-mdpc__settings {
   margin-top: 2px;
   padding-top: 2px;
+  border-top: var(--hairline) solid var(--ui-mdpc-line);
 }
 .kettu-agent-picker .ui-mdpc__effort--own {
   gap: var(--space-1) calc(10px * var(--spacing-scale));

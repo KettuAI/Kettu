@@ -661,6 +661,8 @@ function Home({
   const frame = template === undefined ? null : slugFrame(template)
   const invalid = !!branch && branchProblem(branch) !== null
 
+  const localOptionLabel = localBranch || t('worktree.local')
+
   return (
     <>
       <SegmentedControl<Where>
@@ -672,7 +674,11 @@ function Home({
         options={[
           {
             value: 'local',
-            label: localBranch || t('worktree.local'),
+            label: (
+              <span className="block min-w-0 truncate" title={localOptionLabel}>
+                {localOptionLabel}
+              </span>
+            ),
             icon: <Glyph icon={localIcon} size={15} />,
           },
           {
