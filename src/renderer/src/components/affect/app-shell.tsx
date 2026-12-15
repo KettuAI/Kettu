@@ -68,6 +68,7 @@ import {
   applySubmenuLayout,
   deepActiveElement,
   eventTargetsContainer,
+  resolvePopoverAnchor,
 } from "../../lib/affect-popover";
 import { useBackLayer } from "@renderer/stores/back-layers";
 import { ThemeRegionBackground } from "@renderer/components/theme-region-background";
@@ -1635,6 +1636,9 @@ export function Popover({
     window.addEventListener("scroll", onScroll, true);
     shadowRoot?.addEventListener("scroll", onScroll, true);
     el.addEventListener("animationend", onAnimationEnd);
+    const anchor = resolvePopoverAnchor(el);
+    const ro = typeof ResizeObserver !== "undefined" && anchor ? new ResizeObserver(schedule) : null;
+    if (anchor) ro?.observe(anchor);
     const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(schedule) : null;
     mo?.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-open", "hidden"] });
 
@@ -1644,6 +1648,7 @@ export function Popover({
       window.removeEventListener("scroll", onScroll, true);
       shadowRoot?.removeEventListener("scroll", onScroll, true);
       el.removeEventListener("animationend", onAnimationEnd);
+      ro?.disconnect();
       mo?.disconnect();
     };
   }, [open, side, align]);
@@ -3205,8 +3210,8 @@ export const css = /* css */ `
 .ui-as-user-menu { display: flex; align-items: center; gap: 2px; }
 .ui-as-user-action { flex: none; }
 .ui-as-user-menu > .ui-as-user { flex: 1; min-width: 0; }
-.ui-as-user-menu .ui-as-menu { width: 100%; }
-.ui-as-user-menu .ui-as-user-pop { width: 100%; min-width: 260px; }
+.ui-as-user-menu .ui-as-popover.ui-as-menu { width: var(--as-popover-anchor-w, 100%); }
+.ui-as-user-menu .ui-as-user-pop { width: var(--as-popover-anchor-w, 100%); min-width: min(260px, var(--as-popover-max-w, calc(100vw - 16px))); }
 /* The account menu's head: picture, name and email */
 .ui-as-account { display: flex; align-items: center; gap: 10px; padding: 8px 10px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
 .ui-as-account img, .ui-as-account .ui-as-user__initials { flex: none; width: 30px; height: 30px; border-radius: 50%; font-size: 11px; }
@@ -3747,7 +3752,7 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 .ui-as-popover[data-side="top"] { top: auto; bottom: calc(100% + 6px); transform-origin: bottom left; animation-name: ui-as-popover-up; }
 .ui-as-popover[data-side="top"][data-align="end"] { transform-origin: bottom right; }
 .ui-as-popover[data-side="right"] { top: auto; bottom: 0; left: calc(100% + 12px); transform-origin: bottom left; }
-:where(.ui-as-popover[popover]) { inset: auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; color: inherit; max-width: none; }
+:where(.ui-as-popover[popover]) { inset: auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; color: inherit; max-width: var(--as-popover-max-w, calc(100vw - 16px)); }
 .ui-as-popover[popover]:popover-open { position: fixed; }
 .ui-as-popover[data-overflow]:not(:has(> .ui-as-menu__list, .ui-pmc)) { overflow-y: auto; overscroll-behavior: contain; }
 /* ProfileMenu scrolls its own card when constrained so its flyout side submenu (.ui-pmc__side) stays unclipped */
