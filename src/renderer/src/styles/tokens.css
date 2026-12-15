@@ -944,12 +944,12 @@
   --agent-ink: #171717;
   --agent-flag: #141416;
   --agent-flag-ink: #ffffff;
-  /* The light along a surface an agent uses: fox, amber, rose and a soft orange, turning. Dark
-     adds the light to the page under it. */
+  /* The light along a surface an agent uses: luminance-balanced fox, honey amber, coral rose and
+     warm tangerine, turning smoothly. Dark adds the light to the surface under it. */
   --control-light-1: #ff5a1f;
-  --control-light-2: #ffad33;
-  --control-light-3: #ff4d79;
-  --control-light-4: #ff8a4c;
+  --control-light-2: #f59220;
+  --control-light-3: #ff527d;
+  --control-light-4: #ff7c3e;
   --control-light-blend: normal;
   --control-light-glow: 0.62;
   --control-light-core: 0.42;
@@ -1593,9 +1593,9 @@
     --agent-flag: #f4f4f5;
     --agent-flag-ink: #141416;
     --control-light-1: #ff6a2b;
-    --control-light-2: #ffc24d;
+    --control-light-2: #ffb340;
     --control-light-3: #ff6b93;
-    --control-light-4: #ff9a5c;
+    --control-light-4: #ff8f52;
     --control-light-blend: plus-lighter;
     --control-light-glow: 0.82;
     --control-light-core: 0.62;
@@ -2236,9 +2236,9 @@
   --agent-flag: #f4f4f5;
   --agent-flag-ink: #141416;
   --control-light-1: #ff6a2b;
-  --control-light-2: #ffc24d;
+  --control-light-2: #ffb340;
   --control-light-3: #ff6b93;
-  --control-light-4: #ff9a5c;
+  --control-light-4: #ff8f52;
   --control-light-blend: plus-lighter;
   --control-light-glow: 0.82;
   --control-light-core: 0.62;
