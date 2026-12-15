@@ -46,7 +46,7 @@ import { logText } from '../localized-error'
 import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries } from './branches'
 import { createCoalescer, type Coalescer } from './coalesce'
 import { readCommitContext } from './commit-context'
-import { readPullRequestContext } from './pull-request-context'
+import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
 import { readChanges, readCommitDetails, readFileDiff, readIncoming } from './details'
 import {
   normalizeBranchGraphOptions,
@@ -2299,12 +2299,16 @@ export function createGitService(
       return readCommitContext(exec, status.repo.root, files, status.head.oid === null)
     },
 
-    async pullRequestContext(projectPath, base) {
+    async pullRequestContext(projectPath, base, options) {
       const state = projectFor(projectPath)
       const status = await knownStatus(state)
       if (!status.repo || status.head.oid === null) throw new Error(t('git.notRepository'))
-      const baseRef =
-        base === status.defaultBranch && status.base !== null ? status.base.name : base
+      const baseRef = await resolvePullRequestBaseRef(exec, status.repo.root, {
+        base,
+        defaultBranch: status.defaultBranch,
+        remoteBase: status.base?.name ?? null,
+        ...options,
+      })
       return readPullRequestContext(exec, status.repo.root, {
         branch: status.head.branch ?? status.head.oid.slice(0, 7),
         base,

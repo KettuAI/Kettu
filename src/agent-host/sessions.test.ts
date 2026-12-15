@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -33,6 +34,9 @@ import {
   type SessionTarget,
 } from './connection'
 import { Diagnostics } from './diagnostics'
+import { createExec } from './git/exec'
+import { createGitService } from './git/service'
+import { agentInboxFile, AgentInboxStore } from './inbox/store'
 import type { HostedContext } from './driver'
 import { OpenCodeFolders } from './opencode/folders'
 import type { RunningServer } from './opencode/server'
@@ -128,7 +132,10 @@ function manager(
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
     botWorkSuperseded?: SessionManagerDeps['botWorkSuperseded']
     botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
+    botMainReportedWorkSessions?: SessionManagerDeps['botMainReportedWorkSessions']
     botPaused?: SessionManagerDeps['botPaused']
+    agentInbox?: SessionManagerDeps['agentInbox']
+    git?: SessionManagerDeps['git']
     updateAutoResumeConcurrency?: SessionManagerDeps['updateAutoResumeConcurrency']
     commands?: SessionManagerDeps['commands']
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
@@ -186,7 +193,8 @@ function manager(
     threads: (extra.threads ?? null) as ThreadStore | null,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: extra.diagnostics ?? new Diagnostics(),
-    git: () => null,
+    git: extra.git ?? (() => null),
+    ...(extra.agentInbox ? { agentInbox: extra.agentInbox } : {}),
     events: new Proxy(extra.events ?? {}, {
       get: (target, prop) => Reflect.get(target, prop) ?? (() => {}),
     }) as SessionEvents,
@@ -205,6 +213,9 @@ function manager(
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
     ...(extra.botWorkSuperseded ? { botWorkSuperseded: extra.botWorkSuperseded } : {}),
     ...(extra.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
+    ...(extra.botMainReportedWorkSessions
+      ? { botMainReportedWorkSessions: extra.botMainReportedWorkSessions }
+      : {}),
     ...(extra.botPaused ? { botPaused: extra.botPaused } : {}),
     ...(extra.updateAutoResumeConcurrency !== undefined
       ? { updateAutoResumeConcurrency: extra.updateAutoResumeConcurrency }
@@ -33666,6 +33677,519 @@ describe('multi-compaction forkCut and empty-answer request_user_input reconcili
     expect(sessions.summary(unrelated.id).archivedAt).toBeNull()
 
     finishBusy()
+    await sessions.shutdown()
+  })
+})
+
+describe('Bot host inbox suppression, local worktree diff, and inter-session wake (#6062, #6052, #6051)', () => {
+  it('suppresses bot_work auto inbox items by default, respects botWorkNotifications, and resolves residual cards on archive and bot_main continuation (#6062)', async () => {
+    const repo = path.join(dir, 'repo-inbox-6062')
+    const workspace = path.join(dir, 'bot-space-6062')
+    await mkdir(repo, { recursive: true })
+    await mkdir(workspace, { recursive: true })
+
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    await inbox.load()
+
+    const targets = new Map<string, SessionTarget>()
+    let acpSeq = 0
+    const connection = {
+      isClosed: false,
+      register: (acpId: string, target: SessionTarget) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({
+        sessionId: `acp-6062-${++acpSeq}`,
+        config: [],
+      }),
+      setConfigOption: async () => [],
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async (acpId: string, content: { type: string; text?: string }[]) => {
+        const text = content.find((c) => c.type === 'text')?.text ?? ''
+        if (text.includes('FAIL_TURN')) {
+          throw new Error('simulated turn failure')
+        }
+        const target = targets.get(acpId)
+        const now = Date.now()
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'plan',
+                id: `plan-${acpId}-${now}`,
+                items: [
+                  { content: 'Step 1', priority: 'medium', status: 'completed' },
+                  { content: 'Step 2', priority: 'medium', status: 'completed' },
+                ],
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: `agent-${acpId}-${now}`,
+                markdown: 'Completed substantive work.',
+                attachments: [],
+                streaming: false,
+                at: now,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const hostSettings: Record<string, unknown> = { botWorkNotifications: false }
+    let reportedWorkIds: string[] = []
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: hostSettings,
+        botMainReportedWorkSessions: (sid) => (sid === mainId ? reportedWorkIds : []),
+        agentInbox: {
+          hasTurnItem: (sid, turnId, kinds) => inbox.hasTurnItem(sid, turnId, kinds),
+          add: (input) => {
+            inbox.add(input)
+          },
+          blobHashesForSession: (sid) => inbox.blobHashesForSession(sid),
+          resolveOpenForSessions: (sessionIds, opts) => {
+            inbox.resolveOpenForSessions(sessionIds, opts)
+          },
+          removeForSessions: (sessionIds) => {
+            inbox.removeForSessions(sessionIds)
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const { sessionId: mainId } = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-inbox',
+        name: 'Inbox Bot',
+        handle: 'inboxbot',
+        agentId: 'codex',
+        model: null,
+        effort: null,
+      } as never,
+      workspaceDir: workspace,
+      workspaceScoped: false,
+      title: 'Main chat',
+    })
+
+    // 1. Default botWorkNotifications=false: bot_work end_turn & failure emit zero auto inbox items.
+    const { sessionId: silentWorkOk } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Do silent work',
+      title: 'Silent work ok',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-ok' },
+    })
+    await vi.waitFor(() => expect(sessions.summary(silentWorkOk).status).toBe('ready'))
+
+    const { sessionId: silentWorkFail } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'FAIL_TURN',
+      title: 'Silent work fail',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-fail' },
+    })
+    await vi.waitFor(() => expect(sessions.summary(silentWorkFail).lastTurn?.reason).toBe('failed'))
+    expect(inbox.list({ status: 'open' })).toEqual([])
+
+    // 2. bot_main still emits auto turn-end inbox cards normally.
+    await sessions.queue(mainId, [{ type: 'text', text: 'Run main turn' }])
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === mainId && item.kind === 'report'),
+      ).toBe(true),
+    )
+
+    // 3. Opt-in botWorkNotifications=true: bot_work emits auto report and failed cards.
+    hostSettings.botWorkNotifications = true
+    const { sessionId: optedInOk } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Opt-in work',
+      title: 'Opted-in ok',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-ok' },
+    })
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === optedInOk && item.kind === 'report'),
+      ).toBe(true),
+    )
+
+    const { sessionId: optedInFail } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'FAIL_TURN',
+      title: 'Opted-in fail',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-fail' },
+    })
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === optedInFail && item.kind === 'failed'),
+      ).toBe(true),
+    )
+
+    // Add an explicit hand_off card on optedInOk to ensure continuation only resolves auto report/failed cards.
+    const explicitDecision = inbox.add({
+      sessionId: optedInOk,
+      kind: 'hand_off',
+      title: 'Need approval',
+      taskTitle: 'Opted-in ok',
+      options: [{ id: 'yes', title: 'Yes' }],
+    })
+
+    // 4. Archiving a bot_work session resolves its residual open inbox cards.
+    await sessions.archive(optedInFail)
+    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === optedInFail)).toEqual(
+      [],
+    )
+
+    // 5. Automated report waking bot_main must NOT clear opted-in bot_work auto cards before the user responds.
+    reportedWorkIds = [optedInOk]
+    await sessions.queue(
+      mainId,
+      [{ type: 'text', text: '[Bot work report]' }],
+      undefined,
+      undefined,
+      undefined,
+      {
+        kettu: true,
+        from: {
+          sessionId: optedInOk,
+          title: 'Opted-in ok',
+          ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
+        },
+      },
+    )
+    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
+    expect(
+      inbox
+        .list({ status: 'open' })
+        .some((item) => item.sessionId === optedInOk && item.kind === 'report'),
+    ).toBe(true)
+
+    // 6. When the user opens a new turn in bot_main, residual auto report/failed cards on reported bot_work sessions resolve,
+    // while explicit decision cards stay open.
+    await sessions.queue(mainId, [{ type: 'text', text: 'Thanks, next question' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
+    const remainingForWork = inbox
+      .list({ status: 'open' })
+      .filter((item) => item.sessionId === optedInOk)
+    expect(remainingForWork.map((item) => item.id)).toEqual([explicitDecision.id])
+
+    await sessions.shutdown()
+  })
+
+  it('botWorkChange reports only the worktree commit diff when local main is ahead of origin/main (#6052)', async () => {
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test Author',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test Author',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      GIT_CONFIG_NOSYSTEM: '1',
+      LC_ALL: 'C',
+    }
+    const runGit = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim()
+
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-bot-work-change-')))
+    const bare = path.join(root, 'remote.git')
+    const local = path.join(root, 'local')
+    const wtPath = path.join(root, 'wt')
+    const runner = createExec(() => gitEnv)
+    const gitService = createGitService({ env: gitEnv, log: () => {} }, { exec: runner.exec })
+    try {
+      runGit(root, 'init', '--bare', '-q', '-b', 'main', bare)
+      runGit(root, 'init', '-q', '-b', 'main', local)
+      runGit(local, 'remote', 'add', 'origin', bare)
+
+      await writeFile(path.join(local, 'README.md'), 'init\n')
+      runGit(local, 'add', '.')
+      runGit(local, 'commit', '-q', '-m', 'Initial')
+      runGit(local, 'push', '-q', '-u', 'origin', 'main')
+      runGit(local, 'remote', 'set-head', 'origin', 'main')
+
+      // Local main moves ahead of origin/main with large unpushed commits.
+      await writeFile(path.join(local, 'local-main-1.txt'), '1\n2\n3\n4\n5\n')
+      await writeFile(path.join(local, 'local-main-2.txt'), 'a\nb\nc\nd\n')
+      runGit(local, 'add', '.')
+      runGit(local, 'commit', '-q', '-m', 'Unpushed local main work')
+      const baseOid = runGit(local, 'rev-parse', 'refs/heads/main')
+
+      // Worktree branched from local main with 1 tiny file.
+      runGit(local, 'worktree', 'add', '-q', '-b', 'bot/tiny-fix', wtPath, baseOid)
+      await writeFile(path.join(wtPath, 'fix.txt'), 'hello\nworld\n')
+      runGit(wtPath, 'add', '.')
+      runGit(wtPath, 'commit', '-q', '-m', 'Tiny fix')
+
+      // Even after local main receives another unrelated commit, botWorkChange must count only fix.txt.
+      await writeFile(path.join(local, 'later-main.txt'), 'later\n')
+      runGit(local, 'add', '.')
+      runGit(local, 'commit', '-q', '-m', 'Later local main commit')
+
+      const file = sessionsFile(dir, log)
+      const workId = 'bot-work-6052'
+      await file.save({
+        version: 1,
+        sessions: [
+          {
+            id: workId,
+            agentId: 'codex',
+            acpSessionId: 'acp-6052',
+            projectPath: local,
+            worktree: {
+              path: wtPath,
+              branch: 'bot/tiny-fix',
+              base: 'main',
+              baseOid,
+            },
+            title: 'Tiny fix',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'bot_work',
+            bot: { botId: 'bot-1', role: 'work', homeHostId: null, requestId: 'req-1' },
+            description: null,
+            branch: 'bot/tiny-fix',
+          },
+        ],
+      })
+      await file.flush()
+
+      const { sessions } = manager({}, { git: () => gitService })
+      await sessions.load()
+
+      const change = await sessions.botWorkChange(workId)
+      expect(change).toEqual({
+        base: 'main',
+        files: 1,
+        added: 2,
+        removed: 0,
+        uncommitted: 0,
+      })
+
+      // Default pullRequestContext still compares against remote origin/main.
+      const prCtx = await gitService.pullRequestContext(wtPath, 'main')
+      expect(prCtx.files.map((f) => f.path).sort()).toEqual([
+        'fix.txt',
+        'local-main-1.txt',
+        'local-main-2.txt',
+      ])
+    } finally {
+      await gitService.dispose()
+      runner.killAll()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('drainInterSessionSync and drainQueue do not emit transient ready+workPending=false before running (#6051)', async () => {
+    const repo = path.join(dir, 'repo-wake-6051')
+    await mkdir(repo, { recursive: true })
+
+    let releaseSecondTurn: () => void = () => {}
+    let promptCount = 0
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-wake-6051', config: [] }),
+      setConfigOption: async () => [],
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async () => {
+        promptCount++
+        if (promptCount === 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecondTurn = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const snapshots: Array<{ status: string; workPending: boolean }> = []
+    let watchSessionId: string | null = null
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: { startedSessions: { reports: null } },
+        events: {
+          summary: (summary, portIds) => {
+            if (!portIds && watchSessionId && summary.id === watchSessionId) {
+              snapshots.push({
+                status: summary.status,
+                workPending: summary.workPending === true,
+              })
+            }
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const { sessionId: workId } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Turn 1',
+      title: 'Parent bot work',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-wake', role: 'work', homeHostId: null, requestId: 'req-wake' },
+    })
+    await vi.waitFor(() => expect(sessions.summary(workId).status).toBe('ready'))
+
+    // Watch all broadcast summary updates emitted during inter-session report delivery & wake.
+    watchSessionId = workId
+    snapshots.length = 0
+    await sessions.deliverBotReport(workId, '[Bot work report — child finished]', {
+      sessionId: 'child-work-1',
+      title: 'Child job',
+      ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
+    })
+
+    // Wait until the woken turn has entered running (past the 25ms inter-session coalescing timer).
+    await vi.waitFor(() => {
+      expect(snapshots.some((s) => s.status === 'running')).toBe(true)
+    })
+
+    const firstRunningIdx = snapshots.findIndex((s) => s.status === 'running')
+    expect(firstRunningIdx).toBeGreaterThanOrEqual(0)
+    const beforeRunning = snapshots.slice(0, firstRunningIdx)
+    // No transient { status: 'ready', workPending: false } snapshot may fire before running!
+    expect(beforeRunning.filter((s) => s.status === 'ready' && !s.workPending)).toEqual([])
+
+    // Queue a prompt while turn 2 is running, then let turn 2 end and drainQueue start turn 3:
+    // drainQueue -> sendPrompt -> addPrompt must also not emit a transient ready before running.
+    await sessions.queue(workId, [{ type: 'text', text: 'Queued turn 3' }])
+    snapshots.length = 0
+    releaseSecondTurn()
+    await vi.waitFor(() => expect(promptCount).toBe(3))
+    await vi.waitFor(() => expect(sessions.summary(workId).status).toBe('ready'))
+
+    // Between the end of turn 2 and turn 3 entering running, only the turn-2 end ready (at most 1)
+    // may appear; addPrompt in sendPrompt must not add a second transient ready before running.
+    const nextRunningIdx = snapshots.findIndex((s) => s.status === 'running')
+    expect(nextRunningIdx).toBeGreaterThanOrEqual(0)
+    expect(
+      snapshots.slice(0, nextRunningIdx).filter((s) => s.status === 'ready').length,
+    ).toBeLessThanOrEqual(1)
+
     await sessions.shutdown()
   })
 })
