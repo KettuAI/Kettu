@@ -107,11 +107,11 @@ export interface GitServiceApi {
     options?: { message?: string; includeUntracked?: boolean },
   ): Promise<GitOperation>
   /** Applies a stash entry onto the working tree while keeping it on the stack. */
-  stashApply(projectPath: string, ref: string): Promise<GitOperation>
+  stashApply(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   /** Applies a stash entry and removes it from the stack on clean apply. */
-  stashPop(projectPath: string, ref: string): Promise<GitOperation>
+  stashPop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   /** Permanently removes a stash entry from the stack. */
-  stashDrop(projectPath: string, ref: string): Promise<GitOperation>
+  stashDrop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   createPullRequest(
     projectPath: string,
     draft: { title: string; body: string; base: string; draft: boolean },

@@ -3453,11 +3453,20 @@ export interface HostContract {
     result: GitOperation
   }
   // Applies a stash entry onto the working tree while keeping it on the stack.
-  'git.stashApply': { params: { projectPath: string; ref: string }; result: GitOperation }
+  'git.stashApply': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
   // Applies a stash entry and removes it from the stack when it applies cleanly.
-  'git.stashPop': { params: { projectPath: string; ref: string }; result: GitOperation }
+  'git.stashPop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
   // Permanently removes a stash entry from the stack.
-  'git.stashDrop': { params: { projectPath: string; ref: string }; result: GitOperation }
+  'git.stashDrop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
   'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
   'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
