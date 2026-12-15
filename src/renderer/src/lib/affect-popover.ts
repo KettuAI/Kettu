@@ -418,6 +418,26 @@ export function applyPopoverLayout(
     : anchor.offsetHeight > 0
       ? anchorRect.height / anchor.offsetHeight
       : 1
+
+  // Top-layer popovers resolve `%` widths against the viewport rather than their anchor; expose
+  // the anchor width and viewport max width before measuring so layout reads the resolved box.
+  if (topLayer) {
+    if (anchorRect.width > 0) {
+      el.style.setProperty('--as-popover-anchor-w', `${anchorRect.width}px`)
+    } else {
+      el.style.removeProperty('--as-popover-anchor-w')
+    }
+    const maxWidth = resolvePopoverMaxWidth(box, scaleX)
+    if (maxWidth !== null && maxWidth > 0) {
+      el.style.setProperty('--as-popover-max-w', `${maxWidth}px`)
+    } else {
+      el.style.removeProperty('--as-popover-max-w')
+    }
+  } else {
+    el.style.removeProperty('--as-popover-anchor-w')
+    el.style.removeProperty('--as-popover-max-w')
+  }
+
   const elRect = el.getBoundingClientRect()
   const contentWidth = el.offsetWidth || (scaleX > 0 ? elRect.width / scaleX : elRect.width)
   const contentHeight = el.offsetHeight || (scaleY > 0 ? elRect.height / scaleY : elRect.height)

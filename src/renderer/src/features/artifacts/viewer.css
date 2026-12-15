@@ -443,8 +443,12 @@
   text-overflow: ellipsis;
 }
 .k-av-send__to .ui-as-popover {
-  min-width: 100%;
-  max-width: 280px;
+  min-width: min(
+    var(--as-popover-anchor-w, 100%),
+    280px,
+    var(--as-popover-max-w, calc(100vw - 16px))
+  );
+  max-width: min(280px, var(--as-popover-max-w, calc(100vw - 16px)));
 }
 
 /* The box a comment is written in, beside what was picked. */

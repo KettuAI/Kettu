@@ -2207,8 +2207,8 @@ li[data-row-exit='dust'] > * {
    No check: the chosen host's row rests under the menu's glide fill, which follows the pointer and
    the arrows there and dims the other hosts, as the model picker does. */
 .kettu-host-menu.ui-as-menu {
-  width: 100%;
-  min-width: 240px;
+  width: var(--as-popover-anchor-w, 100%);
+  min-width: min(240px, var(--as-popover-max-w, calc(100vw - 16px)));
 }
 .kettu-host-menu .ui-as-menu__list {
   --glide-fill-bg: var(--shell-select);
@@ -2280,7 +2280,7 @@ li[data-row-exit='dust'] > * {
 }
 /* Wider than the sidebar's 260 px menu, so each card fits a window's name beside "100%". */
 .ui-as-user-menu .ui-as-user-pop.kettu-plan-ring__pop {
-  min-width: 280px;
+  min-width: min(280px, var(--as-popover-max-w, calc(100vw - 16px)));
 }
 .kettu-plan-pop {
   padding: 4px;
@@ -6422,8 +6422,8 @@ li[data-row-exit='dust'] > * {
 .kettu-settings .kettu-settings__scope .ui-ss-select {
   width: 100%;
 }
-.kettu-settings .kettu-settings__scope .ui-as-menu {
-  width: 100%;
+.kettu-settings .kettu-settings__scope .ui-as-popover.ui-as-menu {
+  width: var(--as-popover-anchor-w, 100%);
 }
 
 /* The page */
@@ -15890,8 +15890,8 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   width: 100%;
 }
 .ui-as-anchor.k-select-anchor--full > .ui-as-menu {
-  width: 100%;
-  min-width: 100%;
+  width: var(--as-popover-anchor-w, 100%);
+  min-width: min(var(--as-popover-anchor-w, 100%), var(--as-popover-max-w, calc(100vw - 16px)));
   padding: 5px;
   border-radius: calc(var(--radius) * 11 / 6);
 }
