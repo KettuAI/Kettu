@@ -9,12 +9,14 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type {
-  PluginRemoteForwardTunnel,
-  PluginRemoteHostSummary,
-  PluginRemoteInboxSendResult,
-  PluginRemoteInboxStatus,
-  PluginRemotePortSummary,
+import {
+  PLUGIN_REMOTE_INBOX_MAX_BYTES,
+  type PluginRemoteCall,
+  type PluginRemoteForwardTunnel,
+  type PluginRemoteHostSummary,
+  type PluginRemoteInboxSendResult,
+  type PluginRemoteInboxStatus,
+  type PluginRemotePortSummary,
 } from '@shared/plugin-remote'
 import { generateKeyPair } from '@shared/remote/noise'
 import { DEFAULT_REMOTE_INBOX_SETTINGS, type RemoteInboxSettings } from '@shared/settings'
@@ -93,6 +95,8 @@ async function setupRemotePair(options?: {
   probedPorts?: Array<{ host: '127.0.0.1'; port: number; process?: string }>
   inboxConfig?: () => RemoteInboxSettings
   confirmInbox?: () => Promise<boolean>
+  checkDiskFreeBytes?: (dirPath: string) => Promise<number>
+  inboxSendTimeoutMs?: number
 }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-remote-'))
   const logs: string[] = []
@@ -141,6 +145,7 @@ async function setupRemotePair(options?: {
   const hostInbox = new HostInboxService({
     getConfig: () => (options?.inboxConfig ? options.inboxConfig() : hostInboxSettings),
     ...(options?.confirmInbox ? { requestConfirmation: options.confirmInbox } : {}),
+    ...(options?.checkDiskFreeBytes ? { checkDiskFreeBytes: options.checkDiskFreeBytes } : {}),
     log,
   })
   hostInbox.register(hostRouter)
@@ -232,6 +237,9 @@ async function setupRemotePair(options?: {
     onForwardsChanged: () => {
       forwardsChangedCount.count += 1
     },
+    ...(options?.inboxSendTimeoutMs !== undefined
+      ? { inboxSendTimeoutMs: options.inboxSendTimeoutMs }
+      : {}),
     log,
   })
   const clientBus = createPluginStreamBus({
@@ -404,7 +412,7 @@ describe('PluginRemoteBridge 端到端桥接与隔离', () => {
     expect(env.clientBridge.listActiveTunnels()).toEqual([])
   })
 
-  it('文件收件箱：status 返回脱敏摘要；send 校验普通文件、流式传输校验 SHA-256 并处理对端拒绝', async () => {
+  it('文件收件箱：status 返回脱敏摘要；send 仅接受有界授权字节流并拒绝原始路径与越界载荷', async () => {
     let confirmDecision = true
     const env = await setupRemotePair({
       confirmInbox: async () => confirmDecision,
@@ -420,27 +428,75 @@ describe('PluginRemoteBridge 端到端桥接与隔离', () => {
     expect(status.recent[0]).not.toHaveProperty('savedPath')
     expect(status.recent[0]?.fileName).toBe('report.pdf')
 
-    // 2. 拒绝目录与不存在的文件
-    const dirSend = await env.clientBridge.handleCall('p-drop', {
+    // 2. 纵深防御：即使 IPC 消息伪造携带真实可读的本地 filePath，也必须直接拒绝且不泄露任何元数据
+    const secretFile = path.join(env.dir, 'host-secret.txt')
+    await writeFile(secretFile, 'SUPER-SECRET-HOST-TOKEN')
+    const rawPathAns = await env.clientBridge.handleCall('p-drop', {
       kind: 'inbox.send',
       hostId: env.knownHost.id,
-      filePath: env.dir,
-    })
-    expect(dirSend.ok).toBe(false)
-    expect((dirSend as { ok: false; code: string }).code).toBe('invalid_params')
+      filePath: secretFile,
+      fileName: 'leak.txt',
+    } as unknown as PluginRemoteCall)
+    expect(rawPathAns).toMatchObject({ ok: false, code: 'invalid_params' })
+    expect(JSON.stringify(rawPathAns)).not.toContain('SUPER-SECRET')
 
-    // 3. 真实普通文件经 FileInbox 流式传输落盘并校验 SHA-256
-    const srcFile = path.join(env.dir, 'artifact.bin')
+    const mixedPathAns = await env.clientBridge.handleCall('p-drop', {
+      kind: 'inbox.send',
+      hostId: env.knownHost.id,
+      filePath: secretFile,
+      fileName: 'leak.txt',
+      dataBase64: Buffer.from('ok').toString('base64'),
+    } as unknown as PluginRemoteCall)
+    expect(mixedPathAns).toMatchObject({ ok: false, code: 'invalid_params' })
+
+    // 3. 拒绝危险文件名、空载荷、非法 base64 与超出 10 MiB 上限的载荷
+    const unsafeNameAns = await env.clientBridge.handleCall('p-drop', {
+      kind: 'inbox.send',
+      hostId: env.knownHost.id,
+      fileName: '../escape.txt',
+      dataBase64: Buffer.from('x').toString('base64'),
+    })
+    expect(unsafeNameAns).toMatchObject({ ok: false, code: 'invalid_params' })
+
+    const emptyDataAns = await env.clientBridge.handleCall('p-drop', {
+      kind: 'inbox.send',
+      hostId: env.knownHost.id,
+      fileName: 'empty.bin',
+      dataBase64: '',
+    })
+    expect(emptyDataAns).toMatchObject({ ok: false, code: 'invalid_params' })
+
+    const badBase64Ans = await env.clientBridge.handleCall('p-drop', {
+      kind: 'inbox.send',
+      hostId: env.knownHost.id,
+      fileName: 'bad.bin',
+      dataBase64: 'not*valid*base64',
+    })
+    expect(badBase64Ans).toMatchObject({ ok: false, code: 'invalid_params' })
+
+    const oversizedBase64 = Buffer.alloc(PLUGIN_REMOTE_INBOX_MAX_BYTES + 1, 0x41).toString('base64')
+    const oversizedAns = await env.clientBridge.handleCall('p-drop', {
+      kind: 'inbox.send',
+      hostId: env.knownHost.id,
+      fileName: 'too-big.bin',
+      dataBase64: oversizedBase64,
+    })
+    expect(oversizedAns).toMatchObject({ ok: false, code: 'invalid_params' })
+    expect(env.clientBridge.activeInboxTransferCount()).toBe(0)
+
+    // 4. 经 JSON 序列化往返（模拟 daemon child_process IPC）发送授权字节流，落盘并校验 SHA-256
     const payload = Buffer.from('Kettu Tier2 streaming inbox payload '.repeat(500), 'utf8')
-    await writeFile(srcFile, payload)
     const expectedSha = createHash('sha256').update(payload).digest('hex')
+    const ipcCall = JSON.parse(
+      JSON.stringify({
+        kind: 'inbox.send',
+        hostId: env.knownHost.id,
+        fileName: 'delivered.bin',
+        dataBase64: payload.toString('base64'),
+      } satisfies PluginRemoteCall),
+    ) as PluginRemoteCall
 
-    const sentAns = await env.clientBridge.handleCall('p-drop', {
-      kind: 'inbox.send',
-      hostId: env.knownHost.id,
-      filePath: srcFile,
-      fileName: 'delivered.bin',
-    })
+    const sentAns = await env.clientBridge.handleCall('p-drop', ipcCall)
     expect(sentAns.ok).toBe(true)
     const sent = (sentAns as { ok: true; result: PluginRemoteInboxSendResult }).result
     expect(sent).toMatchObject({
@@ -451,15 +507,16 @@ describe('PluginRemoteBridge 端到端桥接与隔离', () => {
     })
     const diskBytes = await readFile(path.join(env.hostInboxDir, 'delivered.bin'))
     expect(diskBytes.equals(payload)).toBe(true)
+    expect(env.clientBridge.activeInboxTransferCount()).toBe(0)
 
-    // 4. 目标开启接收前确认并拒绝时，返回 status: 'rejected'
+    // 5. 目标开启接收前确认并拒绝时，返回 status: 'rejected' 并清理活跃传输跟踪
     env.setHostInboxSettings({ requireConfirm: true })
     confirmDecision = false
     const rejectedAns = await env.clientBridge.handleCall('p-drop', {
       kind: 'inbox.send',
       hostId: env.knownHost.id,
-      filePath: srcFile,
       fileName: 'declined.bin',
+      dataBase64: payload.toString('base64'),
     })
     expect(rejectedAns.ok).toBe(true)
     expect((rejectedAns as { ok: true; result: PluginRemoteInboxSendResult }).result).toMatchObject(
@@ -470,6 +527,80 @@ describe('PluginRemoteBridge 端到端桥接与隔离', () => {
         status: 'rejected',
       },
     )
+    expect(env.clientBridge.activeInboxTransferCount()).toBe(0)
+  })
+
+  it('cleans up host-managed inbox transfers on failure, timeout, and plugin disable/cancellation', async () => {
+    // 1. Failure (disk_full): returns error code and releases active transfer tracking.
+    const failEnv = await setupRemotePair({
+      checkDiskFreeBytes: async () => 10,
+    })
+    failEnv.setHostInboxSettings({ minFreeBytes: 1024 })
+    failEnv.clientBridge.updatePermissions({ 'p-fail': ['remote.stream'] })
+
+    const diskFullAns = await failEnv.clientBridge.handleCall('p-fail', {
+      kind: 'inbox.send',
+      hostId: failEnv.knownHost.id,
+      fileName: 'blocked.bin',
+      dataBase64: Buffer.from('payload').toString('base64'),
+    })
+    expect(diskFullAns).toMatchObject({ ok: false, code: 'disk_full' })
+    expect(failEnv.clientBridge.activeInboxTransferCount()).toBe(0)
+
+    // 2. Timeout: aborts stalled transfer and releases active transfer tracking.
+    const stalledConfirm: { resolve?: (allow: boolean) => void } = {}
+    const timeoutEnv = await setupRemotePair({
+      inboxSendTimeoutMs: 40,
+      confirmInbox: () =>
+        new Promise<boolean>((resolve) => {
+          stalledConfirm.resolve = resolve
+        }),
+    })
+    timeoutEnv.setHostInboxSettings({ requireConfirm: true })
+    timeoutEnv.clientBridge.updatePermissions({ 'p-slow': ['remote.stream'] })
+
+    const timeoutAns = await timeoutEnv.clientBridge.handleCall('p-slow', {
+      kind: 'inbox.send',
+      hostId: timeoutEnv.knownHost.id,
+      fileName: 'stalled.bin',
+      dataBase64: Buffer.from('slow-bytes').toString('base64'),
+    })
+    expect(timeoutAns).toMatchObject({ ok: false, code: 'timeout' })
+    expect(timeoutEnv.clientBridge.activeInboxTransferCount()).toBe(0)
+    stalledConfirm.resolve?.(false)
+
+    // 3. Plugin disabled / loses remote.stream mid-transfer: immediately aborts and cleans up.
+    const confirmStartedRef: { resolve?: () => void } = {}
+    const confirmStarted = new Promise<void>((resolve) => {
+      confirmStartedRef.resolve = resolve
+    })
+    const cancelConfirm: { resolve?: (allow: boolean) => void } = {}
+    const cancelEnv = await setupRemotePair({
+      inboxSendTimeoutMs: 10_000,
+      confirmInbox: () => {
+        confirmStartedRef.resolve?.()
+        return new Promise<boolean>((resolve) => {
+          cancelConfirm.resolve = resolve
+        })
+      },
+    })
+    cancelEnv.setHostInboxSettings({ requireConfirm: true })
+    cancelEnv.clientBridge.updatePermissions({ 'p-cancel': ['remote.stream'] })
+
+    const pendingCall = cancelEnv.clientBridge.handleCall('p-cancel', {
+      kind: 'inbox.send',
+      hostId: cancelEnv.knownHost.id,
+      fileName: 'aborted.bin',
+      dataBase64: Buffer.from('cancel-bytes').toString('base64'),
+    })
+    await confirmStarted
+    expect(cancelEnv.clientBridge.activeInboxTransferCount('p-cancel')).toBe(1)
+
+    cancelEnv.clientBridge.updatePermissions({})
+    const cancelAns = await pendingCall
+    expect(cancelAns).toMatchObject({ ok: false, code: 'cancelled' })
+    expect(cancelEnv.clientBridge.activeInboxTransferCount()).toBe(0)
+    cancelConfirm.resolve?.(false)
   })
 
   it('Tier 2 消息通道：按 pluginId 严格命名空间隔离并准确投递 remote.message', async () => {

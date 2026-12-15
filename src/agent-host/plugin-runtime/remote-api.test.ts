@@ -11,6 +11,8 @@ import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { createPluginService } from '../../plugin-host/start'
 import { missingPermission } from './call'
 import { PluginHostClient } from './client'
+import { PLUGIN_FILE_TTL_MS, PluginFiles } from './files'
+import { createPluginApi, type PluginApiDeps } from './functions'
 import { remoteCalls } from './remote-api'
 
 let engine: Engine
@@ -98,12 +100,13 @@ describe('remoteCalls 权限映射与参数校验', () => {
       service.connect(pluginEnd)
       client.attach(agentEnd)
     }
+    const files = new PluginFiles()
     const client = new PluginHostClient({
       want: (run) => {
         if (run) queueMicrotask(startHost)
         else service?.stop()
       },
-      functions: remoteCalls({ call: bridged }),
+      functions: remoteCalls({ call: bridged }, files),
       log: () => {},
       timings: { startMs: 2_000, idleStopMs: 50, crashWindowMs: 200 },
     })
@@ -127,6 +130,7 @@ describe('remoteCalls 权限映射与参数校验', () => {
     )
     await client.activate('p-no-perm', 'tool:tryCall')
 
+    const validRef = files.put('p-no-perm', new Uint8Array([1, 2, 3]))
     const cases: [string, unknown[], string][] = [
       ['remote.hosts.list', [], 'remote.hosts'],
       ['remote.forward.listPorts', ['host-1'], 'remote.forward'],
@@ -134,7 +138,11 @@ describe('remoteCalls 权限映射与参数校验', () => {
       ['remote.forward.close', ['tun-1'], 'remote.forward'],
       ['remote.forward.list', [], 'remote.forward'],
       ['remote.inbox.status', [], 'remote.stream'],
-      ['remote.inbox.send', [{ hostId: 'host-1', filePath: '/tmp/a.txt' }], 'remote.stream'],
+      [
+        'remote.inbox.send',
+        [{ hostId: 'host-1', handle: validRef.handle, fileName: 'a.txt' }],
+        'remote.stream',
+      ],
       [
         'remote.stream.send',
         [{ hostId: 'host-1', channel: 'sync', payload: { ok: 1 } }],
@@ -151,6 +159,8 @@ describe('remoteCalls 权限映射与参数校验', () => {
       expect(reply.message).toContain(perm)
     }
     expect(bridged).not.toHaveBeenCalled()
+    expect(files.has('p-no-perm', validRef.handle)).toBe(true)
+    files.dispose()
     client.stop()
   })
 
@@ -173,7 +183,8 @@ describe('remoteCalls 权限映射与参数校验', () => {
         return { ok: true, result: { accepted: call.kind } }
       },
     )
-    const calls = remoteCalls({ call: bridged })
+    const files = new PluginFiles()
+    const calls = remoteCalls({ call: bridged }, files)
     const ctx = {
       pluginId: 'p-remote-ok',
       permissions: ['remote.hosts', 'remote.forward', 'remote.stream'],
@@ -203,11 +214,15 @@ describe('remoteCalls 权限映射与参数校验', () => {
     ).rejects.toThrow(/localPort/)
     await expect(calls['remote.forward.close']!.run(ctx, [''])).rejects.toThrow(/tunnelId/)
     await expect(
-      calls['remote.inbox.send']!.run(ctx, [{ hostId: 'h1', filePath: 'relative/path.txt' }]),
-    ).rejects.toThrow(/absolute/)
+      calls['remote.inbox.send']!.run(ctx, [
+        { hostId: 'h1', filePath: '/etc/passwd', fileName: 'passwd' },
+      ]),
+    ).rejects.toThrow(/does not accept local file paths/)
     await expect(
-      calls['remote.inbox.send']!.run(ctx, [{ hostId: 'h1', filePath: '/tmp/a\0b.txt' }]),
-    ).rejects.toThrow(/absolute/)
+      calls['remote.inbox.send']!.run(ctx, [
+        { hostId: 'h1', filePath: '~/.ssh/id_ed25519', fileName: 'id_ed25519' },
+      ]),
+    ).rejects.toThrow(/does not accept local file paths/)
     await expect(
       calls['remote.stream.send']!.run(ctx, [
         { hostId: 'h1', channel: 'bad channel!', payload: 1 },
@@ -219,5 +234,141 @@ describe('remoteCalls 权限映射与参数校验', () => {
       ]),
     ).rejects.toThrow(/262144/)
     expect(bridged).not.toHaveBeenCalled()
+    files.dispose()
+  })
+
+  it('enforces plugin-owned file handles in remote.inbox.send with single consumption and validation before take', async () => {
+    let now = 10_000
+    const files = new PluginFiles({ now: () => now })
+    const bridged = vi.fn(
+      async (_pluginId: string, call: PluginRemoteCall): Promise<PluginRemoteAnswer> => {
+        // Verify JSON IPC round-trip safety (required by daemon child_process IPC).
+        const roundTripped = JSON.parse(JSON.stringify(call)) as PluginRemoteCall
+        expect(roundTripped).toEqual(call)
+        return {
+          ok: true,
+          result: {
+            transferId: 'tx-1',
+            fileName: call.kind === 'inbox.send' ? call.fileName : '',
+            sizeBytes:
+              call.kind === 'inbox.send' ? Buffer.from(call.dataBase64, 'base64').length : 0,
+            sha256: '0'.repeat(64),
+            status: 'completed',
+          },
+        }
+      },
+    )
+
+    const api = createPluginApi({
+      locale: () => 'en',
+      colorMode: () => null,
+      sessions: {},
+      own: {},
+      channels: { answer: async () => null },
+      files,
+      remote: { call: bridged },
+    } as unknown as PluginApiDeps)
+
+    const ctxA = { pluginId: 'plugin-a', permissions: ['remote.stream'] }
+    const ctxB = { pluginId: 'plugin-b', permissions: ['remote.stream'] }
+    const payload = Buffer.from('authorized plugin download bytes', 'utf8')
+    const handleA = files.put('plugin-a', payload).handle
+
+    // Invalid parameters, raw filePath, missing permission, and missing bridge must not consume a valid handle.
+    await expect(
+      api['remote.inbox.send']!.run({ pluginId: 'plugin-a', permissions: [] }, [
+        { hostId: 'h1', handle: handleA, fileName: 'ok.txt' },
+      ]),
+    ).rejects.toThrow(/remote\.stream/)
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [
+        { hostId: 'h1', filePath: '/etc/passwd', handle: handleA, fileName: 'ok.txt' },
+      ]),
+    ).rejects.toThrow(/does not accept local file paths/)
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [{ hostId: '', handle: handleA, fileName: 'ok.txt' }]),
+    ).rejects.toThrow(/hostId/)
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [
+        { hostId: 'h1', handle: handleA, fileName: '../escape.txt' },
+      ]),
+    ).rejects.toThrow(/fileName/)
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [{ hostId: 'h1', handle: handleA }]),
+    ).rejects.toThrow(/fileName/)
+
+    const unbridged = remoteCalls(undefined, files)
+    await expect(
+      unbridged['remote.inbox.send']!.run(ctxA, [
+        { hostId: 'h1', handle: handleA, fileName: 'ok.txt' },
+      ]),
+    ).rejects.toThrow(/unavailable/)
+
+    // Another plugin cannot read or burn plugin-a's handle.
+    await expect(
+      api['remote.inbox.send']!.run(ctxB, [
+        { hostId: 'h1', handle: handleA, fileName: 'stolen.txt' },
+      ]),
+    ).rejects.toThrow(/unknown, already used or expired/)
+
+    // Unknown handles and raw paths disguised as handles are rejected with the same opaque error.
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [
+        { hostId: 'h1', handle: '/etc/passwd', fileName: 'passwd' },
+      ]),
+    ).rejects.toThrow(/unknown, already used or expired/)
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [
+        {
+          hostId: 'h1',
+          handle: 'pf_00000000000000000000000000000000',
+          fileName: 'missing.txt',
+        },
+      ]),
+    ).rejects.toThrow(/unknown, already used or expired/)
+
+    expect(bridged).not.toHaveBeenCalled()
+    expect(files.has('plugin-a', handleA)).toBe(true)
+
+    // Legitimate call succeeds once and forwards bounded base64 bytes with no filePath.
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [
+        { hostId: 'h1', handle: handleA, fileName: 'report.txt' },
+      ]),
+    ).resolves.toMatchObject({
+      fileName: 'report.txt',
+      sizeBytes: payload.byteLength,
+      status: 'completed',
+    })
+
+    expect(bridged).toHaveBeenCalledTimes(1)
+    const forwardedCall = bridged.mock.calls[0]![1]
+    expect(forwardedCall).toEqual({
+      kind: 'inbox.send',
+      hostId: 'h1',
+      fileName: 'report.txt',
+      dataBase64: payload.toString('base64'),
+    })
+    expect('filePath' in forwardedCall).toBe(false)
+
+    // Reusing the consumed handle fails without calling the bridge again.
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [
+        { hostId: 'h1', handle: handleA, fileName: 'report.txt' },
+      ]),
+    ).rejects.toThrow(/unknown, already used or expired/)
+    expect(bridged).toHaveBeenCalledTimes(1)
+
+    // Expired handle fails without calling the bridge.
+    const expiring = files.put('plugin-a', Buffer.from('temp', 'utf8')).handle
+    now += PLUGIN_FILE_TTL_MS
+    await expect(
+      api['remote.inbox.send']!.run(ctxA, [
+        { hostId: 'h1', handle: expiring, fileName: 'expired.txt' },
+      ]),
+    ).rejects.toThrow(/unknown, already used or expired/)
+    expect(bridged).toHaveBeenCalledTimes(1)
+
+    files.dispose()
   })
 })

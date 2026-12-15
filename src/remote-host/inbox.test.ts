@@ -18,6 +18,7 @@ import { HostStore } from './hosts'
 import {
   HostInboxService,
   InboxTransferError,
+  sendBytesToInbox,
   sendFileToInbox,
   type HostInboxServiceOptions,
   type InboxReceivedEvent,
@@ -470,5 +471,38 @@ describe('主机内置流式文件收件箱原语 (core:inbox)', () => {
     await expect(
       sendFileToInbox(noHookEnv.openDataStream, noHookEnv.knownHost.id, file),
     ).rejects.toMatchObject({ name: 'InboxTransferError', code: 'declined' })
+  })
+
+  it('streams bounded in-memory bytes via sendBytesToInbox and honors abort cancellation', async () => {
+    const env = await setupInboxEnv()
+    const payload = new Uint8Array(150 * 1024)
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff
+    const progress: InboxSendProgress[] = []
+
+    const result = await sendBytesToInbox(env.openDataStream, env.knownHost.id, payload, {
+      filename: 'memory-blob.bin',
+      chunkBytes: 16 * 1024,
+      onProgress: (p) => progress.push(p),
+    })
+
+    expect(result).toMatchObject({
+      savedName: 'memory-blob.bin',
+      bytesWritten: payload.byteLength,
+      sha256: sha256Hex(payload),
+      resumedFrom: 0,
+    })
+    expect(progress.at(-1)?.sentBytes).toBe(payload.byteLength)
+    const saved = await readFile(path.join(env.inboxDir, 'memory-blob.bin'))
+    expect(saved.equals(Buffer.from(payload))).toBe(true)
+
+    const aborted = new AbortController()
+    aborted.abort(new Error('cancelled-before-send'))
+    await expect(
+      sendBytesToInbox(env.openDataStream, env.knownHost.id, payload, {
+        filename: 'never-sent.bin',
+        signal: aborted.signal,
+      }),
+    ).rejects.toThrow(/cancelled-before-send/)
+    expect(await readdir(env.inboxDir)).toEqual(['memory-blob.bin'])
   })
 })
