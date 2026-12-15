@@ -4175,6 +4175,278 @@ describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone off
     expect(pollutedOffline.thread().session.title).toBe('delegate')
     expect(pollutedOffline.effects.some((e) => e.kind === 'title')).toBe(false)
   })
+
+  it('keeps async subagents and FS watchers alive across compaction empty widgets, preserves foreground runs, and avoids end_turn race before failed notify (#6248)', async () => {
+    const { connection, spawned, cwd, agentDir } = await connect({ version: '1.10.0' })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const parentFile = path.join(cwdDir, `2026-12-16T02-00-00-000Z_${opened.sessionId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    pi.state = { ...pi.state, sessionFile: parentFile }
+    await writeFile(
+      parentFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd })}\n`,
+    )
+
+    const asyncFile = path.join(parentBase, 'run-compact-1', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(asyncFile), { recursive: true })
+    await writeFile(
+      asyncFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-compact-1',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c1',
+          parentId: null,
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Before compaction' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    const parentWatch = watch()
+    connection.register(opened.sessionId, parentWatch.target)
+
+    const asyncAcpId = piSubagentSessionId(opened.sessionId, ['run-compact-1'])
+    const fgAcpId = piSubagentSessionId(opened.sessionId, ['fg-concurrent-1'])
+    const asyncWatch = watch()
+    asyncWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(asyncAcpId, asyncWatch.target)
+
+    const sendSnapshot = (id: string) =>
+      pi.send({
+        type: 'extension_ui_request',
+        id,
+        method: 'setWidget',
+        widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+        widgetLines: [
+          `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+            kind: 'pi-subagents.async-status-snapshot',
+            version: 1,
+            omitted: { runs: 0, children: 0, byteLimitExceeded: false },
+            runs: [
+              {
+                id: 'run-compact-1',
+                kind: 'subagent',
+                label: 'Background worker',
+                state: 'running',
+                children: [],
+              },
+            ],
+          })}`,
+        ],
+      })
+
+    // 1. Start running async subagent + attach live `.jsonl` tail watcher.
+    sendSnapshot('w-compact-1')
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === asyncAcpId && e.state?.kind === 'running',
+        ),
+      ).toBe(true),
+    )
+    await connection.ensureSubagentLoaded(asyncAcpId, opened.sessionId)
+    expect(
+      asyncWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Before compaction'),
+    ).toBe(true)
+
+    // 2. Parent compaction hides `subagent-async` widget temporarily -> must NOT settle or drop backgroundRunning.
+    pi.send({ type: 'compaction_start', reason: 'manual' })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-compact-hide',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    expect(
+      parentWatch.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === asyncAcpId && e.state?.kind === 'idle',
+      ),
+    ).toBe(false)
+    expect(
+      parentWatch.effects.some((e) => e.kind === 'backgroundRunning' && e.running === false),
+    ).toBe(false)
+
+    // 3. Compaction ends and snapshot resumes; live `.jsonl` append still streams into watched child.
+    pi.send({ type: 'compaction_end', result: { summary: 'Compacted' } })
+    sendSnapshot('w-compact-resume')
+    await appendFile(
+      asyncFile,
+      `${JSON.stringify({
+        type: 'message',
+        id: 'c2',
+        parentId: 'c1',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'After compaction' }] },
+      })}\n`,
+    )
+    await vi.waitFor(() =>
+      expect(
+        asyncWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'After compaction'),
+      ).toBe(true),
+    )
+
+    // 3b. If the subagent briefly settles (closing its FS watcher) and later resumes running in a
+    //     fresh snapshot, `handleSubagentWidget` must re-attach the FS watcher automatically.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-compact-paused',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+      widgetLines: [
+        `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+          kind: 'pi-subagents.async-status-snapshot',
+          version: 1,
+          omitted: { runs: 0, children: 0, byteLimitExceeded: false },
+          runs: [
+            {
+              id: 'run-compact-1',
+              kind: 'subagent',
+              label: 'Background worker',
+              state: 'paused',
+              children: [],
+            },
+          ],
+        })}`,
+      ],
+    })
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) =>
+            e.kind === 'subagent' &&
+            e.sessionId === asyncAcpId &&
+            e.state?.kind === 'idle' &&
+            e.state.stopReason === 'paused',
+        ),
+      ).toBe(true),
+    )
+    sendSnapshot('w-compact-reattach')
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.filter(
+          (e) => e.kind === 'subagent' && e.sessionId === asyncAcpId && e.state?.kind === 'running',
+        ).length,
+      ).toBeGreaterThanOrEqual(2),
+    )
+    await appendFile(
+      asyncFile,
+      `${JSON.stringify({
+        type: 'message',
+        id: 'c3',
+        parentId: 'c2',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'After watcher reattach' }] },
+      })}\n`,
+    )
+    await vi.waitFor(() =>
+      expect(
+        asyncWatch
+          .entries()
+          .some((e) => e.kind === 'agent' && e.markdown === 'After watcher reattach'),
+      ).toBe(true),
+    )
+
+    // 4. Start a concurrent foreground subagent (`isAsync: false`), then clear the async widget
+    //    followed immediately by a failing `subagent-notify`: foreground stays running, async settles
+    //    as `error` (not prematurely overwritten with `end_turn`).
+    pi.send({
+      type: 'tool_execution_start',
+      toolCallId: 'tc-fg-sync',
+      toolName: 'subagent',
+      args: { agent: 'delegate', task: 'Foreground check', async: false },
+    })
+    pi.send({
+      type: 'tool_execution_update',
+      toolCallId: 'tc-fg-sync',
+      toolName: 'subagent',
+      args: { agent: 'delegate', task: 'Foreground check', async: false },
+      partialResult: { details: { mode: 'single', runId: 'fg-concurrent-1', results: [] } },
+    })
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === fgAcpId && e.state?.kind === 'running',
+        ),
+      ).toBe(true),
+    )
+
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-async-empty-fail',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+    })
+    pi.send({
+      type: 'message_end',
+      message: {
+        role: 'custom',
+        customType: 'subagent-notify',
+        display: false,
+        content: 'Background task failed',
+        details: {
+          runs: [
+            {
+              runId: 'run-compact-1',
+              agent: 'worker',
+              status: 'failed',
+              source: 'async',
+              error: 'Command exited with status 1',
+            },
+          ],
+        },
+      },
+    })
+
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) =>
+            e.kind === 'subagent' &&
+            e.sessionId === asyncAcpId &&
+            e.state?.kind === 'idle' &&
+            e.state.stopReason === 'error',
+        ),
+      ).toBe(true),
+    )
+    // Wait past the empty-widget settle window to confirm neither `end_turn` nor foreground settle fired.
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    expect(
+      parentWatch.effects.some(
+        (e) =>
+          e.kind === 'subagent' &&
+          e.sessionId === asyncAcpId &&
+          e.state?.kind === 'idle' &&
+          e.state.stopReason === 'end_turn',
+      ),
+    ).toBe(false)
+    expect(
+      parentWatch.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === fgAcpId && e.state?.kind === 'idle',
+      ),
+    ).toBe(false)
+
+    await connection.closeSession(opened.sessionId)
+  })
 })
 
 describe('Pi resume startup exit diagnostics and cleanup (#5827)', () => {
