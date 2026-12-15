@@ -30,8 +30,8 @@ import { markReady } from '../common/boot'
 import { useContent } from '../common/use-content'
 import { useSource, type Loaded } from '../common/use-source'
 import { SheetChartView } from './chart'
-import { Grid, type GridEvents, type ShownChart } from './grid'
-import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './univer-data'
+import type { Grid, GridEvents, ShownChart } from './grid'
+import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './metrics'
 import { report, useDrive, type BookAsk } from './use-drive'
 
 /** How long edits rest before they are saved as a version. */
@@ -117,16 +117,20 @@ function useGrid(
     if (!el) return
     let live = true
     let made: Grid | null = null
-    void Grid.create(el, darkAtStart.current, {
-      moved: () => events.current.moved(),
-      edited: () => events.current.edited(),
-      released: () => events.current.released(),
-      hovered: (at) => events.current.hovered(at),
-    }).then((created) => {
-      if (!live) return created.dispose()
-      made = created
-      setGrid(created)
-    })
+    void import('./grid')
+      .then(({ Grid }) =>
+        Grid.create(el, darkAtStart.current, {
+          moved: () => events.current.moved(),
+          edited: () => events.current.edited(),
+          released: () => events.current.released(),
+          hovered: (at) => events.current.hovered(at),
+        }),
+      )
+      .then((created) => {
+        if (!live) return created.dispose()
+        made = created
+        setGrid(created)
+      })
     return () => {
       live = false
       made?.dispose()
@@ -382,7 +386,7 @@ function DrivenBook({
           cell: name,
           box,
           label: grid.labelOf(at),
-          before: before && before !== 'invalid' ? Grid.shownIn(before, sheetName, at) : '',
+          before: before && before !== 'invalid' ? grid.shownIn(before, sheetName, at) : '',
           after: grid.displayText(name),
         })
       })

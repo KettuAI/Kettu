@@ -22,9 +22,12 @@ import {
   type ThemeMode,
   type ThemesState,
 } from '@shared/themes'
+import {
+  KETTU_CODE_THEMES,
+  type KettuCodeTheme,
+} from '@renderer/features/session/markdown/kettu-code-theme'
 
-export const KETTU_CODE_THEMES = { light: 'kettu-light', dark: 'kettu-dark' } as const
-export type KettuCodeTheme = (typeof KETTU_CODE_THEMES)[ThemeMode]
+export { KETTU_CODE_THEMES, type KettuCodeTheme }
 export type CodeTheme = BundledTheme | KettuCodeTheme | (string & {})
 export type CodeThemes = Record<ThemeMode, CodeTheme>
 

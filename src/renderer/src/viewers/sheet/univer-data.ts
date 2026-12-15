@@ -44,9 +44,8 @@ import {
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
 
-/** The header sizes the window's design takes: the column letters' row and the row numbers. */
-export const COLUMN_HEADER_HEIGHT = 26
-export const ROW_HEADER_WIDTH = 44
+import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './metrics'
+
 /** How far past its content a sheet's grid reaches, so there is room to type into. */
 const ROOM_ROWS = 100
 const ROOM_COLUMNS = 26
