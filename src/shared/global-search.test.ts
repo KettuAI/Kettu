@@ -271,5 +271,17 @@ describe('global search helpers (#3519)', () => {
         { text: 'iewer', match: false },
       ])
     })
+
+    it('matches Greek uppercase word-final sigma consistently between haystack and query', () => {
+      const entry: SearchableEntry = {
+        kind: 'session',
+        title: 'ΤΕΛΟΣ',
+        haystack: haystackOf('ΤΕΛΟΣ'),
+        at: 1,
+      }
+      const words = queryWords('ΤΕΛΟΣ')
+      expect(filterSearchEntries([entry], words)).toHaveLength(1)
+      expect(markParts('ΤΕΛΟΣ', words)).toEqual([{ text: 'ΤΕΛΟΣ', match: true }])
+    })
   })
 })

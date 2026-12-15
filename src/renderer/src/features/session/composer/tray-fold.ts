@@ -90,7 +90,7 @@ function measureCurrentThreshold(
   padLeft: number,
   padRight: number,
   gap: number,
-): number {
+): { threshold: number; visibleCount: number } {
   let visibleCount = 0
   let otherSum = 0
   let pathVisible = false
@@ -109,20 +109,20 @@ function measureCurrentThreshold(
   }
   const gaps = Math.max(0, visibleCount - 1) * gap
   if (!pathVisible) {
-    return Math.round(padLeft + otherSum + gaps)
+    return { threshold: Math.round(padLeft + otherSum + gaps), visibleCount }
   }
   // Matches `path.scrollWidth <= Math.round(tray.clientWidth - otherWidth) + 1` and
   // `tray.scrollWidth <= tray.clientWidth + 1` for integer tray clientWidth.
   const otherWidth = padLeft + padRight + otherSum + gaps
   const pathThreshold = pathScrollWidth - Math.floor(0.5 - otherWidth)
   const trayThreshold = Math.round(padLeft + otherSum + gaps + pathScrollWidth)
-  return Math.max(pathThreshold, trayThreshold)
+  return { threshold: Math.max(pathThreshold, trayThreshold), visibleCount }
 }
 
 function measureProfile(
   tray: HTMLElement,
   currentLevel: number,
-): { profile: TrayProfile; appliedLevel: number } {
+): { profile: TrayProfile; appliedLevel: number; cacheable: boolean; hasVisible: boolean } {
   const firstGroup = tray.querySelector<HTMLElement>(':scope > .kettu-tray__group') ?? undefined
   const path =
     firstGroup && !firstGroup.classList.contains('kettu-tray__group--end') ? firstGroup : undefined
@@ -149,7 +149,10 @@ function measureProfile(
     typeof document !== 'undefined' && document.documentElement.hasAttribute('data-installed-theme')
 
   const thresholds = new Array<number>(FOLDS + 1)
-  thresholds[0] = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
+  const step0 = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
+  thresholds[0] = step0.threshold
+  const hasVisible = step0.visibleCount > 0
+  let cacheable = hasVisible
 
   for (let step = 1; step <= FOLDS; step++) {
     if (!customTheme && !stepHasEffect(tray, step)) {
@@ -158,7 +161,9 @@ function measureProfile(
     }
     setFoldLevel(tray, appliedLevel, step)
     appliedLevel = step
-    thresholds[step] = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
+    const next = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
+    thresholds[step] = next.threshold
+    if (next.visibleCount === 0) cacheable = false
   }
 
   if (path) path.style.flexShrink = prevPathShrink
@@ -167,6 +172,8 @@ function measureProfile(
   return {
     profile: { thresholds, borderX, padX: padLeft + padRight },
     appliedLevel,
+    cacheable,
+    hasVisible,
   }
 }
 
@@ -223,8 +230,11 @@ function trayEnvSignature(): string {
     root.dataset.textSize ?? '',
     root.style.getPropertyValue('--zoom'),
     root.hasAttribute('data-installed-theme') ? '1' : '0',
+    root.getAttribute('data-theme') ?? '',
     root.getAttribute('data-font-ui') ?? '',
-    root.getAttribute('data-font-mono') ?? '',
+    root.getAttribute('data-font-code') ?? '',
+    root.style.getPropertyValue('--user-ui-face'),
+    root.style.getPropertyValue('--user-code-face'),
     fonts,
     String(dpr),
   ].join('|')
@@ -269,13 +279,18 @@ export function useTrayFold(): (tray: HTMLElement | null) => void {
         return
       }
 
-      const rawWidth =
-        observedBorderWidth !== null ? Math.round(observedBorderWidth) : tray.clientWidth
-      if (rawWidth <= 0) return
+      // Verify live clientWidth before measuring so hidden/content-visibility subtrees never poison the cache.
+      if (tray.clientWidth <= 0) return
 
       const measured = measureProfile(tray, currentLevel)
+      if (!measured.hasVisible) {
+        setFoldLevel(tray, measured.appliedLevel, currentLevel)
+        return
+      }
       profile = measured.profile
-      remember(profileCache, hintKey, profile)
+      if (measured.cacheable) {
+        remember(profileCache, hintKey, profile)
+      }
 
       const width = resolveWidth(profile)
       if (width <= 0) {

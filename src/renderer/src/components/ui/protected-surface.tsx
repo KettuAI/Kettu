@@ -330,6 +330,40 @@ function InlineShadowSurface({
   )
 }
 
+// CSS transition properties that can shift an elevated inline surface's viewport rect (including
+// collapsible siblings above the slot), while ignoring unrelated opacity/color/background transitions.
+const LAYOUT_TRANSITION_PROPERTIES = new Set([
+  'height',
+  'max-height',
+  'min-height',
+  'width',
+  'max-width',
+  'min-width',
+  'grid-template-rows',
+  'grid-template-columns',
+  'flex-grow',
+  'flex-basis',
+  'margin',
+  'margin-top',
+  'margin-bottom',
+  'margin-left',
+  'margin-right',
+  'padding',
+  'padding-top',
+  'padding-bottom',
+  'padding-left',
+  'padding-right',
+  'top',
+  'left',
+  'right',
+  'bottom',
+  'transform',
+  'translate',
+  'gap',
+  'row-gap',
+  'column-gap',
+])
+
 interface ElevatedSurfaceNodes {
   topHost: HTMLDivElement
   topLayer: HTMLDivElement
@@ -454,14 +488,17 @@ function ElevatedInlineSurface({
       const nextWidthCss = `${rect.width}px`
       let measuredHeight = 0
 
+      // Apply width changes before measuring content height so width drags do not clip for a frame,
+      // while still performing zero DOM writes on width-unchanged scroll ticks.
+      if (lastFrameWidth !== nextWidthCss) {
+        lastFrameWidth = nextWidthCss
+        frame.style.width = nextWidthCss
+      }
+
       if (content && topLayerShown) {
         measuredHeight = Math.ceil(content.getBoundingClientRect().height)
       } else if (content) {
         // Measure rendered content before hiding so an initially 0-height spacer never deadlocks.
-        if (lastFrameWidth !== nextWidthCss) {
-          lastFrameWidth = nextWidthCss
-          frame.style.width = nextWidthCss
-        }
         showTopLayer(topLayer)
         topLayerShown = true
         measuredHeight = Math.ceil(content.getBoundingClientRect().height)
@@ -515,10 +552,6 @@ function ElevatedInlineSurface({
       })
 
       // Phase 2: apply DOM writes only when values changed.
-      if (lastFrameWidth !== nextWidthCss) {
-        lastFrameWidth = nextWidthCss
-        frame.style.width = nextWidthCss
-      }
       if (measuredHeight > 0) {
         const nextSpacerHeight = `${measuredHeight}px`
         if (lastSpacerHeight !== nextSpacerHeight) {
@@ -583,12 +616,12 @@ function ElevatedInlineSurface({
     }
 
     const onTransitionRun = (event: TransitionEvent): void => {
-      if (!isSlotAncestor(event.target)) return
+      if (!LAYOUT_TRANSITION_PROPERTIES.has(event.propertyName)) return
       startSettle(260)
     }
 
     const onTransitionEnd = (event: TransitionEvent): void => {
-      if (!isSlotAncestor(event.target)) return
+      if (!LAYOUT_TRANSITION_PROPERTIES.has(event.propertyName)) return
       syncGeometry()
     }
 

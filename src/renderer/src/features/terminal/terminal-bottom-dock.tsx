@@ -198,23 +198,34 @@ export function TerminalBottomDock({
     const startY = event.clientY
     const startHeight = height
     const room = availableHeight
-    const docks = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-kettu-region="bottom-dock"]'),
-    ).map((element) => {
-      if (element === ownDock) return { element, room }
+    const measureOtherDockRoom = (element: HTMLElement): number => {
       const parent = element.parentElement
       const prev = element.previousElementSibling
       const gap = prev instanceof HTMLElement ? prev.offsetHeight : 0
-      const otherRoom = parent ? Math.max(0, parent.clientHeight - gap) : 0
-      return { element, room: otherRoom }
-    })
+      return parent ? Math.max(0, parent.clientHeight - gap) : 0
+    }
+    const dockRooms = new Map<HTMLElement, number>()
+    for (const element of document.querySelectorAll<HTMLElement>(
+      '[data-kettu-region="bottom-dock"]',
+    )) {
+      dockRooms.set(element, element === ownDock ? room : measureOtherDockRoom(element))
+    }
     let latest = startHeight
     let moved = false
     let finished = false
     setDragging(true)
 
     const applyLiveHeight = (targetHeight: number) => {
-      for (const { element, room: dockRoom } of docks) {
+      const elements = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-kettu-region="bottom-dock"]'),
+      )
+      for (const element of elements) {
+        if (!dockRooms.has(element)) {
+          dockRooms.set(element, element === ownDock ? room : measureOtherDockRoom(element))
+        }
+      }
+      for (const element of elements) {
+        const dockRoom = dockRooms.get(element) ?? 0
         const applied =
           element === ownDock || dockRoom <= 0
             ? targetHeight
@@ -230,6 +241,7 @@ export function TerminalBottomDock({
       latest = next
       liveHeightRef.current = next
       applyLiveHeight(next)
+      handle.setAttribute('aria-valuenow', String(next))
     }
 
     const finish = (commit: boolean) => {
@@ -248,10 +260,12 @@ export function TerminalBottomDock({
         setBottomTerminalHeight(latest)
       } else if (!commit && moved) {
         const stored = useBottomTerminalHeight.getState().height
-        for (const { element, room: dockRoom } of docks) {
+        for (const [element, dockRoom] of dockRooms) {
           const restored = dockRoom > 0 ? clampBottomTerminalHeight(stored, dockRoom) : stored
           element.style.height = `${restored}px`
         }
+        const restoredOwn = room > 0 ? clampBottomTerminalHeight(stored, room) : stored
+        handle.setAttribute('aria-valuenow', String(restoredOwn))
       }
       setDragging(false)
     }
@@ -259,7 +273,7 @@ export function TerminalBottomDock({
     const onUp = () => finish(true)
     const onCancel = () => finish(false)
 
-    dragCleanupRef.current = () => finish(false)
+    dragCleanupRef.current = () => finish(true)
     handle.addEventListener('pointermove', onMove)
     handle.addEventListener('pointerup', onUp)
     handle.addEventListener('pointercancel', onCancel)

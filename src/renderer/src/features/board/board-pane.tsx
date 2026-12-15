@@ -58,10 +58,13 @@ import {
 } from '@renderer/stores/board'
 import { resolveBoardGitContext } from '@renderer/stores/board-git'
 import {
+  BOARD_STALE_MS,
   hostGitOf,
   loadProjectRepositories,
+  loadReference,
   refreshAllProjectRepositories,
   useGitStore,
+  watchReference,
 } from '@renderer/stores/git'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -406,6 +409,65 @@ export function BoardContent({
         limit: BOARD_STATUS_DEFAULT_LIMIT,
       }),
     [summary, outputs, liveThreadRefs, branchPr, hostGit],
+  )
+
+  // Hoist PR/issue/stack fetching and watching here so collapsed sections and folded "+N" drawers
+  // stay up to date without mounting hidden BoardStatusRow DOM subtrees.
+  const statusSyncSig = statusPartition.all
+    .map(
+      (entry) =>
+        `${entry.reference.url}\0${entry.reference.kind}\0${entry.priorityTier === STATUS_PRIORITY_TIER.SETTLED ? '1' : '0'}`,
+    )
+    .join('\n')
+  const loadedStatusRefs = useRef(new Map<string, string>())
+  const watchedStatusRefs = useRef(new Map<string, () => void>())
+
+  useEffect(() => {
+    const loaded = loadedStatusRefs.current
+    const watched = watchedStatusRefs.current
+    const activeLoadKeys = new Set<string>()
+    const activeWatchKeys = new Set<string>()
+    const hostKey = hostId ?? ''
+
+    for (const entry of statusPartition.all) {
+      const { reference } = entry
+      const settled = entry.priorityTier === STATUS_PRIORITY_TIER.SETTLED
+      const loadKey = reference.url
+      const loadSig = `${sessionId}\0${reference.kind}\0${settled ? '1' : '0'}\0${hostKey}`
+      activeLoadKeys.add(loadKey)
+      if (loaded.get(loadKey) !== loadSig) {
+        loaded.set(loadKey, loadSig)
+        loadReference(reference, !settled, hostId, BOARD_STALE_MS)
+      }
+
+      if (!settled) {
+        const watchKey = `${hostKey}\0${reference.url}`
+        activeWatchKeys.add(watchKey)
+        if (!watched.has(watchKey)) {
+          watched.set(watchKey, watchReference(reference.url, hostId, 'board'))
+        }
+      }
+    }
+
+    for (const key of [...loaded.keys()]) {
+      if (!activeLoadKeys.has(key)) loaded.delete(key)
+    }
+    for (const [key, unwatch] of [...watched.entries()]) {
+      if (!activeWatchKeys.has(key)) {
+        watched.delete(key)
+        unwatch()
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- statusSyncSig covers all reference urls, kinds, and settled flags
+  }, [statusSyncSig, hostId, sessionId])
+
+  useEffect(
+    () => () => {
+      loadedStatusRefs.current.clear()
+      for (const unwatch of watchedStatusRefs.current.values()) unwatch()
+      watchedStatusRefs.current.clear()
+    },
+    [],
   )
 
   const visibleArtifacts = artifacts.slice(0, BOARD_STATUS_DEFAULT_LIMIT)
@@ -1249,6 +1311,17 @@ export function FloatingBoardRail({
   return <BoardContent sessionId={sessionId} layout="floating" overlay={overlay} />
 }
 
+function queryBoardStageTargets(): BoardStageTarget[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '.ks-session-stage[data-floating-board="true"], .ks-session-stage[data-board-glide="true"]',
+    ),
+  ).map((element) => ({
+    element,
+    overlay: element.dataset.boardOverlay === 'true',
+  }))
+}
+
 /** Vertical resize grip along the left edge of the floating board cards. */
 function FloatingBoardWidthGrip() {
   const { t } = useTranslation('board')
@@ -1258,7 +1331,7 @@ function FloatingBoardWidthGrip() {
     startWidth: number
     stageWidth: number
     overlay: boolean
-    stages: BoardStageTarget[]
+    touchedStages: Set<HTMLElement>
     last: number | null
   } | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -1333,7 +1406,12 @@ function FloatingBoardWidthGrip() {
       const current = dragRef.current
       if (current) {
         dragRef.current = null
-        clearBoardWidthPreview(current.stages)
+        if (current.last !== null) {
+          setBoardWidth(current.last)
+        }
+        clearBoardWidthPreview(
+          Array.from(current.touchedStages, (element) => ({ element, overlay: false })),
+        )
         endBoardWidthDrag()
       }
       setStageResizing(false)
@@ -1348,20 +1426,13 @@ function FloatingBoardWidthGrip() {
     event.preventDefault()
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
-    const stages: BoardStageTarget[] = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '.ks-session-stage[data-floating-board="true"], .ks-session-stage[data-board-glide="true"]',
-      ),
-    ).map((element) => ({
-      element,
-      overlay: element.dataset.boardOverlay === 'true',
-    }))
+    const touchedStages = new Set(queryBoardStageTargets().map((target) => target.element))
     dragRef.current = {
       x: event.clientX,
       startWidth: metrics.now,
       stageWidth: metrics.stageWidth,
       overlay: metrics.overlay,
-      stages,
+      touchedStages,
       last: null,
     }
     beginBoardWidthDrag()
@@ -1380,7 +1451,10 @@ function FloatingBoardWidthGrip() {
     )
     if (next === current.last) return
     current.last = next
-    previewBoardWidth(current.stages, next)
+    const stages = queryBoardStageTargets()
+    for (const target of stages) current.touchedStages.add(target.element)
+    previewBoardWidth(stages, next)
+    event.currentTarget.setAttribute('aria-valuenow', String(next))
   }
 
   const endDrag = () => {
@@ -1390,7 +1464,9 @@ function FloatingBoardWidthGrip() {
     if (current.last !== null) {
       setBoardWidth(current.last)
     }
-    clearBoardWidthPreview(current.stages)
+    clearBoardWidthPreview(
+      Array.from(current.touchedStages, (element) => ({ element, overlay: false })),
+    )
     endBoardWidthDrag()
     setDragging(false)
     setStageResizing(false)

@@ -56,10 +56,11 @@ const cornerInsetCache = new Map<string, number>()
 function cornerInsetEnvKey(): string {
   if (typeof document === 'undefined') return ''
   const root = document.documentElement
-  const phone = typeof window !== 'undefined' && window.innerWidth <= 640 ? '1' : '0'
+  const phone = typeof window !== 'undefined' && window.innerWidth <= 719 ? '1' : '0'
   return [
     root.style.getPropertyValue('--zoom'),
     root.hasAttribute('data-installed-theme') ? '1' : '0',
+    root.getAttribute('data-theme') ?? '',
     root.getAttribute('data-platform') ?? '',
     root.getAttribute('data-client') ?? '',
     root.hasAttribute('data-fullscreen') ? '1' : '0',

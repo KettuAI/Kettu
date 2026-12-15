@@ -146,6 +146,7 @@ export function Clamp({
 }) {
   const { t } = useTranslation('session')
   const ref = useRef<HTMLDivElement>(null)
+  const innerRef = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   const [open, setOpen] = useState(defaultOpen || forceOpenNonce > 0)
   const [seenKey, setSeenKey] = useState(resetKey)
@@ -175,7 +176,8 @@ export function Clamp({
 
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el || typeof ResizeObserver === 'undefined') return
+    const inner = innerRef.current
+    if (!el || !inner || typeof ResizeObserver === 'undefined') return
     const measured: Measured = {
       el,
       setHeight,
@@ -184,8 +186,9 @@ export function Clamp({
       open: latestPropsRef.current.open,
     }
     measuredRef.current = measured
-    // The children too: the clamped box itself stops growing at its max-height.
-    const targets = el.children ? [el, ...el.children] : [el]
+    // Observe the inner wrapper too: the clamped box stops growing at max-height, and a stable
+    // wrapper stays observed when Suspense swaps its fallback for Diff or Markdown.
+    const targets = [el, inner]
     for (const target of targets) {
       measuredBy.set(target, measured)
       observer().observe(target)
@@ -245,7 +248,9 @@ export function Clamp({
         )}
         style={{ maxHeight: clamped ? maxHeight : tall ? height : undefined }}
       >
-        {children}
+        <div ref={innerRef} className="min-w-0">
+          {children}
+        </div>
       </div>
       {hasFooterExtra ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

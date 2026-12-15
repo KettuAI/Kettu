@@ -225,12 +225,6 @@ function setSessionDragState(
 }
 
 function updateDragPointer(data: SessionDragData, point: { x: number; y: number }): void {
-  if (data.groupKey && data.rowId && isPointOverSidebar(data.groupKey, point)) {
-    const target = reorderTargetUnderPointer(data.groupKey, data.rowId, point)
-    setSidebarReorderState({ groupKey: data.groupKey, rowId: data.rowId }, target)
-    setSessionDragState(data, null, true)
-    return
-  }
   const drop = placeUnderPointer(data, point)
   if (drop) {
     setSidebarReorderState(
@@ -241,8 +235,10 @@ function updateDragPointer(data: SessionDragData, point: { x: number; y: number 
     return
   }
   if (data.groupKey && data.rowId) {
-    setSidebarReorderState({ groupKey: data.groupKey, rowId: data.rowId }, null)
-    setSessionDragState(data, null, false)
+    const overSidebar = isPointOverSidebar(data.groupKey, point)
+    const target = overSidebar ? reorderTargetUnderPointer(data.groupKey, data.rowId, point) : null
+    setSidebarReorderState({ groupKey: data.groupKey, rowId: data.rowId }, target)
+    setSessionDragState(data, null, overSidebar)
     return
   }
   setSidebarReorderState(null, null)

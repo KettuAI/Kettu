@@ -155,11 +155,11 @@ export function WidthGrip({
 }) {
   const { t } = useTranslation('session')
   const preset = useSettingsStore((s) => s.settings.appearance.conversationWidth)
-  // Where a drag started: pointer x, starting bounds, cached `.ks-session` targets, and last width.
+  // Where a drag started: pointer x, starting bounds, touched `.ks-session` targets, and last width.
   const drag = useRef<{
     x: number
     from: Size
-    sessions: HTMLElement[]
+    sessions: Set<HTMLElement>
     last: number | null
   } | null>(null)
   // Cached vertical track geometry measured on pointer enter/down so pointermove never forces reflow.
@@ -173,7 +173,10 @@ export function WidthGrip({
       const current = drag.current
       if (current) {
         drag.current = null
-        clearThreadWidthPreview(current.sessions)
+        if (current.last !== null) {
+          setThreadWidth(current.last)
+        }
+        clearThreadWidthPreview(Array.from(current.sessions))
         endThreadWidthDrag()
       }
       onActiveChange?.(false)
@@ -206,7 +209,7 @@ export function WidthGrip({
     if (event.button !== 0) return
     syncGripY(event.currentTarget, event.clientY, true)
     event.currentTarget.setPointerCapture(event.pointerId)
-    const sessions = Array.from(document.querySelectorAll<HTMLElement>('.ks-session'))
+    const sessions = new Set(document.querySelectorAll<HTMLElement>('.ks-session'))
     drag.current = { x: event.clientX, from: size, sessions, last: null }
     beginThreadWidthDrag()
     setDragging(true)
@@ -224,7 +227,10 @@ export function WidthGrip({
     )
     if (next === current.last) return
     current.last = next
-    previewThreadWidth(current.sessions, next)
+    const sessions = Array.from(document.querySelectorAll<HTMLElement>('.ks-session'))
+    for (const el of sessions) current.sessions.add(el)
+    previewThreadWidth(sessions, next)
+    event.currentTarget.setAttribute('aria-valuenow', String(next))
   }
   const up = () => {
     const current = drag.current
@@ -234,7 +240,7 @@ export function WidthGrip({
     if (current.last !== null) {
       setThreadWidth(current.last)
     }
-    clearThreadWidthPreview(current.sessions)
+    clearThreadWidthPreview(Array.from(current.sessions))
     endThreadWidthDrag()
     setDragging(false)
     syncActive(false, keyboardFocused.current)

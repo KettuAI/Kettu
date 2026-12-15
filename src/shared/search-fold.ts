@@ -62,7 +62,11 @@ export function foldBulk(text: string): string {
   if (isFastFoldable(text)) {
     return ASCII_SIMPLE_LOWER ? text.toLowerCase() : text.toLocaleLowerCase()
   }
-  return text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
+  const stripped = text.normalize('NFD').replace(/\p{M}/gu, '')
+  // Whole-string toLocaleLowerCase maps word-final Greek Sigma (U+03A3) to final sigma (U+03C2),
+  // whereas per-character foldText/queryWords maps it to medial sigma (U+03C3).
+  if (stripped.includes('\u03a3')) return fold(text).text
+  return stripped.toLocaleLowerCase()
 }
 
 /** The words of a query, folded. */

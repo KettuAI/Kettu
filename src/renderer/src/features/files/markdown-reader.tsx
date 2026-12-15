@@ -662,7 +662,7 @@ export default function MarkdownReader({
       scheduleActiveHeading()
     }
 
-    // Update the CSS variable directly on the TOC card on pointermove for 120Hz drags; ARIA commits once on release.
+    // Update the CSS variable and ARIA directly on pointermove for 120Hz drags without React re-renders.
     const onMove = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return
       if (moveEvent.isTrusted && moveEvent.buttons === 0) {
@@ -674,6 +674,7 @@ export default function MarkdownReader({
       moved = true
       latest = next
       ;(panelEl ?? shellEl).style.setProperty('--k-toc-width', `${next}px`)
+      handle.setAttribute('aria-valuenow', String(next))
     }
 
     const onUp = (upEvent: Event) => {

@@ -31,11 +31,10 @@ interface Measure {
  */
 export function ResizeGrip({ editor }: { editor: RefObject<ComposerEditorHandle | null> }) {
   const { t } = useTranslation('composer')
-  // Where a drag started: pointer y, starting bounds, cached composer hosts, and latest height.
+  // Where a drag started: pointer y, starting bounds, and latest height.
   const drag = useRef<{
     y: number
     start: Measure
-    hosts: HTMLElement[]
     moved: boolean
     latest: number | null
   } | null>(null)
@@ -62,7 +61,7 @@ export function ResizeGrip({ editor }: { editor: RefObject<ComposerEditorHandle 
       if (!current) return
       drag.current = null
       if (current.moved) {
-        previewComposerHeight(current.hosts, useComposerHeight.getState().height)
+        setComposerHeight(current.latest)
       }
     },
     [],
@@ -73,11 +72,9 @@ export function ResizeGrip({ editor }: { editor: RefObject<ComposerEditorHandle 
     const start = measure()
     if (!start) return
     event.currentTarget.setPointerCapture(event.pointerId)
-    const hosts = Array.from(document.querySelectorAll<HTMLElement>('[data-composer-host]'))
     drag.current = {
       y: event.clientY,
       start,
-      hosts,
       moved: false,
       latest: useComposerHeight.getState().height,
     }
@@ -94,7 +91,10 @@ export function ResizeGrip({ editor }: { editor: RefObject<ComposerEditorHandle 
     if (current.moved && height === current.latest) return
     current.moved = true
     current.latest = height
-    previewComposerHeight(current.hosts, height)
+    const hosts = Array.from(document.querySelectorAll<HTMLElement>('[data-composer-host]'))
+    previewComposerHeight(hosts, height)
+    if (height === null) event.currentTarget.removeAttribute('aria-valuenow')
+    else event.currentTarget.setAttribute('aria-valuenow', String(height))
   }
   const up = () => {
     const current = drag.current
