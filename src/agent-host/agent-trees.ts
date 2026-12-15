@@ -29,6 +29,10 @@ export interface AgentTreesOptions {
 // Main kills the host 6 s after `host:shutdown`, and the stops before `close` can take a listing,
 // the 2 s EOF wait and a taskkill: the longest quit adds up to 5.25 s.
 const CLOSE_WAIT_MS = 1_250
+const POSIX_NOTE_MS = 10_000
+const WIN32_NOTE_BASE_MS = 30_000
+const WIN32_NOTE_MAX_MS = 240_000
+const WIN32_MAX_BACKOFF_STEPS = 3
 
 interface Running {
   root: TreeRoot
@@ -43,6 +47,9 @@ export class AgentTrees {
   /** The agents that talked since the last listing, listed together once `noteMs` pass. */
   private readonly talking = new Set<string>()
   private talkingTimer: ReturnType<typeof setTimeout> | null = null
+  private talkingTimerDelayMs = 0
+  private unchangedListingStreak = 0
+  private backoffEpoch = 0
   /** Processes asked to stop, kept until the grace ends; the last run's until they are asked. */
   private readonly stopping = new Set<TreeRoot[]>()
   private leftovers: TreeRoot[] = []
@@ -61,6 +68,7 @@ export class AgentTrees {
 
   launched(root: ProcessId): void {
     this.running.set(keyOf(root), { root: { ...root, seenAt: Date.now() }, members: [] })
+    this.resetWin32Backoff()
     this.save()
   }
 
@@ -81,24 +89,68 @@ export class AgentTrees {
     this.scheduleTalkingFlush()
   }
 
+  private talkingDelayMs(): number {
+    if (this.options.noteMs !== undefined) return this.options.noteMs
+    if (this.options.control.platform !== 'win32') return POSIX_NOTE_MS
+    return Math.min(WIN32_NOTE_MAX_MS, WIN32_NOTE_BASE_MS * 2 ** this.unchangedListingStreak)
+  }
+
+  private resetWin32Backoff(): void {
+    this.backoffEpoch++
+    const hadBackoff = this.unchangedListingStreak > 0
+    this.unchangedListingStreak = 0
+    if (
+      !hadBackoff ||
+      this.options.noteMs !== undefined ||
+      this.options.control.platform !== 'win32' ||
+      !this.talkingTimer
+    ) {
+      return
+    }
+    if (this.talkingTimerDelayMs > WIN32_NOTE_BASE_MS) {
+      clearTimeout(this.talkingTimer)
+      this.talkingTimer = null
+      this.talkingTimerDelayMs = 0
+      if (this.talking.size > 0 && !this.notingBatch) this.scheduleTalkingFlush()
+    }
+  }
+
   private scheduleTalkingFlush(): void {
     if (this.talkingTimer || this.closed || this.talking.size === 0) return
-    // Windows 下 PowerShell WMI 查询开销显著高于 macOS/Linux，适当拉长默认周期并等待上轮完成后再计时。
-    const delayMs =
-      this.options.noteMs ?? (this.options.control.platform === 'win32' ? 30_000 : 10_000)
+    // On Windows, PowerShell CIM queries are significantly heavier than POSIX `ps`, so wait
+    // longer by default, back off exponentially while trees stay unchanged, and only arm the
+    // next timer after the current batch settles.
+    const delayMs = this.talkingDelayMs()
+    this.talkingTimerDelayMs = delayMs
     this.talkingTimer = setTimeout(() => {
       this.talkingTimer = null
+      this.talkingTimerDelayMs = 0
+      if (this.closed) return
       const keys = [...this.talking]
       this.talking.clear()
-      const tasks: Promise<void>[] = []
+      const tasks: Promise<'unchanged' | 'changed' | 'failed'>[] = []
       // Together, so that one listing serves them all.
       for (const key of keys) {
         const running = this.running.get(key)
-        if (running) tasks.push(this.note(running.root))
+        if (running) tasks.push(this.noteOutcome(running.root))
       }
       if (tasks.length === 0) return
-      this.notingBatch = Promise.allSettled(tasks).then(() => {
+      const epoch = this.backoffEpoch
+      this.notingBatch = Promise.allSettled(tasks).then((results) => {
         this.notingBatch = null
+        if (this.options.control.platform === 'win32' && this.backoffEpoch === epoch) {
+          const allUnchanged =
+            this.listingFailure === null &&
+            results.every((result) => result.status === 'fulfilled' && result.value === 'unchanged')
+          if (allUnchanged) {
+            this.unchangedListingStreak = Math.min(
+              this.unchangedListingStreak + 1,
+              WIN32_MAX_BACKOFF_STEPS,
+            )
+          } else {
+            this.unchangedListingStreak = 0
+          }
+        }
         if (this.talking.size > 0) this.scheduleTalkingFlush()
       })
     }, delayMs)
@@ -107,8 +159,15 @@ export class AgentTrees {
 
   /** Lists the agent's tree now: after it talked, and before it is stopped. */
   async note(root: ProcessId, tools?: ToolOptions): Promise<void> {
+    await this.noteOutcome(root, tools)
+  }
+
+  private async noteOutcome(
+    root: ProcessId,
+    tools?: ToolOptions,
+  ): Promise<'unchanged' | 'changed' | 'failed'> {
     const { control, log } = this.options
-    if (!this.running.has(keyOf(root))) return
+    if (!this.running.has(keyOf(root))) return 'changed'
     let rows
     try {
       rows = await control.list(tools)
@@ -118,22 +177,23 @@ export class AgentTrees {
       if (failure !== this.listingFailure)
         log('warn', `Could not list the processes: ${(error as Error).message}`)
       this.listingFailure = failure
-      return
+      return 'failed'
     }
     this.listingFailure = null
     const running = this.running.get(keyOf(root))
-    if (!running) return
+    if (!running) return 'changed'
     const seenAt = Date.now()
     const members = treeOf(rows, root, control.platform)
       .filter((row) => row.pid !== root.pid)
       .map(({ pid, startedAt }) => ({ pid, startedAt, seenAt }))
-    const known = new Set(running.members.map((member) => member.pid))
+    const known = new Set(running.members.map(keyOf))
     const changed =
-      members.length !== known.size || members.some((member) => !known.has(member.pid))
+      members.length !== known.size || members.some((member) => !known.has(keyOf(member)))
     // Written only when the tree changed: an older `seenAt` only follows less of a dead root.
     running.root = { ...running.root, seenAt }
     running.members = members
     if (changed) this.save()
+    return changed ? 'changed' : 'unchanged'
   }
 
   /**
@@ -150,6 +210,7 @@ export class AgentTrees {
       const running = this.running.get(key)
       this.running.delete(key)
       this.talking.delete(key)
+      this.resetWin32Backoff()
       // It has just exited, and what is noted ran until a moment ago at the latest.
       const seenAt = Date.now()
       const noted = [root, ...(running?.members ?? [])].map((id) => ({ ...id, seenAt }))
@@ -184,6 +245,7 @@ export class AgentTrees {
    */
   private async stopNoted(noted: TreeRoot[], what: string, tools?: ToolOptions): Promise<void> {
     const { control, graceMs, log } = this.options
+    this.resetWin32Backoff()
     this.stopping.add(noted)
     this.save()
     const terminated = await terminateTrees(control, noted, tools)
@@ -226,6 +288,11 @@ export class AgentTrees {
     const timedOut = await Promise.race([stops, late])
     clearTimeout(timer)
     this.closed = true
+    if (this.talkingTimer) {
+      clearTimeout(this.talkingTimer)
+      this.talkingTimer = null
+      this.talkingTimerDelayMs = 0
+    }
     if (timedOut) {
       this.options.log(
         'warn',

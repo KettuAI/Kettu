@@ -411,6 +411,18 @@ export class HostSessions {
   private fromHost(hostId: string, port: RelayPort, data: unknown): void {
     if (this.hosts.get(hostId) !== port || typeof data !== 'object' || data === null) return
     const message = data as Record<string, unknown>
+    if (message.type === 'direct-session-learned') {
+      const sessionId = message.sessionId
+      const reportedHost = message.hostId
+      if (
+        typeof sessionId === 'string' &&
+        sessionId.length > 0 &&
+        (reportedHost === undefined || reportedHost === hostId)
+      ) {
+        this.remoteSessions.set(sessionId, hostId)
+      }
+      return
+    }
     if (message.type === 'response' || message.type === 'error') {
       const own = typeof message.id === 'number' ? this.own.get(message.id) : undefined
       if (own?.hostId === hostId) {

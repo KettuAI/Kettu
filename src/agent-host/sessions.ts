@@ -12690,10 +12690,14 @@ export class SessionManager {
       if (entry && pos !== undefined) rawEntries.push({ pos, entry })
     }
     const blobs = [...live.blobs.values()]
-    // 提前抽取大图片字节并计算 sha256，既避免跨线程拷贝 MB 级 base64，也便于写盘成功后降级内存引用。
-    const prepared = prepareEntryImagesForWrite(rawEntries, blobs)
+    // Extract large inline image payloads before writing so multi-MB base64 strings avoid
+    // cross-thread copying and can be downgraded to blob refs once persisted.
+    const seenImageData = new Map<string, string>()
+    const prepared = prepareEntryImagesForWrite(rawEntries, blobs, { seenData: seenImageData })
     const setAsidePrepared =
-      replace || live.setAsideDirty ? prepareEntryImagesForWrite(live.setAside ?? [], blobs) : null
+      replace || live.setAsideDirty
+        ? prepareEntryImagesForWrite(live.setAside ?? [], blobs, { seenData: seenImageData })
+        : null
     const inboxKeepBlobs = replace
       ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
       : []
@@ -44079,18 +44083,35 @@ function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean
   )
 }
 
+const preparedImageRefCache = new WeakMap<object, { data: string; hash: string }>()
+
 /**
- * 写盘前从待持久化条目中抽离大于 `INLINE_MEDIA_LIMIT` 的图片字节并算出 sha256 哈希，
- * 避免跨线程拷贝数 MB 的 base64 字符串，同时返回待降级映射供落盘成功后释放宿主内存。
+ * Extracts inline images larger than `INLINE_MEDIA_LIMIT` before persisting entries, hashing each
+ * payload to SHA-256 and replacing base64 data with a blob ref. Reuses hashes weakly per image
+ * ref across checkpoint retries and shares a per-checkpoint `seenData` map across entries and
+ * `setAside` without strongly retaining base64 strings.
  */
-function prepareEntryImagesForWrite(
+export function prepareEntryImagesForWrite(
   entries: readonly PositionedEntry[],
   blobs: StoredBlob[],
+  options?: {
+    seenData?: Map<string, string>
+    decodeAndHash?: (base64: string) => { bytes: Buffer; hash: string }
+    decode?: (base64: string) => Buffer
+  },
 ): {
   entries: PositionedEntry[]
   downgrades: Map<string, Map<string, string>>
 } {
   const existingHashes = new Set(blobs.map((b) => b.hash))
+  const seenData = options?.seenData ?? new Map<string, string>()
+  const decode = options?.decode ?? ((base64: string) => Buffer.from(base64, 'base64'))
+  const decodeAndHash =
+    options?.decodeAndHash ??
+    ((base64: string) => {
+      const bytes = decode(base64)
+      return { bytes, hash: createHash('sha256').update(bytes).digest('hex') }
+    })
   const downgrades = new Map<string, Map<string, string>>()
   let anyChanged = false
   const outEntries = entries.map((item) => {
@@ -44103,11 +44124,27 @@ function prepareEntryImagesForWrite(
       ) {
         return ref
       }
-      const bytes = Buffer.from(ref.data, 'base64')
-      const hash = createHash('sha256').update(bytes).digest('hex')
-      if (!existingHashes.has(hash)) {
-        existingHashes.add(hash)
-        blobs.push({ hash, mime: String(ref.mimeType), data: bytes })
+      const cachedRef = preparedImageRefCache.get(ref)
+      let hash: string | undefined =
+        cachedRef && cachedRef.data === ref.data ? cachedRef.hash : seenData.get(ref.data)
+      if (hash !== undefined) {
+        if (!cachedRef || cachedRef.data !== ref.data) {
+          preparedImageRefCache.set(ref, { data: ref.data, hash })
+        }
+        seenData.set(ref.data, hash)
+        if (!existingHashes.has(hash)) {
+          existingHashes.add(hash)
+          blobs.push({ hash, mime: String(ref.mimeType), data: decode(ref.data) })
+        }
+      } else {
+        const computed = decodeAndHash(ref.data)
+        hash = computed.hash
+        preparedImageRefCache.set(ref, { data: ref.data, hash })
+        seenData.set(ref.data, hash)
+        if (!existingHashes.has(hash)) {
+          existingHashes.add(hash)
+          blobs.push({ hash, mime: String(ref.mimeType), data: computed.bytes })
+        }
       }
       entryDowngrades ??= new Map()
       entryDowngrades.set(ref.data, hash)

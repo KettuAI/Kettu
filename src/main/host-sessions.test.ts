@@ -423,4 +423,33 @@ describe('HostSessions remote harness update proxy', () => {
     expect(relay.hostOfSession('arch-3')).toBe(HOST_A)
     relay.close()
   })
+
+  it('learns remote session ownership from direct-session-learned notices without spoofing another host', () => {
+    const relay = new HostSessions({ directWindowEvents: true })
+    const [remoteEnd, relayRemoteEnd] = portPair()
+    relay.opened(HOST_A, relayRemoteEnd)
+
+    remoteEnd.postMessage({
+      type: 'direct-session-learned',
+      hostId: HOST_A,
+      sessionId: 'direct-s1',
+    })
+    expect(relay.hostOfSession('direct-s1')).toBe(HOST_A)
+
+    // Mismatched hostId or empty sessionId must be ignored.
+    remoteEnd.postMessage({
+      type: 'direct-session-learned',
+      hostId: HOST_OFFLINE,
+      sessionId: 'spoofed-s2',
+    })
+    remoteEnd.postMessage({
+      type: 'direct-session-learned',
+      hostId: HOST_A,
+      sessionId: '',
+    })
+    expect(relay.hostOfSession('spoofed-s2')).toBeNull()
+    expect(relay.hostOfSession('')).toBeNull()
+
+    relay.close()
+  })
 })
