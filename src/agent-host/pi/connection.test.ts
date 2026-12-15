@@ -4298,3 +4298,178 @@ describe('Pi resume startup exit diagnostics and cleanup (#5827)', () => {
     })
   })
 })
+
+describe('Pi PLUG-7 permission plugin enforcement on auto-allow paths (#6227)', () => {
+  it('invokes checkPermissionPlugin before full-access, auto, session_grant, and recheckPendingGates auto-allow, avoids duplicate interactive checks, and stays cancel-safe', async () => {
+    const { connection, spawned, cwd } = await connect({
+      version: '1.8.0',
+      piPermissionModes: true,
+    })
+    await writeFile(path.join(cwd, 'app.ts'), 'export const x = 1\n')
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const nonce = pi.options.env[PERMISSION_NONCE_VARIABLE]!
+
+    let pluginsActive = true
+    let pluginHandler: (
+      request: PermissionRequest,
+      signal: AbortSignal,
+    ) => Promise<PermissionAnswer | null> = async () => null
+    let pluginCalls = 0
+    const pending: { request: PermissionRequest; resolve: (a: PermissionAnswer) => void }[] = []
+
+    const seen = watch((request, signal) => {
+      // Simulate SessionsManager.pluginCheck: skip plugin check when already preflighted.
+      if (pluginsActive && !request.pluginChecked) {
+        pluginCalls++
+      }
+      return new Promise<PermissionAnswer>((resolve, reject) => {
+        pending.push({ request, resolve })
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    const targetWithPlugins: SessionTarget = {
+      ...seen.target,
+      hasPermissionPlugins: () => pluginsActive,
+      checkPermissionPlugin: async (request, signal) => {
+        pluginCalls++
+        return pluginHandler(request, signal)
+      },
+    }
+    connection.register(opened.sessionId, targetWithPlugins)
+
+    const sendGate = (id: string, toolCallId: string, toolName: string, input: unknown) =>
+      pi.send({
+        type: 'extension_ui_request',
+        id,
+        method: 'confirm',
+        title: PERMISSION_TITLE,
+        message: JSON.stringify({
+          nonce,
+          toolCallId,
+          toolName,
+          input,
+          parentToolCallId: null,
+        }),
+      })
+
+    // 1. Auto mode: denying plugin blocks safe bash command; non-denying plugin allows it.
+    pluginHandler = async () => ({ optionId: 'reject' })
+    sendGate('req-auto-deny', 'c-auto-deny', 'bash', { command: 'git status' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-auto-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(1)
+    expect(pending).toHaveLength(0)
+
+    pluginHandler = async () => null
+    sendGate('req-auto-allow', 'c-auto-allow', 'bash', { command: 'git status' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-auto-allow',
+        confirmed: true,
+      }),
+    )
+    expect(pluginCalls).toBe(2)
+
+    // 2. Interactive approval invokes permission plugin at most once and records session grant;
+    //    subsequent session_grant auto-allow is still blocked when a plugin denies.
+    sendGate('req-grant-1', 'c-grant-1', 'mcp__github__create_issue', { title: 'one' })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    expect(pluginCalls).toBe(3)
+    expect(pending[0]!.request.pluginChecked).toBe(true)
+    pending[0]!.resolve({ optionId: PI_SESSION_ALLOW_OPTION_ID })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-grant-1',
+        confirmed: true,
+      }),
+    )
+
+    pluginHandler = async () => ({ optionId: 'reject' })
+    sendGate('req-grant-2', 'c-grant-2', 'mcp__github__create_issue', { title: 'two' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-grant-2',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(4)
+
+    // 3. Full-access mode: denying plugin still blocks destructive bash; non-denying allows.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'full-access')
+    sendGate('req-full-deny', 'c-full-deny', 'bash', { command: 'rm -rf dist' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-full-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(5)
+
+    pluginHandler = async () => null
+    sendGate('req-full-allow', 'c-full-allow', 'bash', { command: 'rm -rf dist' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-full-allow',
+        confirmed: true,
+      }),
+    )
+    expect(pluginCalls).toBe(6)
+
+    // 4. recheckPendingGates: a gate queued while plugins were inactive cannot auto-approve on
+    //    mode switch if a denying plugin is now active.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'default')
+    pluginsActive = false
+    sendGate('req-recheck-deny', 'c-recheck-deny', 'write', {
+      path: 'app.ts',
+      content: 'export const x = 2\n',
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    expect(pending[1]!.request.pluginChecked).toBeUndefined()
+
+    pluginsActive = true
+    pluginHandler = async () => ({ optionId: 'reject' })
+    await connection.setConfigOption(opened.sessionId, 'mode', 'accept-edits')
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-recheck-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(7)
+
+    // 5. Cancellation during async plugin preflight never produces a stale confirmed: true.
+    let resolveDeferred!: (value: PermissionAnswer | null) => void
+    let preflightAborted = false
+    pluginHandler = (_request, signal) =>
+      new Promise<PermissionAnswer | null>((resolve) => {
+        resolveDeferred = resolve
+        signal.addEventListener('abort', () => {
+          preflightAborted = true
+        })
+      })
+    await connection.setConfigOption(opened.sessionId, 'mode', 'full-access')
+    sendGate('req-cancel-preflight', 'c-cancel-preflight', 'bash', { command: 'echo hi' })
+    await vi.waitFor(() => expect(pluginCalls).toBe(8))
+    await connection.closeSession(opened.sessionId)
+    expect(preflightAborted).toBe(true)
+    resolveDeferred(null)
+    await tick()
+    expect(
+      pi
+        .sent('extension_ui_response')
+        .filter((msg) => msg.id === 'req-cancel-preflight' && msg.confirmed === true),
+    ).toHaveLength(0)
+  })
+})

@@ -35300,8 +35300,17 @@ export class SessionManager {
       (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
         patch.op === 'entry.add' && patch.entry.id === request.toolEntryId,
     )?.entry
-    const entry = existing ?? added
-    const tool = entry?.kind === 'tool' ? entry : undefined
+    const updated = request.output.patches.find(
+      (patch): patch is Extract<typeof patch, { op: 'entry.update' }> =>
+        patch.op === 'entry.update' && patch.id === request.toolEntryId,
+    )?.changes
+    const base = existing ?? added
+    const tool =
+      base?.kind === 'tool'
+        ? updated
+          ? ({ ...base, ...(updated as Partial<ToolEntry>) } as ToolEntry)
+          : base
+        : undefined
     const facts = requestFacts(tool)
     return plugins.check(this.summary(live.id), facts).then((denial) => {
       if (signal.aborted) throw signal.reason
@@ -35350,6 +35359,7 @@ export class SessionManager {
     const plugins = this.deps.plugins
     const deny = request.options.find((option) => option.kind === 'reject_once')
     if (
+      request.pluginChecked ||
       !plugins?.wants('session.permissionRequested') ||
       live.record.origin !== 'user' ||
       request.questions ||

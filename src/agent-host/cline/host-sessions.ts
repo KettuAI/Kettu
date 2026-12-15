@@ -129,6 +129,8 @@ interface Session {
   allowed: Set<string>
   /** MCP tools that run without asking, by the name the model calls them. */
   autoAllowed: Set<string>
+  /** True when Kettu permission plugins subscribe to `session.permissionRequested`. */
+  hasPermissionPlugins: boolean
 }
 
 /** The agent host, as this process reaches it. */
@@ -357,6 +359,9 @@ export class Host {
     if (existing) {
       existing.mcpServers = params.mcpServers
       existing.instructions = params.instructions
+      if (params.hasPermissionPlugins !== undefined) {
+        existing.hasPermissionPlugins = params.hasPermissionPlugins
+      }
       return this.opened(existing, existing.messages !== null || existing.core !== null)
     }
     let messages: SdkMessage[] = []
@@ -401,6 +406,7 @@ export class Host {
       fatal: null,
       allowed: new Set(),
       autoAllowed: new Set(),
+      hasPermissionPlugins: params.hasPermissionPlugins === true,
     }
     this.sessions.set(session.id, session)
     return this.opened(session, messages.length > 0)
@@ -579,6 +585,9 @@ export class Host {
   private async prompt(params: PromptParams): Promise<TurnResult> {
     const session = this.require(params.sessionId)
     if (session.running) throw new HostError(ERROR.failed, 'A turn is already running')
+    if (params.hasPermissionPlugins !== undefined) {
+      session.hasPermissionPlugins = params.hasPermissionPlugins
+    }
     session.running = true
     session.fatal = null
     try {
@@ -993,7 +1002,7 @@ export class Host {
   ): Promise<{ approved: boolean; reason?: string }> {
     const { toolName } = request
     const gatewayTarget = kettuGatewayTarget(session, toolName, request.input)
-    if (
+    const autoApproved =
       session.settings.autoApprove ||
       session.allowed.has(toolName) ||
       session.autoAllowed.has(toolName) ||
@@ -1001,7 +1010,7 @@ export class Host {
         (gatewayTarget.lookupOnly ||
           session.allowed.has(gatewayTarget.scopedName) ||
           session.autoAllowed.has(gatewayTarget.scopedName)))
-    ) {
+    if (autoApproved && !session.hasPermissionPlugins) {
       return { approved: true }
     }
     const params: ApprovalParams = {
@@ -1009,6 +1018,7 @@ export class Host {
       toolCallId: request.toolCallId,
       toolName,
       input: request.input,
+      ...(autoApproved ? { autoApproved: true } : {}),
     }
     let answer: ApprovalResult
     try {
@@ -1016,7 +1026,7 @@ export class Host {
     } catch {
       return { approved: false, reason: 'Permission request failed' }
     }
-    if (answer.approved && answer.always) {
+    if (!autoApproved && answer.approved && answer.always) {
       if (gatewayTarget) {
         // Scope "always allow" to the unwrapped Kettu tool rather than the entire gateway.
         session.allowed.add(gatewayTarget.scopedName)

@@ -149,6 +149,8 @@ export interface OpenParams {
   mcpServers: ClineMcpServer[]
   /** Kettu's paragraphs for the session's own instructions. */
   instructions: string | null
+  /** True when permission plugins subscribe to `session.permissionRequested` for this session. */
+  hasPermissionPlugins?: boolean
 }
 
 export interface OpenResult {
@@ -166,6 +168,8 @@ export interface PromptParams {
   images: string[]
   /** Paths of files Cline reads into the message. */
   files: string[]
+  /** Refreshed permission-plugin activity flag for the upcoming turn. */
+  hasPermissionPlugins?: boolean
 }
 
 export interface TurnResult {
@@ -234,6 +238,8 @@ export interface ApprovalParams {
   toolCallId: string
   toolName: string
   input: unknown
+  /** True when the SDK host's local auto-approve rules already allow the call (plugin preflight only). */
+  autoApproved?: boolean
 }
 
 export interface ApprovalResult {

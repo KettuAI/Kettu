@@ -8,7 +8,12 @@
 import os from 'node:os'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
-import { isSensitiveReadPath, normalizePath, type AgyAskRule } from './agy-auto-policy'
+import {
+  canonicalizePathSync,
+  isSensitiveReadPath,
+  normalizePath,
+  type AgyAskRule,
+} from './agy-auto-policy'
 import { agyMcpOrigin } from './agy-tools'
 
 /** 兼容 ACP v1 与 v2 的权限请求工具调用最小视图。 */
@@ -198,7 +203,13 @@ function matchesPathAskRule(
   if (target === '*') return true
   const normFile = normalizePath(filePath, cwd, platform, homeDir)
   const normTarget = normalizePath(target, cwd, platform, homeDir)
-  return isInsideDir(normFile, normTarget, platform)
+  if (isInsideDir(normFile, normTarget, platform)) return true
+  const canonicalFile = canonicalizePathSync(filePath, cwd, platform, homeDir)
+  const canonicalTarget = canonicalizePathSync(target, cwd, platform, homeDir)
+  if (canonicalFile !== null && canonicalTarget !== null) {
+    return isInsideDir(canonicalFile, canonicalTarget, platform)
+  }
+  return false
 }
 
 function matchesUrlAskRule(rawUrl: string, target: string): boolean {
@@ -283,6 +294,8 @@ export function isSafeHiddenReadOnlyTool(
   const home = ctx.homeDir ?? os.homedir()
   const paths = extractPaths(toolCall, input)
   for (const p of paths) {
+    const canonical = canonicalizePathSync(p, ctx.cwd, platform, home)
+    if (canonical === null) return false
     if (isSensitiveReadPath(p, ctx.cwd, platform, home)) return false
   }
   if (ctx.agy && ctx.userAskRules && ctx.userAskRules.length > 0) {

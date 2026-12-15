@@ -61,6 +61,8 @@ export interface PermissionRequest {
    * the user answers it or the session closes.
    */
   nonBlocking?: true
+  /** True when the adapter already passed this request through `checkPermissionPlugin`. */
+  pluginChecked?: true
 }
 
 /** `note` is set only for an option that takes one, and only when the user wrote something. */

@@ -1,10 +1,11 @@
 // Pi tool permission gate helpers: symlink canonicalization, gate payload validation,
 // and authoritative PermissionRequest construction for Routines and workflow steps.
 
-import { lstat, realpath } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { PendingPermission, ToolEntry, ToolKind } from '@shared/thread'
+import { realpathWithMissingTail } from '../canonical-path'
 import type { Shell } from '../command-safety'
 import { t } from '../i18n'
 import { resolvePiPath, toolFacts, writesFile } from './mapper'
@@ -43,37 +44,6 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {}
-}
-
-/**
- * Resolves symlinks for `target`, falling back to the nearest existing ancestor when `target` does
- * not exist yet (for example a new file created by `write`). Returns `null` on symlink loops or
- * other unresolvable filesystem errors so callers fail closed.
- */
-async function realpathWithMissingTail(target: string, platform: Platform): Promise<string | null> {
-  const pathApi = platform === 'win32' ? path.win32 : path.posix
-  const tail: string[] = []
-  let current = pathApi.resolve(target)
-  // Guard against malformed or cyclic parent chains.
-  for (let depth = 0; depth < 256; depth++) {
-    try {
-      const resolved = await realpath(current)
-      return tail.length > 0 ? pathApi.join(resolved, ...tail.reverse()) : resolved
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT') {
-        const info = await lstat(current).catch(() => null)
-        if (info?.isSymbolicLink()) return null
-      } else if (code !== 'ENOTDIR') {
-        return null
-      }
-      const parent = pathApi.dirname(current)
-      if (parent === current) return null
-      tail.push(pathApi.basename(current))
-      current = parent
-    }
-  }
-  return null
 }
 
 /**

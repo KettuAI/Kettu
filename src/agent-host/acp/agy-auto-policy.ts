@@ -14,6 +14,7 @@ import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import type { PermissionOption } from '@shared/thread'
+import { realpathWithMissingTailSync } from '../canonical-path'
 import type { Shell } from '../command-safety'
 import { t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
@@ -544,14 +545,52 @@ function isEnvFile(name: string): boolean {
   return !SAFE_ENV_TEMPLATE.test(lower)
 }
 
-/** 判断路径是否属于高敏感凭据/私钥路径（读操作也须拦截）。 */
-export function isSensitiveReadPath(
+/**
+ * Canonicalizes `rawPath` relative to `cwd` by resolving symlinks via `realpathSync.native` with
+ * a bounded ancestor walk for non-existent tail segments, then normalizing separators and macOS
+ * `/private/{tmp,var,etc}` prefixes. Returns `null` on empty/relative paths without `cwd`,
+ * dangling symlinks, symlink loops, or unresolvable filesystem errors so callers fail closed.
+ */
+export function canonicalizePathSync(
   rawPath: string,
   cwd: string | null,
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
+): string | null {
+  let target = rawPath.trim()
+  if (target === '' || target.includes('\0')) return null
+  if (target === '~' || target.startsWith('~/') || target.startsWith('~\\')) {
+    target = homeDir + target.slice(1)
+  }
+  const isWin = platform === 'win32'
+  if (isWin !== (process.platform === 'win32')) {
+    return normalizePath(rawPath, cwd, platform, homeDir)
+  }
+  const isAbs = isWin ? /^[A-Za-z]:[/\\]|^\\\\/.test(target) : target.startsWith('/')
+  let combined: string
+  if (isAbs) {
+    combined = target
+  } else if (cwd && cwd.trim() !== '') {
+    let base = cwd.trim()
+    if (base === '~' || base.startsWith('~/') || base.startsWith('~\\')) {
+      base = homeDir + base.slice(1)
+    }
+    const sep = isWin ? '\\' : '/'
+    const cleanBase = base.endsWith('/') || base.endsWith('\\') ? base : `${base}${sep}`
+    combined = `${cleanBase}${target}`
+  } else {
+    return null
+  }
+  const resolved = realpathWithMissingTailSync(combined, platform)
+  if (resolved === null) return null
+  return normalizePath(resolved, null, platform, homeDir)
+}
+
+function isSensitiveReadNormalized(
+  norm: string,
+  normCwd: string | null,
+  platform: Platform,
 ): boolean {
-  const norm = normalizePath(rawPath, cwd, platform, homeDir)
   const lower = norm.toLowerCase()
   const segs = pathSegments(lower)
   const name = segs.at(-1) ?? ''
@@ -565,34 +604,47 @@ export function isSensitiveReadPath(
   for (const ext of SENSITIVE_EXTENSIONS) {
     if (name.endsWith(ext)) return true
   }
-  // 浏览器 Cookie 与凭据库。
+  // Browser cookies and credential databases.
   if (
     /(?:chrome|edge|brave|arc|safari|firefox|chromium)/i.test(lower) &&
     /(?:cookies|login data|web data|local state|key4\.db|logins\.json)$/i.test(name)
   ) {
     return true
   }
-  // Agent 全局认证文件。
+  // Global agent auth files.
   if (name === 'auth.json' && /(?:^|\/)\.(?:codex|claude|gemini|config)\//.test(lower)) {
     return true
   }
-  // 工作区外的 .env 文件读取必拦。
+  // `.env` files outside the active workspace are always sensitive.
   if (isEnvFile(name)) {
-    const normCwd = cwd ? normalizePath(cwd, null, platform, homeDir) : null
     if (!normCwd || !isInsideDir(norm, normCwd, platform)) return true
   }
   return false
 }
 
-/** 判断路径是否属于受保护的敏感写入目标（无论是否在工作区内均须拦截）。 */
-export function isSensitiveWritePath(
+/** 判断路径是否属于高敏感凭据/私钥路径（读操作也须拦截）。 */
+export function isSensitiveReadPath(
   rawPath: string,
   cwd: string | null,
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
-  agentHome?: string,
-): { sensitive: boolean; label: string } {
+): boolean {
   const norm = normalizePath(rawPath, cwd, platform, homeDir)
+  const normCwd = cwd ? normalizePath(cwd, null, platform, homeDir) : null
+  if (isSensitiveReadNormalized(norm, normCwd, platform)) return true
+  const canonical = canonicalizePathSync(rawPath, cwd, platform, homeDir)
+  if (canonical === null) return false
+  const canonicalCwd = cwd ? canonicalizePathSync(cwd, null, platform, homeDir) : null
+  return isSensitiveReadNormalized(canonical, canonicalCwd, platform)
+}
+
+function isSensitiveWriteNormalized(
+  norm: string,
+  normCwd: string | null,
+  platform: Platform,
+  normHome: string,
+  normAgentHome?: string,
+): { sensitive: boolean; label: string } {
   const lower = norm.toLowerCase()
   const segs = pathSegments(lower)
   const name = baseName(norm)
@@ -600,12 +652,11 @@ export function isSensitiveWritePath(
 
   if (isEnvFile(lowerName)) return { sensitive: true, label: name }
   if (segs.includes('.git')) return { sensitive: true, label: '.git' }
-  if (isSensitiveReadPath(rawPath, cwd, platform, homeDir)) {
+  if (isSensitiveReadNormalized(norm, normCwd, platform)) {
     return { sensitive: true, label: name || norm }
   }
 
-  // 用户主目录根层的 shell / git / agent 配置文件。
-  const normHome = normalizePath(homeDir, null, platform, homeDir)
+  // Top-level shell, git, and agent config files inside the user's home directory.
   if (isInsideDir(norm, normHome, platform)) {
     const rel = compareKey(norm, platform).slice(compareKey(normHome, platform).length + 1)
     if (SENSITIVE_HOME_FILES.has(rel)) return { sensitive: true, label: `~/${name}` }
@@ -620,17 +671,14 @@ export function isSensitiveWritePath(
   }
 
   // Protect isolated Antigravity agent settings and hook files under `agentHome`.
-  if (agentHome) {
-    const normAgentHome = normalizePath(agentHome, null, platform, homeDir)
-    if (isInsideDir(norm, normAgentHome, platform)) {
-      const rel = compareKey(norm, platform).slice(compareKey(normAgentHome, platform).length + 1)
-      if (rel === '.gemini/antigravity-cli/settings.json' || rel === '.gemini/config/hooks.json') {
-        return { sensitive: true, label: rel }
-      }
+  if (normAgentHome && isInsideDir(norm, normAgentHome, platform)) {
+    const rel = compareKey(norm, platform).slice(compareKey(normAgentHome, platform).length + 1)
+    if (rel === '.gemini/antigravity-cli/settings.json' || rel === '.gemini/config/hooks.json') {
+      return { sensitive: true, label: rel }
     }
   }
 
-  // 系统目录保护。
+  // Protected system directories.
   const roots = platform === 'win32' ? SYSTEM_WRITE_ROOTS_WIN : SYSTEM_WRITE_ROOTS_POSIX
   for (const root of roots) {
     if (lower === root || lower.startsWith(`${root}/`)) {
@@ -640,18 +688,44 @@ export function isSensitiveWritePath(
   return { sensitive: false, label: name || norm }
 }
 
-/** 判断目标路径是否为项目核心文件或关键目录（用于删除/移走操作的精准高危提示）。 */
-export function isCoreProjectPath(
+/** 判断路径是否属于受保护的敏感写入目标（无论是否在工作区内均须拦截）。 */
+export function isSensitiveWritePath(
   rawPath: string,
   cwd: string | null,
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
-): boolean {
+  agentHome?: string,
+): { sensitive: boolean; label: string } {
   const norm = normalizePath(rawPath, cwd, platform, homeDir)
-  const lower = norm.toLowerCase()
-  const normHome = normalizePath(homeDir, null, platform, homeDir)
   const normCwd = cwd ? normalizePath(cwd, null, platform, homeDir) : null
+  const normHome = normalizePath(homeDir, null, platform, homeDir)
+  const normAgentHome = agentHome ? normalizePath(agentHome, null, platform, homeDir) : undefined
+  const lexicalResult = isSensitiveWriteNormalized(norm, normCwd, platform, normHome, normAgentHome)
+  if (lexicalResult.sensitive) return lexicalResult
+  const canonical = canonicalizePathSync(rawPath, cwd, platform, homeDir)
+  if (canonical === null) return lexicalResult
+  const canonicalCwd = cwd ? canonicalizePathSync(cwd, null, platform, homeDir) : null
+  const canonicalHome = canonicalizePathSync(homeDir, null, platform, homeDir) ?? normHome
+  const canonicalAgentHome = agentHome
+    ? (canonicalizePathSync(agentHome, null, platform, homeDir) ?? normAgentHome)
+    : undefined
+  const canonicalResult = isSensitiveWriteNormalized(
+    canonical,
+    canonicalCwd,
+    platform,
+    canonicalHome,
+    canonicalAgentHome,
+  )
+  return canonicalResult.sensitive ? canonicalResult : lexicalResult
+}
 
+function isCoreProjectNormalized(
+  norm: string,
+  normCwd: string | null,
+  normHome: string,
+  platform: Platform,
+): boolean {
+  const lower = norm.toLowerCase()
   if (
     norm === '/' ||
     /^[A-Za-z]:\/?$/.test(norm) ||
@@ -677,22 +751,25 @@ export function isCoreProjectPath(
   return false
 }
 
-/** 判断路径是否落在系统临时目录内。 */
-export function isInTempDir(
+/** 判断目标路径是否为项目核心文件或关键目录（用于删除/移走操作的精准高危提示）。 */
+export function isCoreProjectPath(
   rawPath: string,
   cwd: string | null,
   platform: Platform = process.platform as Platform,
   homeDir: string = os.homedir(),
-  tempDirs?: readonly string[],
 ): boolean {
   const norm = normalizePath(rawPath, cwd, platform, homeDir)
-  const roots = tempDirs
-    ? tempDirs.map((d) => normalizePath(d, null, platform, homeDir))
-    : defaultTempRoots(platform, homeDir)
-  return roots.some((root) => isInsideDir(norm, root, platform))
+  const normHome = normalizePath(homeDir, null, platform, homeDir)
+  const normCwd = cwd ? normalizePath(cwd, null, platform, homeDir) : null
+  if (isCoreProjectNormalized(norm, normCwd, normHome, platform)) return true
+  const canonical = canonicalizePathSync(rawPath, cwd, platform, homeDir)
+  if (canonical === null) return false
+  const canonicalHome = canonicalizePathSync(homeDir, null, platform, homeDir) ?? normHome
+  const canonicalCwd = cwd ? canonicalizePathSync(cwd, null, platform, homeDir) : null
+  return isCoreProjectNormalized(canonical, canonicalCwd, canonicalHome, platform)
 }
 
-function defaultTempRoots(platform: Platform, homeDir: string): string[] {
+function defaultRawTempRoots(platform: Platform): string[] {
   const raw = new Set<string>()
   if (platform !== 'win32') raw.add('/tmp')
   const sysTmp = os.tmpdir()
@@ -702,26 +779,66 @@ function defaultTempRoots(platform: Platform, homeDir: string): string[] {
     if (process.env.TEMP) raw.add(process.env.TEMP)
     if (process.env.TMP) raw.add(process.env.TMP)
   }
-  return [...raw].map((dir) => normalizePath(dir, null, platform, homeDir))
+  return [...raw]
+}
+
+function canonicalTempRoots(
+  platform: Platform,
+  homeDir: string,
+  tempDirs?: readonly string[],
+): string[] {
+  const rawRoots = tempDirs ? [...tempDirs] : defaultRawTempRoots(platform)
+  const roots = new Set<string>()
+  for (const dir of rawRoots) {
+    const canonical = canonicalizePathSync(dir, null, platform, homeDir)
+    if (canonical !== null) roots.add(canonical)
+  }
+  return [...roots]
+}
+
+function isInCanonicalTempDir(
+  canonicalTarget: string,
+  platform: Platform,
+  homeDir: string,
+  tempDirs?: readonly string[],
+): boolean {
+  return canonicalTempRoots(platform, homeDir, tempDirs).some((root) =>
+    isInsideDir(canonicalTarget, root, platform),
+  )
+}
+
+/** 判断路径是否落在系统临时目录内。 */
+export function isInTempDir(
+  rawPath: string,
+  cwd: string | null,
+  platform: Platform = process.platform as Platform,
+  homeDir: string = os.homedir(),
+  tempDirs?: readonly string[],
+): boolean {
+  const canonical = canonicalizePathSync(rawPath, cwd, platform, homeDir)
+  if (canonical === null) return false
+  return isInCanonicalTempDir(canonical, platform, homeDir, tempDirs)
 }
 
 /** 判断路径是否落在当前工作区、系统临时目录或 agy 自身 brain 目录内。 */
 function isInSafeWriteArea(rawPath: string, ctx: AgyEvalContext): boolean {
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
-  const norm = normalizePath(rawPath, ctx.cwd, platform, home)
+  const canonical = canonicalizePathSync(rawPath, ctx.cwd, platform, home)
+  if (canonical === null) return false
   if (ctx.cwd) {
-    const normCwd = normalizePath(ctx.cwd, null, platform, home)
-    if (isInsideDir(norm, normCwd, platform)) return true
+    const canonicalCwd = canonicalizePathSync(ctx.cwd, null, platform, home)
+    if (canonicalCwd !== null && isInsideDir(canonical, canonicalCwd, platform)) return true
   }
-  if (isInTempDir(norm, ctx.cwd, platform, home, ctx.tempDirs)) return true
-  const brainBase = normalizePath(
-    path.join(ctx.agentHome ?? home, '.gemini', ctx.agyAppDataDir ?? 'antigravity-cli', 'brain'),
-    null,
-    platform,
-    home,
+  if (isInCanonicalTempDir(canonical, platform, home, ctx.tempDirs)) return true
+  const brainRaw = path.join(
+    ctx.agentHome ?? home,
+    '.gemini',
+    ctx.agyAppDataDir ?? 'antigravity-cli',
+    'brain',
   )
-  if (isInsideDir(norm, brainBase, platform)) return true
+  const canonicalBrain = canonicalizePathSync(brainRaw, null, platform, home)
+  if (canonicalBrain !== null && isInsideDir(canonical, canonicalBrain, platform)) return true
   return false
 }
 
@@ -771,7 +888,13 @@ function matchesPathRule(
   if (target === '*') return true
   const normFile = normalizePath(filePath, cwd, platform, homeDir)
   const normTarget = normalizePath(target, cwd, platform, homeDir)
-  return isInsideDir(normFile, normTarget, platform)
+  if (isInsideDir(normFile, normTarget, platform)) return true
+  const canonicalFile = canonicalizePathSync(filePath, cwd, platform, homeDir)
+  const canonicalTarget = canonicalizePathSync(target, cwd, platform, homeDir)
+  if (canonicalFile !== null && canonicalTarget !== null) {
+    return isInsideDir(canonicalFile, canonicalTarget, platform)
+  }
+  return false
 }
 
 /** 检查 MCP 工具名（`mcp_<server>_<tool>`）是否命中 `mcp(...)` 规则，优先使用解包后的精确 server/tool。 */
@@ -860,9 +983,13 @@ export class AgySessionGrants {
       case 'mcp_tool':
         this.mcpTools.add(scope.tool)
         break
-      case 'write_dir':
-        this.writeDirs.add(compareKey(scope.dir, this.platform))
+      case 'write_dir': {
+        const canonical = canonicalizePathSync(scope.dir, null, this.platform)
+        if (canonical !== null) {
+          this.writeDirs.add(compareKey(canonical, this.platform))
+        }
         break
+      }
       case 'command_prefix':
         if (
           scope.prefix.length > 0 &&
@@ -896,6 +1023,34 @@ export class AgySessionGrants {
       (prefix) => words.length >= prefix.length && prefix.every((word, i) => words[i] === word),
     )
   }
+}
+
+/**
+ * Checks whether a shell command is eligible for a session `command_prefix` grant.
+ * Rejects unparseable syntax, command substitutions, input/output redirections, and heredoc bodies
+ * so a granted prefix cannot silently read sensitive files or write outside approved locations.
+ */
+export function matchesCommandGrant(
+  command: string,
+  shell: Shell,
+  grants: AgySessionGrants,
+  options?: { readonly singleClauseOnly?: boolean },
+): boolean {
+  const parsed = parseShellCommand(command, shell)
+  if (parsed.unparseable || parsed.clauses.length === 0 || parsed.substitutions.length > 0) {
+    return false
+  }
+  if (options?.singleClauseOnly && parsed.clauses.length !== 1) {
+    return false
+  }
+  return parsed.clauses.every(
+    (clause) =>
+      clause.words.length > 0 &&
+      clause.writeRedirects.length === 0 &&
+      clause.readRedirects.length === 0 &&
+      clause.heredocBody === null &&
+      grants.allowsCommandWords(clause.words),
+  )
 }
 
 /** 构造在权限卡片上显示的「本会话总是允许」选项。 */
@@ -1449,7 +1604,8 @@ export function evaluateAgyCommand(
   const home = ctx.homeDir ?? os.homedir()
   for (const clause of parsed.clauses) {
     for (const readTarget of clause.readRedirects) {
-      if (isSensitiveReadPath(readTarget, ctx.cwd, platform, home)) {
+      const canonicalRead = canonicalizePathSync(readTarget, ctx.cwd, platform, home)
+      if (canonicalRead === null || isSensitiveReadPath(readTarget, ctx.cwd, platform, home)) {
         verdict = worseVerdict(verdict, {
           safe: false,
           risk: 'risky',
@@ -3104,6 +3260,10 @@ export function evaluateAgyPermission(
   if (READ_TOOLS.has(name)) {
     const paths = extractToolPaths(toolCall)
     for (const p of paths) {
+      const canonical = canonicalizePathSync(p, ctx.cwd, platform, home)
+      if (canonical === null) {
+        return { action: 'ask', risk: 'risky', sessionGrant: null }
+      }
       if (isSensitiveReadPath(p, ctx.cwd, platform, home)) {
         return {
           action: 'ask',
@@ -3122,6 +3282,8 @@ export function evaluateAgyPermission(
     if (paths.length === 0) {
       return { action: 'ask', risk: 'risky', sessionGrant: null }
     }
+    const canonicalHome = canonicalizePathSync(home, null, platform, home) ?? home
+    const resolvedTargets: { raw: string; canonical: string }[] = []
     for (const p of paths) {
       const sensitive = isSensitiveWritePath(p, ctx.cwd, platform, home, ctx.agentHome)
       if (sensitive.sensitive) {
@@ -3132,19 +3294,23 @@ export function evaluateAgyPermission(
           sessionGrant: null,
         }
       }
+      const canonical = canonicalizePathSync(p, ctx.cwd, platform, home)
+      if (canonical === null) {
+        return { action: 'ask', risk: 'risky', sessionGrant: null }
+      }
+      resolvedTargets.push({ raw: p, canonical })
     }
-    const outside = paths.find((p) => !isInSafeWriteArea(p, ctx))
+    const outside = resolvedTargets.find(({ raw }) => !isInSafeWriteArea(raw, ctx))
     if (outside) {
-      const norm = normalizePath(outside, ctx.cwd, platform, home)
-      const dir = path.posix.dirname(norm)
+      const dir = path.posix.dirname(outside.canonical)
       return {
         action: 'ask',
         risk: 'risky',
-        reason: t('antigravity.auto.reason.outsideWrite', { target: outside }),
+        reason: t('antigravity.auto.reason.outsideWrite', { target: outside.raw }),
         sessionGrant: {
           kind: 'write_dir',
           dir,
-          displayDir: shortenHome(dir, home, platform),
+          displayDir: shortenHome(dir, canonicalHome, platform),
         },
       }
     }
@@ -3208,15 +3374,19 @@ function evaluateAskMetadata(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
     }
     const first = paths[0]
     if (!first) return { action: 'ask', risk: 'safe', sessionGrant: null }
-    const norm = normalizePath(first, ctx.cwd, platform, home)
-    const dir = path.posix.dirname(norm)
+    const canonical = canonicalizePathSync(first, ctx.cwd, platform, home)
+    if (canonical === null) {
+      return { action: 'ask', risk: 'risky', sessionGrant: null }
+    }
+    const canonicalHome = canonicalizePathSync(home, null, platform, home) ?? home
+    const dir = path.posix.dirname(canonical)
     return {
       action: 'ask',
       risk: isInSafeWriteArea(first, ctx) ? 'safe' : 'risky',
       sessionGrant: {
         kind: 'write_dir',
         dir,
-        displayDir: shortenHome(dir, home, platform),
+        displayDir: shortenHome(dir, canonicalHome, platform),
       },
     }
   }
@@ -3289,7 +3459,9 @@ function matchesSessionGrant(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
     if (paths.length === 0) return false
     return paths.every((p) => {
       if (isSensitiveWritePath(p, ctx.cwd, platform, home, ctx.agentHome).sensitive) return false
-      return grants.allowsWrite(normalizePath(p, ctx.cwd, platform, home))
+      const canonical = canonicalizePathSync(p, ctx.cwd, platform, home)
+      if (canonical === null) return false
+      return grants.allowsWrite(canonical)
     })
   }
   if (COMMAND_TOOLS.has(name) || name === TERMINAL_RUN_NAME) {
@@ -3302,16 +3474,10 @@ function matchesSessionGrant(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
           : null
     if (!cmd) return false
     const shell = ctx.shell ?? (platform === 'win32' ? 'powershell' : 'posix')
-    const parsed = parseShellCommand(cmd, shell)
-    if (parsed.unparseable || parsed.clauses.length !== 1 || parsed.substitutions.length > 0) {
-      return false
-    }
-    const clause = parsed.clauses[0]!
-    if (clause.writeRedirects.length > 0 || clause.readRedirects.length > 0) return false
-    // 即便命中命令前缀，仍绝不允许带有 destructive 风险的命令绕过审批（如 git push --force）。
+    if (!matchesCommandGrant(cmd, shell, grants, { singleClauseOnly: true })) return false
+    // Even if a command prefix matches, never let destructive commands bypass approval (e.g. git push --force).
     const verdict = evaluateAgyCommand(cmd, ctx)
-    if (!verdict.safe && verdict.risk === 'destructive') return false
-    return grants.allowsCommandWords(clause.words)
+    return verdict.safe || verdict.risk !== 'destructive'
   }
   return false
 }
