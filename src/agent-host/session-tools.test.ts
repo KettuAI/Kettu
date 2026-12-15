@@ -131,7 +131,8 @@ describe("send_message to a Bot's job", () => {
     ]
     const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
     const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
-      async (_caller, target) => (target === 'job-1' ? true : null),
+      async (_caller, target, _text, urgent) =>
+        target === 'job-1' ? { delivered: urgent ? 'interrupted' : 'sent' } : null,
     )
     const t = new SessionTools({
       info: (id: string) => sessions.find((item) => item.id === id) ?? null,
@@ -142,8 +143,32 @@ describe("send_message to a Bot's job", () => {
 
     const followed = await t.call(caller, 'send_message', { id: 'job-1', text: 'Also check v2' })
     expect(followed.isError).toBeUndefined()
-    expect(handoffFollowUp).toHaveBeenCalledWith('starter', 'job-1', 'Also check v2')
+    expect(handoffFollowUp).toHaveBeenCalledWith('starter', 'job-1', 'Also check v2', false)
+    expect(followed.structuredContent).toEqual({ id: 'job-1', delivered: 'sent' })
     expect(send).not.toHaveBeenCalled()
+
+    const urgentFollow = await t.call(caller, 'send_message', {
+      id: 'job-1',
+      text: 'Stop and wrap up',
+      now: true,
+    })
+    expect(urgentFollow.isError).toBeUndefined()
+    expect(handoffFollowUp).toHaveBeenLastCalledWith('starter', 'job-1', 'Stop and wrap up', true)
+    expect(urgentFollow.structuredContent).toEqual({ id: 'job-1', delivered: 'interrupted' })
+
+    handoffFollowUp.mockResolvedValueOnce({ delivered: 'queued', reason: 'its turn was ending' })
+    const queuedFollow = await t.call(caller, 'send_message', {
+      id: 'job-1',
+      text: 'Urgent note',
+      now: true,
+    })
+    expect(queuedFollow.isError).toBeUndefined()
+    expect(queuedFollow.structuredContent).toEqual({
+      id: 'job-1',
+      delivered: 'queued',
+      reason: 'its turn was ending',
+    })
+    expect(text(queuedFollow)).toContain('its turn was ending')
 
     // Not a job this session handed over: the ordinary path.
     await t.call(caller, 'send_message', { id: 'job-2', text: 'Hello' })
@@ -162,7 +187,7 @@ describe("send_message to a Bot's job", () => {
       },
     )
     const handoffFollowUp = vi.fn<NonNullable<SessionToolsDeps['handoffFollowUp']>>(
-      async (_caller, target) => (target === 'job-handoff' ? true : null),
+      async (_caller, target) => (target === 'job-handoff' ? { delivered: 'sent' } : null),
     )
     const send = vi.fn<SessionToolsDeps['send']>(async (sessionId) => {
       order.push(`send:${sessionId}`)
@@ -569,11 +594,17 @@ describe('archive_session', () => {
     // Both off: blocks top-level user self-archive and bot_work, allows delegated child
     const selfBlocked = await t.call(caller, 'archive_session', {})
     expect(selfBlocked.isError).toBe(true)
-    expect(text(selfBlocked)).toContain('Settings > Conversation')
+    expect(text(selfBlocked)).toContain(
+      'Settings > Agents > Sessions agents start > Allow agents to archive sessions',
+    )
+    expect(text(selfBlocked)).toContain('conversation.auto-archive-finished-sessions')
 
     const botBlocked = await t.call(caller, 'archive_session', { id: 'bot-work-1' })
     expect(botBlocked.isError).toBe(true)
-    expect(text(botBlocked)).toContain('Bot work')
+    expect(text(botBlocked)).toContain(
+      'Settings > Bots > Work sessions > Auto-archive finished Bot work sessions',
+    )
+    expect(text(botBlocked)).toContain('conversation.auto-archive-finished-bot-work')
 
     const childAllowed = await t.call(caller, 'archive_session', { id: 'started' })
     expect(childAllowed.isError).toBeUndefined()
@@ -3545,6 +3576,24 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     })
     expect(botRemoteSent.isError).toBeUndefined()
     expectValidOutput('send_message', botRemoteSent)
+
+    const handoffSessions: ToolSession[] = [
+      session('starter', null),
+      { ...session('job-1', null), origin: 'bot_work' },
+    ]
+    const handoffTools = new SessionTools({
+      info: (id: string) => handoffSessions.find((s) => s.id === id) ?? null,
+      name: () => 'Starter',
+      send: async () => ({ delivered: 'sent' }),
+      handoffFollowUp: async () => ({ delivered: 'queued', reason: 'its turn was ending' }),
+    } as unknown as SessionToolsDeps)
+    const handoffOut = await handoffTools.call(caller, 'send_message', {
+      id: 'job-1',
+      text: 'stop now',
+      now: true,
+    })
+    expect(handoffOut.isError).toBeUndefined()
+    expectValidOutput('send_message', handoffOut)
 
     const selfErr = await t.call(caller, 'send_message', { id: 'starter', text: 'loop' })
     expect(selfErr.isError).toBe(true)

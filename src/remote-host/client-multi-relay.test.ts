@@ -14,6 +14,7 @@ import { generateKeyPair } from '@shared/remote/noise'
 import {
   DRAIN_FEATURE,
   HOSTS_FEATURE,
+  hostProfile,
   importRelayKey,
   newRelaySeed,
   relayHostId,
@@ -22,6 +23,7 @@ import {
 import { dialRelay, PRIORITY_TIER_STAGGER_MS } from '@shared/remote/relay-device'
 import { RelayHost } from '@shared/remote/relay-host'
 import type { RankedRegion } from '@shared/remote/relay-regions'
+import vectors from '@shared/remote/relay-vectors.json'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { RemoteDesktopLanePortMessage } from '../main/remote-desktop/host-service'
 import { ActivityLog } from './activity'
@@ -640,5 +642,450 @@ describe('HostClient multi-relay priority routing, anti-flap failback, discovery
     // Zero RD dials ever hit COMMUNITY_HK or MAIN.
     expect(env.relays.relay(COMMUNITY_HK).sockets.length).toBe(communitySocketsBefore)
     expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
+  })
+
+  it('connects on cold start to an official-only bare-IP host using verified activeRegions without dialing main or community', async () => {
+    const OFFICIAL_IP = 'https://203.0.113.7:7443'
+    const OFFICIAL_PIN = vectors.regions.list.regions[1]!.pin!
+    const relays = new FakeRelays()
+    relays.accounts.set('host-token', 'acc-1')
+    relays.accounts.set(KETTU_TOKEN, 'acc-1')
+    relays.relay(MAIN).mode = 'down'
+
+    const hostDir = tempDir('kettu-bareip-host-')
+    const clientDir = tempDir('kettu-bareip-client-')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const relayKey = await importRelayKey(await newRelaySeed())
+    const rId = await relayHostId(relayKey.publicKey)
+    const devices = await DeviceStore.load(hostDir, log)
+    await devices.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'Client',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+    })
+
+    const hostRelay: HostRelay = {
+      id: rId,
+      urls: [],
+      groups: ['official'],
+      policy: { mode: 'priority', order: ['official'] },
+    }
+    const server = new RemoteServer({
+      staticKey: hostKey,
+      devices,
+      activity: await ActivityLog.load(hostDir, log),
+      pairing: new PairingCodes({
+        hostKey: hostKey.publicKey,
+        addresses: () => [],
+        send: () => {},
+      }),
+      host: { name: 'OfficialBareIpHost', platform: 'darwin', version: '0.1.0-test' },
+      uploads: path.join(hostDir, 'uploads'),
+      openAgentPort: async () => memoryPorts()[0],
+      relay: () => hostRelay,
+      changed: () => {},
+      log,
+    })
+    const officialHost = new RelayHost({
+      id: rId,
+      key: relayKey,
+      main: MAIN,
+      noMain: true,
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: (socket) =>
+        void webSocketTransport(socket, true).then((t) => server.accept(t, 'official-relay')),
+      changed: () => {},
+      log,
+    })
+    officialHost.setPlan([
+      { id: 'off-ip-1', url: OFFICIAL_IP, pin: OFFICIAL_PIN, group: 'official', bulk: true },
+    ])
+    officialHost.setToken('host-token')
+    officialHost.start()
+    cleanups.push(async () => {
+      officialHost.stop()
+      await server.stop('stopping')
+    })
+    await vi.waitFor(() => expect(relays.relay(OFFICIAL_IP).hosts.has(rId)).toBe(true))
+
+    const hosts = await HostStore.load(clientDir, log)
+    const known = (await hosts.add({
+      publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+      name: 'OfficialBareIpHost',
+      platform: 'darwin',
+      version: '0.1.0-test',
+      addresses: [],
+      relay: hostRelay,
+      deviceName: 'Client',
+    }))!
+
+    // Cold-start client: DeviceRegions.ranked(hostId) is null/empty, only verified activeRegions() exists.
+    const regions: ClientRegions = {
+      hostRegions: async () => {},
+      ranked: () => null,
+      activeRegions: () => [
+        { id: 'hk-comm', url: COMMUNITY_HK, group: 'community', rtt: 10 },
+        { id: 'off-ip-1', url: OFFICIAL_IP, pin: OFFICIAL_PIN, group: 'official', rtt: 22 },
+      ],
+      regionGroup: (url) =>
+        url === OFFICIAL_IP ? 'official' : url === MAIN ? 'main' : 'community',
+      preferMessage: () => null,
+      dialed: () => {},
+      drained: () => {},
+      allowed: (urls) => urls,
+    }
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      client: { kind: 'desktop', version: '0.1.0-test', platform: 'darwin' },
+      name: () => 'Client',
+      changed: () => {},
+      pairing: () => {},
+      log,
+      networkCheckMs: null,
+      autoHealMs: null,
+      relay: {
+        main: MAIN,
+        token: () => KETTU_TOKEN,
+        openSocket: relays.openSocket,
+        fetchJson: relays.fetchJson,
+        regions,
+      },
+    })
+    cleanups.push(() => client.stop())
+    client.start()
+
+    await vi.waitFor(() => {
+      const status = client.list().find((h) => h.id === known.id)
+      expect(status?.connection).toMatchObject({ state: 'online', relay: OFFICIAL_IP })
+    })
+    const conn = client.list().find((h) => h.id === known.id)?.connection
+    expect(conn?.state === 'online' && 'relay' in conn && conn.own).toBeFalsy()
+    expect(relays.pins.get(`wss://203.0.113.7:7443/v1/hosts/${rId}/connect`)).toBe(OFFICIAL_PIN)
+    // Official-only host must never dial MAIN or COMMUNITY_HK.
+    expect(relays.relay(MAIN).sockets).toHaveLength(0)
+    expect(relays.relay(COMMUNITY_HK).sockets).toHaveLength(0)
+  })
+
+  it('auto-heals an already-paired offline host spotted on a configured self-hosted relay with strict zero token leakage', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set(KETTU_TOKEN, 'acc-1')
+    relays.relay(MAIN).mode = 'down'
+    relays.relay(OWN_B).useAccessKey(OWN_B_KEY)
+    relays.relay(OWN_B).features = [...relays.relay(OWN_B).features, HOSTS_FEATURE]
+
+    const hostDir = tempDir('kettu-ownheal-host-')
+    const clientDir = tempDir('kettu-ownheal-client-')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const relayKey = await importRelayKey(await newRelaySeed())
+    const rId = await relayHostId(relayKey.publicKey)
+    const devices = await DeviceStore.load(hostDir, log)
+    await devices.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'Client',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+    })
+
+    const server = new RemoteServer({
+      staticKey: hostKey,
+      devices,
+      activity: await ActivityLog.load(hostDir, log),
+      pairing: new PairingCodes({
+        hostKey: hostKey.publicKey,
+        addresses: () => [],
+        send: () => {},
+      }),
+      host: { name: 'OwnMovedHost', platform: 'linux', version: '0.1.0-test' },
+      uploads: path.join(hostDir, 'uploads'),
+      openAgentPort: async () => memoryPorts()[0],
+      relay: () => ({ id: rId, urls: [MAIN], own: { url: OWN_B }, owns: [{ url: OWN_B }] }),
+      changed: () => {},
+      log,
+    })
+    const ownHostB = new RelayHost({
+      id: rId,
+      key: relayKey,
+      main: OWN_B,
+      own: { id: 'own-b', url: OWN_B },
+      profile: () => hostProfile(hostKey.publicKey, 'OwnMovedHost', 'linux'),
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: (socket) =>
+        void webSocketTransport(socket, true).then((t) => server.accept(t, 'own-relay')),
+      changed: () => {},
+      log,
+    })
+    ownHostB.setToken(OWN_B_KEY)
+    ownHostB.start()
+    ownHostB.profileChanged()
+    cleanups.push(async () => {
+      ownHostB.stop()
+      await server.stop('stopping')
+    })
+    await vi.waitFor(() => expect(relays.relay(OWN_B).hosts.get(rId)?.profile).toBeTruthy())
+
+    // Paired host only remembers MAIN (currently down); it has no knowledge of OWN_B yet.
+    const hosts = await HostStore.load(clientDir, log)
+    const known = (await hosts.add({
+      publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+      name: 'OwnMovedHost',
+      platform: 'linux',
+      version: '0.1.0-test',
+      addresses: [],
+      relay: { id: rId, urls: [MAIN] },
+      deviceName: 'Client',
+    }))!
+
+    const ownFetchTokens: (string | null)[] = []
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      client: { kind: 'desktop', version: '0.1.0-test', platform: 'darwin' },
+      name: () => 'Client',
+      changed: () => {},
+      pairing: () => {},
+      log,
+      networkCheckMs: null,
+      autoHealMs: null,
+      retryDelay: () => 60_000,
+      timeoutMs: 2_000,
+      relay: {
+        main: MAIN,
+        token: () => KETTU_TOKEN,
+        ownRelays: () => [{ id: 'own-b', url: OWN_B, pin: null, key: OWN_B_KEY }],
+        openSocket: relays.openSocket,
+        fetchJson: async (url, token, pin) => {
+          if (url.startsWith(OWN_B)) ownFetchTokens.push(token ?? null)
+          return relays.fetchJson(url, token ?? null, pin)
+        },
+      },
+    })
+    cleanups.push(() => client.stop())
+    client.start()
+    await vi.waitFor(() => {
+      expect(client.list().find((h) => h.id === known.id)?.connection.state).toBe('offline')
+    })
+
+    // Discovery spots the paired host on OWN_B, excludes it from unpaired hosts, merges OWN_B
+    // into owns/own (never cloud urls), and reconnects automatically.
+    expect(await client.discover(null)).toEqual({ state: 'ok', hosts: [] })
+    await vi.waitFor(() => {
+      const status = client.list().find((h) => h.id === known.id)
+      expect(status?.connection).toMatchObject({ state: 'online', relay: OWN_B, own: true })
+    })
+    const healedRelay = hosts.get(known.id)?.relay
+    expect(healedRelay?.urls).toEqual([MAIN])
+    expect(healedRelay?.urls).not.toContain(OWN_B)
+    expect(healedRelay?.own?.url).toBe(OWN_B)
+    expect(healedRelay?.owns?.some((ep) => ep.url === OWN_B)).toBe(true)
+
+    // Strict zero token leakage: OWN_B GET /v1/hosts only saw OWN_B_KEY, and device sockets sent token: null.
+    expect(ownFetchTokens.length).toBeGreaterThan(0)
+    expect(ownFetchTokens.every((t) => t === OWN_B_KEY)).toBe(true)
+    expect(relays.relay(OWN_B).deviceTokens.length).toBeGreaterThan(0)
+    expect(relays.relay(OWN_B).deviceTokens.every((t) => t === null)).toBe(true)
+    for (const sock of relays.relay(OWN_B).sockets) {
+      for (const frame of sock.sent) {
+        if (typeof frame === 'string') expect(frame).not.toContain(KETTU_TOKEN)
+      }
+    }
+  })
+
+  it('automatically triggers rate-limited background auto-heal on offline relay failure and ownRelaysChanged', async () => {
+    const relays = new FakeRelays()
+    relays.relay(OWN_A).useAccessKey(OWN_A_KEY)
+    relays.relay(OWN_B).useAccessKey(OWN_B_KEY)
+    relays.relay(OWN_B).features = [...relays.relay(OWN_B).features, HOSTS_FEATURE]
+
+    const hostDir = tempDir('kettu-bgheal-host-')
+    const clientDir = tempDir('kettu-bgheal-client-')
+    const hostKey = await generateKeyPair()
+    const ownMachineKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const relayKey = await importRelayKey(await newRelaySeed())
+    const ownMachineRelayKey = await importRelayKey(await newRelaySeed())
+    const rId = await relayHostId(relayKey.publicKey)
+    const ownMachineRelayId = await relayHostId(ownMachineRelayKey.publicKey)
+    const devices = await DeviceStore.load(hostDir, log)
+    await devices.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'Client',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+    })
+
+    const server = new RemoteServer({
+      staticKey: hostKey,
+      devices,
+      activity: await ActivityLog.load(hostDir, log),
+      pairing: new PairingCodes({
+        hostKey: hostKey.publicKey,
+        addresses: () => [],
+        send: () => {},
+      }),
+      host: { name: 'AutoHealHost', platform: 'linux', version: '0.1.0-test' },
+      uploads: path.join(hostDir, 'uploads'),
+      openAgentPort: async () => memoryPorts()[0],
+      relay: () => ({ id: rId, urls: [OWN_B], own: { url: OWN_B } }),
+      changed: () => {},
+      log,
+    })
+    // Host is ONLY online on OWN_B (not OWN_A).
+    const ownHostB = new RelayHost({
+      id: rId,
+      key: relayKey,
+      main: OWN_B,
+      own: { id: 'own-b', url: OWN_B },
+      profile: () => hostProfile(hostKey.publicKey, 'AutoHealHost', 'linux'),
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: (socket) =>
+        void webSocketTransport(socket, true).then((t) => server.accept(t, 'own-relay')),
+      changed: () => {},
+      log,
+    })
+    // Also publish this machine's own key on OWN_B to ensure ownKey excludes it safely.
+    const selfHostB = new RelayHost({
+      id: ownMachineRelayId,
+      key: ownMachineRelayKey,
+      main: OWN_B,
+      own: { id: 'own-b', url: OWN_B },
+      profile: () => hostProfile(ownMachineKey.publicKey, 'ThisMachine', 'darwin'),
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      log,
+    })
+    ownHostB.setToken(OWN_B_KEY)
+    ownHostB.start()
+    ownHostB.profileChanged()
+    selfHostB.setToken(OWN_B_KEY)
+    selfHostB.start()
+    selfHostB.profileChanged()
+    cleanups.push(async () => {
+      ownHostB.stop()
+      selfHostB.stop()
+      await server.stop('stopping')
+    })
+    await vi.waitFor(() => {
+      expect(relays.relay(OWN_B).hosts.get(rId)?.profile).toBeTruthy()
+      expect(relays.relay(OWN_B).hosts.get(ownMachineRelayId)?.profile).toBeTruthy()
+    })
+
+    // Client previously knew the host on OWN_A (which will return 4404 host_offline).
+    const hosts = await HostStore.load(clientDir, log)
+    const known = (await hosts.add({
+      publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+      name: 'AutoHealHost',
+      platform: 'linux',
+      version: '0.1.0-test',
+      addresses: [],
+      relay: { id: rId, urls: [OWN_A] },
+      deviceName: 'Client',
+    }))!
+
+    let hostFetchCount = 0
+    const configuredOwns: { id: string; url: string; pin: string | null; key: string }[] = []
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      client: { kind: 'desktop', version: '0.1.0-test', platform: 'darwin' },
+      name: () => 'Client',
+      ownKey: async () => Buffer.from(ownMachineKey.publicKey).toString('base64'),
+      changed: () => {},
+      pairing: () => {},
+      log,
+      networkCheckMs: null,
+      autoHealMs: 60_000,
+      retryDelay: () => 60_000,
+      timeoutMs: 2_000,
+      relay: {
+        main: MAIN,
+        token: () => null,
+        ownRelays: () => configuredOwns,
+        openSocket: relays.openSocket,
+        fetchJson: async (url, token, pin) => {
+          if (url.endsWith('/v1/hosts')) hostFetchCount++
+          return relays.fetchJson(url, token ?? null, pin)
+        },
+      },
+    })
+    cleanups.push(() => client.stop())
+
+    // Phase 1: Start with no configured ownRelays yet -> OWN_A fails with host_offline, stays offline.
+    client.start()
+    await vi.waitFor(() => {
+      expect(client.list().find((h) => h.id === known.id)?.connection).toEqual({
+        state: 'offline',
+        relay: 'host_offline',
+      })
+    })
+    expect(hostFetchCount).toBe(0)
+
+    // Phase 2: User configures OWN_B locally -> ownRelaysChanged() triggers background auto-heal
+    // immediately, updating the offline host and bringing it online over OWN_B with zero token leakage.
+    configuredOwns.push({ id: 'own-b', url: OWN_B, pin: null, key: OWN_B_KEY })
+    client.ownRelaysChanged()
+    await vi.waitFor(() => {
+      const status = client.list().find((h) => h.id === known.id)
+      expect(status?.connection).toMatchObject({ state: 'online', relay: OWN_B, own: true })
+    })
+    expect(hostFetchCount).toBe(1)
+    expect(relays.relay(OWN_B).deviceTokens.every((t) => t === null)).toBe(true)
+
+    // Phase 3: Fresh client with OWN_B already configured heals automatically on the initial
+    // OWN_A host_offline failure without calling ownRelaysChanged() or discover().
+    const client2Dir = tempDir('kettu-bgheal-client2-')
+    const hosts2 = await HostStore.load(client2Dir, log)
+    const known2 = (await hosts2.add({
+      publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+      name: 'AutoHealHost',
+      platform: 'linux',
+      version: '0.1.0-test',
+      addresses: [],
+      relay: { id: rId, urls: [OWN_A] },
+      deviceName: 'Client',
+    }))!
+    let client2Fetches = 0
+    const client2 = new HostClient({
+      key: deviceKey,
+      hosts: hosts2,
+      client: { kind: 'desktop', version: '0.1.0-test', platform: 'darwin' },
+      name: () => 'Client',
+      ownKey: async () => Buffer.from(ownMachineKey.publicKey).toString('base64'),
+      changed: () => {},
+      pairing: () => {},
+      log,
+      networkCheckMs: null,
+      autoHealMs: 60_000,
+      retryDelay: () => 60_000,
+      timeoutMs: 2_000,
+      relay: {
+        main: MAIN,
+        token: () => null,
+        ownRelays: () => [{ id: 'own-b', url: OWN_B, pin: null, key: OWN_B_KEY }],
+        openSocket: relays.openSocket,
+        fetchJson: async (url, token, pin) => {
+          if (url.endsWith('/v1/hosts')) client2Fetches++
+          return relays.fetchJson(url, token ?? null, pin)
+        },
+      },
+    })
+    cleanups.push(() => client2.stop())
+    client2.start()
+    await vi.waitFor(() => {
+      const status = client2.list().find((h) => h.id === known2.id)
+      expect(status?.connection).toMatchObject({ state: 'online', relay: OWN_B, own: true })
+    })
+    expect(client2Fetches).toBe(1)
   })
 })

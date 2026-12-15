@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { Account } from './index'
+import { encodeRelayBytes } from '@shared/remote/relay'
 import { AccountApi, type AccountFetch } from './service'
-import { accountFile } from './store'
+import { accountFile, writeAccount } from './store'
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -181,5 +182,81 @@ describe('Account.signIn', () => {
     await vi.waitFor(() => {
       expect(account.status().state).toBe('signed-in')
     })
+  })
+
+  it('preserves Pro relayGroups in keep() and distinguishes unknown knownRelayGroups() across restarts', async () => {
+    const kr1Payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({ k: 'k1', a: 'acct-1', g: ['official', 'community'] }),
+      ),
+    )
+    const kr1Token = `kr1.${kr1Payload}.sig`
+    fetchMock.mockImplementation(async (url) => {
+      switch (new URL(url).pathname) {
+        case '/api/oauth/token':
+          return json({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 3600 })
+        case '/api/v1/me':
+          return json({
+            account: { id: 'acct-1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+            subscription: { status: 'active' },
+            relayGroups: ['official', 'community'],
+          })
+        case '/api/v1/relay/token':
+          return json({
+            token: kr1Token,
+            expiresAt: Date.now() + 3_600_000,
+          })
+        default:
+          return new Response(null, { status: 200 })
+      }
+    })
+
+    const account = await load()
+    expect(account.knownRelayGroups()).toBeNull()
+
+    await account.signIn()
+    const firstUrl = openBrowser.mock.calls[0]![0]
+    const parsed = new URL(firstUrl)
+    const redirectUri = parsed.searchParams.get('redirect_uri')!
+    const state = parsed.searchParams.get('state')!
+    const response = await fetch(`${redirectUri}?code=auth-code-pro&state=${state}`, {
+      redirect: 'manual',
+    })
+    expect(response.status).toBe(302)
+    await vi.waitFor(() => {
+      expect(account.status().state).toBe('signed-in')
+    })
+
+    // keep() must preserve me.relayGroups instead of wiping relayGroupsCache back to null.
+    expect(account.knownRelayGroups()).toEqual(['official', 'community'])
+    expect(account.relayGroups()).toEqual(['official', 'community'])
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+
+    // After restart from disk, knownRelayGroups() stays null until learned, while relayGroups()
+    // remains backward-compatible for UI status.
+    const restarted = await load()
+    expect(restarted.knownRelayGroups()).toBeNull()
+    expect(restarted.relayGroups()).toEqual(['community'])
+
+    // Learning groups from /api/v1/relay/token populates knownRelayGroups() from the kr1 g claim.
+    await restarted.relayToken()
+    expect(restarted.knownRelayGroups()).toEqual(['official', 'community'])
+    expect(restarted.relayGroups()).toEqual(['official', 'community'])
+
+    // Reloading a different account from disk clears relayGroupsCache so entitlements do not leak.
+    await writeAccount(file, {
+      profile: { id: 'acct-2', email: 'free@example.com', name: 'Free', avatarUrl: null },
+      subscription: 'free',
+      token: 'refresh-2',
+      encrypted: false,
+      plainText: true,
+    })
+    await restarted.reload()
+    expect(restarted.signedIn()?.id).toBe('acct-2')
+    expect(restarted.knownRelayGroups()).toBeNull()
+    expect(restarted.relayGroups()).toEqual(['community'])
   })
 })

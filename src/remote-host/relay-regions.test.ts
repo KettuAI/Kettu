@@ -9,7 +9,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { generateKeyPair } from '@shared/remote/noise'
-import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import { MAX_REGIONS, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { dialRelay } from '@shared/remote/relay-device'
 import { RelayHost } from '@shared/remote/relay-host'
 import {
@@ -17,6 +17,7 @@ import {
   REGIONS_CHANNEL_FEATURE,
   REGION_KEYS,
   hostRegions,
+  parseRelayRegions,
   verifyRegionList,
   type RegionList,
   type RelayPreferMessage,
@@ -27,6 +28,7 @@ import { HostClient, type ClientRegions } from './client'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
+import { RemoteRegions } from './relay-regions'
 import { RemoteServer, type ServerRegions } from './server'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
@@ -395,5 +397,140 @@ describe('the channel messages for regions', () => {
       log,
     })
     expect(client.hello().features).not.toContain(REGIONS_CHANNEL_FEATURE)
+  })
+
+  it('caps RemoteRegions.regionsMessage() at MAX_REGIONS, preserving main and connected pools', async () => {
+    const dir = tempDir()
+    const loaded = await RemoteRegions.load({
+      userDataPath: dir,
+      main: MAIN,
+      app: 'desktop',
+      keys: KEYS,
+      device: false,
+      accessToken: () => 'access-token',
+      relayToken: () => 'relay-token',
+      relayOn: () => true,
+      plan: () => {},
+      hostChanged: () => {},
+      timesChanged: () => {},
+      log,
+    })
+    cleanups.push(() => loaded.stop())
+    // Load the verified signed list directly into RegionSource via its public verify+take path.
+    await loaded.source.verify(vectors.regions.signed)
+    ;(loaded.source as { signed: unknown; list: unknown }).signed = vectors.regions.signed
+    ;(loaded.source as { signed: unknown; list: unknown }).list = await ownList()
+
+    const legs = [
+      // 6 official legs (4 connected, 2 connecting, plus a duplicate id that upgrades to connected)
+      {
+        id: 'off-1',
+        url: 'https://off-1.relay.kettu.sh',
+        group: 'official' as const,
+        hostRtt: null,
+        connection: { state: 'connecting' as const },
+      },
+      {
+        id: 'off-1',
+        url: 'https://off-1.relay.kettu.sh',
+        group: 'official' as const,
+        hostRtt: 12,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'off-2',
+        url: 'https://off-2.relay.kettu.sh',
+        group: 'official' as const,
+        hostRtt: 18,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'off-3',
+        url: 'https://off-3.relay.kettu.sh',
+        group: 'official' as const,
+        hostRtt: 24,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'off-4',
+        url: 'https://off-4.relay.kettu.sh',
+        group: 'official' as const,
+        hostRtt: 30,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'off-down-1',
+        url: 'https://off-d1.relay.kettu.sh',
+        group: 'official' as const,
+        hostRtt: null,
+        connection: { state: 'connecting' as const },
+      },
+      {
+        id: 'off-down-2',
+        url: 'https://off-d2.relay.kettu.sh',
+        group: 'official' as const,
+        hostRtt: null,
+        connection: { state: 'connecting' as const },
+      },
+      // 5 community legs (4 connected + 1 connecting) plus main at the end
+      {
+        id: 'comm-1',
+        url: 'https://comm-1.relay.kettu.sh',
+        group: 'community' as const,
+        hostRtt: 15,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'comm-2',
+        url: 'https://comm-2.relay.kettu.sh',
+        group: 'community' as const,
+        hostRtt: 25,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'comm-3',
+        url: 'https://comm-3.relay.kettu.sh',
+        group: 'community' as const,
+        hostRtt: 35,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'comm-4',
+        url: 'https://comm-4.relay.kettu.sh',
+        group: 'community' as const,
+        hostRtt: 45,
+        connection: { state: 'connected' as const },
+      },
+      {
+        id: 'comm-down',
+        url: 'https://comm-d.relay.kettu.sh',
+        group: 'community' as const,
+        hostRtt: null,
+        connection: { state: 'connecting' as const },
+      },
+      {
+        id: 'main',
+        url: MAIN,
+        hostRtt: 120,
+        connection: { state: 'connected' as const },
+      },
+    ]
+
+    const msg = loaded.regionsMessage(legs)
+    expect(msg).not.toBeNull()
+    expect(msg!.regions).toHaveLength(MAX_REGIONS)
+    // parseRelayRegions must accept the capped message without rejecting it.
+    expect(parseRelayRegions(msg)).toEqual(msg)
+    const ids = msg!.regions.map((r) => r.id)
+    expect(new Set(ids).size).toBe(MAX_REGIONS)
+    expect(ids).toContain('main')
+    // Connected official and community legs both survive; disconnected legs are dropped first.
+    expect(ids).toContain('off-1')
+    expect(ids).toContain('comm-1')
+    expect(ids).not.toContain('off-down-1')
+    expect(ids).not.toContain('off-down-2')
+    expect(ids).not.toContain('comm-down')
+    // Duplicate id upgraded to the connected RTT.
+    expect(msg!.regions.find((r) => r.id === 'off-1')?.rtt).toBe(12)
   })
 })

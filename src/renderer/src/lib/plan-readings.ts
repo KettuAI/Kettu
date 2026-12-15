@@ -283,6 +283,7 @@ export function limitWays(
       const running = agent.state === 'ready'
       const account = accountKey(agent)
       if (agent.providers !== undefined) {
+        if (!running && agent.state !== 'available') continue
         ways.set(ownKey(hostId, agent.id), [{ hostId, agentId: agent.id, running }])
         continue
       }

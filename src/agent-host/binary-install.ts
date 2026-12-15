@@ -11,6 +11,7 @@ import type { AgentId } from '@shared/thread'
 import { findCommand, getEnv, type Env } from './find-command'
 import type { ManifestBinarySpec } from './manifest-binary-update'
 import { formatCommand, quotePowerShell } from './quote'
+import { isVersion } from './versions'
 
 /** One platform's release archive, as the ACP Registry lists it. */
 export interface ArchiveEntry {
@@ -42,8 +43,8 @@ export interface ArchiveRoute {
  * installed by its install script or standalone installer rather than npm or Homebrew.
  */
 export interface ProgramVersionCheck {
-  /** HTTPS endpoints tried in order for this platform and architecture; empty when unsupported. */
-  urls(platform: Platform, arch: string): readonly string[]
+  /** HTTPS endpoints tried in order for this platform, architecture and optional release channel; empty when unsupported. */
+  urls(platform: Platform, arch: string, channel?: string): readonly string[]
   /** Extracts the newest semver version from the response body, or null when unreadable. */
   parse(body: string): string | null
 }
@@ -74,6 +75,11 @@ export interface BinaryInstalls {
   scriptExtraHomes?: string[][]
   /** The program's own update command, for a script install that has one, such as `claude update`. */
   selfUpdate?: string[]
+  /**
+   * Builds version-pinned self-update arguments (such as `claude install <version>`) so execution
+   * installs the exact detected target version rather than drifting to a different channel.
+   */
+  selfUpdateVersion?(version: string): string[]
   /** Official release version endpoint for standalone/script installs. */
   versionCheck?: ProgramVersionCheck
   /** Direct release-manifest download/update spec for standalone single-binary CLIs. */
@@ -610,19 +616,24 @@ export interface UpdatePlan {
  * so a copy-pasted command targets the exact active binary.
  */
 export function selfUpdatePlan(
-  installs: Pick<BinaryInstalls, 'selfUpdate'>,
+  installs: Pick<BinaryInstalls, 'selfUpdate' | 'selfUpdateVersion'>,
   program: string,
   platform: Platform,
   fullPath = false,
+  version?: string | null,
 ): UpdatePlan | null {
-  if (!installs.selfUpdate) return null
+  const args =
+    version && isVersion(version) && installs.selfUpdateVersion
+      ? installs.selfUpdateVersion(version)
+      : installs.selfUpdate
+  if (!args) return null
   const words = {
     command: fullPath ? program : platformPath(platform).basename(program),
-    args: installs.selfUpdate,
+    args,
   }
   return {
     command: formatCommand(words, platform),
-    run: { program, args: installs.selfUpdate },
+    run: { program, args },
   }
 }
 
@@ -647,7 +658,7 @@ export async function updatePlan(
   const { platform } = ctx
   switch (method) {
     case 'script': {
-      const selfPlan = selfUpdatePlan(installs, ctx.program, platform)
+      const selfPlan = selfUpdatePlan(installs, ctx.program, platform, false, ctx.version)
       if (selfPlan) return selfPlan
       if (platform === 'win32') {
         if (!installs.scriptWin) return null

@@ -44,7 +44,10 @@ describe('session auto-archive policy (#4923)', () => {
       }),
     ).toEqual({ allowed: false, reason: 'bot_work_disabled' })
     expect(autoArchiveRefusalMessage('bot_work_disabled', 'Bot task')).toContain(
-      'Settings > Conversation',
+      'Settings > Bots > Work sessions > Auto-archive finished Bot work sessions',
+    )
+    expect(autoArchiveRefusalMessage('bot_work_disabled', 'Bot task')).toContain(
+      'conversation.auto-archive-finished-bot-work',
     )
 
     expect(
@@ -66,7 +69,10 @@ describe('session auto-archive policy (#4923)', () => {
       }),
     ).toEqual({ allowed: false, reason: 'user_session_disabled' })
     expect(autoArchiveRefusalMessage('user_session_disabled', 'Fix bug')).toContain(
-      'Settings > Conversation',
+      'Settings > Agents > Sessions agents start > Allow agents to archive sessions',
+    )
+    expect(autoArchiveRefusalMessage('user_session_disabled', 'Fix bug')).toContain(
+      'conversation.auto-archive-finished-sessions',
     )
 
     // Delegated non-bot_work child session remains archivable by its parent

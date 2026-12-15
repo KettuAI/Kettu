@@ -1,0 +1,530 @@
+// Cold-start and token-transition lifecycle of the remote host's cloud and self-hosted relay
+// switches: verifies no empty cloud RelayHost is constructed without credentials, that the first
+// remote-host:token immediately connects the community relay, and that token refresh, sign-out,
+// re-sign-in, relay toggles, and coexisting self-hosted relays all transition cleanly.
+
+import { createPrivateKey, randomBytes, sign } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MainToRemoteHost, RemoteHostStatus, RemoteHostToMain } from '@shared/host-control'
+import type { ControlChannel } from '@shared/port-channel'
+import { FakeRelays } from '@shared/remote/fake-relay'
+import {
+  HOSTS_FEATURE,
+  REGIONS_FEATURE,
+  RELAY_TOKENS_FEATURE,
+  importRelayKey,
+  newRelaySeed,
+  relayHostId,
+} from '@shared/remote/relay'
+import { REGION_KEYS_ENV } from '@shared/remote/relay-regions'
+import vectors from '@shared/remote/relay-vectors.json'
+
+const mockState = vi.hoisted(() => ({
+  relays: null as FakeRelays | null,
+  signedList: null as unknown,
+  infoRequests: [] as string[],
+}))
+
+vi.mock('./peers', () => ({
+  loadPeers: async () => null,
+}))
+
+vi.mock('./relay-net', () => ({
+  jsonOf: (text: string) => JSON.parse(text) as unknown,
+  openRelaySocket: (url: string, pin?: string) => {
+    if (!mockState.relays) throw new Error('FakeRelays not initialized')
+    return mockState.relays.openSocket(url, pin)
+  },
+  readRelayInfo: async (url: string) => {
+    mockState.infoRequests.push(url)
+    if (!mockState.relays) return null
+    return mockState.relays.fetchInfo(url)
+  },
+  relayRequest: async (url: string) => {
+    const parsed = new URL(url)
+    const reply = (status: number, body: unknown = null) => ({
+      status,
+      header: (name: string) => (name === 'etag' ? '"v1"' : null),
+      text: body === null ? '' : JSON.stringify(body),
+    })
+    if (parsed.pathname === '/v1') {
+      mockState.infoRequests.push(url)
+      if (!mockState.relays) return reply(503)
+      return reply(200, await mockState.relays.fetchInfo(url))
+    }
+    if (parsed.pathname === '/v1/regions') {
+      return mockState.signedList ? reply(200, mockState.signedList) : reply(404)
+    }
+    if (parsed.pathname === '/v1/ping') {
+      return reply(204)
+    }
+    return reply(404)
+  },
+}))
+
+const { startRemoteHost } = await import('./start')
+
+const MAIN = 'https://relay.kettu.test'
+const COMMUNITY_NODE = 'https://community-1.kettu.test'
+const OFFICIAL_NODE = 'https://official-1.kettu.test'
+const OWN = 'https://own.relay.example.com'
+const ACCESS_KEY = 'krk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8'
+
+const TEST_SIGN_KEY = createPrivateKey({
+  key: Buffer.concat([
+    Buffer.from('302e020100300506032b657004220420', 'hex'),
+    Buffer.from(vectors.regions.key.seed, 'base64url'),
+  ]),
+  format: 'der',
+  type: 'pkcs8',
+})
+
+function signedRegionsList(
+  regions: {
+    id: string
+    url: string
+    group: 'official' | 'community'
+    name: string
+    country: string
+    state: 'active' | 'probe'
+  }[],
+): { key: string; payload: string; signature: string } {
+  const payload = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      serial: 1,
+      issuedAt: Date.now() - 10_000,
+      place: { country: 'US', asn: 13335 },
+      regions,
+      stun: [],
+    }),
+  ).toString('base64url')
+  const signature = sign(
+    null,
+    Buffer.from(`${vectors.regions.context}${payload}`),
+    TEST_SIGN_KEY,
+  ).toString('base64url')
+  return { key: vectors.regions.key.id, payload, signature }
+}
+
+function makeRelayToken(groups: ('official' | 'community')[]): string {
+  const payload = Buffer.from(JSON.stringify({ g: groups })).toString('base64url')
+  return `kr1.${payload}.sig`
+}
+
+const cleanups: (() => Promise<void> | void)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  mockState.relays = null
+  mockState.signedList = null
+  mockState.infoRequests.length = 0
+  vi.unstubAllEnvs()
+})
+
+interface Harness {
+  relays: FakeRelays
+  relayId: string
+  messages: RemoteHostToMain[]
+  send(message: MainToRemoteHost): void
+  latestStatus(): RemoteHostStatus | null
+  waitForReady(): Promise<void>
+  stop(): Promise<void>
+}
+
+async function createHarness(options?: {
+  relayInit?: Partial<NonNullable<Extract<MainToRemoteHost, { type: 'remote-host:init' }>['relay']>>
+  deferInit?: boolean
+  setupRelays?: (relays: FakeRelays) => void
+}): Promise<{
+  harness: Harness
+  initMessage: Extract<MainToRemoteHost, { type: 'remote-host:init' }>
+}> {
+  const relays = new FakeRelays()
+  relays.accounts.set('tok-1', 'acct-1')
+  relays.accounts.set('tok-2', 'acct-1')
+  relays.accounts.set('tok-3', 'acct-1')
+  relays.accounts.set('tok-4', 'acct-1')
+  options?.setupRelays?.(relays)
+  mockState.relays = relays
+
+  const userDataPath = mkdtempSync(path.join(os.tmpdir(), 'kettu-remote-start-'))
+  cleanups.push(() => rmSync(userDataPath, { recursive: true, force: true }))
+
+  const hostPrivateKey = randomBytes(32)
+  const relaySeed = await newRelaySeed()
+  const relayKey = await importRelayKey(relaySeed)
+  const relayId = await relayHostId(relayKey.publicKey)
+
+  let listener: ((message: MainToRemoteHost) => void) | null = null
+  const messages: RemoteHostToMain[] = []
+  const control: ControlChannel<MainToRemoteHost, RemoteHostToMain> = {
+    onMessage(handler) {
+      listener = handler
+    },
+    send(message) {
+      messages.push(message)
+    },
+  }
+
+  startRemoteHost(control, {
+    openAgentPort: async () => null,
+    openTerminalPort: async () => null,
+  })
+
+  let initialized = false
+  let nextStopId = 1
+  const send = (message: MainToRemoteHost): void => {
+    if (message.type === 'remote-host:init') initialized = true
+    listener?.(message)
+  }
+  const stop = async (): Promise<void> => {
+    if (!initialized) return
+    // Halt regions timers and close serving switches without calling process.exit().
+    send({ type: 'remote-host:token', token: null, relay: null })
+    const requestId = nextStopId++
+    send({ type: 'remote-host:stop-serving', requestId })
+    await expect
+      .poll(
+        () =>
+          messages.some(
+            (msg) => msg.type === 'remote-host:stop-serving' && msg.requestId === requestId,
+          ),
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+  }
+  cleanups.push(stop)
+
+  const initMessage: Extract<MainToRemoteHost, { type: 'remote-host:init' }> = {
+    type: 'remote-host:init',
+    userDataPath,
+    hostName: 'Test Host',
+    platform: 'darwin',
+    locale: 'en',
+    terminal: true,
+    appVersion: '0.1.74',
+    privateKey: hostPrivateKey.toString('base64'),
+    plainTextKey: true,
+    direct: { enabled: false, web: false, port: null, addresses: [] },
+    relay: {
+      url: MAIN,
+      enabled: true,
+      officialEnabled: false,
+      communityEnabled: true,
+      mode: 'priority',
+      order: ['official', 'community'],
+      token: null,
+      relayToken: null,
+      key: Buffer.from(relaySeed).toString('base64'),
+      ...options?.relayInit,
+    },
+  }
+
+  const harness: Harness = {
+    relays,
+    relayId,
+    messages,
+    send,
+    latestStatus: () => {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i]!
+        if (msg.type === 'remote-host:status') return msg.status
+      }
+      return null
+    },
+    waitForReady: async () => {
+      await expect
+        .poll(() => messages.some((msg) => msg.type === 'remote-host:ready'), { timeout: 10_000 })
+        .toBe(true)
+    },
+    stop,
+  }
+
+  if (!options?.deferInit) {
+    send(initMessage)
+    await harness.waitForReady()
+  }
+
+  return { harness, initMessage }
+}
+
+describe('startRemoteHost relay switch cold start and token transitions', () => {
+  it('waits for credentials on cold start and connects communitySwitch on the first token', async () => {
+    const { harness } = await createHarness()
+
+    // Cold start with token = null must not create an empty RelayHost or open any socket.
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
+    expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(false)
+    expect(mockState.infoRequests).toHaveLength(0)
+    expect(harness.latestStatus()?.relays).toEqual([])
+    expect(harness.latestStatus()?.communityRelays).toEqual([])
+
+    // First remote-host:token immediately connects the community relay.
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+    await expect
+      .poll(
+        () =>
+          harness
+            .latestStatus()
+            ?.communityRelays?.some((r) => r.url === MAIN && r.connection.state === 'connected') ??
+          false,
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+
+    // Routine token refresh renews in place on the existing control socket without reconnecting.
+    const socketsBeforeRefresh = harness.relays.relay(MAIN).sockets.length
+    harness.send({ type: 'remote-host:token', token: 'tok-2', relay: null })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).renewed.includes('tok-2'), { timeout: 10_000 })
+      .toBe(true)
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(socketsBeforeRefresh)
+
+    // Clearing the token disconnects immediately and updates reported status.
+    harness.send({ type: 'remote-host:token', token: null, relay: null })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(false)
+    await expect
+      .poll(() => harness.latestStatus()?.communityRelays?.length ?? -1, { timeout: 10_000 })
+      .toBe(0)
+
+    // Signing back in reconnects immediately with the fresh token.
+    harness.send({ type: 'remote-host:token', token: 'tok-3', relay: null })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+    await expect
+      .poll(
+        () =>
+          harness
+            .latestStatus()
+            ?.communityRelays?.some((r) => r.url === MAIN && r.connection.state === 'connected') ??
+          false,
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+  })
+
+  it('does not create an empty community RelayHost when toggled off and on while signed out', async () => {
+    const { harness } = await createHarness()
+
+    // Toggle community pool off and back on while token is still null (exercises applyRelay).
+    harness.send({
+      type: 'remote-host:relay',
+      enabled: false,
+      officialEnabled: false,
+      communityEnabled: false,
+    })
+    harness.send({
+      type: 'remote-host:relay',
+      enabled: true,
+      officialEnabled: false,
+      communityEnabled: true,
+    })
+    // Wait a tick for applyRelay to settle.
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
+    expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(false)
+
+    // First token arriving after the toggle immediately connects.
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+
+    // Toggling off and back on while signed in cleanly disconnects and reconnects.
+    harness.send({
+      type: 'remote-host:relay',
+      enabled: false,
+      officialEnabled: false,
+      communityEnabled: false,
+    })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(false)
+
+    harness.send({
+      type: 'remote-host:relay',
+      enabled: true,
+      officialEnabled: false,
+      communityEnabled: true,
+    })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+  })
+
+  it('connects when the first token arrives before remote-host:init finishes starting', async () => {
+    const { harness, initMessage } = await createHarness({ deferInit: true })
+
+    // Deliver init (with token = null) and token back-to-back in the same turn.
+    harness.send(initMessage)
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+    await harness.waitForReady()
+
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(1)
+  })
+
+  it('keeps self-hosted own relays connected across cloud token transitions', async () => {
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.relay(OWN).useAccessKey(ACCESS_KEY)
+      },
+      relayInit: {
+        own: { id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY },
+        owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
+      },
+    })
+
+    // Own relay connects immediately with its own access key even while cloud token is null.
+    await expect
+      .poll(() => harness.relays.relay(OWN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
+
+    // Cloud token connects community relay without disturbing the own relay socket.
+    const ownSocketsBefore = harness.relays.relay(OWN).sockets.length
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+    expect(harness.relays.relay(OWN).hosts.has(harness.relayId)).toBe(true)
+    expect(harness.relays.relay(OWN).sockets).toHaveLength(ownSocketsBefore)
+
+    // Cloud sign-out disconnects community relay while keeping the own relay online.
+    harness.send({ type: 'remote-host:token', token: null, relay: null })
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(false)
+    expect(harness.relays.relay(OWN).hosts.has(harness.relayId)).toBe(true)
+  })
+
+  it('connects officialSwitch once an entitled relay token arrives on cold start', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = signedRegionsList([
+      {
+        id: 'off-1',
+        url: OFFICIAL_NODE,
+        group: 'official',
+        name: 'Official 1',
+        country: 'US',
+        state: 'active',
+      },
+    ])
+    const officialRelayToken = makeRelayToken(['official', 'community'])
+
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.accounts.set(officialRelayToken, 'acct-1')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        relays.relay(OFFICIAL_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+      },
+      relayInit: {
+        officialEnabled: true,
+        communityEnabled: false,
+      },
+    })
+
+    // Signed out: neither official nor main relay has any socket.
+    expect(harness.relays.relay(OFFICIAL_NODE).sockets).toHaveLength(0)
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
+
+    // Entitled relay token activates officialSwitch and signs in to the official region.
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: officialRelayToken })
+    await expect
+      .poll(() => harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId), {
+        timeout: 10_000,
+      })
+      .toBe(true)
+    await expect
+      .poll(
+        () =>
+          harness
+            .latestStatus()
+            ?.officialRelays?.some(
+              (r) => r.url === OFFICIAL_NODE && r.connection.state === 'connected',
+            ) ?? false,
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+    expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(false)
+
+    // Clearing token stops officialSwitch and clears reported status.
+    harness.send({ type: 'remote-host:token', token: null, relay: null })
+    await expect
+      .poll(() => harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId), {
+        timeout: 10_000,
+      })
+      .toBe(false)
+    await expect
+      .poll(() => harness.latestStatus()?.officialRelays?.length ?? -1, { timeout: 10_000 })
+      .toBe(0)
+  })
+
+  it('connects main and signed community nodes after cold start with empty or null token', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = signedRegionsList([
+      {
+        id: 'com-1',
+        url: COMMUNITY_NODE,
+        group: 'community',
+        name: 'Community 1',
+        country: 'US',
+        state: 'active',
+      },
+    ])
+    const communityRelayToken = makeRelayToken(['community'])
+
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.accounts.set(communityRelayToken, 'acct-1')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        relays.relay(COMMUNITY_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+      },
+      relayInit: {
+        officialEnabled: false,
+        communityEnabled: true,
+        token: '',
+        relayToken: '',
+      },
+    })
+
+    // Empty-string credentials on cold start must behave like null and open no sockets.
+    expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
+    expect(harness.relays.relay(COMMUNITY_NODE).sockets).toHaveLength(0)
+
+    // Delivering the first relay token connects both main and the planned community node.
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: communityRelayToken })
+    await expect
+      .poll(
+        () =>
+          harness.relays.relay(MAIN).hosts.has(harness.relayId) &&
+          harness.relays.relay(COMMUNITY_NODE).hosts.has(harness.relayId),
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+    await expect
+      .poll(
+        () => {
+          const relays = harness.latestStatus()?.communityRelays ?? []
+          return (
+            relays.some((r) => r.url === MAIN && r.connection.state === 'connected') &&
+            relays.some((r) => r.url === COMMUNITY_NODE && r.connection.state === 'connected')
+          )
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+  })
+})

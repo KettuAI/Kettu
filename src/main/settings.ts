@@ -10,6 +10,7 @@ import type {
 } from '@shared/settings'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
+import { isRetiredHarness } from '@shared/agents'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
 import { JsonFileWriter, quarantineFile, readJsonFile } from './json-file'
 import { createLogger } from './log'
@@ -230,6 +231,9 @@ export class SettingsStore {
         migratedFigmaMcp = true
       }
     }
+    const clearedRetiredDefault =
+      settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
+    if (clearedRetiredDefault) settings.general.defaultAgent = null
     const store = new SettingsStore(settings, writer())
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
@@ -247,7 +251,8 @@ export class SettingsStore {
       clearedHide ||
       migratedTerminal ||
       needsStartedSessionsMigration ||
-      migratedFigmaMcp
+      migratedFigmaMcp ||
+      clearedRetiredDefault
     ) {
       store.save()
     }

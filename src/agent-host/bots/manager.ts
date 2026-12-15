@@ -239,6 +239,7 @@ import {
 import { startModeIn } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
+import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
@@ -497,6 +498,13 @@ export interface BotSessionBridge {
       device?: FromDevice
     },
   ): Promise<void>
+  /** Sends an inter-session prompt via the tool channel (supports steering/interrupting with `now`). */
+  sendFromTool?(
+    sessionId: string,
+    text: string,
+    from: FromSession | undefined,
+    now: boolean,
+  ): Promise<ToolDelivery>
   /** Reads the latest assistant reply text from a local session. */
   readLatestReply(sessionId: string): Promise<string | null>
   /** What started a chat session's latest turn and its reply, read before the next turn starts. */
@@ -516,6 +524,11 @@ export interface BotSessionBridge {
   ): Promise<void>
   /** Archives a local session. */
   archiveSession(sessionId: string): Promise<void>
+  /** Resolves open auto-generated `report`/`failed` inbox cards owned by local `bot_work` sessions. */
+  resolveWorkAutoInbox?(
+    sessionIds: readonly string[],
+    options?: { label: string; outcome: string },
+  ): void
   /** Permanently deletes a local session (only when deleting a Bot without keeping sessions). */
   deleteSession(sessionId: string): Promise<void>
   /** Cancels a currently running turn on a local session if supported. */
@@ -2842,6 +2855,66 @@ export class BotManager {
       if (BOT_WORKING_STATUSES.has(req.status) && ofChat(req)) return true
     }
     return false
+  }
+
+  /**
+   * Returns local `bot_work` session IDs whose requests belonged to `sessionId` (either as a Bot
+   * chat or as the source of a handoff) and have already reached a terminal state with no report
+   * still pending delivery, so continuing or archiving `sessionId` can resolve residual auto
+   * `report`/`failed` inbox cards.
+   */
+  settledWorkSessionsForSession(sessionId: string): string[] {
+    const botId = this.botIdOfChat(sessionId)
+    const bot = botId ? this.bots.get(botId) : undefined
+    const pendingByBot = new Map<string, Set<string>>()
+    const pendingForBot = (targetBotId: string): Set<string> => {
+      let set = pendingByBot.get(targetBotId)
+      if (!set) {
+        set = new Set((this.pendingReports.get(targetBotId) ?? []).map((item) => item.id))
+        pendingByBot.set(targetBotId, set)
+      }
+      return set
+    }
+    const rootRequestOf = (request: BotRequest): BotRequest => {
+      let current = request
+      const seen = new Set<string>([current.id])
+      while (current.parentRequestId && !seen.has(current.parentRequestId)) {
+        const parent = this.requests.get(current.parentRequestId)
+        if (!parent) break
+        seen.add(parent.id)
+        current = parent
+      }
+      return current
+    }
+    const out = new Set<string>()
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== null || !req.sessionId) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status)) continue
+      if (this.readingWorkReply.has(req.id)) continue
+      const root = rootRequestOf(req)
+      if (root.source.kind === 'handoff') {
+        if (root.source.sessionId !== sessionId || root.source.hostId != null) continue
+        if (root.source.handoffId && this.handoffs.has(root.source.handoffId)) continue
+        if (!BOT_TERMINAL_STATUSES.has(root.status)) continue
+        const rootPending = pendingForBot(root.botId)
+        if (rootPending.has(req.id) || rootPending.has(root.id)) continue
+        out.add(req.sessionId)
+        continue
+      }
+      if (!bot || req.botId !== bot.id) continue
+      if (this.chatSessionOfRequest(bot, root) !== sessionId) continue
+      const botPending = pendingForBot(bot.id)
+      if (botPending.has(req.id) || botPending.has(root.id)) continue
+      if (
+        root !== req &&
+        !BOT_TERMINAL_STATUSES.has(root.status) &&
+        !this.folderReported.has(req.id)
+      ) {
+        continue
+      }
+      out.add(req.sessionId)
+    }
+    return [...out]
   }
 
   /**
@@ -8987,7 +9060,8 @@ export class BotManager {
     callerSessionId: string,
     targetSessionId: string,
     text: string,
-  ): Promise<true | null> {
+    now = false,
+  ): Promise<ToolDelivery | null> {
     await this.load()
     const request = this.findRequestBySession(targetSessionId)
     if (
@@ -9007,14 +9081,16 @@ export class BotManager {
           'handoff_to_bot.',
       )
     }
-    await this.sendToWorkSession(request.id, text, {
+    const { delivery } = await this.deliverToWorkSession(request.id, text, {
       from: {
         sessionId: callerSessionId,
         title: this.deps.sessions.sessionTitle?.(callerSessionId) ?? record.title,
         report: false,
       },
+      now,
+      useToolChannel: true,
     })
-    return true
+    return delivery
   }
 
   /**
@@ -11396,8 +11472,17 @@ export class BotManager {
   async sendToWorkSession(
     requestId: string,
     text: string,
-    options: { from?: FromSession } = {},
+    options: { from?: FromSession; now?: boolean } = {},
   ): Promise<BotRequest> {
+    const { request } = await this.deliverToWorkSession(requestId, text, options)
+    return request
+  }
+
+  private async deliverToWorkSession(
+    requestId: string,
+    text: string,
+    options: { from?: FromSession; now?: boolean; useToolChannel?: boolean } = {},
+  ): Promise<{ request: BotRequest; delivery: ToolDelivery }> {
     await this.load()
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
@@ -11408,13 +11493,26 @@ export class BotManager {
       throw new HostError('conflict', `Request ${requestId} is archived.`)
     }
     const snapshot = this.applyReworkRearm(request, { clearArchived: false })
+    let delivery: ToolDelivery
     try {
       if (request.targetHostId === null) {
-        await this.deps.sessions.sendMessage(
-          request.sessionId,
-          [{ type: 'text', text }],
-          options.from ? { from: options.from } : undefined,
-        )
+        if ((options.useToolChannel || options.now) && this.deps.sessions.sendFromTool) {
+          delivery = await this.deps.sessions.sendFromTool(
+            request.sessionId,
+            text,
+            options.from,
+            options.now === true,
+          )
+        } else {
+          await this.deps.sessions.sendMessage(
+            request.sessionId,
+            [{ type: 'text', text }],
+            options.from ? { from: options.from } : undefined,
+          )
+          delivery = options.now
+            ? { delivered: 'queued', reason: 'immediate delivery is unavailable on this host' }
+            : { delivered: 'queued' }
+        }
       } else {
         const res = await this.callRemote({
           kind: 'send_session',
@@ -11422,8 +11520,10 @@ export class BotManager {
           sessionId: request.sessionId,
           text,
           ...(options.from ? { from: options.from } : {}),
+          ...(options.now ? { now: true } : {}),
         })
         if (!res.ok) throw new HostError('conflict', res.message)
+        delivery = parseRemoteToolDelivery(res.data, options.now === true)
       }
     } catch (error) {
       if (this.canRollbackReworkRearm(request, snapshot, { clearArchived: false })) {
@@ -11446,7 +11546,7 @@ export class BotManager {
     } else if (titleSync?.rollback && titledBot) {
       await this.emitBotChanged(this.bots.get(request.botId) ?? titledBot)
     }
-    return request
+    return { request, delivery }
   }
 
   /** Returns the dispatch ledger for a single Bot (used by MCP read_bot_work). */
@@ -11578,6 +11678,15 @@ export class BotManager {
       this.refreshReleaseForRequest(this.bots.get(req.botId), req)
     }
     if (updated.length > 0) {
+      const dismissedWorkSessions = updated
+        .filter((req) => req.targetHostId === null && req.sessionId !== null)
+        .map((req) => req.sessionId!)
+      if (dismissedWorkSessions.length > 0) {
+        this.deps.sessions.resolveWorkAutoInbox?.(dismissedWorkSessions, {
+          label: 'Archived',
+          outcome: 'Session archived',
+        })
+      }
       await this.persistRequests()
       for (const req of updated) {
         await this.reconcileHandoffsForRequest(req, { allowSettle: true })
@@ -11614,6 +11723,12 @@ export class BotManager {
         if (req.archivedAt !== null) continue
         req.archivedAt = now
         req.updatedAt = now
+        if (req.targetHostId === null && req.sessionId) {
+          this.deps.sessions.resolveWorkAutoInbox?.([req.sessionId], {
+            label: 'Archived',
+            outcome: 'Session archived',
+          })
+        }
         updated.push(req)
         affectedBots.add(req.botId)
         this.emitRequest(req)
@@ -15312,16 +15427,36 @@ export class BotManager {
         update.status === 'awaiting_permission' ||
         update.permissionCount > 0 ||
         update.workPending === true
+      const enteredWakeTurn =
+        update.status === 'running' ||
+        update.status === 'starting' ||
+        update.status === 'awaiting_permission' ||
+        update.permissionCount > 0
       const wake = this.wakeBoundaries.get(request.id)
-      if (
-        wake &&
-        (enteredActiveTurn ||
+      if (wake) {
+        if (
+          enteredWakeTurn ||
           this.isCompletedAfterBoundary(
             { rearmedAt: wake.wokeAt, priorTurnEndedAt: wake.priorTurnEndedAt },
             update.lastTurnEndedAt,
-          ))
-      ) {
-        this.wakeBoundaries.delete(request.id)
+          )
+        ) {
+          this.wakeBoundaries.delete(request.id)
+        } else {
+          // Ignore stale pre-wake idle/cancelled/failed summaries arriving before the woken
+          // session enters its next turn.
+          if (
+            request.branch !== prevBranch ||
+            request.archivedAt !== prevArchivedAt ||
+            request.cutAt !== cutBefore
+          ) {
+            request.updatedAt = this.now()
+            await this.persistRequests()
+            this.syncMainDispatchCard(bot, request)
+            this.emitRequest(request)
+          }
+          return
+        }
       }
       const rework = this.pendingRework.get(request.id)
       if (rework) {
@@ -17483,4 +17618,27 @@ function receiptJobOf(request: BotRequest): BotReceiptJob {
     status: request.status,
     ...(request.status === 'queued' && request.waitsFor ? { waitsFor: request.waitsFor } : {}),
   }
+}
+
+/** Extracts `ToolDelivery` from a remote `send_session` bridge payload when reported. */
+function parseRemoteToolDelivery(data: unknown, urgent: boolean): ToolDelivery {
+  if (data && typeof data === 'object') {
+    const raw = data as { delivered?: unknown; reason?: unknown }
+    if (
+      raw.delivered === 'sent' ||
+      raw.delivered === 'queued' ||
+      raw.delivered === 'steered' ||
+      raw.delivered === 'interrupted'
+    ) {
+      return {
+        delivered: raw.delivered,
+        ...(typeof raw.reason === 'string' && raw.reason.trim() !== ''
+          ? { reason: raw.reason }
+          : {}),
+      }
+    }
+  }
+  return urgent
+    ? { delivered: 'queued', reason: 'remote host did not report delivery status' }
+    : { delivered: 'queued' }
 }

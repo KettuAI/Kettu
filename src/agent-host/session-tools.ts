@@ -359,7 +359,8 @@ export interface SessionToolsDeps {
     callerSessionId: string,
     targetSessionId: string,
     text: string,
-  ): Promise<true | null>
+    now?: boolean,
+  ): Promise<ToolDelivery | null>
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
    * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。
@@ -1248,7 +1249,7 @@ export const SESSION_TOOLS: Tool[] = [
     name: 'send_message',
     title: 'Send message',
     description:
-      'Sends a prompt to a local/remote session (queues if busy; now=true steers). Reports on turn end.',
+      'Sends a prompt to a local/remote session (queues if busy; now=true steers or interrupts; check delivered/reason). Reports on turn end.',
     inputSchema: object({ id: ID, host: HOST, text: TEXT, report: REPORT, now: NOW }, [
       'id',
       'text',
@@ -5061,18 +5062,31 @@ export class SessionTools {
       throw notAllowed('Use handoff_to_bot instead of sending directly to a Bot main conversation.')
     }
     if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
-      let followed: true | null
+      let delivery: ToolDelivery | null
       try {
-        followed = await this.deps.handoffFollowUp(caller.sessionId, session.id, value)
+        delivery = await this.deps.handoffFollowUp(caller.sessionId, session.id, value, urgent)
       } catch (error) {
         mapHostError(error)
       }
-      if (followed) {
-        return result(
-          `Passed on to "${titleOf(session)}" (id: ${session.id}) as a follow-up for the job you ` +
-            'handed over; its answer still comes back here as one report.',
-          { id: session.id },
-        )
+      if (delivery) {
+        const label = `"${titleOf(session)}" (id: ${session.id})`
+        const suffix =
+          'as a follow-up for the job you handed over; its answer still comes back here as one report.'
+        const message =
+          delivery.delivered === 'sent'
+            ? `Sent to ${label} ${suffix}`
+            : delivery.delivered === 'steered'
+              ? `Sent into the running turn of ${label} ${suffix}`
+              : delivery.delivered === 'interrupted'
+                ? `Stopped the running turn of ${label}; your message goes first in its next one ${suffix}`
+                : delivery.reason
+                  ? `Could not send it now (${delivery.reason}); queued for ${label} ${suffix}`
+                  : `Queued for ${label}; it goes when its turn ends, ${suffix}`
+        return result(message, {
+          id: session.id,
+          delivered: delivery.delivered,
+          ...(delivery.reason ? { reason: delivery.reason } : {}),
+        })
       }
     }
     if (botId) {
@@ -5267,7 +5281,9 @@ export class SessionTools {
         : delivery.delivered === 'interrupted'
           ? `Stopped the running turn of ${label}; the Bot's message goes first in its next turn, ${at}.`
           : delivery.delivered === 'queued'
-            ? `Queued for the user's session ${label}; it starts a turn of its own once the session is idle, ${at}.`
+            ? reason
+              ? `Could not send it now (${reason}); queued for the user's session ${label}; it starts a turn of its own once the session is idle, ${at}.`
+              : `Queued for the user's session ${label}; it starts a turn of its own once the session is idle, ${at}.`
             : `Sent to the user's session ${label}; its turn runs ${at}.`
     return result(message, {
       id: targetId,

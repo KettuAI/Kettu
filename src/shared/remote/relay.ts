@@ -697,6 +697,7 @@ export function parseHostRelay(value: unknown): HostRelay | null {
  * the relays it names is under the main relay's domain, or only `own`/`owns` are set.
  */
 export function isOwnRelay(relay: HostRelay, main: string): boolean {
+  if (relay.groups && relay.groups.length > 0) return false
   if (relay.urls.length === 0) {
     return relay.own !== undefined || (relay.owns !== undefined && relay.owns.length > 0)
   }

@@ -4,7 +4,20 @@
 
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, type Stats } from 'node:fs'
-import { access, lstat, mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  access,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -21,7 +34,49 @@ import {
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from './errors'
-import { isAbsolutePath } from './paths'
+import { isAbsolutePath, pathKey } from './paths'
+
+const LINK_RENAME_FALLBACK: ReadonlySet<string> = new Set([
+  'EXDEV',
+  'EPERM',
+  'EACCES',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EINVAL',
+  'EMLINK',
+  'ENOSYS',
+])
+
+class KeyLock {
+  private readonly tails = new Map<string, Promise<void>>()
+
+  async run<T>(keys: readonly string[], fn: () => Promise<T>): Promise<T> {
+    const ordered = [...new Set(keys)].sort()
+    return this.acquire(ordered, 0, fn)
+  }
+
+  private async acquire<T>(
+    keys: readonly string[],
+    index: number,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (index >= keys.length) return fn()
+    const key = keys[index]!
+    const prev = this.tails.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const next = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.tails.set(key, next)
+    await prev
+    try {
+      return await this.acquire(keys, index + 1, fn)
+    } finally {
+      release()
+      if (this.tails.get(key) === next) this.tails.delete(key)
+    }
+  }
+}
 
 const MAX_LIST_LIMIT = 5_000
 const DEFAULT_LIST_LIMIT = 2_000
@@ -99,11 +154,30 @@ export class HostFsService {
   private readonly paths: path.PlatformPath
   private readonly sep: '/' | '\\'
   private readonly homeDir: () => string
+  private readonly locks = new KeyLock()
 
   constructor(private readonly deps: HostFsServiceDeps) {
     this.paths = deps.platform === 'win32' ? path.win32 : path.posix
     this.sep = deps.platform === 'win32' ? '\\' : '/'
     this.homeDir = deps.homeDir ?? (() => os.homedir())
+  }
+
+  private lockKey(fullPath: string): string {
+    const key = pathKey(fullPath, this.deps.platform)
+    return this.deps.platform === 'darwin' ? key.toLowerCase() : key
+  }
+
+  private async entryLockKey(target: string): Promise<string> {
+    const parent = this.paths.dirname(target)
+    const name = this.paths.basename(target)
+    const realParent = await realpath(parent).catch(() => parent)
+    const full = name ? this.paths.join(realParent, name) : realParent
+    return this.lockKey(full)
+  }
+
+  private async writeLockKey(target: string): Promise<string> {
+    const real = await realpath(target).catch(() => null)
+    return real !== null ? this.lockKey(real) : this.entryLockKey(target)
   }
 
   private resolveTarget(rawPath: string): string {
@@ -353,22 +427,25 @@ export class HostFsService {
     if (bytes.length > limit) {
       throw invalidParams(`Text exceeds ${limit} byte write limit`)
     }
-    const info = await stat(target).catch(() => null)
-    if (info?.isDirectory()) {
-      throw invalidParams(`Path is a directory: ${target}`)
-    }
-    if (expectedVersion !== null && info?.isFile()) {
-      const current = info.size > limit ? null : await this.readBounded(target, info.size)
-      if (current === null || sha256Hex(current) !== expectedVersion) {
-        throw new HostError('conflict', `File changed since read: ${target}`)
+    const key = await this.writeLockKey(target)
+    return this.locks.run([key], async () => {
+      const info = await stat(target).catch(() => null)
+      if (info?.isDirectory()) {
+        throw invalidParams(`Path is a directory: ${target}`)
       }
-    }
-    try {
-      await writeFile(target, bytes)
-    } catch (error) {
-      throw toHostError(error, target)
-    }
-    return { version: sha256Hex(bytes), size: bytes.length }
+      if (expectedVersion !== null && info?.isFile()) {
+        const current = info.size > limit ? null : await this.readBounded(target, info.size)
+        if (current === null || sha256Hex(current) !== expectedVersion) {
+          throw new HostError('conflict', `File changed since read: ${target}`)
+        }
+      }
+      try {
+        await writeFile(target, bytes)
+      } catch (error) {
+        throw toHostError(error, target)
+      }
+      return { version: sha256Hex(bytes), size: bytes.length }
+    })
   }
 
   async mkdir(rawPath: string): Promise<void> {
@@ -384,11 +461,86 @@ export class HostFsService {
     const from = this.resolveTarget(fromRaw)
     const to = this.resolveTarget(toRaw)
     if (from === to) return
-    try {
-      await rename(from, to)
-    } catch (error) {
-      throw toHostError(error, to)
-    }
+    const [fromKey, toKey] = await Promise.all([this.entryLockKey(from), this.entryLockKey(to)])
+    await this.locks.run([fromKey, toKey], async () => {
+      let info: Stats
+      try {
+        info = await lstat(from)
+      } catch (error) {
+        throw toHostError(error, from)
+      }
+
+      const fromName = this.paths.basename(from)
+      const toName = this.paths.basename(to)
+      let fromParent: string
+      try {
+        fromParent = await realpath(this.paths.dirname(from))
+      } catch (error) {
+        throw toHostError(error, from)
+      }
+      let toParent: string
+      try {
+        toParent = await realpath(this.paths.dirname(to))
+      } catch (error) {
+        throw toHostError(error, to)
+      }
+      const sameParent =
+        pathKey(fromParent, this.deps.platform) === pathKey(toParent, this.deps.platform)
+      if (sameParent && fromName === toName) return
+
+      let there: Stats | null
+      try {
+        there = await lstat(to)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR') there = null
+        else throw toHostError(error, to)
+      }
+
+      // Allow case-only rename of the same directory entry on case-insensitive filesystems,
+      // while rejecting any distinct existing file, directory, symlink, or hard-link alias.
+      const caseOnlySelf =
+        there !== null &&
+        sameParent &&
+        fromName.toLowerCase() === toName.toLowerCase() &&
+        (info.ino !== 0
+          ? there.ino === info.ino && there.dev === info.dev
+          : this.deps.platform === 'win32')
+
+      if (there !== null && !caseOnlySelf) {
+        throw new HostError('conflict', `Path already exists: ${to}`)
+      }
+
+      // Prefer atomic non-overwriting link+unlink for regular files to avoid TOCTOU replacement.
+      if (!caseOnlySelf && info.isFile() && !info.isSymbolicLink()) {
+        try {
+          await link(from, to)
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+          if (code === 'EEXIST') throw toHostError(error, to)
+          if (!LINK_RENAME_FALLBACK.has(code)) throw toHostError(error, to)
+          try {
+            await rename(from, to)
+          } catch (renameError) {
+            throw toHostError(renameError, to)
+          }
+          return
+        }
+        try {
+          await unlink(from)
+        } catch (error) {
+          await unlink(to).catch(() => {})
+          throw toHostError(error, from)
+        }
+        return
+      }
+
+      try {
+        await rename(from, to)
+      } catch (error) {
+        throw toHostError(error, to)
+      }
+    })
   }
 
   async delete(rawPaths: readonly string[], permanently = false): Promise<void> {

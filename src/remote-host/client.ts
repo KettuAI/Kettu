@@ -95,6 +95,8 @@ import type { Transport } from '@shared/remote/transport'
 import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
+  MAX_ENABLED_OWN_RELAYS,
+  MAX_REGIONS,
   decodeRelayBytes,
   hostOwnRelays,
   hostsPath,
@@ -227,8 +229,11 @@ export const FAILBACK_COOLDOWN_MS = 60_000
 /** The most other relay regions a comparison tries. */
 const MAX_REGION_CANDIDATES = 2
 
-/** The most fastest active official regions included in a pairing dial race. */
+/** The most fastest active community regions included in a cold-start or pairing dial race. */
 const PAIRING_FAST_REGIONS = 3
+
+/** Minimum interval between automatic background relay-discovery heal probes for offline hosts. */
+const AUTO_HEAL_COOLDOWN_MS = 60_000
 
 /** 数据面拨号时直连地址相对中继的优先窗口（毫秒）：局域网直连直接胜出且不占用中继槽位。 */
 const DATA_LANE_DIRECT_HEAD_START_MS = 250
@@ -467,6 +472,10 @@ export interface HostClientOptions {
   compareAfterMs?: number
   /** Anti-flap cooldown (ms) before failing back to a recovered higher-priority relay tier; defaults to 60s. */
   failbackCooldownMs?: number
+  /** Minimum interval (ms) between automatic background relay-discovery heals; null disables it. */
+  autoHealMs?: number | null
+  /** This computer's own host public key (base64), excluded during background relay auto-heal. */
+  ownKey?(): Promise<string | null>
   /** Local ports owned by Kettu itself that browser forwards must never bind directly. */
   isForwardPortReserved?(port: number): boolean
   /** 客户端数据面零活跃流时的空闲回收超时（毫秒），默认 60 秒。 */
@@ -2367,6 +2376,13 @@ class HostLink {
     if (this.stoppedFor('update_host')) return this.schedule(MAX_RETRY_MS)
     if (this.stoppedFor('other_account')) return this.schedule(TURNED_AWAY_MS)
     this.set(relay ? { state: 'offline', relay } : { state: 'offline' })
+    if (
+      !this.host?.ssh &&
+      !this.host?.removed &&
+      (relay === 'host_offline' || relay === 'unreachable')
+    ) {
+      this.client.maybeAutoHeal()
+    }
     this.schedule(this.client.retryDelay(this.failures))
   }
 
@@ -3531,6 +3547,9 @@ export class HostClient {
   /** Desired patch pace (ms) requested from connected remote hosts; 0 for foreground streaming. */
   private paceMs = 0
   private stopped = false
+  private autoHealing: Promise<void> | null = null
+  private pendingAutoHeal = false
+  private lastAutoHealAt = -Infinity
   private networkTimer: ReturnType<typeof setInterval> | null = null
   private network = ''
 
@@ -3971,21 +3990,35 @@ export class HostClient {
       return owns.find((entry) => entry.url === pref.origin)?.url ?? null
     }
     if (!client.token()) return null
-    const hasCloud = relay.urls.some((url) => trustedRelay(url, client.main))
+    const live = this.ownRelays.get(hostId)
+    const activeGroups = live?.groups ?? relay.groups
+    const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
+    const hasCloud =
+      cloudAllowedByGroups &&
+      (relay.urls.some((url) => trustedRelay(url, client.main)) ||
+        (activeGroups !== undefined && activeGroups.length > 0))
     if (!hasCloud) return null
     const ranked = this.relayRegions(hostId) ?? []
-    const named = [...new Set([...relay.urls, client.main])].filter((url) =>
-      trustedRelay(url, client.main),
-    )
+    const named = [
+      ...new Set([
+        ...relay.urls,
+        ...(activeGroups === undefined || activeGroups.includes('community') ? [client.main] : []),
+      ]),
+    ].filter((url) => trustedRelay(url, client.main))
     const allowed = client.regions ? client.regions.allowed(named) : named
+    const active = ranked.length === 0 ? (client.regions?.activeRegions?.() ?? []) : []
     if (hostRoute === 'prefer:official') {
-      const official = ranked.find((r) => this.cloudRelayGroup(r.url, hostId) === 'official')
+      const official =
+        ranked.find((r) => this.cloudRelayGroup(r.url, hostId) === 'official') ??
+        active.find((r) => this.cloudRelayGroup(r.url, hostId) === 'official')
       return (
         official?.url ?? allowed.find((u) => this.cloudRelayGroup(u, hostId) === 'official') ?? null
       )
     }
     if (hostRoute === 'prefer:community') {
-      const community = ranked.find((r) => this.cloudRelayGroup(r.url, hostId) !== 'official')
+      const community =
+        ranked.find((r) => this.cloudRelayGroup(r.url, hostId) !== 'official') ??
+        active.find((r) => this.cloudRelayGroup(r.url, hostId) === 'community')
       return (
         community?.url ??
         allowed.find((u) => this.cloudRelayGroup(u, hostId) !== 'official') ??
@@ -4161,6 +4194,40 @@ export class HostClient {
   }
 
   /**
+   * Verified active cloud regions for cold-start connections when in-memory `DeviceRegions.ranked`
+   * is empty: up to `MAX_REGIONS` permitted `'official'` nodes (since official relays have no
+   * `main` fallback) plus up to `PAIRING_FAST_REGIONS` fastest permitted `'community'` nodes.
+   */
+  private coldStartActiveRegions(
+    hostId: string | undefined,
+    groupPermitted: (url: string) => boolean,
+  ): RankedRegion[] {
+    const active = (this.options.relay?.regions?.activeRegions?.() ?? []).filter((region) =>
+      groupPermitted(region.url),
+    )
+    const picked: RankedRegion[] = []
+    const seen = new Set<string>()
+    let officialCount = 0
+    let communityCount = 0
+    for (const region of active) {
+      if (seen.has(region.url)) continue
+      const group = this.cloudRelayGroup(region.url, hostId)
+      if (group === 'official') {
+        if (officialCount >= MAX_REGIONS) continue
+        officialCount++
+      } else if (group === 'community') {
+        if (communityCount >= PAIRING_FAST_REGIONS) continue
+        communityCount++
+      } else {
+        continue
+      }
+      seen.add(region.url)
+      picked.push(region)
+    }
+    return picked
+  }
+
+  /**
    * How to reach a host through its relays (official, community, and/or multiple self-hosted):
    * honors host policy + per-host `relayRoute` + global `relayPreference`, dials tier-by-tier in
    * `'priority'` mode or composite score in `'auto'` mode, enforces zero token leakage for own
@@ -4226,11 +4293,27 @@ export class HostClient {
           own: false,
         })
       }
-      if (ranked.length === 0 && options?.includeFastRegions) {
-        const fast = (client.regions?.activeRegions?.() ?? [])
-          .filter((region) => groupPermitted(region.url))
-          .slice(0, PAIRING_FAST_REGIONS)
-        for (const region of fast) {
+      if (ranked.length === 0) {
+        const coldActive = this.coldStartActiveRegions(hostId, groupPermitted)
+        const activeByUrl = new Map(coldActive.map((region) => [region.url, region]))
+        if (hostId) {
+          const healed = this.healedRelays.get(hostId)
+          if (healed && healed.length > 0) {
+            for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
+              if (!groupPermitted(endpoint.url)) continue
+              if (officialEndpoints.some((entry) => entry.url === endpoint.url)) continue
+              const matched = activeByUrl.get(endpoint.url)
+              officialEndpoints.push({
+                url: endpoint.url,
+                endpoint: { ...endpoint, own: false },
+                rtt: matched?.rtt ?? null,
+                penaltyMs: matched?.penaltyMs ?? client.regions?.regionPenalty?.(endpoint.url) ?? 0,
+                own: false,
+              })
+            }
+          }
+        }
+        for (const region of coldActive) {
           if (officialEndpoints.some((entry) => entry.url === region.url)) continue
           officialEndpoints.push({
             url: region.url,
@@ -4241,21 +4324,6 @@ export class HostClient {
             penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
             own: false,
           })
-        }
-      } else if (ranked.length === 0 && hostId) {
-        const healed = this.healedRelays.get(hostId)
-        if (healed && healed.length > 0) {
-          for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
-            if (!groupPermitted(endpoint.url)) continue
-            if (officialEndpoints.some((entry) => entry.url === endpoint.url)) continue
-            officialEndpoints.push({
-              url: endpoint.url,
-              endpoint: { ...endpoint, own: false },
-              rtt: null,
-              penaltyMs: client.regions?.regionPenalty?.(endpoint.url) ?? 0,
-              own: false,
-            })
-          }
         }
       }
       for (const url of urls) {
@@ -4369,6 +4437,44 @@ export class HostClient {
         ),
       }))
     if (token && hasOfficial) {
+      if (ranked.length === 0) {
+        const coldActive = this.coldStartActiveRegions(hostId, groupPermitted)
+        const activeByUrl = new Map(coldActive.map((region) => [region.url, region]))
+        const healed = this.healedRelays.get(hostId)
+        if (healed && healed.length > 0) {
+          for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
+            if (!groupPermitted(endpoint.url)) continue
+            if (officialEntries.some((entry) => entry.url === endpoint.url)) continue
+            const matched = activeByUrl.get(endpoint.url)
+            officialEntries.push({
+              url: endpoint.url,
+              rtt: matched?.rtt ?? null,
+              penaltyMs: matched?.penaltyMs ?? client.regions?.regionPenalty?.(endpoint.url) ?? 0,
+              own: false,
+              route: this.relayVia(relay.id, token, [{ ...endpoint, own: false }], drained),
+            })
+          }
+        }
+        for (const region of coldActive) {
+          if (officialEntries.some((entry) => entry.url === region.url)) continue
+          officialEntries.push({
+            url: region.url,
+            rtt: region.rtt,
+            penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
+            own: false,
+            route: this.relayVia(
+              relay.id,
+              token,
+              [
+                region.pin
+                  ? { url: region.url, pin: region.pin, token, own: false }
+                  : { url: region.url, token, own: false },
+              ],
+              drained,
+            ),
+          })
+        }
+      }
       const named = [
         ...new Set([
           ...relay.urls,
@@ -4960,7 +5066,10 @@ export class HostClient {
       string,
       { host: KnownHost; relayId: string; relays: DiscoveredRelay[] }
     >()
-    const wakeOwnPaired = new Set<string>()
+    const seenPairedOwn = new Map<
+      string,
+      { host: KnownHost; relayId: string; relays: DiscoveredRelay[] }
+    >()
     answers.forEach((answer, i) => {
       if (!Array.isArray(answer)) return
       const { target } = targets[i]!
@@ -4970,7 +5079,18 @@ export class HostClient {
         const existing = pairedByKey.get(publicKey)
         if (existing) {
           if (target.own) {
-            wakeOwnPaired.add(existing.id)
+            const healedOwn = seenPairedOwn.get(existing.id)
+            if (healedOwn) {
+              if (!healedOwn.relays.some((item) => item.url === target.url)) {
+                healedOwn.relays.push(target)
+              }
+            } else {
+              seenPairedOwn.set(existing.id, {
+                host: existing,
+                relayId: entry.id,
+                relays: [target],
+              })
+            }
           } else {
             const healed = seenPairedOfficial.get(existing.id)
             if (healed) {
@@ -5005,10 +5125,7 @@ export class HostClient {
       }
     })
     this.healOfflineHosts(seenPairedOfficial.values(), client.main)
-    for (const hostId of wakeOwnPaired) {
-      const link = this.links.get(hostId)
-      if (link?.connection.state === 'offline') link.retry()
-    }
+    this.healOfflineOwnHosts(seenPairedOwn.values(), client.main)
     return { state: 'ok', hosts: [...byId.values()] }
   }
 
@@ -5040,7 +5157,9 @@ export class HostClient {
           domainUrls.push(entry.url)
         }
       }
-      if (!domainUrls.includes(main)) domainUrls.push(main)
+      const allowMain =
+        known.relay?.groups === undefined || known.relay.groups.includes('community')
+      if (allowMain && !domainUrls.includes(main)) domainUrls.push(main)
       const existingOwns = known.relay ? hostOwnRelays(known.relay, main) : []
       const existingOwn = existingOwns[0] ?? null
       const nextRelay: HostRelay = {
@@ -5082,6 +5201,157 @@ export class HostClient {
       }
     }
     if (updatedAny) this.options.changed()
+  }
+
+  /**
+   * Auto-heals already-paired offline non-SSH hosts spotted on configured self-hosted relays:
+   * merges spotted own endpoints into `known.relay.owns` / `own` while strictly isolating cloud
+   * `urls` and self-hosted endpoints so cloud tokens are never sent to self-hosted relays.
+   */
+  private healOfflineOwnHosts(
+    spotted: Iterable<{ host: KnownHost; relayId: string; relays: DiscoveredRelay[] }>,
+    main: string,
+  ): void {
+    let updatedAny = false
+    for (const { host: initial, relayId, relays } of spotted) {
+      // Re-read fresh record in case `healOfflineHosts` just updated cloud URLs in the same pass.
+      const known = this.options.hosts.get(initial.id)
+      if (!known || known.removed || known.ssh) continue
+      const link = this.links.get(known.id)
+      if (link?.connection.state === 'online') continue
+      if (
+        link?.connection.state === 'stopped' &&
+        (link.connection.reason === 'removed' ||
+          link.connection.reason === 'update_client' ||
+          link.connection.reason === 'other_account')
+      ) {
+        continue
+      }
+      const prev = known.relay
+      const live = this.ownRelays.get(known.id)
+      const existingCloudUrls = (prev?.urls ?? []).filter((url) => trustedRelay(url, main))
+      const existingOwns = prev ? hostOwnRelays(prev, main) : []
+      const mergedOwns: OwnRelayEndpoint[] = existingOwns.map((entry) => ({ ...entry }))
+      for (const entry of relays) {
+        if (!entry.own || trustedRelay(entry.url, main)) continue
+        const idx = mergedOwns.findIndex((existing) => existing.url === entry.url)
+        if (idx >= 0) {
+          const existing = mergedOwns[idx]!
+          mergedOwns[idx] = {
+            ...(existing.id ? { id: existing.id } : {}),
+            ...(existing.name ? { name: existing.name } : {}),
+            url: entry.url,
+            ...(entry.pin ? { pin: entry.pin } : {}),
+          }
+        } else if (mergedOwns.length < MAX_ENABLED_OWN_RELAYS) {
+          mergedOwns.push({
+            url: entry.url,
+            ...(entry.pin ? { pin: entry.pin } : {}),
+          })
+        }
+      }
+      if (mergedOwns.length === 0) continue
+      const primaryOwn = mergedOwns[0]!
+      const groups = prev?.groups ?? live?.groups
+      const policy = prev?.policy ?? live?.policy
+      const hasCloud = existingCloudUrls.length > 0 || (groups !== undefined && groups.length > 0)
+      const nextRelay: HostRelay =
+        !hasCloud && mergedOwns.length === 1 && !policy && groups === undefined
+          ? {
+              id: relayId,
+              urls: [primaryOwn.url],
+              ...(primaryOwn.pin ? { pin: primaryOwn.pin } : {}),
+              own: primaryOwn,
+            }
+          : {
+              id: relayId,
+              urls: existingCloudUrls,
+              own: primaryOwn,
+              owns: mergedOwns,
+              ...(groups !== undefined ? { groups } : {}),
+              ...(policy ? { policy } : {}),
+            }
+      const relayChanged = JSON.stringify(prev ?? null) !== JSON.stringify(nextRelay)
+      if (relayChanged) {
+        this.ownRelays.delete(known.id)
+        this.options.hosts.update(known.id, { relay: nextRelay })
+        updatedAny = true
+        this.options.log(
+          'info',
+          `Auto-healed self-hosted relay for offline host ${known.id} from own-relay discovery`,
+        )
+        if (link) void link.reconnectNow()
+      } else if (link?.connection.state === 'offline') {
+        link.retry()
+      }
+    }
+    if (updatedAny) this.options.changed()
+  }
+
+  /** Whether any relay discovery source (cloud token or configured own relay) is available. */
+  private hasDiscoverySource(): boolean {
+    const relay = this.options.relay
+    if (!relay?.fetchJson) return false
+    if (relay.token() !== null) return true
+    if (relay.ownRelays) return relay.ownRelays().length > 0
+    return relay.ownRelay?.() != null
+  }
+
+  /** Whether any non-SSH, non-removed, non-folded paired host is currently offline. */
+  private hasOfflineNonSshHost(): boolean {
+    const currentAccount = this.account()
+    for (const host of this.options.hosts.list()) {
+      if (host.removed || host.ssh || foldedHost(host, currentAccount)) continue
+      const link = this.links.get(host.id)
+      if (link?.connection.state === 'offline') return true
+    }
+    return false
+  }
+
+  /**
+   * Triggers a rate-limited, single-flight background `accountHosts()` probe to auto-heal offline
+   * non-SSH hosts that moved onto a configured self-hosted or official relay.
+   */
+  maybeAutoHeal(options?: { force?: boolean }): void {
+    if (this.stopped) return
+    const cooldown =
+      this.options.autoHealMs === undefined ? AUTO_HEAL_COOLDOWN_MS : this.options.autoHealMs
+    if (cooldown === null) return
+    if (!this.hasDiscoverySource()) return
+    if (this.autoHealing) {
+      if (options?.force) this.pendingAutoHeal = true
+      return
+    }
+    const now = (this.options.now ?? Date.now)()
+    if (!options?.force && now - this.lastAutoHealAt < cooldown) return
+    this.lastAutoHealAt = now
+    const run = (async () => {
+      try {
+        const ownKey = (await this.options.ownKey?.().catch(() => null)) ?? null
+        if (this.stopped) return
+        await this.accountHosts(ownKey)
+      } catch {
+        // Best-effort background probe; normal link retry backoff continues.
+      }
+    })()
+    this.autoHealing = run
+    void run.finally(() => {
+      if (this.autoHealing === run) {
+        this.autoHealing = null
+        if (this.pendingAutoHeal && !this.stopped && this.hasOfflineNonSshHost()) {
+          this.pendingAutoHeal = false
+          this.maybeAutoHeal({ force: true })
+        } else {
+          this.pendingAutoHeal = false
+        }
+      }
+    })
+  }
+
+  /** Local configured self-hosted relays changed: auto-heal any offline non-SSH hosts right away. */
+  ownRelaysChanged(): void {
+    if (this.stopped || !this.hasOfflineNonSshHost()) return
+    this.maybeAutoHeal({ force: true })
   }
 
   /** The hosts of the account or own relay this computer may pair with. */
@@ -5375,6 +5645,7 @@ export class HostClient {
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.pendingAutoHeal = false
     if (this.networkTimer) clearInterval(this.networkTimer)
     this.networkTimer = null
     this.dataLanes.closeAll()
@@ -5481,6 +5752,13 @@ export class HostClient {
       const rankedRegular = ranked.filter((region) => region.bulk !== true)
       for (const region of rankedBulk) addCloud(region)
       for (const region of rankedRegular) addCloud(region)
+      if ((!forData || forData.regions.length === 0) && ranked.length === 0) {
+        const coldActive = this.coldStartActiveRegions(hostId, groupPermittedByHost)
+        const coldBulk = coldActive.filter((region) => region.bulk === true)
+        const coldRegular = coldActive.filter((region) => region.bulk !== true)
+        for (const region of coldBulk) addCloud(region)
+        for (const region of coldRegular) addCloud(region)
+      }
 
       const named = [
         ...new Set([

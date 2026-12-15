@@ -4,6 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostLink, LinkState } from '@shared/remote/link'
+import { decodeRelayBytes, encodeRelayBytes, importRelayKey } from '@shared/remote/relay'
 import { REGIONS_CHANNEL_FEATURE, REGION_KEYS } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
 import type { HostedAccount } from './account'
@@ -87,6 +88,7 @@ function mockNetwork(
     pingDelays?: Record<string, number>
     features?: string[]
     relayToken?: string
+    signedRegions?: unknown
   } = {},
 ) {
   const pinged: string[] = []
@@ -108,7 +110,7 @@ function mockNetwork(
     }
     if (pathname === '/v1/regions') {
       regionFetches++
-      return new Response(JSON.stringify(vectors.regions.signed), {
+      return new Response(JSON.stringify(options.signedRegions ?? vectors.regions.signed), {
         status: 200,
         headers: { 'content-type': 'application/json', etag: '"42"' },
       })
@@ -322,6 +324,90 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       { url: HK },
       { url: MAIN },
       { url: OWN_DOMAIN, token: null },
+    ])
+  })
+
+  it('falls back to verified domain-based active official regions on cold start when ranked is empty', async () => {
+    const OFFICIAL_DOMAIN = 'https://sg-official.relay.kettu.sh'
+    const OFFICIAL_IP = 'https://203.0.113.8:7443'
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          serial: vectors.regions.list.serial + 1,
+          issuedAt: 1763300000000,
+          place: { country: 'SG', asn: 13335 },
+          regions: [
+            {
+              id: 'sg-off',
+              name: 'Singapore Official',
+              url: OFFICIAL_DOMAIN,
+              group: 'official',
+              state: 'active',
+            },
+            {
+              id: 'sh-off-ip',
+              name: 'Shanghai Official IP',
+              url: OFFICIAL_IP,
+              pin: PIN,
+              group: 'official',
+              state: 'active',
+            },
+            {
+              id: 'hk-1',
+              name: 'Hong Kong',
+              url: HK,
+              group: 'community',
+              state: 'active',
+            },
+            {
+              id: 'main',
+              name: 'Global',
+              url: MAIN,
+              state: 'active',
+            },
+          ],
+          stun: [],
+        }),
+      ),
+    )
+    const sig = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(`${vectors.regions.context}${payload}`)),
+    )
+    const signedRegions = { key: vectors.regions.key.id, payload, signature: sig }
+
+    mockNetwork({ signedRegions })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('relay-token')
+    await relay.refreshSpeeds()
+    expect(relay.source.list).not.toBeNull()
+
+    // Official-only host on cold start (no relay.regions received yet, named has only MAIN or empty):
+    // must pick verified domain-based official region, exclude pinned bare-IP, and exclude community/MAIN.
+    const offLink = fakeLink()
+    relay.attach(offLink.link, {
+      id: 'host-official-cold',
+      urls: [],
+      groups: ['official'],
+      policy: { mode: 'priority', order: ['official'] },
+    })
+    expect(relay.devices.ranked('host-official-cold')).toBeNull()
+    expect(relay.endpoints('host-official-cold', [MAIN])).toEqual([{ url: OFFICIAL_DOMAIN }])
+    expect(relay.endpoints('host-official-cold', [])).toEqual([{ url: OFFICIAL_DOMAIN }])
+
+    // Hybrid official + community host on cold start includes domain official first (priority) then community + MAIN.
+    const hybridLink = fakeLink()
+    relay.attach(hybridLink.link, {
+      id: 'host-hybrid-cold',
+      urls: [MAIN],
+      groups: ['official', 'community'],
+      policy: { mode: 'priority', order: ['official', 'community'] },
+    })
+    expect(relay.endpoints('host-hybrid-cold', [MAIN])).toEqual([
+      { url: OFFICIAL_DOMAIN },
+      { url: HK },
+      { url: MAIN },
     ])
   })
 })

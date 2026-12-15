@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -119,5 +119,81 @@ describe('HostFsService (fs.*)', () => {
     await expect(service.stat('/tmp/bad\0path')).rejects.toMatchObject({
       code: 'invalid_params',
     })
+  })
+
+  it('rejects renaming onto an existing destination while allowing safe case-only rename', async () => {
+    const { home, service } = await createHarness()
+    const from = path.join(home, 'a.txt')
+    const to = path.join(home, 'b.txt')
+    const existingDir = path.join(home, 'existing-dir')
+    const brokenLink = path.join(home, 'broken-target')
+    const hardLink = path.join(home, 'a-hardlink.txt')
+    await writeFile(from, 'source document', 'utf8')
+    await writeFile(to, 'target document that must be retained', 'utf8')
+    await mkdir(existingDir)
+    await symlink(path.join(home, 'does-not-exist'), brokenLink)
+    await link(from, hardLink)
+
+    await expect(service.rename(from, to)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(to, 'utf8')).toBe('target document that must be retained')
+    expect(await readFile(from, 'utf8')).toBe('source document')
+
+    await expect(service.rename(from, existingDir)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.rename(from, brokenLink)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.rename(from, hardLink)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.rename(path.join(home, 'missing.txt'), to)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    expect(await readFile(to, 'utf8')).toBe('target document that must be retained')
+
+    // Case-only rename of the same entry succeeds without losing content.
+    const lower = path.join(home, 'case-note.txt')
+    const upper = path.join(home, 'Case-Note.txt')
+    await writeFile(lower, 'case body', 'utf8')
+    await service.rename(lower, upper)
+    expect(await readFile(upper, 'utf8')).toBe('case body')
+    expect(await readdir(home)).toContain('Case-Note.txt')
+  })
+
+  it('serializes competing host renames and concurrent version-checked writes', async () => {
+    const { home, service } = await createHarness()
+    const first = path.join(home, 'first.txt')
+    const second = path.join(home, 'second.txt')
+    const target = path.join(home, 'winner.txt')
+    await writeFile(first, 'from first', 'utf8')
+    await writeFile(second, 'from second', 'utf8')
+
+    const renameResults = await Promise.allSettled([
+      service.rename(first, target),
+      service.rename(second, target),
+    ])
+    const renameFulfilled = renameResults.filter((result) => result.status === 'fulfilled')
+    const renameRejected = renameResults.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    )
+    expect(renameFulfilled).toHaveLength(1)
+    expect(renameRejected).toHaveLength(1)
+    expect(renameRejected[0]!.reason).toMatchObject({ code: 'conflict' })
+    const targetBody = await readFile(target, 'utf8')
+    expect(['from first', 'from second']).toContain(targetBody)
+    const loserPath = targetBody === 'from first' ? second : first
+    expect(await readFile(loserPath, 'utf8')).toBe(
+      targetBody === 'from first' ? 'from second' : 'from first',
+    )
+
+    const base = await service.read(target, true)
+    expect(base.kind).toBe('text')
+    if (base.kind !== 'text') return
+    const writeResults = await Promise.allSettled([
+      service.write(target, 'edit A', base.version),
+      service.write(target, 'edit B', base.version),
+    ])
+    const writeFulfilled = writeResults.filter((result) => result.status === 'fulfilled')
+    const writeRejected = writeResults.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    )
+    expect(writeFulfilled).toHaveLength(1)
+    expect(writeRejected).toHaveLength(1)
+    expect(writeRejected[0]!.reason).toMatchObject({ code: 'conflict' })
   })
 })

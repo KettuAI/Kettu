@@ -37,6 +37,16 @@ export function awaitsPackage(status: Pick<AgentStatus, 'state' | 'package' | 'c
   )
 }
 
+/**
+ * Whether the agent can run on its harness right now: its harness is installed on disk, not marked
+ * uninstalled, and not a package harness still awaiting installation.
+ */
+export function isRunnableHarness(
+  status: Pick<AgentStatus, 'state' | 'uninstalled' | 'package' | 'cli'>,
+): boolean {
+  return isInstalled(status) && !status.uninstalled && !awaitsPackage(status)
+}
+
 /** The reason an older host, which names none, says only by its state and its program. */
 function olderReason(status: Pick<AgentStatus, 'state' | 'cli' | 'detail'>): HarnessReason {
   if (status.state !== 'not-installed')

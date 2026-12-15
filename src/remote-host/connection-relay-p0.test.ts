@@ -11,14 +11,17 @@ import type { HostPairingState } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
 import {
   DUAL_RELAY_PAIRING_VERSION,
+  MULTI_RELAY_PAIRING_VERSION,
   PAIRING_VERSION,
   decodePairing,
+  encodePairing,
   type PairingPayload,
 } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
   hostProfile,
   importRelayKey,
+  isOwnRelay,
   newRelaySeed,
   relayHostId,
   type HostRelay,
@@ -33,6 +36,7 @@ import { DiscoveryRequests } from './discovery'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
+import { buildHostRelayPayload } from './start'
 import { memoryPorts } from './testing/memory'
 
 const MAIN = vectors.regions.main
@@ -544,5 +548,127 @@ describe('P0 connection and relay fixes', () => {
     const healedConn = client.list().find((h) => h.id === known.id)?.connection
     expect(healedConn?.state === 'online' && 'relay' in healedConn && healedConn.own).toBeFalsy()
     expect(hosts.get(known.id)?.relay).toEqual({ id: relayId, urls: [MAIN] })
+  })
+
+  it('keeps binary pairing codes at v4 for community + single own in priority mode while welcome carries policy, and preserves official-only bare-IP HostRelay', async () => {
+    const relayKey = await importRelayKey(await newRelaySeed())
+    const relayId = await relayHostId(relayKey.publicKey)
+    const hostKey = await generateKeyPair()
+    const secret = crypto.getRandomValues(new Uint8Array(32))
+    const ownEndpoint = { id: 'default', url: OWN, pin: OWN_PIN }
+    const priorityPolicy = {
+      mode: 'priority' as const,
+      order: ['community', `own:${OWN}`],
+    }
+
+    // Community + single own in priority mode:
+    // - binary pairing payload omits owns/groups/policy so encodePairing stays v4 for older clients
+    // - JSON welcome / relay.moved payload keeps full owns/groups/policy
+    const pairingPayloadRelay = buildHostRelayPayload({
+      relayId,
+      cloudUrls: [MAIN],
+      ownEndpoints: [ownEndpoint],
+      groups: ['community'],
+      officialEnabled: false,
+      communityEnabled: true,
+      ownRelayCount: 1,
+      relayMode: 'priority',
+      policy: priorityPolicy,
+      forPairing: true,
+    })
+    expect(pairingPayloadRelay).toEqual({
+      id: relayId,
+      urls: [MAIN],
+      own: ownEndpoint,
+    })
+    const encodedV4 = encodePairing({
+      version: PAIRING_VERSION,
+      hostKey: hostKey.publicKey,
+      secret,
+      addresses: [],
+      relay: pairingPayloadRelay!,
+    })
+    const decodedV4 = decodePairing(encodedV4)!
+    expect(decodedV4.version).toBe(DUAL_RELAY_PAIRING_VERSION)
+    expect(decodedV4.relay).toEqual({
+      id: relayId,
+      urls: [MAIN],
+      own: { url: OWN, pin: OWN_PIN },
+    })
+
+    const welcomePayloadRelay = buildHostRelayPayload({
+      relayId,
+      cloudUrls: [MAIN],
+      ownEndpoints: [ownEndpoint],
+      groups: ['community'],
+      officialEnabled: false,
+      communityEnabled: true,
+      ownRelayCount: 1,
+      relayMode: 'priority',
+      policy: priorityPolicy,
+      forPairing: false,
+    })
+    expect(welcomePayloadRelay).toEqual({
+      id: relayId,
+      urls: [MAIN],
+      own: ownEndpoint,
+      owns: [ownEndpoint],
+      groups: ['community'],
+      policy: priorityPolicy,
+    })
+
+    // Official-only bare-IP host (cloudUrls === [], no own relays): must return non-null HostRelay
+    // and encode as v5 so clients know official group is active and dial verified active official nodes.
+    const officialOnlyPolicy = { mode: 'priority' as const, order: ['official'] }
+    const officialBareIp = buildHostRelayPayload({
+      relayId,
+      cloudUrls: [],
+      ownEndpoints: [],
+      groups: ['official'],
+      officialEnabled: true,
+      communityEnabled: false,
+      ownRelayCount: 0,
+      relayMode: 'priority',
+      policy: officialOnlyPolicy,
+      forPairing: true,
+    })
+    expect(officialBareIp).toEqual({
+      id: relayId,
+      urls: [],
+      groups: ['official'],
+      policy: officialOnlyPolicy,
+    })
+    expect(isOwnRelay(officialBareIp!, MAIN)).toBe(false)
+    const encodedV5 = encodePairing({
+      version: PAIRING_VERSION,
+      hostKey: hostKey.publicKey,
+      secret,
+      addresses: [],
+      relay: officialBareIp!,
+    })
+    const decodedV5 = decodePairing(encodedV5)!
+    expect(decodedV5.version).toBe(MULTI_RELAY_PAIRING_VERSION)
+    expect(decodedV5.relay).toEqual({
+      id: relayId,
+      urls: [],
+      groups: ['official'],
+      policy: officialOnlyPolicy,
+    })
+
+    // Hybrid bare-IP official + single own stays non-own-only via groups: ['official'].
+    const hybridBareIpOwn = buildHostRelayPayload({
+      relayId,
+      cloudUrls: [],
+      ownEndpoints: [ownEndpoint],
+      groups: ['official'],
+      officialEnabled: true,
+      communityEnabled: false,
+      ownRelayCount: 1,
+      relayMode: 'priority',
+      policy: { mode: 'priority', order: ['official', `own:${OWN}`] },
+      forPairing: false,
+    })
+    expect(hybridBareIpOwn).not.toBeNull()
+    expect(isOwnRelay(hybridBareIpOwn!, MAIN)).toBe(false)
   })
 })
