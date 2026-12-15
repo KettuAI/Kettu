@@ -236,6 +236,7 @@ function systemLocale(): Locale {
   return isLocale(value) ? value : 'en'
 }
 const onUpdateChanged = subscribe('update:changed')
+const onBetaChanged = subscribe('update:beta-changed')
 const onConfirmQuitResolved = subscribe('app:confirm-quit-resolved')
 const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
@@ -755,7 +756,11 @@ const api: KettuApi = {
     releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
     releaseNotesHighlight: (version, options) =>
       invoke('update:release-notes-highlight', version, options),
+    betaStatus: (revalidate) => invoke('update:beta-status', revalidate),
+    betaVote: (input) => invoke('update:beta-vote', input),
+    dismissBetaPrompt: () => invoke('update:dismiss-beta-prompt'),
     onChanged: onUpdateChanged,
+    onBetaChanged,
   },
   agents: {
     request: (method, params) => agents.request(method, params),

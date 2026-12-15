@@ -3,7 +3,7 @@
 // single-computer update controls. Always runs in global/local scope regardless of the Settings
 // host picker.
 
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { ArrowRight01Icon, ComputerTerminal01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +31,10 @@ import {
   stopFleetHarnessUpdate,
   updateFleetHarnessNow,
 } from '@renderer/features/updates/harness-updates'
+import {
+  BetaChannelPill,
+  BetaVerificationWell,
+} from '@renderer/features/updates/beta-verification-well'
 import { UpdateMark } from '@renderer/features/updates/update-parts'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -57,7 +61,13 @@ import {
   useFleetCombinedView,
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
-import { checkForUpdates, openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
+import {
+  checkForUpdates,
+  openReleaseNotes,
+  refreshBetaStatus,
+  useIsLocalBetaBuild,
+  useUpdatesStore,
+} from '@renderer/stores/updates'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace, openSettings } from '@renderer/stores/view'
@@ -503,6 +513,7 @@ export function UpdatesOverview() {
   const { t } = useTranslation(['updates', 'settings', 'common'])
   const { t: tUpdates } = useTranslation('updates')
   const status = useUpdatesStore((s) => s.status)
+  const isLocalBeta = useIsLocalBetaBuild()
   const updatable = useHostHas('updates')
   const fleet = useFleetCombinedView()
   const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
@@ -511,6 +522,10 @@ export function UpdatesOverview() {
   const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>({})
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({})
   const [lastFlash, setLastFlash] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!isWeb) void refreshBetaStatus(true)
+  }, [])
 
   const hasRemoteHosts = !isWeb && fleet.summary.nodes.some((n) => !n.isSelf)
   const view = deriveFleetViewModel(fleet, { now, t: tUpdates })
@@ -552,11 +567,11 @@ export function UpdatesOverview() {
           className="ui-sg-card k-fleet-card"
         >
           <div className="k-row">
-            <div className="ui-sg-row ui-sg-row--block">
+            <div className="k-block">
               {updatable === false ? (
                 <NoUpdates />
               ) : (
-                <UpdateRow status={status} hideCrossHost hideCheck />
+                <UpdateRow status={status} hideCrossHost hideCheck showBeta />
               )}
             </div>
           </div>
@@ -784,6 +799,9 @@ export function UpdatesOverview() {
                           <span className="truncate">{hostLabel}</span>
                           {node.isSelf && <Pill>{t('settings:hosts.self.badge')}</Pill>}
                           <span className="k-fleet-ver">{nodeVersionTransition(node)}</span>
+                          {(node.isSelf ? isLocalBeta : node.status?.channel === 'beta') && (
+                            <BetaChannelPill />
+                          )}
                         </b>
                         {node.phase === 'downloading' ? (
                           <span className="k-meter">
@@ -1023,6 +1041,7 @@ export function UpdatesOverview() {
                       <CommandLine command={inlineCommand} wrap />
                     </div>
                   )}
+                  {node.isSelf && <BetaVerificationWell />}
                 </div>
               </div>
             )

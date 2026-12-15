@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import {
   ArrowRight01Icon,
+  Clock01Icon,
   GithubIcon,
+  InformationCircleIcon,
   NewTwitterIcon,
   RefreshIcon,
   Tick02Icon,
@@ -25,25 +27,32 @@ import {
   checkForUpdates,
   openReleaseNotes,
   restartToUpdate,
+  useIsLocalBetaBuild,
   useUpdatesStore,
   type ReleaseNotesContext,
 } from '@renderer/stores/updates'
 import { openSettings } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
+import {
+  BetaChannelPill,
+  BetaVerificationWell,
+} from '@renderer/features/updates/beta-verification-well'
 import { AboutCrossHostBanner } from '@renderer/features/updates/fleet-update-card'
+import { toast } from '@renderer/components/ui/toast'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
 import {
   ControlError,
   CopyAction,
   LinkButton,
   LoadingDots,
+  Segmented,
   SetButton,
   SettingSelect,
   SettingSwitch,
   Skel,
 } from './controls'
-import { FlashMark, PageHeader, RowText } from './rows'
+import { BlockLine, FlashMark, PageHeader, RowText } from './rows'
 import { useApply } from './use-apply'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
@@ -135,13 +144,16 @@ export function UpdateRow({
   status,
   hideCrossHost = false,
   hideCheck = false,
+  showBeta = false,
 }: {
   status: UpdateStatus | null
   hideCrossHost?: boolean
   hideCheck?: boolean
+  showBeta?: boolean
 }) {
   const { t } = useTranslation('settings')
   const justChecked = useUpdatesStore((s) => s.justChecked)
+  const isLocalBeta = useIsLocalBetaBuild()
   const now = useNow()
   const refresh = useRefresh({ busy: status?.state.kind === 'checking' })
   const cloudOff = useCloudOffHere()
@@ -336,12 +348,16 @@ export function UpdateRow({
     <>
       <div className="k-line">
         <span className="ui-sg-label">
-          <b className="k-row-title">{title}</b>
+          <b className="k-row-title">
+            {title}
+            {showBeta && isLocalBeta && <BetaChannelPill />}
+          </b>
           {detail && <small>{detail}</small>}
         </span>
         <ControlError error={error} />
         {action && <span className="ui-sg-control">{action}</span>}
       </div>
+      {showBeta && <BetaVerificationWell />}
       {!isWeb && !hideCrossHost && <AboutCrossHostBanner />}
     </>
   )
@@ -421,6 +437,108 @@ export function NoUpdates() {
         description={t('about.updates.noneDetail', onHost)}
       />
     </div>
+  )
+}
+
+type ChannelChoice = SettingsFile['updates']['channel']
+
+/**
+ * Machine-local release channel switcher (`Stable` / `Beta`) at the top of Update preferences.
+ * Includes a quiet deferred-settlement contribution callout outside Local mode, and a non-downgrade
+ * note when returning from an active Beta build to Stable.
+ */
+export function ReleaseChannelRow() {
+  const { t } = useTranslation('settings')
+  const channel: ChannelChoice = useSettingsStore((s) =>
+    s.settings.updates.channel === 'beta' ? 'beta' : 'stable',
+  )
+  const updateStatus = useUpdatesStore((s) => s.status)
+  const beta = useUpdatesStore((s) => s.beta)
+  const cloudOff = useCloudOffHere()
+  const [apply, error] = useApply()
+  const [switchedBackVersion, setSwitchedBackVersion] = useState<string | null>(null)
+
+  const runningActiveBeta = beta?.status?.isActiveBeta === true
+  const currentVersion = beta?.status?.version || updateStatus?.current || beta?.version || ''
+  const minMinutes = beta?.status?.minActiveMinutes ?? 10
+  const approvePoints = beta?.status?.rewards.approveAccuratePoints ?? 2
+  const blockPoints = beta?.status?.rewards.blockAccuratePoints ?? 3
+  const minPoints = Math.min(approvePoints, blockPoints)
+  const maxPoints = Math.max(approvePoints, blockPoints)
+  const pointsRange = minPoints === maxPoints ? `+${maxPoints}` : `+${minPoints} ~ +${maxPoints}`
+
+  const showNonDowngradeNote =
+    channel === 'stable' && (runningActiveBeta || switchedBackVersion !== null) && currentVersion
+
+  const handleChange = (next: ChannelChoice): void => {
+    const leavingBeta = channel === 'beta' && next === 'stable' && runningActiveBeta
+    if (leavingBeta && currentVersion) {
+      setSwitchedBackVersion(currentVersion)
+    } else if (next === 'beta') {
+      setSwitchedBackVersion(null)
+    }
+    apply({ updates: { channel: next } })
+    if (next === 'beta' && !runningActiveBeta) {
+      toast(t('about.channel.switchedToBetaToast'), undefined, { tone: 'info' })
+    } else if (leavingBeta && currentVersion) {
+      toast(t('about.channel.switchedToStableToast', { version: currentVersion }), undefined, {
+        tone: 'info',
+      })
+    }
+  }
+
+  return (
+    <>
+      <BlockLine
+        text={
+          <span className="ui-sg-label">
+            <b className="k-row-title">
+              <span>{t('about.channel.name')}</span>
+              {!cloudOff && (
+                <span className="ui-ss-badge k-beta-points-pill">
+                  {t('about.channel.pointsTag')}
+                </span>
+              )}
+            </b>
+            <small>{t('about.channel.description')}</small>
+          </span>
+        }
+      >
+        <ControlError error={error} />
+        <Segmented<ChannelChoice>
+          label={t('about.channel.name')}
+          size="md"
+          value={channel}
+          options={[
+            { value: 'stable', label: t('about.channel.stable') },
+            { value: 'beta', label: t('about.channel.beta') },
+          ]}
+          onChange={handleChange}
+        />
+      </BlockLine>
+
+      {!cloudOff && (
+        <div className="k-beta-callout">
+          <span className="k-beta-callout__icon" aria-hidden="true">
+            <Icon icon={Clock01Icon} size={15} />
+          </span>
+          <div>
+            <strong>{t('about.channel.calloutLead')}</strong>{' '}
+            {t('about.channel.calloutBody', {
+              minutes: minMinutes,
+              points: pointsRange,
+            })}
+          </div>
+        </div>
+      )}
+
+      {showNonDowngradeNote && (
+        <div className="k-beta-inline-note">
+          <Icon icon={InformationCircleIcon} size={13} />
+          <span>{t('about.channel.nonDowngradeNote', { version: currentVersion })}</span>
+        </div>
+      )}
+    </>
   )
 }
 

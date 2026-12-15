@@ -57,6 +57,8 @@ import {
   useFleetCombinedView,
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
+import { useIsLocalBetaBuild } from '@renderer/stores/updates'
+import { BetaChannelPill } from './beta-verification-well'
 import { deriveFleetViewModel, type FleetTaskItem } from './fleet-view-model'
 import {
   forgetFleetHarnessUpdate,
@@ -198,6 +200,7 @@ function harnessSubtext(item: FleetHarnessItem, t: TFunction<'updates'>): string
 export function FleetUpdateCard() {
   const { t } = useTranslation(['updates', 'common'])
   const fleet = useFleetCombinedView()
+  const isLocalBeta = useIsLocalBetaBuild()
   const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
   const flash = useContext(FlashContext)
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
@@ -427,6 +430,9 @@ export function FleetUpdateCard() {
                           {tone && <span className="k-dot" data-tone={tone} aria-hidden="true" />}
                           <span className="truncate">{hostLabel}</span>
                           <span className="k-fleet-ver">{nodeVersionTransition(node)}</span>
+                          {(node.isSelf ? isLocalBeta : node.status?.channel === 'beta') && (
+                            <BetaChannelPill />
+                          )}
                         </b>
                         {node.phase === 'downloading' ? (
                           <span className="k-meter">

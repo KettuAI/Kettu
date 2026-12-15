@@ -13,6 +13,7 @@ import type {
 import type { Locale } from '@shared/locale'
 import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import type { ReportSubmitFailure } from '@shared/report'
+import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { listenLoopback, type Loopback } from './loopback'
@@ -119,6 +120,13 @@ function classifyRefreshProblem(
   }
   if (PROXY_ERROR_PATTERN.test(parts.join(' '))) return 'proxy'
   return null
+}
+
+function isBetaAuthRefused(error: unknown): boolean {
+  return (
+    error instanceof AccountServiceError &&
+    (error.status === 401 || error.code === 'unauthorized' || error.code === 'invalid_token')
+  )
 }
 
 /** The stored sign-in went while a request was out, as by Sign out. */
@@ -909,6 +917,22 @@ export class Account {
       else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
       return { ok: false, reason: submitFailure(error) }
     }
+  }
+
+  /** Reads beta verification status for `version` with the signed-in account. */
+  betaStatus(version: string): Promise<BetaVerificationStatus> {
+    return this.withAccessToken(
+      (token) => this.options.api.betaStatus(token, version),
+      isBetaAuthRefused,
+    )
+  }
+
+  /** Submits or updates the signed-in account's beta verification verdict. */
+  betaVote(input: BetaVoteInput): Promise<BetaVerificationStatus> {
+    return this.withAccessToken(
+      (token) => this.options.api.betaVote(token, input),
+      isBetaAuthRefused,
+    )
   }
 
   /** Runs `call` with an access token, refreshing it once more if the service refused it. */

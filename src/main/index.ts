@@ -91,6 +91,7 @@ import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
+import { BetaVerificationService } from './beta-verification'
 import {
   APP_USER_MODEL_ID,
   applyAppIcon,
@@ -1764,6 +1765,7 @@ async function start(): Promise<void> {
     remoteChanged()
     void remoteOffers.check()
     void configSyncRef?.onAccountChanged()
+    betaVerificationRef?.onAccountOrCloudChanged()
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
@@ -2723,6 +2725,7 @@ async function start(): Promise<void> {
   }
   let windowsSessionEnd: WindowsSessionEndWatcher | null = null
   let clockJump: ClockJumpWatcher | null = null
+  let betaVerificationRef: BetaVerificationService | null = null
   quit = new QuitFlow({
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
@@ -2739,6 +2742,7 @@ async function start(): Promise<void> {
       notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
+      betaVerificationRef?.stop()
       configSync.stop()
       account.stop()
       relayToken.stop()
@@ -2853,6 +2857,32 @@ async function start(): Promise<void> {
     reportsFolder,
   )
   void reports.clearFolder()
+
+  const betaVerification = new BetaVerificationService({
+    appState,
+    currentVersion: () => app.getVersion(),
+    isSignedIn: signedIn,
+    isCloudEnabled: cloudOn,
+    fetchStatus: (version) => account.betaStatus(version),
+    submitVote: (input) => account.betaVote(input),
+    submitDiagnosticReport: async (description) => {
+      const prepared = await reports.prepare(null, {
+        description,
+        range: { kind: 'hour' },
+        extras: [],
+        context: null,
+      })
+      try {
+        const submitted = await reports.submit(prepared.id)
+        return submitted.ok ? submitted.id : null
+      } finally {
+        reports.discard(prepared.id)
+      }
+    },
+    onChanged: (snapshot) => broadcast('update:beta-changed', snapshot),
+    log: createLogger('beta-verification'),
+  })
+  betaVerificationRef = betaVerification
 
   const diagnosticsStatus = (): DiagnosticsStatus => ({
     recording: reports.recordingState(),
@@ -3122,6 +3152,7 @@ async function start(): Promise<void> {
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
       void configSync.onAccountChanged()
+      betaVerification.onAccountOrCloudChanged()
     }
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
@@ -3239,6 +3270,7 @@ async function start(): Promise<void> {
     },
     computerModel: readComputerModel,
     updater,
+    betaVerification,
     quit: quitFlow,
     reports,
     storage: storageCleanup,
@@ -3449,6 +3481,7 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('shutdown', () => handleSystemShutdown())
   powerMonitor.on('suspend', () => {
+    betaVerification.pause()
     account.onSuspend()
     agentHost.power('suspend')
   })
@@ -3467,6 +3500,7 @@ async function start(): Promise<void> {
     broadcastPowerState()
   })
   const resumeConnections = (jumpMs?: number): void => {
+    betaVerification.resume()
     idleSleepBlocker.setOnBattery(readOnBattery())
     broadcastPowerState()
     agentHost.power('resume')
@@ -3519,6 +3553,7 @@ async function start(): Promise<void> {
   }
   window.once('show', () => {
     updater.start()
+    betaVerification.start()
     scheduleShortcutSync()
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })

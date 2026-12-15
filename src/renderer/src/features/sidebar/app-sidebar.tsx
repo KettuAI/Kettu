@@ -69,6 +69,8 @@ import { HostSwitchBar } from '@renderer/features/account/host-switch'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { isBetaPromptEligible } from '@shared/updates'
+import { BetaVerifyCard } from '@renderer/features/updates/beta-verify-card'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
 import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
@@ -76,9 +78,11 @@ import { useUpdates } from '@renderer/features/updates/use-updates'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useSameList } from '@renderer/lib/use-same-list'
 import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
+import { useUpdatesStore } from '@renderer/stores/updates'
 import { loadProjectRepositories } from '@renderer/stores/git'
 import { isMultiRepoProject, isProjectRepository } from '@renderer/stores/project-repos'
 import {
@@ -2415,7 +2419,9 @@ export function SidebarNotices() {
   const insecure = useInsecureState() === 'shown'
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
+  const beta = useUpdatesStore((s) => s.beta)
   const hasUpdateCard = Boolean(fleet || card)
+  const betaEligible = !isWeb && isBetaPromptEligible(beta)
   return (
     <>
       {insecure && <InsecureCard />}
@@ -2424,11 +2430,20 @@ export function SidebarNotices() {
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
       {fleet ? (
         <FleetSidebarCard fleet={fleet} />
+      ) : card ? (
+        <UpdateCardView card={card} items={items} batch={batch} />
       ) : (
-        card && <UpdateCardView card={card} items={items} batch={batch} />
+        <BetaVerifyCard />
       )}
       <StarCard
-        blocked={insecure || signIn.length > 0 || !!offer || idleBots.length > 0 || hasUpdateCard}
+        blocked={
+          insecure ||
+          signIn.length > 0 ||
+          !!offer ||
+          idleBots.length > 0 ||
+          hasUpdateCard ||
+          betaEligible
+        }
       />
     </>
   )

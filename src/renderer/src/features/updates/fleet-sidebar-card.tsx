@@ -65,6 +65,7 @@ import {
   skipFleetHarnessUpdates,
 } from './harness-updates'
 import { CARD_BUTTON } from './update-actions'
+import { BetaMiniPill } from './beta-verification-well'
 import { UpdateMark } from './update-parts'
 
 const BESIDE_SIDEBAR = 18
@@ -317,6 +318,19 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
     onClose()
   }
 
+  const hasBetaKettuNode =
+    view.programs.some((program) => program.id === 'kettu') &&
+    fleet.summary.nodes.some(
+      (node) =>
+        node.status?.channel === 'beta' &&
+        (node.phase === 'available' ||
+          node.phase === 'downloading' ||
+          node.phase === 'ready' ||
+          node.phase === 'ready_self_hold' ||
+          node.phase === 'restarting' ||
+          node.phase === 'updated'),
+    )
+
   return (
     <ProtectedSurface surface="update" elevated={view.state !== 'done'}>
       <Popover open={open} onOpenChange={setOpen}>
@@ -359,6 +373,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
                   />
                 )}
                 <span className="truncate">{view.sidebarTitle}</span>
+                {hasBetaKettuNode && <BetaMiniPill />}
               </span>
               {onClose && (
                 <Tooltip>

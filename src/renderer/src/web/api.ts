@@ -981,7 +981,25 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           return null
         }
       },
+      betaStatus: async () => ({
+        version: '',
+        activeMinutes: 0,
+        dismissedPrompt: false,
+        signedIn: false,
+        cloudEnabled: false,
+        status: null,
+      }),
+      betaVote: () => unsupported('submit beta verification'),
+      dismissBetaPrompt: async () => ({
+        version: '',
+        activeMinutes: 0,
+        dismissedPrompt: true,
+        signedIn: false,
+        cloudEnabled: false,
+        status: null,
+      }),
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
+      onBetaChanged: () => () => {},
     },
     // Computer use drives the apps of the host; paired devices can only read its status.
     computer: {

@@ -158,6 +158,8 @@ import type {
   TrayWidgetItem,
 } from './tray'
 import type {
+  BetaVerificationSnapshot,
+  BetaVoteRequest,
   ReleaseHighlightRequestOptions,
   ReleaseNotes,
   ReleaseNotesRange,
@@ -572,6 +574,9 @@ export interface IpcInvokeContract {
     args: [version: string, options: ReleaseHighlightRequestOptions]
     result: string | null
   }
+  'update:beta-status': { args: [revalidate?: boolean]; result: BetaVerificationSnapshot }
+  'update:beta-vote': { args: [input: BetaVoteRequest]; result: BetaVerificationSnapshot }
+  'update:dismiss-beta-prompt': { args: []; result: BetaVerificationSnapshot }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
   'terminal-host:running': { args: []; result: boolean }
@@ -1054,6 +1059,7 @@ export interface IpcEventContract {
   'themes:changed': ThemesState
   'power:changed': PowerState
   'update:changed': UpdateStatus
+  'update:beta-changed': BetaVerificationSnapshot
   'app:confirm-quit': QuitRequest
   /** Dismisses an open quit confirmation dialog when resolved remotely or cancelled by main. */
   'app:confirm-quit-resolved': number
@@ -1796,7 +1802,11 @@ export interface KettuApi {
       version: string,
       options: ReleaseHighlightRequestOptions,
     ): Promise<string | null>
+    betaStatus(revalidate?: boolean): Promise<BetaVerificationSnapshot>
+    betaVote(input: BetaVoteRequest): Promise<BetaVerificationSnapshot>
+    dismissBetaPrompt(): Promise<BetaVerificationSnapshot>
     onChanged(listener: (status: UpdateStatus) => void): () => void
+    onBetaChanged(listener: (snapshot: BetaVerificationSnapshot) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */
   computer: {

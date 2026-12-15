@@ -56,6 +56,18 @@ function readSettingsAttention(): boolean {
   ) {
     return true
   }
+  const beta = updates.beta
+  if (
+    beta &&
+    beta.cloudEnabled &&
+    beta.signedIn &&
+    beta.dismissedPrompt &&
+    beta.status?.isActiveBeta &&
+    beta.status.myVote === null &&
+    beta.activeMinutes >= beta.status.minActiveMinutes
+  ) {
+    return true
+  }
   const agents = useAgentsStore.getState()
   if (
     harnessUpdates(usableAgents(agents.order, agents.byId), agents.taskErrors).offers.some(
@@ -151,6 +163,7 @@ function subscribeSettingsAttention(onStoreChange: () => void): () => void {
     // Download progress ticks cannot flip the Settings attention dot.
     if (
       state.settingsDot === prev.settingsDot &&
+      state.beta === prev.beta &&
       state.status?.state.kind === 'downloading' &&
       prev.status?.state.kind === 'downloading' &&
       state.status?.dismissed === prev.status?.dismissed &&

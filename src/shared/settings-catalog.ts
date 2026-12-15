@@ -3676,6 +3676,22 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  'about.channel': {
+    section: 'updates',
+    row: 'channel',
+    group: 'about.groups.preferences',
+    name: 'about.channel.name',
+    description: 'about.channel.description',
+    keywords: 'about.channel.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'updates',
+      'channel',
+      (file) => file.updates.channel,
+      choices(['stable', 'beta'], (channel) => `about.channel.${channel}`),
+    ),
+  },
   'about.automatic': {
     section: 'updates',
     row: 'automatic',
