@@ -54,13 +54,46 @@ export function suggestedAgent(
 }
 
 /** The value of the choice a suggestion names, by its value or its name, ignoring case. */
-function matchChoice(option: ConfigOption | undefined, suggested: string): string | null {
+export function matchChoice(option: ConfigOption | undefined, suggested: string): string | null {
   if (!isSelect(option)) return null
   const wanted = suggested.toLowerCase()
   const found = option.choices.find(
     (choice) => choice.value.toLowerCase() === wanted || choice.name.toLowerCase() === wanted,
   )
   return found?.value ?? null
+}
+
+/**
+ * Resolves a role's suggested model and effort into concrete config option values for a target
+ * agent, silently omitting suggestions the target agent does not offer.
+ */
+export function suggestedRoleValues(
+  role: KettuRole,
+  config: readonly ConfigOption[],
+  levels?: Readonly<Record<string, ConfigOption>>,
+): Record<string, string | boolean> {
+  const values: Record<string, string | boolean> = {}
+  const modelOpt = config.find((o) => o.category === 'model' && isSelect(o))
+  let effectiveModel = modelOpt ? String(modelOpt.value) : null
+  if (role.suggests.model && modelOpt) {
+    const matched = matchChoice(modelOpt, role.suggests.model)
+    if (matched !== null) {
+      values[modelOpt.id] = matched
+      effectiveModel = matched
+    }
+  }
+  if (role.suggests.effort) {
+    const effortOpt = config.find((o) => o.category === 'thought_level' && isSelect(o))
+    const modelLevelOpt = effectiveModel ? levels?.[effectiveModel] : undefined
+    if (isSelect(modelLevelOpt)) {
+      const matched = matchChoice(modelLevelOpt, role.suggests.effort)
+      if (matched !== null) values[modelLevelOpt.id] = matched
+    } else if (effortOpt) {
+      const matched = matchChoice(effortOpt, role.suggests.effort)
+      if (matched !== null) values[effortOpt.id] = matched
+    }
+  }
+  return values
 }
 
 const shown = (option: ConfigOption | undefined): string =>

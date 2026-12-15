@@ -1790,6 +1790,41 @@ export interface KettuRole {
   origin: CommandOrigin
 }
 
+/** Skill and MCP server names a role declares in its front matter. */
+export interface RoleNeeds {
+  skills: string[]
+  mcp: string[]
+}
+
+/** Full editable/inspectable representation of a role on a host. */
+export interface EditableKettuRole {
+  /** Role reference (`<slug>` or `<qualifier>:<slug>` when duplicated). */
+  ref: string
+  /** File slug (`<slug>` from `<slug>.md` or plugin resource name). */
+  slug: string
+  title: string
+  description: string
+  suggests: RoleSuggests
+  needs: RoleNeeds
+  /** Instructions Markdown body injected into sessions using this role. */
+  body: string
+  origin: CommandOrigin
+  /** Absolute file path on the host. */
+  file: string
+}
+
+/** Input to create or update a user-owned role under `marketplace/roles/<slug>.md`. */
+export interface SaveKettuRoleParams {
+  slug: string
+  /** Previous slug when renaming an existing user role; omitted when creating or saving in place. */
+  previousSlug?: string
+  title: string
+  description?: string
+  suggests?: RoleSuggests
+  needs?: RoleNeeds
+  body: string
+}
+
 /**
  * What only a prepared session carries: New session shows its options and slash commands before
  * the first message.
@@ -1868,8 +1903,10 @@ export interface DiagnosticsBundle {
 export interface RetrySwitchAgentParams {
   agentId: AgentId
   options?: Record<string, string | boolean>
-  /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+  /** Target third-party model provider; null switches explicitly back to official login. */
   provider?: SessionProviderView | null
+  /** Target role reference, null to exit the current role, or undefined to keep it. */
+  role?: string | null
   summarize?: boolean
   language?: string
 }
@@ -2752,8 +2789,14 @@ export interface HostContract {
   'plugins.templates': { params: void; result: { templates: PluginTemplateSummary[] } }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
-  // Kettu's roles that the plugins that are on and the user's own folder hold, for New session.
+  // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
   'roles.list': { params: void; result: { roles: KettuRole[] } }
+  // Full role definitions (including instructions and dependencies) for Settings > Roles.
+  'roles.listEditable': { params: void; result: { roles: EditableKettuRole[]; rolesDir: string } }
+  // Creates or updates a user-authored role Markdown file under marketplace/roles/<slug>.md.
+  'roles.save': { params: SaveKettuRoleParams; result: { role: EditableKettuRole } }
+  // Deletes a user-authored role Markdown file under marketplace/roles/<slug>.md.
+  'roles.delete': { params: { slug: string }; result: void }
   // Workflows: the user's library. See workflow; an older host also sends the ones it shipped with.
   'workflows.list': { params: void; result: WireWorkflowEntry[] }
   'workflows.read': {
@@ -3190,7 +3233,7 @@ export interface HostContract {
     params: { sessionId: string; repositoryPath: string; base?: string }
     result: SessionWorktree
   }
-  // Hands the session to another agent between turns and sends `content` as its first turn;
+  // Hands the session to another agent or role between turns and sends `content` as its first turn;
   // `options` are the values chosen for that agent, `summarize` asks it to summarize first.
   'sessions.switchAgent': {
     params: {
@@ -3198,8 +3241,10 @@ export interface HostContract {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
-      /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+      /** Target third-party model provider; null switches explicitly back to official login. */
       provider?: SessionProviderView | null
+      /** Target role reference, null to exit the current role, or undefined to keep it. */
+      role?: string | null
       summarize?: boolean
       language?: string
     }
@@ -4701,6 +4746,9 @@ export const HOST_METHODS = [
   'plugins.templates',
   'commands.list',
   'roles.list',
+  'roles.listEditable',
+  'roles.save',
+  'roles.delete',
   'workflows.list',
   'workflows.read',
   'workflows.add',

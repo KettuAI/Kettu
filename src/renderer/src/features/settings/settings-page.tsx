@@ -249,6 +249,11 @@ function SettingsLayout({
       openSettingsRow('updates', null, FLEET_UPDATE_ROW)
       return
     }
+    // Redirect legacy `user-roles` jumps that previously targeted Settings › Agents.
+    if (asked === 'user-roles' && active === 'agents') {
+      openSettingsRow('roles', null, 'roles-custom')
+      return
+    }
     useViewStore.setState((s) => ({ settings: { ...s.settings, row: null } }))
   }, [asked, active])
 

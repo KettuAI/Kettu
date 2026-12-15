@@ -37,7 +37,7 @@ import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
-import type { AgentAccount, SessionSummary } from '@shared/agent-host'
+import type { AgentAccount, KettuRole, SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import type { PaneSelection } from '@renderer/stores/artifacts'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
@@ -85,7 +85,14 @@ import {
   type UnifiedModelPick,
 } from '@renderer/features/agents/agent-model-picker'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
-import { menuAgents, startConfig } from '@renderer/features/session/new-session/start-options'
+import { suggestedRoleValues } from '@renderer/features/session/new-session/role-choice'
+import {
+  canStart,
+  menuAgents,
+  preparedConfig,
+  startConfig,
+} from '@renderer/features/session/new-session/start-options'
+import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
 import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/sidebar/running-work'
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -240,6 +247,7 @@ interface ComposerSessionSlice {
   bot: SessionView['bot']
   pendingProvider: SessionView['pendingProvider']
   provider: SessionView['provider']
+  role: SessionView['role']
   suggestion: SessionView['suggestion']
   rewound: SessionView['rewound']
   turnStartedAt: SessionView['turnStartedAt']
@@ -510,6 +518,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
   onSwitchModelFromCredit,
   heldOutside,
   pending,
+  currentAgentId,
+  currentRoleTitle,
   mustSwitch,
   mode,
   onCancelModeSwitch,
@@ -533,6 +543,8 @@ const PromptBoxTop = memo(function PromptBoxTop({
   onSwitchModelFromCredit: () => void
   heldOutside: boolean
   pending: PendingSwitch | null
+  currentAgentId: AgentId
+  currentRoleTitle: string | null
   mustSwitch: boolean
   mode: SelectOption | undefined
   onCancelModeSwitch: (modeId: string, value: string) => void
@@ -577,9 +589,11 @@ const PromptBoxTop = memo(function PromptBoxTop({
         {pending && (
           <SwitchStrip
             key="switch"
+            currentAgentId={currentAgentId}
             agentName={agentName}
             config={config}
-            summarize={pending.summarize}
+            pending={pending}
+            currentRoleTitle={currentRoleTitle}
             onSummarize={(on) => updatePendingSwitch(sessionId, { summarize: on })}
             {...(mustSwitch ? {} : { onUndo: () => setPendingSwitch(sessionId, null) })}
           />
@@ -941,6 +955,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         bot: sess.bot,
         pendingProvider: sess.pendingProvider,
         provider: sess.provider,
+        role: sess.role ?? null,
         suggestion: sess.suggestion,
         rewound: sess.rewound,
         turnStartedAt: sess.turnStartedAt,
@@ -1015,15 +1030,22 @@ function ComposerInner({
   const pendingName = useAgentsStore((s) =>
     pending ? agentsOn(s, hostId).byId[pending.agentId]?.name : undefined,
   )
-  const pendingConfig = useMemo(
-    () =>
-      pending
-        ? pendingEntry
-          ? startConfig(pendingEntry, pending.values, { startMode: true })
-          : []
-        : null,
-    [pending, pendingEntry],
-  )
+  const pendingConfig = useMemo(() => {
+    if (!pending) return null
+    if (pending.agentId === session.agentId && !mustSwitch && session.config.length > 0) {
+      return Object.keys(pending.values).length > 0
+        ? preparedConfig(
+            session.config,
+            pendingEntry?.levels ?? {},
+            pending.values,
+            pendingEntry?.noLevels,
+            pendingEntry?.speeds,
+            pendingEntry?.noSpeeds,
+          )
+        : session.config
+    }
+    return pendingEntry ? startConfig(pendingEntry, pending.values, { startMode: true }) : []
+  }, [pending, pendingEntry, session.agentId, session.config, mustSwitch])
   const root = useRef<HTMLDivElement>(null)
   const railAgents = useAgentsStore(
     useShallow((s) => {
@@ -1080,14 +1102,30 @@ function ComposerInner({
   const steerDefault = steering && runningSend === 'steer'
   // A phone has no keys to name.
   const phone = usePhoneWindow()
+  const rolesEnabled = !isBotMain && !isSwarmWorker && session.origin !== 'task'
+  const roles = useKettuRoles(hostId)
+  useEffect(() => {
+    if (rolesEnabled) void loadKettuRoles(hostId)
+  }, [hostId, rolesEnabled])
+  const currentRole = session.role ?? null
+  const effectiveRoleRef =
+    pending?.role !== undefined ? (pending.role?.ref ?? null) : (currentRole?.name ?? null)
+  const effectiveRoleFallback =
+    pending?.role !== undefined
+      ? pending.role
+        ? { name: pending.role.ref, title: pending.role.title }
+        : null
+      : currentRole
+
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   // The models the agent offers may have changed since the session started.
   useEffect(() => {
     if (!modelMenuOpen || isSwarmWorker) return
+    if (rolesEnabled) void loadKettuRoles(hostId)
     host('sessions.refreshModels', { sessionId }).catch((error: unknown) =>
       console.warn(`Could not read the agent's models again: ${errorMessage(error)}`),
     )
-  }, [modelMenuOpen, isSwarmWorker, sessionId])
+  }, [modelMenuOpen, isSwarmWorker, rolesEnabled, hostId, sessionId])
   const [configError, setConfigError] = useState<string | null>(null)
   const [geminiTrustPrompt, setGeminiTrustPrompt] = useState<{
     optionId: string
@@ -1773,6 +1811,7 @@ function ComposerInner({
       content,
       ...options,
       ...(now.provider !== undefined ? { provider: now.provider } : {}),
+      ...(now.role !== undefined ? { role: now.role === null ? null : now.role.ref } : {}),
       ...(now.summarize ? { summarize: true } : {}),
       ...(language ? { language } : {}),
     })
@@ -2080,7 +2119,93 @@ function ComposerInner({
       })
   }
 
-  // Picking a model of another agent queues a pending agent switch; picking the session's own agent undoes it.
+  const sameProviderView = (
+    a: SessionProviderView | null | undefined,
+    b: SessionProviderView | null | undefined,
+  ): boolean => {
+    if (!a && !b) return true
+    if (!a || !b) return false
+    return a.providerId === b.providerId && a.model === b.model && a.protocol === b.protocol
+  }
+
+  const handleClearRole = () => {
+    if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
+    setDraftDelegateTarget(sessionId, null)
+    if (!currentRole) {
+      if (!pending) return
+      const sameAsOrigin =
+        !mustSwitch &&
+        pending.agentId === session.agentId &&
+        (pending.provider === undefined || sameProviderView(pending.provider, session.provider))
+      if (sameAsOrigin) {
+        setPendingSwitch(sessionId, null)
+      } else {
+        setPendingSwitch(sessionId, {
+          agentId: pending.agentId,
+          values: pending.values,
+          summarize: pending.summarize,
+          ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
+        })
+      }
+      return
+    }
+    setProviderSwitch(null)
+    setPendingSwitch(sessionId, {
+      agentId: pending?.agentId ?? session.agentId,
+      values: pending?.values ?? {},
+      summarize: pending?.summarize ?? false,
+      ...(pending?.provider !== undefined ? { provider: pending.provider } : {}),
+      role: null,
+      prevRoleTitle: currentRole.title,
+    })
+  }
+
+  const handleChooseRole = (picked: KettuRole, suggested: AgentId | null) => {
+    if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
+    if (picked.ref === effectiveRoleRef) {
+      handleClearRole()
+      return
+    }
+    const targetAgentId: AgentId | null =
+      suggested ??
+      (mustSwitch
+        ? (pending?.agentId ?? railAgents.find(canStart)?.id ?? null)
+        : (pending?.agentId ?? session.agentId))
+    if (!targetAgentId) return
+
+    setDraftDelegateTarget(sessionId, null)
+    const targetProvider = targetAgentId === pending?.agentId ? pending.provider : undefined
+    const backToOrigin =
+      !mustSwitch &&
+      targetAgentId === session.agentId &&
+      picked.ref === (currentRole?.name ?? null) &&
+      (targetProvider === undefined || sameProviderView(targetProvider, session.provider))
+    if (backToOrigin) {
+      setPendingSwitch(sessionId, null)
+      return
+    }
+
+    setProviderSwitch(null)
+    const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]
+    const baseConfig =
+      targetAgentId === session.agentId && !mustSwitch && session.config.length > 0
+        ? session.config
+        : entry
+          ? startConfig(entry, undefined, { startMode: true })
+          : []
+    const values = suggestedRoleValues(picked, baseConfig, entry?.levels)
+    setPendingSwitch(sessionId, {
+      agentId: targetAgentId,
+      values,
+      summarize: pending?.summarize ?? false,
+      ...(targetProvider !== undefined ? { provider: targetProvider } : {}),
+      role: { ref: picked.ref, title: picked.title },
+      ...(currentRole ? { prevRoleTitle: currentRole.title } : {}),
+    })
+  }
+
+  // Picking a model of another agent queues a pending agent switch; picking the session's own agent undoes it
+  // unless a role transition is still staged.
   const handlePickModel = ({
     agentId: targetAgentId,
     modelValue,
@@ -2089,6 +2214,21 @@ function ComposerInner({
   }: UnifiedModelPick) => {
     setDraftDelegateTarget(sessionId, null)
     if (targetAgentId === session.agentId && !mustSwitch) {
+      if (pending?.role !== undefined) {
+        const own = session.config.find((o) => o.category === 'model')
+        const modelId = modelOptionId ?? own?.id
+        setPendingSwitch(sessionId, {
+          agentId: targetAgentId,
+          values: {
+            ...pendingOptions,
+            ...(modelId && modelValue !== null ? { [modelId]: modelValue } : {}),
+          },
+          summarize: pending.summarize,
+          role: pending.role,
+          ...(pending.prevRoleTitle ? { prevRoleTitle: pending.prevRoleTitle } : {}),
+        })
+        return
+      }
       setPendingSwitch(sessionId, null)
       for (const [optId, optVal] of Object.entries(pendingOptions)) {
         const cur = session.config.find((o) => o.id === optId)
@@ -2111,6 +2251,8 @@ function ComposerInner({
       agentId: targetAgentId,
       values,
       summarize: pending?.summarize ?? false,
+      ...(pending?.role !== undefined ? { role: pending.role } : {}),
+      ...(pending?.prevRoleTitle ? { prevRoleTitle: pending.prevRoleTitle } : {}),
     })
   }
 
@@ -2120,7 +2262,30 @@ function ComposerInner({
     pendingOptions: Record<string, string | boolean>,
   ): void => {
     setDraftDelegateTarget(sessionId, null)
+    const nextView: SessionProviderView | null =
+      selection.provider && selection.protocol
+        ? {
+            providerId: selection.provider.id,
+            protocol: selection.protocol,
+            model: selection.modelId,
+          }
+        : null
     if (targetAgentId === session.agentId && !mustSwitch) {
+      if (pending?.role !== undefined) {
+        const own = session.config.find((o) => o.category === 'model')
+        setPendingSwitch(sessionId, {
+          agentId: targetAgentId,
+          values: {
+            ...pendingOptions,
+            ...(nextView === null && own ? { [own.id]: selection.modelId } : {}),
+          },
+          provider: nextView,
+          summarize: pending.summarize,
+          role: pending.role,
+          ...(pending.prevRoleTitle ? { prevRoleTitle: pending.prevRoleTitle } : {}),
+        })
+        return
+      }
       if (pending) {
         setPendingSwitch(sessionId, null)
         for (const [optId, optVal] of Object.entries(pendingOptions)) {
@@ -2132,14 +2297,6 @@ function ComposerInner({
       return
     }
     setProviderSwitch(null)
-    const nextView: SessionProviderView | null =
-      selection.provider && selection.protocol
-        ? {
-            providerId: selection.provider.id,
-            protocol: selection.protocol,
-            model: selection.modelId,
-          }
-        : null
     const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]
     const modelId = entry?.config.find((o) => o.category === 'model')?.id
     if (pending && pending.agentId === targetAgentId) {
@@ -2159,6 +2316,8 @@ function ComposerInner({
       },
       provider: nextView,
       summarize: pending?.summarize ?? false,
+      ...(pending?.role !== undefined ? { role: pending.role } : {}),
+      ...(pending?.prevRoleTitle ? { prevRoleTitle: pending.prevRoleTitle } : {}),
     })
   }
 
@@ -2582,6 +2741,8 @@ function ComposerInner({
 
   const stableKeyDown = useStableCallback(onKeyDown)
   const stablePickModel = useStableCallback(handlePickModel)
+  const stableChooseRole = useStableCallback(handleChooseRole)
+  const stableClearRole = useStableCallback(handleClearRole)
   const stableChangeOption = useStableCallback(set)
   const stablePickProvider = useStableCallback(handleUnifiedProvider)
   const stableDelegateSelect = useCallback(() => setPendingSwitch(sessionId, null), [sessionId])
@@ -2656,6 +2817,8 @@ function ComposerInner({
         onSwitchModelFromCredit={stableSwitchModelFromCredit}
         heldOutside={heldOutside}
         pending={pending}
+        currentAgentId={session.agentId}
+        currentRoleTitle={currentRole?.title ?? null}
         mustSwitch={mustSwitch}
         mode={mode}
         onCancelModeSwitch={stableCancelModeSwitch}
@@ -2678,6 +2841,8 @@ function ComposerInner({
       stableSwitchModelFromCredit,
       heldOutside,
       pending,
+      session.agentId,
+      currentRole?.title,
       mustSwitch,
       mode,
       stableCancelModeSwitch,
@@ -2881,8 +3046,16 @@ function ComposerInner({
               agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
               agents={railAgents}
               config={config}
-              originalAgentId={pending && !mustSwitch ? session.agentId : null}
-              originalConfig={pending && !mustSwitch ? session.config : null}
+              originalAgentId={
+                pending && pending.agentId !== session.agentId && !mustSwitch
+                  ? session.agentId
+                  : null
+              }
+              originalConfig={
+                pending && pending.agentId !== session.agentId && !mustSwitch
+                  ? session.config
+                  : null
+              }
               running={activeRunning}
               switchLocked={!canSwitchAgent && !mustSwitch}
               lockedAgentId={pending?.agentId ?? session.agentId}
@@ -2890,6 +3063,11 @@ function ComposerInner({
               open={modelMenuOpen}
               onOpenChange={setModelMenuOpen}
               outOfCredit={!!outOfCredit}
+              roles={rolesEnabled ? roles : undefined}
+              activeRoleRef={effectiveRoleRef}
+              activeRoleFallback={effectiveRoleFallback}
+              onChooseRole={rolesEnabled ? stableChooseRole : undefined}
+              onClearRole={rolesEnabled ? stableClearRole : undefined}
               activeProvider={pending ? (pending.provider ?? null) : effectiveProvider}
               sessionProvider={pending ? (pending.provider ?? null) : (session.provider ?? null)}
               hasTurns={hasTurns}

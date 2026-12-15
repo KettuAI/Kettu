@@ -22,7 +22,10 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  Add01Icon,
+  Cancel01Icon,
   FlashIcon,
+  Folder01Icon,
   Login03Icon,
   Settings02Icon,
   UserStar01Icon,
@@ -125,6 +128,11 @@ import {
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import { useStartModels } from '@renderer/features/session/new-session/use-start-config'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
+import {
+  ROLE_EDITOR_ITEM_NEW,
+  ROLE_STARTER_TEMPLATES,
+  roleTemplateItem,
+} from '@renderer/features/settings/roles/role-templates'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
@@ -136,9 +144,9 @@ import {
   resolveTriggerModelName,
   type BotAgentChoice,
 } from '@renderer/lib/bot-ui-state'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, hostAt } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
-import { formatShortcut } from '@renderer/lib/platform'
+import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
 import { usePlanReadingsWhen } from '@renderer/features/session/composer/use-agent-plan-limits'
 import { cn } from '@renderer/lib/utils'
@@ -219,6 +227,7 @@ function UltraGradientFloor() {
 const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
 const ROLES_SLOT = '__roles__'
 const ROLE_MODEL_PREFIX = 'role:'
+const ROLE_EXIT_ID = '__role_exit__'
 const EMPTY_PROVIDER_CONFIG: AgentProvidersConfig = { bindings: [] }
 
 type RailSlot = AgentId | typeof ROLES_SLOT
@@ -277,10 +286,14 @@ export interface AgentModelPickerProps {
   surface: 'newSession' | 'session' | 'bot'
   /** Bot name when `surface === 'bot'`. */
   owner?: string
-  /** Roles offered in New session (hidden in Workflow mode, Session, and Bots). */
+  /** Roles offered on this host (hidden in Workflow mode and Bot surfaces when `onChooseRole` is omitted). */
   roles?: readonly KettuRole[]
   activeRoleRef?: string | null
+  /** Fallback `{ name, title }` from `session.role` so deleted or uninstalled roles still appear in the trigger. */
+  activeRoleFallback?: { name: string; title: string } | null
   onChooseRole?: (role: KettuRole, suggested: AgentId | null) => void
+  /** Called to clear/exit the active role (e.g. from the Roles view exit row). */
+  onClearRole?: () => void
   /** Active third-party model provider for `agentId`. */
   activeProvider?: SessionProviderView | null
   /** Underlying live session provider used to classify cross-provider switches. */
@@ -378,7 +391,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   owner,
   roles,
   activeRoleRef = null,
+  activeRoleFallback = null,
   onChooseRole,
+  onClearRole,
   activeProvider = null,
   sessionProvider,
   hasTurns = false,
@@ -391,13 +406,14 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const { t } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tAgents } = useTranslation('agents')
+  const { t: tSettings } = useTranslation('settings')
   const effortStyle = useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = useSettingsStore((s) => s.settings.appearance.effortGlow)
 
   const isBotMode = botChoice !== undefined && botChoice !== null
   const activeAgentId: AgentId | null = isBotMode ? botChoice.agentId : agentId
   const effectiveLockedId = lockedAgentId !== undefined ? lockedAgentId : activeAgentId
-  const hasRoles = Boolean(roles && roles.length > 0 && onChooseRole)
+  const hasRoles = Boolean(onChooseRole)
 
   const [innerOpen, setInnerOpen] = useState(false)
   const isOpen = controlledOpen ?? innerOpen
@@ -842,7 +858,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     [isBotMode, currentSwitchOpts, curSwitchPicks],
   )
 
-  const activeRole = hasRoles ? (roles?.find((r) => r.ref === activeRoleRef) ?? null) : null
+  const shownRole = useMemo<{ name: string; title: string } | null>(() => {
+    const found = activeRoleRef ? (roles?.find((r) => r.ref === activeRoleRef) ?? null) : null
+    if (found) return { name: found.ref, title: found.title }
+    if (activeRoleRef && activeRoleFallback?.name === activeRoleRef) return activeRoleFallback
+    if (activeRoleRef === null) return null
+    return activeRoleFallback ?? null
+  }, [activeRoleRef, roles, activeRoleFallback])
 
   // Blur-in animation for the trigger glyph only when the active agent/provider changes after mount.
   const glyphIdentity = `${activeAgentId ?? ''}:${effectiveActiveProvider?.providerId ?? ''}`
@@ -858,12 +880,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const triggerMorphKey = [
     activeAgentId ?? '',
     effectiveActiveProvider?.providerId ?? '',
+    shownRole?.name ?? '',
+    shownRole?.title ?? '',
     triggerModelName,
     triggerEffortLabel ?? '',
     triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
     triggerBadges.map((b) => (b.active ? `${b.id}:${b.label}` : '')).join(','),
     triggerIndicators.map((i) => (i.on ? i.id : '')).join(','),
-    activeRole?.ref ?? '',
   ].join('|')
 
   // ---------- Viewed card state (models, providers, effort, selects, toggles, non-ready cards) ----------
@@ -1474,25 +1497,45 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const groupedMore = groupedSplit.more
   const rowSources = groupedSplit.sources
 
-  // Roles list (when viewing the top Roles slot in New session).
+  // Roles list (when viewing the top Roles slot in New session or Session).
   const startableAgents = useMemo(() => agents.filter(canStart), [agents])
   const roleRows = useMemo<PickerModel[]>(() => {
-    if (!isRolesView || !roles) return []
-    return roles.map((role) => {
+    if (!isRolesView || !roles || roles.length === 0) return []
+    const rows: PickerModel[] = roles.map((role) => {
       const { agent, model, effort } = role.suggests
       const found = suggestedAgent(startableAgents, agent)
       const suggests = [found ? nameOf(found) : agent, model, effort].filter(Boolean)
       const subtitle =
         suggests.length > 0 ? suggests.join(' · ') : tSession('newSession.role.anyAgent')
+      const originTag =
+        role.origin.kind === 'plugin' ? role.origin.title : t('agentPicker.roleOriginCustom')
       return {
         id: `${ROLE_MODEL_PREFIX}${role.ref}`,
         name: role.title,
+        tag: originTag,
         description: subtitle,
         icon: <Glyph icon={UserStar01Icon} size={16} />,
         caption: role.description || subtitle,
       }
     })
-  }, [isRolesView, roles, startableAgents, nameOf, tSession])
+    if (shownRole && onClearRole) {
+      rows.push({
+        id: ROLE_EXIT_ID,
+        name: t('agentPicker.roleExit', { role: shownRole.title }),
+        description:
+          surface === 'session'
+            ? t('agentPicker.roleExitSessionDesc')
+            : t('agentPicker.roleExitNewDesc'),
+        icon: <Glyph icon={Cancel01Icon} size={15} />,
+        separated: true,
+        caption:
+          surface === 'session'
+            ? t('agentPicker.rolesSessionCaption')
+            : t('agentPicker.roleExitNewDesc'),
+      })
+    }
+    return rows
+  }, [isRolesView, roles, startableAgents, nameOf, tSession, t, shownRole, onClearRole, surface])
 
   // Effort, selects, switches, actions for the viewed card.
   const shownEffortValue = (() => {
@@ -1652,8 +1695,88 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const noModelSources = Boolean(providerCapable && shownOfficialDisabled && !hasBoundProviders)
   const signInBlocks = shownNeed === 'sign-in' && !hasBoundProviders && !shownOfficialDisabled
 
+  const openRolesFolder = useCallback(() => {
+    if (isWeb || hostId !== null) return
+    changeOpen(false)
+    void hostAt(hostId, 'roles.listEditable', undefined)
+      .then(({ rolesDir }) => {
+        if (rolesDir) void window.kettu.shell.showItem(rolesDir)
+      })
+      .catch((error: unknown) =>
+        console.warn(`Could not open roles folder: ${errorMessage(error)}`),
+      )
+  }, [hostId, changeOpen])
+
   const cardBody: ReactNode = (() => {
-    if (isRolesView || !shownStatus || !shownId) return undefined
+    if (isRolesView) {
+      if (roles && roles.length > 0) return undefined
+      return (
+        <div className="kettu-agent-picker__state kettu-agent-picker__roles-empty">
+          <span className="kettu-agent-picker__roles-empty-icon" aria-hidden="true">
+            <Glyph icon={UserStar01Icon} size={20} />
+          </span>
+          <div className="kettu-agent-picker__state-title">{t('agentPicker.rolesEmptyTitle')}</div>
+          <div className="kettu-agent-picker__state-desc">{t('agentPicker.rolesEmptyDesc')}</div>
+          <div className="kettu-agent-picker__state-actions">
+            <button
+              type="button"
+              className="kettu-agent-picker__state-btn"
+              onClick={() => {
+                changeOpen(false)
+                openHostSettingsItem(hostId, 'roles', ROLE_EDITOR_ITEM_NEW)
+              }}
+            >
+              <Glyph icon={Add01Icon} size={14} />
+              <span>{t('agentPicker.rolesEmptyNew')}</span>
+            </button>
+            {!isWeb && hostId === null && (
+              <button
+                type="button"
+                className="kettu-agent-picker__state-btn kettu-agent-picker__state-btn--quiet"
+                onClick={openRolesFolder}
+              >
+                <Glyph icon={Folder01Icon} size={14} />
+                <span>{t('agentPicker.rolesEmptyOpenFolder')}</span>
+              </button>
+            )}
+          </div>
+          {shownRole && onClearRole && (
+            <button
+              type="button"
+              className="kettu-agent-picker__roles-exit-btn"
+              onClick={() => {
+                onClearRole()
+                changeOpen(false)
+              }}
+            >
+              <Glyph icon={Cancel01Icon} size={12} />
+              <span>{t('agentPicker.roleExit', { role: shownRole.title })}</span>
+            </button>
+          )}
+          <div className="kettu-agent-picker__tpl-wrap">
+            <div className="kettu-agent-picker__tpl-label">
+              {t('agentPicker.rolesEmptyTemplates')}
+            </div>
+            <div className="kettu-agent-picker__tpl-chips">
+              {ROLE_STARTER_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.key}
+                  type="button"
+                  className="kettu-agent-picker__tpl-chip"
+                  onClick={() => {
+                    changeOpen(false)
+                    openHostSettingsItem(hostId, 'roles', roleTemplateItem(tpl.key))
+                  }}
+                >
+                  {tSettings(tpl.titleKey)}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )
+    }
+    if (!shownStatus || !shownId) return undefined
     const row = agentPickerRow(shownStatus)
     if (signInBlocks) {
       const modelProviders = usesModelProviders(shownStatus)
@@ -1845,6 +1968,10 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   // Model / Role selection handler.
   const handlePick = (pickedId: string) => {
     if (isRolesView) {
+      if (pickedId === ROLE_EXIT_ID) {
+        onClearRole?.()
+        return
+      }
       const ref = pickedId.slice(ROLE_MODEL_PREFIX.length)
       const picked = roles?.find((r) => r.ref === ref)
       if (picked && onChooseRole) {
@@ -1989,7 +2116,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     ).some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined)
 
   const idleCaption: string | undefined = (() => {
-    if (isRolesView) return t('agentPicker.rolesCaption')
+    if (isRolesView) {
+      if (!roles || roles.length === 0) return t('agentPicker.rolesEmptyCaption')
+      return surface === 'session'
+        ? t('agentPicker.rolesSessionCaption')
+        : t('agentPicker.rolesCaption')
+    }
     if (!shownStatus || !shownId) return undefined
     if (signInBlocks) {
       return usesModelProviders(shownStatus)
@@ -2003,6 +2135,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     if (surface === 'session') {
       if (pendingSwitch && originalAgentId && shownId === originalAgentId) {
         return t('agentPicker.stayOnSession', { agent: shownStatus.name })
+      }
+      if (shownRole) {
+        return t('agentPicker.switchSessionKeepRole', {
+          agent: shownStatus.name,
+          role: shownRole.title,
+        })
       }
       return t('agentPicker.switchSession', { agent: shownStatus.name })
     }
@@ -2021,8 +2159,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     if (outOfCredit) return t('controls.modelOutOfCredit')
     if (!activeAgentId) return t('agentPicker.labelEmpty')
     const agName = nameOf(activeAgentId)
-    if (triggerModelName === agName) return t('agentPicker.labelAgentOnly', { agent: agName })
-    return t('agentPicker.label', { agent: agName, model: triggerModelName })
+    const base =
+      triggerModelName === agName
+        ? t('agentPicker.labelAgentOnly', { agent: agName })
+        : t('agentPicker.label', { agent: agName, model: triggerModelName })
+    return shownRole ? `${shownRole.title} · ${base}` : base
   })()
 
   const focusRail = useCallback(() => {
@@ -2066,6 +2207,17 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     </AgentDotWrap>
                   </span>
                 </span>
+                {shownRole && (
+                  <>
+                    <span className="kettu-agent-picker__role-front" title={shownRole.title}>
+                      <Glyph icon={UserStar01Icon} size={12} />
+                      <span>{shownRole.title}</span>
+                    </span>
+                    <span className="kettu-agent-picker__role-dot" aria-hidden="true">
+                      ·
+                    </span>
+                  </>
+                )}
                 {effectiveActiveProvider && (
                   <span className="kmp-prov">
                     {activeProviderRecord?.name ?? effectiveActiveProvider.providerId}
@@ -2114,15 +2266,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     <span className="ui-mdpc__detail">· {ind.node}</span>
                   </span>
                 ))}
-                {activeRole && (
-                  <span
-                    className="ui-mdpc__detail kettu-agent-picker__role-detail"
-                    title={activeRole.title}
-                  >
-                    <Glyph icon={UserStar01Icon} size={11} />
-                    <span>{activeRole.title}</span>
-                  </span>
-                )}
               </>
             ) : (
               <span className="ui-mdpc__name">
@@ -2141,7 +2284,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               switchLocked={switchLocked}
               lockedAgentId={effectiveLockedId}
               hasRoles={hasRoles}
-              activeRoleTitle={activeRole?.title ?? null}
+              activeRoleTitle={shownRole?.title ?? null}
               tags={tags}
               hostId={hostId}
               hostProviders={hostProviders}
@@ -2150,13 +2293,19 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               onFocusList={() => setFocusListToken((n) => n + 1)}
               onManage={() => {
                 changeOpen(false)
-                openHostSettingsItem(hostId, 'agents', shownId)
+                if (isRolesView) openHostSettingsItem(hostId, 'roles', null)
+                else openHostSettingsItem(hostId, 'agents', shownId)
               }}
             />
           }
           head={(row, pointing) => (
             <UnifiedHead
               isRoles={isRolesView}
+              roleCount={roles?.length ?? 0}
+              onManageRoles={() => {
+                changeOpen(false)
+                openHostSettingsItem(hostId, 'roles', null)
+              }}
               status={shownStatus}
               tag={shownTag}
               showCols={shownAnyRated}
@@ -2306,6 +2455,8 @@ interface RowSource {
  */
 function UnifiedHead({
   isRoles,
+  roleCount = 0,
+  onManageRoles,
   status,
   tag,
   showCols,
@@ -2315,6 +2466,8 @@ function UnifiedHead({
   officialDisabled = false,
 }: {
   isRoles: boolean
+  roleCount?: number
+  onManageRoles?: () => void
   status: AgentStatus | undefined
   tag: AgentTag | null
   showCols: boolean
@@ -2328,9 +2481,19 @@ function UnifiedHead({
 
   if (isRoles) {
     return (
-      <span className="kettu-agent-picker__head-id">
-        <span className="kettu-agent-picker__head-name">{tSession('newSession.role.group')}</span>
-      </span>
+      <>
+        <span className="kettu-agent-picker__head-id">
+          <span className="kettu-agent-picker__head-name">{tSession('newSession.role.group')}</span>
+          {roleCount > 0 && <span className="kettu-agent-picker__head-sub">{roleCount}</span>}
+        </span>
+        {onManageRoles && (
+          <span className="kettu-agent-picker__head-end">
+            <button type="button" className="kettu-agent-picker__head-link" onClick={onManageRoles}>
+              {t('agentPicker.manageRoles')}
+            </button>
+          </span>
+        )}
+      </>
     )
   }
   if (!status) return null
@@ -2671,7 +2834,7 @@ function UnifiedRail({
 
   const enabledSlots = useMemo<RailSlot[]>(() => {
     const list: RailSlot[] = []
-    if (hasRoles) list.push(ROLES_SLOT)
+    if (hasRoles && !switchLocked) list.push(ROLES_SLOT)
     for (const a of agents) {
       if (switchLocked && a.id !== lockedAgentId) continue
       list.push(a.id)
@@ -2793,22 +2956,33 @@ function UnifiedRail({
               role="tab"
               data-slot-id={ROLES_SLOT}
               aria-selected={viewed === ROLES_SLOT}
+              aria-disabled={switchLocked ? 'true' : undefined}
               tabIndex={viewed === ROLES_SLOT ? 0 : -1}
               aria-label={tSession('newSession.role.group')}
               className="kettu-agent-picker__agent"
               onPointerEnter={(e) => {
                 if (e.pointerType !== 'mouse') return
-                if (viewed !== ROLES_SLOT) showHover(e.currentTarget)
+                if (!switchLocked && viewed !== ROLES_SLOT) showHover(e.currentTarget)
                 else hideHover()
-                showTip(e.currentTarget, {
-                  key: ROLES_SLOT,
-                  l1: tSession('newSession.role.group'),
-                  ...(activeRoleTitle
-                    ? { l2: t('agentPicker.roleActiveTooltip', { role: activeRoleTitle }) }
-                    : {}),
-                })
+                showTip(
+                  e.currentTarget,
+                  switchLocked
+                    ? {
+                        key: `disabled:${ROLES_SLOT}`,
+                        l1: tSession('newSession.role.group'),
+                        l2: t('agentPicker.switchAfterTurn'),
+                      }
+                    : {
+                        key: ROLES_SLOT,
+                        l1: tSession('newSession.role.group'),
+                        ...(activeRoleTitle
+                          ? { l2: t('agentPicker.roleActiveTooltip', { role: activeRoleTitle }) }
+                          : {}),
+                      },
+                )
               }}
               onClick={() => {
+                if (switchLocked) return
                 hideHover()
                 onView(ROLES_SLOT)
               }}
@@ -2862,12 +3036,15 @@ function UnifiedRail({
       </div>
       <button
         type="button"
-        aria-label={t('agentPicker.manage')}
+        aria-label={viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage')}
         className="kettu-agent-picker__agent kettu-agent-picker__manage"
         onPointerEnter={(e) => {
           if (e.pointerType !== 'mouse') return
           hideHover()
-          showTip(e.currentTarget, { key: '__manage__', l1: t('agentPicker.manage') })
+          showTip(e.currentTarget, {
+            key: viewed === ROLES_SLOT ? '__manage_roles__' : '__manage__',
+            l1: viewed === ROLES_SLOT ? t('agentPicker.manageRoles') : t('agentPicker.manage'),
+          })
         }}
         onClick={onManage}
       >

@@ -180,6 +180,12 @@ export interface PendingSessionProvider {
   sameProtocol: boolean
 }
 
+/** Read-only metadata of the active role on a session, without its instructions body. */
+export interface SessionRoleView {
+  name: string
+  title: string
+}
+
 export interface SessionView {
   id: string // Kettu id; ACP ids are only unique per agent
   agentId: AgentId
@@ -187,6 +193,8 @@ export interface SessionView {
   acpSessionId: string | null
   status: SessionStatus
   title: string | null
+  /** Active role metadata; null or omitted when running without a role. */
+  role?: SessionRoleView | null
   /** 会话选用的模型服务商；为 null 或缺省时不注入服务商覆盖。 */
   provider?: SessionProviderView | null
   /** Ephemeral：会话运行中预约在当前回合结束后切换的模型服务商目标；无预约时为 null 或缺省。 */
@@ -1409,6 +1417,10 @@ export interface TakeoverEntry {
   carried: string
   /** The agent was asked to summarize the earlier conversation before carrying on. */
   summarize?: boolean
+  /** Display title of the role entered or switched to during this handover. */
+  roleTitle?: string
+  /** Display title of the role exited during this handover. */
+  clearedRoleTitle?: string
   after: string | null
 }
 
@@ -4090,6 +4102,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.omitted === 'number' &&
         typeof value.carried === 'string' &&
         (value.summarize === undefined || typeof value.summarize === 'boolean') &&
+        (value.roleTitle === undefined || typeof value.roleTitle === 'string') &&
+        (value.clearedRoleTitle === undefined || typeof value.clearedRoleTitle === 'string') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'git':

@@ -1,18 +1,32 @@
 // Kettu's own roles: the files of the plugins that are on and of the user's folder, read for the
 // list and for the instructions a session starts with, whichever agent runs it.
 
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { KettuRole, RoleSuggests } from '@shared/agent-host'
+import type {
+  EditableKettuRole,
+  KettuRole,
+  RoleSuggests,
+  SaveKettuRoleParams,
+} from '@shared/agent-host'
 import type { MarketRoleItem } from '@shared/marketplace'
 import { PLUGIN_ITEM_NAME, type PluginResource } from '@shared/plugins'
 import { commandQualifier, type CommandOrigin } from '@shared/thread'
-import type { CommandNeeds } from '../commands/format'
+import { names, oneLine, type CommandNeeds } from '../commands/format'
 import { unmetNeeds, type KeptTool } from '../commands/service'
-import { invalidParams, notFound } from '../errors'
+import { HostError, invalidParams, notFound } from '../errors'
 import { listOf, t } from '../i18n'
 import type { LogFn } from '../storage'
-import { parseRole, ROLE_FILE_BYTES, type RoleDefinition } from './format'
+import {
+  parseRole,
+  ROLE_DESCRIPTION_CHARS,
+  ROLE_FILE_BYTES,
+  ROLE_SUGGESTION_CHARS,
+  ROLE_TITLE_CHARS,
+  serializeRole,
+  type RoleDefinition,
+} from './format'
 
 /** What the user's roles folder is called in the data folder the Marketplace keeps. */
 export const USER_ROLES_DIR = path.join('marketplace', 'roles')
@@ -170,6 +184,153 @@ export class RolesService {
         file: entry.file,
       }
     })
+  }
+
+  /** Returns full editable/inspectable role definitions for Settings > Roles. */
+  async listEditable(): Promise<EditableKettuRole[]> {
+    const all = await this.entries()
+    return all.map((entry) => this.describeEditable(entry, all))
+  }
+
+  private describeEditable(entry: Entry, all: readonly Entry[]): EditableKettuRole {
+    return {
+      ref: this.refOf(entry, all),
+      slug: entry.name,
+      title: entry.definition.title ?? entry.name,
+      description: entry.definition.description,
+      suggests: entry.definition.suggests,
+      needs: {
+        skills: [...entry.definition.needs.skills],
+        mcp: [...entry.definition.needs.mcp],
+      },
+      body: entry.definition.body,
+      origin: entry.origin,
+      file: entry.file,
+    }
+  }
+
+  private userRoleFile(slug: string): string {
+    if (!PLUGIN_ITEM_NAME.test(slug) || slug.includes('..')) {
+      throw invalidParams(t('roles.invalidSlug'))
+    }
+    const dir = path.resolve(this.userDir)
+    const file = path.resolve(dir, `${slug}.md`)
+    if (path.dirname(file) !== dir || path.basename(file) !== `${slug}.md`) {
+      throw invalidParams(t('roles.invalidSlug'))
+    }
+    return file
+  }
+
+  /** Creates or updates a user-authored role Markdown file atomically. */
+  async save(params: SaveKettuRoleParams): Promise<EditableKettuRole> {
+    const targetPath = this.userRoleFile(params.slug)
+    const previousSlug =
+      params.previousSlug !== undefined && params.previousSlug !== params.slug
+        ? params.previousSlug
+        : undefined
+    const previousPath = previousSlug !== undefined ? this.userRoleFile(previousSlug) : null
+
+    const body = params.body.trim()
+    if (body === '') throw invalidParams(t('roles.noInstructions'))
+
+    const title = oneLine(params.title, ROLE_TITLE_CHARS)
+    const description = oneLine(params.description ?? '', ROLE_DESCRIPTION_CHARS)
+    const suggests: RoleSuggests = {}
+    for (const key of ['agent', 'model', 'effort'] as const) {
+      const raw = params.suggests?.[key]
+      if (typeof raw !== 'string') continue
+      const clean = oneLine(raw, ROLE_SUGGESTION_CHARS)
+      if (clean !== '') suggests[key] = clean
+    }
+    const skills = names(params.needs?.skills, 'skills')
+    if (typeof skills === 'string') throw invalidParams(skills)
+    const mcp = names(params.needs?.mcp, 'mcp')
+    if (typeof mcp === 'string') throw invalidParams(mcp)
+
+    const definition: RoleDefinition = {
+      ...(title === '' ? {} : { title }),
+      description,
+      suggests,
+      needs: { skills, mcp },
+      body,
+    }
+    const markdown = serializeRole(definition)
+    if (Buffer.byteLength(markdown, 'utf8') > ROLE_FILE_BYTES) {
+      throw invalidParams(t('roles.tooLarge', { bytes: ROLE_FILE_BYTES }))
+    }
+    const check = parseRole(markdown)
+    if (!check.ok) throw invalidParams(check.reason)
+
+    if (previousPath !== null) {
+      try {
+        await stat(previousPath)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw notFound(t('roles.unknown', { role: previousSlug! }))
+        }
+        throw error
+      }
+      try {
+        await stat(targetPath)
+        throw invalidParams(t('roles.alreadyExists', { slug: params.slug }))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+
+    await mkdir(this.userDir, { recursive: true })
+    const tmpPath = path.join(this.userDir, `.${params.slug}.${process.pid}.${randomUUID()}.tmp`)
+    try {
+      await writeFile(tmpPath, markdown, 'utf8')
+      await rename(tmpPath, targetPath)
+    } catch (error) {
+      await unlink(tmpPath).catch(() => {})
+      throw error
+    }
+    if (previousPath !== null) {
+      await unlink(previousPath).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          this.deps.log(
+            'warn',
+            `Could not remove renamed role ${previousPath}: ${(error as Error).message}`,
+          )
+        }
+      })
+    }
+
+    const all = await this.entries()
+    const saved = all.find((entry) => entry.origin.kind === 'user' && entry.name === params.slug)
+    if (!saved) {
+      return {
+        ref: params.slug,
+        slug: params.slug,
+        title: definition.title ?? params.slug,
+        description: definition.description,
+        suggests: definition.suggests,
+        needs: definition.needs,
+        body: definition.body,
+        origin: { kind: 'user' },
+        file: targetPath,
+      }
+    }
+    return this.describeEditable(saved, all)
+  }
+
+  /** Deletes a user-authored role file; refuses to delete plugin-provided roles. */
+  async delete(slug: string): Promise<void> {
+    const targetPath = this.userRoleFile(slug)
+    try {
+      await unlink(targetPath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        const pluginRole = (await this.pluginEntries()).find((entry) => entry.name === slug)
+        if (pluginRole) {
+          throw new HostError('restricted', t('roles.cannotDeletePlugin', { slug }))
+        }
+        throw notFound(t('roles.unknown', { role: slug }))
+      }
+      throw error
+    }
   }
 
   /** The role a reference names, the user's first when two share a name. */

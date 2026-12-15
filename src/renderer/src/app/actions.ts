@@ -650,6 +650,9 @@ export async function retrySession(
           agentId: pending.agentId,
           ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
           ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
+          ...(pending.role !== undefined
+            ? { role: pending.role === null ? null : pending.role.ref }
+            : {}),
           ...(pending.summarize ? { summarize: true } : {}),
           ...(language ? { language } : {}),
         }
