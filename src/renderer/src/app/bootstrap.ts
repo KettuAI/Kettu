@@ -31,6 +31,7 @@ import {
 } from '@renderer/lib/host'
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { syncPlatformStyles } from '@renderer/lib/conditional-styles'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
@@ -786,6 +787,7 @@ let wasDisconnected = false
 export function bootstrap(): Promise<unknown> {
   // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
+  syncPlatformStyles(platform)
   document.documentElement.dataset.client = window.kettu.client
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()

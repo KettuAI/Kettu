@@ -566,8 +566,7 @@
   }
 }
 :root[data-reduce-motion='always'] {
-  & :is(.ctl-light, .ctl-light *, .ctl-pill__in, .ctl-pill-nudge),
-  & :is(.ctl-pill-nudge *, .ctl-bubble, .ctl-click, .ctl-pointer__ring) {
+  & :is(.ctl-light, .ctl-pill__in, .ctl-pill-nudge, .ctl-bubble, .ctl-click, .ctl-pointer__ring) {
     animation: none !important;
   }
   & :is(.ctl-pill, .ctl-action) {

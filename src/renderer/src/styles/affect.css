@@ -10346,10 +10346,7 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch,
 :root[data-reduce-motion='always'] .ui-ss-switch.ui-ss-switch::after,
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-provider__head > svg,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-models,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::before,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::after {
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-sm-models {
   transition: none !important;
 }
 :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-starting-style],
@@ -10362,10 +10359,7 @@ li[data-row-exit='dust'] > * {
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-row[data-pulse-focus],
 :root[data-reduce-motion='always']
   :is(.kettu-settings, .kettu-sd)
-  :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm),
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::before,
-:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::after {
+  :is(.k-ok, .ui-as-rise, .ui-ss-rise, .ui-sg-confirm) {
   animation: none !important;
 }
 :root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-fleet-card[data-pulse-focus],
@@ -10524,22 +10518,25 @@ body[data-composer-menu-open] .kettu-toasts {
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--on-fill) 18%, transparent),
     0 1px 3px color-mix(in srgb, var(--viewer-scrim) 35%, transparent);
-  backdrop-filter: blur(var(--blur-subtle));
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
+  /* Hidden, it drops its blur once faded out so resting thumbnails keep no backdrop layer. */
   transition:
     opacity var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard),
-    transform var(--duration-fast) var(--ease-standard);
+    transform var(--duration-fast) var(--ease-standard),
+    backdrop-filter 0s var(--duration-fast);
 }
 [data-attachment-tile='image']:is(:hover, :focus-visible, :has(:focus-visible))
   .kettu-attachment-remove,
 .kettu-attachment-remove:is(:focus-visible, :active) {
+  backdrop-filter: blur(var(--blur-subtle));
   opacity: 1;
   pointer-events: auto;
+  transition-delay: 0s;
 }
 .kettu-attachment-remove:hover,
 .kettu-attachment-remove:focus-visible {
@@ -10555,6 +10552,7 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 @media (hover: none), (pointer: coarse) {
   .kettu-attachment-remove {
+    backdrop-filter: blur(var(--blur-subtle));
     opacity: 1;
     pointer-events: auto;
   }
@@ -13001,13 +12999,6 @@ button.kettu-ctx__part-row:focus-visible {
     transition: none !important;
   }
 }
-:root[data-reduce-motion='always'] {
-  & :is(.kettu-dial, .kettu-switch-rows),
-  & :is(.kettu-dial, .kettu-switch-rows) :is(*, *::before, *::after) {
-    animation: none !important;
-    transition: none !important;
-  }
-}
 
 /* New session's start hangs from a fixed height instead of centering, so the heading and the
    composer stay put while what lies under them changes: Pick up, or the workflow card. */
@@ -13805,15 +13796,6 @@ button.kettu-ctx__part-row:focus-visible {
   --ui-agc-agent: var(--artifact-writing);
   --ui-agc-flag: var(--artifact-writing);
   --ui-agc-flag-ink: var(--on-fill);
-}
-
-/* The answer stops its motion under the system's reduced motion only; the app's own Reduce motion
-   setting stops it too. */
-:root[data-reduce-motion='always'] .ui-ansc *,
-:root[data-reduce-motion='always'] .ui-ansc *::before,
-:root[data-reduce-motion='always'] .ui-ansc *::after {
-  animation: none !important;
-  transition: none !important;
 }
 
 /* Memory: an entry's page reads as a short document; its rows lead with the title */
@@ -18518,26 +18500,11 @@ button.kettu-wf-node.is-selected {
   --ui-crsc-focus: var(--focus-ring-color);
   --ui-crsc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
 }
-:root[data-reduce-motion='always'] .ui-alc *,
-:root[data-reduce-motion='always'] .ui-alc *::before,
-:root[data-reduce-motion='always'] .ui-alc *::after,
-:root[data-reduce-motion='always'] .ui-crsc *,
-:root[data-reduce-motion='always'] .ui-crsc *::before,
-:root[data-reduce-motion='always'] .ui-crsc *::after {
-  animation: none !important;
-  transition: none !important;
-}
 
 /* Agent Trail keeps the palette, card and dark mode it ships with; only its font hook takes the
    app's interface face. */
 .ui-atrc {
   --aui-font: var(--font-sans);
-}
-:root[data-reduce-motion='always'] .ui-atrc *,
-:root[data-reduce-motion='always'] .ui-atrc *::before,
-:root[data-reduce-motion='always'] .ui-atrc *::after {
-  animation: none !important;
-  transition: none !important;
 }
 :root[data-reduce-motion='always'] .ui-atrc .ui-atrc__spark {
   display: none;

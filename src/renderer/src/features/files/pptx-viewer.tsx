@@ -54,7 +54,7 @@ const SHADOW_CSS = `${slidesCss.replace(/^@import[^;]*;/gm, '')}
 ::selection {
   background: var(--selection);
 }
-::highlight(file-note) {
+.pptx-deck::highlight(file-note) {
   background-color: var(--comment-mark);
 }
 `

@@ -1,0 +1,7 @@
+/* Color-mode switch freeze (lib/color-mode.ts): injected only during the two-frame transition
+   while data-switching-theme is set so resting recalcs never test these universal rules. */
+:root[data-switching-theme] :not([data-slot='segmented-thumb']),
+:root[data-switching-theme] ::before,
+:root[data-switching-theme] ::after {
+  transition: none !important;
+}
