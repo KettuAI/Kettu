@@ -732,55 +732,14 @@ function Home({
       ) : (
         <>
           {multiRepo && candidates.length > 0 && (
-            <div
-              data-slot="worktree-repo-picker"
-              className="mt-1.5 overflow-hidden rounded-lg shadow-card"
-            >
-              <div className="flex h-7 items-center justify-between gap-2 border-b border-subtle px-2.5 text-hint font-semibold text-tertiary">
-                <span className="min-w-0 truncate">{t('worktree.reposHeading')}</span>
-                <span className="flex shrink-0 items-center gap-2 font-normal">
-                  {candidates.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        selectedRepos.length === candidates.length
-                          ? onClearRepos()
-                          : onSelectAllRepos()
-                      }
-                      className="text-hint font-medium text-secondary hover:text-primary"
-                    >
-                      {selectedRepos.length === candidates.length
-                        ? t('worktree.clearRepos')
-                        : t('worktree.selectAllRepos')}
-                    </button>
-                  )}
-                  <span className="tabular">
-                    {t('worktree.reposCount', {
-                      selected: selectedRepos.length,
-                      total: candidates.length,
-                    })}
-                  </span>
-                </span>
-              </div>
-              <div className="max-h-44 overflow-y-auto overscroll-contain p-1">
-                {candidates.map((repo) => {
-                  const checked = selectedRepos.some((item) => sameRepoPath(item, repo.path))
-                  return (
-                    <WorktreeRepoRow
-                      key={repo.path}
-                      repo={repo}
-                      checked={checked}
-                      cwdSuffix={t('worktree.cwdSuffix')}
-                      onToggle={(next) => onToggleRepo(repo.path, next)}
-                    />
-                  )
-                })}
-              </div>
-              <div className="flex items-center justify-between gap-2 border-t border-subtle px-2.5 py-1.25 text-caption text-tertiary">
-                <span className="min-w-0 truncate">{t('worktree.defaultLimitHint')}</span>
-                <span className="shrink-0">{t('worktree.sameBranch')}</span>
-              </div>
-            </div>
+            <WorktreeRepoChecklist
+              candidates={candidates}
+              selectedRepos={selectedRepos}
+              onToggleRepo={onToggleRepo}
+              onSelectAllRepos={onSelectAllRepos}
+              onClearRepos={onClearRepos}
+              className="mt-1.5"
+            />
           )}
           <div className="mt-1.5 overflow-hidden rounded-lg shadow-card">
             {hasBaseTarget && (
@@ -889,6 +848,74 @@ function TruncatedTooltipText({
         <span className={cn('break-all', mono && 'font-mono')}>{text}</span>
       </TooltipContent>
     </Tooltip>
+  )
+}
+
+/** Shared multi-repository checklist used by WorktreeMenu and workflow suggestion cards. */
+export function WorktreeRepoChecklist({
+  candidates,
+  selectedRepos,
+  onToggleRepo,
+  onSelectAllRepos,
+  onClearRepos,
+  className,
+}: {
+  candidates: readonly WorktreeRepoCandidate[]
+  selectedRepos: readonly string[]
+  onToggleRepo: (repoPath: string, checked: boolean) => void
+  onSelectAllRepos: () => void
+  onClearRepos: () => void
+  className?: string
+}) {
+  const { t } = useTranslation('session')
+  return (
+    <div
+      data-slot="worktree-repo-picker"
+      className={cn('overflow-hidden rounded-lg shadow-card', className)}
+    >
+      <div className="flex h-7 items-center justify-between gap-2 border-b border-subtle px-2.5 text-hint font-semibold text-tertiary">
+        <span className="min-w-0 truncate">{t('worktree.reposHeading')}</span>
+        <span className="flex shrink-0 items-center gap-2 font-normal">
+          {candidates.length > 1 && (
+            <button
+              type="button"
+              onClick={() =>
+                selectedRepos.length === candidates.length ? onClearRepos() : onSelectAllRepos()
+              }
+              className="text-hint font-medium text-secondary hover:text-primary"
+            >
+              {selectedRepos.length === candidates.length
+                ? t('worktree.clearRepos')
+                : t('worktree.selectAllRepos')}
+            </button>
+          )}
+          <span className="tabular">
+            {t('worktree.reposCount', {
+              selected: selectedRepos.length,
+              total: candidates.length,
+            })}
+          </span>
+        </span>
+      </div>
+      <div className="max-h-44 overflow-y-auto overscroll-contain p-1">
+        {candidates.map((repo) => {
+          const checked = selectedRepos.some((item) => sameRepoPath(item, repo.path))
+          return (
+            <WorktreeRepoRow
+              key={repo.path}
+              repo={repo}
+              checked={checked}
+              cwdSuffix={t('worktree.cwdSuffix')}
+              onToggle={(next) => onToggleRepo(repo.path, next)}
+            />
+          )
+        })}
+      </div>
+      <div className="flex items-center justify-between gap-2 border-t border-subtle px-2.5 py-1.25 text-caption text-tertiary">
+        <span className="min-w-0 truncate">{t('worktree.defaultLimitHint')}</span>
+        <span className="shrink-0">{t('worktree.sameBranch')}</span>
+      </div>
+    </div>
   )
 }
 

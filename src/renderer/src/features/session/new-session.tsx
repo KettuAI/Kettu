@@ -44,6 +44,7 @@ import type { AgentId, SessionProviderView, SlashCommand, UserContent } from '@s
 import {
   usableWorkflow,
   type StepPick,
+  type TaskWorktreeChoice,
   type Workflow,
   type WireWorkflowEntry,
 } from '@shared/workflow'
@@ -127,6 +128,8 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import {
   branchHold,
   chooseWhere,
+  keepDefaultRepositories,
+  keepWorktreeSettings,
   useWorktreeChoice,
   worktreeRequest,
 } from '@renderer/stores/worktree-choice'
@@ -230,7 +233,6 @@ import {
   taskStarted,
   useWorkflowChoice,
 } from './new-session/workflow-choice'
-import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
@@ -245,6 +247,7 @@ import {
   useWorktreeStatus,
 } from './new-session/worktree-base'
 import {
+  defaultSelectedWorktreeRepos,
   resolveSelectedWorktreeRepos,
   resolveWorktreeBaseInfo,
   resolveWorktreeBaseRepo,
@@ -603,6 +606,11 @@ function DraftComposer({
   const defaultRepoSetting = useWorktreeChoice((s) =>
     ownerProjectPath ? s.defaultRepositories[ownerProjectPath] : undefined,
   )
+  const defaultSelectedRepos = useMemo(
+    () =>
+      multiRepoWorktree ? defaultSelectedWorktreeRepos(repoCandidates, defaultRepoSetting) : [],
+    [multiRepoWorktree, repoCandidates, defaultRepoSetting],
+  )
   const selectedWorktreeRepos = useMemo(
     () =>
       multiRepoWorktree
@@ -649,6 +657,35 @@ function DraftComposer({
   )
   const rememberedWhere = useWorktreeChoice((s) =>
     workingPath ? (s.remembered[workingPath] ?? null) : null,
+  )
+  const [taskManualWhere, setTaskManualWhere] = useState<{
+    path: string
+    where: WorkspaceWhere
+  } | null>(null)
+  const taskWorktreeEligible = isWorktreeEligible({
+    noProject: inScratch,
+    isSubSession: !!parent,
+    workflowMode: false,
+    workingPath,
+    hasValidGitStatus: !!gitStatus,
+    multiRepoWorktree,
+    repoCandidateCount: repoCandidates.length,
+  })
+  const taskDefaultWhere: WorkspaceWhere =
+    !taskWorktreeEligible || (multiRepoWorktree && defaultSelectedRepos.length === 0)
+      ? 'local'
+      : 'worktree'
+  const taskWhere: WorkspaceWhere = !taskWorktreeEligible
+    ? 'local'
+    : taskManualWhere?.path === workingPath
+      ? taskManualWhere.where
+      : taskDefaultWhere
+  const handleChangeTaskWhere = useCallback(
+    (next: WorkspaceWhere) => {
+      if (!workingPath) return
+      setTaskManualWhere({ path: workingPath, where: next })
+    },
+    [workingPath],
   )
   const worktreeEligible = isWorktreeEligible({
     noProject: inScratch,
@@ -708,6 +745,38 @@ function DraftComposer({
   // 态①画廊态（selection === null）下若用户直接输入需求发送，平滑走 AI 规划流程图分支。
   const aiGenerateMode = workflowMode && (selection === null || selection.kind === 'ai')
   const startingTask = workflowMode && selection !== null && selection.kind !== 'ai'
+  const taskNoWorktreeRepos =
+    startingTask &&
+    taskWorktreeEligible &&
+    multiRepoWorktree &&
+    taskWhere === 'worktree' &&
+    selectedWorktreeRepos.length === 0
+  const taskBranchHeld = useWorktreeChoice((s) =>
+    startingTask && taskWorktreeEligible && workingPath && taskWhere === 'worktree'
+      ? branchHold(s, workingPath)
+      : null,
+  )
+  useEffect(() => {
+    if (
+      !startingTask ||
+      !multiRepoWorktree ||
+      !ownerProjectPath ||
+      defaultRepoSetting !== undefined
+    ) {
+      return
+    }
+    let live = true
+    host('projects.worktreeSettings', { path: ownerProjectPath })
+      .then((settings) => {
+        if (!live) return
+        keepWorktreeSettings(ownerProjectPath, settings)
+        keepDefaultRepositories(ownerProjectPath, settings.repositories)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [startingTask, multiRepoWorktree, ownerProjectPath, defaultRepoSetting])
   // 首步若为智能体步骤，要求当前所选智能体支持工作流步骤执行。
   const firstOff =
     startingTask &&
@@ -729,7 +798,9 @@ function DraftComposer({
           holdsMessage &&
           !held &&
           attachments.length === 0 &&
-          !firstOff
+          !firstOff &&
+          !taskBranchHeld &&
+          !taskNoWorktreeRepos
       : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos)
   const parentConfig = useSessionView(parent?.id ?? '')?.config
   const cachedEntry = useAgentOptionsStore((s) =>
@@ -947,7 +1018,29 @@ function DraftComposer({
     if (!agentId || !taskPath) return
     displacedRef.current = null
     const taken = box.take()
-    const base = gitStatus ? currentBase(gitStatus) : null
+    const resolvedBaseStatus =
+      worktreeBaseRepo && sameRepoPath(worktreeBaseRepo, taskPath)
+        ? (gitStatus ?? worktreeBaseStatus)
+        : worktreeBaseStatus
+    const defaultTaskBase = multiRepoWorktree
+      ? resolveWorktreeBaseInfo({
+          repoPath: worktreeBaseRepo,
+          status: resolvedBaseStatus,
+          candidates: repoCandidates,
+        }).current
+      : gitStatus
+        ? currentBase(gitStatus)
+        : null
+    const worktree: TaskWorktreeChoice =
+      taskWorktreeEligible && taskWhere === 'worktree'
+        ? (worktreeRequest(
+            taskPath,
+            'worktree',
+            defaultTaskBase,
+            multiRepoWorktree ? selectedWorktreeRepos : undefined,
+            worktreeBaseRepo,
+          ) ?? { base: defaultTaskBase ?? 'HEAD' })
+        : false
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
     const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } =
       useWorkflowChoice.getState()
@@ -978,7 +1071,7 @@ function DraftComposer({
           ...(permissionMode ? { permissionMode } : {}),
           ...(maxRounds !== undefined ? { maxRounds } : {}),
           ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
-          ...(base ? { worktree: { base } } : {}),
+          worktree,
         },
         hostId,
       )
@@ -1185,13 +1278,13 @@ function DraftComposer({
             ? t('newSession.workflow.stepAgents')
             : startingTask && attachments.length > 0
               ? t('newSession.workflow.textOnly')
-              : !workflowMode && noWorktreeRepos
+              : (!workflowMode && noWorktreeRepos) || taskNoWorktreeRepos
                 ? t('worktree.selectAtLeastOneRepo')
-                : !workflowMode && branchHeld === 'invalid'
+                : (!workflowMode && branchHeld === 'invalid') || taskBranchHeld === 'invalid'
                   ? t('worktree.branchInvalid')
-                  : !workflowMode && branchHeld === 'failed'
+                  : (!workflowMode && branchHeld === 'failed') || taskBranchHeld === 'failed'
                     ? t('worktree.templateFailed', { message: templateError })
-                    : !workflowMode && branchHeld === 'reading'
+                    : (!workflowMode && branchHeld === 'reading') || taskBranchHeld === 'reading'
                       ? t('worktree.templateReading')
                       : (held?.message ?? null)
   const blockedEnter = useBlockedEnter({
@@ -1628,8 +1721,17 @@ function DraftComposer({
                     )}
                   </>
                 )}
-                {startingTask && gitStatus ? (
-                  <TaskWorktreeTag base={currentBase(gitStatus)} />
+                {startingTask && taskWorktreeEligible && workingPath ? (
+                  <WorktreeMenu
+                    projectPath={workingPath}
+                    status={gitStatus}
+                    where={taskWhere}
+                    onChangeWhere={handleChangeTaskWhere}
+                    ownerProjectPath={project?.path}
+                    multiRepo={multiRepoWorktree}
+                    plainRoot={plainProjectRoot}
+                    repoCandidates={repoCandidates}
+                  />
                 ) : worktreeEligible && workingPath ? (
                   <WorktreeMenu
                     projectPath={workingPath}
@@ -1694,8 +1796,14 @@ function DraftComposer({
             {shownError}
           </p>
         )}
-        {startingTask && gitStatus ? (
-          <TaskWorktreeNote base={currentBase(gitStatus)} />
+        {startingTask && taskWorktreeEligible && workingPath ? (
+          <WorktreeNote
+            projectPath={workingPath}
+            status={gitStatus}
+            where={taskWhere}
+            multiRepo={multiRepoWorktree}
+            selectedRepoCount={selectedWorktreeRepos.length}
+          />
         ) : (
           worktreeEligible &&
           workingPath && (

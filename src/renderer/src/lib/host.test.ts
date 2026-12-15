@@ -398,6 +398,22 @@ describe('project update and multi-folder host path qualification', () => {
         settings: { branchTemplate: 'kettu/{slug}', copy: [], setup: null, waitForSetup: true },
       }),
     ).toBe(HOST_A)
+
+    expect(
+      toHost(
+        'workflows.answerSuggestion',
+        {
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          worktree: { repositories: [onHost(HOST_A, '/srv/app/api')] },
+        },
+        0,
+      ),
+    ).toEqual({
+      id: 'wfs-aaaaaaaaaaaa',
+      answer: 'start',
+      worktree: { repositories: ['/srv/app/api'] },
+    })
   })
 
   it('qualifies Project.repositories, projects.rescan and git.repositories across hosts', () => {

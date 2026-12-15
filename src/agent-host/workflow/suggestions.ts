@@ -29,6 +29,7 @@ import {
   type TaskStart,
   type TaskStepModelPolicy,
   type TaskView,
+  type TaskWorktreeChoice,
   type Workflow,
   type WorkflowEntry,
   type WorkflowProblem,
@@ -61,6 +62,7 @@ type First = {
   stepModel?: TaskStepModelPolicy
   maxRounds?: number | null
   maxDurationMinutes?: number | null
+  worktree?: TaskWorktreeChoice
   language?: string
 }
 
@@ -880,7 +882,11 @@ export class WorkflowSuggestions {
    */
   async decline(id: string, device?: Device, another = false): Promise<WorkflowSuggestion> {
     const record = this.record(id)
-    if (record.purpose !== 'start' || record.answer.kind !== 'waiting') {
+    if (this.running.has(id)) throw new HostError('conflict', t('workflow.cardBusy'))
+    if (
+      record.purpose !== 'start' ||
+      (record.answer.kind !== 'waiting' && record.answer.kind !== 'failed')
+    ) {
       throw new HostError('conflict', t('workflow.cardAnswered'))
     }
     record.answer = { kind: 'declined' }
@@ -1197,6 +1203,7 @@ export class WorkflowSuggestions {
       ...(first.maxDurationMinutes !== undefined
         ? { maxDurationMinutes: first.maxDurationMinutes }
         : {}),
+      ...(first.worktree !== undefined ? { worktree: first.worktree } : {}),
       ...(first.language ? { language: first.language } : {}),
     }
     const from = { sessionId: record.sessionId }

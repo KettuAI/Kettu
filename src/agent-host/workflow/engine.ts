@@ -1407,7 +1407,12 @@ export class TaskEngine implements TaskSessionHooks {
     if (anyRemote) await this.refreshRemoteTargets(true)
     const explicitTitle = params.title?.trim()
     const worktrees = this.deps.worktrees
-    const hasWorktree = worktrees && (await this.deps.git.isRepo(projectPath))
+    const requestedWorktree = params.worktree
+    const hasWorktree =
+      worktrees !== null &&
+      requestedWorktree !== false &&
+      (Boolean(requestedWorktree?.repositories?.length) ||
+        (await this.deps.git.isRepo(projectPath)))
     const [title, worktree] = await Promise.all([
       explicitTitle ||
         (from
@@ -1419,8 +1424,13 @@ export class TaskEngine implements TaskSessionHooks {
         ? worktrees.create(
             projectPath,
             {
-              base: params.worktree?.base ?? 'HEAD',
-              ...(params.worktree?.branch ? { branch: params.worktree.branch } : {}),
+              base: (requestedWorktree && requestedWorktree.base) || 'HEAD',
+              ...(requestedWorktree && requestedWorktree.branch
+                ? { branch: requestedWorktree.branch }
+                : {}),
+              ...(requestedWorktree && requestedWorktree.repositories
+                ? { repositories: requestedWorktree.repositories }
+                : {}),
               text: params.text,
             },
             { agentId: effectiveAgentId, options: startOptions },

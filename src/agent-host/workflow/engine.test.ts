@@ -7614,4 +7614,87 @@ steps:
     expect(h.engine.get(task.id).status).toBe('done')
     h.engine.close()
   })
+
+  it('#6212: respects worktree: false and forwards selected repositories to worktrees.create', async () => {
+    const worktreeCalls: {
+      projectPath: string
+      request: { base: string; branch?: string; repositories?: string[]; text: string }
+    }[] = []
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      git: { isRepo: async () => true },
+      createWorktree: async (projectPath, request) => {
+        worktreeCalls.push({ projectPath, request })
+        return {
+          path: '/wt/main',
+          branch: request.branch ?? 'kettu/task',
+          base: request.base,
+          baseOid: 'c0ffee',
+        }
+      },
+    })
+
+    // 1. Explicit worktree: false skips worktree creation even inside a Git repository.
+    const localTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.reviewed!,
+      text: 'Run directly in project folder',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      worktree: false,
+    })
+    await h.settle()
+    expect(worktreeCalls).toHaveLength(0)
+    expect(h.store.get(localTask.id)?.lanes[0]?.worktree).toBeNull()
+    expect(localTask.branch).toBeNull()
+
+    // 2. Selected repositories are forwarded to worktrees.create.
+    const multiTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.reviewed!,
+      text: 'Run in selected repositories',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      worktree: { base: 'dev', repositories: ['/repo/app', '/repo/api'] },
+    })
+    await h.settle()
+    expect(worktreeCalls).toHaveLength(1)
+    expect(worktreeCalls[0]?.request).toMatchObject({
+      base: 'dev',
+      repositories: ['/repo/app', '/repo/api'],
+    })
+    expect(h.store.get(multiTask.id)?.lanes[0]?.worktree?.path).toBe('/wt/main')
+    h.engine.close()
+
+    // 3. Plain-folder multi-repo project (git.isRepo === false) still creates a worktree when repositories are passed.
+    const plainCalls: { repositories?: string[]; base: string }[] = []
+    const hPlain = await harness({
+      workflows: { reviewed: REVIEWED },
+      git: { isRepo: async () => false },
+      createWorktree: async (_projectPath, request) => {
+        plainCalls.push({ base: request.base, repositories: request.repositories })
+        return {
+          path: '/wt/plain',
+          branch: 'kettu/plain',
+          base: request.base,
+          baseOid: 'c0ffee',
+        }
+      },
+    })
+    const plainTask = await hPlain.engine.start({
+      projectPath: '/repo',
+      workflowId: hPlain.workflowIds.reviewed!,
+      text: 'Plain folder multi-repo task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      worktree: { repositories: ['/repo/sub'] },
+    })
+    await hPlain.settle()
+    expect(plainCalls).toEqual([{ base: 'HEAD', repositories: ['/repo/sub'] }])
+    expect(hPlain.store.get(plainTask.id)?.lanes[0]?.worktree?.path).toBe('/wt/plain')
+    hPlain.engine.close()
+  })
 })
