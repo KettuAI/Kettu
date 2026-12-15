@@ -328,6 +328,7 @@ import type {
   WorkflowSettings,
   WorkflowSettingsChange,
   WorkflowSuggestion,
+  StepInputAttachment,
   StepPick,
   TaskStart,
   TaskStepModelPolicy,
@@ -2827,6 +2828,42 @@ export interface HostContract {
     params: { taskId: string; roundId: string; outcome: string; note?: string }
     result: TaskView
   }
+  // Submits user input (text, choice, attachments) on an `input` step and immediately advances.
+  'tasks.triggerInput': {
+    params: {
+      taskId: string
+      stepId: string
+      roundId?: string
+      text?: string
+      choice?: string
+      outcome?: string
+      attachments?: StepInputAttachment[]
+    }
+    result: TaskView
+  }
+  // Explicitly completes an active `collab` (interactive) step and advances to the next step.
+  'tasks.completeStep': {
+    params: {
+      taskId: string
+      stepId: string
+      roundId?: string
+      outcome?: string
+      note?: string
+    }
+    result: TaskView
+  }
+  // Retriggers any step with new user instructions/attachments, stopping downstream work and re-running.
+  'tasks.retriggerStep': {
+    params: {
+      taskId: string
+      stepId: string
+      text?: string
+      choice?: string
+      outcome?: string
+      attachments?: StepInputAttachment[]
+    }
+    result: TaskView
+  }
   // Lets a step that waits for the user go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
   // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
@@ -4653,6 +4690,9 @@ export const HOST_METHODS = [
   'tasks.start',
   'tasks.review',
   'tasks.answer',
+  'tasks.triggerInput',
+  'tasks.completeStep',
+  'tasks.retriggerStep',
   'tasks.retry',
   'tasks.clearAsking',
   'tasks.reopenRound',

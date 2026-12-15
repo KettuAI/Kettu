@@ -180,19 +180,23 @@ import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/rep
 import {
   AUTO_MODEL_ID_CHARS,
   MAX_AUTO_MODEL_POOL,
+  MAX_STEP_INPUT_ATTACHMENTS,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   PICK_REASON_CHARS,
+  STEP_INPUT_CHOICE_CHARS,
   WORKFLOW_FILE_BYTES,
   WORKFLOW_ID_CHARS,
   TASK_NOTE_CHARS,
   TASK_TEXT_CHARS,
   TASK_TITLE_CHARS,
   isPace,
+  isStepInputAttachment,
   isStepPick,
   normalizeAutoModelPool,
   type AutoModelCandidate,
+  type StepInputAttachment,
   type StepPick,
   type TaskStepModelPolicy,
   type TaskWorktreeChoice,
@@ -990,6 +994,22 @@ function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined
   const value = o.stepModel
   if (value === undefined) return undefined
   const policy = fields(value)
+  if (policy.mode === 'follow') {
+    if (policy.pick === undefined || policy.pick === null) return { mode: 'follow' }
+    const pick = stepPickOf(policy.pick)
+    if (!pick) throw invalidParams('stepModel.pick must name an agent, model and effort')
+    if (pick.model !== null && pick.model.trim() === '') {
+      throw invalidParams('stepModel.pick.model must not be empty')
+    }
+    return {
+      mode: 'follow',
+      pick: {
+        ...pick,
+        model: pick.model !== null ? pick.model.trim() : null,
+        effort: pick.effort !== null ? pick.effort.trim() || null : null,
+      },
+    }
+  }
   if (policy.mode === 'auto') {
     const pool =
       policy.pool === undefined ? undefined : autoModelPoolOf(policy.pool, 'stepModel.pool')
@@ -1010,7 +1030,30 @@ function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined
       },
     }
   }
-  throw invalidParams('stepModel must be { mode: "auto", pool? } or { mode: "locked", pick }')
+  throw invalidParams(
+    'stepModel must be { mode: "follow", pick? }, { mode: "auto", pool? } or { mode: "locked", pick }',
+  )
+}
+
+function optionalStepInputAttachments(o: Fields): StepInputAttachment[] | undefined {
+  const value = o.attachments
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw invalidParams('attachments must be a list')
+  if (value.length > MAX_STEP_INPUT_ATTACHMENTS) {
+    throw invalidParams(`at most ${MAX_STEP_INPUT_ATTACHMENTS} attachments`)
+  }
+  return value.map((item) => {
+    if (!isStepInputAttachment(item)) {
+      throw invalidParams('each attachment must have kind ("image" or "file") and non-empty name')
+    }
+    return {
+      kind: item.kind,
+      name: item.name.trim(),
+      ...(item.path !== undefined ? { path: item.path } : {}),
+      ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
+      ...(item.dataUrl !== undefined ? { dataUrl: item.dataUrl } : {}),
+    }
+  })
 }
 
 function optionalCircuitCap(o: Fields, key: string, max: number): number | null | undefined {
@@ -1034,8 +1077,10 @@ function optionalPositiveCap(o: Fields, key: string, max: number): number | unde
 
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
-  const pace = o.pace === undefined ? 'balanced' : o.pace
-  if (!isPace(pace)) throw invalidParams('pace must be quick, balanced or thorough')
+  if (o.pace !== undefined && !isPace(o.pace)) {
+    throw invalidParams('pace must be quick, balanced or thorough')
+  }
+  const pace = o.pace
   const title = optionalString(o, 'title', TASK_TITLE_CHARS)
   const paceReason = optionalNote(o, 'paceReason', PICK_REASON_CHARS)
   const from = o.from === undefined ? undefined : { sessionId: sessionId(fields(o.from)) }
@@ -1055,7 +1100,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     workflowId: workflowId(o),
     text: string(o, 'text', TASK_TEXT_CHARS),
     ...(title === undefined ? {} : { title }),
-    pace,
+    ...(pace === undefined ? {} : { pace }),
     ...(paceReason === undefined ? {} : { paceReason }),
     agentId: agentId(o),
     ...(autoAgent === undefined ? {} : { autoAgent }),
@@ -1066,6 +1111,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(maxRounds === undefined ? {} : { maxRounds }),
     ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
+    ...(o.stepOverrides === undefined ? {} : { stepOverrides: stepPicks(o.stepOverrides) }),
     ...(o.worktree === undefined ? {} : { worktree: taskWorktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
     ...(language === undefined ? {} : { language }),
@@ -5388,6 +5434,51 @@ export function createValidators(platform: Platform): Validators {
         roundId: string(o, 'roundId', 64),
         outcome: string(o, 'outcome', 60),
         ...(note === undefined ? {} : { note }),
+      }
+    },
+    'tasks.triggerInput': (params) => {
+      const o = fields(params)
+      const roundId = optionalString(o, 'roundId', 64)
+      const text = optionalNote(o, 'text', TASK_TEXT_CHARS)
+      const choice = optionalString(o, 'choice', STEP_INPUT_CHOICE_CHARS)
+      const outcome = optionalString(o, 'outcome', 60)
+      const attachments = optionalStepInputAttachments(o)
+      return {
+        taskId: taskId(o),
+        stepId: stepId(o),
+        ...(roundId === undefined ? {} : { roundId }),
+        ...(text === undefined ? {} : { text }),
+        ...(choice === undefined ? {} : { choice }),
+        ...(outcome === undefined ? {} : { outcome }),
+        ...(attachments === undefined ? {} : { attachments }),
+      }
+    },
+    'tasks.completeStep': (params) => {
+      const o = fields(params)
+      const roundId = optionalString(o, 'roundId', 64)
+      const outcome = optionalString(o, 'outcome', 60)
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        stepId: stepId(o),
+        ...(roundId === undefined ? {} : { roundId }),
+        ...(outcome === undefined ? {} : { outcome }),
+        ...(note === undefined ? {} : { note }),
+      }
+    },
+    'tasks.retriggerStep': (params) => {
+      const o = fields(params)
+      const text = optionalNote(o, 'text', TASK_TEXT_CHARS)
+      const choice = optionalString(o, 'choice', STEP_INPUT_CHOICE_CHARS)
+      const outcome = optionalString(o, 'outcome', 60)
+      const attachments = optionalStepInputAttachments(o)
+      return {
+        taskId: taskId(o),
+        stepId: stepId(o),
+        ...(text === undefined ? {} : { text }),
+        ...(choice === undefined ? {} : { choice }),
+        ...(outcome === undefined ? {} : { outcome }),
+        ...(attachments === undefined ? {} : { attachments }),
       }
     },
     'tasks.retry': (params) => {

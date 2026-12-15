@@ -4126,8 +4126,11 @@ export class AgentHost {
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
+        updateTaskMeta: (sessionId, patch) => this.sessions.updateTaskMeta(sessionId, patch),
       },
-      titleTask: (sessionId, text, language) => this.sessions.titleTask(sessionId, text, language),
+      titleTask: (sessionId, text, language, preferred) =>
+        this.sessions.titleTask(sessionId, text, language, preferred),
+      titleStep: (params) => this.sessions.titleStep(params),
       worktrees: {
         create: (projectPath, request, first) =>
           first
@@ -10220,6 +10223,9 @@ export class AgentHost {
         this.tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>
         this.tasks.answer(taskId, roundId, outcome, note ?? null),
+      'tasks.triggerInput': ({ taskId, ...rest }) => this.tasks.triggerInput(taskId, rest),
+      'tasks.completeStep': ({ taskId, ...rest }) => this.tasks.completeStep(taskId, rest),
+      'tasks.retriggerStep': ({ taskId, ...rest }) => this.tasks.retriggerStep(taskId, rest),
       'tasks.retry': ({ taskId, stepId, note }) => this.tasks.retry(taskId, stepId, note ?? null),
       'tasks.clearAsking': ({ taskId, roundId }) => this.tasks.clearAsking(taskId, roundId),
       'tasks.reopenRound': ({ taskId, roundId, note }) =>

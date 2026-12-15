@@ -30,6 +30,8 @@ export function collectStepRoundSessions(
     hostId?: string | null
     hostName?: string | null
     projectPath?: string | null
+    generatedTitle?: string | null
+    titleLocked?: boolean
   }[],
 ): StepRoundSessionRef[] {
   const bySession = new Map<string, StepRoundSessionRef>()
@@ -43,6 +45,8 @@ export function collectStepRoundSessions(
       ...(round.hostId ? { hostId: round.hostId } : {}),
       ...(round.hostName ? { hostName: round.hostName } : {}),
       ...(round.projectPath !== undefined ? { projectPath: round.projectPath } : {}),
+      ...(round.generatedTitle !== undefined ? { generatedTitle: round.generatedTitle } : {}),
+      ...(round.titleLocked ? { titleLocked: true } : {}),
     }
     // Preserve first-seen chronological order while updating metadata if the same session was reused.
     bySession.set(round.sessionId, ref)

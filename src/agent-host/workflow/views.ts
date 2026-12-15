@@ -3,6 +3,9 @@
 import {
   isBackArrow,
   stepIndex,
+  stepModeOf,
+  stepPrefixOf,
+  workflowShortName,
   type ArrowView,
   type RoundState,
   type RoundView,
@@ -16,6 +19,7 @@ import {
 } from '@shared/workflow'
 import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
 import { collectStepRoundSessions } from '@shared/workflow-step-rows'
+import { currentLocale } from '../i18n'
 import { arrowKey, stepOf } from './graph'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
@@ -142,6 +146,7 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
 }
 
 export function summaryOf(task: TaskRecord): TaskSummary {
+  const locale = currentLocale()
   const steps: TaskStepSummary[] = task.workflow.steps.map((step) => {
     const rounds = task.rounds.filter((round) => round.stepId === step.id)
     const last = rounds.at(-1)
@@ -152,9 +157,13 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     const effectiveHostName = last?.hostName ?? latestWithSession?.hostName
     const effectiveProjectPath =
       last?.projectPath !== undefined ? last.projectPath : latestWithSession?.projectPath
+    const generatedTitle = last?.generatedTitle ?? latestWithSession?.generatedTitle ?? null
     return {
       id: step.id,
       name: step.name,
+      prefix: stepPrefixOf(task.workflow, step.id, locale),
+      mode: stepModeOf(step),
+      ...(generatedTitle ? { generatedTitle } : {}),
       state: stepState(task, step.id),
       rounds: rounds.length,
       agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
@@ -178,8 +187,10 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     id: task.id,
     projectPath: task.projectPath,
     title: task.title,
+    ...(task.titleManuallySet ? { titleManuallySet: true } : {}),
     workflowId: task.workflowId,
     workflowName: task.workflowName,
+    workflowShortName: workflowShortName(task.workflow, locale),
     status: task.status,
     end: task.end,
     steps,
@@ -237,6 +248,9 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     asking: round.asking,
     ...(round.awaitingUser ? { awaitingUser: true } : {}),
     ...(round.pausedByCircuitBreaker ? { pausedByCircuitBreaker: true } : {}),
+    ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
+    ...(round.generatedTitle !== undefined ? { generatedTitle: round.generatedTitle } : {}),
+    ...(round.titleLocked ? { titleLocked: true } : {}),
     merge: round.merge
       ? {
           branches: round.merge.lanes.map((id) => laneOf(task, id)?.worktree?.branch ?? id),
@@ -332,14 +346,16 @@ export function deliverablesOf(
 }
 
 export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): TaskView {
+  const pins = structuredClone(task.pins)
   return {
     ...summaryOf(task),
     text: task.text,
-    pace: task.pace,
-    paceReason: task.paceReason,
+    ...(task.pace !== undefined ? { pace: task.pace } : {}),
+    ...(task.paceReason !== undefined ? { paceReason: task.paceReason } : {}),
     workflow: structuredClone(task.workflow),
     workflowHash: task.workflowHash,
-    pins: structuredClone(task.pins),
+    pins,
+    stepOverrides: structuredClone(pins),
     notes: task.notes.map((note) => ({ ...note })),
     rounds: task.rounds.map((round) => roundView(task, round)),
     waiting: waitingView(task),

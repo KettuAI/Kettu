@@ -121,6 +121,23 @@ export interface RegenerateSessionTitleRequest {
   providerLaunch?: SessionProviderLaunchSpec
 }
 
+export interface StepTitleRequest {
+  /** The empty folder hidden sessions run in. */
+  dir: string
+  model: ModelPick
+  /** Immutable step prefix / name so the model does not repeat it in the dynamic suffix. */
+  stepName: string
+  /** Substantive output or report summary of the step round. */
+  summary: string
+  /** Target UI language as a validated BCP 47 tag. */
+  language?: string
+  /** Optional user-configured naming constraints appended to the prompt. */
+  constraints?: string
+  log(message: string): void
+  timeoutMs?: number
+  providerLaunch?: SessionProviderLaunchSpec
+}
+
 export type BranchSlugRequest = Omit<SessionTitleRequest, 'language' | 'constraints'>
 
 function primaryLanguageSubtag(language?: string): string {
@@ -437,6 +454,44 @@ export function regenerateSessionTitle(
     what: 'title',
     cut: TITLE_CONTEXT_CHARS,
     instruction: regenerateSessionTitleInstruction(request.language, request.constraints),
+  })
+}
+
+/**
+ * Builds an instruction for writing a concise dynamic step title (6-14 chars in CJK or 2-5 words
+ * in English) that summarizes what the workflow step actually worked on without repeating the
+ * immutable system step prefix/number.
+ */
+export function stepTitleInstruction(
+  stepName: string,
+  language?: string,
+  constraints?: string,
+): string {
+  const target = language ? targetLanguageLabel(language) : null
+  const extra = constraints ? normalizeSessionTitleConstraints(constraints) : ''
+  const langClause = target
+    ? `Write the title in ${target}. `
+    : 'Write the title in the same language as the summary. '
+  return (
+    `Write a very short dynamic title for what this workflow step ("${stepName}") worked on or ` +
+    `produced. ${langClause}` +
+    'Keep it ultra-concise (6 to 14 characters in Chinese/Japanese/Korean, or 2 to 5 words in ' +
+    'English). NEVER repeat the step number, brackets, or step name prefix — only describe the ' +
+    'concrete focus or outcome. ' +
+    (extra ? `Follow these additional naming rules: ${extra}. ` : '') +
+    'Answer with only a JSON object that maps each id to its title.'
+  )
+}
+
+/**
+ * Asks a lightweight model in a hidden session for a concise dynamic title suffix for a workflow
+ * step round, then removes the hidden session.
+ */
+export function writeStepTitle(runtime: HiddenRuntime, request: StepTitleRequest): Promise<string> {
+  return writeOneText(runtime, request, request.summary.trim(), {
+    name: 'the workflow step title',
+    what: 'step title',
+    instruction: stepTitleInstruction(request.stepName, request.language, request.constraints),
   })
 }
 

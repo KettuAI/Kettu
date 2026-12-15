@@ -229,6 +229,7 @@ async function harness(
     agents?: WorkflowAgent[]
     stored?: TaskRecord[]
     titleTask?: TaskEngineDeps['titleTask']
+    titleStep?: TaskEngineDeps['titleStep']
     createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
     removeWorktree?: NonNullable<TaskEngineDeps['worktrees']>['remove']
     storePut?: (task: TaskRecord, put: () => void) => Promise<void>
@@ -323,6 +324,7 @@ async function harness(
   } = { changed: [], removed: [], attention: [], ended: [], sessionBound: [] }
   const files = new Set(options.files ?? [])
   const logs: { level: 'info' | 'warn' | 'error'; message: string }[] = []
+  const metaUpdates: { sessionId: string; patch: Record<string, unknown> }[] = []
   let n = 0
   let ids = 0
   const git: TaskGit = {
@@ -384,6 +386,9 @@ async function harness(
       ...(options.usesStructuredReport
         ? { usesStructuredReport: options.usesStructuredReport }
         : {}),
+      updateTaskMeta: (sessionId, patch) => {
+        metaUpdates.push({ sessionId, patch: { ...patch } })
+      },
     },
     worktrees: {
       create:
@@ -397,6 +402,7 @@ async function harness(
       remove: options.removeWorktree ?? (async () => {}),
     },
     titleTask: options.titleTask ?? (async () => null),
+    ...(options.titleStep ? { titleStep: options.titleStep } : {}),
     git,
     documents: {
       written:
@@ -509,6 +515,7 @@ async function harness(
     uncommitted,
     documents,
     logs,
+    metaUpdates,
     events,
     start,
     sessionOf,
@@ -626,7 +633,7 @@ describe('the task engine', () => {
       next: { kind: 'pick', steps: ['front', 'back'] },
     })
     expect(report.facts?.agents.map((a) => a.id)).toEqual(['claude-code', 'codex'])
-    expect(report.facts?.task.pace).toBe('balanced')
+    expect(report.facts?.task.text).toBe('Add an export button')
 
     const bad = await h.engine.pick(session, [
       { step: 'front', agent: 'opencode', model: null, effort: null, reason: 'fast' },
@@ -7696,5 +7703,236 @@ steps:
     expect(plainCalls).toEqual([{ base: 'HEAD', repositories: ['/repo/sub'] }])
     expect(hPlain.store.get(plainTask.id)?.lanes[0]?.worktree?.path).toBe('/wt/plain')
     hPlain.engine.close()
+  })
+})
+
+describe('Workflow v2 (#6221): format: 2, 2-layer model policy, trigger RPCs & structured titles', () => {
+  const V2_FLOW = `format: 2
+name: Ship Feature
+short_name: Ship
+description: Gather brief, collaborate on spec, and build.
+steps:
+  - id: brief
+    name: Brief
+    prefix: "01 Brief"
+    mode: input
+    prompt: Share your target scope and references.
+    input:
+      placeholder: Enter requirements
+      allow_attachments: true
+      required: true
+      choices: [Desktop, Web]
+    next: design
+  - id: design
+    name: Design
+    mode: collab
+    prompt: Discuss design options with the user.
+    next: build
+  - id: build
+    name: Build
+    mode: auto
+    prompt: Implement and verify.
+    next: done
+`
+
+  it('executes format: 2 input -> collab -> auto via triggerInput, completeStep and retriggerStep without stalling in Auto mode', async () => {
+    const h = await harness({
+      workflows: { v2: V2_FLOW },
+      defaultStepAgent: () => ({ mode: 'auto' }),
+      titleStep: async ({ stepName }) => `Focus on ${stepName}`,
+    })
+
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.v2!,
+      text: 'Build workflow redesign',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      stepModel: { mode: 'auto' },
+    })
+    expect(task.pace).toBeUndefined()
+    expect(task.workflowShortName).toBe('Ship')
+    expect(task.rounds[0]).toMatchObject({ stepId: 'brief', state: 'person' })
+
+    // Required input step rejects empty triggerInput.
+    await expect(h.engine.triggerInput(task.id, { stepId: 'brief' })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+
+    // Submitting text + choice + attachment advances immediately into collab step without no_picker.
+    const afterInput = await h.engine.triggerInput(task.id, {
+      stepId: 'brief',
+      text: 'Support vertical layout',
+      choice: 'Desktop',
+      attachments: [{ kind: 'file', name: 'wireframe.png', path: '/repo/wireframe.png' }],
+    })
+    await h.settle()
+    expect(afterInput.rounds[0]).toMatchObject({
+      stepId: 'brief',
+      state: 'done',
+      outcome: 'Done',
+      userInput: {
+        text: 'Support vertical layout',
+        choice: 'Desktop',
+        attachments: [{ kind: 'file', name: 'wireframe.png', path: '/repo/wireframe.png' }],
+      },
+    })
+    expect(h.created).toHaveLength(1)
+    expect(h.created[0]!.prompt).toContain('Support vertical layout')
+    expect(h.created[0]!.prompt).toContain('Choice: Desktop')
+    expect(h.created[0]!.prompt).toContain('wireframe.png')
+    expect(h.created[0]!.task).toMatchObject({
+      taskId: task.id,
+      stepId: 'design',
+      stepIndex: 1,
+      stepPrefix: '02 Design',
+      workflowShortName: 'Ship',
+      stepMode: 'collab',
+    })
+
+    // Collab step waits gracefully on normal turn end, then advances deterministically via completeStep.
+    const designSession = h.sessionOf(task.id, 'design')
+    h.engine.turnEnded(designSession, {
+      byUser: false,
+      output: 'Drafted vertical canvas structure and node modes for review.',
+    })
+    await h.settle()
+    const duringCollab = h.engine.get(task.id)
+    expect(duringCollab.rounds.find((r) => r.stepId === 'design')?.state).toBe('working')
+    expect(duringCollab.rounds.find((r) => r.stepId === 'design')?.generatedTitle).toBe(
+      'Focus on Design',
+    )
+
+    await h.engine.completeStep(task.id, {
+      stepId: 'design',
+      note: 'Design confirmed by maintainer.',
+    })
+    await h.settle()
+    expect(h.cancelled).toContain(designSession)
+    expect(h.engine.get(task.id).rounds.find((r) => r.stepId === 'build')?.state).toBe('working')
+
+    // Finish build so task ends as done.
+    const buildSession = h.sessionOf(task.id, 'build')
+    await h.engine.report(buildSession, done)
+    await h.settle()
+    expect(h.engine.get(task.id).status).toBe('done')
+
+    // Retrigger completed build step on an ended task with new instructions + attachment.
+    const reopened = await h.engine.retriggerStep(task.id, {
+      stepId: 'build',
+      text: 'Also polish dark mode contrast',
+      attachments: [{ kind: 'file', name: 'tokens.css', path: '/repo/tokens.css' }],
+    })
+    await h.settle()
+    expect(reopened.status).toBe('running')
+    const latestBuild = h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'build')!
+    expect(latestBuild.n).toBe(2)
+    expect(latestBuild.state).toBe('working')
+    expect(latestBuild.userInput).toMatchObject({
+      text: 'Also polish dark mode contrast',
+      attachments: [{ kind: 'file', name: 'tokens.css', path: '/repo/tokens.css' }],
+    })
+    expect(
+      h.sent.some(
+        (s) => s.text.includes('Also polish dark mode contrast') && s.text.includes('tokens.css'),
+      ),
+    ).toBe(true)
+    h.engine.close()
+  })
+
+  it('supports 2-layer follow + stepOverrides policy, async direct task titling, and locked step suffix renames', async () => {
+    const TWO_AGENT_V2 = `format: 2
+name: Two Step
+short_name: Two
+steps:
+  - id: plan
+    name: Plan
+    mode: auto
+    prompt: Plan it.
+    next: code
+  - id: code
+    name: Code
+    mode: auto
+    prompt: Code it.
+    next: done
+`
+    let resolveTaskTitle!: (value: string | null) => void
+    const titlePromise = new Promise<string | null>((resolve) => {
+      resolveTaskTitle = resolve
+    })
+    const h = await harness({
+      workflows: { two: TWO_AGENT_V2 },
+      titleTask: async (sessionId) => {
+        expect(sessionId).toBeNull()
+        return await titlePromise
+      },
+      titleStep: async () => '[01 Plan] Draft API schema',
+    })
+
+    const started = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.two!,
+      text: 'Implement v2 workflow schema\nWith full backward compatibility',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      stepModel: { mode: 'follow' },
+      stepOverrides: {
+        code: { agentId: 'codex', model: 'gpt', effort: 'high' },
+      },
+    })
+    await h.settle()
+    // Placeholder title is immediate; step 1 follows tray pick; step 2 override is stored.
+    expect(started.title).toBe('Implement v2 workflow schema')
+    expect(started.stepOverrides?.code).toEqual({ agentId: 'codex', model: 'gpt', effort: 'high' })
+    expect(h.created[0]).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      title: null,
+      task: {
+        stepPrefix: '01 Plan',
+        workflowShortName: 'Two',
+        taskTitle: 'Implement v2 workflow schema',
+      },
+    })
+
+    // Resolving async task title updates the task and propagates taskTitle to step session metadata.
+    resolveTaskTitle('Workflow v2 Schema')
+    await h.settle()
+    expect(h.engine.get(started.id).title).toBe('Workflow v2 Schema')
+    expect(h.metaUpdates).toContainEqual({
+      sessionId: h.sessionOf(started.id, 'plan'),
+      patch: { taskTitle: 'Workflow v2 Schema' },
+    })
+
+    // Step report generates stripped dynamic suffix (removing echoed "[01 Plan]" prefix) and moves to overridden step 2.
+    const planSession = h.sessionOf(started.id, 'plan')
+    await h.engine.report(planSession, done)
+    await h.settle()
+    const afterPlan = h.engine.get(started.id)
+    expect(afterPlan.rounds[0]?.generatedTitle).toBe('Draft API schema')
+    expect(h.created[1]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt', effort: 'high' },
+      task: { stepPrefix: '02 Code', taskTitle: 'Workflow v2 Schema' },
+    })
+
+    // User renaming a step session locks its suffix while keeping immutable prefix intact.
+    const codeSession = h.sessionOf(started.id, 'code')
+    h.engine.stepRenamed(codeSession, 'Custom build suffix')
+    await h.settle()
+    h.engine.turnEnded(codeSession, {
+      byUser: false,
+      output: 'A very long output that must not overwrite the locked custom suffix title.',
+    })
+    await h.settle()
+    const codeRound = h.engine.get(started.id).rounds.find((r) => r.stepId === 'code')!
+    expect(codeRound.generatedTitle).toBe('Custom build suffix')
+    expect(codeRound.titleLocked).toBe(true)
+
+    // Manually renaming the task locks titleManuallySet.
+    const renamed = await h.engine.update(started.id, { title: 'Maintainer Custom Title' })
+    expect(renamed.title).toBe('Maintainer Custom Title')
+    expect(renamed.titleManuallySet).toBe(true)
+    h.engine.close()
   })
 })
