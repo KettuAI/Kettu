@@ -13,7 +13,10 @@ import {
 import { compareVersions } from './update-state'
 
 const UPDATER_CACHE_DIR_NAME = 'kettu-updater'
-// 匹配类似 Kettu-0.1.49-x64-setup.exe / Kettu-0.1.49-arm64-mac.zip / Kettu-0.1.49-arm64.dmg 中的版本号。
+// Matches versioned desktop installer filenames such as Kettu-0.1.49-x64-setup.exe,
+// Kettu-0.1.49-beta.1-x64-setup.exe, Kettu-0.1.49-arm64-mac.zip, and Kettu-0.1.49-arm64.dmg.
+const VERSION_BEFORE_ARTIFACT_SUFFIX =
+  /Kettu-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)*?)-(?:x64|arm64|ia32|universal|amd64|setup|mac)(?=[-.]|$)/
 const VERSION_IN_FILENAME = /Kettu-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-/
 
 /** 返回当前平台下 electron-updater 使用的缓存目录。 */
@@ -32,7 +35,24 @@ export function updaterCacheDir(
 }
 
 function versionFromFilename(name: string): string | null {
-  return VERSION_IN_FILENAME.exec(name)?.[1] ?? null
+  return (
+    VERSION_BEFORE_ARTIFACT_SUFFIX.exec(name)?.[1] ?? VERSION_IN_FILENAME.exec(name)?.[1] ?? null
+  )
+}
+
+/**
+ * Reads the version recorded in `<cacheDir>/pending/update-info.json`, or returns null when no
+ * pending update metadata exists or cannot be parsed.
+ */
+export async function readPendingUpdateVersion(cacheDir: string): Promise<string | null> {
+  try {
+    const raw = await readFile(join(cacheDir, 'pending', 'update-info.json'), 'utf8')
+    const info = JSON.parse(raw) as { fileName?: unknown }
+    const fileName = typeof info.fileName === 'string' ? info.fileName : null
+    return fileName ? versionFromFilename(fileName) : null
+  } catch {
+    return null
+  }
 }
 
 /**

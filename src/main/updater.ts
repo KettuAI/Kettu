@@ -52,6 +52,11 @@ import {
 import type { SettingsSection } from './settings-schema'
 import { readBody } from './read-body'
 import { cleanupStaleUpdateCache, updaterCacheDir } from './update-cache'
+import {
+  clearUpdateHandoff,
+  isSafeWindowsExecutableName,
+  writeUpdateHandoffSync,
+} from './update-handoff'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
 import { guardUpdaterHttpExecutor } from './update-http'
 import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
@@ -349,6 +354,10 @@ export interface UpdaterDeps {
   releaseNotesCachePath?: string
   /** Directory for cached release highlight screenshots; defaults beside the notes cache. */
   releaseNotesHighlightCacheDir?: string
+  /** Optional override for userData path (tests). */
+  userDataDir?: string
+  /** Optional gate awaited before deleting stale pending update cache on startup. */
+  beforeCacheCleanup?: () => Promise<void>
   /** Test seam for wall-clock time; defaults to `Date.now`. */
   now?: () => number
   /** Test seam for host platform; defaults to `process.platform`. */
@@ -509,12 +518,16 @@ export class Updater {
     if (this.started || this.status.state.kind === 'off') return
     this.started = true
     log.info(`Updates in ${this.mode} mode`)
-    void cleanupStaleUpdateCache({
-      platform: this.platform,
-      currentVersion: this.status.current,
-      dmgFolder: join(app.getPath('userData'), 'updates'),
-      log,
-    })
+    void Promise.resolve(this.deps.beforeCacheCleanup?.())
+      .catch(() => undefined)
+      .then(() =>
+        cleanupStaleUpdateCache({
+          platform: this.platform,
+          currentVersion: this.status.current,
+          dmgFolder: join(this.userDataDir(), 'updates'),
+          log,
+        }),
+      )
     if (this.afterMove) void this.continueAfterMove()
     setTimeout(() => {
       void this.automaticCheck()
@@ -869,6 +882,17 @@ export class Updater {
         if (result.kind === 'launched') {
           if (updater) updater.autoInstallOnAppQuit = false
           this.alreadyLaunchedInstaller = true
+          if (version) {
+            // Write synchronously alongside markCleanExit so an immediate NSIS kill cannot race it.
+            writeUpdateHandoffSync(this.userDataDir(), {
+              fromVersion: app.getVersion(),
+              toVersion: version,
+              startedAt: this.now(),
+              installerPid: result.pid ?? null,
+              installerName: this.windowsInstallerName(installerPath),
+              relaunchAfterInstall: true,
+            })
+          }
           // Clear the running marker before awaiting remote flush or host shutdown, since the
           // spawned NSIS installer can terminate this process at any moment.
           info.onInstallerLaunched?.()
@@ -1918,10 +1942,28 @@ export class Updater {
       await this.squirrelPreparing
     }
     await this.flush()
+    const targetVersion = this.targetVersion()
+    let wroteWindowsHandoff = false
+    if (this.platform === 'win32' && targetVersion) {
+      const nsis = updater as AppUpdater & NsisUpdaterInternals
+      const installerPath = nsis.installerPath ?? nsis.downloadedUpdateHelper?.file ?? null
+      writeUpdateHandoffSync(this.userDataDir(), {
+        fromVersion: app.getVersion(),
+        toVersion: targetVersion,
+        startedAt: this.now(),
+        installerPid: null,
+        installerName: this.windowsInstallerName(installerPath),
+        relaunchAfterInstall: true,
+      })
+      wroteWindowsHandoff = true
+    }
     try {
       // Silent, and start the new version afterwards.
       updater.quitAndInstall(true, true)
     } catch (error) {
+      if (wroteWindowsHandoff) {
+        await clearUpdateHandoff(this.userDataDir())
+      }
       this.restartingPhase = false
       this.outcome = {
         kind: 'failed',
@@ -1935,6 +1977,42 @@ export class Updater {
       await this.deps.clearUpdateResume?.()
       throw error
     }
+  }
+
+  /**
+   * Records a Windows NSIS update handoff marker right before a normal clean quit when
+   * `electron-updater` is configured to launch the downloaded installer on `app.quit()`.
+   */
+  recordPendingQuitInstall(): void {
+    if (
+      this.platform !== 'win32' ||
+      this.shuttingDown ||
+      this.alreadyLaunchedInstaller ||
+      this.status.state.kind !== 'ready' ||
+      this.loadedUpdater?.autoInstallOnAppQuit !== true
+    ) {
+      return
+    }
+    const nsis = this.loadedUpdater as AppUpdater & NsisUpdaterInternals
+    const installerPath = nsis.installerPath ?? nsis.downloadedUpdateHelper?.file ?? null
+    writeUpdateHandoffSync(this.userDataDir(), {
+      fromVersion: app.getVersion(),
+      toVersion: this.status.state.version,
+      startedAt: this.now(),
+      installerPid: null,
+      installerName: this.windowsInstallerName(installerPath),
+      relaunchAfterInstall: false,
+    })
+  }
+
+  private userDataDir(): string {
+    return this.deps.userDataDir ?? app.getPath('userData')
+  }
+
+  private windowsInstallerName(installerPath: string | null): string | null {
+    if (!installerPath) return null
+    const base = installerPath.split(/[\\/]/).pop() ?? ''
+    return isSafeWindowsExecutableName(base) ? base : null
   }
 
   /** Follows Squirrel.Mac preparing the update just downloaded, which electron-updater asked for. */

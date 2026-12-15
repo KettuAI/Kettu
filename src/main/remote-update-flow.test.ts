@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
@@ -6,6 +9,7 @@ import type { RemoteStatus } from '@shared/remote/status'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import type { UpdateStatus } from '@shared/updates'
 import type { AppStateStore } from './app-state'
+import { readUpdateHandoff } from './update-handoff'
 import type { WindowsInstallOptions, WindowsInstallResult } from './windows-installer'
 
 class FakeCancellationToken extends EventEmitter {
@@ -247,6 +251,8 @@ interface HarnessOptions {
   confirmQuitWhileRunning?: boolean
   waitableSessions?: () => Promise<number | null>
   busyTerminals?: () => Promise<number | null>
+  userDataDir?: string
+  now?: () => number
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -305,6 +311,8 @@ function createHarness(options: HarnessOptions = {}) {
       refs.quit!.cancelPendingUpdate(requestId, code),
     flushRemoteEvents,
     runWindowsInstaller: options.runWindowsInstaller,
+    userDataDir: options.userDataDir,
+    now: options.now,
     changed: (status) => {
       refs.admin?.updatesChanged(status)
     },
@@ -1449,6 +1457,83 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('writes update-handoff.json on Windows installer launch and pending autoInstallOnAppQuit, but not on UAC cancel (#6239)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-remote-update-handoff-'))
+    const fixedNow = 1_800_000_000_000
+    try {
+      // 1. UAC cancellation must NOT write a handoff marker.
+      const cancelledH = createHarness({
+        platform: 'win32',
+        confirmQuitWhileRunning: false,
+        userDataDir: dir,
+        now: () => fixedNow,
+        runWindowsInstaller: async () => ({
+          kind: 'cancelled',
+          code: 'host_confirmation_cancelled',
+          exitCode: 1223,
+          message: 'cancelled',
+        }),
+      })
+      await makeUpdateReady(cancelledH.updater)
+      mockState.autoUpdater!.installerPath =
+        'C:\\Users\\me\\AppData\\Local\\kettu-updater\\pending\\Kettu-0.1.29-x64-setup.exe'
+      await cancelledH.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      expect(await readUpdateHandoff(dir)).toBeNull()
+
+      // 2. Successful direct Windows installer launch records PID, installerName, and target version.
+      const launchedH = createHarness({
+        platform: 'win32',
+        confirmQuitWhileRunning: false,
+        userDataDir: dir,
+        now: () => fixedNow,
+        runWindowsInstaller: async () => ({ kind: 'launched', elevated: false, pid: 4242 }),
+      })
+      await makeUpdateReady(launchedH.updater)
+      mockState.autoUpdater!.installerPath =
+        'C:\\Users\\me\\AppData\\Local\\kettu-updater\\pending\\Kettu-0.1.29-x64-setup.exe'
+      await launchedH.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+
+      expect(await readUpdateHandoff(dir)).toEqual({
+        fromVersion: '0.1.28',
+        toVersion: '0.1.29',
+        startedAt: fixedNow,
+        installerPid: 4242,
+        installerName: 'Kettu-0.1.29-x64-setup.exe',
+        relaunchAfterInstall: true,
+      })
+
+      // 3. Normal quit with autoInstallOnAppQuit enabled records handoff without force-run.
+      const quitDir = await mkdtemp(join(tmpdir(), 'kettu-quit-handoff-'))
+      try {
+        const quitH = createHarness({
+          platform: 'win32',
+          confirmQuitWhileRunning: false,
+          userDataDir: quitDir,
+          now: () => fixedNow + 1000,
+        })
+        await makeUpdateReady(quitH.updater)
+        mockState.autoUpdater!.autoInstallOnAppQuit = true
+        mockState.autoUpdater!.installerPath =
+          'C:\\Users\\me\\AppData\\Local\\kettu-updater\\pending\\Kettu-0.1.29-x64-setup.exe'
+        quitH.updater.recordPendingQuitInstall()
+        expect(await readUpdateHandoff(quitDir)).toEqual({
+          fromVersion: '0.1.28',
+          toVersion: '0.1.29',
+          startedAt: fixedNow + 1000,
+          installerPid: null,
+          installerName: 'Kettu-0.1.29-x64-setup.exe',
+          relaunchAfterInstall: false,
+        })
+      } finally {
+        await rm(quitDir, { recursive: true, force: true })
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })
