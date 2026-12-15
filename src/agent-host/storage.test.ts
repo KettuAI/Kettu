@@ -726,6 +726,26 @@ describe('the host files', () => {
     })
   })
 
+  it('heals persisted workflow step sessions whose origin drifted to user (#6237)', () => {
+    const taskRef = {
+      taskId: 't-step3',
+      taskTitle: 'Ship release',
+      stepId: 'verify',
+      roundId: 'r-3',
+      round: 3,
+    }
+    expect(
+      parseSessionsFile({
+        sessions: [
+          { ...session, origin: 'user', task: taskRef, pinnedAt: 10, pinScope: 'project' },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, origin: 'task', task: taskRef, pinnedAt: 10 }],
+    })
+  })
+
   it('keeps the agents that had a session before its current one', () => {
     const switched: SessionRecord = {
       ...session,

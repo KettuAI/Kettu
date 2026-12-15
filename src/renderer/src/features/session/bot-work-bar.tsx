@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { CopyWorkSessionDialog } from '@renderer/features/bots/copy-work-session-dialog'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { revealBotRequest } from '@renderer/features/bots/reveal-request'
 import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -55,6 +56,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     palette: 'fox',
   }
   const running = isWorkingSessionStatus(summary.status)
+  const awaitingPermission = summary.status === 'awaiting_permission'
   const projectName = summary.scratch ? null : basename(summary.projectPath)
   const executionLevel = botWorkExecutionLevel(summary.agentId, request, session?.config)
 
@@ -86,6 +88,23 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     }
   }
 
+  const reviewApproval = () => {
+    if (!botId) return
+    const latestRequest = findBotWorkRequest(useBotsStore.getState().requestsById, summary)
+    const targetSessionId =
+      latestRequest?.escalatedSessionId ??
+      (knownBot
+        ? latestRequest
+          ? botRequestChatSession(knownBot, latestRequest)
+          : knownBot.mainSessionId
+        : null)
+    const entryId = latestRequest?.escalatedEntryId ?? null
+    if (targetSessionId && latestRequest && !entryId) {
+      void revealBotRequest(targetSessionId, latestRequest)
+    }
+    openBotChat(botId, targetSessionId, entryId)
+  }
+
   const tellBot = () => {
     if (!botId) return
     // The chat that handed this work out hears about it; the main chat when that one is gone.
@@ -115,6 +134,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       <div
         className="ks-bar rounded-[11px] border border-(--border-subtle) shadow-none"
         data-running={running ? '' : undefined}
+        data-awaiting-permission={awaitingPermission ? '' : undefined}
       >
         <BotAvatar
           avatar={avatar}
@@ -123,10 +143,13 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           size={20}
           className="shrink-0 rounded-[5px]"
         />
+        {awaitingPermission && <span className="ks-status__attn" aria-hidden />}
         <p className="min-w-0 flex-1 truncate" title={t('work.barWatchOnlyHint', { bot: botName })}>
           <Trans
             t={t}
-            i18nKey={running ? 'work.barRunning' : 'work.barRan'}
+            i18nKey={
+              awaitingPermission ? 'work.barWaiting' : running ? 'work.barRunning' : 'work.barRan'
+            }
             values={{ bot: botName }}
             components={{
               b: <b />,
@@ -157,6 +180,11 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
               {t('work.barWatchOnlyHint', { bot: botName })}
             </TooltipContent>
           </Tooltip>
+        )}
+        {awaitingPermission && botId && (
+          <Button variant="default" className="ks-btn ks-btn--primary" onClick={reviewApproval}>
+            {t('work.goToApproval')}
+          </Button>
         )}
         {running && (
           <Button

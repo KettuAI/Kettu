@@ -1106,7 +1106,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  function createManagerHarness() {
+  function createManagerHarness(bridgeOverrides: Partial<BotSessionBridge> = {}) {
     let seq = 1
     let clock = 1_765_000_000_000
     const sent: Array<{ sessionId: string; text: string; kettu?: true }> = []
@@ -1214,6 +1214,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
           return { optionId: 'answer', kind: 'allow_once' }
         },
       ),
+      ...bridgeOverrides,
     }
 
     const manager = new BotManager({
@@ -1839,6 +1840,188 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     expect(removed).toEqual(['req-k2'])
     expect(reqMap.has('req-k2')).toBe(false)
     expect(reqMap.get('req-k1')?.supersededBy).toBeUndefined()
+  })
+
+  it('escalates cross-Bot handoff bot_work permissions immediately, propagates needsYouCount without double-counting, and clears on resolution (#6234)', async () => {
+    const waitingSessions = new Set<string>()
+    const directlyWaitingChats = new Set<string>()
+    const h = createManagerHarness({
+      isSessionWaiting: (sessionId) => waitingSessions.has(sessionId),
+      isChatDirectlyWaiting: (sessionId) => directlyWaitingChats.has(sessionId),
+    })
+    await h.manager.load()
+
+    const pm = await h.manager.create({
+      name: 'PM',
+      handle: 'pm',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const review = await h.manager.create({
+      name: 'Review',
+      handle: 'review',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { sessionId: pmMainId } = await h.manager.sendMain({ botId: pm.id, text: 'Kick off' })
+
+    // PM hands off work to @review (agent-to-Bot handoff runs as isolated bot_work, not in @review's main chat).
+    const started = await h.manager.handoff({
+      botId: review.id,
+      sessionId: pmMainId,
+      title: 'Audit PR #6234',
+      text: 'Inspect PR and run checks',
+    })
+    const workSessionId = started.botSessionId!
+    const requestId = started.requestId!
+    const sentBefore = h.sent.length
+
+    // Work session pauses on a tool permission: cross-Bot handoff must escalate immediately
+    // instead of stalling in 'handling' with needsYouCount=0.
+    waitingSessions.add(workSessionId)
+    await h.manager.onWorkPermissionRequested(
+      makePermissionSnapshot({
+        workSessionId,
+        botId: review.id,
+        botRequestId: requestId,
+        requestId: 'perm-handoff-1',
+        toolTitle: 'Run verification script',
+        reason: 'above_grant',
+        requiresUser: true,
+      }),
+    )
+
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.addedCards).toHaveLength(1)
+    const card = h.addedCards[0]!
+    // Simulate SessionManager marking the escalated main chat as waiting due to live.workRequests.
+    waitingSessions.add(card.mainSessionId)
+
+    const waitingReq = (await h.manager.workOf(review.id)).find((r) => r.id === requestId)!
+    expect(waitingReq.status).toBe('waiting_user')
+    expect(waitingReq.escalatedSessionId).toBe(card.mainSessionId)
+    expect(waitingReq.escalatedEntryId).toBe(card.entryId)
+
+    const reviewWaiting = await h.manager.get(review.id)
+    expect(reviewWaiting.status).toBe('needs_you')
+    expect(reviewWaiting.needsYouCount).toBe(1)
+
+    // If the main chat ALSO has its own direct permission card, needsYouCount reflects both.
+    directlyWaitingChats.add(card.mainSessionId)
+    expect((await h.manager.get(review.id)).needsYouCount).toBe(2)
+    directlyWaitingChats.delete(card.mainSessionId)
+
+    // Approving the escalated card forwards the answer, settles the card, resumes running, and clears needsYouCount.
+    waitingSessions.delete(workSessionId)
+    waitingSessions.delete(card.mainSessionId)
+    await h.manager.answerEscalatedWorkRequest(card.mainSessionId, 'perm-handoff-1', {
+      optionId: 'allow-once',
+    })
+    expect(h.forwardedAnswers).toContainEqual({
+      sessionId: workSessionId,
+      requestId: 'perm-handoff-1',
+      answer: { optionId: 'allow-once' },
+    })
+    expect(h.settledCards).toHaveLength(1)
+
+    const resumedReq = (await h.manager.workOf(review.id)).find((r) => r.id === requestId)!
+    expect(resumedReq.status).toBe('running')
+    expect(resumedReq.escalatedSessionId).toBeNull()
+    expect(resumedReq.escalatedEntryId).toBeNull()
+    expect(resumedReq.waitingTitle).toBeNull()
+
+    const reviewAfter = await h.manager.get(review.id)
+    expect(reviewAfter.needsYouCount).toBe(0)
+    expect(reviewAfter.status).toBe('running')
+  })
+
+  it('recovers untracked awaiting_permission handoff work sessions during reconciliation (#6234)', async () => {
+    const waitingSessions = new Set<string>()
+    const pendingBySession = new Map<string, BotWorkPermissionSnapshot[]>()
+    const h = createManagerHarness({
+      isSessionWaiting: (sessionId) => waitingSessions.has(sessionId),
+      isChatDirectlyWaiting: () => false,
+      pendingWorkPermissions: (sessionId) => pendingBySession.get(sessionId) ?? [],
+      workState: (sessionId) =>
+        waitingSessions.has(sessionId)
+          ? {
+              status: 'awaiting_permission',
+              permissionCount: pendingBySession.get(sessionId)?.length ?? 1,
+              error: null,
+              branch: null,
+              archivedAt: null,
+              workPending: false,
+              lastTurnEndedAt: null,
+              lastTurnReason: null,
+              interrupted: null,
+            }
+          : {
+              status: 'running',
+              permissionCount: 0,
+              error: null,
+              branch: null,
+              archivedAt: null,
+              workPending: false,
+              lastTurnEndedAt: null,
+              lastTurnReason: null,
+              interrupted: null,
+            },
+    })
+    await h.manager.load()
+
+    const pm = await h.manager.create({
+      name: 'PM',
+      handle: 'pm',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const review = await h.manager.create({
+      name: 'Review',
+      handle: 'review',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { sessionId: pmMainId } = await h.manager.sendMain({ botId: pm.id, text: 'Start' })
+    const started = await h.manager.handoff({
+      botId: review.id,
+      sessionId: pmMainId,
+      title: 'Check build',
+      text: 'Verify logs',
+    })
+    const workSessionId = started.botSessionId!
+    const requestId = started.requestId!
+
+    // Simulate a missed permission event: the work session is awaiting_permission on disk/live
+    // while BotManager has not tracked it yet. Calling get() triggers reconciliation.
+    waitingSessions.add(workSessionId)
+    pendingBySession.set(workSessionId, [
+      makePermissionSnapshot({
+        workSessionId,
+        botId: review.id,
+        botRequestId: requestId,
+        requestId: 'perm-reconcile-1',
+        toolTitle: 'Read build artifact',
+        reason: 'outside_scope',
+        requiresUser: true,
+      }),
+    ])
+
+    const view = await h.manager.get(review.id)
+    expect(view.status).toBe('needs_you')
+    expect(view.needsYouCount).toBe(1)
+    expect(h.addedCards).toHaveLength(1)
+
+    const waitingReq = (await h.manager.workOf(review.id)).find((r) => r.id === requestId)!
+    expect(waitingReq.status).toBe('waiting_user')
+    expect(waitingReq.escalatedEntryId).toBe(h.addedCards[0]!.entryId)
+
+    // Resolving the recovered permission clears needsYouCount back to 0.
+    waitingSessions.delete(workSessionId)
+    pendingBySession.delete(workSessionId)
+    await h.manager.answerEscalatedWorkRequest(h.addedCards[0]!.mainSessionId, 'perm-reconcile-1', {
+      optionId: 'allow-once',
+    })
+    expect((await h.manager.get(review.id)).needsYouCount).toBe(0)
   })
 })
 
