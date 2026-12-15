@@ -3,7 +3,7 @@
 // accounts that count as the owner, then what happens to a message: its chat, the agent a new chat
 // starts on, the groups taken and how replies go back.
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -39,6 +39,7 @@ import {
 } from '@shared/plugins'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -427,6 +428,20 @@ function ChannelPicker({
       void bindChannel(bot.id, channel.channelKey, { enabled: true }).catch(warn)
     }
   }
+  const menuRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const list = menuRef.current
+    if (!open || !list || !supportsFineHover()) return
+    return attachGlideFill(list, {
+      resolve: (target) => {
+        const row = target.closest('.kbc-mi')
+        if (row && list.contains(row)) return row.matches(':disabled') ? null : row
+        if (target.closest('.kbc-pop__h, .kbc-pop__note')) return null
+        return undefined
+      },
+      followFocus: true,
+    })
+  }, [open])
 
   const item = (
     key: string,
@@ -465,7 +480,12 @@ function ChannelPicker({
           {t('channel.add')}
         </button>
         <Popover open={open} onClose={() => setOpen(false)} className="ui-as-menu kbc-pop">
-          <div role="menu" aria-label={t('channel.pickTitle')}>
+          <div
+            ref={menuRef}
+            role="menu"
+            className="kbc-pop__menu"
+            aria-label={t('channel.pickTitle')}
+          >
             <div className="kbc-pop__h">
               {t('channel.pickTitle')}
               <span>{t('channel.pickHint')}</span>

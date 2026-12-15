@@ -6,6 +6,7 @@ import { openProjectRepoInGitPane } from '@renderer/features/git/pane/open-pane'
 import { RepoRow } from '@renderer/features/git/pane/repo-row'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useGitStore } from '@renderer/stores/git'
@@ -21,6 +22,20 @@ import {
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
 import { sessionFolder } from '@renderer/lib/session-folder'
+
+const REPO_CARD_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest('[data-repo-row]')
+    if (row) return row.matches('[aria-disabled="true"]') ? null : row
+    return undefined
+  },
+  followFocus: true,
+}
+
+function attachRepoCardGlide(el: HTMLDivElement | null): (() => void) | void {
+  if (!el || !supportsFineHover()) return
+  return attachGlideFill(el, REPO_CARD_GLIDE)
+}
 
 /**
  * Compact multi-repository summary displayed in the sidebar project row end slot:
@@ -157,7 +172,10 @@ export function ProjectReposCard({
         </div>
       </div>
 
-      <div className="max-h-74 overflow-y-auto overscroll-contain">
+      <div
+        ref={attachRepoCardGlide}
+        className="relative isolate max-h-74 overflow-x-hidden overflow-y-auto overscroll-contain [--glide-fill-bg:var(--bg-selected)]"
+      >
         {hasAddedGroup ? (
           <>
             {inProject.length > 0 && (

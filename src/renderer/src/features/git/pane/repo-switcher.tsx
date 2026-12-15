@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -16,6 +16,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -37,6 +38,18 @@ import {
 } from '@renderer/stores/project-repos'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 import { RepoRow } from './repo-row'
+
+const REPO_SWITCHER_GLIDE: GlideFillOptions = {
+  resolve: (target) => {
+    const row = target.closest('[data-repo-row], [data-add-worktree-repo]')
+    if (row) {
+      return row.matches(':disabled, [aria-disabled="true"]') ? null : row
+    }
+    return undefined
+  },
+  rest: () => null,
+  followFocus: true,
+}
 
 /** Minimum repository count at which a non-discoverable switcher reveals its live filter input. */
 export const REPO_SEARCH_THRESHOLD = 8
@@ -97,6 +110,14 @@ export function RepoSwitcher({
   })
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const attachListRef = useCallback((el: HTMLDivElement | null) => {
+    listRef.current = el
+    if (!el || !supportsFineHover()) return
+    return attachGlideFill(el, {
+      ...REPO_SWITCHER_GLIDE,
+      rest: () => el.querySelector('[data-repo-row][data-highlighted]'),
+    })
+  }, [])
   const listId = useId()
   const loading = useGitStore((s) => !!s.repositoriesLoading[projectPath])
   const deepScanProgress = useGitStore((s) => s.deepScan[projectPath] ?? null)
@@ -429,13 +450,13 @@ export function RepoSwitcher({
             </div>
           )}
           <div
-            ref={listRef}
+            ref={attachListRef}
             id={listId}
             role="listbox"
             tabIndex={showSearch ? -1 : 0}
             aria-label={t('repos.listLabel')}
             aria-activedescendant={activeIndex >= 0 ? `${listId}-opt-${activeIndex}` : undefined}
-            className="max-h-74 overflow-y-auto overscroll-contain outline-none"
+            className="relative isolate max-h-74 overflow-x-hidden overflow-y-auto overscroll-contain outline-none [--glide-fill-bg:var(--bg-selected)]"
           >
             {grouped.matchedCount === 0 && filteredAddable.length === 0 ? (
               <div

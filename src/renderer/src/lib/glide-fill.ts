@@ -20,6 +20,10 @@ const WATCH: MutationObserverInit = {
   attributeFilter: [
     'aria-current',
     'aria-checked',
+    'aria-expanded',
+    'aria-selected',
+    'data-active',
+    'data-highlighted',
     'data-popup-open',
     'data-multi-selected',
     'disabled',

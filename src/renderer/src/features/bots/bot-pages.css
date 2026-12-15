@@ -380,6 +380,9 @@
   color: var(--shell-faint);
 }
 .kbg-pop__list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -1429,6 +1432,11 @@
 .kbc-pop.ui-as-popover {
   width: 380px;
   padding: 6px;
+}
+.kbc-pop__menu {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-selected);
 }
 .kbc-pop__h {
   display: flex;

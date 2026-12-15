@@ -1,6 +1,6 @@
 // The `/` menu as drawn: the blocks the typed words match, under the caret or above it.
 
-import { useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { setSlash, slashState, subscribeSlash, type BlockCommand } from './slash'
@@ -17,9 +17,35 @@ export function SlashMenu({ label }: { label: (command: BlockCommand) => string 
   const state = useSyncExternalStore(subscribeSlash, slashState)
   const view = useDocView()
   const list = useRef<HTMLDivElement>(null)
+  const glide = useRef<HTMLSpanElement>(null)
+  const shownRef = useRef(false)
   useEffect(() => {
     list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' })
   }, [state?.active])
+  useLayoutEffect(() => {
+    const box = list.current
+    const fill = glide.current
+    if (!state?.rect || !box || !fill) {
+      shownRef.current = false
+      return
+    }
+    const target = box.querySelector<HTMLElement>('[data-active]')
+    if (!target) {
+      fill.style.opacity = '0'
+      shownRef.current = false
+      return
+    }
+    const base = box.getBoundingClientRect()
+    const rect = target.getBoundingClientRect()
+    const x = rect.left - base.left - box.clientLeft + box.scrollLeft
+    const y = rect.top - base.top - box.clientTop + box.scrollTop
+    fill.dataset.glide = shownRef.current ? 'true' : 'false'
+    fill.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    fill.style.width = `${rect.width}px`
+    fill.style.height = `${rect.height}px`
+    fill.style.opacity = '1'
+    shownRef.current = true
+  }, [state?.rect, state?.active, state?.items.length])
   if (!state?.rect) return null
   const { rect, items, active } = state
   const page = document.documentElement
@@ -42,11 +68,13 @@ export function SlashMenu({ label }: { label: (command: BlockCommand) => string 
     <div
       ref={list}
       className="kd-pop kd-slash"
+      data-glide=""
       role="listbox"
       aria-label={t('document.slash.label')}
       style={style}
       onMouseDown={(event) => event.preventDefault()}
     >
+      <span ref={glide} className="kd-slash__glide" aria-hidden />
       {items.length === 0 && <div className="kd-pop__empty">{t('document.slash.none')}</div>}
       {(['basic', 'insert'] as const).map((group) => {
         const shown = items.filter((item) => item.group === group)

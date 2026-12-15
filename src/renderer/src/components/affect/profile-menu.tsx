@@ -2,6 +2,7 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 import { activeElementInRoot } from "../../lib/affect-popover";
 
 /*
@@ -163,6 +164,40 @@ export function ProfileMenu({
     }
   };
   const subItem = sub ? list.find((item) => item.id === sub.id && item.submenu?.length) : undefined;
+  // Gliding hover fill on the main list: glides smoothly across actions and dividers, fades out
+  // over embedded controls/headings, and rests on the trigger row while its submenu is open.
+  useLayoutEffect(() => {
+    const box = listRef.current;
+    if (!box || !supportsFineHover()) return;
+    return attachGlideFill(box, {
+      resolve: (target) => {
+        const row = target.closest(".ui-pmc__item");
+        if (row && row.closest(".ui-pmc__items") === box) {
+          return row.matches(":disabled") ? null : row;
+        }
+        if (target.closest(".ui-pmc__heading, .ui-pmc__control")) return null;
+        return undefined;
+      },
+      rest: () => box.querySelector(':scope > .ui-pmc__item[aria-expanded="true"]'),
+      followFocus: true,
+    });
+  }, []);
+  // Independent gliding hover fill on the flyout submenu card when open.
+  useLayoutEffect(() => {
+    const side = sideRef.current;
+    if (!subItem || !side || !supportsFineHover()) return;
+    return attachGlideFill(side, {
+      resolve: (target) => {
+        const row = target.closest(".ui-pmc__item");
+        if (row && row.closest(".ui-pmc__side") === side) {
+          return row.matches(":disabled") ? null : row;
+        }
+        if (target.closest(".ui-pmc__heading, .ui-pmc__control")) return null;
+        return undefined;
+      },
+      followFocus: true,
+    });
+  }, [subItem?.id]);
   // Keep the flyout submenu inside the viewport vertically when the window is short or the row sits near the bottom
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -502,7 +537,7 @@ export const css = /* css */ `
 
 /* Actions: quiet rows, a subtle fill on hover that fades out again */
 /* The column may shrink, so long labels shorten instead of widening the card; a long list scrolls */
-.ui-pmc__items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
+.ui-pmc__items { position: relative; isolation: isolate; --glide-fill-bg: var(--ui-pmc-hover); display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
 .ui-pmc__item {
   display: flex;
   align-items: center;
@@ -604,6 +639,8 @@ export const css = /* css */ `
 /* A submenu: a second card beside the first, level with its row */
 .ui-pmc__side {
   position: absolute;
+  isolation: isolate;
+  --glide-fill-bg: var(--ui-pmc-hover);
   z-index: 1;
   left: calc(100% + 4px);
   width: 240px;
