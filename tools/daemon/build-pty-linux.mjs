@@ -201,6 +201,7 @@ export async function buildLinuxPty({
       // dynamically only against system glibc 2.28 and GLIBCXX_3.4.25 (via libstdc++_nonshared.a).
       'dnf install -y --setopt=install_weak_deps=False gcc-toolset-12-gcc-c++ gcc-toolset-12-runtime make python3.11 binutils',
       'set +u; source /opt/rh/gcc-toolset-12/enable; set -u',
+      'export PATH="/node/bin:$PATH"',
       'export CC=/opt/rh/gcc-toolset-12/root/usr/bin/gcc CXX=/opt/rh/gcc-toolset-12/root/usr/bin/g++',
       'cp -a /src /tmp/node-pty',
       'cd /tmp/node-pty',
