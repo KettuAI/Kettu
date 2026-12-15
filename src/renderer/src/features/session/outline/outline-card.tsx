@@ -135,48 +135,50 @@ export function OutlineCard({
             </InputGroupAddon>
           )}
         </ComboboxInput>
-        <ComboboxList
-          className="scroll-fade-y px-1.5 pt-0.5 pb-1.5"
-          style={{ maxHeight: Math.max(LIST_MIN, maxHeight - CARD_CHROME) }}
-          highlight="rounded-lg"
-        >
-          {(id: string) => {
-            const index = indexOf.get(id)!
-            const row = rows[index]!
-            const snippet = snippets.get(id) ?? null
-            const label = row.label || t('thread.outline.noText')
-            return (
-              <ComboboxPrimitive.Item
-                key={id}
-                value={id}
-                data-reading={id === readingId || undefined}
-                onContextMenu={(event) => onRowContextMenu(event, row, index)}
-                className={cn(
-                  ROW_CLASS,
-                  snippet === null
-                    ? 'h-8 items-center'
-                    : 'ks-outline__item--two items-start py-1.5',
-                )}
-              >
-                {snippet !== null ? (
-                  <span className="ks-outline__lines">
-                    <span className="truncate">
+        <div className="relative scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+          <ComboboxList
+            className="px-1.5 pt-0.5 pb-1.5 [scroll-timeline:--scroll-fade-y_y]"
+            style={{ maxHeight: Math.max(LIST_MIN, maxHeight - CARD_CHROME) }}
+            highlight="rounded-lg"
+          >
+            {(id: string) => {
+              const index = indexOf.get(id)!
+              const row = rows[index]!
+              const snippet = snippets.get(id) ?? null
+              const label = row.label || t('thread.outline.noText')
+              return (
+                <ComboboxPrimitive.Item
+                  key={id}
+                  value={id}
+                  data-reading={id === readingId || undefined}
+                  onContextMenu={(event) => onRowContextMenu(event, row, index)}
+                  className={cn(
+                    ROW_CLASS,
+                    snippet === null
+                      ? 'h-8 items-center'
+                      : 'ks-outline__item--two items-start py-1.5',
+                  )}
+                >
+                  {snippet !== null ? (
+                    <span className="ks-outline__lines">
+                      <span className="truncate">
+                        <Marked text={label} words={words} />
+                      </span>
+                      <span className="ks-outline__snippet truncate">
+                        <Marked text={snippet} words={words} />
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">
                       <Marked text={label} words={words} />
                     </span>
-                    <span className="ks-outline__snippet truncate">
-                      <Marked text={snippet} words={words} />
-                    </span>
-                  </span>
-                ) : (
-                  <span className="min-w-0 flex-1 truncate">
-                    <Marked text={label} words={words} />
-                  </span>
-                )}
-                {rowEnd(row, index)}
-              </ComboboxPrimitive.Item>
-            )
-          }}
-        </ComboboxList>
+                  )}
+                  {rowEnd(row, index)}
+                </ComboboxPrimitive.Item>
+              )
+            }}
+          </ComboboxList>
+        </div>
         <ComboboxEmpty>{t('thread.outline.noMatch', { query: query.trim() })}</ComboboxEmpty>
       </ComboboxContent>
     </Combobox>

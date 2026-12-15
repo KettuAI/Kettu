@@ -3,7 +3,9 @@
 
 import { communityName } from '@shared/market-community'
 import type { MarketLocaleText } from '@shared/market-publish'
-import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
+import { classifyWorkflowUpdateRisk, type WorkflowUpdateRisk } from '@shared/marketplace-updates'
+import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry, type Workflow } from '@shared/workflow'
+import { diffWorkflows, type WorkflowSecurityDiff } from '@shared/workflow-diff'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -49,10 +51,54 @@ export function useWorkflowStanding(entry: WireWorkflowEntry): {
   }
 }
 
+/** Pre-update inspection result for a community workflow before touching the installed copy. */
+export interface InspectedWorkflowUpdate {
+  entry: WireWorkflowEntry
+  listingId: string
+  fromVersion: string
+  toVersion: string
+  incoming: Workflow
+  diff: WorkflowSecurityDiff
+  risk: WorkflowUpdateRisk
+}
+
+/**
+ * Fetches the incoming community workflow revision without modifying the installed file, computes
+ * its security diff against the approved baseline, and classifies its update risk.
+ */
+export async function inspectCommunityWorkflowUpdate(
+  scope: HostScope,
+  entry: WireWorkflowEntry,
+): Promise<InspectedWorkflowUpdate | { error: string }> {
+  const origin = listingOrigin(entry)
+  if (!origin) return { error: tm('workflow.update.noListing') }
+  try {
+    const result = await scope.request('market.communityWorkflow', { id: origin.listingId })
+    if (!result.workflow) {
+      return { error: result.problem || tm('workflow.readFailedTitle') }
+    }
+    const baseline = entry.approval === 'approved' ? entry.workflow : null
+    const diff = diffWorkflows(baseline, result.workflow, entry.pins)
+    const risk = classifyWorkflowUpdateRisk(diff)
+    scope.useMarketplaceStore.getState().setWorkflowUpdateRisk(entry.id, risk)
+    return {
+      entry,
+      listingId: origin.listingId,
+      fromVersion: origin.version,
+      toVersion: result.version,
+      incoming: result.workflow,
+      diff,
+      risk,
+    }
+  } catch (error) {
+    return { error: errorMessage(error) }
+  }
+}
+
 /**
  * Adds a workflow listing to the host's library, or updates the one it has to the listing's
- * version: the host checks every file and the workflow before it writes it, unapproved. A new one
- * opens on its page, where its approval waits, unless `stay`.
+ * version: the host checks every file and the workflow before it writes it, unapproved unless
+ * `how.approve` is set. A new one opens on its page, where its approval waits, unless `stay`.
  */
 export async function addCommunityWorkflow(
   scope: HostScope,
@@ -64,9 +110,17 @@ export async function addCommunityWorkflow(
   if (market.getState().busy.includes(busy)) return
   setBusy(market, busy, true)
   try {
-    let entry = await scope.request('market.addCommunityWorkflow', { id: listing.id })
-    // 一步安装并批准：用户在预览页已审阅步骤与依赖后可直接批准生效。
-    if (how.approve && entry.approval === 'pending' && entry.problems.length === 0 && entry.hash) {
+    let entry = await scope.request('market.addCommunityWorkflow', {
+      id: listing.id,
+      ...(how.approve ? { approve: true } : {}),
+    })
+    // 兼容旧版宿主：若宿主未在安装时直接批准，则补发一次审批请求（同时覆盖首次 pending 与升级 changed）。
+    if (
+      how.approve &&
+      (entry.approval === 'pending' || entry.approval === 'changed') &&
+      entry.problems.length === 0 &&
+      entry.hash
+    ) {
       try {
         entry = await scope.request('workflows.approve', {
           workflowId: entry.id,
@@ -76,6 +130,7 @@ export async function addCommunityWorkflow(
         // 若文件在瞬间发生变更则回退到常规审批卡片，不丢失已安装条目。
       }
     }
+    market.getState().setWorkflowUpdateRisk(entry.id, null)
     await retryWorkflows(scope)
     void market.getState().loadCommunityInstalled(true)
     const version = listingOrigin(entry)?.version ?? ''

@@ -29,6 +29,7 @@ import {
   type TaskStart,
   type TaskStepModelPolicy,
   type TaskView,
+  type TaskWorktreeChoice,
   type Workflow,
   type WorkflowEntry,
   type WorkflowProblem,
@@ -61,6 +62,7 @@ type First = {
   stepModel?: TaskStepModelPolicy
   maxRounds?: number | null
   maxDurationMinutes?: number | null
+  worktree?: TaskWorktreeChoice
   language?: string
 }
 
@@ -78,8 +80,8 @@ export interface SuggestionRecord {
   hash: string
   task: string
   title: string | null
-  pace: Pace
-  paceReason: string | null
+  pace?: Pace
+  paceReason?: string | null
   agentId: AgentId
   tools: SuggestedTool[]
   facts: SuggestionFacts
@@ -256,8 +258,8 @@ function suggestionOf(raw: unknown): SuggestionRecord | null {
     !HASH.test(raw.hash) ||
     !isText(raw.task) ||
     !isNullableText(raw.title) ||
-    !isPace(raw.pace) ||
-    !isNullableText(raw.paceReason) ||
+    (raw.pace !== undefined && !isPace(raw.pace)) ||
+    (raw.paceReason !== undefined && !isNullableText(raw.paceReason)) ||
     !isAgentId(raw.agentId) ||
     !Array.isArray(raw.tools) ||
     !isRecord(facts) ||
@@ -282,8 +284,8 @@ function suggestionOf(raw: unknown): SuggestionRecord | null {
     hash: raw.hash,
     task: raw.task,
     title: raw.title,
-    pace: raw.pace,
-    paceReason: raw.paceReason,
+    ...(raw.pace !== undefined ? { pace: raw.pace } : {}),
+    ...(raw.paceReason !== undefined ? { paceReason: raw.paceReason } : {}),
     agentId: raw.agentId,
     tools: tools as SuggestedTool[],
     facts: { pastMs: facts.pastMs, runs: facts.runs, worktree: facts.worktree },
@@ -408,8 +410,9 @@ export interface SuggestInput {
   workflowId: string
   task: string
   title: string | null
-  pace: Pace
-  paceReason: string | null
+  /** Optional legacy pace hint tolerated for older callers; ignored on new suggestions. */
+  pace?: Pace
+  paceReason?: string | null
 }
 
 /** A refusal the tools hand back to the agent as it is, with what to do instead. */
@@ -516,8 +519,6 @@ export class WorkflowSuggestions {
       hash: checked.hash,
       task: '',
       title: null,
-      pace: 'balanced',
-      paceReason: null,
       agentId,
       tools: checked.tools,
       facts: { pastMs: null, runs: 0, worktree: null },
@@ -593,8 +594,6 @@ export class WorkflowSuggestions {
       hash: checked.hash,
       task: input.task,
       title: input.title,
-      pace: input.pace,
-      paceReason: input.paceReason,
       agentId,
       tools: checked.tools,
       facts: { pastMs: past.medianMs, runs: past.runs, worktree },
@@ -794,8 +793,8 @@ export class WorkflowSuggestions {
       approves: await this.approves(record),
       task: record.task,
       title: record.title,
-      pace: record.pace,
-      paceReason: record.paceReason,
+      ...(record.pace !== undefined ? { pace: record.pace } : {}),
+      ...(record.paceReason !== undefined ? { paceReason: record.paceReason } : {}),
       agentId: record.agentId,
       tools: record.tools,
       facts: record.facts,
@@ -880,7 +879,11 @@ export class WorkflowSuggestions {
    */
   async decline(id: string, device?: Device, another = false): Promise<WorkflowSuggestion> {
     const record = this.record(id)
-    if (record.purpose !== 'start' || record.answer.kind !== 'waiting') {
+    if (this.running.has(id)) throw new HostError('conflict', t('workflow.cardBusy'))
+    if (
+      record.purpose !== 'start' ||
+      (record.answer.kind !== 'waiting' && record.answer.kind !== 'failed')
+    ) {
       throw new HostError('conflict', t('workflow.cardAnswered'))
     }
     record.answer = { kind: 'declined' }
@@ -1173,13 +1176,18 @@ export class WorkflowSuggestions {
   private async startTask(id: string, record: SuggestionRecord, first: First): Promise<string> {
     const projectPath = this.deps.sessions.projectOf(record.sessionId)
     if (!projectPath) throw notFound(t('workflow.noProject'))
-    const lockedPick = first.stepModel?.mode === 'locked' ? first.stepModel.pick : null
+    const pinnedPick =
+      first.stepModel?.mode === 'locked'
+        ? first.stepModel.pick
+        : first.stepModel?.mode === 'follow'
+          ? (first.stepModel.pick ?? null)
+          : null
     const agentId =
-      lockedPick?.agentId ??
+      pinnedPick?.agentId ??
       first.agentId ??
       this.deps.sessions.agentOf(record.sessionId) ??
       record.agentId
-    const inherited = lockedPick
+    const inherited = pinnedPick
       ? {}
       : ((await this.deps.sessions.optionsOf?.(record.sessionId, agentId)) ?? {})
     const options = mergeWorkflowOptions(null, agentId, inherited, first.options ?? {})
@@ -1187,8 +1195,6 @@ export class WorkflowSuggestions {
       projectPath,
       text: record.task,
       ...(record.title ? { title: record.title } : {}),
-      pace: record.pace,
-      ...(record.paceReason ? { paceReason: record.paceReason } : {}),
       agentId,
       options,
       permissionMode: first.permissionMode ?? 'inherit',
@@ -1197,6 +1203,7 @@ export class WorkflowSuggestions {
       ...(first.maxDurationMinutes !== undefined
         ? { maxDurationMinutes: first.maxDurationMinutes }
         : {}),
+      ...(first.worktree !== undefined ? { worktree: first.worktree } : {}),
       ...(first.language ? { language: first.language } : {}),
     }
     const from = { sessionId: record.sessionId }

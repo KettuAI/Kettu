@@ -22,10 +22,23 @@ const OPEN_TAG = '<!--'
 const KEYWORD = 'kettu-next'
 /** Safety cap on a single unclosed marker line so malformed output never grows unboundedly. */
 const MAX_MARKER_BODY_CHARS = 2048
+/** Bounded lookahead caps while inside an open fence so ordinary code never buffers unboundedly. */
+const MAX_IN_FENCE_LEADING_CHARS = 256
+const MAX_IN_FENCE_AFTER_CHARS = 256
 
-type FenceStage = 'indent' | 'fence_chars' | 'info' | 'close_tail' | 'other'
+type FenceStage =
+  'prefix' | 'list_digits' | 'list_space' | 'fence_chars' | 'info' | 'close_tail' | 'other'
 type MarkerStage = 'idle' | 'leading' | 'prefix' | 'body' | 'after' | 'discard_line'
 type PrefixStep = 'open' | 'ws1' | 'keyword' | 'ws2'
+
+interface OpenFence {
+  char: '`' | '~'
+  length: number
+  /** Max leading spaces/tabs width allowed on the closing fence line (3 at top level, or list col + 3). */
+  maxCloseIndent: number
+  /** Number of leading `>` blockquote markers on the opening line. */
+  blockquoteDepth: number
+}
 
 function parseMarkerBody(rawBody: string): MarkerOutcome {
   const trimmed = rawBody.trim()
@@ -39,23 +52,27 @@ function parseMarkerBody(rawBody: string): MarkerOutcome {
 /**
  * Stateful streaming stripper for a single agent reply stream.
  *
- * Tracks CommonMark fenced code blocks (backticks and tildes, >= 3 chars, 0-3 leading spaces)
- * across arbitrary chunk boundaries so HTML comments inside code fences are emitted verbatim.
- * Outside code fences, holds back only the minimal trailing suffix that could be a trailing
- * `<!--kettu-next: MESSAGE-->` line and flushes it immediately once subsequent characters prove it
- * is ordinary prose.
+ * Tracks CommonMark fenced code blocks (backticks and tildes, >= 3 chars, 0-3 leading spaces,
+ * including list-item and blockquote prefixes) across arbitrary chunk boundaries so HTML comments
+ * inside balanced code fences are emitted verbatim. Holds back only the minimal bounded trailing
+ * suffix that could be a trailing `<!--kettu-next: MESSAGE-->` line, flushing it immediately once
+ * subsequent characters (including a closing fence) prove it is not a trailing marker, while still
+ * stripping and extracting a complete trailing marker if an earlier code fence was left open.
  */
 export class AgySuggestionStripper {
   // CommonMark fenced code block state (always synchronized with the raw input stream).
-  private fence: { char: '`' | '~'; length: number } | null = null
-  private lineStage: FenceStage = 'indent'
-  private indentSpaces = 0
+  private fence: OpenFence | null = null
+  private lineStage: FenceStage = 'prefix'
+  private lineCol = 0
+  private lineSpaces = 0
+  private lineBlockquotes = 0
+  private lineAfterBq = false
+  private lineListCol = 0
+  private lineListDigits = 0
   private lineFenceChar: '`' | '~' = '`'
   private lineFenceLen = 0
-  /** Holds a trailing `\r` on a closing fence line until `\n` confirms the CRLF break. */
-  private pendingCr = false
 
-  // Trailing marker match state (only active outside fenced code blocks).
+  // Trailing marker match state (active both outside fences and with bounded lookahead inside open fences).
   private stage: MarkerStage = 'leading'
   private hold = ''
   /** True when at column 0 (start of message or right after `\n`) with only `[ \t]*` so far. */
@@ -74,11 +91,8 @@ export class AgySuggestionStripper {
   /** Resets both fence and marker state for a fresh message block or turn. */
   reset(): void {
     this.fence = null
-    this.lineStage = 'indent'
-    this.indentSpaces = 0
+    this.resetLineFenceState()
     this.lineFenceChar = '`'
-    this.lineFenceLen = 0
-    this.pendingCr = false
     this.stage = 'leading'
     this.hold = ''
     this.leadingReady = true
@@ -90,6 +104,17 @@ export class AgySuggestionStripper {
     this.markerEnd = 0
     this.afterLineBreak = -1
     this.sawMalformed = false
+  }
+
+  private resetLineFenceState(): void {
+    this.lineStage = 'prefix'
+    this.lineCol = 0
+    this.lineSpaces = 0
+    this.lineBlockquotes = 0
+    this.lineAfterBq = false
+    this.lineListCol = 0
+    this.lineListDigits = 0
+    this.lineFenceLen = 0
   }
 
   private resetMarkerToIdle(): void {
@@ -112,30 +137,96 @@ export class AgySuggestionStripper {
           this.lineStage === 'info' ||
           (this.lineStage === 'fence_chars' && this.lineFenceLen >= 3)
         ) {
-          this.fence = { char: this.lineFenceChar, length: this.lineFenceLen }
+          this.fence = {
+            char: this.lineFenceChar,
+            length: this.lineFenceLen,
+            maxCloseIndent: this.lineListCol + 3,
+            blockquoteDepth: this.lineBlockquotes,
+          }
         }
       } else if (
-        this.lineStage === 'close_tail' ||
-        (this.lineStage === 'fence_chars' &&
-          this.lineFenceChar === this.fence.char &&
-          this.lineFenceLen >= this.fence.length)
+        this.lineBlockquotes === this.fence.blockquoteDepth &&
+        (this.lineStage === 'close_tail' ||
+          (this.lineStage === 'fence_chars' &&
+            this.lineFenceChar === this.fence.char &&
+            this.lineFenceLen >= this.fence.length))
       ) {
         this.fence = null
       }
-      this.lineStage = 'indent'
-      this.indentSpaces = 0
-      this.lineFenceLen = 0
+      this.resetLineFenceState()
       return
     }
     switch (this.lineStage) {
-      case 'indent':
+      case 'prefix':
         if (ch === ' ') {
-          this.indentSpaces++
-          if (this.indentSpaces > 3) this.lineStage = 'other'
+          if (this.lineAfterBq) {
+            // CommonMark 5.1: one optional space after `>` belongs to the blockquote marker.
+            this.lineAfterBq = false
+            break
+          }
+          this.lineCol++
+          this.lineSpaces++
+          const maxIndent = this.fence === null ? 3 : this.fence.maxCloseIndent
+          if (this.lineSpaces > maxIndent) this.lineStage = 'other'
+        } else if (ch === '\t') {
+          const width = 4 - (this.lineCol % 4)
+          if (this.lineAfterBq) {
+            this.lineAfterBq = false
+            this.lineCol += width - 1
+            this.lineSpaces += width - 1
+          } else {
+            this.lineCol += width
+            this.lineSpaces += width
+          }
+          const maxIndent = this.fence === null ? 3 : this.fence.maxCloseIndent
+          if (this.lineSpaces > maxIndent) this.lineStage = 'other'
+        } else if (
+          ch === '>' &&
+          this.lineSpaces <= 3 &&
+          (this.fence === null || this.lineBlockquotes < this.fence.blockquoteDepth)
+        ) {
+          this.lineBlockquotes++
+          this.lineCol = 0
+          this.lineListCol = 0
+          this.lineSpaces = 0
+          this.lineAfterBq = true
+        } else if (this.fence === null && (ch === '-' || ch === '*' || ch === '+')) {
+          this.lineAfterBq = false
+          this.lineCol++
+          this.lineStage = 'list_space'
+        } else if (this.fence === null && ch >= '0' && ch <= '9') {
+          this.lineAfterBq = false
+          this.lineCol++
+          this.lineListDigits = 1
+          this.lineStage = 'list_digits'
         } else if (ch === '`' || ch === '~') {
+          this.lineAfterBq = false
           this.lineFenceChar = ch
           this.lineFenceLen = 1
           this.lineStage = 'fence_chars'
+        } else {
+          this.lineAfterBq = false
+          this.lineStage = 'other'
+        }
+        break
+      case 'list_digits':
+        if (ch >= '0' && ch <= '9' && this.lineListDigits < 9) {
+          this.lineCol++
+          this.lineListDigits++
+        } else if (ch === '.' || ch === ')') {
+          this.lineCol++
+          this.lineStage = 'list_space'
+        } else {
+          this.lineStage = 'other'
+        }
+        break
+      case 'list_space':
+        if (ch === ' ' || ch === '\t') {
+          const width = ch === '\t' ? 4 - (this.lineCol % 4) : 1
+          this.lineCol += width
+          this.lineListCol = this.lineCol
+          this.lineSpaces = 0
+          this.lineStage = 'prefix'
         } else {
           this.lineStage = 'other'
         }
@@ -173,55 +264,48 @@ export class AgySuggestionStripper {
     let out = ''
     for (let i = 0; i < chunk.length; i++) {
       const ch = chunk[i]!
-      const wasInFence = this.fence !== null
-      if (this.pendingCr) {
-        this.pendingCr = false
-        this.feedFenceChar(ch)
-        if (ch === '\n' && this.fence === null) {
-          this.stage = 'leading'
-          this.hold = '\r\n'
-          this.leadingReady = true
-          continue
-        }
-        out += '\r'
-        if (this.fence !== null) {
-          if (ch === '\r' && this.lineStage === 'close_tail') this.pendingCr = true
-          else out += ch
-          continue
-        }
-        out += this.processOutsideFence(ch)
-        continue
-      }
-
       this.feedFenceChar(ch)
-
-      if (this.fence !== null) {
-        if (this.hold !== '') {
-          out += this.hold
-          this.resetMarkerToIdle()
-        }
-        if (ch === '\r' && this.lineStage === 'close_tail') {
-          this.pendingCr = true
-        } else {
-          out += ch
-        }
-        continue
-      }
-
-      if (wasInFence && ch === '\n') {
-        // Closing fence just ended at this newline; hold it in case a trailing marker follows.
-        this.stage = 'leading'
-        this.hold = '\n'
-        this.leadingReady = true
-        continue
-      }
-
-      out += this.processOutsideFence(ch)
+      out += this.processChar(ch, this.fence !== null)
     }
     return out
   }
 
-  private processOutsideFence(ch: string): string {
+  private trimInFenceLeading(): string {
+    if (this.hold.length <= MAX_IN_FENCE_LEADING_CHARS) return ''
+    const lastNl = this.hold.lastIndexOf('\n')
+    if (lastNl > 0) {
+      const cut = this.hold[lastNl - 1] === '\r' ? lastNl - 1 : lastNl
+      if (cut > 0) {
+        const flushed = this.hold.slice(0, cut)
+        this.hold = this.hold.slice(cut)
+        if (this.hold.length <= MAX_IN_FENCE_LEADING_CHARS) return flushed
+        const rest = this.hold
+        this.resetMarkerToIdle()
+        return flushed + rest
+      }
+    }
+    const flushed = this.hold
+    this.resetMarkerToIdle()
+    return flushed
+  }
+
+  private trimInFenceAfter(): string {
+    if (this.hold.length - this.markerEnd <= MAX_IN_FENCE_AFTER_CHARS) return ''
+    if (this.afterLineBreak >= 0) {
+      const flushed = this.hold.slice(0, this.afterLineBreak)
+      const tail = this.hold.slice(this.afterLineBreak)
+      this.resetMarkerToIdle()
+      this.stage = 'leading'
+      this.hold = tail
+      this.leadingReady = !tail.endsWith('\r')
+      return flushed + this.trimInFenceLeading()
+    }
+    const flushed = this.hold
+    this.resetMarkerToIdle()
+    return flushed
+  }
+
+  private processChar(ch: string, inFence: boolean): string {
     switch (this.stage) {
       case 'idle':
         if (ch === '\n') {
@@ -242,7 +326,7 @@ export class AgySuggestionStripper {
         if (ch === '\n') {
           this.hold += ch
           this.leadingReady = true
-          return ''
+          return inFence ? this.trimInFenceLeading() : ''
         }
         if (ch === '\r') {
           if (this.hold.endsWith('\r')) {
@@ -254,11 +338,11 @@ export class AgySuggestionStripper {
           }
           this.hold += ch
           this.leadingReady = false
-          return ''
+          return inFence ? this.trimInFenceLeading() : ''
         }
         if (this.leadingReady && (ch === ' ' || ch === '\t')) {
           this.hold += ch
-          return ''
+          return inFence ? this.trimInFenceLeading() : ''
         }
         if (this.leadingReady && ch === '<') {
           this.hold += ch
@@ -270,7 +354,7 @@ export class AgySuggestionStripper {
         {
           const flushed = this.hold
           this.resetMarkerToIdle()
-          return flushed + this.processOutsideFence(ch)
+          return flushed + this.processChar(ch, inFence)
         }
 
       case 'prefix': {
@@ -278,11 +362,20 @@ export class AgySuggestionStripper {
         if (matched) return ''
         const flushed = this.hold
         this.resetMarkerToIdle()
-        return flushed + this.processOutsideFence(ch)
+        return flushed + this.processChar(ch, inFence)
       }
 
       case 'body':
         if (ch === '\n' || ch === '\r') {
+          if (inFence) {
+            // Inside a code fence, never discard non-trailing unclosed marker lines.
+            const flushed = this.hold
+            this.resetMarkerToIdle()
+            this.stage = 'leading'
+            this.hold = ch
+            this.leadingReady = ch === '\n'
+            return flushed
+          }
           // Unclosed `<!--kettu-next:` line: discard without leaking and keep line separation.
           this.sawMalformed = true
           this.stage = 'leading'
@@ -299,6 +392,11 @@ export class AgySuggestionStripper {
           return ''
         }
         if (this.hold.length - this.markerBodyStart > MAX_MARKER_BODY_CHARS) {
+          if (inFence) {
+            const flushed = this.hold
+            this.resetMarkerToIdle()
+            return flushed
+          }
           this.sawMalformed = true
           this.hold = ''
           this.stage = 'discard_line'
@@ -316,11 +414,11 @@ export class AgySuggestionStripper {
       case 'after':
         if (ch === ' ' || ch === '\t') {
           this.hold += ch
-          return ''
+          return inFence ? this.trimInFenceAfter() : ''
         }
         if (ch === '\r') {
           this.hold += ch
-          return ''
+          return inFence ? this.trimInFenceAfter() : ''
         }
         if (ch === '\n') {
           if (this.afterLineBreak < 0) {
@@ -330,7 +428,7 @@ export class AgySuggestionStripper {
                 : this.hold.length
           }
           this.hold += ch
-          return ''
+          return inFence ? this.trimInFenceAfter() : ''
         }
         // Non-whitespace arrived after `-->`, proving it is not a trailing marker.
         if (this.afterLineBreak >= 0) {
@@ -340,12 +438,12 @@ export class AgySuggestionStripper {
           this.stage = 'leading'
           this.hold = tail
           this.leadingReady = !tail.endsWith('\r')
-          return flushed + this.processOutsideFence(ch)
+          return flushed + this.processChar(ch, inFence)
         }
         {
           const flushed = this.hold
           this.resetMarkerToIdle()
-          return flushed + this.processOutsideFence(ch)
+          return flushed + this.processChar(ch, inFence)
         }
     }
   }
@@ -401,9 +499,9 @@ export class AgySuggestionStripper {
    * resets state for the next message block.
    */
   flushBoundary(): { text: string; marker: MarkerOutcome | null } {
-    const cr = this.pendingCr ? '\r' : ''
-    let text = cr
+    let text = ''
     let marker: MarkerOutcome | null = null
+    const inFence = this.fence !== null
 
     switch (this.stage) {
       case 'after':
@@ -411,10 +509,14 @@ export class AgySuggestionStripper {
         break
       case 'body':
       case 'discard_line':
-        marker = { status: 'malformed', suggestion: null }
+        if (inFence) {
+          text += this.hold
+        } else {
+          marker = { status: 'malformed', suggestion: null }
+        }
         break
       case 'prefix':
-        if (this.prefixStep === 'keyword' || this.prefixStep === 'ws2') {
+        if (!inFence && (this.prefixStep === 'keyword' || this.prefixStep === 'ws2')) {
           marker = { status: 'malformed', suggestion: null }
         } else {
           text += this.hold
@@ -439,9 +541,8 @@ export class AgySuggestionStripper {
    * / subagent end (`replay`), returning any remaining non-marker text and extracted suggestion.
    */
   finish(mode: 'end' | 'abort' | 'replay'): StripFinishResult {
-    const cr = this.pendingCr ? '\r' : ''
     if (mode === 'abort') {
-      let text = cr
+      let text = ''
       switch (this.stage) {
         case 'leading':
           text += this.hold

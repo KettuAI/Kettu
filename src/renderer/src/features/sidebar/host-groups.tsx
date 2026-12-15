@@ -1,7 +1,7 @@
 // The sidebar with other hosts added: Needs you across the hosts, and each host's heading over
 // its Bots, pins and projects, which says whether it is online.
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -45,7 +45,6 @@ import {
   needsYouTree,
   sidebarRows,
   useSessionsStore,
-  type SidebarTabStop,
 } from '@renderer/stores/sessions'
 import { needingTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useHostLabel } from './host-label'
@@ -54,6 +53,7 @@ import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { RowEnd } from './session-indicator'
 import { SessionRow } from './session-row'
+import { useIsGroupTabStop } from './tab-stop-store'
 import { TaskRow } from './task-row'
 
 // Its rows' group, for the rename keys at its end; no project path looks like it.
@@ -63,7 +63,7 @@ const NEEDS_YOU_GROUP = 'needs-you'
  * The sessions and tasks on the hosts shown that wait for you or failed, each naming its host; a
  * task stands alone there, without its steps.
  */
-export function NeedsYouGroup({
+export const NeedsYouGroup = memo(function NeedsYouGroup({
   hosts,
   away,
 }: {
@@ -119,12 +119,12 @@ export function NeedsYouGroup({
                 <SessionRow
                   key={row.id}
                   node={row.node}
-                  tabStopId={null}
+                  tabStopDisabled
                   showHost={showHost}
                   asBot
                 />
               ) : (
-                <TaskRow key={row.id} task={row.task} tabStopId={null} showHost={showHost} flat />
+                <TaskRow key={row.id} task={row.task} tabStopDisabled showHost={showHost} flat />
               ),
             )}
           </AnimatePresence>
@@ -133,17 +133,16 @@ export function NeedsYouGroup({
       </ul>
     </section>
   )
-}
+})
 
 /**
  * A host's heading in the all-hosts view, the only heading over its Bots, pins and projects: its
  * system and name, and whether it is online and how it is reached. It folds the host; on hover
  * its More and New buttons take the end, and its context menu is its More menu.
  */
-export function HostHeading({
+export const HostHeading = memo(function HostHeading({
   hostId,
   open,
-  stop,
   onToggle,
   handleRef,
   status,
@@ -152,7 +151,6 @@ export function HostHeading({
 }: {
   hostId: string | null
   open: boolean
-  stop: SidebarTabStop | null
   onToggle: () => void
   /** Where a drag picks the host's group up, with other hosts to move it among. */
   handleRef?: (element: Element | null) => void
@@ -166,6 +164,8 @@ export function HostHeading({
   const { t } = useTranslation('sidebar')
   const host = useOtherHost(hostId)
   const name = useHostLabel(hostId)
+  const groupKey = hostGroup(hostId)
+  const groupStop = useIsGroupTabStop(groupKey)
   const [ctxOpen, setCtxOpen] = useState(false)
   const [ctxMounted, setCtxMounted] = useState(false)
   if (ctxOpen && !ctxMounted) setCtxMounted(true)
@@ -186,8 +186,8 @@ export function HostHeading({
       ref={handleRef}
       type="button"
       data-sidebar-row=""
-      data-sidebar-group={hostGroup(hostId)}
-      tabIndex={stop?.kind === 'group' && stop.key === hostGroup(hostId) ? 0 : -1}
+      data-sidebar-group={groupKey}
+      tabIndex={groupStop ? 0 : -1}
       aria-expanded={open}
       onClick={(event) => {
         // A drag that ends on the heading clicks it; its list folds it then, if it was a press.
@@ -293,7 +293,7 @@ export function HostHeading({
       </span>
     </div>
   )
-}
+})
 
 /** 展示远端主机在线路由、连接中、离线时长或异常停止状态。 */
 export function HostStateText({ host }: { host: OtherHost }) {

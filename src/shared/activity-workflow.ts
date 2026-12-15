@@ -29,6 +29,44 @@ export function hasWorkflowSessionWaiting(
   )
 }
 
+interface WorkflowSessionsIndex {
+  byTaskId: Map<string, SessionSummary[]>
+  byParent: Map<string, SessionSummary[]>
+}
+
+const workflowSessionsCache = new WeakMap<
+  Readonly<Record<string, SessionSummary>>,
+  WorkflowSessionsIndex
+>()
+
+function indexWorkflowSessions(
+  byId: Readonly<Record<string, SessionSummary>>,
+): WorkflowSessionsIndex {
+  let index = workflowSessionsCache.get(byId)
+  if (index) return index
+
+  const byTaskId = new Map<string, SessionSummary[]>()
+  const byParent = new Map<string, SessionSummary[]>()
+  for (const key in byId) {
+    const summary = byId[key]
+    if (!summary || summary.archivedAt != null) continue
+    const taskId = summary.task?.taskId
+    if (taskId) {
+      const list = byTaskId.get(taskId)
+      if (list) list.push(summary)
+      else byTaskId.set(taskId, [summary])
+    }
+    if (summary.parentId) {
+      const list = byParent.get(summary.parentId)
+      if (list) list.push(summary)
+      else byParent.set(summary.parentId, [summary])
+    }
+  }
+  index = { byTaskId, byParent }
+  workflowSessionsCache.set(byId, index)
+  return index
+}
+
 /**
  * Collects every non-archived step session belonging to `task` AND any non-archived descendant
  * sub-sessions spawned from those step sessions, deduplicated by session ID.
@@ -41,6 +79,7 @@ export function collectWorkflowStepSessions(
   task: Pick<TaskSummary, 'id' | 'steps'>,
   byId: Readonly<Record<string, SessionSummary>>,
 ): SessionSummary[] {
+  const index = indexWorkflowSessions(byId)
   const seen = new Set<string>()
   const sessions: SessionSummary[] = []
   const add = (summary: SessionSummary | undefined) => {
@@ -52,23 +91,16 @@ export function collectWorkflowStepSessions(
   for (const step of task.steps) {
     if (step.sessionId) add(byId[step.sessionId])
   }
-  for (const summary of Object.values(byId)) {
-    if (summary.task?.taskId === task.id) add(summary)
+  const tagged = index.byTaskId.get(task.id)
+  if (tagged) {
+    for (const summary of tagged) add(summary)
   }
 
   if (seen.size === 0) return sessions
 
   // Traverse any non-archived child/descendant sessions whose parent chain starts at a step session.
-  const byParent = new Map<string, SessionSummary[]>()
-  for (const summary of Object.values(byId)) {
-    if (summary.archivedAt != null || !summary.parentId) continue
-    const list = byParent.get(summary.parentId)
-    if (list) list.push(summary)
-    else byParent.set(summary.parentId, [summary])
-  }
-
   for (let i = 0; i < sessions.length; i++) {
-    const children = byParent.get(sessions[i]!.id)
+    const children = index.byParent.get(sessions[i]!.id)
     if (!children) continue
     for (const child of children) add(child)
   }

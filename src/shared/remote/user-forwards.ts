@@ -1,6 +1,8 @@
 // 受控回环端口转发（core:forward）与只读回环端口发现（core:ports）的共享协议契约与纯校验器。
 // 跨桌面端、无头守护进程、浏览器与移动端共享，不依赖任何 Node.js 专属 API。
 
+import { classifyHost, isLoopbackHostLike } from '../network-host'
+
 /** 允许转发与发现的唯一合法回环主机字面量（严格禁止局域网 IP、域名或 0.0.0.0）。 */
 export const USER_FORWARD_LOOPBACK_HOSTS = ['127.0.0.1', '::1'] as const
 export type UserForwardLoopbackHost = (typeof USER_FORWARD_LOOPBACK_HOSTS)[number]
@@ -59,19 +61,47 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
-const LAN_HOST_RE = /^[a-zA-Z0-9.:_-]{1,253}$/
+type ForwardDestinationCheck =
+  { status: 'allowed'; host: string } | { status: 'forbidden' } | { status: 'invalid' }
+
+function classifyForwardDestination(value: string): ForwardDestinationCheck {
+  if (value.length === 0 || value.length > 253) return { status: 'invalid' }
+  const classified = classifyHost(value)
+  // Reject malformed hosts, bracketed forms, zone IDs, and all unspecified wildcard representations.
+  if (
+    classified.kind === 'invalid' ||
+    classified.kind === 'unspecified' ||
+    classified.bracketed ||
+    classified.hasZone
+  ) {
+    return { status: 'invalid' }
+  }
+  // Reject deprecated IPv4-compatible, SIIT, and NAT64 prefixes outside standard RFC1918/ULA/loopback.
+  if (classified.nonStandardIpv4Embedding) {
+    return { status: 'forbidden' }
+  }
+  if (classified.kind === 'loopback' || classified.kind === 'private-lan') {
+    return { status: 'allowed', host: classified.canonicalIp ?? value }
+  }
+  if (classified.kind === 'hostname') {
+    return { status: 'allowed', host: value }
+  }
+  return { status: 'forbidden' }
+}
 
 /** 严格校验目标主机是否为字面量 `'127.0.0.1'` 或 `'::1'`。 */
 export function isLoopbackHost(value: unknown): value is UserForwardLoopbackHost {
   return value === '127.0.0.1' || value === '::1'
 }
 
-/** 校验合法的局域网/内网转发目标主机名或 IP 字面量（排除通配符 0.0.0.0 / :: 与控制字符）。 */
+/** True when `value` is any canonical or aliased loopback destination (IP or `localhost`). */
+export function isLoopbackForwardHost(value: unknown): boolean {
+  return typeof value === 'string' && isLoopbackHostLike(value)
+}
+
+/** Validates a loopback, RFC1918/ULA LAN IP literal, or hostname for port forwarding. */
 export function isValidForwardHost(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  if (value.length === 0 || value.length > 253) return false
-  if (value === '0.0.0.0' || value === '::' || value === '[::]') return false
-  return LAN_HOST_RE.test(value)
+  return typeof value === 'string' && classifyForwardDestination(value).status === 'allowed'
 }
 
 /** 校验合法 TCP 端口号（1..65535 整数）。 */
@@ -105,6 +135,7 @@ export function parseUserForwardMeta(
     }
   }
   const allowLan = options?.allowLan === true
+  let normalizedHost = host
   if (!isLoopbackHost(host)) {
     if (!allowLan) {
       return {
@@ -113,13 +144,22 @@ export function parseUserForwardMeta(
         message: 'Only loopback hosts 127.0.0.1 and ::1 are allowed',
       }
     }
-    if (!isValidForwardHost(host)) {
+    const destination = classifyForwardDestination(host)
+    if (destination.status === 'invalid') {
       return {
         ok: false,
         code: 'invalid_params',
         message: 'Forward target host is not a valid IP address or hostname',
       }
     }
+    if (destination.status === 'forbidden') {
+      return {
+        ok: false,
+        code: 'forbidden',
+        message: 'Only loopback and private LAN (RFC1918/ULA) addresses are allowed',
+      }
+    }
+    normalizedHost = destination.host
   }
   if (!isValidForwardPort(port)) {
     return {
@@ -128,7 +168,7 @@ export function parseUserForwardMeta(
       message: 'Forward target port must be an integer between 1 and 65535',
     }
   }
-  return { ok: true, target: { host, port } }
+  return { ok: true, target: { host: normalizedHost, port } }
 }
 
 /**

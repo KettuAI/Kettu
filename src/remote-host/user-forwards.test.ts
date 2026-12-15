@@ -2,6 +2,7 @@
 // 覆盖默认关闭拒绝、非回环地址拒绝、内部屏蔽端口拦截、真实回环 TCP 往返与半关闭、
 // 单设备 64 并发隧道上限、双方向空闲超时自动断开以及端口发现脱敏解析。
 
+import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
@@ -72,6 +73,7 @@ async function startTcpServer(
   const sockets = new Set<net.Socket>()
   const server = net.createServer({ allowHalfOpen: options.allowHalfOpen ?? false }, (socket) => {
     sockets.add(socket)
+    socket.on('error', () => {})
     socket.on('close', () => sockets.delete(socket))
     onConnection(socket)
   })
@@ -463,5 +465,303 @@ describe('只读回环端口发现与脱敏解析 (core:ports)', () => {
       ok: false,
       code: 'invalid_params',
     })
+  })
+})
+
+function createMockSocket(remoteAddress: string | undefined): {
+  socket: net.Socket
+  written: Buffer[]
+  destroyedRef: { value: boolean }
+} {
+  const emitter = new EventEmitter()
+  const written: Buffer[] = []
+  const destroyedRef = { value: false }
+  const socket = Object.assign(emitter, {
+    remoteAddress,
+    readyState: 'opening',
+    writable: true,
+    get destroyed() {
+      return destroyedRef.value
+    },
+    pause: () => socket,
+    resume: () => socket,
+    write: (chunk: Uint8Array | Buffer) => {
+      written.push(Buffer.from(chunk))
+      return true
+    },
+    end: () => socket,
+    destroy: () => {
+      if (!destroyedRef.value) {
+        destroyedRef.value = true
+        queueMicrotask(() => emitter.emit('close'))
+      }
+      return socket
+    },
+  }) as unknown as net.Socket
+  queueMicrotask(() => {
+    if (!destroyedRef.value) {
+      ;(socket as unknown as { readyState: string }).readyState = 'open'
+      emitter.emit('connect')
+    }
+  })
+  return { socket, written, destroyedRef }
+}
+
+describe('allowLanForwards loopback alias, DNS, and post-connect remoteAddress guards', () => {
+  it('blocks internal loopback ports across all loopback aliases and unspecified addresses when allowLanForwards is enabled', async () => {
+    const blockedServer = await startTcpServer((socket) => socket.end('internal-secret'))
+    const connectSpy = vi.fn(() => {
+      throw new Error(
+        'connect must not be called for blocked loopback aliases or unspecified hosts',
+      )
+    })
+    const env = await setupEnv({
+      allowUserForwards: () => true,
+      allowLanForwards: () => true,
+      isBlockedPort: (port) => port === blockedServer.port,
+      connect: connectSpy,
+    })
+
+    const blockedLoopbackAliases = [
+      '127.0.0.1',
+      '::1',
+      'localhost',
+      'localhost.',
+      'sub.localhost',
+      '127.0.0.2',
+      '127.1',
+      '0177.0.0.1',
+      '0x7f000001',
+      '2130706433',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '0:0:0:0:0:0:0:1',
+    ]
+
+    for (const host of blockedLoopbackAliases) {
+      await expect(
+        env.client.openDataStream(
+          env.knownHost.id,
+          { kind: 'core', service: 'forward' },
+          { host, port: blockedServer.port },
+        ),
+        host,
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
+
+    const unspecifiedHosts = [
+      '0.0.0.0',
+      '0',
+      '0.0.0.1',
+      '::',
+      '::0',
+      '0:0:0:0:0:0:0:0',
+      '::ffff:0.0.0.0',
+      '::ffff:0:0',
+    ]
+
+    for (const host of unspecifiedHosts) {
+      await expect(
+        env.client.openDataStream(
+          env.knownHost.id,
+          { kind: 'core', service: 'forward' },
+          { host, port: blockedServer.port },
+        ),
+        host,
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+    }
+
+    expect(connectSpy).not.toHaveBeenCalled()
+    expect(env.service.activeCount()).toBe(0)
+  })
+
+  it('rejects cloud metadata, link-local, CGNAT, and public IPs directly and via DNS resolution under allowLanForwards', async () => {
+    const blockedPort = 48765
+    const lookupMap: Record<string, Array<{ address: string; family: 4 | 6 }>> = {
+      'rebind-loopback.lan': [{ address: '127.0.0.1', family: 4 }],
+      'rebind-v4mapped.lan': [{ address: '::ffff:127.0.0.1', family: 6 }],
+      'rebind-metadata.lan': [{ address: '169.254.169.254', family: 4 }],
+      'rebind-linklocal.lan': [{ address: 'fe80::1%en0', family: 6 }],
+      'rebind-public.lan': [{ address: '8.8.8.8', family: 4 }],
+      'rebind-unspec.lan': [{ address: '0.0.0.0', family: 4 }],
+      'mixed-blocked.lan': [
+        { address: '192.168.1.50', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ],
+    }
+
+    const env = await setupEnv({
+      allowUserForwards: () => true,
+      allowLanForwards: () => true,
+      isBlockedPort: (port) => port === blockedPort,
+      lookup: async (hostname) => lookupMap[hostname] ?? [],
+    })
+
+    for (const directHost of [
+      '169.254.169.254',
+      'fe80::1',
+      '::ffff:169.254.169.254',
+      '100.100.100.200',
+      '8.8.8.8',
+      '2606:4700:4700::1111',
+    ]) {
+      await expect(
+        env.client.openDataStream(
+          env.knownHost.id,
+          { kind: 'core', service: 'forward' },
+          { host: directHost, port: 80 },
+        ),
+        directHost,
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
+
+    for (const [hostname, port] of [
+      ['rebind-loopback.lan', blockedPort],
+      ['rebind-v4mapped.lan', blockedPort],
+      ['mixed-blocked.lan', blockedPort],
+      ['rebind-metadata.lan', 80],
+      ['rebind-linklocal.lan', 80],
+      ['rebind-public.lan', 80],
+      ['rebind-unspec.lan', 80],
+    ] as const) {
+      await expect(
+        env.client.openDataStream(
+          env.knownHost.id,
+          { kind: 'core', service: 'forward' },
+          { host: hostname, port },
+        ),
+        `${hostname}:${port}`,
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
+
+    expect(env.service.activeCount()).toBe(0)
+  })
+
+  it('rejects forbidden post-connect socket.remoteAddress before data transfer and destroys the socket', async () => {
+    const blockedPort = 48766
+    const cases: Array<{ remoteAddress: string | undefined; port: number }> = [
+      { remoteAddress: '127.0.0.1', port: blockedPort },
+      { remoteAddress: '127.0.0.2', port: blockedPort },
+      { remoteAddress: '::1', port: blockedPort },
+      { remoteAddress: '::ffff:127.0.0.1', port: blockedPort },
+      { remoteAddress: '169.254.169.254', port: 80 },
+      { remoteAddress: 'fe80::1%en0', port: 80 },
+      { remoteAddress: '8.8.8.8', port: 80 },
+      { remoteAddress: '0.0.0.0', port: 80 },
+      { remoteAddress: undefined, port: 80 },
+    ]
+
+    for (const testCase of cases) {
+      const created: Array<ReturnType<typeof createMockSocket>> = []
+      const env = await setupEnv({
+        allowUserForwards: () => true,
+        allowLanForwards: () => true,
+        isBlockedPort: (port) => port === blockedPort,
+        connect: () => {
+          const mock = createMockSocket(testCase.remoteAddress)
+          created.push(mock)
+          return mock.socket
+        },
+      })
+
+      await expect(
+        env.client.openDataStream(
+          env.knownHost.id,
+          { kind: 'core', service: 'forward' },
+          { host: 'rebind.lan', port: testCase.port },
+        ),
+        `remoteAddress=${String(testCase.remoteAddress)} port=${testCase.port}`,
+      ).rejects.toMatchObject({ code: 'forbidden' })
+
+      expect(created).toHaveLength(1)
+      expect(created[0]!.destroyedRef.value).toBe(true)
+      expect(created[0]!.written).toEqual([])
+      expect(env.service.activeCount()).toBe(0)
+    }
+  })
+
+  it('allows valid RFC1918/ULA LAN and non-blocked loopback forwards and drops only non-loopback tunnels on dropNonLoopback', async () => {
+    const loopbackServer = await startTcpServer((socket) => {
+      socket.on('data', (chunk) => socket.write(chunk))
+    })
+
+    // 1. Valid non-blocked loopback aliases over real loopback TCP.
+    const realEnv = await setupEnv({
+      allowUserForwards: () => true,
+      allowLanForwards: () => true,
+      isBlockedPort: (port) => port === loopbackServer.port + 1,
+    })
+
+    for (const alias of ['localhost', '127.1', '::ffff:127.0.0.1']) {
+      const stream = await realEnv.client.openDataStream(
+        realEnv.knownHost.id,
+        { kind: 'core', service: 'forward' },
+        { host: alias, port: loopbackServer.port },
+      )
+      await stream.write(new TextEncoder().encode('ping'))
+      const echoed = await new Promise<string>((resolve, reject) => {
+        stream.onData((chunk) => {
+          stream.consume(chunk.length)
+          resolve(new TextDecoder().decode(chunk))
+        })
+        stream.onClose((err) => reject(err ?? new Error('closed')))
+      })
+      expect(echoed, alias).toBe('ping')
+      await stream.cancel()
+    }
+    await vi.waitFor(() => expect(realEnv.service.activeCount()).toBe(0))
+
+    // 2. Valid RFC1918, ULA, and mixed-DNS mDNS LAN forwards + accurate dropNonLoopback classification.
+    const connectedHosts: string[] = []
+    let lanEnabled = true
+    const mockEnv = await setupEnv({
+      allowUserForwards: () => true,
+      allowLanForwards: () => lanEnabled,
+      lookup: async (hostname) => {
+        if (hostname === 'nas.local') {
+          // Typical mDNS response with both link-local IPv6 and RFC1918 IPv4.
+          return [
+            { address: 'fe80::1%en0', family: 6 },
+            { address: '192.168.1.50', family: 4 },
+          ]
+        }
+        return [{ address: '127.0.0.1', family: 4 }]
+      },
+      connect: (host) => {
+        connectedHosts.push(host)
+        return createMockSocket(host).socket
+      },
+    })
+
+    const lanByName = await mockEnv.client.openDataStream(
+      mockEnv.knownHost.id,
+      { kind: 'core', service: 'forward' },
+      { host: 'nas.local', port: 5432 },
+    )
+    const lanByUla = await mockEnv.client.openDataStream(
+      mockEnv.knownHost.id,
+      { kind: 'core', service: 'forward' },
+      { host: 'fd00::1', port: 8080 },
+    )
+    const loopbackAlias = await mockEnv.client.openDataStream(
+      mockEnv.knownHost.id,
+      { kind: 'core', service: 'forward' },
+      { host: 'localhost', port: 3000 },
+    )
+
+    // Link-local fe80::1%en0 was filtered out so nas.local dialed RFC1918 192.168.1.50 directly.
+    expect(connectedHosts).toEqual(['192.168.1.50', 'fd00::1', '127.0.0.1'])
+    expect(mockEnv.service.activeCount()).toBe(3)
+
+    // Disabling LAN forwarding drops RFC1918 and ULA tunnels while retaining loopback aliases.
+    lanEnabled = false
+    mockEnv.service.dropNonLoopback()
+    await vi.waitFor(() => expect(lanByName.closed).toBe(true))
+    await vi.waitFor(() => expect(lanByUla.closed).toBe(true))
+    expect(loopbackAlias.closed).toBe(false)
+    expect(mockEnv.service.activeCount()).toBe(1)
+
+    await loopbackAlias.cancel()
+    await vi.waitFor(() => expect(mockEnv.service.activeCount()).toBe(0))
   })
 })

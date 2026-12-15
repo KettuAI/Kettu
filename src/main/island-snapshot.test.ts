@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import type { PendingRequest } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
+import { AgentHost } from '../agent-host/host'
 import { IslandBridge, type HelperProcess } from './island/bridge'
+import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { ISLAND_PROTOCOL } from './island/protocol'
 import {
   basenameOnly,
@@ -958,5 +960,155 @@ describe('IslandBridge snapshot integration across platforms', () => {
     expect(written.some((msg) => msg.type === 'style' && msg.style === 'auto')).toBe(true)
 
     bridge.quit()
+  })
+
+  it('coalesces lazy IslandSnapshotWriter.schedule() callbacks on the trailing edge and flushes cleanly', async () => {
+    const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 25 })
+    const builtA = vi.fn(() =>
+      buildIslandSnapshot({
+        now: NOW,
+        appVersion: '0.1.64',
+        quotaDisplayMode: 'used',
+        hosts: [
+          {
+            id: 'local',
+            name: 'Local',
+            platform: 'darwin',
+            online: true,
+            sessions: new Map(),
+            requests: new Map(),
+            tasks: new Map(),
+          },
+        ],
+      }),
+    )
+    const builtB = vi.fn(() => {
+      const s = makeSession({
+        id: 'sched-1',
+        agentId: 'codex',
+        status: 'running',
+      })
+      return buildIslandSnapshot({
+        now: NOW + 1_000,
+        appVersion: '0.1.64',
+        quotaDisplayMode: 'left',
+        hosts: [
+          {
+            id: 'local',
+            name: 'Local',
+            platform: 'darwin',
+            online: true,
+            sessions: new Map([[s.id, s]]),
+            requests: new Map(),
+            tasks: new Map(),
+          },
+        ],
+      })
+    })
+
+    // A burst of schedule() calls must not invoke superseded builders eagerly.
+    writer.schedule(builtA)
+    writer.schedule(builtB)
+    expect(builtA).not.toHaveBeenCalled()
+    expect(builtB).not.toHaveBeenCalled()
+
+    await writer.flush()
+    expect(builtA).not.toHaveBeenCalled()
+    expect(builtB).toHaveBeenCalledTimes(1)
+    const flushed = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(flushed.quotaDisplayMode).toBe('left')
+    expect(flushed.summary.running).toBe(1)
+
+    // publish() supersedes any queued lazy schedule() callback.
+    const builtC = vi.fn(() => null)
+    writer.schedule(builtC)
+    writer.publish(
+      buildIslandSnapshot({
+        now: NOW + 2_000,
+        appVersion: '0.1.64',
+        quotaDisplayMode: 'used',
+        hosts: [
+          {
+            id: 'local',
+            name: 'Local',
+            platform: 'darwin',
+            online: true,
+            sessions: new Map(),
+            requests: new Map(),
+            tasks: new Map(),
+          },
+        ],
+      }),
+    )
+    await writer.flush()
+    expect(builtC).not.toHaveBeenCalled()
+    const afterPublish = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
+    expect(afterPublish.quotaDisplayMode).toBe('used')
+    expect(afterPublish.summary.running).toBe(0)
+  })
+
+  it('restricts ISLAND_HOST_EVENTS to the summary/status events consumed by the island bridge', () => {
+    expect(ISLAND_HOST_EVENTS).toEqual([
+      'session.summary',
+      'session.removed',
+      'agent.status',
+      'agent.removed',
+      'agent.options',
+      'task.changed',
+      'task.removed',
+      'bot.changed',
+      'bot.removed',
+    ])
+    expect(ISLAND_HOST_EVENTS).not.toContain('session.patches')
+  })
+
+  it('clears timers/dedup state on AgentHost.setLiveActivityEnabled(false) and reports immediately on re-enable', () => {
+    const sent: unknown[] = []
+    let runningCount = 1
+    const hostStub = {
+      liveActivityEnabled: true,
+      activityTimer: setTimeout(() => {}, 10_000),
+      lastActivityJson: '{"stale":true}',
+      stopping: null,
+      sessions: {
+        activitySummaries: () =>
+          runningCount > 0
+            ? [
+                makeSession({
+                  id: 's-live-1',
+                  agentId: 'codex',
+                  status: 'running',
+                  turnStartedAt: NOW - 1_000,
+                }),
+              ]
+            : [],
+        has: () => false,
+        summary: () => null,
+      },
+      tasks: {
+        activityViews: () => [],
+      },
+      options: {
+        send: (msg: unknown) => sent.push(msg),
+      },
+      reportActivity: (AgentHost.prototype as unknown as { reportActivity: () => void })
+        .reportActivity,
+    }
+
+    AgentHost.prototype.setLiveActivityEnabled.call(hostStub as unknown as AgentHost, false)
+    expect(hostStub.liveActivityEnabled).toBe(false)
+    expect(hostStub.activityTimer).toBeNull()
+    expect(hostStub.lastActivityJson).toBe('')
+    expect(sent).toEqual([])
+
+    // Session finishes while remote access is off; re-enabling reports fresh empty activity immediately.
+    runningCount = 0
+    AgentHost.prototype.setLiveActivityEnabled.call(hostStub as unknown as AgentHost, true)
+    expect(hostStub.liveActivityEnabled).toBe(true)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      type: 'host:live-activity',
+      activity: { running: [], error: [], ended: [] },
+    })
   })
 })

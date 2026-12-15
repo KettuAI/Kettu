@@ -16,6 +16,13 @@ on:
         description: Release notes, needed with a version
         type: string
         default: ''
+      channel:
+        description: Release channel for the draft (beta creates a prerelease draft, stable creates a regular draft)
+        type: choice
+        options:
+          - beta
+          - stable
+        default: beta
 
 permissions:
   contents: read
@@ -176,11 +183,23 @@ jobs:
         run: cargo --version || echo "::warning::No Rust on this runner; it ships without the MCP bridge"
       - name: Fetch and build the device helpers
         run: node tools/install/device-helpers.mjs
+      # Rebuild node-pty inside an AlmaLinux 8 (glibc 2.28) container so both the Linux daemon
+      # package (whose install script requires glibc >= 2.28) and the AppImage run on Ubuntu
+      # 20.04/22.04, WSL2, Debian 10/11 and RHEL 8+, not only the Ubuntu 24.04 runner's glibc 2.39.
+      - name: Build glibc 2.28 node-pty for Linux
+        if: runner.os == 'Linux'
+        run: node tools/daemon/build-pty-linux.mjs --node-out "$RUNNER_TEMP/daemon-node"
       # After the helpers, which the daemon's package carries beside it.
       # It has no Intel macOS package; the Intel build ships the desktop app only.
       - name: Package the daemon
         if: runner.os != 'Windows' && matrix.target != '--mac --x64'
-        run: node tools/daemon/package.mjs --out daemon-package
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            node tools/daemon/package.mjs --out daemon-package --node "$RUNNER_TEMP/daemon-node"
+          else
+            node tools/daemon/package.mjs --out daemon-package
+          fi
       - name: Package
         if: env.MAC_SIGNED != 'true'
         run: pnpm exec electron-builder ${{ matrix.target }} --publish never
@@ -461,14 +480,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
           NOTES: ${{ inputs.notes }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
           tag="v$VERSION"
+          channel="${CHANNEL:-beta}"
+          prerelease_flag=()
+          if [ "$channel" = beta ]; then
+            prerelease_flag=(--prerelease)
+          fi
           draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)"
           if [ -z "$draft" ]; then
-            gh release create "$tag" release/* --draft --target "$GITHUB_SHA" \
+            gh release create "$tag" release/* --draft "${prerelease_flag[@]}" --target "$GITHUB_SHA" \
               --title "Kettu $VERSION" --notes "$NOTES"
           elif [ "$draft" = true ]; then
-            gh release edit "$tag" --target "$GITHUB_SHA" --notes "$NOTES"
+            if [ "$channel" = beta ]; then
+              gh release edit "$tag" --prerelease --target "$GITHUB_SHA" --notes "$NOTES"
+            else
+              gh release edit "$tag" --prerelease=false --target "$GITHUB_SHA" --notes "$NOTES"
+            fi
             gh release upload "$tag" release/* --clobber
           else
             # Publishing created its tag, which a draft again could not move.

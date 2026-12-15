@@ -10,11 +10,12 @@
 // session goes to the parent's process, where the program runs its sub-agents. It imports Node's
 // built-ins only, so its bundle is one file.
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
 
 type JsonRpcId = string | number
 interface RpcError {
@@ -139,6 +140,8 @@ const PARENT_SESSION_META = 'sh.kettu/parent-session'
 const WAIT_EXIT_META = 'sh.kettu/wait-exit'
 // 在 `session/new`、`session/load`、`session/resume`、`session/fork` 响应的 `_meta` 中回传当前会话所属子进程的 `{ pid, startedAt }`。
 const SESSION_PROCESS_META = 'sh.kettu/session-process'
+// 供 `session/new` 要求复用已存在的活跃会话子进程来创建临时 guest 会话（绝不拉起新进程）。
+const REUSE_CHILD_META = 'sh.kettu/reuse-child'
 // Safe single-segment value for per-session value flags (no path traversal or shell metacharacters).
 const SAFE_SESSION_ARG_VALUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
@@ -329,6 +332,20 @@ function takeWaitExit(params: unknown): { params: unknown; waitExit: boolean } {
   return { params: forward, waitExit: asked === true }
 }
 
+/** 从请求中剥离 `sh.kettu/reuse-child` 内部元信息，避免透传给底层适配器。 */
+function takeReuseChild(params: unknown): { params: unknown; reuseChild: boolean } {
+  if (typeof params !== 'object' || params === null) return { params, reuseChild: false }
+  const meta = (params as { _meta?: unknown })._meta
+  if (typeof meta !== 'object' || meta === null || !(REUSE_CHILD_META in meta)) {
+    return { params, reuseChild: false }
+  }
+  const { [REUSE_CHILD_META]: asked, ...rest } = meta as Record<string, unknown>
+  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
+  if (Object.keys(rest).length > 0) forward._meta = rest
+  else delete forward._meta
+  return { params: forward, reuseChild: asked === true }
+}
+
 /** Whether a program's help lists `flag` as a word of its own. */
 function listsFlag(help: string, flag: string): boolean {
   return help.split(/[\s,=]+/).includes(flag)
@@ -456,6 +473,8 @@ export class SessionRouter {
   private readonly sessions = new Map<string, Child>()
   /** Sessions that run in another session's child, such as its sub-agents, by their id. */
   private readonly guests = new Map<string, Child>()
+  /** Guest sessions created via `sh.kettu/reuse-child` that forward `session/close` to their host. */
+  private readonly closeableGuests = new Set<string>()
   /** The requests the router made to the host for its children, by the id it gave them. */
   private readonly hostRequests = new Map<JsonRpcId, { child: Child; deferred: Deferred }>()
   private control: Child | null = null
@@ -876,10 +895,20 @@ export class SessionRouter {
 
   /** Forgets the sessions that ran in `child`, which went or is going. */
   private dropGuests(child: Child): void {
-    for (const [id, host] of this.guests) if (host === child) this.guests.delete(id)
+    for (const [id, host] of this.guests) {
+      if (host === child) {
+        this.guests.delete(id)
+        this.closeableGuests.delete(id)
+      }
+    }
   }
 
   private async newSession(id: JsonRpcId, params: unknown): Promise<void> {
+    const reuse = takeReuseChild(params)
+    if (reuse.reuseChild) {
+      const clean = takeSessionArgs(takeFlag(reuse.params).params).params
+      return this.newGuest(id, clean)
+    }
     let child: Child | null = null
     try {
       const flag = takeFlag(params)
@@ -996,6 +1025,48 @@ export class SessionRouter {
   }
 
   /**
+   * Creates a temporary guest session inside an already-running session child without spawning a
+   * new adapter process (used for in-process `/usage` quota reads during busy sessions).
+   */
+  private async newGuest(id: JsonRpcId, params: unknown): Promise<void> {
+    let host: Child | null = null
+    for (const candidate of this.sessions.values()) {
+      if (!candidate.ending && !candidate.gone && !candidate.poisonedModelTable) {
+        host = candidate
+        break
+      }
+    }
+    if (!host) {
+      return this.sendError(id, {
+        code: SESSION_NOT_FOUND,
+        message: 'No active session process to reuse',
+      })
+    }
+    try {
+      const answer = await this.request(host, 'session/new', params)
+      if (answer.error) return this.sendError(id, answer.error)
+      const sessionId = (answer.result as { sessionId?: unknown } | null)?.sessionId
+      if (typeof sessionId !== 'string' || sessionId === '') {
+        return this.sendError(id, {
+          code: INTERNAL_ERROR,
+          message: 'session/new answered with no session id',
+        })
+      }
+      if (host.gone) {
+        return this.sendError(id, {
+          code: INTERNAL_ERROR,
+          message: 'The agent process exited',
+        })
+      }
+      this.guests.set(sessionId, host)
+      this.closeableGuests.add(sessionId)
+      this.sendResult(id, withSessionProcess(answer.result, host))
+    } catch (error) {
+      this.sendError(id, failureOf(error))
+    }
+  }
+
+  /**
    * Opens a session in the child of `parent`, which runs it, such as a sub-agent the parent's
    * program started: no process starts or ends for it, and its messages go through that child.
    */
@@ -1027,7 +1098,21 @@ export class SessionRouter {
     const { params: cleanParams, waitExit } = takeWaitExit(params)
     const sessionId = sessionIdOf(cleanParams)
     // A session in another's process is only forgotten: ending the process would end its host.
-    if (sessionId !== null && this.guests.delete(sessionId)) return this.sendResult(id, {})
+    if (sessionId !== null && this.guests.has(sessionId)) {
+      const host = this.guests.get(sessionId)
+      this.guests.delete(sessionId)
+      const shouldForwardClose = this.closeableGuests.delete(sessionId)
+      if (shouldForwardClose && host && !host.ending && !host.gone) {
+        await Promise.race([
+          this.request(host, 'session/close', cleanParams).catch(() => {}),
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
+            timer.unref?.()
+          }),
+        ])
+      }
+      return this.sendResult(id, {})
+    }
     const child = sessionId === null ? undefined : this.sessions.get(sessionId)
     if (sessionId !== null && child) {
       this.sessions.delete(sessionId)
@@ -1056,7 +1141,10 @@ export class SessionRouter {
   private async deleteSession(id: JsonRpcId, params: unknown): Promise<void> {
     const sessionId = sessionIdOf(params)
     const child = sessionId === null ? undefined : this.sessions.get(sessionId)
-    if (sessionId !== null) this.guests.delete(sessionId)
+    if (sessionId !== null) {
+      this.guests.delete(sessionId)
+      this.closeableGuests.delete(sessionId)
+    }
     try {
       if (sessionId !== null && child) {
         this.sessions.delete(sessionId)
@@ -1403,7 +1491,7 @@ export class SessionRouter {
     if (child.exited || child.killTimer) return
     const timer = setTimeout(() => {
       child.killTimer = null
-      this.killChild(child)
+      void this.killChild(child)
     }, CLOSE_KILL_MS)
     timer.unref?.()
     child.killTimer = timer
@@ -1412,12 +1500,12 @@ export class SessionRouter {
   private async endChildAndWait(child: Child, ms: number): Promise<void> {
     this.endChild(child)
     if (await waitFor(() => child.exited, ms)) return
-    this.killChild(child)
+    await this.killChild(child)
     await waitFor(() => child.exited, REPLACE_KILL_MS)
   }
 
-  private killChild(child: Child): void {
-    if (child.exited || !child.proc.pid) return
+  private killChild(child: Child): Promise<void> {
+    if (child.exited || !child.proc.pid) return Promise.resolve()
     if (process.platform === 'win32') {
       const root = process.env.SystemRoot
       const taskkill = root ? path.win32.join(root, 'System32', 'taskkill.exe') : 'taskkill'
@@ -1426,9 +1514,12 @@ export class SessionRouter {
         windowsHide: true,
       })
       killer.on('error', () => {})
-      return
+      return Promise.resolve()
     }
-    killPosixTree(child.proc.pid)
+    return killPosixTree(
+      child.proc.pid,
+      () => child.exited || child.proc.exitCode !== null || child.proc.signalCode !== null,
+    )
   }
 
   /**
@@ -1478,16 +1569,18 @@ export class SessionRouter {
       return
     }
     this.clearControlIdle()
+    const kills: Promise<void>[] = []
     for (const other of this.children) {
       other.ending = true
-      this.killChild(other)
+      kills.push(this.killChild(other))
     }
     const exitCode = code !== null && code > 0 && code <= 255 ? code : 1
     // Briefly wait for the crashed child's stderr pipe to flush so the host sees its last lines.
-    void Promise.race([
+    const waitStderr = Promise.race([
       child.stderrDone,
       new Promise<void>((resolve) => setTimeout(resolve, 50).unref?.()),
-    ]).finally(() => {
+    ])
+    void Promise.allSettled([waitStderr, ...kills]).finally(() => {
       if (signal) writeProcessStderr(`session-router: process stopped by ${signal}\n`)
       this.finish(exitCode)
     })
@@ -1507,8 +1600,9 @@ export class SessionRouter {
     }
     for (const child of this.children) this.endChild(child)
     const timer = setTimeout(() => {
-      for (const child of this.children) this.killChild(child)
-      this.finish(0)
+      void Promise.allSettled([...this.children].map((child) => this.killChild(child))).finally(
+        () => this.finish(0),
+      )
     }, STOP_MS)
     timer.unref?.()
   }
@@ -1520,15 +1614,44 @@ export class SessionRouter {
   }
 }
 
+export interface KillPosixTreeDeps {
+  selfPid?: number
+  readPs?: () => Promise<string>
+  kill?: (pid: number, signal: NodeJS.Signals) => void
+}
+
 /** Kills `rootPid` and any live POSIX descendants without changing process groups. */
-function killPosixTree(rootPid: number): void {
+export async function killPosixTree(
+  rootPid: number,
+  isExited: () => boolean = () => false,
+  deps: KillPosixTreeDeps = {},
+): Promise<void> {
+  if (isExited()) return
+  const selfPid = deps.selfPid ?? process.pid
+  const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal))
+  const readPs =
+    deps.readPs ??
+    (() =>
+      new Promise<string>((resolve, reject) => {
+        execFile(
+          '/bin/ps',
+          ['-A', '-o', 'pid=,ppid='],
+          {
+            encoding: 'utf8',
+            timeout: 1_500,
+            maxBuffer: 4 * 1024 * 1024,
+          },
+          (error, stdout) => {
+            if (error) reject(error)
+            else resolve(stdout)
+          },
+        )
+      }))
   const descendants: number[] = []
+  let rootVerified = true
   try {
-    const out = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], {
-      encoding: 'utf8',
-      timeout: 1_500,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
+    const out = await readPs()
+    if (isExited()) return
     const byParent = new Map<number, number[]>()
     for (const line of out.split('\n')) {
       const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line)
@@ -1540,23 +1663,28 @@ function killPosixTree(rootPid: number): void {
       if (list) list.push(pid)
       else byParent.set(ppid, [pid])
     }
-    const queue = [rootPid]
-    const seen = new Set<number>([rootPid, process.pid])
-    while (queue.length > 0) {
-      const parent = queue.shift()!
-      for (const childPid of byParent.get(parent) ?? []) {
-        if (seen.has(childPid)) continue
-        seen.add(childPid)
-        descendants.push(childPid)
-        queue.push(childPid)
+    rootVerified = byParent.get(selfPid)?.includes(rootPid) ?? false
+    if (rootVerified) {
+      const queue = [rootPid]
+      const seen = new Set<number>([rootPid, selfPid])
+      while (queue.length > 0) {
+        const parent = queue.shift()!
+        for (const childPid of byParent.get(parent) ?? []) {
+          if (seen.has(childPid)) continue
+          seen.add(childPid)
+          descendants.push(childPid)
+          queue.push(childPid)
+        }
       }
     }
   } catch {
     // Fall back to killing the direct child when `ps` is unavailable or times out.
   }
+  if (isExited() || !rootVerified) return
   for (const pid of [rootPid, ...descendants]) {
+    if (pid === rootPid && isExited()) continue
     try {
-      process.kill(pid, 'SIGKILL')
+      kill(pid, 'SIGKILL')
     } catch {
       // Already exited or not permitted.
     }
@@ -1571,60 +1699,72 @@ function parseJson(line: string): { ok: true; value: unknown } | { ok: false; er
   }
 }
 
-const onEarlyStdoutError = (error: NodeJS.ErrnoException): void => {
-  if (isBrokenPipeError(error)) {
-    process.exit(0)
+function isDirectEntry(): boolean {
+  const entry = process.argv[1]
+  if (!entry) return false
+  const self = fileURLToPath(import.meta.url)
+  try {
+    return realpathSync(entry) === realpathSync(self)
+  } catch {
+    return path.resolve(entry) === path.resolve(self)
   }
-  throw error
 }
-process.stdout.on('error', onEarlyStdoutError)
-process.stderr.on('error', (error: NodeJS.ErrnoException) => {
-  if (isBrokenPipeError(error)) return
-  throw error
-})
 
-// The host starts this file as
-// `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...] [--control-idle-ms=<ms>] <command> <args>`;
-// it is never imported.
-const words = process.argv.slice(2)
-let folderPerSession = false
-let sessionFlag: string | null = null
-const sessionArgs: string[] = []
-let emptySessionArg = false
-let controlIdleMs: number | undefined
-let invalidControlIdle = false
-for (;;) {
-  if (words[0] === FOLDER_PER_SESSION) folderPerSession = true
-  else if (words[0]?.startsWith(SESSION_FLAG)) sessionFlag = words[0].slice(SESSION_FLAG.length)
-  else if (words[0]?.startsWith(SESSION_ARG)) {
-    const arg = words[0].slice(SESSION_ARG.length)
-    if (arg === '') emptySessionArg = true
-    else sessionArgs.push(arg)
-  } else if (words[0]?.startsWith(CONTROL_IDLE_FLAG)) {
-    const raw = words[0].slice(CONTROL_IDLE_FLAG.length)
-    const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
-    if (Number.isSafeInteger(parsed) && parsed <= 2_147_483_647) controlIdleMs = parsed
-    else invalidControlIdle = true
-  } else break
-  words.shift()
+if (isDirectEntry()) {
+  const onEarlyStdoutError = (error: NodeJS.ErrnoException): void => {
+    if (isBrokenPipeError(error)) {
+      process.exit(0)
+    }
+    throw error
+  }
+  process.stdout.on('error', onEarlyStdoutError)
+  process.stderr.on('error', (error: NodeJS.ErrnoException) => {
+    if (isBrokenPipeError(error)) return
+    throw error
+  })
+
+  // The host starts this file as
+  // `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...] [--control-idle-ms=<ms>] <command> <args>`.
+  const words = process.argv.slice(2)
+  let folderPerSession = false
+  let sessionFlag: string | null = null
+  const sessionArgs: string[] = []
+  let emptySessionArg = false
+  let controlIdleMs: number | undefined
+  let invalidControlIdle = false
+  for (;;) {
+    if (words[0] === FOLDER_PER_SESSION) folderPerSession = true
+    else if (words[0]?.startsWith(SESSION_FLAG)) sessionFlag = words[0].slice(SESSION_FLAG.length)
+    else if (words[0]?.startsWith(SESSION_ARG)) {
+      const arg = words[0].slice(SESSION_ARG.length)
+      if (arg === '') emptySessionArg = true
+      else sessionArgs.push(arg)
+    } else if (words[0]?.startsWith(CONTROL_IDLE_FLAG)) {
+      const raw = words[0].slice(CONTROL_IDLE_FLAG.length)
+      const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+      if (Number.isSafeInteger(parsed) && parsed <= 2_147_483_647) controlIdleMs = parsed
+      else invalidControlIdle = true
+    } else break
+    words.shift()
+  }
+  const command = words[0]
+  if (!command || sessionFlag === '' || emptySessionArg || invalidControlIdle) {
+    writeProcessStderr(
+      `session-router: ${
+        !command
+          ? 'no agent command line'
+          : invalidControlIdle
+            ? 'an invalid control idle timeout'
+            : 'an empty session flag'
+      }\n`,
+    )
+    process.exit(1)
+  }
+  process.stdout.off('error', onEarlyStdoutError)
+  new SessionRouter(command, words.slice(1), {
+    folderPerSession,
+    sessionFlag,
+    sessionArgs,
+    ...(controlIdleMs !== undefined ? { controlIdleMs } : {}),
+  }).start()
 }
-const command = words[0]
-if (!command || sessionFlag === '' || emptySessionArg || invalidControlIdle) {
-  writeProcessStderr(
-    `session-router: ${
-      !command
-        ? 'no agent command line'
-        : invalidControlIdle
-          ? 'an invalid control idle timeout'
-          : 'an empty session flag'
-    }\n`,
-  )
-  process.exit(1)
-}
-process.stdout.off('error', onEarlyStdoutError)
-new SessionRouter(command, words.slice(1), {
-  folderPerSession,
-  sessionFlag,
-  sessionArgs,
-  ...(controlIdleMs !== undefined ? { controlIdleMs } : {}),
-}).start()

@@ -15,7 +15,8 @@ import {
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isSummaryBotWorkReadOnly, useBotWorkReadOnly } from '@renderer/stores/bots'
+import { botWorkVisibility } from '@shared/bots'
+import { isSummaryBotWorkReadOnly, useBotsStore } from '@renderer/stores/bots'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { artifactKind } from '@renderer/features/artifacts/model'
@@ -27,7 +28,6 @@ import { countSwarmActivity } from '@shared/swarm'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
-import { useSessionView } from '@renderer/features/session/use-thread'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
@@ -154,8 +154,21 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
         ? newSessionPanelHost(panel)
         : null
   const remote = hostId !== null
-  const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
-  const session = useSessionView(sessionId ?? '')
+  const { isLocalSummary, agentId, origin, botId, botVisibility } = useSessionsStore(
+    useShallow((s) => {
+      const summary = sessionId ? s.byId[sessionId] : undefined
+      return {
+        isLocalSummary: !!summary && hostOfSession(summary) === null,
+        agentId: summary?.agentId,
+        origin: summary?.origin,
+        botId: summary?.bot?.botId,
+        botVisibility: summary?.bot?.visibility,
+      }
+    }),
+  )
+  const hasComputer = useThreadsStore((s) =>
+    Boolean(sessionId && s.replicas[sessionId]?.state?.session.computer),
+  )
   const held = useDevicesStore(
     (s) => !!sessionId && s.devices.some((device) => device.sessionId === sessionId),
   )
@@ -163,7 +176,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
   const noDevices = useDevicesStore((s) =>
     s.environment ? !s.environment.ios && !s.environment.android : false,
   )
-  const computer = !isWeb && !!session?.computer && !!summary && hostOfSession(summary) === null
+  const computer = !isWeb && hasComputer && isLocalSummary
   const swarm = useSwarmContext(sessionId)
   const { approvals: swarmApprovals } = useSwarmApprovals(
     swarm.coordinatorSessionId,
@@ -174,10 +187,20 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
   const tabs = useViewStore((s) => s.sideTabs[panel])
   const phone = usePhoneWindow()
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
-  const subagent = summary?.origin === 'subagent'
+  const subagent = origin === 'subagent'
   // Bot-private work sessions are read-only; project-visible ones allow normal collaboration.
-  const botWork = useBotWorkReadOnly(summary)
-  const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
+  const botWorkShowInProjects = useBotsStore((s) =>
+    origin === 'bot_work' && botId ? s.byId[botId]?.showWorkInProjects : undefined,
+  )
+  const botWork =
+    origin === 'bot_work' &&
+    botWorkVisibility(
+      { origin, bot: botVisibility ? { visibility: botVisibility } : undefined },
+      botWorkShowInProjects === undefined
+        ? undefined
+        : { showWorkInProjects: botWorkShowInProjects },
+    ) === 'bot_private'
+  const bot = botOfPanel(panel) !== null || origin === 'bot_main'
   // Bot main chats and New session views always dock Board in the side panel.
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
@@ -197,11 +220,7 @@ export function useSurfaceRows(panel: string, projectPath: string | null): Surfa
     swarm: null,
     artifacts: null,
     sideChat: sessionId ? null : 'firstMessage',
-    requests: !sessionId
-      ? 'firstMessage'
-      : readsModelRequests(summary?.agentId)
-        ? null
-        : 'noRequests',
+    requests: !sessionId ? 'firstMessage' : readsModelRequests(agentId) ? null : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
   }
   const sideChatShortcut = useFormattedShortcut('sideChat')

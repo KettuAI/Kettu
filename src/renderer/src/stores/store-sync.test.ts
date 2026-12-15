@@ -1,8 +1,18 @@
 import { EditorState } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
-import type { Attachment, SessionSnapshot } from '@shared/thread'
+import type {
+  AgentId,
+  Attachment,
+  ConfigOption,
+  HarnessId,
+  SessionSnapshot,
+  ThreadEntry,
+  ThreadState,
+  ToolEntry,
+} from '@shared/thread'
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
@@ -17,7 +27,9 @@ vi.mock('@renderer/lib/host', () => ({
       ? String((error as { code?: unknown }).code)
       : undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  isWindowRevokedError: () => false,
   sessionHost: () => null,
+  learnSessionHosts: () => {},
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -922,6 +934,1454 @@ describe('renderer store async synchronization races', () => {
 
       expect(threadsMod.useThreadsStore.getState().replicas['S-ok']).toBeUndefined()
       expect(threadsMod.useThreadsStore.getState().replicas['S-err']).toBeUndefined()
+    })
+
+    it('keeps visible non-layout live viewers frame-eligible while throttling background replicas', async () => {
+      const rafQueue: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      })
+      vi.stubGlobal('cancelAnimationFrame', () => {})
+
+      const threadsMod = await import('./threads')
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.open')
+          return Promise.resolve(makeSnapshot(params?.sessionId ?? '', 1))
+        return Promise.resolve(undefined)
+      })
+
+      threadsMod.keepWatched(['main'])
+      await threadsMod.focusSession('main')
+      await threadsMod.focusSession('live')
+      await threadsMod.focusSession('bg')
+
+      const releaseLive = threadsMod.registerLiveViewer('live')
+      const makeAgentPatch = (sessionId: string, seq: number, text: string) => ({
+        sessionId,
+        seq,
+        patches: [
+          {
+            op: 'entry.add' as const,
+            entry: {
+              kind: 'agent' as const,
+              id: `a-${seq}`,
+              markdown: text,
+              attachments: [],
+              streaming: true,
+              at: seq,
+            },
+          },
+        ],
+      })
+
+      threadsMod.receiveBatch(makeAgentPatch('main', 2, 'main-stream'))
+      threadsMod.receiveBatch(makeAgentPatch('live', 2, 'live-stream'))
+      threadsMod.receiveBatch(makeAgentPatch('bg', 2, 'bg-stream'))
+
+      // Run one animation frame: main (pinned) and live (viewer) flush immediately; bg waits for timer.
+      const pendingFrames = rafQueue.splice(0, rafQueue.length)
+      for (const cb of pendingFrames) cb(16)
+
+      expect(threadsMod.useThreadsStore.getState().replicas['main']?.seq).toBe(2)
+      expect(threadsMod.useThreadsStore.getState().replicas['live']?.seq).toBe(2)
+      expect(threadsMod.useThreadsStore.getState().replicas['bg']?.seq).toBe(1)
+
+      // Background timer flushes the hidden background session.
+      vi.advanceTimersByTime(threadsMod.BACKGROUND_FLUSH_MS)
+      expect(threadsMod.useThreadsStore.getState().replicas['bg']?.seq).toBe(2)
+
+      // Once the non-layout viewer unmounts, it drops back to the background timer.
+      releaseLive()
+      threadsMod.receiveBatch(makeAgentPatch('main', 3, 'main-2'))
+      threadsMod.receiveBatch(makeAgentPatch('live', 3, 'live-2'))
+      const nextFrames = rafQueue.splice(0, rafQueue.length)
+      for (const cb of nextFrames) cb(32)
+
+      expect(threadsMod.useThreadsStore.getState().replicas['main']?.seq).toBe(3)
+      expect(threadsMod.useThreadsStore.getState().replicas['live']?.seq).toBe(2)
+
+      vi.advanceTimersByTime(threadsMod.BACKGROUND_FLUSH_MS)
+      expect(threadsMod.useThreadsStore.getState().replicas['live']?.seq).toBe(3)
+    })
+  })
+
+  describe('SessionIndex incremental parity and cache isolation', () => {
+    const REMOTE_HOST_A = '0123456789abcdef0123456789abcdef'
+    const REMOTE_HOST_B = 'fedcba9876543210fedcba9876543210'
+
+    function mulberry32(seed: number): () => number {
+      let a = seed >>> 0
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0
+        let t = Math.imul(a ^ (a >>> 15), 1 | a)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+      }
+    }
+
+    function makeSummary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: '/proj-a',
+        scratch: false,
+        title: `Session ${id}`,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    it('re-evaluates root activity and overview membership when unarchiving a middle child in R -> P -> C', async () => {
+      const sessionsMod = await import('./sessions')
+      const store = sessionsMod.useSessionsStore.getState()
+
+      const root = makeSummary('R', { status: 'ready', attention: 'none', updatedAt: 10 })
+      const parent = makeSummary('P', {
+        parentId: 'R',
+        archivedAt: 50,
+        status: 'ready',
+        attention: 'none',
+        updatedAt: 20,
+      })
+      const grandchild = makeSummary('C', {
+        parentId: 'P',
+        archivedAt: null,
+        status: 'running',
+        attention: 'unread',
+        updatedAt: 30,
+      })
+
+      store.upsertMany([root, parent, grandchild])
+      const before = sessionsMod.useSessionsStore.getState().byId
+      // Prime the index on the initial state.
+      expect(sessionsMod.activeActivityTree(before).map((n) => n.summary.id)).toEqual([])
+      expect(sessionsMod.activeOverviewTree(before).map((n) => n.summary.id)).toEqual([])
+
+      // Unarchiving idle middle node P exposes active grandchild C under root R.
+      store.upsert({ ...parent, archivedAt: null, updatedAt: 40 })
+      const afterUnarchive = sessionsMod.useSessionsStore.getState().byId
+      const freshUnarchive = { ...afterUnarchive }
+      expect(sessionsMod.activeActivityTree(afterUnarchive).map((n) => n.summary.id)).toEqual(
+        sessionsMod.activeActivityTree(freshUnarchive).map((n) => n.summary.id),
+      )
+      expect(sessionsMod.activeActivityTree(afterUnarchive).map((n) => n.summary.id)).toEqual(['R'])
+      expect(sessionsMod.activeOverviewTree(afterUnarchive).map((n) => n.summary.id)).toEqual(
+        sessionsMod.activeOverviewTree(freshUnarchive).map((n) => n.summary.id),
+      )
+      expect(sessionsMod.activeOverviewTree(afterUnarchive).map((n) => n.summary.id)).toEqual(['R'])
+
+      // Re-archiving P hides C again so R leaves both trees.
+      store.upsert({ ...parent, archivedAt: 60, updatedAt: 60 })
+      const afterReArchive = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.activeActivityTree(afterReArchive).map((n) => n.summary.id)).toEqual([])
+      expect(sessionsMod.activeOverviewTree(afterReArchive).map((n) => n.summary.id)).toEqual([])
+    })
+
+    it('drops ghost remotePersisted entries when a lazy-archive host reconnects', async () => {
+      const sessionsMod = await import('./sessions')
+      const { onHost } = await import('@renderer/lib/host-paths')
+      let lazyOnline = false
+      sessionsMod.registerSessionsArchiveBridge({
+        hostSupportsLazy: (hostId) => hostId === REMOTE_HOST_A && lazyOnline,
+        refreshLocal: async () => [],
+        notePresent: () => {},
+        scheduleStatsRefresh: () => {},
+      })
+
+      const store = sessionsMod.useSessionsStore.getState()
+      const archivedA = makeSummary('rem-a', {
+        projectPath: onHost(REMOTE_HOST_A, '/repo'),
+        archivedAt: 500,
+      })
+      const archivedB = makeSummary('rem-b', {
+        projectPath: onHost(REMOTE_HOST_A, '/repo'),
+        archivedAt: 600,
+      })
+      store.upsertMany([archivedA, archivedB])
+
+      // While host is offline (lazy unsupported), archived remote sessions are persisted.
+      expect(
+        sessionsMod
+          .remotePersistedSummaries(sessionsMod.useSessionsStore.getState().byId)
+          .map((s) => s.id)
+          .sort(),
+      ).toEqual(['rem-a', 'rem-b'])
+
+      // Host reconnects with lazy-archive support enabled.
+      lazyOnline = true
+
+      // Removing rem-a and evicting rem-b must clear both from remotePersisted.
+      store.remove('rem-a')
+      const afterRemove = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.remotePersistedSummaries(afterRemove).map((s) => s.id)).toEqual(['rem-b'])
+
+      store.evictArchivedSubtree('rem-b')
+      const afterEvict = sessionsMod.useSessionsStore.getState().byId
+      expect(sessionsMod.remotePersistedSummaries(afterEvict)).toEqual([])
+      expect(sessionsMod.remotePersistedSummaries({ ...afterEvict })).toEqual([])
+    })
+
+    it('does not share mutable tree or archived-activity cache maps between prevIndex and nextIndex', async () => {
+      const sessionsMod = await import('./sessions')
+      const store = sessionsMod.useSessionsStore.getState()
+
+      const projA: Project = {
+        path: '/proj-a',
+        name: 'proj-a',
+        missing: false,
+        lastOpenedAt: 0,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projB: Project = {
+        path: '/proj-b',
+        name: 'proj-b',
+        missing: false,
+        lastOpenedAt: 0,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const projects = [projA, projB]
+
+      store.upsertMany([
+        makeSummary('p1', { projectPath: '/proj-a', updatedAt: 10 }),
+        makeSummary('s1', { projectPath: '/scratch/1', scratch: true, updatedAt: 10 }),
+        makeSummary('a1', { projectPath: '/proj-a', archivedAt: 100, updatedAt: 100 }),
+        makeSummary('sa1', {
+          projectPath: '/scratch/a1',
+          scratch: true,
+          archivedAt: 100,
+          updatedAt: 100,
+        }),
+      ])
+      const prevById = sessionsMod.useSessionsStore.getState().byId
+      // Prime prevIndex without populating projectTrees, scratchTrees, or archived activity maps.
+      sessionsMod.runningByHostKey(prevById)
+
+      store.upsertMany([
+        makeSummary('p2', { projectPath: '/proj-a', updatedAt: 20 }),
+        makeSummary('s2', { projectPath: '/scratch/2', scratch: true, updatedAt: 20 }),
+        makeSummary('a2', { projectPath: '/proj-b', archivedAt: 900, updatedAt: 900 }),
+        makeSummary('sa2', {
+          projectPath: '/scratch/a2',
+          scratch: true,
+          archivedAt: 900,
+          updatedAt: 900,
+        }),
+      ])
+      const nextById = sessionsMod.useSessionsStore.getState().byId
+
+      // Populate prevById's caches AFTER nextById was derived; nextById must not see stale entries.
+      expect(sessionsMod.sessionTree(prevById, '/proj-a').map((n) => n.summary.id)).toEqual(['p1'])
+      expect(sessionsMod.sessionTree(nextById, '/proj-a').map((n) => n.summary.id)).toEqual([
+        'p2',
+        'p1',
+      ])
+
+      expect(sessionsMod.sessionTree(prevById, null, null).map((n) => n.summary.id)).toEqual(['s1'])
+      expect(sessionsMod.sessionTree(nextById, null, null).map((n) => n.summary.id)).toEqual([
+        's2',
+        's1',
+      ])
+
+      const orderPrev = sessionsMod.hostOrderedSidebarEntries({
+        mode: 'activity',
+        hostId: null,
+        projects,
+        allProjects: projects,
+        groups: [],
+        noProjectPinned: false,
+        away: false,
+        byId: prevById,
+        tasks: {},
+      })
+      const orderNext = sessionsMod.hostOrderedSidebarEntries({
+        mode: 'activity',
+        hostId: null,
+        projects,
+        allProjects: projects,
+        groups: [],
+        noProjectPinned: false,
+        away: false,
+        byId: nextById,
+        tasks: {},
+      })
+      const orderNextFresh = sessionsMod.hostOrderedSidebarEntries({
+        mode: 'activity',
+        hostId: null,
+        projects,
+        allProjects: projects,
+        groups: [],
+        noProjectPinned: false,
+        away: false,
+        byId: { ...nextById },
+        tasks: {},
+      })
+      expect(orderPrev.length).toBeGreaterThan(0)
+      expect(orderNext).toEqual(orderNextFresh)
+    })
+
+    it('keeps incremental applyIndexChanges equivalent to full indexOf rebuild under randomized sequences', async () => {
+      const sessionsMod = await import('./sessions')
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const rand = mulberry32(0x5e551001)
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!
+
+      const lazyHosts = new Set<string>()
+      sessionsMod.registerSessionsArchiveBridge({
+        hostSupportsLazy: (hostId) => hostId !== null && lazyHosts.has(hostId),
+        refreshLocal: async () => [],
+        notePresent: () => {},
+        scheduleStatsRefresh: () => {},
+      })
+
+      const hostIds: (string | null)[] = [null, REMOTE_HOST_A, REMOTE_HOST_B]
+      const projectPaths = [
+        '/proj-a',
+        '/proj-b',
+        onHost(REMOTE_HOST_A, '/repo-1'),
+        onHost(REMOTE_HOST_B, '/repo-2'),
+      ]
+      const origins: SessionSummary['origin'][] = [
+        'user',
+        'subagent',
+        'bot_main',
+        'bot_work',
+        'routine',
+        'task',
+      ]
+      const statuses: SessionSummary['status'][] = [
+        'ready',
+        'running',
+        'starting',
+        'awaiting_permission',
+        'failed',
+        'closed',
+      ]
+      const attentions: SessionSummary['attention'][] = ['none', 'unread', 'error', 'permission']
+      const agents: SessionSummary['agentId'][] = ['claude-code', 'codex', 'pi']
+      const botIds = ['bot-1', 'bot-2']
+
+      let clock = 1000
+      let seqId = 0
+      const activeIds = () => Object.keys(sessionsMod.useSessionsStore.getState().byId)
+
+      const makeRandomSummary = (id: string, parentId: string | null): SessionSummary => {
+        const scratch = rand() < 0.25
+        const hostId = pick(hostIds)
+        const projectPath = scratch
+          ? onHost(hostId, `/scratch/${id}`)
+          : hostId === null
+            ? pick(['/proj-a', '/proj-b'])
+            : onHost(hostId, hostId === REMOTE_HOST_A ? '/repo-1' : '/repo-2')
+        const origin = pick(origins)
+        const hasBot = origin === 'bot_main' || origin === 'bot_work'
+        const status = pick(statuses)
+        const attention = pick(attentions)
+        const permissionCount = rand() < 0.2 ? 1 : 0
+        const pinnedAt = parentId === null && rand() < 0.2 ? ++clock : null
+        const pinScope = pinnedAt !== null && rand() < 0.35 ? 'project' : undefined
+        const archivedAt = rand() < 0.3 ? ++clock : null
+        const now = ++clock
+        return makeSummary(id, {
+          agentId: pick(agents),
+          projectPath,
+          scratch,
+          status,
+          attention,
+          permissionCount,
+          createdAt: now,
+          updatedAt: now,
+          parentId,
+          origin,
+          bot: hasBot
+            ? {
+                botId: pick(botIds),
+                role: origin === 'bot_main' ? 'main' : 'work',
+                visibility:
+                  origin === 'bot_work'
+                    ? pick(['project', 'bot_private', undefined] as const)
+                    : undefined,
+              }
+            : null,
+          pinnedAt,
+          ...(pinScope ? { pinScope } : {}),
+          archivedAt,
+          lastTurn: rand() < 0.3 ? { endedAt: now, reason: 'end_turn', summary: 'done' } : null,
+          interrupted: rand() < 0.1 ? { at: now, reason: 'restart' } : null,
+        })
+      }
+
+      const sortIds = (items: readonly { id: string }[]) => items.map((x) => x.id).sort()
+      const serializeNode = (node: {
+        summary: SessionSummary
+        children: readonly unknown[]
+        subagents: readonly SessionSummary[]
+        permissionCount: number
+        running: boolean
+      }): unknown => ({
+        id: node.summary.id,
+        updatedAt: node.summary.updatedAt,
+        permissionCount: node.permissionCount,
+        running: node.running,
+        subagents: node.subagents.map((s) => s.id).sort(),
+        children: (node.children as (typeof node)[]).map(serializeNode),
+      })
+      const serializeTreeSet = (nodes: readonly { summary: SessionSummary }[]) =>
+        [...nodes]
+          .sort((a, b) => a.summary.id.localeCompare(b.summary.id))
+          .map((n) => serializeNode(n as Parameters<typeof serializeNode>[0]))
+
+      const assertIndexParity = (checkRemotePersisted: boolean) => {
+        const live = sessionsMod.useSessionsStore.getState().byId
+        const fresh = { ...live }
+
+        expect(sortIds(sessionsMod.pinnedSummaries(live))).toEqual(
+          sortIds(sessionsMod.pinnedSummaries(fresh)),
+        )
+        expect(sortIds(sessionsMod.needsYouSummaries(live))).toEqual(
+          sortIds(sessionsMod.needsYouSummaries(fresh)),
+        )
+        expect(sortIds(sessionsMod.waitingSessionSummaries(live))).toEqual(
+          sortIds(sessionsMod.waitingSessionSummaries(fresh)),
+        )
+        expect(sortIds(sessionsMod.runningNowSessionSummaries(live))).toEqual(
+          sortIds(sessionsMod.runningNowSessionSummaries(fresh)),
+        )
+        expect([...sessionsMod.activeBrowserIdsOf(live)].sort()).toEqual(
+          [...sessionsMod.activeBrowserIdsOf(fresh)].sort(),
+        )
+        expect(sessionsMod.runningByHostKey(live)).toBe(sessionsMod.runningByHostKey(fresh))
+        expect([...sessionsMod.runningByHostCounts(live).entries()].sort()).toEqual(
+          [...sessionsMod.runningByHostCounts(fresh).entries()].sort(),
+        )
+        expect(sessionsMod.localHarnessCounts(live)).toEqual(sessionsMod.localHarnessCounts(fresh))
+        expect(sessionsMod.harnessRunningByHostKey(live)).toBe(
+          sessionsMod.harnessRunningByHostKey(fresh),
+        )
+        if (checkRemotePersisted) {
+          expect(sortIds(sessionsMod.remotePersistedSummaries(live))).toEqual(
+            sortIds(sessionsMod.remotePersistedSummaries(fresh)),
+          )
+        }
+
+        const liveActiveBots = [...sessionsMod.activeBotSessionsByBotId(live).entries()]
+          .map(([k, v]) => [k, sortIds(v)] as const)
+          .sort(([a], [b]) => a.localeCompare(b))
+        const freshActiveBots = [...sessionsMod.activeBotSessionsByBotId(fresh).entries()]
+          .map(([k, v]) => [k, sortIds(v)] as const)
+          .sort(([a], [b]) => a.localeCompare(b))
+        expect(liveActiveBots).toEqual(freshActiveBots)
+
+        const liveBotWork = [...sessionsMod.botWorkTrees(live).entries()]
+          .map(([k, v]) => [k, serializeTreeSet(v)] as const)
+          .sort(([a], [b]) => a.localeCompare(b))
+        const freshBotWork = [...sessionsMod.botWorkTrees(fresh).entries()]
+          .map(([k, v]) => [k, serializeTreeSet(v)] as const)
+          .sort(([a], [b]) => a.localeCompare(b))
+        expect(liveBotWork).toEqual(freshBotWork)
+
+        expect(serializeTreeSet(sessionsMod.activeActivityTree(live))).toEqual(
+          serializeTreeSet(sessionsMod.activeActivityTree(fresh)),
+        )
+        expect(serializeTreeSet(sessionsMod.activeOverviewTree(live))).toEqual(
+          serializeTreeSet(sessionsMod.activeOverviewTree(fresh)),
+        )
+
+        for (const p of projectPaths) {
+          expect(sortIds(sessionsMod.projectSummaries(live, p))).toEqual(
+            sortIds(sessionsMod.projectSummaries(fresh, p)),
+          )
+          expect(serializeTreeSet(sessionsMod.sessionTree(live, p))).toEqual(
+            serializeTreeSet(sessionsMod.sessionTree(fresh, p)),
+          )
+        }
+        for (const h of hostIds) {
+          expect(sessionsMod.hasNoProjectSessions(live, h)).toBe(
+            sessionsMod.hasNoProjectSessions(fresh, h),
+          )
+          expect(serializeTreeSet(sessionsMod.sessionTree(live, null, h))).toEqual(
+            serializeTreeSet(sessionsMod.sessionTree(fresh, null, h)),
+          )
+        }
+      }
+
+      const store = sessionsMod.useSessionsStore.getState()
+      // Seed an explicit 3-level chain R -> P -> C plus a handful of varied nodes.
+      store.upsertMany([
+        makeSummary('chain-r', { status: 'ready', attention: 'none', archivedAt: null }),
+        makeSummary('chain-p', {
+          parentId: 'chain-r',
+          status: 'ready',
+          attention: 'none',
+          archivedAt: 500,
+        }),
+        makeSummary('chain-c', {
+          parentId: 'chain-p',
+          status: 'running',
+          attention: 'unread',
+          archivedAt: null,
+        }),
+      ])
+      assertIndexParity(true)
+
+      let remoteLazyDirty = false
+      for (let step = 0; step < 220; step++) {
+        const ids = activeIds()
+        const op = rand()
+        if (op < 0.22 || ids.length < 6) {
+          // Add 1-3 new sessions, including nested 2nd/3rd-level children.
+          const count = 1 + Math.floor(rand() * 3)
+          const batch: SessionSummary[] = []
+          for (let i = 0; i < count; i++) {
+            const id = `s-${++seqId}`
+            const existing = [...ids, ...batch.map((b) => b.id)]
+            const parentId = existing.length > 0 && rand() < 0.55 ? pick(existing) : null
+            batch.push(makeRandomSummary(id, parentId))
+          }
+          store.upsertMany(batch)
+        } else if (op < 0.62) {
+          // Mutate 1-3 existing sessions: archive flips, attention/permission flips, status, reparent.
+          const count = 1 + Math.floor(rand() * Math.min(3, ids.length))
+          const current = sessionsMod.useSessionsStore.getState().byId
+          const batch: SessionSummary[] = []
+          const chosen = new Set<string>()
+          for (let i = 0; i < count; i++) {
+            const id = pick(ids)
+            if (chosen.has(id)) continue
+            chosen.add(id)
+            const prev = current[id]!
+            const mut = rand()
+            if (mut < 0.3) {
+              batch.push({
+                ...prev,
+                archivedAt: prev.archivedAt === null ? ++clock : null,
+                updatedAt: ++clock,
+              })
+            } else if (mut < 0.55) {
+              batch.push({
+                ...prev,
+                attention: pick(attentions),
+                permissionCount: rand() < 0.35 ? 1 : 0,
+                updatedAt: ++clock,
+              })
+            } else if (mut < 0.78) {
+              batch.push({
+                ...prev,
+                status: pick(statuses),
+                lastTurn:
+                  rand() < 0.5 ? { endedAt: ++clock, reason: 'end_turn', summary: 'ok' } : null,
+                interrupted: rand() < 0.15 ? { at: ++clock, reason: 'restart' } : null,
+                updatedAt: ++clock,
+              })
+            } else if (mut < 0.9) {
+              // Reparent to another non-self session or top-level (avoiding trivial self-loop).
+              const candidateParent = rand() < 0.5 ? null : pick(ids)
+              batch.push({
+                ...prev,
+                parentId: candidateParent === id ? null : candidateParent,
+                updatedAt: ++clock,
+              })
+            } else {
+              batch.push({
+                ...prev,
+                pinnedAt: prev.pinnedAt === null ? ++clock : null,
+                updatedAt: ++clock,
+              })
+            }
+          }
+          if (batch.length === 1) store.upsert(batch[0]!)
+          else if (batch.length > 1) store.upsertMany(batch)
+        } else if (op < 0.78) {
+          // Remove a random session (leaf or parent with surviving children).
+          store.remove(pick(ids))
+        } else if (op < 0.9) {
+          // Evict an archived subtree.
+          const current = sessionsMod.useSessionsStore.getState().byId
+          const archived = ids.filter((id) => current[id]?.archivedAt !== null)
+          if (archived.length > 0) store.evictArchivedSubtree(pick(archived))
+          else store.remove(pick(ids))
+        } else {
+          // Toggle remote host lazy-archive support and simulate host reconnect refresh via setAll.
+          const remoteHost = pick([REMOTE_HOST_A, REMOTE_HOST_B])
+          if (lazyHosts.has(remoteHost)) lazyHosts.delete(remoteHost)
+          else lazyHosts.add(remoteHost)
+          const current = sessionsMod.useSessionsStore.getState().byId
+          const survivors = Object.values(current).filter(
+            (s) =>
+              sessionsMod.hostOfSession(s) === remoteHost &&
+              (!lazyHosts.has(remoteHost) || s.archivedAt === null),
+          )
+          store.setAll(survivors, remoteHost)
+          await flushMicrotasks()
+          remoteLazyDirty = false
+        }
+
+        assertIndexParity(!remoteLazyDirty)
+      }
+    })
+  })
+
+  describe('editor-chips incremental fence and chip parity', () => {
+    function mulberry32(seed: number): () => number {
+      let a = seed >>> 0
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0
+        let t = Math.imul(a ^ (a >>> 15), 1 | a)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+      }
+    }
+
+    it('remaps fenced lines on net-zero line-count shifts across a fence', async () => {
+      const chipsMod = await import('@renderer/features/session/composer/editor-chips')
+      const hooks = chipsMod.chipHooks.of({
+        commands: [],
+        githubRepo: { owner: 'kettu', repo: 'app' },
+        resolve: () => null,
+      })
+
+      const initialDoc = ['top-1', 'top-2', '```ts', 'const ref = #12', '```', 'bottom #34'].join(
+        '\n',
+      )
+      let state = EditorState.create({ doc: initialDoc, extensions: [hooks] })
+      let fenced: ReadonlySet<number> = chipsMod.fencedCodeLinesOfDoc(state.doc)
+      let found = chipsMod.findAllChips(state, fenced)
+      expect([...fenced].sort((a, b) => a - b)).toEqual([3, 4, 5])
+      expect(found.map((c) => (c.kind === 'link' ? c.url : c.kind))).toEqual([
+        'https://github.com/kettu/app/issues/34',
+      ])
+
+      // Single transaction deleting 1 line above the fence and inserting 1 line below it (net 0).
+      const tr = state.update({
+        changes: [
+          { from: 0, to: state.doc.line(1).to + 1, insert: '' },
+          { from: state.doc.length, to: state.doc.length, insert: '\nextra #56' },
+        ],
+      })
+      expect(tr.startState.doc.lines).toBe(tr.state.doc.lines)
+
+      const next = chipsMod.refindChips(found, fenced, tr)
+      const freshFenced = chipsMod.fencedCodeLinesOfDoc(tr.state.doc)
+      const freshChips = chipsMod.findAllChips(tr.state, freshFenced)
+
+      expect([...next.fenced].sort((a, b) => a - b)).toEqual([2, 3, 4])
+      expect([...next.fenced].sort((a, b) => a - b)).toEqual([...freshFenced].sort((a, b) => a - b))
+      expect(next.chips).toEqual(freshChips)
+
+      // Follow-up edit on the shifted bottom line (`bottom #34` now at line 5) must see unfenced.
+      state = tr.state
+      fenced = next.fenced
+      found = next.chips
+      const line5 = state.doc.line(5)
+      const tr2 = state.update({
+        changes: { from: line5.to, to: line5.to, insert: ' and #78' },
+      })
+      const next2 = chipsMod.refindChips(found, fenced, tr2)
+      const freshFenced2 = chipsMod.fencedCodeLinesOfDoc(tr2.state.doc)
+      expect([...next2.fenced].sort((a, b) => a - b)).toEqual(
+        [...freshFenced2].sort((a, b) => a - b),
+      )
+      expect(next2.chips).toEqual(chipsMod.findAllChips(tr2.state, freshFenced2))
+    })
+
+    it('matches full fencedCodeLinesOfDoc and findAllChips across randomized multi-range edits', async () => {
+      const chipsMod = await import('@renderer/features/session/composer/editor-chips')
+      const hooks = chipsMod.chipHooks.of({
+        commands: ['plan'],
+        githubRepo: { owner: 'kettu', repo: 'app' },
+        resolve: () => null,
+      })
+
+      const rand = mulberry32(0xc0de7777)
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!
+      const snippets = [
+        'plain text',
+        '#12',
+        'see #45 and #99',
+        'https://example.com/path',
+        '```',
+        '```ts',
+        '~~~',
+        '  ```',
+        '``',
+        '\n',
+        '\n#77\n',
+        '\n```\n#88\n```\n',
+        ' ',
+        '',
+      ]
+
+      let state = EditorState.create({
+        doc: ['intro #1', 'line-2', '```', 'inside #2', '```', 'after #3', 'tail'].join('\n'),
+        extensions: [hooks],
+      })
+      let fenced: ReadonlySet<number> = chipsMod.fencedCodeLinesOfDoc(state.doc)
+      let found = chipsMod.findAllChips(state, fenced)
+
+      for (let step = 0; step < 200; step++) {
+        const len = state.doc.length
+        const mode = rand()
+        const changes: { from: number; to: number; insert: string }[] = []
+
+        if (mode < 0.35 && state.doc.lines >= 4) {
+          // Net-zero multi-range shift: remove a line in first half, insert a line in second half.
+          const delLine = 1 + Math.floor(rand() * Math.floor(state.doc.lines / 2))
+          const lineInfo = state.doc.line(delLine)
+          const delTo = Math.min(len, lineInfo.to + 1)
+          const insLine =
+            Math.max(delLine + 1, Math.floor(state.doc.lines / 2) + 1) +
+            Math.floor(rand() * Math.max(1, state.doc.lines - Math.floor(state.doc.lines / 2)))
+          const clampedIns = state.doc.line(Math.min(state.doc.lines, insLine))
+          if (delTo < clampedIns.to) {
+            changes.push(
+              { from: lineInfo.from, to: delTo, insert: '' },
+              { from: clampedIns.to, to: clampedIns.to, insert: `\n${pick(snippets)}` },
+            )
+          }
+        }
+
+        if (changes.length === 0) {
+          const rangeCount = rand() < 0.4 ? 2 : 1
+          const points: number[] = []
+          for (let i = 0; i < rangeCount * 2; i++) {
+            points.push(Math.floor(rand() * (len + 1)))
+          }
+          points.sort((a, b) => a - b)
+          for (let i = 0; i < rangeCount; i++) {
+            const from = points[i * 2]!
+            const to = points[i * 2 + 1]!
+            const prevEnd = changes.at(-1)?.to ?? -1
+            if (from < prevEnd) continue
+            changes.push({ from, to, insert: pick(snippets) })
+          }
+        }
+
+        const tr = state.update({ changes })
+        if (!tr.docChanged) continue
+        const next = chipsMod.refindChips(found, fenced, tr)
+        const freshFenced = chipsMod.fencedCodeLinesOfDoc(tr.state.doc)
+        const freshChips = chipsMod.findAllChips(tr.state, freshFenced)
+
+        expect([...next.fenced].sort((a, b) => a - b)).toEqual(
+          [...freshFenced].sort((a, b) => a - b),
+        )
+        expect(next.chips).toEqual(freshChips)
+
+        state = tr.state
+        fenced = next.fenced
+        found = next.chips
+      }
+    })
+  })
+
+  describe('thread-items and mention-list cache accuracy', () => {
+    function makeTool(id: string, overrides: Partial<ToolEntry> = {}): ToolEntry {
+      return {
+        kind: 'tool',
+        id,
+        toolKind: 'edit',
+        title: `tool-${id}`,
+        status: 'completed',
+        locations: [],
+        content: [],
+        permission: null,
+        permissionResult: null,
+        ...overrides,
+      }
+    }
+
+    it('recomputes reply height estimates on middle-tool updates without cross-session collisions', async () => {
+      const { estimateOf } = await import('@renderer/features/session/thread-items')
+      const replyItem = {
+        type: 'reply' as const,
+        key: 'e:3',
+        agentIds: [],
+        endId: null,
+        latest: true,
+        toolIds: ['e:1', 'e:2', 'e:3'],
+      }
+
+      const t1 = makeTool('e:1', {
+        content: [{ type: 'diff', path: 'src/a.ts', oldText: 'a', newText: 'b' }],
+      })
+      const t2Before = makeTool('e:2', { content: [] })
+      const t3 = makeTool('e:3', { content: [] })
+      const byIdBefore: Record<string, ThreadEntry> = { 'e:1': t1, 'e:2': t2Before, 'e:3': t3 }
+
+      const h1 = estimateOf(replyItem, byIdBefore)
+
+      // Update middle tool e:2 to add a second changed file while e:1 and e:3 keep the same refs.
+      const t2After = makeTool('e:2', {
+        content: [{ type: 'diff', path: 'src/b.ts', oldText: 'c', newText: 'd' }],
+      })
+      const byIdAfter: Record<string, ThreadEntry> = { 'e:1': t1, 'e:2': t2After, 'e:3': t3 }
+      const h2 = estimateOf(replyItem, byIdAfter)
+      expect(h2).toBeGreaterThan(h1)
+
+      // A different session with the same itemKey and toolIds count must not collide.
+      const otherById: Record<string, ThreadEntry> = {
+        'e:1': makeTool('e:1', { content: [] }),
+        'e:2': makeTool('e:2', { content: [] }),
+        'e:3': makeTool('e:3', { content: [] }),
+      }
+      expect(estimateOf(replyItem, otherById)).toBeLessThan(h1)
+    })
+
+    it('invalidates used-file mention cache on active and parallel tool updates while skipping agent chunks', async () => {
+      const { usedIn, threadUsedRevision } =
+        await import('@renderer/features/session/composer/use-mention-list')
+      const known = new Set(['src/a.ts', 'src/b.ts', 'src/c.ts'])
+      const baseSession = makeSnapshot('sess-mention', 1).session
+
+      const toolAInitial = makeTool('tool-a', {
+        toolKind: 'edit',
+        status: 'in_progress',
+        locations: [],
+      })
+      const toolBCompleted = makeTool('tool-b', {
+        toolKind: 'read',
+        status: 'completed',
+        locations: [{ path: '/project/src/b.ts' }],
+      })
+      const agentStream1: Extract<ThreadEntry, { kind: 'agent' }> = {
+        kind: 'agent',
+        id: 'agent-1',
+        markdown: 'hello',
+        attachments: [],
+        streaming: true,
+        at: 2,
+      }
+
+      const state1: ThreadState = {
+        session: baseSession,
+        order: ['tool-a', 'tool-b', 'agent-1'],
+        byId: { 'tool-a': toolAInitial, 'tool-b': toolBCompleted, 'agent-1': agentStream1 },
+      }
+      const used1 = usedIn('sess-mention', state1, '/project', known)
+      const rev1 = threadUsedRevision('sess-mention', state1)
+      expect(used1).toEqual(['src/b.ts'])
+
+      // Streaming agent chunk must reuse the cached array reference and revision in O(1 + k).
+      const state2: ThreadState = {
+        session: baseSession,
+        order: state1.order,
+        byId: {
+          ...state1.byId,
+          'agent-1': { ...agentStream1, markdown: 'hello world' },
+        },
+      }
+      expect(usedIn('sess-mention', state2, '/project', known)).toBe(used1)
+      expect(threadUsedRevision('sess-mention', state2)).toBe(rev1)
+
+      // Earlier parallel tool A receives a path while still in_progress: must invalidate immediately.
+      const toolAWithPath = makeTool('tool-a', {
+        toolKind: 'edit',
+        status: 'in_progress',
+        locations: [{ path: '/project/src/a.ts' }],
+      })
+      const state3: ThreadState = {
+        session: baseSession,
+        order: state2.order,
+        byId: { ...state2.byId, 'tool-a': toolAWithPath },
+      }
+      const used3 = usedIn('sess-mention', state3, '/project', known)
+      const rev3 = threadUsedRevision('sess-mention', state3)
+      expect(used3).toEqual(['src/b.ts', 'src/a.ts'])
+      expect(rev3).not.toBe(rev1)
+
+      // Parallel tool A completes with an additional path after tool B already settled.
+      const toolADone = makeTool('tool-a', {
+        toolKind: 'edit',
+        status: 'completed',
+        locations: [{ path: '/project/src/a.ts' }, { path: '/project/src/c.ts' }],
+      })
+      const state4: ThreadState = {
+        session: baseSession,
+        order: state3.order,
+        byId: { ...state3.byId, 'tool-a': toolADone },
+      }
+      const used4 = usedIn('sess-mention', state4, '/project', known)
+      expect(used4).toEqual(['src/b.ts', 'src/a.ts', 'src/c.ts'])
+      expect(threadUsedRevision('sess-mention', state4)).not.toBe(rev3)
+    })
+  })
+
+  describe('harness update cancellation and CLI settlement (#6223)', () => {
+    function makeAgentStatus(id: AgentId, overrides: Partial<AgentStatus> = {}): AgentStatus {
+      const harnessId = (overrides.harnessId ?? id.split('~')[0]) as HarnessId
+      return {
+        id,
+        harnessId,
+        harnessName: overrides.harnessName ?? id,
+        name: overrides.name ?? id,
+        isDefault: overrides.isDefault ?? !id.includes('~'),
+        registered: overrides.registered ?? true,
+        disabled: false,
+        hidden: false,
+        uninstalled: false,
+        state: 'ready',
+        version: '0.30.0',
+        package: null,
+        release: null,
+        cli: null,
+        update: null,
+        updateCheckedAt: 1_700_000_000_000,
+        updateSkipped: false,
+        task: null,
+        ...overrides,
+      } as unknown as AgentStatus
+    }
+
+    it('coalesces concurrent cancelTask RPCs per harness in createAgentsStore and allows retries after settling', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const claudeFirst = deferred<void>()
+      const claudeSecond = deferred<void>()
+      const codexFirst = deferred<void>()
+      let claudeCalls = 0
+      const calls: { method: string; agentId: AgentId }[] = []
+
+      const request = vi.fn((method: string, params: unknown) => {
+        const { agentId } = params as { agentId: AgentId }
+        calls.push({ method, agentId })
+        if (agentId.startsWith('claude-code')) {
+          claudeCalls += 1
+          if (claudeCalls === 1) return claudeFirst.promise
+          if (claudeCalls === 2) return claudeSecond.promise
+          return Promise.resolve()
+        }
+        return codexFirst.promise
+      })
+
+      const store = createAgentsStore(request as never)
+      store.setState({
+        taskErrors: {
+          'claude-code': { kind: 'update', message: 'stale' },
+          'claude-code~work': { kind: 'update', message: 'stale' },
+        },
+      })
+
+      const p1 = store.getState().cancelTask('claude-code')
+      const p2 = store.getState().cancelTask('claude-code')
+      const p3 = store.getState().cancelTask('claude-code~work' as AgentId)
+      const pCodex = store.getState().cancelTask('codex')
+
+      expect(calls).toEqual([
+        { method: 'agents.cancelTask', agentId: 'claude-code' },
+        { method: 'agents.cancelTask', agentId: 'codex' },
+      ])
+      expect(store.getState().taskErrors).toEqual({})
+
+      claudeFirst.resolve()
+      codexFirst.resolve()
+      await Promise.all([p1, p2, p3, pCodex])
+
+      // Once settled, a subsequent cancellation issues a fresh RPC.
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const p4 = store.getState().cancelTask('claude-code')
+        expect(calls).toHaveLength(3)
+        claudeSecond.reject(new Error('transient'))
+        await p4
+      } finally {
+        warnSpy.mockRestore()
+      }
+      // Rejection cleans up the in-flight slot so later calls can proceed too.
+      const p5 = store.getState().cancelTask('claude-code')
+      expect(calls).toHaveLength(4)
+      await p5
+    })
+
+    it('does not mark cancelled local updateCli as updated, and marks it updated once cli.update clears', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const cliOffer = { version: '0.31.0', command: 'npm install -g @openai/codex@latest' }
+      const makeCodex = (hasUpdate: boolean) =>
+        makeAgentStatus('codex', {
+          cli: {
+            command: 'codex',
+            installed: {
+              path: '/usr/bin/codex',
+              version: hasUpdate ? '0.30.0' : '0.31.0',
+              variable: null,
+              problem: null,
+            },
+            method: 'npm',
+            update: hasUpdate ? cliOffer : null,
+            checkable: true,
+            newerVersion: hasUpdate ? '0.31.0' : null,
+          },
+          task: null,
+        })
+
+      let mode: 'cancel' | 'complete' = 'cancel'
+      const store = createAgentsStore(
+        vi.fn(async (method: string) => {
+          if (method === 'agents.updateCli') {
+            // Simulate agent-host clearing h.task while keeping cli.update on abort, or clearing
+            // cli.update on real completion.
+            store.getState().setOne(makeCodex(mode === 'cancel'))
+          }
+        }) as never,
+      )
+      store.getState().setAll([makeCodex(true)])
+
+      await store.getState().updateCli('codex')
+      expect(store.getState().updated.codex).toBeUndefined()
+
+      mode = 'complete'
+      await store.getState().updateCli('codex')
+      expect(store.getState().updated.codex).toBe(true)
+    })
+
+    it('cancels untracked running updates across local and online remote hosts, coalesces remote cancels, and resets on host close', async () => {
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const updatesMod = await import('./updates')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+
+      const runningUpdate = {
+        kind: 'update' as const,
+        state: 'running' as const,
+        command: 'npm install -g codex',
+        method: 'npm' as const,
+        progress: [],
+        error: null,
+      }
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-a',
+              name: 'Linux A',
+              platform: 'linux',
+              connection: { state: 'online', relay: 'self' },
+            },
+            {
+              id: 'host-offline',
+              name: 'Offline Box',
+              platform: 'linux',
+              connection: { state: 'offline' },
+            },
+          ],
+        } as never,
+      })
+
+      agentsMod.useAgentsStore.getState().setAll([
+        makeAgentStatus('claude-code~work' as AgentId, {
+          harnessId: 'claude-code',
+          isDefault: false,
+          task: runningUpdate,
+        }),
+        makeAgentStatus('claude-code', {
+          harnessId: 'claude-code',
+          isDefault: true,
+          task: runningUpdate,
+        }),
+      ])
+      agentsMod.setHostAgents('host-a', [makeAgentStatus('codex', { task: runningUpdate })])
+      agentsMod.setHostAgents('host-offline', [makeAgentStatus('pi', { task: runningUpdate })])
+      updatesMod.useUpdatesStore.setState({
+        fleetHarnessWaiting: [],
+        fleetHarnessQueued: [],
+        fleetHarnessInstalling: [],
+        fleetHarnessBatch: [],
+      })
+
+      const localCancel = deferred<void>()
+      const remoteCancel1 = deferred<void>()
+      const remoteCancel2 = deferred<void>()
+      let remoteCancelCalls = 0
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'agents.cancelTask') return localCancel.promise
+        return Promise.resolve()
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'agents.cancelTask') {
+          remoteCancelCalls += 1
+          return remoteCancelCalls === 1 ? remoteCancel1.promise : remoteCancel2.promise
+        }
+        return Promise.resolve()
+      })
+
+      // Even with empty fleetHarnessInstalling, stopFleetHarnessBatch cancels untracked running
+      // tasks on local (deduped to default agent) and online remote host-a, skipping host-offline.
+      harnessMod.stopFleetHarnessBatch()
+      // Immediate second click while in-flight coalesces and sends no duplicate RPCs.
+      harnessMod.stopFleetHarnessBatch()
+
+      expect(hostMock).toHaveBeenCalledTimes(1)
+      expect(hostMock).toHaveBeenCalledWith('agents.cancelTask', { agentId: 'claude-code' })
+      expect(hostAtMock).toHaveBeenCalledTimes(1)
+      expect(hostAtMock).toHaveBeenCalledWith('host-a', 'agents.cancelTask', { agentId: 'codex' })
+
+      // Host disconnects while remoteCancel1 is still hung, then reconnects and user cancels again.
+      harnessMod.fleetHarnessHostClosed('host-a')
+      harnessMod.stopFleetHarnessUpdate('host-a', 'codex')
+      expect(hostAtMock).toHaveBeenCalledTimes(2)
+
+      // Old hung promise finally resolves: must NOT clear remoteCancel2's in-flight map entry.
+      remoteCancel1.resolve()
+      await flushMicrotasks()
+      harnessMod.stopFleetHarnessUpdate('host-a', 'codex')
+      expect(hostAtMock).toHaveBeenCalledTimes(2)
+
+      // Once remoteCancel2 settles, another cancel call issues a fresh RPC.
+      remoteCancel2.resolve()
+      localCancel.resolve()
+      await flushMicrotasks()
+      harnessMod.stopFleetHarnessUpdate('host-a', 'codex')
+      expect(hostAtMock).toHaveBeenCalledTimes(3)
+    })
+
+    it('does not mark cancelled remote updateCli as updated in runRemoteAgentUpdate', async () => {
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const updatesMod = await import('./updates')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+
+      const cliOffer = { version: '0.31.0', command: 'npm install -g @openai/codex@latest' }
+      const makeRemoteCodex = (hasUpdate: boolean) =>
+        makeAgentStatus('codex', {
+          cli: {
+            command: 'codex',
+            installed: {
+              path: '/usr/bin/codex',
+              version: hasUpdate ? '0.30.0' : '0.31.0',
+              variable: null,
+              problem: null,
+            },
+            method: 'npm',
+            update: hasUpdate ? cliOffer : null,
+            checkable: true,
+            newerVersion: hasUpdate ? '0.31.0' : null,
+          },
+          task: null,
+        })
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-a',
+              name: 'Linux A',
+              platform: 'linux',
+              features: [],
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+        } as never,
+      })
+      agentsMod.setHostAgents('host-a', [makeRemoteCodex(true)])
+
+      let remoteMode: 'cancel' | 'complete' = 'cancel'
+      hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+        if (hostId === 'host-a' && method === 'sessions.list') return []
+        if (hostId === 'host-a' && method === 'agents.updateCli') {
+          agentsMod.hostAgentChanged('host-a', makeRemoteCodex(remoteMode === 'cancel'))
+        }
+        return undefined
+      })
+
+      // Cancelled remote CLI update resolves with task=null and cli.update still present: must NOT
+      // mark hostsUpdated and must drop the cancelled entry from the batch.
+      harnessMod.updateFleetHarnesses([{ hostId: 'host-a', agentId: 'codex' }])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toHaveLength(1)
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(agentsMod.useAgentsStore.getState().hostsUpdated['host-a']?.codex).toBeUndefined()
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+
+      // Completed remote CLI update clears cli.update: marks hostsUpdated and settles batch as updated.
+      remoteMode = 'complete'
+      harnessMod.updateFleetHarnesses([{ hostId: 'host-a', agentId: 'codex' }])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(agentsMod.useAgentsStore.getState().hostsUpdated['host-a']?.codex).toBe(true)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toMatchObject([
+        { hostId: 'host-a', agentId: 'codex', ended: 'updated' },
+      ])
+    })
+  })
+
+  describe('New Session custom-provider effort picks vs native prepared sessions (#6306)', () => {
+    function makePreparedSummary(
+      id: string,
+      agentId: AgentId,
+      config: ConfigOption[],
+    ): SessionSummary {
+      return {
+        id,
+        agentId,
+        projectPath: '/project',
+        scratch: false,
+        title: null,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        prepared: { openedAt: 1, config, commands: [], notices: [] },
+      }
+    }
+
+    it('keeps custom-provider effort picks local without dispatching to or being reverted by a native prepared session', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+
+      const nativeConfig: ConfigOption[] = [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'auto',
+          choices: [
+            { value: 'auto', name: 'Auto' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'native/plain',
+          choices: [
+            { value: 'native/plain', name: 'Native Plain' },
+            { value: 'native/reasoner', name: 'Native Reasoner' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          value: 'off',
+          choices: [{ value: 'off', name: 'Thinking: off' }],
+        },
+      ]
+
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: {
+          pi: {
+            agentId: 'pi',
+            config: nativeConfig,
+            levels: {
+              'native/reasoner': {
+                id: 'thought_level',
+                name: 'Thinking',
+                category: 'thought_level',
+                type: 'select',
+                value: 'medium',
+                choices: [
+                  { value: 'off', name: 'Thinking: off' },
+                  { value: 'low', name: 'Thinking: low' },
+                  { value: 'medium', name: 'Thinking: medium' },
+                  { value: 'high', name: 'Thinking: high' },
+                ],
+              },
+            },
+            noLevels: ['native/plain'],
+            remembered: {},
+            observedAt: 1,
+            pinned: [],
+            recent: [],
+          },
+        },
+      })
+
+      const setOptionCalls: { sessionId: string; optionId: string; value: string | boolean }[] = []
+      const failingNativeEffort = deferred<unknown>()
+      let failFirstEffort = true
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.prepare') {
+          return Promise.resolve(makePreparedSummary('prep-1', 'pi', nativeConfig))
+        }
+        if (method === 'sessions.setConfigOption') {
+          const call = params as { sessionId: string; optionId: string; value: string | boolean }
+          setOptionCalls.push(call)
+          if (call.optionId === 'thought_level' && call.value === 'high' && failFirstEffort) {
+            failFirstEffort = false
+            return failingNativeEffort.promise
+          }
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'pi',
+        projectPath: '/project',
+        parentId: null,
+      })
+
+      // First trigger an in-flight native effort RPC that will reject (e.g. before switching to a custom provider).
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high')
+      expect(setOptionCalls).toEqual([
+        { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
+      ])
+
+      // Now select a custom-provider thinking level with sendToPrepared: false.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'max', { sendToPrepared: false })
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'pi')).toEqual({
+        thought_level: 'max',
+      })
+      // Must NOT send another sessions.setConfigOption RPC to the native prepared session.
+      expect(setOptionCalls).toHaveLength(1)
+
+      // Even after the earlier native RPC fails, the draft-only custom pick must stay intact and settle cleanly.
+      failingNativeEffort.reject(new Error('Thinking level high is not supported by native/plain'))
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'pi')).toEqual({
+        thought_level: 'max',
+      })
+      await expect(
+        preparedMod.settleOptions(null, 'pi', { ignoreOptionIds: ['thought_level'] }),
+      ).resolves.toBeUndefined()
+
+      // Building create options preserves the custom-provider thought_level pick over the native 'off' prepared value.
+      const state = optionsMod.useAgentOptionsStore.getState()
+      const picks = optionsMod.picksOf(state, null, 'pi')
+      const baseOptions = startOptionsMod.startValues(state.byId.pi, picks, {
+        startMode: true,
+        prepared: state.prepared?.summary?.prepared?.config,
+      })
+      const createOptions = { ...baseOptions, thought_level: picks?.thought_level }
+      expect(createOptions.thought_level).toBe('max')
+
+      // Switching back to a native reasoning model clears draft-only tracking and flushes the carried level.
+      preparedMod.setOption(null, 'pi', 'model', 'native/reasoner')
+      await preparedMod.settleOptions(null, 'pi')
+      expect(setOptionCalls).toEqual([
+        { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
+        { sessionId: 'prep-1', optionId: 'model', value: 'native/reasoner' },
+        { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
+      ])
+    })
+
+    it('preserves draft-only effort picks across an in-flight native sessions.prepare and ignores stale thought_level refusals', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+
+      const nativeConfig: ConfigOption[] = [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'auto',
+          choices: [
+            { value: 'auto', name: 'Auto' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          value: 'off',
+          choices: [{ value: 'off', name: 'Thinking: off' }],
+        },
+      ]
+
+      const prepDeferred = deferred<SessionSummary>()
+      const prepareCalls: Record<string, unknown>[] = []
+      const setOptionCalls: { optionId: string; value: string | boolean }[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.prepare') {
+          prepareCalls.push(params ?? {})
+          return prepDeferred.promise
+        }
+        if (method === 'sessions.setConfigOption') {
+          const call = params as { optionId: string; value: string | boolean }
+          setOptionCalls.push({ optionId: call.optionId, value: call.value })
+          if (call.optionId === 'thought_level') {
+            return Promise.reject(new Error('Unsupported thinking level'))
+          }
+          if (call.optionId === 'mode' && call.value === 'plan') {
+            return Promise.reject(new Error('Plan mode unavailable'))
+          }
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Draft-only custom-provider effort pick set before prepare starts is omitted from sessions.prepare.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high', { sendToPrepared: false })
+      const preparing = preparedMod.prepare({
+        hostId: null,
+        agentId: 'pi',
+        projectPath: '/project',
+        parentId: null,
+      })
+      expect(prepareCalls).toEqual([{ agentId: 'pi', projectPath: '/project' }])
+
+      // Updating the draft-only effort while prepare is still opening keeps it out of flushPicks.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'max', { sendToPrepared: false })
+      prepDeferred.resolve(makePreparedSummary('prep-2', 'pi', nativeConfig))
+      await preparing
+      await flushMicrotasks()
+
+      expect(setOptionCalls).toEqual([])
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'pi')).toEqual({
+        thought_level: 'max',
+      })
+
+      // A stale refusal on thought_level is ignored when settleOptions ignores thought_level,
+      // while a refusal on mode still surfaces.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high')
+      preparedMod.setOption(null, 'pi', 'mode', 'plan')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      await expect(
+        preparedMod.settleOptions(null, 'pi', { ignoreOptionIds: ['thought_level'] }),
+      ).rejects.toThrow('Plan mode unavailable')
+
+      // After clearing a thought_level refusal via clearOptionRefused, settleOptions resolves cleanly.
+      preparedMod.setOption(null, 'pi', 'thought_level', 'high')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      preparedMod.clearOptionRefused(null, 'pi', 'thought_level')
+      await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
     })
   })
 })

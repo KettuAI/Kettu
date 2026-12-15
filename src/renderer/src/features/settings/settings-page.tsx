@@ -36,6 +36,7 @@ import {
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
+import { queryWords } from '@shared/word-match'
 import {
   closeSettings,
   openSettings,
@@ -51,7 +52,7 @@ import {
   excerpt,
   FlashContext,
   highlight,
-  matches,
+  matchesWords,
   rowText,
   type RowDef,
   type SectionDef,
@@ -106,10 +107,27 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
     <HostScopeContext.Provider value={scope}>
       <AgentMarkHost.Provider value={scope.hostId}>
         <SettingsStyles />
-        <SettingsLayout client={client} scope={scope} titleId={titleId} />
+        <SettingsSectionsHost client={client} scope={scope} titleId={titleId} />
       </AgentMarkHost.Provider>
     </HostScopeContext.Provider>
   )
+}
+
+/**
+ * Evaluates host-scoped section hooks above `SettingsLayout` so search typing, section switching,
+ * and row flashing inside `SettingsLayout` never re-run the section definitions.
+ */
+function SettingsSectionsHost({
+  client,
+  scope,
+  titleId,
+}: {
+  client: ClientParts
+  scope: HostScope
+  titleId?: string
+}) {
+  const all = useSettingsSections(client)
+  return <SettingsLayout all={all} scope={scope} titleId={titleId} />
 }
 
 /**
@@ -127,45 +145,53 @@ function useShownHost(): string | null {
 }
 
 function SettingsLayout({
-  client,
+  all,
   scope,
   titleId,
 }: {
-  client: ClientParts
+  all: SectionDef[][]
   scope: HostScope
   titleId?: string
 }) {
   const { t } = useTranslation('settings')
-  const all = useSettingsSections(client)
   // The list and the page come from the same sections, so the web client lists only its own.
-  const listed = isWeb ? webClusters(all) : all
   // Another host's sections leave out what is this computer's own.
-  const clusters =
-    scope.hostId === null
-      ? listed
-      : listed.map((cluster) =>
-          cluster.map((section) =>
-            HOST_SECTIONS.has(section.id)
-              ? { ...section, rows: section.rows.filter((row) => !row.here) }
-              : section,
-          ),
-        )
+  const { sections, groups } = useMemo(() => {
+    const listed = isWeb ? webClusters(all) : all
+    const clusters =
+      scope.hostId === null
+        ? listed
+        : listed.map((cluster) =>
+            cluster.map((section) =>
+              HOST_SECTIONS.has(section.id)
+                ? { ...section, rows: section.rows.filter((row) => !row.here) }
+                : section,
+            ),
+          )
+    const flat = clusters.flat()
+    // Drawn as three groups, as the settings list has them: this client's, the host's, About.
+    const grouped =
+      clusters.length > 2
+        ? [clusters[0]!, clusters.slice(1, -1).flat(), clusters.at(-1)!]
+        : clusters
+    return { sections: flat, groups: grouped }
+  }, [all, scope.hostId])
   const picker = !isWeb
-  const sections = clusters.flat()
-  // Drawn as three groups, as the settings list has them: this client's, the host's, About.
-  const groups =
-    clusters.length > 2 ? [clusters[0]!, clusters.slice(1, -1).flat(), clusters.at(-1)!] : clusters
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0
   // Outside search, the sections' rows are not filtered at all.
-  const hits = searching
-    ? sections.map((s) => ({
-        ...s,
-        rows: s.rows.filter((r) => !r.unsearched && matches(r, needle)),
-      }))
-    : []
-  const hitCount = searching ? hits.reduce((sum, s) => sum + s.rows.length, 0) : 0
+  const { hits, hitCount } = useMemo(() => {
+    if (!searching) return { hits: [] as SectionDef[], hitCount: 0 }
+    const tokens = queryWords(needle)
+    let count = 0
+    const filtered = sections.map((s) => {
+      const matched = s.rows.filter((r) => !r.unsearched && matchesWords(r, tokens))
+      count += matched.length
+      return { ...s, rows: matched }
+    })
+    return { hits: filtered, hitCount: count }
+  }, [searching, needle, sections])
   const shown = useViewStore((s) => s.settings.section)
   const active = shown ?? 'general'
   const phone = usePhoneWindow()
@@ -221,6 +247,11 @@ function SettingsLayout({
     // Redirect legacy `fleet-update` jumps that previously targeted Settings › Remote access.
     if (asked === FLEET_UPDATE_ROW && active === 'remote') {
       openSettingsRow('updates', null, FLEET_UPDATE_ROW)
+      return
+    }
+    // Redirect legacy `user-roles` jumps that previously targeted Settings › Agents.
+    if (asked === 'user-roles' && active === 'agents') {
+      openSettingsRow('roles', null, 'roles-custom')
       return
     }
     useViewStore.setState((s) => ({ settings: { ...s.settings, row: null } }))

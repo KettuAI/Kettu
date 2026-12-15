@@ -2901,8 +2901,64 @@ describe('memory requests', () => {
       }),
     )
     rejects(() => posix['memory.save']({ scope: project, id: null, draft: { title: 'x' } }))
-    rejects(() => posix['memory.remove']({ scope: project, id: 'A' }))
+    expect(posix['memory.remove']({ scope: project, id: 'Mem0:item_1/v2' })).toEqual({
+      scope: project,
+      id: 'Mem0:item_1/v2',
+    })
+    rejects(() => posix['memory.remove']({ scope: project, id: 'bad id' }))
+    rejects(() => posix['memory.remove']({ scope: project, id: 'bad[id]' }))
     rejects(() => posix['memory.moveToGlobal']({ project: 'repo', id: 'runs-tests' }))
+  })
+
+  it('validates memory.list pagination/query, memory.query, memory.get, memory.setProviders, and memory.backendStatus', () => {
+    expect(posix['memory.list']({ scope: project, query: 'pnpm', offset: 10, limit: 50 })).toEqual({
+      scope: project,
+      query: 'pnpm',
+      offset: 10,
+      limit: 50,
+    })
+    expect(
+      posix['memory.query']({ scope: { layer: 'global' }, query: 'style', offset: 0, limit: 25 }),
+    ).toEqual({
+      scope: { layer: 'global' },
+      query: 'style',
+      offset: 0,
+      limit: 25,
+    })
+    rejects(() => posix['memory.list']({ scope: project, limit: 101 }))
+    rejects(() => posix['memory.list']({ scope: project, offset: -1 }))
+
+    expect(posix['memory.get']({ scope: project, id: 'Mem0:abc_1' })).toEqual({
+      scope: project,
+      id: 'Mem0:abc_1',
+    })
+    rejects(() => posix['memory.get']({ scope: project, id: '../etc' }))
+
+    const pluginBackend = 'plugin:p0123456789ab:mem0'
+    expect(
+      posix['memory.setProviders']({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: pluginBackend, project: null },
+      }),
+    ).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: pluginBackend, project: null },
+    })
+    rejects(() => posix['memory.setProviders']({ defaultBackend: 'unknown-backend' }))
+    rejects(() =>
+      posix['memory.setProviders']({
+        defaultBackend: 'builtin',
+        layerOverrides: { workspace: 'builtin' },
+      }),
+    )
+
+    expect(posix['memory.backendStatus']({ backendId: 'builtin' })).toEqual({
+      backendId: 'builtin',
+    })
+    expect(posix['memory.backendStatus']({ backendId: pluginBackend })).toEqual({
+      backendId: pluginBackend,
+    })
+    rejects(() => posix['memory.backendStatus']({ backendId: 'plugin:bad' }))
   })
 
   it('takes an answer to a proposed global write and an Undo', () => {
@@ -3514,8 +3570,69 @@ describe('worktree requests', () => {
         }),
       )
     }
+  })
 
-    // tasks.update and StepPick.permissionMode accept only the 4 concrete tiers (plus null on StepPick).
+  it('validates optional worktree choice on tasks.start and workflows.answerSuggestion (#6212)', () => {
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        worktree: false,
+      }),
+    ).toMatchObject({ worktree: false })
+
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        worktree: { repositories: ['/repo/a', '/repo/a', '/repo/b'] },
+      }),
+    ).toMatchObject({ worktree: { repositories: ['/repo/a', '/repo/b'] } })
+
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        worktree: false,
+      }),
+    ).toMatchObject({ worktree: false })
+
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        worktree: { base: 'dev', repositories: ['/repo/a'] },
+      }),
+    ).toMatchObject({ worktree: { base: 'dev', repositories: ['/repo/a'] } })
+
+    for (const bad of [true, 'local', { repositories: [] }, { repositories: ['relative/path'] }]) {
+      rejects(() =>
+        posix['tasks.start']({
+          projectPath: '/repo',
+          workflowId: 'reviewed',
+          text: 'Ship feature',
+          pace: 'balanced',
+          agentId: 'codex',
+          worktree: bad,
+        }),
+      )
+      rejects(() =>
+        posix['workflows.answerSuggestion']({
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          worktree: bad,
+        }),
+      )
+    }
+  })
+
+  it('validates permissionMode on tasks.update', () => {
     for (const permissionMode of ['ask', 'accept-edits', 'auto', 'full-access']) {
       expect(
         posix['tasks.update']({
@@ -3661,17 +3778,119 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['workflows.save']({ workflowId: '../bad', text: 'format: 1' }))
     rejects(() => posix['workflows.save']({ text: 123 }))
-
     expect(
+      posix['workflows.plan']({
+        prompt: 'Plan a 3-step release workflow',
+        currentYaml: 'format: 2\nname: Demo\nsteps: []\n',
+        history: [{ role: 'user', text: 'Add review' }],
+        prefs: { addReview: true, allowParallel: false },
+        language: 'zh-CN',
+        projectPath: '/repo',
+        agentId: 'codex',
+      }),
+    ).toEqual({
+      prompt: 'Plan a 3-step release workflow',
+      currentYaml: 'format: 2\nname: Demo\nsteps: []\n',
+      history: [{ role: 'user', text: 'Add review' }],
+      prefs: { addReview: true, allowParallel: false },
+      language: 'zh-CN',
+      projectPath: '/repo',
+      agentId: 'codex',
+    })
+    rejects(() => posix['workflows.plan']({ prompt: '   ' }))
+    rejects(() =>
+      posix['workflows.plan']({ prompt: 'Plan', history: [{ role: 'system', text: 'x' }] }),
+    )
+
+    const started = posix['tasks.start']({
+      projectPath: '/repo',
+      workflowId: 'reviewed',
+      text: 'Ship feature',
+      agentId: 'codex',
+      autoAgent: true,
+      ignorePlanLimits: true,
+      stepModel: { mode: 'follow', pick: { agentId: 'codex', model: 'gpt-5', effort: null } },
+      stepOverrides: {
+        review: { agentId: 'claude-code', model: 'opus', effort: 'high' },
+      },
+    })
+    expect(started).toMatchObject({
+      autoAgent: true,
+      ignorePlanLimits: true,
+      stepModel: { mode: 'follow', pick: { agentId: 'codex', model: 'gpt-5', effort: null } },
+      stepOverrides: {
+        review: { agentId: 'claude-code', model: 'opus', effort: 'high' },
+      },
+    })
+    expect(started.pace).toBeUndefined()
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Legacy pace tolerated',
+        agentId: 'codex',
+        pace: 'thorough',
+      }),
+    ).toMatchObject({ pace: 'thorough' })
+    rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',
         workflowId: 'reviewed',
         text: 'Ship feature',
         agentId: 'codex',
-        autoAgent: true,
-        ignorePlanLimits: true,
+        pace: 'turbo',
       }),
-    ).toMatchObject({ pace: 'balanced', autoAgent: true, ignorePlanLimits: true })
+    )
+
+    // Stage 2 interaction RPC validators: triggerInput, completeStep, retriggerStep (#6221).
+    expect(
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        text: 'Focus on desktop first',
+        choice: 'Desktop',
+        attachments: [{ kind: 'file', name: 'spec.md', path: '/repo/spec.md' }],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'brief',
+      text: 'Focus on desktop first',
+      choice: 'Desktop',
+      attachments: [{ kind: 'file', name: 'spec.md', path: '/repo/spec.md' }],
+    })
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'bad', name: 'x' }],
+      }),
+    )
+    expect(
+      posix['tasks.completeStep']({
+        taskId: 't-0123456789ab',
+        stepId: 'design',
+        outcome: 'Done',
+        note: 'Agreed on schema',
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'design',
+      outcome: 'Done',
+      note: 'Agreed on schema',
+    })
+    expect(
+      posix['tasks.retriggerStep']({
+        taskId: 't-0123456789ab',
+        stepId: 'build',
+        text: 'Use dark theme tokens too',
+        attachments: [{ kind: 'image', name: 'mock.png', dataUrl: 'data:image/png;base64,AA==' }],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'build',
+      text: 'Use dark theme tokens too',
+      attachments: [{ kind: 'image', name: 'mock.png', dataUrl: 'data:image/png;base64,AA==' }],
+    })
     rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',
@@ -5120,6 +5339,18 @@ describe('static model provider requests', () => {
     expect(posix['agentInbox.archive']({ id: 'ibx-1' })).toEqual({ id: 'ibx-1' })
     rejects(() => posix['agentInbox.reopen']({}))
     rejects(() => posix['agentInbox.archive']({ id: '' }))
+
+    // agentInbox.archiveReports
+    expect(posix['agentInbox.archiveReports'](undefined)).toEqual({})
+    expect(posix['agentInbox.archiveReports']({})).toEqual({})
+    expect(posix['agentInbox.archiveReports']({ autoGeneratedOnly: true })).toEqual({
+      autoGeneratedOnly: true,
+    })
+    expect(posix['agentInbox.archiveReports']({ autoGeneratedOnly: false })).toEqual({
+      autoGeneratedOnly: false,
+    })
+    rejects(() => posix['agentInbox.archiveReports']('bad'))
+    rejects(() => posix['agentInbox.archiveReports']({ autoGeneratedOnly: 'yes' }))
   })
 
   it('validates lazy archived session RPCs and excludeArchived on sessions.list', () => {
@@ -5244,5 +5475,71 @@ describe('static model provider requests', () => {
     rejects(() => fn({ sessionId: 'sess-1', entryId: '' }))
     rejects(() => fn({ sessionId: 'sess-1', entryId: 42 }))
     rejects(() => fn({ sessionId: 'sess-1', entryId: 'x'.repeat(1_025) }))
+  })
+
+  it('validates role parameters on sessions.switchAgent and sessions.retry', () => {
+    const sw = posix['sessions.switchAgent']
+    const base = {
+      sessionId: 'sess-1',
+      agentId: 'claude-code',
+      content: [{ type: 'text', text: 'hello' }],
+    }
+    expect(sw(base)).toMatchObject({ sessionId: 'sess-1', agentId: 'claude-code' })
+    expect(sw({ ...base, role: 'code-reviewer' })).toMatchObject({ role: 'code-reviewer' })
+    expect(sw({ ...base, role: null })).toMatchObject({ role: null })
+    rejects(() => sw({ ...base, role: '' }))
+    rejects(() => sw({ ...base, role: 123 }))
+
+    const retry = posix['sessions.retry']
+    expect(
+      retry({
+        sessionId: 'sess-1',
+        switchAgent: { agentId: 'codex', role: 'architect' },
+      }),
+    ).toMatchObject({ switchAgent: { agentId: 'codex', role: 'architect' } })
+    expect(
+      retry({
+        sessionId: 'sess-1',
+        switchAgent: { agentId: 'codex', role: null },
+      }),
+    ).toMatchObject({ switchAgent: { agentId: 'codex', role: null } })
+    rejects(() => retry({ sessionId: 'sess-1', switchAgent: { agentId: 'codex', role: '' } }))
+  })
+
+  it('validates roles.listEditable, roles.save, and roles.delete', () => {
+    expect(posix['roles.listEditable'](undefined)).toBeUndefined()
+    expect(posix['roles.listEditable']({})).toBeUndefined()
+    rejects(() => posix['roles.listEditable']({ extra: true }))
+
+    const save = posix['roles.save']
+    expect(
+      save({
+        slug: 'code-reviewer',
+        previousSlug: 'old-reviewer',
+        title: 'Code Reviewer',
+        description: 'Strict review',
+        suggests: { agent: 'claude-code', model: 'opus', effort: 'high' },
+        needs: { skills: ['review'], mcp: ['github'] },
+        body: 'Check edge cases.',
+      }),
+    ).toEqual({
+      slug: 'code-reviewer',
+      previousSlug: 'old-reviewer',
+      title: 'Code Reviewer',
+      description: 'Strict review',
+      suggests: { agent: 'claude-code', model: 'opus', effort: 'high' },
+      needs: { skills: ['review'], mcp: ['github'] },
+      body: 'Check edge cases.',
+    })
+    rejects(() => save({ slug: '../evil', title: 'Bad', body: 'Hi' }))
+    rejects(() => save({ slug: 'a..b', title: 'Bad', body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'Bad', body: '   ' }))
+    rejects(() => save({ slug: 'ok', previousSlug: '../x', title: 'Bad', body: 'Hi' }))
+
+    const del = posix['roles.delete']
+    expect(del({ slug: 'code-reviewer' })).toEqual({ slug: 'code-reviewer' })
+    rejects(() => del({ slug: '../evil' }))
+    rejects(() => del({ slug: '' }))
+    rejects(() => del({}))
   })
 })

@@ -4,6 +4,7 @@
 
 import { useState, type ReactNode } from 'react'
 import { Alert02Icon, ArrowLeft01Icon, ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { PluginViewAction, PluginViewContent, PluginViewParams } from '@shared/plugin-views'
 import {
@@ -26,6 +27,7 @@ import {
   EmptyTitle,
 } from '@renderer/components/ui/empty'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { FILL, Turning } from '@renderer/components/ui/turning'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { HostRequest } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
@@ -122,7 +124,20 @@ function OpenView({
             disabled={view.refreshing || state.status === 'loading'}
             onClick={view.reload}
           >
-            <Glyph icon={ArrowReloadHorizontalIcon} size={15} />
+            {view.refreshing ? (
+              <svg width={15} height={15} viewBox="0 0 24 24" fill="none" aria-hidden>
+                <Turning spin="kpv-turn">
+                  <HugeiconsIcon
+                    icon={ArrowReloadHorizontalIcon}
+                    strokeWidth={1.9}
+                    color="currentColor"
+                    style={FILL}
+                  />
+                </Turning>
+              </svg>
+            ) : (
+              <Glyph icon={ArrowReloadHorizontalIcon} size={15} />
+            )}
           </Button>
           {tools}
         </div>

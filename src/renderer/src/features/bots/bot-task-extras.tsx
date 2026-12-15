@@ -40,14 +40,27 @@ export function useBotRunningWorkflowTasks(bot: BotView, requests: readonly BotR
   return useTasksStore(useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries)))
 }
 
-/** Subscribes to live SessionSummary entries for all open non-archived chats of `bot`. */
+/** Subscribes to waiting SessionSummary entries for open non-archived chats of `bot`. */
 export function useBotOpenChatSummaries(bot: BotView): Record<string, SessionSummary | undefined> {
-  const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
+  const openChatSessionIds = useMemo(() => {
+    const ids: string[] = []
+    for (const chat of botChats(bot)) {
+      if (!chat.archived && chat.sessionId) ids.push(chat.sessionId)
+    }
+    return ids
+  }, [bot])
   return useSessionsStore(
     useShallow((s) => {
       const map: Record<string, SessionSummary | undefined> = {}
-      for (const chat of openChats) {
-        if (chat.sessionId) map[chat.sessionId] = s.byId[chat.sessionId]
+      for (const sessionId of openChatSessionIds) {
+        const summary = s.byId[sessionId]
+        if (
+          summary &&
+          summary.archivedAt === null &&
+          (summary.status === 'awaiting_permission' || (summary.permissionCount ?? 0) > 0)
+        ) {
+          map[sessionId] = summary
+        }
       }
       return map
     }),

@@ -40,7 +40,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { HandIn, TaskEnd, Workflow } from '@shared/workflow'
+import type { StepMode, StepOutput, TaskEnd, Workflow } from '@shared/workflow'
 import type { WorkflowAstStep } from '@shared/workflow-ast'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -112,12 +112,19 @@ function placement(layout: FlowLayout, size: { width: number; height: number }):
   return { x, y, zoom }
 }
 
-function handInBadgeKey(
-  handIn: HandIn,
-): 'editor.handInBadgeDocument' | 'editor.handInBadgeNote' | 'editor.handInBadgeOutcome' {
-  if (handIn === 'document') return 'editor.handInBadgeDocument'
-  if (handIn === 'outcome') return 'editor.handInBadgeOutcome'
-  return 'editor.handInBadgeNote'
+function outputBadgeKey(
+  output: StepOutput,
+): 'editor.handInBadgeDocument' | 'editor.handInBadgeNote' {
+  return output === 'document' ? 'editor.handInBadgeDocument' : 'editor.handInBadgeNote'
+}
+
+function stepModeLabelKey(
+  mode: StepMode,
+): 'editor.modeAuto' | 'editor.modeInput' | 'editor.modeCollab' | 'editor.modeReview' {
+  if (mode === 'input') return 'editor.modeInput'
+  if (mode === 'collab') return 'editor.modeCollab'
+  if (mode === 'review') return 'editor.modeReview'
+  return 'editor.modeAuto'
 }
 
 export interface EditorDagCanvasProps {
@@ -132,7 +139,7 @@ export interface EditorDagCanvasProps {
   onSelectStep: (stepId: string) => void
   onMoveStep: (stepId: string, dir: -1 | 1) => void
   onRemoveStep: (stepId: string) => void
-  onAddStep: (by: 'agent' | 'you') => void
+  onAddStep: (mode: StepMode) => void
   onAddParallelSplit: () => void
   onUndo: () => void
   onRedo: () => void
@@ -364,7 +371,7 @@ function CanvasInner({
             <Button
               size="xs"
               variant="quiet"
-              onClick={() => onAddStep('agent')}
+              onClick={() => onAddStep('auto')}
               disabled={!!syntaxError}
             >
               <Glyph icon={Add01Icon} size={11} />
@@ -373,7 +380,7 @@ function CanvasInner({
             <Button
               size="xs"
               variant="quiet"
-              onClick={() => onAddStep('you')}
+              onClick={() => onAddStep('input')}
               disabled={!!syntaxError}
             >
               <Glyph icon={UserIcon} size={11} />
@@ -540,21 +547,23 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
             selected ? 'bg-(--control-on-tint) text-(--control-on)' : 'bg-subtle text-secondary',
           )}
         >
-          {index + 1}
+          {String(index + 1).padStart(2, '0')}
         </span>
         <span className="min-w-0 flex-1 truncate text-ui font-medium text-primary">
           {step.name || step.id}
         </span>
-        {step.youReview && step.by !== 'you' && (
-          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--attention)">
-            {t('editor.badgeYouReview')}
-          </span>
-        )}
-        {step.by === 'you' && (
-          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-(--attention)">
-            {t('editor.badgeManual')}
-          </span>
-        )}
+        <span
+          className={cn(
+            'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+            step.mode === 'input' || step.mode === 'review'
+              ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
+              : step.mode === 'collab'
+                ? 'bg-(--control-on-tint) text-(--control-on)'
+                : 'bg-subtle text-secondary',
+          )}
+        >
+          {t(stepModeLabelKey(step.mode))}
+        </span>
         {selected && (
           <span
             className="nodrag nopan inline-flex shrink-0 items-center gap-0.5"
@@ -592,10 +601,12 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
       </div>
 
       <div className="flex flex-wrap items-center gap-1 pl-6 text-[10.5px]">
-        <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-secondary">
-          {t(handInBadgeKey(step.handIn))}
-        </span>
-        {step.by === 'you' ? (
+        {step.mode !== 'input' && (
+          <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-medium text-secondary">
+            {t(outputBadgeKey(step.output))}
+          </span>
+        )}
+        {step.mode === 'input' ? (
           <span className="inline-flex items-center gap-0.5 text-(--attention)">
             <Glyph icon={UserIcon} size={10} />
             <span>{t('editor.badgeByYou')}</span>

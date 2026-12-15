@@ -1,10 +1,15 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  Attachment01Icon,
+  Cancel01Icon,
   Comment01Icon,
+  File01Icon,
   FileEditIcon,
   GitMergeIcon,
   HelpCircleIcon,
+  Image01Icon,
+  MoreHorizontalIcon,
   Shield01Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
@@ -12,15 +17,23 @@ import { useTranslation } from 'react-i18next'
 import {
   DEFAULT_EXTEND_DURATION_MINUTES,
   DEFAULT_EXTEND_ROUNDS,
+  MAX_STEP_INPUT_ATTACHMENTS,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   type AutoModelCandidate,
+  type StepInputAttachment,
   type TaskNeed,
   type TaskView,
 } from '@shared/workflow'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { useComments } from '@renderer/features/artifacts/use-comments'
 import { Clamp } from '@renderer/features/session/clamp'
 import { Markdown } from '@renderer/features/session/markdown'
@@ -45,6 +58,7 @@ import {
   stuckText,
 } from './model'
 import { PinEditor } from './pin-editor'
+import { readStepAttachments } from './step-attachments'
 import { DocumentChip } from './timeline'
 
 /** A request to the task's host that returns its view, with its state for the card that sent it. */
@@ -74,6 +88,22 @@ export function NeedCards({ view }: { view: TaskView }) {
   return (
     <div className="mt-2 flex flex-col gap-3">
       {view.needs.map((need) => (
+        <NeedCard key={needKey(need)} view={view} need={need} />
+      ))}
+    </div>
+  )
+}
+
+/** Need cards belonging specifically to `stepId` (plus global circuit-breaker pauses). */
+export function StepNeedCards({ view, stepId }: { view: TaskView; stepId: string }) {
+  if (view.status !== 'running') return null
+  const matching = view.needs.filter(
+    (need) => need.kind === 'circuit_breaker' || need.stepId === stepId,
+  )
+  if (matching.length === 0) return null
+  return (
+    <div className="flex flex-col gap-2.5">
+      {matching.map((need) => (
         <NeedCard key={needKey(need)} view={view} need={need} />
       ))}
     </div>
@@ -203,26 +233,62 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
   )
 }
 
-/** A step the workflow gives you: what it asks, a note, and its outcomes as buttons. */
+/**
+ * An `input` (human) step: shows guidance prompt, optional quick choices, text field + file/image
+ * attachments, and submits immediately via `tasks.triggerInput` on Enter or button click.
+ */
 function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === roundId)
   const step = view.workflow.steps.find((s) => s.id === round?.stepId)
-  const [note, setNote] = useState('')
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [text, setText] = useState('')
+  const [choice, setChoice] = useState<string | null>(null)
+  const [attachments, setAttachments] = useState<StepInputAttachment[]>([])
+  const [chosenOutcome, setChosenOutcome] = useState<string | null>(null)
+  const [missingInput, setMissingInput] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const { busy, error, run } = useTaskRequest(view.id)
   if (!round || !step) return null
-  const answer = (outcome: string) => {
-    setChosen(outcome)
+
+  const allowAttachments = step.input?.allowAttachments !== false
+  const required = step.input?.required !== false
+  const choices = step.input?.choices ?? []
+  const multiOutcome = step.outcomes.length > 1
+
+  const submit = (outcome?: string, overrideChoice?: string | null) => {
+    if (busy) return
+    const activeChoice = overrideChoice !== undefined ? overrideChoice : choice
+    const trimmed = text.trim()
+    if (!multiOutcome && required && !trimmed && !activeChoice && attachments.length === 0) {
+      setMissingInput(true)
+      return
+    }
+    setMissingInput(false)
+    setChosenOutcome(outcome ?? step.outcomes[0]?.name ?? null)
     void run(() =>
-      host('tasks.answer', {
+      host('tasks.triggerInput', {
         taskId: view.id,
+        stepId: step.id,
         roundId,
-        outcome,
-        ...(note.trim() ? { note: note.trim() } : {}),
+        ...(trimmed ? { text: trimmed } : {}),
+        ...(activeChoice ? { choice: activeChoice } : {}),
+        ...(outcome ? { outcome } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
       }),
     )
   }
+
+  const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+    const picked = event.target.files
+    if (!picked || picked.length === 0) return
+    const next = await readStepAttachments(picked, attachments.length)
+    if (next.length > 0) {
+      setAttachments((prev) => [...prev, ...next].slice(0, MAX_STEP_INPUT_ATTACHMENTS))
+      setMissingInput(false)
+    }
+    event.target.value = ''
+  }
+
   return (
     <Card
       icon={UserIcon}
@@ -230,20 +296,136 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
       body={<MarkdownNote text={step.prompt} />}
       error={error}
     >
-      <NoteField value={note} onChange={setNote} placeholder={t('person.notePlaceholder')} />
-      <div className="flex flex-wrap justify-end gap-2">
-        {step.outcomes.map((outcome) => (
-          <Button
-            key={outcome.name}
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            aria-busy={busy && chosen === outcome.name}
-            onClick={() => answer(outcome.name)}
-          >
-            {outcomeTitle(view.workflow, step.id, outcome.name)}
-          </Button>
-        ))}
+      {choices.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {choices.map((item) => {
+            const active = choice === item
+            return (
+              <button
+                key={item}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const next = active ? null : item
+                  setChoice(next)
+                  setMissingInput(false)
+                }}
+                className={cn(
+                  'inline-flex h-7 items-center rounded-full px-2.5 text-small font-medium transition-colors',
+                  active
+                    ? 'bg-(--control-on-tint) text-(--control-on) ring-1 ring-(--control-on)'
+                    : 'bg-subtle text-secondary hover:bg-hover hover:text-primary',
+                )}
+              >
+                {item}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      <textarea
+        rows={2}
+        value={text}
+        disabled={busy}
+        placeholder={step.input?.placeholder || t('workbench.inputPlaceholder')}
+        aria-label={step.input?.placeholder || t('workbench.inputPlaceholder')}
+        onChange={(event) => {
+          setText(event.target.value)
+          setMissingInput(false)
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            event.currentTarget.blur()
+            return
+          }
+          if (event.key === 'Enter' && !event.shiftKey && !multiOutcome) {
+            event.preventDefault()
+            submit(step.outcomes[0]?.name)
+          }
+        }}
+        className="field-sizing-content max-h-40 min-h-14 w-full resize-none rounded-[9px] bg-(--bg-surface) px-2.5 py-2 text-small text-(--thread-ink) shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none placeholder:text-(--thread-faint) focus-visible:shadow-[inset_0_0_0_1px_var(--focus)]"
+      />
+
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {attachments.map((att, idx) => (
+            <span
+              key={`${att.name}:${idx}`}
+              className="inline-flex max-w-full items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-[11px] text-primary"
+            >
+              <Glyph
+                icon={att.kind === 'image' ? Image01Icon : File01Icon}
+                size={11}
+                className="shrink-0 text-secondary"
+              />
+              <span className="max-w-36 truncate">{att.name}</span>
+              <button
+                type="button"
+                aria-label="Remove attachment"
+                onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                className="text-tertiary hover:text-danger"
+              >
+                <Glyph icon={Cancel01Icon} size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {missingInput && <CardError text={t('workbench.inputRequiredHint')} />}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {allowAttachments ? (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(event) => void handleFiles(event)}
+            />
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Glyph icon={Attachment01Icon} size={13} />
+              <span>{t('workbench.inputAttach')}</span>
+            </Button>
+          </>
+        ) : (
+          <span />
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2">
+          {multiOutcome ? (
+            step.outcomes.map((outcome, idx) => (
+              <Button
+                key={outcome.name}
+                size="sm"
+                variant={idx === 0 ? 'default' : 'outline'}
+                disabled={busy}
+                aria-busy={busy && chosenOutcome === outcome.name}
+                onClick={() => submit(outcome.name)}
+              >
+                {outcomeTitle(view.workflow, step.id, outcome.name)}
+              </Button>
+            ))
+          ) : (
+            <Button
+              size="sm"
+              disabled={busy}
+              aria-busy={busy}
+              onClick={() => submit(step.outcomes[0]?.name)}
+            >
+              {t('workbench.inputSubmit')}
+            </Button>
+          )}
+        </div>
       </div>
     </Card>
   )
@@ -383,90 +565,102 @@ function BlockedCard({
           busy={busy}
           extra={(note, rowBusy) => {
             const disabled = busy || rowBusy
+            const options: { id: string; label: string; onSelect: () => void }[] = []
+            if (isRemoteBlocked) {
+              options.push({
+                id: 'runLocal',
+                label: t('blocked.runLocal'),
+                onSelect: () =>
+                  void run(() => host('tasks.runLocal', { taskId: view.id, stepId: need.stepId })),
+              })
+            }
+            if (isPoolBlocked) {
+              options.push({
+                id: 'adjustPool',
+                label: t('blocked.adjustPool'),
+                onSelect: () => {
+                  setDraftPool(currentTaskPool ? currentTaskPool.map((c) => ({ ...c })) : null)
+                  setEditingPool(true)
+                },
+              })
+            }
+            if (isPinConflict) {
+              options.push({
+                id: 'useAutoPool',
+                label: t('blocked.useAutoPool'),
+                onSelect: () =>
+                  void run(() =>
+                    host('tasks.pin', { taskId: view.id, stepId: need.stepId, pick: null }),
+                  ),
+              })
+            }
+            if (isReviewConflict) {
+              options.push({
+                id: 'allowSharedReview',
+                label: t('blocked.allowSharedReview'),
+                onSelect: () =>
+                  void run(() =>
+                    host('tasks.allowSharedReview', { taskId: view.id, stepId: need.stepId }),
+                  ),
+              })
+            }
+            if (isLimitBlocked) {
+              options.push({
+                id: 'ignoreLimit',
+                label: t('blocked.ignoreLimit'),
+                onSelect: () =>
+                  void run(() =>
+                    host('tasks.ignorePlanLimits', {
+                      taskId: view.id,
+                      stepId: need.stepId,
+                      ...(note.trim() ? { note: note.trim() } : {}),
+                    }),
+                  ),
+              })
+            }
+            if (canPin) {
+              options.push({
+                id: 'pin',
+                label: t('blocked.pin'),
+                onSelect: () => setPinning(true),
+              })
+            }
+            const [primaryAlt, ...moreAlts] = options
             return (
               <>
-                {isPoolBlocked && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() => {
-                      setDraftPool(currentTaskPool ? currentTaskPool.map((c) => ({ ...c })) : null)
-                      setEditingPool(true)
-                    }}
-                  >
-                    {t('blocked.adjustPool')}
-                  </Button>
+                {moreAlts.length > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={disabled}
+                          aria-label={t('workbench.moreRecovery')}
+                          title={t('workbench.moreRecovery')}
+                        />
+                      }
+                    >
+                      <Glyph icon={MoreHorizontalIcon} size={14} />
+                      <span>{t('workbench.moreRecovery')}</span>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {moreAlts.map((item) => (
+                        <DropdownMenuItem key={item.id} onClick={item.onSelect}>
+                          {item.label}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 )}
-                {isPinConflict && (
+                {primaryAlt && (
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={disabled}
-                    onClick={() =>
-                      void run(() =>
-                        host('tasks.pin', { taskId: view.id, stepId: need.stepId, pick: null }),
-                      )
-                    }
+                    onClick={primaryAlt.onSelect}
                   >
-                    {t('blocked.useAutoPool')}
-                  </Button>
-                )}
-                {isReviewConflict && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() =>
-                      void run(() =>
-                        host('tasks.allowSharedReview', { taskId: view.id, stepId: need.stepId }),
-                      )
-                    }
-                  >
-                    {t('blocked.allowSharedReview')}
-                  </Button>
-                )}
-                {isRemoteBlocked && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() =>
-                      void run(() =>
-                        host('tasks.runLocal', { taskId: view.id, stepId: need.stepId }),
-                      )
-                    }
-                  >
-                    {t('blocked.runLocal')}
-                  </Button>
-                )}
-                {canPin && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() => setPinning(true)}
-                  >
-                    {t('blocked.pin')}
-                  </Button>
-                )}
-                {isLimitBlocked && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    title={t('blocked.ignoreLimitHint')}
-                    onClick={() =>
-                      void run(() =>
-                        host('tasks.ignorePlanLimits', {
-                          taskId: view.id,
-                          stepId: need.stepId,
-                          ...(note.trim() ? { note: note.trim() } : {}),
-                        }),
-                      )
-                    }
-                  >
-                    {t('blocked.ignoreLimit')}
+                    {primaryAlt.label}
                   </Button>
                 )}
               </>
@@ -511,59 +705,83 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
         <RetryRow
           view={view}
           stepId={need.stepId}
-          extra={
-            <>
-              {need.reason === 'send_back_limit' && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() =>
-                      host('tasks.extendSendBackLimit', { taskId: view.id, stepId: need.stepId }),
-                    )
-                  }
-                >
-                  {t('stuck.extendLimit')}
-                </Button>
-              )}
-              {need.reason !== 'send_back_limit' && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() =>
-                      host('tasks.reopenRound', { taskId: view.id, roundId: need.roundId }),
-                    )
-                  }
-                >
-                  {t('stuck.reopenRound')}
-                </Button>
-              )}
-              {canPin && (
-                <Button size="sm" variant="outline" onClick={() => setPinning(true)}>
-                  {t('stuck.switchModel')}
-                </Button>
-              )}
-              {canOpen && round?.sessionId && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    openStepSession(
-                      round.sessionId!,
-                      view.projectPath,
-                      round.hostId,
-                      round.projectPath,
-                    )
-                  }
-                >
-                  {t('asking.open')}
-                </Button>
-              )}
-            </>
-          }
+          extra={(() => {
+            const actions: { id: string; label: string; onSelect: () => void }[] = []
+            if (need.reason === 'send_back_limit') {
+              actions.push({
+                id: 'extendLimit',
+                label: t('stuck.extendLimit'),
+                onSelect: () =>
+                  void run(() =>
+                    host('tasks.extendSendBackLimit', { taskId: view.id, stepId: need.stepId }),
+                  ),
+              })
+            } else {
+              actions.push({
+                id: 'reopenRound',
+                label: t('stuck.reopenRound'),
+                onSelect: () =>
+                  void run(() =>
+                    host('tasks.reopenRound', { taskId: view.id, roundId: need.roundId }),
+                  ),
+              })
+            }
+            if (canPin) {
+              actions.push({
+                id: 'switchModel',
+                label: t('stuck.switchModel'),
+                onSelect: () => setPinning(true),
+              })
+            }
+            if (canOpen && round?.sessionId) {
+              actions.push({
+                id: 'openSession',
+                label: t('asking.open'),
+                onSelect: () =>
+                  openStepSession(
+                    round.sessionId!,
+                    view.projectPath,
+                    round.hostId,
+                    round.projectPath,
+                  ),
+              })
+            }
+            const [primaryAlt, ...moreAlts] = actions
+            return (
+              <>
+                {moreAlts.length > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          aria-label={t('workbench.moreRecovery')}
+                          title={t('workbench.moreRecovery')}
+                        />
+                      }
+                    >
+                      <Glyph icon={MoreHorizontalIcon} size={14} />
+                      <span>{t('workbench.moreRecovery')}</span>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {moreAlts.map((item) => (
+                        <DropdownMenuItem key={item.id} onClick={item.onSelect}>
+                          {item.label}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+                {primaryAlt && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={primaryAlt.onSelect}>
+                    {primaryAlt.label}
+                  </Button>
+                )}
+              </>
+            )
+          })()}
         />
       )}
     </Card>

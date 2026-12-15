@@ -1294,6 +1294,7 @@ async function run(
         version,
         bundleDir: __dirname,
         releases,
+        channel: command.channel ?? settings.updates.channel,
         userAgent: ua,
         fetch: fetchFn,
         service: serviceInstalled,

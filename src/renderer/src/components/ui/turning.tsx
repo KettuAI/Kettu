@@ -19,7 +19,7 @@ export function Turning({
   children: React.ReactNode
 }) {
   return (
-    <foreignObject width={24} height={24}>
+    <foreignObject width={24} height={24} overflow="visible" style={{ overflow: 'visible' }}>
       <span aria-hidden className={spin} style={FILL}>
         {children}
       </span>

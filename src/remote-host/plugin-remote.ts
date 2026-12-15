@@ -4,17 +4,17 @@
 // - 管理持有 `remote.stream` 权限插件的 Tier 2 入站消息通配路由，按 `pluginId` 严格隔离并上报至主进程。
 
 import { randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
-import { access, stat, statfs } from 'node:fs/promises'
+import { statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type {
-  PluginRemoteAnswer,
-  PluginRemoteCall,
-  PluginRemoteHostSummary,
-  PluginRemoteInboxSendResult,
-  PluginRemoteInboxStatus,
-  PluginRemotePortSummary,
+import {
+  PLUGIN_REMOTE_INBOX_MAX_BYTES,
+  type PluginRemoteAnswer,
+  type PluginRemoteCall,
+  type PluginRemoteHostSummary,
+  type PluginRemoteInboxSendResult,
+  type PluginRemoteInboxStatus,
+  type PluginRemotePortSummary,
 } from '@shared/plugin-remote'
 import { PortRequestError } from '@shared/port-rpc'
 import { isValidPluginId, type LaneTarget } from '@shared/remote/data-lane'
@@ -23,13 +23,18 @@ import type { ActiveUserForwardTunnel } from '@shared/remote/user-forwards'
 import type { RemoteInboxSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import type { OpenDataStreamOptions } from './data-lane'
-import { computeFileSha256, InboxTransferError, sendFileToInbox } from './inbox'
+import { computeBytesSha256, InboxTransferError, sendBytesToInbox } from './inbox'
 import { PluginForwardsManager } from './plugin-forwards'
 import type { PluginPermissionChecker, PluginStreamBus } from './plugin-stream-bus'
 import { discoverRemoteLoopbackPorts } from './user-forwards'
 
 /** `stream.send` 在发送端半关闭后等待对端流结束的保护超时（毫秒）。 */
 const STREAM_SEND_CLOSE_WAIT_MS = 10_000
+/** Default host-side timeout for an in-flight plugin `inbox.send` transfer (120 s). */
+const DEFAULT_PLUGIN_INBOX_SEND_TIMEOUT_MS = 120_000
+const MAX_HOST_ID_CHARS = 128
+const PLUGIN_REMOTE_INBOX_MAX_BASE64_CHARS = Math.ceil(PLUGIN_REMOTE_INBOX_MAX_BYTES / 3) * 4
+const CANONICAL_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
 
 export interface PluginRemoteInboundMessage {
   pluginId: string
@@ -61,6 +66,8 @@ export interface PluginRemoteBridgeDeps {
   onForwardsChanged?: () => void
   /** 收到远端同插件发来的 Tier 2 轻量消息时上报给主进程。 */
   onRemoteMessage?: (message: PluginRemoteInboundMessage) => void
+  /** Optional override for per-transfer timeout on plugin `inbox.send` (defaults to 120 s). */
+  inboxSendTimeoutMs?: number
   log?: LogFn
 }
 
@@ -94,7 +101,17 @@ async function probeDirFreeBytes(targetDir: string): Promise<number | null> {
   return null
 }
 
+class PluginTransferCancelledError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PluginTransferCancelledError'
+  }
+}
+
 function toAnswerError(error: unknown): PluginRemoteAnswer {
+  if (error instanceof PluginTransferCancelledError) {
+    return { ok: false, code: 'cancelled', message: error.message }
+  }
   if (error instanceof PortRequestError) {
     return { ok: false, code: error.code, message: error.message }
   }
@@ -112,6 +129,7 @@ export class PluginRemoteBridge {
   private readonly permissionsMap = new Map<string, Set<string>>()
   private readonly titlesMap = new Map<string, string>()
   private readonly tier2Unsubs = new Map<string, () => void>()
+  private readonly activeInboxTransfers = new Map<string, Set<AbortController>>()
   private bus: PluginStreamBus | null = null
   readonly forwards: PluginForwardsManager
 
@@ -174,6 +192,20 @@ export class PluginRemoteBridge {
           'Plugin disabled, uninstalled, or lost remote.forward',
         )
       }
+      if (!this.permissionsMap.get(pluginId)?.has('remote.stream')) {
+        this.abortPluginInboxTransfers(
+          pluginId,
+          'Plugin disabled, uninstalled, or lost remote.stream',
+        )
+      }
+    }
+    for (const pluginId of [...this.activeInboxTransfers.keys()]) {
+      if (!this.permissionsMap.get(pluginId)?.has('remote.stream')) {
+        this.abortPluginInboxTransfers(
+          pluginId,
+          'Plugin disabled, uninstalled, or lost remote.stream',
+        )
+      }
     }
     // 兜底检查所有活跃隧道，确保即使首次同步前已存在的隧道也被同步校验
     for (const tunnel of this.forwards.listActiveAsUserForwards()) {
@@ -215,10 +247,44 @@ export class PluginRemoteBridge {
     return this.forwards.listActiveAsUserForwards()
   }
 
-  /** 清理全部 Tier 2 处理器与活跃隧道。 */
+  /** Aborts every in-flight plugin inbox transfer belonging to `pluginId`. */
+  abortPluginInboxTransfers(pluginId: string, reason = 'Inbox transfer cancelled'): number {
+    const active = this.activeInboxTransfers.get(pluginId)
+    if (!active || active.size === 0) return 0
+    this.activeInboxTransfers.delete(pluginId)
+    const abortReason = new PluginTransferCancelledError(reason)
+    let count = 0
+    for (const controller of active) {
+      if (!controller.signal.aborted) {
+        controller.abort(abortReason)
+      }
+      count += 1
+    }
+    return count
+  }
+
+  /** Aborts every in-flight plugin inbox transfer across all plugins. */
+  abortAllInboxTransfers(reason = 'Inbox transfer cancelled'): number {
+    let count = 0
+    for (const pluginId of [...this.activeInboxTransfers.keys()]) {
+      count += this.abortPluginInboxTransfers(pluginId, reason)
+    }
+    return count
+  }
+
+  /** Returns the number of currently active plugin inbox transfers (overall or for one plugin). */
+  activeInboxTransferCount(pluginId?: string): number {
+    if (pluginId !== undefined) return this.activeInboxTransfers.get(pluginId)?.size ?? 0
+    let total = 0
+    for (const set of this.activeInboxTransfers.values()) total += set.size
+    return total
+  }
+
+  /** 清理全部 Tier 2 处理器、活跃隧道与进行中的收件箱传输。 */
   dispose(): void {
     for (const unsub of this.tier2Unsubs.values()) unsub()
     this.tier2Unsubs.clear()
+    this.abortAllInboxTransfers('Remote host stopping')
     this.forwards.closeAll('Remote host stopping')
   }
 
@@ -308,7 +374,19 @@ export class PluginRemoteBridge {
         }
         case 'inbox.send': {
           this.assertPermission(pluginId, 'remote.stream')
-          const result = await this.sendInboxFile(call.hostId, call.filePath, call.fileName)
+          const raw = call as unknown as Record<string, unknown>
+          if ('filePath' in raw && raw.filePath !== undefined) {
+            throw new PortRequestError({
+              code: 'invalid_params',
+              message: 'inbox.send does not accept local file paths',
+            })
+          }
+          const result = await this.sendInboxBytes(
+            pluginId,
+            call.hostId,
+            call.fileName,
+            call.dataBase64,
+          )
           return { ok: true, result }
         }
         case 'stream.send': {
@@ -344,56 +422,87 @@ export class PluginRemoteBridge {
     }
   }
 
-  private async sendInboxFile(
-    hostId: string,
-    filePath: string,
-    fileName?: string,
-  ): Promise<PluginRemoteInboxSendResult> {
+  private decodeInboxBytes(dataBase64: unknown): Uint8Array {
     if (
-      !filePath ||
-      filePath.includes('\0') ||
-      (!path.isAbsolute(filePath) && !path.win32.isAbsolute(filePath))
+      typeof dataBase64 !== 'string' ||
+      dataBase64.length === 0 ||
+      dataBase64.length > PLUGIN_REMOTE_INBOX_MAX_BASE64_CHARS ||
+      dataBase64.length % 4 !== 0 ||
+      !CANONICAL_BASE64_RE.test(dataBase64)
     ) {
       throw new PortRequestError({
         code: 'invalid_params',
-        message: 'filePath must be a valid absolute path',
+        message: 'dataBase64 must be a valid bounded base64 payload',
       })
     }
-    if (fileName !== undefined && !sanitizeInboxFilename(fileName)) {
+    const decoded = Buffer.from(dataBase64, 'base64')
+    if (decoded.byteLength === 0 || decoded.byteLength > PLUGIN_REMOTE_INBOX_MAX_BYTES) {
+      throw new PortRequestError({
+        code: 'invalid_params',
+        message: `Payload must be 1 byte to ${PLUGIN_REMOTE_INBOX_MAX_BYTES} bytes`,
+      })
+    }
+    return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength)
+  }
+
+  private async sendInboxBytes(
+    pluginId: string,
+    hostId: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<PluginRemoteInboxSendResult> {
+    if (
+      typeof hostId !== 'string' ||
+      hostId.trim().length === 0 ||
+      hostId.length > MAX_HOST_ID_CHARS
+    ) {
+      throw new PortRequestError({
+        code: 'invalid_params',
+        message: 'hostId must be a non-empty string',
+      })
+    }
+    const safeName = sanitizeInboxFilename(fileName)
+    if (!safeName) {
       throw new PortRequestError({
         code: 'invalid_params',
         message: 'fileName is invalid or unsafe',
       })
     }
-
-    // 校验文件可读且为普通文件，拒绝目录、管道、设备节点或无权限路径。
-    let fileStat
-    try {
-      await access(filePath, fsConstants.R_OK)
-      fileStat = await stat(filePath)
-    } catch (error) {
-      throw new PortRequestError({
-        code: 'invalid_params',
-        message: `File is not readable: ${error instanceof Error ? error.message : String(error)}`,
-      })
-    }
-    if (!fileStat.isFile()) {
-      throw new PortRequestError({
-        code: 'invalid_params',
-        message: 'Source path must be a regular file',
-      })
-    }
-
+    const bytes = this.decodeInboxBytes(dataBase64)
+    const normalizedHostId = hostId.trim()
     const transferId = randomUUID()
-    const effectiveName =
-      fileName ?? sanitizeInboxFilename(path.basename(filePath)) ?? path.basename(filePath)
-    const sha256 = await computeFileSha256(filePath)
+    const sha256 = computeBytesSha256(bytes)
+
+    const controller = new AbortController()
+    let set = this.activeInboxTransfers.get(pluginId)
+    if (!set) {
+      set = new Set()
+      this.activeInboxTransfers.set(pluginId, set)
+    }
+    set.add(controller)
+
+    const timeoutMs = this.deps.inboxSendTimeoutMs ?? DEFAULT_PLUGIN_INBOX_SEND_TIMEOUT_MS
+    let timer: ReturnType<typeof setTimeout> | null = null
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (!controller.signal.aborted) {
+          controller.abort(
+            new PortRequestError({
+              code: 'timeout',
+              message: `Inbox transfer timed out after ${timeoutMs} ms`,
+            }),
+          )
+        }
+      }, timeoutMs)
+      timer.unref?.()
+    }
 
     try {
-      const sent = await sendFileToInbox(this.deps.openDataStream, hostId, filePath, {
+      const sent = await sendBytesToInbox(this.deps.openDataStream, normalizedHostId, bytes, {
         transferId,
-        filename: effectiveName,
+        filename: safeName,
         sha256,
+        signal: controller.signal,
       })
       return {
         transferId: sent.transferId,
@@ -406,13 +515,20 @@ export class PluginRemoteBridge {
       if (error instanceof InboxTransferError && error.code === 'declined') {
         return {
           transferId,
-          fileName: effectiveName,
-          sizeBytes: fileStat.size,
+          fileName: safeName,
+          sizeBytes: bytes.byteLength,
           sha256,
           status: 'rejected',
         }
       }
       throw error
+    } finally {
+      if (timer) clearTimeout(timer)
+      const current = this.activeInboxTransfers.get(pluginId)
+      if (current) {
+        current.delete(controller)
+        if (current.size === 0) this.activeInboxTransfers.delete(pluginId)
+      }
     }
   }
 

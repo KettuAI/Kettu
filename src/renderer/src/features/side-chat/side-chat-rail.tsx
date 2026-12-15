@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,6 +10,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import {
   Alert02Icon,
@@ -26,6 +28,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { PROMPT_BYTES, SIDE_IMAGE_LIMIT, sentBytes } from '@shared/attachments'
 import type {
   AgentId,
@@ -54,8 +57,9 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { Markdown } from '@renderer/features/session/markdown'
-import { pastedImages } from '@renderer/features/session/composer/attachments'
+import { pastedImages, utf8ByteLength } from '@renderer/features/session/composer/attachments'
 import { QueueButton, SendButton } from '@renderer/features/session/composer/send-button'
+import { useStableCallback } from '@renderer/features/session/composer/use-stable-callback'
 import { useStoredImage } from '@renderer/features/session/media/stored-image'
 import { isQueueSendNowShortcut } from '@renderer/features/session/queue-send'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -97,6 +101,9 @@ import { sideModelLabel, sideOverridesDifferFromSession } from './side-chat-opti
 import './side-chat.css'
 
 const NO_DRAFT: SideDraft = { text: '', quote: null, images: [] }
+const NO_ENTRIES: readonly SideChatEntry[] = []
+const NO_QUEUE: readonly SideChatQueuedItem[] = []
+const NO_DRAFT_IMAGES: readonly SideDraftImage[] = []
 const NO_CONFIG: readonly ConfigOption[] = []
 // An answer this close to the bottom keeps the column following it as it grows.
 const FOLLOW_PX = 80
@@ -112,24 +119,78 @@ interface Props {
 
 /** What the session's Side chat tab shows in the side panel. */
 export default function SideChatPane({ sessionId }: { sessionId: string }) {
-  const summary = useSessionsStore((s) => s.byId[sessionId])
-  if (!summary) return null
+  const info = useSessionsStore(
+    useShallow((s) => {
+      const summary = s.byId[sessionId]
+      if (!summary) return null
+      return {
+        agentId: summary.agentId,
+        hostId: hostOfSession(summary),
+        projectPath: summary.projectPath ?? null,
+        summaryProvider: summary.provider ?? null,
+      }
+    }),
+  )
+  if (!info) return null
   return (
     <SideChat
       sessionId={sessionId}
-      agentId={summary.agentId}
-      hostId={hostOfSession(summary)}
-      projectPath={summary.projectPath ?? null}
-      summaryProvider={summary.provider ?? null}
+      agentId={info.agentId}
+      hostId={info.hostId}
+      projectPath={info.projectPath}
+      summaryProvider={info.summaryProvider}
     />
   )
 }
+
+/** Controlled side-chat textarea isolated so typing only re-renders the field itself. */
+const SideDraftTextarea = memo(function SideDraftTextarea({
+  inputRef,
+  sessionId,
+  placeholder,
+  ariaLabel,
+  onKeyDown,
+  onPaste,
+}: {
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  sessionId: string
+  placeholder: string
+  ariaLabel: string
+  onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
+  onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void
+}) {
+  const text = useSideChatStore((s) => s.drafts[sessionId]?.text ?? '')
+  const onChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>) =>
+      setSideDraft(sessionId, { text: event.target.value }),
+    [sessionId],
+  )
+  return (
+    <Textarea
+      ref={inputRef}
+      rows={1}
+      value={text}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      onChange={onChange}
+      onKeyDown={onKeyDown}
+      onPaste={onPaste}
+      className="kc-box__input"
+    />
+  )
+})
 
 /**
  * The session's side chat: questions asked beside the session, answered from its conversation
  * and never part of it. It says how its agent answers and what that costs, since the ways differ.
  */
-function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: Props) {
+const SideChat = memo(function SideChat({
+  sessionId,
+  agentId,
+  hostId,
+  projectPath,
+  summaryProvider,
+}: Props) {
   const { t } = useTranslation('session')
   const { t: tComposer } = useTranslation('composer')
   const side = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.sideChat ?? null)
@@ -139,7 +200,23 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
   const sessionProvider = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.provider ?? summaryProvider,
   )
-  const draft = useSideChatStore((s) => s.drafts[sessionId] ?? NO_DRAFT)
+  // Subscribe only to draft flags and non-text fields so typing inside `SideDraftTextarea`
+  // never re-renders the entry list or controls unless sendability changes.
+  const draftQuote = useSideChatStore((s) => s.drafts[sessionId]?.quote ?? null)
+  const draftImages = useSideChatStore((s) => s.drafts[sessionId]?.images ?? NO_DRAFT_IMAGES)
+  const hasText = useSideChatStore((s) => (s.drafts[sessionId]?.text.trim() ?? '') !== '')
+  const overBytes = useSideChatStore((s) => {
+    const draft = s.drafts[sessionId]
+    if (!draft || draft.images.length === 0) return false
+    const total =
+      utf8ByteLength(draft.text) +
+      (draft.quote ? utf8ByteLength(draft.quote) : 0) +
+      draft.images.reduce(
+        (sum, img) => sum + (img.data ? img.data.length : sentBytes(img.size ?? 0)),
+        0,
+      )
+    return total > PROMPT_BYTES
+  })
   const override = useSideChatStore((s) => s.overrides[sessionId] ?? FOLLOW_SESSION_OVERRIDE)
   const focusAsked = useSideChatStore((s) => s.focus[sessionId] ?? 0)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
@@ -188,8 +265,8 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
     }
   }, [sessionId, hostId])
 
-  const entries = side?.entries ?? []
-  const queue = side?.queue ?? []
+  const entries = side?.entries ?? NO_ENTRIES
+  const queue = side?.queue ?? NO_QUEUE
   const answering = entries.some((entry) => entry.status === 'answering')
   const canSteer = answering && side?.canSteer === true
   const steerDefault = canSteer && runningSend === 'steer'
@@ -209,20 +286,11 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
       ? (agentsOn(s, hostId).byId[targetAgent]?.capabilities.prompt?.image ?? null)
       : null,
   )
-  const hasText = draft.text.trim() !== ''
-  const hasImages = draft.images.length > 0
+  const hasImages = draftImages.length > 0
   const hasContent = hasText || hasImages
-  const addingImages = draft.images.some((img) => img.status === 'adding')
-  const failedImages = draft.images.some((img) => img.status === 'failed')
+  const addingImages = draftImages.some((img) => img.status === 'adding')
+  const failedImages = draftImages.some((img) => img.status === 'failed')
   const unsupportedImages = hasImages && takesImages === false
-  const draftBytes =
-    new TextEncoder().encode(draft.text).byteLength +
-    (draft.quote ? new TextEncoder().encode(draft.quote).byteLength : 0) +
-    draft.images.reduce(
-      (sum, img) => sum + (img.data ? img.data.length : sentBytes(img.size ?? 0)),
-      0,
-    )
-  const overBytes = hasImages && draftBytes > PROMPT_BYTES
   const imageBlockMessage = unsupportedImages
     ? t('sideChat.images.unsupportedHint', { agent: targetAgentName })
     : failedImages
@@ -236,7 +304,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
     !addingImages &&
     imageBlockMessage === null &&
     !(needsPick && !answerAgent)
-  const atImageLimit = draft.images.length >= SIDE_IMAGE_LIMIT
+  const atImageLimit = draftImages.length >= SIDE_IMAGE_LIMIT
 
   useEffect(() => {
     if (focusAsked > 0) input.current?.focus()
@@ -310,8 +378,9 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
 
   const askFromDraft = (mode: 'queue' | 'steer' = 'queue') => {
     if (!canSubmitDraft) return
-    const inputs = sideImageInputs(draft.images)
-    ask(draft.text, draft.quote, mode, inputs.length > 0 ? inputs : undefined, true)
+    const current = useSideChatStore.getState().drafts[sessionId] ?? NO_DRAFT
+    const inputs = sideImageInputs(current.images)
+    ask(current.text, current.quote, mode, inputs.length > 0 ? inputs : undefined, true)
   }
 
   const addFiles = (files: readonly File[], options?: { pasted?: boolean }) => {
@@ -544,6 +613,14 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
         ? t('sideChat.images.limit', { max: SIDE_IMAGE_LIMIT })
         : t('sideChat.images.add')
 
+  const handleRetryEntry = useStableCallback((entryId: string) => {
+    const entry = entries.find((item) => item.id === entryId)
+    if (!entry) return
+    ask(entry.question, entry.quote, 'queue', storedImageInputs(entry.images), false)
+  })
+  const stableKeyDown = useStableCallback(onKeyDown)
+  const stablePaste = useStableCallback(onPaste)
+
   return (
     <PaneBody
       className="kc-rail"
@@ -590,9 +667,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
                 hostId={hostId}
                 ownAgent={agentId}
                 sessionConfig={sessionConfig}
-                onRetry={() =>
-                  ask(entry.question, entry.quote, 'queue', storedImageInputs(entry.images), false)
-                }
+                onRetry={handleRetryEntry}
                 canRetry={!answering && !sending}
               />
             ))}
@@ -618,10 +693,10 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
           />
         )}
         <div className="kc-box">
-          {draft.quote && (
+          {draftQuote && (
             <div className="kc-box__quote">
               <blockquote aria-label={t('sideChat.quoted')} data-selectable="">
-                {draft.quote}
+                {draftQuote}
               </blockquote>
               <button
                 type="button"
@@ -637,7 +712,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
             <SideDraftImages
               sessionId={sessionId}
               projectPath={projectPath}
-              images={draft.images}
+              images={draftImages}
               unsupported={takesImages === false}
               agentName={targetAgentName}
               onRemove={(key) => {
@@ -654,10 +729,9 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
             hidden
             onChange={onPickFiles}
           />
-          <Textarea
-            ref={input}
-            rows={1}
-            value={draft.text}
+          <SideDraftTextarea
+            inputRef={input}
+            sessionId={sessionId}
             placeholder={
               answering
                 ? t(
@@ -669,11 +743,9 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
                   ? t('sideChat.placeholder.more')
                   : t('sideChat.placeholder.first')
             }
-            aria-label={t('sideChat.title')}
-            onChange={(event) => setSideDraft(sessionId, { text: event.target.value })}
-            onKeyDown={onKeyDown}
-            onPaste={onPaste}
-            className="kc-box__input"
+            ariaLabel={t('sideChat.title')}
+            onKeyDown={stableKeyDown}
+            onPaste={stablePaste}
           />
           <div className="kc-box__bar">
             <Tooltip>
@@ -781,7 +853,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath, summaryProvider }: 
       )}
     </PaneBody>
   )
-}
+})
 
 /** What a side question here sees, whether it uses tools and what it costs, by how it is answered. */
 function EmptySide({
@@ -915,7 +987,7 @@ function PickAgent({
 
 const STEP_ICONS = { read: File01Icon, search: Search01Icon, run: File01Icon, other: File01Icon }
 
-function SideEntry({
+const SideEntry = memo(function SideEntry({
   sessionId,
   projectPath,
   entry,
@@ -931,7 +1003,7 @@ function SideEntry({
   hostId: string | null
   ownAgent: AgentId
   sessionConfig: readonly ConfigOption[]
-  onRetry: () => void
+  onRetry: (entryId: string) => void
   canRetry: boolean
 }) {
   const { t } = useTranslation('session')
@@ -1117,7 +1189,12 @@ function SideEntry({
       {entry.status === 'failed' && (
         <div className="kc-fail" role="alert">
           <span data-selectable="">{entry.error}</span>
-          <button type="button" className="kc-link" disabled={!canRetry} onClick={onRetry}>
+          <button
+            type="button"
+            className="kc-link"
+            disabled={!canRetry}
+            onClick={() => onRetry(entry.id)}
+          >
             {t('sideChat.retry')}
           </button>
         </div>
@@ -1125,7 +1202,12 @@ function SideEntry({
       {entry.status === 'stopped' && (
         <div className="kc-acts">
           <span className="kc-acts__time">{t('sideChat.stopped')}</span>
-          <button type="button" className="kc-link" disabled={!canRetry} onClick={onRetry}>
+          <button
+            type="button"
+            className="kc-link"
+            disabled={!canRetry}
+            onClick={() => onRetry(entry.id)}
+          >
             {t('sideChat.retry')}
           </button>
         </div>
@@ -1151,7 +1233,7 @@ function SideEntry({
       )}
     </section>
   )
-}
+})
 
 /** Pending side questions waiting behind the running answer, matching the main composer queue. */
 function SideQueue({

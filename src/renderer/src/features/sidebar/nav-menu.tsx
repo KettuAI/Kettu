@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { SlidersHorizontalIcon, Tick02Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidebarPage } from '@shared/settings'
+import type { SidebarMarketplaceSignal } from '@shared/marketplace-updates'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -16,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { MarketplaceSignalMark } from './nav-ends'
 import { customizeSidebar, hidePage, OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
 /** A row's menu: Hide from sidebar for a page, then Customize sidebar, which opens its settings. */
@@ -49,11 +51,15 @@ export function HiddenPagesMenu({
   pages,
   labels,
   activePage,
+  marketplaceSignal,
+  onOpenMarketplace,
 }: {
   row: ReactElement
   pages: readonly SidebarPage[]
   labels: Record<SidebarPage, string>
   activePage: SidebarPage | null
+  marketplaceSignal?: SidebarMarketplaceSignal
+  onOpenMarketplace?: () => void
 }) {
   const { t } = useTranslation('sidebar')
   return (
@@ -64,10 +70,15 @@ export function HiddenPagesMenu({
           <DropdownMenuItem
             key={page}
             data-sidebar-hidden-page={page}
-            onClick={() => OPEN_PAGE[page]()}
+            onClick={() =>
+              page === 'marketplace' && onOpenMarketplace ? onOpenMarketplace() : OPEN_PAGE[page]()
+            }
           >
             <MenuGlyph icon={PAGE_ICON[page]} />
             <span className="min-w-0 flex-1 truncate">{labels[page]}</span>
+            {page === 'marketplace' && marketplaceSignal && (
+              <MarketplaceSignalMark signal={marketplaceSignal} />
+            )}
             {activePage === page && (
               <Glyph icon={Tick02Icon} size={14} className="ml-auto opacity-70" />
             )}

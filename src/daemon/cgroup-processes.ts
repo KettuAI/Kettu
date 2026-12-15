@@ -221,6 +221,35 @@ function isDaemonUpdateInstallerCommand(proc: UnixProcess): boolean {
 }
 
 /**
+ * Matches adb's stateless background daemon (`adb [-L <spec>|-P <port>|...] fork-server server ...`).
+ * Device discovery can spawn it implicitly inside `kettu.service`'s cgroup, where it reparents away
+ * from `device-host`. Foreground or user-driven commands such as `adb logcat`, `adb shell`, or
+ * `adb nodaemon server` do not match and remain protected by the restart guard.
+ */
+export function isAdbForkServerCommand(proc: Pick<UnixProcess, 'argv'>): boolean {
+  const [program, ...args] = proc.argv
+  if (!program || !/(?:^|[\\/])adb$/.test(program)) return false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === 'fork-server') return args[i + 1] === 'server'
+    if (
+      arg === '-L' ||
+      arg === '-P' ||
+      arg === '-H' ||
+      arg === '-s' ||
+      arg === '-t' ||
+      arg === '--one-device'
+    ) {
+      i++
+      continue
+    }
+    if (arg.startsWith('-')) continue
+    return false
+  }
+  return false
+}
+
+/**
  * 检出位于 Linux `kettu.service` cgroup 内、将在 `KillMode=mixed` 重启时被终止的非 Kettu 内部进程。
  * 非 Linux、非服务模式、或无法识别到目标服务 cgroup（如 Docker 容器 `0::/`）时安全返回空列表。
  */
@@ -360,9 +389,11 @@ export async function detectServiceCgroupProcesses(
     }
   }
 
-  // 4. 排除守护进程自更新临时脚本（防御性过滤）。
+  // 4. Exclude daemon self-update helper scripts and adb's detached fork-server daemon.
   for (const proc of snapshots) {
-    if (isDaemonUpdateInstallerCommand(proc)) excludeSubtree(proc.pid)
+    if (isDaemonUpdateInstallerCommand(proc) || isAdbForkServerCommand(proc)) {
+      excludeSubtree(proc.pid)
+    }
   }
 
   // 5. 提取剩余候选进程树的顶层根进程，按 PID 升序生成稳定摘要。

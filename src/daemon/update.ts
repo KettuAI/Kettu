@@ -5,6 +5,10 @@
 
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
+import { GITHUB_RELEASES_LIST_API_URL, type UpdateChannel } from '@shared/updates'
+import { readBody } from '../main/read-body'
+import { normalizeEtag } from '../main/release-notes-cache'
+import { highestGitHubReleaseVersion } from '../main/update-sources'
 import { signedRelease, type SignedRelease } from './signed-release'
 
 /** Names the one place to download releases from, laid out as GitHub's, as for install.sh. */
@@ -22,10 +26,19 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
 export interface ReleaseSourceOptions {
   cloudEnabled: boolean
   source: 'auto' | 'github'
+  channel?: UpdateChannel
+}
+
+/** Optional in-memory ETag cache for conditional GitHub Releases API queries in beta mode. */
+export interface GitHubBetaCache {
+  etag: string | null
+  version: string | null
 }
 
 // The latest release's redirect is small; a place this slow is down.
 const REQUEST_TIMEOUT_MS = 20_000
+const MAX_GITHUB_RELEASES_BODY = 1024 * 1024
+const GITHUB_BETA_RELEASES_URL = `${GITHUB_RELEASES_LIST_API_URL}?per_page=10`
 
 /** Kettu's download service and then GitHub, or only the place `pinned` names. */
 export function releaseSources(pinned: string | undefined): string[] {
@@ -116,6 +129,10 @@ export interface UpdateDeps {
   bundleDir: string
   /** The places to try in order, laid out as GitHub's releases. */
   releases: string[]
+  /** Release channel to check (`'stable'` or `'beta'`); defaults to `'stable'`. */
+  channel?: UpdateChannel
+  /** Optional mutable ETag cache for repeated GitHub Releases API checks on the beta channel. */
+  githubBetaCache?: GitHubBetaCache
   userAgent: string
   fetch: typeof fetch
   /** The keys the signatures must hold under; the release keys the app has built in by default. */
@@ -146,19 +163,75 @@ export interface UpdateDeps {
 }
 
 type Requests = Pick<UpdateDeps, 'userAgent' | 'fetch' | 'signal'>
-type Releases = Requests & { releases: string }
+type Releases = Requests & {
+  releases: string
+  channel?: UpdateChannel
+  githubBetaCache?: GitHubBetaCache
+}
 
 function request(deps: Requests, url: string, init: RequestInit = {}): Promise<Response> {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  const extraHeaders = (init.headers as Record<string, string> | undefined) ?? {}
   return deps.fetch(url, {
     ...init,
-    headers: { 'User-Agent': deps.userAgent },
+    headers: { ...extraHeaders, 'User-Agent': deps.userAgent },
     signal: deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout,
   })
 }
 
+async function latestGitHubBetaVersion(deps: Releases): Promise<string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  }
+  if (deps.githubBetaCache?.etag) {
+    headers['If-None-Match'] = deps.githubBetaCache.etag
+  }
+  let response: Response
+  try {
+    response = await request(deps, GITHUB_BETA_RELEASES_URL, { headers })
+  } catch (error) {
+    if (deps.signal?.aborted) throw deps.signal.reason
+    throw new UpdateError(
+      `Could not reach ${GITHUB_BETA_RELEASES_URL}: ${(error as Error).message}`,
+    )
+  }
+  if (response.status === 304 && deps.githubBetaCache?.version) {
+    void response.body?.cancel()
+    const nextEtag = normalizeEtag(response.headers.get('etag'))
+    if (nextEtag) deps.githubBetaCache.etag = nextEtag
+    return deps.githubBetaCache.version
+  }
+  if (!response.ok) {
+    void response.body?.cancel()
+    throw new UpdateError(`${GITHUB_BETA_RELEASES_URL} answered ${response.status}`)
+  }
+  const bytes = await readBody(response, MAX_GITHUB_RELEASES_BODY)
+  if (!bytes) throw new UpdateError(`${GITHUB_BETA_RELEASES_URL} response is too large`)
+  let payload: unknown
+  try {
+    payload = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    throw new UpdateError(`${GITHUB_BETA_RELEASES_URL} returned invalid JSON`)
+  }
+  if (!Array.isArray(payload)) {
+    throw new UpdateError(`${GITHUB_BETA_RELEASES_URL} returned invalid JSON`)
+  }
+  const version = highestGitHubReleaseVersion(payload)
+  if (deps.githubBetaCache) {
+    deps.githubBetaCache.etag = normalizeEtag(response.headers.get('etag'))
+    deps.githubBetaCache.version = version
+  }
+  if (!version) throw new UpdateError(`${GITHUB_BETA_RELEASES_URL} names no release`)
+  return version
+}
+
 export async function latestVersion(deps: Releases) {
-  const url = `${deps.releases}/latest`
+  const channel = deps.channel ?? 'stable'
+  if (channel === 'beta' && deps.releases === RELEASES) {
+    return latestGitHubBetaVersion(deps)
+  }
+  const url = channel === 'beta' ? `${deps.releases}/beta/latest` : `${deps.releases}/latest`
   let location: string | null
   try {
     location = (await request(deps, url, { redirect: 'manual' })).headers.get('location')
@@ -181,7 +254,15 @@ export async function latestVersion(deps: Releases) {
 export async function latestRelease(
   deps: Pick<
     UpdateDeps,
-    'version' | 'releases' | 'userAgent' | 'fetch' | 'keys' | 'signal' | 'write'
+    | 'version'
+    | 'releases'
+    | 'channel'
+    | 'githubBetaCache'
+    | 'userAgent'
+    | 'fetch'
+    | 'keys'
+    | 'signal'
+    | 'write'
   >,
 ): Promise<{ version: string; release: SignedRelease | null; source: string | null }> {
   let failure: unknown = new UpdateError('No place to download releases from')

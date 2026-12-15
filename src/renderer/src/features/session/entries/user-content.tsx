@@ -4,7 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { readTextThumb } from '@shared/attachments'
 import { splitSessionMentionsPrompt, type ParsedSessionMention } from '@shared/bot-session-mentions'
-import { githubReferenceFromLink } from '@shared/git'
+import { githubReferenceFromLink, type GitHubRepository, type GitStatus } from '@shared/git'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   isSkillCommand,
@@ -23,7 +23,6 @@ import { relativeToRoot } from '@renderer/features/files/file-location'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
 import { ProjectPathContext, useAgentFileRef, useFileRef } from '@renderer/features/files/file-refs'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
-import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
 import { host } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { hostPlatform, isWeb } from '@renderer/lib/platform'
@@ -31,8 +30,10 @@ import { cn } from '@renderer/lib/utils'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 import {
-  collectProjectGitHubRepos,
   findProjectForRepoPath,
+  isPathWithinRepo,
+  isSingleRootRepoProject,
+  normalizeRepoPathKey,
   resolveActiveRepository,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -68,6 +69,7 @@ import {
   type Chip,
   type MentionItem,
   type MentionSurfaces,
+  type MentionTarget,
 } from '../composer/chips'
 import { useLinkOpener } from '../composer/link-opener'
 import { projectOf } from '../composer/prompt-chips'
@@ -79,6 +81,37 @@ import { attachmentKey } from '../media/viewer-items'
 import { SentText } from './sent-text'
 
 const SentMarkdown = lazy(() => import('./sent-markdown'))
+
+const EMPTY_PLUGINS: readonly PluginMentionRef[] = []
+const NOOP_RESOLVER = (): MentionTarget | null => null
+
+// Normalized path -> GitHub repo index built once per git status snapshot across all messages.
+const statusGitHubIndex = new WeakMap<
+  Readonly<Record<string, GitStatus>>,
+  Map<string, GitHubRepository>
+>()
+
+function gitHubByNormalizedPath(
+  statusMap: Readonly<Record<string, GitStatus>>,
+): Map<string, GitHubRepository> {
+  let index = statusGitHubIndex.get(statusMap)
+  if (!index) {
+    index = new Map()
+    for (const [path, status] of Object.entries(statusMap)) {
+      const gh = status.remote?.github
+      if (gh) index.set(normalizeRepoPathKey(path), gh)
+    }
+    statusGitHubIndex.set(statusMap, index)
+  }
+  return index
+}
+
+function parseGitHubRepo(raw: string): GitHubRepository | null {
+  const slash = raw.indexOf('/')
+  return slash > 0 && slash < raw.length - 1
+    ? { owner: raw.slice(0, slash), repo: raw.slice(slash + 1) }
+    : null
+}
 
 /** Taller than this, a message collapses behind a fade and Show more. */
 const COLLAPSED_HEIGHT = 300
@@ -119,15 +152,16 @@ export function UserContentView({
   const browserAnnotations = parsedBrowser?.annotations ?? []
   const mentionedSessions: ParsedSessionMention[] = parsedSessions?.sessions ?? []
   const hasAttachedArtifacts = attachedArtifacts.length > 0
-  const hiddenArtifacts = useArtifactsStore((s) => s.hidden)
+  const hiddenArtifacts = useArtifactsStore((s) => (hasAttachedArtifacts ? s.hidden : undefined))
   useEffect(() => {
     if (!hasAttachedArtifacts) return
     artifactListShown(true)
     return () => artifactListShown(false)
   }, [hasAttachedArtifacts])
-  const visibleArtifacts = hasAttachedArtifacts
-    ? attachedArtifacts.filter((artifact) => !hiddenArtifacts.has(artifact.id))
-    : attachedArtifacts
+  const visibleArtifacts =
+    hasAttachedArtifacts && hiddenArtifacts
+      ? attachedArtifacts.filter((artifact) => !hiddenArtifacts.has(artifact.id))
+      : attachedArtifacts
   // A command of Kettu's is no name the session's agent lists, but its text starts with it.
   const ran = content.some((c) => c.type === 'text' && c.command)
   const command = ran ? (/^\/(\S+)/.exec(text)?.[1] ?? null) : null
@@ -311,48 +345,62 @@ function useSentResolver(
   sessionId?: string,
 ) {
   const projectPath = useContext(ProjectPathContext)
-  const files = useFilesStore((s) => (projectPath ? s.byProject[projectPath] : undefined))
+  const mentions = /[@＠]/.test(text)
+  const files = useFilesStore((s) =>
+    mentions && projectPath ? s.byProject[projectPath] : undefined,
+  )
   const terminals = useTerminalsStore((s) =>
-    surfaces.terminal
-      .filter((t) => s.byId[t.id])
-      .map((t) => t.id)
-      .join('\n'),
+    mentions && surfaces.terminal.length > 0
+      ? surfaces.terminal
+          .filter((t) => s.byId[t.id])
+          .map((t) => t.id)
+          .join('\n')
+      : '',
   )
   const localPages = useBrowserStore((s) =>
-    surfaces.page
-      .filter((p) => Object.values(s.bySession).some((b) => b.tabs.some((tab) => tab.id === p.id)))
-      .map((p) => p.id)
-      .join('\n'),
+    mentions && surfaces.page.length > 0
+      ? surfaces.page
+          .filter((p) =>
+            Object.values(s.bySession).some((b) => b.tabs.some((tab) => tab.id === p.id)),
+          )
+          .map((p) => p.id)
+          .join('\n')
+      : '',
   )
   const reportedPages = useSessionBrowserTabsStore((s) =>
-    surfaces.page
-      .filter((p) =>
-        sessionId
-          ? (s.bySession[sessionId] ?? []).some((tab) => tab.id === p.id)
-          : Object.values(s.bySession).some((tabs) => tabs.some((tab) => tab.id === p.id)),
-      )
-      .map((p) => p.id)
-      .join('\n'),
+    mentions && surfaces.page.length > 0
+      ? surfaces.page
+          .filter((p) =>
+            sessionId
+              ? (s.bySession[sessionId] ?? []).some((tab) => tab.id === p.id)
+              : Object.values(s.bySession).some((tabs) => tabs.some((tab) => tab.id === p.id)),
+          )
+          .map((p) => p.id)
+          .join('\n')
+      : '',
   )
   const devices = useDevicesStore((s) =>
-    surfaces.device
-      .filter((d) => s.devices.some((device) => device.id === d.id))
-      .map((d) => d.id)
-      .join('\n'),
+    mentions && surfaces.device.length > 0
+      ? surfaces.device
+          .filter((d) => s.devices.some((device) => device.id === d.id))
+          .map((d) => d.id)
+          .join('\n')
+      : '',
   )
-  const botsById = useBotsStore((s) => s.byId)
+  const botsById = useBotsStore((s) => (mentions ? s.byId : undefined))
   const bots = useMemo<BotMentionRef[]>(
     () =>
-      Object.values(botsById).map((bot) => ({
-        id: bot.id,
-        handle: bot.handle,
-        name: bot.name,
-        avatar: bot.avatar,
-        description: bot.description,
-      })),
+      botsById
+        ? Object.values(botsById).map((bot) => ({
+            id: bot.id,
+            handle: bot.handle,
+            name: bot.name,
+            avatar: bot.avatar,
+            description: bot.description,
+          }))
+        : [],
     [botsById],
   )
-  const mentions = /[@＠]/.test(text)
   const hasPageRefs = surfaces.page.length > 0
   useEffect(() => {
     if (projectPath && mentions) ensureFiles(projectPath)
@@ -361,6 +409,7 @@ function useSentResolver(
     if (sessionId && hasPageRefs) ensureSessionBrowserTabs(sessionId)
   }, [sessionId, hasPageRefs])
   return useMemo(() => {
+    if (!mentions) return NOOP_RESOLVER
     const resolve = mentionResolver(
       attachments.map((a) => ({ key: a.id, name: a.name, kind: a.type, thumb: a.thumb })),
       files ? projectOf(files.paths, files.known, files.folders) : null,
@@ -377,7 +426,18 @@ function useSentResolver(
         ? { ...target, missing: true }
         : target
     }
-  }, [attachments, surfaces, plugins, bots, files, terminals, localPages, reportedPages, devices])
+  }, [
+    mentions,
+    attachments,
+    surfaces,
+    plugins,
+    bots,
+    files,
+    terminals,
+    localPages,
+    reportedPages,
+    devices,
+  ])
 }
 
 /** Opens a sent attachment as its tile does: an image in the viewer, a file or folder itself. */
@@ -425,52 +485,113 @@ function ChipText({
   markdown: boolean
 }) {
   const projectPath = useContext(ProjectPathContext)
-  const repo = useProjectRepository()
-  const projects = useProjectsStore((s) => s.projects)
-  const ownerProject = useMemo(
-    () => (projectPath ? findProjectForRepoPath(projects, projectPath) : undefined),
-    [projectPath, projects],
+  const ownerProject = useProjectsStore((s) =>
+    projectPath ? findProjectForRepoPath(s.projects, projectPath) : undefined,
   )
   const ownerPath = ownerProject?.path ?? null
-  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
-  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
-  const statusMap = useGitStore((s) => s.status)
-  const activeRepoRoot = useMemo(
-    () =>
-      projectPath
-        ? resolveActiveRepository({
-            project: ownerProject,
-            summaries,
-            sessionFolder: projectPath,
-            selectedRepo,
-          })
-        : null,
-    [projectPath, ownerProject, summaries, selectedRepo],
-  )
-  const repoOwner = repo?.owner ?? null
-  const repoName = repo?.repo ?? null
-  const githubRepo = useMemo(
-    () => (repoOwner && repoName ? { owner: repoOwner, repo: repoName } : null),
-    [repoOwner, repoName],
-  )
-  const githubRepos = useMemo(() => {
-    if (!projectPath || githubRepo) return undefined
-    const { repos } = collectProjectGitHubRepos({
+  // Select only the serialized GitHub remote key so unrelated git status updates keep context stable.
+  const gitHubKey = useGitStore((s) => {
+    if (!projectPath) return ''
+    let single = s.status[projectPath]?.remote?.github ?? null
+    const summaries = ownerPath ? s.repositories[ownerPath] : undefined
+    if (!single && ownerProject && !isSingleRootRepoProject(ownerProject) && summaries?.length) {
+      let best: GitHubRepository | null = null
+      let bestLen = -1
+      for (const summary of summaries) {
+        if (summary.failed || !summary.github) continue
+        if (isPathWithinRepo(projectPath, summary.root)) {
+          const len = normalizeRepoPathKey(summary.root).length
+          if (len > bestLen) {
+            best = summary.github
+            bestLen = len
+          }
+        }
+      }
+      if (best) {
+        single = best
+      } else {
+        let validCount = 0
+        let onlyGitHub: GitHubRepository | null = null
+        for (const summary of summaries) {
+          if (!summary.failed) {
+            validCount++
+            if (validCount === 1) onlyGitHub = summary.github ?? null
+            else break
+          }
+        }
+        if (validCount === 1) single = onlyGitHub
+      }
+    }
+    if (single && single.owner && single.repo) return `1:${single.owner}/${single.repo}`
+
+    const selectedRepo = ownerPath ? s.selectedRepo[ownerPath] : undefined
+    const activeRepoRoot = resolveActiveRepository({
       project: ownerProject,
-      sessionFolder: projectPath,
-      activeRepoRoot,
-      statusMap,
       summaries,
+      sessionFolder: projectPath,
+      selectedRepo,
     })
-    return repos.length > 0 ? repos : undefined
-  }, [projectPath, githubRepo, ownerProject, activeRepoRoot, statusMap, summaries])
+    const ghByKey = gitHubByNormalizedPath(s.status)
+    let currentRepo: GitHubRepository | null =
+      ghByKey.get(normalizeRepoPathKey(projectPath)) ?? null
+    if (!currentRepo && summaries) {
+      let bestLen = -1
+      for (const summary of summaries) {
+        if (summary.failed || !summary.github) continue
+        if (isPathWithinRepo(projectPath, summary.root)) {
+          const len = normalizeRepoPathKey(summary.root).length
+          if (len > bestLen) {
+            bestLen = len
+            currentRepo = summary.github
+          }
+        }
+      }
+    }
+    const seen = new Set<string>()
+    const list: string[] = []
+    const add = (repo: GitHubRepository | null | undefined) => {
+      if (!repo) return
+      const lower = `${repo.owner.toLowerCase()}/${repo.repo.toLowerCase()}`
+      if (seen.has(lower)) return
+      seen.add(lower)
+      list.push(`${repo.owner}/${repo.repo}`)
+    }
+    add(currentRepo)
+    if (activeRepoRoot) add(ghByKey.get(normalizeRepoPathKey(activeRepoRoot)))
+    if (summaries) {
+      for (const summary of summaries) {
+        if (!summary.failed) add(summary.github)
+      }
+    }
+    if (ownerProject?.repositories) {
+      for (const entry of ownerProject.repositories) {
+        if (entry.git && !entry.missing) {
+          add(ghByKey.get(normalizeRepoPathKey(entry.path)))
+        }
+      }
+    }
+    return list.length > 0 ? `m:${list.join('\0')}` : ''
+  })
+  const { githubRepo, githubRepos } = useMemo(() => {
+    if (!gitHubKey) return { githubRepo: null, githubRepos: undefined }
+    if (gitHubKey.startsWith('1:')) {
+      return { githubRepo: parseGitHubRepo(gitHubKey.slice(2)), githubRepos: undefined }
+    }
+    const list = gitHubKey
+      .slice(2)
+      .split('\0')
+      .map(parseGitHubRepo)
+      .filter((item): item is GitHubRepository => item !== null)
+    return { githubRepo: null, githubRepos: list.length > 0 ? list : undefined }
+  }, [gitHubKey])
   const entry = useSentEntry(sessionId, entryId)
   const attachments = useMemo(() => attachmentsOf(entry), [entry])
   const surfaces = useMemo(() => surfacesOf(entry), [entry])
   const plugins = useMemo(() => pluginsOf(entry), [entry])
   const resolve = useSentResolver(attachments, surfaces, plugins, text, sessionId)
+  const hasSlash = text.includes('/')
   const commands = useThreadsStore((s) =>
-    sessionId ? s.replicas[sessionId]?.state?.session.commands : undefined,
+    sessionId && hasSlash ? s.replicas[sessionId]?.state?.session.commands : undefined,
   )
   const context = useMemo(
     () => ({
@@ -800,7 +921,7 @@ export function SentAttachments({
   // A file or folder the text names is its chip there; images stay above as thumbnails.
   const entry = useSentEntry(sessionId, entryId)
   const text = entry?.kind === 'user' ? textOf(entry.content) : ''
-  const resolve = useSentResolver(attachments, NO_SURFACES, [], text)
+  const resolve = useSentResolver(attachments, NO_SURFACES, EMPTY_PLUGINS, text)
   const named = useMemo(() => mentioned(text, resolve), [text, resolve])
   const shown = attachments.filter((a) => a.type === 'image' || !named.has(a.id))
   const open = (attachment: Attachment, from: HTMLElement) => {

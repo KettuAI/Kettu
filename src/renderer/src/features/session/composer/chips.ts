@@ -21,7 +21,7 @@ import type { PluginMentionRef } from '@shared/plugin-refs'
 import { findSkillTokens } from '@shared/slash'
 import type { DraftQuote } from './drafts'
 import { findQuoteTokens } from './draft-quotes'
-import { leadingCommand } from './slash'
+import { findSortedSkillTokens, leadingCommand } from './slash'
 
 /** Metadata a Bot `@handle` chip carries so the composer and thread can render its avatar and name. */
 export interface BotMentionRef {
@@ -91,6 +91,8 @@ export interface ChipContext {
   commands: readonly string[]
   /** Stackable skill names (matched at any word start in the text). */
   skills?: readonly string[]
+  /** Pre-deduplicated, longest-first skill names hoisted by the editor facet. */
+  sortedSkills?: readonly string[]
   /** What `@token` names, or null when nothing does and it stays text. */
   resolve: (token: string) => MentionTarget | null
   /** Resolves an inline quote token id (`[[quote:<id>]]`) in the composer draft, or null to leave text. */
@@ -293,7 +295,13 @@ export function findChips(text: string, context: ChipContext): Chip[] {
   for (const link of findLinks(text, context.githubRepo ?? null, context.githubRepos)) {
     if (!taken(link.from, link.to)) chips.push(link)
   }
-  if (context.skills && context.skills.length > 0) {
+  if (context.sortedSkills && context.sortedSkills.length > 0) {
+    for (const token of findSortedSkillTokens(text, context.sortedSkills)) {
+      if (!taken(token.from, token.to)) {
+        chips.push({ kind: 'skill', from: token.from, to: token.to, name: token.name })
+      }
+    }
+  } else if (context.skills && context.skills.length > 0) {
     for (const token of findSkillTokens(text, context.skills)) {
       if (!taken(token.from, token.to)) {
         chips.push({ kind: 'skill', from: token.from, to: token.to, name: token.name })

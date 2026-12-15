@@ -16,6 +16,224 @@
     "interrupted": "已中断",
     "finished": "已完成"
   },
+  "workbench": {
+    "tabsLabel": "总览视角",
+    "tabs": {
+      "review": "待评审",
+      "panorama": "全景",
+      "done": "已处理",
+      "runningCount": "{{count}} 运行中"
+    },
+    "topbar": {
+      "computerFilter": "电脑范围",
+      "allComputers": "全部电脑",
+      "computerCount": "{{count}} 台",
+      "context": "上下文",
+      "contextHint": "展开或收起右侧上下文预览",
+      "archiveReports": "归档通知",
+      "archiveReportsHint": "归档全部普通汇报通知",
+      "archivedReportsToast": "已归档 {{count}} 条通知",
+      "refresh": "刷新态势",
+      "refreshedToast": "已刷新运行态势"
+    },
+    "alerts": {
+      "signInOne": "{{name}} 登录已过期，需要重新登录",
+      "signInMany": "{{count}} 个 Agent 登录已过期，需要重新登录",
+      "signInAction": "前往登录",
+      "agentHostDisconnected": "本机 Agent 服务已断开，正在尝试重连",
+      "hostOfflineOne": "{{name}} 已断连，有任务正在等待",
+      "hostOfflineMany": "{{count}} 台配对电脑已断连，有任务正在等待",
+      "hostReconnect": "重连电脑",
+      "quotaHigh": "{{name}} 额度已用 {{percent}}%",
+      "quotaHighReset": "{{name}} 额度已用 {{percent}}%（{{reset}}后重置）",
+      "quotaReached": "{{name}} 额度已达上限",
+      "quotaAction": "查看用量",
+      "updateReady": "Kettu {{version}} 已下载就绪",
+      "updateAction": "立即安装",
+      "dismiss": "暂时收起"
+    },
+    "filters": {
+      "all": "全部",
+      "permission": "授权",
+      "plan": "方案与计划",
+      "delivery": "交付验收",
+      "failure": "异常"
+    },
+    "groups": {
+      "blocking": "阻塞待批",
+      "delivery": "交付与评审",
+      "failure": "异常待决策"
+    },
+    "queue": {
+      "runningFooter_other": "正在跑 {{count}} 个作业",
+      "quietFooter": "查看全景与近期交付",
+      "batchSelected_other": "已选 {{count}} 项安全授权",
+      "emptyFiltered": "当前筛选下没有待评审项",
+      "backToQueue": "待评审列表"
+    },
+    "stage": {
+      "openSession": "打开会话",
+      "openBot": "打开 Bot",
+      "openTask": "打开需求",
+      "destructiveTitle": "高危破坏性操作",
+      "destructiveBody": "此操作不可撤回，不能批量允许，请逐项核对命令与目标后再决定。",
+      "botDeliveryTag": "Bot 交付",
+      "botDeliveryTitle": "{{project}} 工作树改动待交付",
+      "botDeliveryStuck": "{{project}} 交付步骤中断，请决定下一步",
+      "botDeliveryNoRule": "该 Bot 未配置此项目的自动交付规则，请决定如何处理工作树改动。",
+      "botDeliveryHeld": "已在合并前暂停等待你确认，可继续合入或改走其他方式。",
+      "botDeliveryBase": "基线分支",
+      "botDeliveryStats": "改动规模",
+      "botDeliveryFiles_other": "{{count}} 个文件",
+      "botDeliveryMerge": "合并到 {{base}}",
+      "botDeliveryMergeAny": "直接合并",
+      "botDeliveryPushPr": "推送并开 PR",
+      "botDeliveryDiscard": "丢弃工作树",
+      "botDeliveryContinue": "继续合入",
+      "botDeliveryDone": "已提交交付操作",
+      "ctxDiff": "改动 Diff",
+      "ctxDiffFiles_other": "改动 Diff（{{count}} 个文件）",
+      "ctxArtifact": "产物 · {{title}}",
+      "ctxArtifacts": "关联产物（{{count}}）",
+      "ctxThread": "最近对话",
+      "notePlaceholder": "可选附言或打回说明…",
+      "notePlaceholderPlan": "填写修改意见，留空则直接批准…",
+      "allowOnce": "允许一次",
+      "allowAlways": "总是允许",
+      "allowSession": "本会话允许",
+      "deny": "拒绝",
+      "approvePlan": "批准并执行计划",
+      "requestChanges": "打回修改",
+      "goToPanorama": "前往全景视角",
+      "caughtUpDesc": "全部待评审项已处理完毕。你可以前往全景视角查看后台在跑作业与近期交付。"
+    },
+    "drawer": {
+      "aria": "上下文预览",
+      "tabs": {
+        "diff": "改动 Diff",
+        "artifact": "产物预览",
+        "thread": "最近对话"
+      },
+      "close": "收起上下文",
+      "noDiff": "此项待评审暂无代码 Diff",
+      "noArtifact": "此项待评审没有关联产物",
+      "noThread": "暂无最近对话上下文",
+      "openFullViewer": "完整窗口打开",
+      "openGitChanges": "在 Git 面板查看完整改动",
+      "goal": "当前目标",
+      "steps": "进度步骤",
+      "you": "你",
+      "agent": "智能体",
+      "addedLines": "+{{count}}",
+      "removedLines": "−{{count}}",
+      "diffHint": "在不离开拍板台的情况下核对改动摘要，按 Esc 收起抽屉。"
+    },
+    "panorama": {
+      "pulse": {
+        "review": "待评审",
+        "reviewUnit": "项待拍板",
+        "reviewClear": "已全部清空，保持安静",
+        "reviewBreakdown": "{{blocking}} 阻塞 · {{delivery}} 评审 · {{failure}} 异常",
+        "live": "正在并行",
+        "liveUnit": "个作业",
+        "liveIdle": "所有智能体当前空闲",
+        "liveWorkflow": "{{count}} 需求",
+        "liveBot": "{{count}} Bot",
+        "liveSession": "{{count}} 会话",
+        "liveRoutine": "{{count}} 定时",
+        "hostsMulti": "电脑集群",
+        "hostsSingle": "本机负载",
+        "hostsOnline": "在线",
+        "hostsOffline": "{{count}} 台离线",
+        "cpuLabel": "CPU {{percent}}%",
+        "memLabel": "内存 {{percent}}%",
+        "loadReading": "正在采集实时负载…",
+        "quota": "额度水位",
+        "quotaClear": "暂无套餐窗口读数",
+        "quotaGoUsage": "前往用量",
+        "quotaResets": "{{time}}后重置",
+        "quotaReached": "已达上限"
+      },
+      "live": {
+        "title": "正在进行",
+        "filters": {
+          "all": "全部",
+          "workflow": "需求",
+          "bot": "Bot",
+          "session": "会话",
+          "routine": "定时"
+        },
+        "kind": {
+          "workflow": "需求",
+          "bot": "Bot",
+          "session": "会话",
+          "routine": "定时"
+        },
+        "empty": "当前没有正在运行的作业",
+        "emptyFiltered": "当前分类下没有正在运行的作业",
+        "newSession": "新建会话",
+        "pause": "暂停",
+        "stop": "停止",
+        "takeover": "接管",
+        "resume": "恢复",
+        "open": "打开",
+        "stoppedToast": "已停止「{{name}}」"
+      },
+      "delivery": {
+        "title": "近期交付",
+        "subtitle": "近 24 小时 · 只读脉络，无需逐条归档",
+        "empty": "近 24 小时暂无新交付的 PR、任务或产物",
+        "emptyPr": "近 24 小时暂无 PR 或完成交付",
+        "emptyArtifacts": "近 24 小时暂无新增产物",
+        "viewAllArtifacts": "产物库",
+        "ciPassing": "检查正常",
+        "ciFailing": "检查失败",
+        "prMerged": "已合并",
+        "prOpen": "开放中",
+        "prDraft": "草稿",
+        "taskDone": "需求已完成",
+        "botDone": "Bot 交付完成",
+        "kind": {
+          "document": "文档",
+          "slides": "演示",
+          "sheet": "表格",
+          "web": "网页",
+          "canvas": "画布"
+        }
+      },
+      "bots": {
+        "title": "Bot 状态",
+        "enabledCount": "{{count}} 个已启用",
+        "busy": "忙碌",
+        "idle": "空闲",
+        "needsYou": "待处理",
+        "paused": "已暂停",
+        "todayCount": "今日已完成 {{count}} 件",
+        "activeJobs_other": "{{count}} 个作业进行中",
+        "standby": "待命中"
+      },
+      "routines": {
+        "title": "即将触发的定时任务",
+        "upcomingCount": "最近 {{count}} 条",
+        "manage": "管理排程",
+        "runNow": "立即运行",
+        "startedToast": "已立即运行「{{name}}」",
+        "inTime": "{{time}}后"
+      }
+    },
+    "history": {
+      "title": "已处理记录",
+      "subtitle_other": "{{count}} 条拍板留痕，支持重新打开",
+      "day": {
+        "today": "今天",
+        "yesterday": "昨天",
+        "earlier": "更早"
+      },
+      "notePrefix": "附言：",
+      "viewSession": "查看会话",
+      "reopenedToast": "已重新放回待评审"
+    }
+  },
   "home": {
     "tabsLabel": "显示",
     "tabs": {
@@ -29,16 +247,16 @@
     "tags": {
       "confirmPlan": "确认计划",
       "hand_off": "交给你",
-      "default_chosen": "先按默认做了",
-      "report": "做完了",
-      "failed": "出错了"
+      "default_chosen": "按默认先行",
+      "report": "汇报",
+      "failed": "异常"
     },
     "markAllRead": "全部已读",
     "batchSelectSafe": "批量选安全授权",
     "recommended": "推荐",
     "suggestions": "快捷回复",
-    "defaultChosenHint": "Agent 已经先按推荐默认继续做了。不用管就保持默认，换选或补充说明会发回去让它调整。",
-    "enlargeCompare": "放大对比",
+    "defaultChosenHint": "Agent 已先按推荐默认继续执行。确认无误可保持默认，换选或补充说明会通知它调整。",
+    "enlargeCompare": "全屏对比",
     "exitEnlarge": "返回",
     "sinceThen": "后续",
     "sentTitle": "已发送，它会接着做",
@@ -50,16 +268,16 @@
     "nudgeWriteAnswer": "请先写下回答",
     "nudgePickOption": "请先选一个选项",
     "nudgeOnlyOne": "只剩这一条了",
-    "listEmptyOpen": "现在没有待处理的条目",
+    "listEmptyOpen": "现在没有待评审的条目",
     "listEmptyDone": "还没有已处理的条目",
-    "caughtUp": "都处理完了",
-    "caughtUpRunning_other": "{{count}} 个任务还在跑",
-    "caughtUpQuiet": "当 Agent 需要你授权、确认方案、回答问题或交还结果时，都会出现在这里。",
-    "viewRunningNow": "查看正在工作",
+    "caughtUp": "待评审已清空",
+    "caughtUpRunning_other": "{{count}} 个作业还在后台运行",
+    "caughtUpQuiet": "当 Agent 需要你授权、拍板方案、验收交付或处理无人值守异常时，都会出现在这里。",
+    "viewRunningNow": "前往全景视角",
     "emptyDoneTitle": "还没有已处理的条目",
-    "emptyDoneText": "你处理过的请求和消息会留在这里，并记下当时选了什么。",
+    "emptyDoneText": "你处理过的授权、方案和交付评审会留在这里，并记录当时的选择。",
     "placeholder": {
-      "reply": "或者告诉它别的…",
+      "reply": "可选附言或打回说明…",
       "answer": "写下你的回答…"
     },
     "actions": {
@@ -101,7 +319,7 @@
       "hidePanel": "收起任务面板",
       "showPanel": "展开任务面板",
       "emptyTitle": "没有打开的任务",
-      "emptyText": "选一条待处理或已处理的内容，所属任务会显示在这里。",
+      "emptyText": "选一条待评审或已处理的内容，所属任务会显示在这里。",
       "statusLabel": "状态",
       "projectLabel": "项目",
       "startedLabel": "开始",
@@ -138,7 +356,7 @@
       "workflow": "工作流",
       "access": "访问",
       "step": "步骤",
-      "task": "任务"
+      "task": "需求"
     },
     "batch": {
       "selectAllSafe": "选择所有安全的授权",

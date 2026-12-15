@@ -4,6 +4,7 @@
 
 import {
   lazy,
+  memo,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -42,6 +43,7 @@ import { useRefresh } from '@renderer/components/refresh'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { chosenHost } from '@renderer/features/account/model'
+import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { Notice } from '@renderer/features/routines/kit'
 import { useCornered } from '@renderer/features/shell/corner'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
@@ -70,7 +72,9 @@ import {
   useUsageHost,
   useUsageHostAway,
   useUsageStore,
+  type UsageBreakdownGrouping,
   type UsagePage as PageData,
+  type UsageTrendLegendState,
 } from '@renderer/stores/usage'
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
@@ -126,6 +130,15 @@ function loadDateRangePicker() {
 }
 
 const LazyDateRangePicker = lazy(loadDateRangePicker)
+
+function OverlayGeometryNotifier({ active }: { active: boolean }) {
+  useLayoutEffect(() => {
+    if (!active) return
+    notifyOverlayGeometryChange()
+    return () => notifyOverlayGeometryChange()
+  }, [active])
+  return null
+}
 
 /** 日期选择器尚未加载前的轻量占位触发按钮，外观与默认收起态日历方按钮保持一致。 */
 function CalendarStubButton({
@@ -195,12 +208,21 @@ function Page() {
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.usage)
   const scroller = useRef<HTMLDivElement>(null)
   const pendingRestore = useRef<number | null>(null)
+  const scrollTopRef = useRef<number | null>(null)
   const prevResetSeqRef = useRef(resetSeq)
   const hasPage = page !== null
 
   useEffect(() => {
     usagePageShown(true)
-    return () => usagePageShown(false)
+    return () => {
+      if (
+        scrollTopRef.current !== null &&
+        useUsageStore.getState().ui.scrollTop !== scrollTopRef.current
+      ) {
+        setUsageUi({ scrollTop: scrollTopRef.current })
+      }
+      usagePageShown(false)
+    }
   }, [])
 
   // 从其他会话或页面切回用量页时恢复滚动位置，并对异步撑开高度做短暂补位。
@@ -209,7 +231,7 @@ function Page() {
     if (!view || !hasPage) return
     pendingRestore.current = null
     if (!returnedTo({ kind: 'usage' })) return
-    const savedTop = useUsageStore.getState().ui.scrollTop
+    const savedTop = scrollTopRef.current ?? useUsageStore.getState().ui.scrollTop
     if (savedTop <= 0) return
     view.scrollTo({ top: savedTop })
     if (view.scrollTop >= savedTop - 2) return
@@ -249,6 +271,7 @@ function Page() {
     if (resetSeq === prevResetSeqRef.current) return
     prevResetSeqRef.current = resetSeq
     pendingRestore.current = null
+    scrollTopRef.current = 0
     setUsageUi({ scrollTop: 0 })
     scroller.current?.scrollTo({ top: 0 })
   }, [resetSeq])
@@ -313,7 +336,7 @@ function Page() {
       onScroll={(event) => {
         const top = event.currentTarget.scrollTop
         if (pendingRestore.current !== null && top < pendingRestore.current - 2) return
-        setUsageUi({ scrollTop: top })
+        scrollTopRef.current = top
       }}
     >
       <h1 className="sr-only">{t('page.title')}</h1>
@@ -692,6 +715,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
               })
             }
           />
+          <OverlayGeometryNotifier active={calendarOpen} />
         </Suspense>
       ) : (
         calendarFallback
@@ -1154,6 +1178,21 @@ function useWaiting(page: PageData | null): boolean {
   return other && late === filters
 }
 
+const MemoFigureCards = memo(FigureCards)
+const MemoTrendCard = memo(TrendCard)
+const MemoBreakdownCard = memo(BreakdownCard)
+const MemoActivity = memo(Activity)
+const MemoTimeOfDay = memo(TimeOfDay)
+
+const handleTrendLegendChange = (trendLegend: UsageTrendLegendState) => setUsageUi({ trendLegend })
+const handleBreakdownGroupingChange = (breakdownGrouping: UsageBreakdownGrouping) =>
+  setUsageUi({ breakdownGrouping })
+const handleBreakdownExpandedChange = (breakdownExpanded: boolean) =>
+  setUsageUi({ breakdownExpanded })
+const handleDrillModel = (model: string | null) => setUsageFilters({ model })
+const handleDrillProject = (project: string | null) => setUsageFilters({ project })
+const handleDrillAgent = (agent: AgentFilter) => setUsageFilters({ agent })
+
 /** The figures and charts on the grid, dimmed while those of a newly chosen range are read. */
 function Body({
   page,
@@ -1164,10 +1203,15 @@ function Body({
   allDays: DayTotal[]
   waiting: boolean
 }) {
-  const filters = useUsageStore((s) => s.filters)
-  const ui = useUsageStore((s) => s.ui)
+  const agent = useUsageStore((s) => s.filters.agent)
+  const metric = useUsageStore((s) => s.filters.metric)
+  const scope = useUsageStore((s) => s.filters.scope)
+  const selectedModel = useUsageStore((s) => s.filters.model)
+  const selectedProject = useUsageStore((s) => s.filters.project)
+  const trendLegend = useUsageStore((s) => s.ui.trendLegend)
+  const breakdownGrouping = useUsageStore((s) => s.ui.breakdownGrouping)
+  const breakdownExpanded = useUsageStore((s) => s.ui.breakdownExpanded)
   const { summary, starts, range } = page
-  const { agent, metric, scope } = filters
   const kind = metricKind(metric, scope)
 
   const days = useMemo(
@@ -1205,7 +1249,7 @@ function Body({
 
   return (
     <div className="k-u__body" aria-busy={waiting || undefined} data-busy={waiting || undefined}>
-      <FigureCards
+      <MemoFigureCards
         page={page}
         days={days}
         hours={hours}
@@ -1213,7 +1257,7 @@ function Body({
         agent={agent}
         scope={scope}
       />
-      <TrendCard
+      <MemoTrendCard
         className="k-u-span-8"
         unit={main.unit}
         bars={main.bars}
@@ -1224,10 +1268,10 @@ function Body({
         tokensUsed={facts.tokens > 0}
         today={page.today}
         firstDay={page.firstDay}
-        legend={ui.trendLegend}
-        onLegendChange={(trendLegend) => setUsageUi({ trendLegend })}
+        legend={trendLegend}
+        onLegendChange={handleTrendLegendChange}
       />
-      <BreakdownCard
+      <MemoBreakdownCard
         className="k-u-span-4"
         summary={summary}
         facts={facts}
@@ -1235,18 +1279,18 @@ function Body({
         metric={metric}
         scope={scope}
         kind={kind}
-        grouping={ui.breakdownGrouping}
-        onGroupingChange={(breakdownGrouping) => setUsageUi({ breakdownGrouping })}
-        expanded={ui.breakdownExpanded}
-        onExpandedChange={(breakdownExpanded) => setUsageUi({ breakdownExpanded })}
-        selectedModel={filters.model}
-        selectedProject={filters.project}
-        onDrillModel={(model) => setUsageFilters({ model })}
-        onDrillProject={(project) => setUsageFilters({ project })}
-        onDrillAgent={(next) => setUsageFilters({ agent: next })}
+        grouping={breakdownGrouping}
+        onGroupingChange={handleBreakdownGroupingChange}
+        expanded={breakdownExpanded}
+        onExpandedChange={handleBreakdownExpandedChange}
+        selectedModel={selectedModel}
+        selectedProject={selectedProject}
+        onDrillModel={handleDrillModel}
+        onDrillProject={handleDrillProject}
+        onDrillAgent={handleDrillAgent}
       />
-      <Activity className="k-u-span-8" days={days} page={page} metric={metric} scope={scope} />
-      <TimeOfDay
+      <MemoActivity className="k-u-span-8" days={days} page={page} metric={metric} scope={scope} />
+      <MemoTimeOfDay
         className="k-u-span-4"
         page={page}
         agent={agent}

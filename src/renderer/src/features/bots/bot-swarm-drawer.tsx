@@ -51,7 +51,9 @@ export function BotSwarmDrawer({
   const [sheetWidth, setSheetWidth] = useState(0)
   const [maximized, setMaximized] = useState(false)
   const [resizing, setResizing] = useState(false)
-  const dragStartRef = useRef<{ x: number; width: number } | null>(null)
+  const drawerRef = useRef<HTMLElement>(null)
+  const liveDragWidthRef = useRef<number | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
 
   useLayoutEffect(() => {
     const el = containerRef.current
@@ -76,6 +78,16 @@ export function BotSwarmDrawer({
 
   const layout = resolveBotBrowserLayout(sheetWidth, preferredWidth)
   const overlay = layout.overlay && !maximized
+
+  useEffect(() => () => dragCleanupRef.current?.(), [])
+  useEffect(() => {
+    if (maximized || overlay) dragCleanupRef.current?.()
+  }, [maximized, overlay])
+  useLayoutEffect(() => {
+    const live = liveDragWidthRef.current
+    if (live === null || !drawerRef.current) return
+    drawerRef.current.style.setProperty('--kbp-browser-w', `${live}px`)
+  })
 
   // Mod+W closes the Swarm drawer when focus is inside it.
   useEffect(
@@ -104,17 +116,18 @@ export function BotSwarmDrawer({
 
   const handleResizePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || maximized || overlay) return
-    event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    dragStartRef.current = { x: event.clientX, width: layout.width }
-    setResizing(true)
-    containerRef.current?.setAttribute('data-resizing', '')
-  }
+    dragCleanupRef.current?.()
+    const drawerEl = drawerRef.current
+    const container = containerRef.current
+    const handle = event.currentTarget
+    if (!drawerEl) return
 
-  const handleResizePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const start = dragStartRef.current
-    if (!start) return
-    const available = containerRef.current?.clientWidth || sheetWidth
+    const containerRect = container?.getBoundingClientRect()
+    const scale =
+      container && container.offsetWidth > 0 && containerRect && containerRect.width > 0
+        ? containerRect.width / container.offsetWidth
+        : 1
+    const available = container?.clientWidth || sheetWidth
     const maxRoom =
       available > 0
         ? Math.min(
@@ -122,20 +135,73 @@ export function BotSwarmDrawer({
             Math.max(MIN_BOT_BROWSER_WIDTH, available - MIN_BOT_BROWSER_CHAT_WIDTH),
           )
         : MAX_BOT_BROWSER_WIDTH
-    const next = Math.round(
-      Math.min(maxRoom, Math.max(MIN_BOT_BROWSER_WIDTH, start.width - (event.clientX - start.x))),
-    )
-    setPreferredWidth(next)
-  }
 
-  const finishResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragStartRef.current) return
-    dragStartRef.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
+    event.preventDefault()
+    const pointerId = event.pointerId
+    handle.setPointerCapture?.(pointerId)
+
+    const startX = event.clientX
+    const startWidth = layout.width
+    container?.setAttribute('data-resizing', '')
+    setResizing(true)
+
+    let lastAppliedWidth = startWidth
+    let moved = false
+    let finished = false
+
+    const finish = (commit: boolean): void => {
+      if (finished) return
+      finished = true
+      handle.removeEventListener('pointermove', onMove)
+      handle.removeEventListener('pointerup', onUp)
+      handle.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      dragCleanupRef.current = null
+
+      if (handle.hasPointerCapture?.(pointerId)) {
+        handle.releasePointerCapture?.(pointerId)
+      }
+
+      liveDragWidthRef.current = null
+
+      if (commit && moved) {
+        drawerEl.style.setProperty('--kbp-browser-w', `${lastAppliedWidth}px`)
+        setPreferredWidth(lastAppliedWidth)
+      } else if (!commit && moved) {
+        drawerEl.style.setProperty('--kbp-browser-w', `${startWidth}px`)
+      }
+
+      container?.removeAttribute('data-resizing')
+      setResizing(false)
     }
-    setResizing(false)
-    containerRef.current?.removeAttribute('data-resizing')
+
+    const onMove = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
+      const next = Math.round(
+        Math.min(
+          maxRoom,
+          Math.max(MIN_BOT_BROWSER_WIDTH, startWidth - (moveEvent.clientX - startX) / scale),
+        ),
+      )
+      if (next === lastAppliedWidth) return
+      moved = true
+      lastAppliedWidth = next
+      liveDragWidthRef.current = next
+      drawerEl.style.setProperty('--kbp-browser-w', `${next}px`)
+    }
+
+    const onUp = () => finish(true)
+    const onCancel = () => finish(false)
+
+    dragCleanupRef.current = () => finish(false)
+    handle.addEventListener('pointermove', onMove)
+    handle.addEventListener('pointerup', onUp)
+    handle.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
   }
 
   const drawerStyle = maximized
@@ -146,6 +212,7 @@ export function BotSwarmDrawer({
     <>
       {overlay && <div className="kbp-browser-backdrop" aria-hidden="true" onClick={onClose} />}
       <section
+        ref={drawerRef}
         aria-label={t('swarm.title')}
         data-bot-swarm-drawer=""
         data-side-panel={sessionId}
@@ -168,9 +235,6 @@ export function BotSwarmDrawer({
             className="kbp-divider-handle"
             data-separator={resizing ? 'active' : undefined}
             onPointerDown={handleResizePointerDown}
-            onPointerMove={handleResizePointerMove}
-            onPointerUp={finishResize}
-            onPointerCancel={finishResize}
             onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
           />
         )}

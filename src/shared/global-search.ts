@@ -3,7 +3,7 @@
 
 import type { SessionSummary } from './agent-host'
 import { botWorkVisibility, type BotView } from './bots'
-import { fold, foldText, queryWords } from './search-fold'
+import { fold, foldBulk, foldText, queryWords } from './search-fold'
 
 export type GlobalSearchKind =
   | 'session'
@@ -99,7 +99,7 @@ export function botHandleTag(handle: string | null | undefined): string | null {
 
 /** The text that matching reads for an entry: its title, meta and anything else it is found by. */
 export function haystackOf(...parts: readonly (string | null | undefined)[]): string {
-  return foldText(parts.filter(Boolean).join('\n'))
+  return foldBulk(parts.filter(Boolean).join('\n'))
 }
 
 /** Builds the folded search haystack for a created Bot (name, @handle, handle, bio, and host). */
@@ -215,11 +215,19 @@ export function searchMatchScore(
   words: readonly string[],
 ): number {
   if (words.length === 0 || entry.kind === 'conversation') return 0
-  if (foldedQuery) {
-    if (foldText(entry.title) === foldedQuery) return 3
-    if (entry.exactTerms?.some((term) => term === foldedQuery)) return 3
-  }
   const primary = entry.primary ?? foldText(entry.title)
+  if (foldedQuery) {
+    if (primary === foldedQuery) return 3
+    if (entry.exactTerms?.some((term) => term === foldedQuery)) return 3
+    if (
+      entry.primary !== undefined &&
+      !entry.exactTerms &&
+      primary.includes('\n') &&
+      foldText(entry.title) === foldedQuery
+    ) {
+      return 3
+    }
+  }
   if (words.every((word) => primary.includes(word))) return 2
   return 1
 }
@@ -245,10 +253,20 @@ export function sortSearchEntries<T extends SearchableEntry>(
     return entries.sort((a, b) => b.at - a.at)
   }
   const foldedQuery = queryWords(query).join(' ')
-  return entries.sort((a, b) => {
-    const scoreDiff =
-      searchMatchScore(b, foldedQuery, words) - searchMatchScore(a, foldedQuery, words)
+  const scored = entries.map((entry, index) => ({
+    entry,
+    score: searchMatchScore(entry, foldedQuery, words),
+    index,
+  }))
+  scored.sort((a, b) => {
+    const scoreDiff = b.score - a.score
     if (scoreDiff !== 0) return scoreDiff
-    return b.at - a.at
+    const atDiff = b.entry.at - a.entry.at
+    if (atDiff !== 0) return atDiff
+    return a.index - b.index
   })
+  for (let i = 0; i < scored.length; i++) {
+    entries[i] = scored[i]!.entry
+  }
+  return entries
 }

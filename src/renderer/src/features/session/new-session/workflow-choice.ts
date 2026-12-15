@@ -5,6 +5,8 @@ import {
   type AutoModelCandidate,
   type StepPick,
   type WireWorkflowEntry,
+  type Workflow,
+  type WorkflowPlanHistoryItem,
 } from '@shared/workflow'
 import { readJson, writeJson } from '@renderer/lib/storage'
 
@@ -27,6 +29,16 @@ export interface WorkflowAiPrefs {
   addReview: boolean
   allowParallel: boolean
 }
+
+/** In-place AI-planned workflow draft held inside Stage 1 planning before starting execution. */
+export interface AiPlannedDraft {
+  yaml: string
+  workflow: Workflow
+  summary: string
+  history: WorkflowPlanHistoryItem[]
+}
+
+export type DraftStepModelMode = 'default' | 'follow' | 'auto'
 
 const DEFAULT_AI_PREFS: WorkflowAiPrefs = {
   preferMarket: true,
@@ -80,8 +92,8 @@ interface WorkflowChoiceStore {
   permissionMode: WorkflowPermissionMode | null
   /** 启动前针对单步临时指定的 Agent / 模型 / 思考力度 / 跨主机覆写。 */
   stepPins: Record<string, StepPick>
-  /** Per-task step model strategy override on launch ('default' follows host setting, 'auto' forces Auto). */
-  stepModelMode: 'default' | 'auto'
+  /** Per-task step model strategy override on launch ('default' inherits host, 'follow' follows tray model, 'auto' picks dynamically). */
+  stepModelMode: DraftStepModelMode
   /** Per-task temporary Auto candidate pool override (undefined inherits settings, null lifts restriction). */
   autoPoolOverride: AutoModelCandidate[] | null | undefined
   /** 启动前临时覆盖的全局总轮数熔断上限（undefined 沿用流程定义，null 显式不限）。 */
@@ -90,6 +102,8 @@ interface WorkflowChoiceStore {
   maxDurationMinutes: number | null | undefined
   /** 让 Agent 自动规划工作流时的轻量偏好。 */
   aiPrefs: WorkflowAiPrefs
+  /** In-place AI-generated workflow draft currently being previewed or refined in Stage 1. */
+  aiDraft: AiPlannedDraft | null
 }
 
 const initialChosen = loadRecord(KEY)
@@ -111,6 +125,7 @@ export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
   maxRounds: undefined,
   maxDurationMinutes: undefined,
   aiPrefs: { ...DEFAULT_AI_PREFS },
+  aiDraft: null,
 }))
 
 /** 记录最近使用的本地工作流，保持去重且最新靠前。 */
@@ -155,6 +170,7 @@ export function chooseWorkflow(projectPath: string, workflowId: string | null): 
       autoPoolOverride: undefined,
       maxRounds: undefined,
       maxDurationMinutes: undefined,
+      aiDraft: null,
     }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
@@ -180,6 +196,7 @@ export function chooseWorkflowSelection(projectPath: string, selection: Workflow
       autoPoolOverride: undefined,
       maxRounds: undefined,
       maxDurationMinutes: undefined,
+      aiDraft: selection.kind === 'ai' ? s.aiDraft : null,
     }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
@@ -199,6 +216,7 @@ export function clearWorkflowSelection(projectPath: string): void {
       autoPoolOverride: undefined,
       maxRounds: undefined,
       maxDurationMinutes: undefined,
+      aiDraft: null,
     }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
@@ -240,15 +258,19 @@ export function setDraftCircuitBreaker(patch: {
   }))
 }
 
-export function setDraftStepModelMode(stepModelMode: 'default' | 'auto'): void {
+export function setDraftStepModelMode(stepModelMode: DraftStepModelMode): void {
   useWorkflowChoice.setState((s) => ({
     stepModelMode,
-    autoPoolOverride: stepModelMode === 'default' ? undefined : s.autoPoolOverride,
+    autoPoolOverride: stepModelMode === 'auto' ? s.autoPoolOverride : undefined,
   }))
 }
 
 export function setDraftAutoPool(autoPoolOverride: AutoModelCandidate[] | null | undefined): void {
   useWorkflowChoice.setState({ autoPoolOverride })
+}
+
+export function setAiPlannedDraft(aiDraft: AiPlannedDraft | null): void {
+  useWorkflowChoice.setState({ aiDraft, stepPins: {} })
 }
 
 /** 任务发出后重置一次性临时覆写。 */
@@ -260,6 +282,7 @@ export function taskStarted(): void {
     autoPoolOverride: undefined,
     maxRounds: undefined,
     maxDurationMinutes: undefined,
+    aiDraft: null,
   })
 }
 

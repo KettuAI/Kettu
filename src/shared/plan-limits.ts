@@ -994,3 +994,63 @@ export function resolvePlanCardFaceLayout(input: {
   const hasFooterRows = input.amountCount > 0 || input.balanceCount > 0
   return { hasFooterRows, centerBody: !hasFooterRows }
 }
+
+/**
+ * Compact display title for a plan-card model pool column: strips a trailing "Model"/"Models"
+ * suffix (case-insensitive) and abbreviates " and " to " & ".
+ */
+export function formatPlanPoolTitle(name: string): string {
+  const collapsed = name.trim().replace(/\s+/g, ' ')
+  if (!collapsed) return ''
+  const stripped = collapsed.replace(/\s+models?$/i, '').trim()
+  const base = stripped || collapsed
+  return base.replace(/\s+and\s+/gi, ' & ')
+}
+
+export interface PlanCardModelGroup<T extends { model: string | null; window: string }> {
+  /** Normalized case-insensitive key for grouping windows of the same pool. */
+  key: string
+  /** Original trimmed pool name for tooltips and screen-reader labels. */
+  fullName: string
+  /** Compact display title for the column heading. */
+  title: string
+  /** Windows in this pool, preserving their incoming sorted order (outermost ring first). */
+  windows: T[]
+}
+
+/**
+ * Groups a plan card's windows by normalized model pool for side-by-side multi-ring rendering.
+ *
+ * Returns ordered groups only when at least one scoped 5-hour window exists, every window belongs
+ * to a non-empty model pool (no top-level unscoped windows), and at least two distinct pools are
+ * present. Returns null otherwise so single-pool, plan-wide, balance-only, and mixed-shape cards
+ * keep the existing single-ring layout.
+ */
+export function groupPlanCardModelPools<T extends { model: string | null; window: string }>(
+  windows: readonly T[],
+): PlanCardModelGroup<T>[] | null {
+  if (windows.length < 2) return null
+
+  let hasScopedFiveHour = false
+  const groups: PlanCardModelGroup<T>[] = []
+  const byKey = new Map<string, PlanCardModelGroup<T>>()
+
+  for (const entry of windows) {
+    const fullName = entry.model?.trim() ?? ''
+    if (!fullName) return null
+    if (entry.window === 'five_hour') hasScopedFiveHour = true
+
+    const title = formatPlanPoolTitle(fullName)
+    const key = title.toLowerCase()
+    let group = byKey.get(key)
+    if (!group) {
+      group = { key, fullName, title, windows: [] }
+      byKey.set(key, group)
+      groups.push(group)
+    }
+    group.windows.push(entry)
+  }
+
+  if (!hasScopedFiveHour || groups.length < 2) return null
+  return groups
+}

@@ -21,6 +21,9 @@ const fake = vi.hoisted(() => {
     starting: null as Promise<void> | null,
     boots: [] as string[],
     shutdowns: [] as string[],
+    /** While set, a simulator shutdown waits before finishing. */
+    shuttingDown: null as Promise<void> | null,
+    onShutdownStarted: null as ((udid: string) => void) | null,
     /** The user boots the simulator between the host's listing and its own boot. */
     bootedMeanwhile: false,
     /** While set, a boot does not finish; `inBoot` counts the boots waiting on it. */
@@ -123,6 +126,8 @@ vi.mock('./ios-simulator', () => ({
     if (fake.bootFails) throw new Error('Command failed: simctl bootstatus')
   },
   shutdownSimulator: async (_xcrun: string, udid: string) => {
+    fake.onShutdownStarted?.(udid)
+    if (fake.shuttingDown) await fake.shuttingDown
     const device = fake.devices.find((found) => found.target === udid)
     if (device) device.state = 'shutdown'
     fake.shutdowns.push(udid)
@@ -369,6 +374,8 @@ beforeEach(async () => {
   fake.starting = null
   fake.boots = []
   fake.shutdowns = []
+  fake.shuttingDown = null
+  fake.onShutdownStarted = null
   fake.bootedMeanwhile = false
   fake.booting = null
   fake.inBoot = 0
@@ -1274,6 +1281,152 @@ describe('DeviceManager agent-device cleanup hooks', () => {
 
     await devices.dispose()
     expect(disposed).toBe(1)
+  })
+
+  it('does not shut down a simulator reopened by another session during close teardown (#6158)', async () => {
+    let releaseClose!: () => void
+    let closeEntered!: () => void
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      closeEntered = resolve
+    })
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => fake.env,
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      closeAgentDevice: async (sessionId) => {
+        if (sessionId === 'A') {
+          closeEntered()
+          await closeGate
+        }
+      },
+      log: () => {},
+    })
+    managers.push(devices)
+
+    // Case 1: explicit shutdown=true on an already-booted simulator.
+    await devices.open(USERS_SIMULATOR.id, 'A')
+    const closingA = devices.close(USERS_SIMULATOR.id, 'A', true)
+    await entered
+
+    const openedB = await devices.open(USERS_SIMULATOR.id, 'B')
+    expect(openedB.state).toBe('booted')
+    expect(devices.holder(USERS_SIMULATOR.id)).toBe('B')
+
+    releaseClose()
+    await closingA
+    expect(fake.shutdowns).toEqual([])
+    expect(devices.holder(USERS_SIMULATOR.id)).toBe('B')
+    expect(devices.info(USERS_SIMULATOR.id)?.state).toBe('booted')
+  })
+
+  it('preserves host-booted ownership when another session reopens during close or endSessions (#6158)', async () => {
+    let releaseClose!: () => void
+    let closeEntered!: () => void
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve
+    })
+    const entered = new Promise<void>((resolve) => {
+      closeEntered = resolve
+    })
+    let releaseEnd!: () => void
+    let endEntered!: () => void
+    const endGate = new Promise<void>((resolve) => {
+      releaseEnd = resolve
+    })
+    const endStarted = new Promise<void>((resolve) => {
+      endEntered = resolve
+    })
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => fake.env,
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      closeAgentDevice: async (sessionId) => {
+        if (sessionId === 'A') {
+          closeEntered()
+          await closeGate
+        }
+      },
+      endAgentSessions: async (sessionIds) => {
+        if (sessionIds.includes('B')) {
+          endEntered()
+          await endGate
+        }
+      },
+      log: () => {},
+    })
+    managers.push(devices)
+
+    // Host boots SIMULATOR for session A.
+    await devices.open(SIMULATOR.id, 'A')
+    expect(fake.boots).toEqual([SIMULATOR.target])
+
+    // Session A starts closing (shutdown=false, host-booted); session B reopens mid-teardown.
+    const closingA = devices.close(SIMULATOR.id, 'A', false)
+    await entered
+    const openedB = await devices.open(SIMULATOR.id, 'B')
+    expect(openedB.state).toBe('booted')
+    expect(openedB.bootedByHost).toBe(true)
+    releaseClose()
+    await closingA
+    expect(fake.shutdowns).toEqual([])
+    expect(devices.holder(SIMULATOR.id)).toBe('B')
+    expect(devices.info(SIMULATOR.id)?.state).toBe('booted')
+
+    // Session B ends via endSessions while session C reopens mid-teardown.
+    const endingB = devices.endSessions(['B'])
+    await endStarted
+    const openedC = await devices.open(SIMULATOR.id, 'C')
+    expect(openedC.state).toBe('booted')
+    expect(openedC.bootedByHost).toBe(true)
+    releaseEnd()
+    await endingB
+    expect(fake.shutdowns).toEqual([])
+    expect(devices.holder(SIMULATOR.id)).toBe('C')
+    expect(devices.info(SIMULATOR.id)?.state).toBe('booted')
+
+    // Sequential close by final holder C shuts the host-booted simulator down cleanly.
+    await devices.close(SIMULATOR.id, 'C', false)
+    expect(fake.shutdowns).toEqual([SIMULATOR.target])
+    expect(devices.holder(SIMULATOR.id)).toBeNull()
+    expect(devices.info(SIMULATOR.id)?.state).toBe('shutdown')
+  })
+
+  it('waits for an in-flight simulator shutdown before a new session reopens and boots it (#6158)', async () => {
+    let releaseShutdown!: () => void
+    let shutdownStarted!: () => void
+    fake.shuttingDown = new Promise<void>((resolve) => {
+      releaseShutdown = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      shutdownStarted = resolve
+    })
+    fake.onShutdownStarted = () => shutdownStarted()
+
+    const devices = manager()
+    await devices.open(SIMULATOR.id, 'A')
+    expect(fake.boots).toEqual([SIMULATOR.target])
+
+    // Start A's close and pause once shutdownSimulator is already executing.
+    const closingA = devices.close(SIMULATOR.id, 'A', true)
+    await started
+
+    // B opens while shutdownSimulator is still running: must wait for power-off then reboot.
+    const openingB = devices.open(SIMULATOR.id, 'B')
+    releaseShutdown()
+    fake.shuttingDown = null
+
+    const [openedB] = await Promise.all([openingB, closingA])
+    expect(fake.shutdowns).toEqual([SIMULATOR.target])
+    expect(fake.boots).toEqual([SIMULATOR.target, SIMULATOR.target])
+    expect(openedB.state).toBe('booted')
+    expect(devices.holder(SIMULATOR.id)).toBe('B')
   })
 })
 

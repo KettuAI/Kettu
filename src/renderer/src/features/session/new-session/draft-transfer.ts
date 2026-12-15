@@ -448,7 +448,7 @@ export function transferNewSessionDraft(
 
   // 跨主机且存在无法携带的已就绪附件或产物时，先保护性暂存一份原草稿完整快照，确保附件不丢。
   if (!sameHost && (incompatibleReadyAttachments.length > 0 || incompatibleArtifacts.length > 0)) {
-    const originBackup = stashPrompt(toStashInput(from))
+    const originBackup = stashPrompt({ ...toStashInput(from), scopeKey: fromDraftKey })
     if (originBackup.evicted.length > 0) {
       releaseUnusedSavedAttachments(originBackup.evicted.flatMap((item) => item.attachments))
     }
@@ -459,7 +459,7 @@ export function transferNewSessionDraft(
   let nextDisplaced: DisplacedTargetDraft | null = null
 
   if (hasTargetConflict) {
-    const stashed = stashPrompt(toStashView)
+    const stashed = stashPrompt({ ...toStashView, scopeKey: toDraftKey })
     if (stashed.evicted.length > 0) {
       releaseUnusedSavedAttachments(stashed.evicted.flatMap((item) => item.attachments))
     }

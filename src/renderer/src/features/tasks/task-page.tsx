@@ -1,20 +1,35 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   Alert02Icon,
+  ArrowRight01Icon,
   ArrowUp02Icon,
+  Attachment01Icon,
+  BookmarkAdd01Icon,
+  Cancel01Icon,
   CheckmarkCircle02Icon,
+  File01Icon,
   FlowIcon,
   GitBranchIcon,
   GitMergeIcon,
+  Image01Icon,
   MinusSignCircleIcon,
   MoreHorizontalIcon,
+  RefreshIcon,
   SidebarRightIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import { githubReferenceOf, type GitHubReference } from '@shared/git'
-import type { TaskSummary, TaskView } from '@shared/workflow'
+import {
+  MAX_STEP_INPUT_ATTACHMENTS,
+  stepPrefixOf,
+  type StepInputAttachment,
+  type TaskSummary,
+  type TaskView,
+  type WireWorkflowEntry,
+} from '@shared/workflow'
+import { serializeWorkflowToYamlV2 } from '@shared/workflow-ast'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -37,6 +52,7 @@ import {
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { toast } from '@renderer/components/ui/toast'
 import { useReferenceData } from '@renderer/features/git/gh-reference-data'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { ThreadSkeleton } from '@renderer/features/session/session-states'
@@ -45,7 +61,7 @@ import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
@@ -53,9 +69,12 @@ import { loadReference } from '@renderer/stores/git'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openNewSession, setTaskFlow } from '@renderer/stores/view'
+import { openNewSession, setTaskFlow, taskPanel } from '@renderer/stores/view'
+import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
+import { DeliverableRows } from './deliverables'
 import { Flowchart } from './flowchart'
-import { progressText, workflowTitle } from './model'
+import { latestRound, progressText, workflowTitle } from './model'
+import { readStepAttachments } from './step-attachments'
 import { CancelTaskDialog, DeleteTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
 import { updateTask } from './actions'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
@@ -129,7 +148,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
 
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
   const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
-  const inspectorTab: TaskInspectorTab = userTab ?? (hasNeeds ? 'needs' : 'step')
+  const inspectorTab: TaskInspectorTab = userTab ?? 'step'
 
   const effectiveStepId = useMemo(() => {
     if (!view) return ''
@@ -151,11 +170,28 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       setInspectorPref(true)
       writeInspectorOpen(true)
     }
-    if (view?.status === 'running' && view.needs.some((n) => n.stepId === stepId)) {
-      setUserTab('needs')
-    } else if (inspectorTab !== 'pin') {
+    if (inspectorTab !== 'pin') {
       setUserTab('step')
     }
+  }
+
+  const handleFocusNeed = () => {
+    if (!view || view.needs.length === 0) return
+    const firstNeed = view.needs[0]!
+    if (firstNeed.kind === 'circuit_breaker') {
+      if (!inspectorOpen) {
+        setInspectorPref(true)
+        writeInspectorOpen(true)
+      }
+      setUserTab('needs')
+      return
+    }
+    setSelectedStepId(firstNeed.stepId)
+    if (!inspectorOpen) {
+      setInspectorPref(true)
+      writeInspectorOpen(true)
+    }
+    setUserTab('step')
   }
 
   // The timeline opens at its end, as a thread does, where what waits for you is.
@@ -223,10 +259,18 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         inspectorOpen={inspectorOpen}
         onToggleInspector={toggleInspector}
       />
+      {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
+      {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
+      {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
+      {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
       {flow ? (
         // The vertical flowchart's canvas fills the sheet and pans/zooms smoothly.
         <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-3 pb-3">
-          {view && <StartedFrom view={view} className="mx-auto w-full max-w-(--thread-column)" />}
+          {view && (
+            <div data-thread-column="" className="mx-auto w-full max-w-(--thread-column)">
+              <StartedFrom view={view} />
+            </div>
+          )}
           {body}
         </div>
       ) : (
@@ -235,12 +279,17 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         </div>
       )}
       <div className="px-5 pb-4">
-        <div className="mx-auto w-full max-w-(--thread-column)">
-          {task.status === 'running' ? (
-            <NotesComposer task={task} view={view} disabled={away} />
-          ) : (
-            <EndedLine task={task} view={view} />
-          )}
+        <div
+          data-thread-column=""
+          className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2"
+        >
+          {task.status !== 'running' && <EndedLine task={task} view={view} />}
+          <StepActionComposer
+            task={task}
+            view={view}
+            selectedStepId={effectiveStepId}
+            disabled={away}
+          />
         </div>
       </div>
     </div>
@@ -534,54 +583,257 @@ function EndedText({ task, merged }: { task: TaskSummary; merged: boolean }) {
   )
 }
 
+/** Single pinned top guidance bar pointing directly to the waiting step in the right workbench. */
+function PinnedNeedsBar({ view, onFocusNeed }: { view: TaskView; onFocusNeed: () => void }) {
+  const { t, i18n } = useTranslation('tasks')
+  const first = view.needs[0]
+  if (!first) return null
+  const isError = first.kind === 'stuck' || first.kind === 'end_merge'
+  const stepLabel =
+    first.kind === 'circuit_breaker'
+      ? t('circuitBreaker.badgeLabel')
+      : stepPrefixOf(view.workflow, first.stepId, i18n.language)
+  const label =
+    view.needs.length > 1
+      ? t('workbench.needsBannerMulti', { count: view.needs.length, step: stepLabel })
+      : t('workbench.needsBannerSingle', { step: stepLabel })
+  return (
+    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2">
+      <div
+        data-thread-column=""
+        className={cn(
+          'mx-auto flex w-full max-w-(--thread-column) items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-small',
+          isError
+            ? 'bg-(--danger-tint) text-danger'
+            : 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)',
+        )}
+      >
+        <span className="inline-flex min-w-0 items-center gap-2 font-medium">
+          {isError ? (
+            <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
+          ) : (
+            <span
+              aria-hidden
+              className="size-2 shrink-0 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]"
+            />
+          )}
+          <span className="truncate">{label}</span>
+        </span>
+        <Button size="xs" variant="outline" className="shrink-0" onClick={onFocusNeed}>
+          <span>{t('workbench.needsBannerGo')}</span>
+          <Glyph icon={ArrowRight01Icon} size={12} />
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+const EMPTY_WORKFLOWS: WireWorkflowEntry[] = []
+
+/** Pinned top Deliverables Card rendered once a task finishes, visible in both Flowchart and Timeline. */
+function TopDeliverablesCard({ view }: { view: TaskView }) {
+  const { t } = useTranslation('tasks')
+  const hostId = hostOfPath(view.projectPath)
+  const entries = useWorkflowsStore(
+    (s) => s.byHost[workflowsKey(hostId)]?.entries ?? EMPTY_WORKFLOWS,
+  )
+  const libraryLoaded = useWorkflowsStore((s) => s.byHost[workflowsKey(hostId)]?.loaded === true)
+  useEffect(() => {
+    if (!libraryLoaded && view.status === 'done') {
+      void useWorkflowsStore.getState().load(hostId)
+    }
+  }, [hostId, libraryLoaded, view.status])
+  const [savingWorkflow, setSavingWorkflow] = useState(false)
+  const [savedToLibrary, setSavedToLibrary] = useState(false)
+  const deliverables = view.deliverables ?? []
+  const isAdHocWorkflow =
+    view.status === 'done' &&
+    libraryLoaded &&
+    !savedToLibrary &&
+    !entries.some((entry) => entry.id === view.workflowId)
+
+  if (deliverables.length === 0 && !isAdHocWorkflow) return null
+
+  const handleSaveAsMyWorkflow = async () => {
+    if (savingWorkflow) return
+    setSavingWorkflow(true)
+    try {
+      const yamlText = serializeWorkflowToYamlV2(view.workflow)
+      const saved = await hostAt(hostId, 'workflows.save', { text: yamlText, approve: true })
+      await useWorkflowsStore.getState().load(hostId)
+      setSavedToLibrary(true)
+      toast(t('workbench.savedWorkflowToast', { name: saved.entry.name }), undefined, {
+        tone: 'success',
+      })
+    } catch (reason) {
+      toast(errorMessage(reason), undefined, { tone: 'warning' })
+    } finally {
+      setSavingWorkflow(false)
+    }
+  }
+
+  return (
+    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2.5">
+      <div
+        data-thread-column=""
+        className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2 rounded-xl bg-(--thread-card) px-3.5 py-2.5 shadow-(--thread-card-shadow)"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-small font-semibold text-primary">
+            <Glyph icon={CheckmarkCircle02Icon} size={14} className="text-success" />
+            <span>{t('workbench.deliverablesTitle')}</span>
+          </span>
+          {isAdHocWorkflow && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={savingWorkflow}
+              onClick={() => void handleSaveAsMyWorkflow()}
+            >
+              <Glyph icon={BookmarkAdd01Icon} size={12} />
+              <span>{t('workbench.saveWorkflow')}</span>
+            </Button>
+          )}
+        </div>
+        {deliverables.length > 0 && (
+          <DeliverableRows
+            deliverables={deliverables}
+            panel={taskPanel(view.id)}
+            projectPath={view.worktreePath ?? view.projectPath}
+            local={hostId === null}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
- * Adds a note to the task: Kettu hands it to the steps at work and to every step after them, and
- * it moves nothing. An ended task takes no more.
+ * Direct step intervention composer:
+ * - When the selected step is currently running locally with a session, sends directly into that
+ *   step's live conversation (`sessions.queue`).
+ * - When the selected step is completed, waiting, stuck, input, or the task has ended, retriggers
+ *   that step with the user's new input and optional attachments (`tasks.retriggerStep`).
  */
-function NotesComposer({
+function StepActionComposer({
   task,
   view,
+  selectedStepId,
   disabled,
 }: {
   task: TaskSummary
   view: TaskView | undefined
+  selectedStepId: string
   disabled: boolean
 }) {
-  const { t } = useTranslation('tasks')
+  const { t, i18n } = useTranslation('tasks')
   const { t: tc } = useTranslation('composer')
   const [text, setText] = useState('')
+  const [attachments, setAttachments] = useState<StepInputAttachment[]>([])
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
-  const ended = task.status !== 'running'
-  const off = ended || disabled || !view
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const step = view?.workflow.steps.find((s) => s.id === selectedStepId) ?? view?.workflow.steps[0]
+  const round = view && step ? latestRound(view, step.id) : undefined
+  const stepLabel = view && step ? stepPrefixOf(view.workflow, step.id, i18n.language) : task.title
+  const isSelectedRunningLocal = Boolean(
+    task.status === 'running' &&
+    round &&
+    !round.hostId &&
+    round.sessionId &&
+    (round.state === 'working' || round.state === 'picking' || round.state === 'starting'),
+  )
+  const off = disabled || !view || !step
+  const canSend = !off && !sending && (Boolean(text.trim()) || attachments.length > 0)
+
+  const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+    const picked = event.target.files
+    if (!picked || picked.length === 0) return
+    const next = await readStepAttachments(picked, attachments.length)
+    if (next.length > 0) {
+      setAttachments((prev) => [...prev, ...next].slice(0, MAX_STEP_INPUT_ATTACHMENTS))
+    }
+    event.target.value = ''
+  }
+
   const send = async () => {
-    const note = text.trim()
-    if (!note || sending || off) return
+    if (!canSend || !view || !step) return
+    const trimmed = text.trim()
     setSending(true)
     setError(null)
     try {
-      const next = await host('tasks.note', { taskId: task.id, text: note })
-      useTasksStore.getState().receive(next, useTasksStore.getState().hosts[task.id] ?? null)
-      setText('')
+      if (isSelectedRunningLocal && round?.sessionId) {
+        await host('sessions.queue', {
+          sessionId: round.sessionId,
+          content: [{ type: 'text', text: trimmed }],
+          ...(i18n.language ? { language: i18n.language } : {}),
+        })
+        setText('')
+      } else {
+        const next = await host('tasks.retriggerStep', {
+          taskId: task.id,
+          stepId: step.id,
+          ...(trimmed ? { text: trimmed } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
+        })
+        useTasksStore.getState().receive(next, useTasksStore.getState().hosts[task.id] ?? null)
+        setText('')
+        setAttachments([])
+        toast(t('workbench.retriggerSuccess', { step: stepLabel }), undefined, { tone: 'success' })
+      }
     } catch (reason) {
       setError(errorMessage(reason))
     } finally {
       setSending(false)
     }
   }
+
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-1.5">
       {error && (
         <p role="alert" className="px-1 text-xs text-danger">
           {error}
         </p>
       )}
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 px-1">
+          {attachments.map((att, idx) => (
+            <span
+              key={`${att.name}:${idx}`}
+              className="inline-flex max-w-full items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-[11px] text-primary"
+            >
+              <Glyph
+                icon={att.kind === 'image' ? Image01Icon : File01Icon}
+                size={11}
+                className="shrink-0 text-secondary"
+              />
+              <span className="max-w-36 truncate">{att.name}</span>
+              <button
+                type="button"
+                aria-label="Remove attachment"
+                onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                className="text-tertiary hover:text-danger"
+              >
+                <Glyph icon={Cancel01Icon} size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <div data-kettu-region="composer" className="kettu-composer">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(event) => void handleFiles(event)}
+        />
         <ChatComposer
           approvalModes={[]}
           addSections={[]}
-          addDisabled={t('composer.textOnly')}
+          addDisabled={isSelectedRunningLocal ? t('composer.textOnly') : undefined}
           models={[]}
           voice={false}
           onFieldFocus={() => field.current?.focus()}
@@ -591,8 +843,16 @@ function NotesComposer({
               value={text}
               disabled={off}
               rows={2}
-              aria-label={t('composer.label')}
-              placeholder={ended ? t('composer.ended') : t('composer.placeholder')}
+              aria-label={
+                isSelectedRunningLocal
+                  ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
+                  : t('workbench.retriggerPlaceholder', { step: stepLabel })
+              }
+              placeholder={
+                isSelectedRunningLocal
+                  ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
+                  : t('workbench.retriggerPlaceholder', { step: stepLabel })
+              }
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -601,24 +861,28 @@ function NotesComposer({
                   void send()
                 }
               }}
-              className="ui-ccc__message field-sizing-content max-h-[40vh] min-h-[calc(var(--thread-prose-size,14px)*3.1)] w-full resize-none bg-transparent outline-none disabled:cursor-default"
+              className="ui-ccc__message field-sizing-content max-h-[36vh] min-h-[calc(var(--thread-prose-size,14px)*2.6)] w-full resize-none bg-transparent outline-none disabled:cursor-default"
             />
           }
           send={
             <button
               type="button"
               className="ui-ccc__send kettu-send"
-              aria-label={t('composer.send')}
-              title={t('composer.send')}
-              disabled={off || sending || !text.trim()}
+              aria-label={
+                isSelectedRunningLocal ? t('workbench.sendToStep') : t('workbench.retriggerButton')
+              }
+              title={
+                isSelectedRunningLocal ? t('workbench.sendToStep') : t('workbench.retriggerButton')
+              }
+              disabled={!canSend}
               onClick={() => void send()}
             >
-              <Glyph icon={ArrowUp02Icon} size={16} />
+              <Glyph icon={isSelectedRunningLocal ? ArrowUp02Icon : RefreshIcon} size={16} />
             </button>
           }
           labels={{
             composer: t('composer.label'),
-            add: t('composer.textOnly'),
+            add: t('workbench.inputAttach'),
             voiceInput: tc('controls.voiceInput'),
             discardRecording: tc('controls.discardRecording'),
             useRecording: tc('controls.useRecording'),
@@ -627,6 +891,17 @@ function NotesComposer({
             <div className="ui-as-composer__tray kettu-tray">
               <TrayStyles />
               <span className="kettu-tray__group">
+                {!isSelectedRunningLocal && (
+                  <button
+                    type="button"
+                    disabled={off || attachments.length >= MAX_STEP_INPUT_ATTACHMENTS}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="ui-as-tray-link text-secondary hover:text-primary disabled:opacity-45"
+                  >
+                    <Glyph icon={Attachment01Icon} size={13} />
+                    <span>{t('workbench.inputAttach')}</span>
+                  </button>
+                )}
                 {task.branch && (
                   <span className="ui-as-tray-link pointer-events-none">
                     <Glyph icon={GitBranchIcon} size={13} />
@@ -636,7 +911,9 @@ function NotesComposer({
               </span>
               <span className="kettu-tray__group ml-auto">
                 <span className="truncate px-1.5 text-hint text-(--shell-faint)">
-                  {t('composer.noAdvance')}
+                  {isSelectedRunningLocal
+                    ? t('workbench.sendToStepHint', { step: stepLabel })
+                    : t('workbench.retriggerHint', { step: stepLabel })}
                 </span>
               </span>
             </div>

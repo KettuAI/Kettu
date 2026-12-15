@@ -1,0 +1,785 @@
+// Protocol and scheduling tests for agy 1.5.31+ in-process ACP `/usage` quota refresh,
+// busy-period limits reads, busy-to-idle immediate flush, and cross-model effort defaults.
+
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { agent, methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
+import { describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { PlanLimit } from '@shared/agent-host'
+import {
+  applyPatches,
+  threadFromSnapshot,
+  type ConfigOption,
+  type ThreadState,
+} from '@shared/thread'
+import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
+import { AgentManager } from '../agents'
+import { ANTIGRAVITY } from '../agents/antigravity'
+import { antigravityTokenFile } from '../antigravity-token'
+import type { ProgramOptions, ProgramRun } from '../adapter-install'
+import type { AgentConnection, ConnectionHooks, SessionTarget } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import type { ProcessDriver } from '../driver'
+import { EnvironmentService } from '../shell-env'
+import { TextRing } from '../ring'
+import { newTurnScope } from '../session-updates'
+import { tempFolder } from '../testing/temp'
+import { AcpConnection, inProcessTransport } from './connection'
+
+const USAGE_MARKDOWN_1 = [
+  '### Session',
+  '- Context: 4,096 / 1,048,576 tokens (0%)',
+  '- Total tokens: 4,096 (input: 4,000, output: 96)',
+  '',
+  '### Quota',
+  '- **Gemini Models**',
+  '  - Weekly Limit Remaining: 91% (resets 2026-12-22 16:22 UTC)',
+  '  - Five Hour Limit Remaining: 75% (resets 2026-12-15 21:22 UTC)',
+].join('\n')
+
+const USAGE_MARKDOWN_2 = [
+  '### Session',
+  '- Context: 8,192 / 1,048,576 tokens (1%)',
+  '- Total tokens: 8,192',
+  '',
+  '### Quota',
+  '- **Gemini Models**',
+  '  - Weekly Limit Remaining: 90% (resets 2026-12-22 16:22 UTC)',
+  '  - Five Hour Limit Remaining: 70% (resets 2026-12-15 21:22 UTC)',
+].join('\n')
+
+function makeTarget(id = 's-1'): { target: SessionTarget; state: () => ThreadState } {
+  let thread: ThreadState = threadFromSnapshot({
+    session: {
+      id,
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      acpSessionId: 'agy-s-1',
+      status: 'ready',
+      title: 'Test',
+      config: [],
+      commands: [],
+      usage: null,
+      error: null,
+      turnStartedAt: null,
+      turnStartUsed: null,
+      createdAt: 0,
+      updatedAt: 0,
+      parentId: null,
+      origin: 'user',
+      subagent: null,
+      routine: null,
+      queue: [],
+      queuePaused: false,
+    },
+    entries: [],
+    seq: 0,
+  })
+  let n = 0
+  const scope = newTurnScope()
+  const target: SessionTarget = {
+    context: () => ({
+      thread,
+      replaying: false,
+      cancelling: false,
+      scope,
+      now: Date.now(),
+      nextId: () => `e:${++n}`,
+      sessionIdFor: () => null,
+    }),
+    apply: (out) => {
+      thread = applyPatches(thread, out.patches)
+    },
+    requestPermission: async () => 'cancelled',
+    send: () => {},
+    startMode: () => null,
+  }
+  return { target, state: () => thread }
+}
+
+function connectMockAgy(options: { version: string; usageReplies: string[] }) {
+  let seq = 0
+  let usageIndex = 0
+  const newSessionParams: unknown[] = []
+  const promptCalls: Array<{ sessionId: string; text: string }> = []
+  const observedLimits: PlanLimit[][] = []
+
+  const app = agent({ name: 'Antigravity ACP Server' })
+    .onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        sessionCapabilities: { close: {}, list: {}, resume: {}, load: {} },
+      },
+      agentInfo: { name: 'Antigravity ACP Server', version: options.version },
+    }))
+    .onRequest(methods.agent.session.new, (ctx) => {
+      newSessionParams.push(ctx.params)
+      seq++
+      return {
+        sessionId: `agy-s-${seq}`,
+        configOptions: [],
+        _meta: { 'sh.kettu/session-process': { pid: 4242, startedAt: 1000 } },
+      }
+    })
+    .onRequest(methods.agent.session.prompt, async (ctx) => {
+      const p = ctx.params as { sessionId: string; prompt: Array<{ type: string; text?: string }> }
+      const text = p.prompt.map((b) => b.text ?? '').join('')
+      promptCalls.push({ sessionId: p.sessionId, text })
+      if (text.trim() === '/usage') {
+        const reply =
+          options.usageReplies[Math.min(usageIndex, options.usageReplies.length - 1)] ?? ''
+        usageIndex++
+        const update: SessionUpdate = {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: reply },
+        }
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: p.sessionId,
+          update,
+        })
+      }
+      return { stopReason: 'end_turn' as const }
+    })
+    .onRequest(methods.agent.session.close, () => ({}))
+
+  const hooks: ConnectionHooks = {
+    traffic: () => {},
+    account: () => {},
+    ignored: () => {},
+    log: () => {},
+    limitsObserved: (limits) => {
+      observedLimits.push(limits)
+    },
+  }
+  const connection = AcpConnection.connect(inProcessTransport(app), {
+    ...hooks,
+    agentId: 'antigravity',
+    name: 'Google Antigravity',
+  })
+
+  return { connection, newSessionParams, promptCalls, observedLimits }
+}
+
+describe('AcpConnection agy 1.5.31+ /usage integration', () => {
+  it('reuses a single hidden reuse-child guest session for repeated readLiveLimits calls', async () => {
+    const mock = connectMockAgy({
+      version: '1.5.31',
+      usageReplies: [USAGE_MARKDOWN_1, USAGE_MARKDOWN_2],
+    })
+    await mock.connection.initialize('1.0.0')
+    const { target } = makeTarget()
+    const main = await mock.connection.newSession('/repo', {})
+    mock.connection.register(main.sessionId, target)
+    expect(main.sessionId).toBe('agy-s-1')
+
+    const existing: PlanLimit[] = [
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 10,
+        resetsAt: Date.UTC(2026, 11, 15, 21, 22, 12),
+        state: 'ok',
+        observedAt: 1000,
+        models: ['Gemini 4 Neon'],
+      },
+    ]
+
+    const first = await mock.connection.readLiveLimits!(existing)
+    expect(first).toHaveLength(2)
+    expect(first?.find((l) => l.window === 'five_hour_gemini_models')).toMatchObject({
+      usedPercent: 25,
+      resetsAt: Date.UTC(2026, 11, 15, 21, 22, 12),
+      models: ['Gemini 4 Neon'],
+    })
+
+    // Second read reuses the exact same guest session without another session/new call.
+    const second = await mock.connection.readLiveLimits!(existing)
+    expect(second?.find((l) => l.window === 'five_hour_gemini_models')?.usedPercent).toBe(30)
+    expect(mock.newSessionParams).toHaveLength(2)
+    expect((mock.newSessionParams[1] as { _meta?: Record<string, unknown> })._meta).toEqual({
+      'sh.kettu/reuse-child': true,
+    })
+
+    mock.connection.close()
+  })
+
+  it('returns null from readLiveLimits on agy versions older than 1.5.31', async () => {
+    const mock = connectMockAgy({ version: '1.5.30', usageReplies: [USAGE_MARKDOWN_1] })
+    await mock.connection.initialize('1.0.0')
+    expect(await mock.connection.readLiveLimits!()).toBeNull()
+    expect(mock.newSessionParams).toHaveLength(0)
+    mock.connection.close()
+  })
+
+  it('passively updates account limits and session context when the user runs /usage', async () => {
+    const mock = connectMockAgy({ version: '1.5.31', usageReplies: [USAGE_MARKDOWN_1] })
+    await mock.connection.initialize('1.0.0')
+    const { target, state } = makeTarget()
+    const opened = await mock.connection.newSession('/repo', {})
+    mock.connection.register(opened.sessionId, target)
+
+    await mock.connection.prompt(opened.sessionId, [{ type: 'text', text: '/usage' }])
+
+    expect(mock.observedLimits).toHaveLength(1)
+    expect(
+      mock.observedLimits[0]?.find((l) => l.window === 'five_hour_gemini_models')?.usedPercent,
+    ).toBe(25)
+    expect(state().session.usage).toMatchObject({ used: 4096, size: 1048576 })
+
+    mock.connection.close()
+  })
+})
+
+describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flush', () => {
+  async function createAgyManager(options: {
+    version: string
+    busyRef: { count: number }
+    liveRef: { count: number }
+    activeTurnRef?: { count: number }
+    diagnostics?: Diagnostics
+    addedAgents?: HostSettings['addedAgents']
+    readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
+    runProgram?: (opts: ProgramOptions) => Promise<ProgramRun>
+  }) {
+    const root = await tempFolder('kettu-agy-refresh-')
+    const program = path.join(root, 'agy')
+    await writeFile(program, `#!/bin/sh\necho "${options.version}"\n`, { mode: 0o755 })
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { antigravity: { enabled: true, binaryPath: program } },
+      addedAgents: options.addedAgents ?? [],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const fakeConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: false,
+      unpromptedSessions: true,
+      initialize: async () => ({
+        name: 'Antigravity ACP Server',
+        version: options.version,
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: true,
+          forkAtMessage: true,
+          ownTitles: 'listed' as const,
+          logout: true,
+          steering: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: null,
+      }),
+      close: () => {},
+      ...(options.readLiveLimits ? { readLiveLimits: options.readLiveLimits } : {}),
+    } as unknown as AgentConnection
+
+    const driver: ProcessDriver = {
+      kind: 'process',
+      connect: (_transport, ctx) => {
+        ctx.hooks.signInShown?.('oauth-personal')
+        return fakeConnection
+      },
+    }
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform,
+      nodeRuntime,
+      appVersion: '1.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { HOME: root, PATH: process.env.PATH ?? '' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      settings: () => settings,
+      adaptersDir: path.join(root, 'adapters'),
+      reportsDir: path.join(root, 'reports'),
+      diagnostics: options.diagnostics ?? new Diagnostics(),
+      drivers: { acp: driver },
+      launcher: {
+        launch: () => {
+          let resolveExit!: (info: { code: number | null; signal: null; stderr: string }) => void
+          const exited = new Promise<{ code: number | null; signal: null; stderr: string }>(
+            (resolve) => {
+              resolveExit = resolve
+            },
+          )
+          return {
+            transport: { kind: 'stdio', stdin: null, stdout: null },
+            pid: 4242,
+            startedAt: Date.now(),
+            exited,
+            stop: () => {
+              resolveExit({ code: 0, signal: null, stderr: '' })
+              return exited
+            },
+          } as never
+        },
+      },
+      probeCli: async () => ({ version: options.version }),
+      runProgram: options.runProgram,
+      timings: { limitsMs: 60_000, limitsBackgroundMs: 5 * 60_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => options.liveRef.count,
+      busySessions: () => options.busyRef.count,
+      ...(options.activeTurnRef ? { activeTurnSessions: () => options.activeTurnRef!.count } : {}),
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+    await agents.detectAll()
+    await agents.ensureReady('antigravity')
+    return agents
+  }
+
+  it('reads limits in-process via ACP /usage while default account is busy on agy 1.5.31+', async () => {
+    const busyRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const runProgram = vi.fn<(_: ProgramOptions) => Promise<ProgramRun>>()
+    const readLiveLimits = vi.fn(async () => [
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 42,
+        resetsAt: Date.now() + 3600_000,
+        state: 'ok' as const,
+        observedAt: Date.now(),
+      },
+    ])
+
+    const agents = await createAgyManager({
+      version: '1.5.31',
+      busyRef,
+      liveRef,
+      readLiveLimits,
+      runProgram,
+    })
+
+    await agents.refreshLimits('antigravity')
+    expect(readLiveLimits).toHaveBeenCalledTimes(1)
+    expect(runProgram).not.toHaveBeenCalled()
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(42)
+    await agents.stopAll()
+  })
+
+  it('defers while busy on agy < 1.5.31 and flushes immediately once idle without waiting 60s cooldown', async () => {
+    const busyRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.6,
+                  reset_time: '2026-12-15T21:22:04Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.30',
+      busyRef,
+      liveRef,
+      runProgram,
+    })
+
+    // While busy on 1.5.30, background refresh is deferred.
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).not.toHaveBeenCalled()
+
+    // Transition to idle: deferred read flushes immediately via microtask.
+    busyRef.count = 0
+    agents.sessionActivityChanged('antigravity')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(40)
+    await agents.stopAll()
+  })
+
+  it('uses narrowed activeTurnSessions for keyring default accounts so idle timers do not starve refreshes (#6277)', async () => {
+    const busyRef = { count: 2 }
+    const activeTurnRef = { count: 0 }
+    const liveRef = { count: 2 }
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.7,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.30',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      runProgram,
+    })
+
+    // Scheduled timers / post-turn waiting cards keep busySessions > 0, but activeTurnSessions === 0:
+    // keyring default account must refresh immediately without deferring.
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(30)
+
+    // Once an active turn starts, refreshes defer; when activeTurnSessions drops to 0 (even while
+    // busySessions stays > 0 due to a scheduled timer), sessionActivityChanged flushes immediately.
+    const baseNow = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 120_000)
+    try {
+      activeTurnRef.count = 1
+      await agents.refreshLimits('antigravity')
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      activeTurnRef.count = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+    } finally {
+      nowSpy.mockRestore()
+    }
+    await agents.stopAll()
+  })
+
+  it('flushes isolated accounts on sessionActivityChanged (waitingBackground) once cooldown elapses while keeping keyring accounts protected (#6277)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const isolatedFolder = await tempFolder('kettu-agy-wait-flush-')
+    const tokenPath = antigravityTokenFile(
+      isolatedFolder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
+    await mkdir(path.dirname(tokenPath), { recursive: true })
+    await writeFile(
+      tokenPath,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+      'utf8',
+    )
+
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.55,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.30',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      addedAgents: [
+        { id: 'antigravity~work', name: 'Work', configDir: isolatedFolder, created: true },
+      ],
+      runProgram,
+    })
+
+    let clock = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      // Initial isolated read succeeds even while activeTurnSessions === 1.
+      await agents.refreshLimits('antigravity~work')
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Within 60s cooldown, waitingBackground activity signal does not bypass cooldown.
+      clock += 20_000
+      agents.sessionActivityChanged('antigravity~work')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Past 60s cooldown, waitingBackground activity signal flushes isolated account immediately.
+      clock += 50_000
+      agents.sessionActivityChanged('antigravity~work')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+
+      // Keyring default account with activeTurnSessions === 1 stays deferred on activity change.
+      agents.sessionActivityChanged('antigravity')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(runProgram).toHaveBeenCalledTimes(2)
+    } finally {
+      nowSpy.mockRestore()
+    }
+    await agents.stopAll()
+  })
+
+  it('emits rate-limited diagnostics every 15 minutes during prolonged deferrals and resets once cleared (#6277)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    let clock = 1_765_000_000_000
+    const diagnostics = new Diagnostics({ now: () => clock })
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.85,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const agents = await createAgyManager({
+        version: '1.5.30',
+        busyRef,
+        liveRef,
+        activeTurnRef,
+        diagnostics,
+        runProgram,
+      })
+
+      // Initial read while idle to establish a known limitsReadAt timestamp.
+      busyRef.count = 0
+      activeTurnRef.count = 0
+      await agents.refreshLimits('antigravity')
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      // Enter busy state and defer after cooldown.
+      busyRef.count = 1
+      activeTurnRef.count = 1
+      clock += 2 * 60_000
+      await agents.refreshLimits('antigravity')
+      const deferredEvents = () =>
+        diagnostics
+          .agentEvents('antigravity')
+          .filter(
+            (e) => e.event === 'limits read deferred' || e.event === 'limits read still deferred',
+          )
+      expect(deferredEvents()).toHaveLength(1)
+      expect(deferredEvents()[0]).toMatchObject({
+        event: 'limits read deferred',
+        detail: 'busy sessions',
+      })
+
+      // Within 15 minutes, additional deferrals stay silent.
+      clock += 10 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(1)
+
+      // At 15 minutes since last log, emit a rate-limited still-deferred diagnostic event.
+      clock += 5 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(2)
+      expect(deferredEvents()[1]).toMatchObject({
+        event: 'limits read still deferred',
+        detail: 'busy sessions (last read 17m ago)',
+      })
+
+      // Another attempt 5 minutes later stays quiet.
+      clock += 5 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(2)
+
+      // Once idle and refreshed, deferral clears so a future deferral logs initial event again.
+      busyRef.count = 0
+      activeTurnRef.count = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+
+      busyRef.count = 1
+      activeTurnRef.count = 1
+      clock += 2 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(deferredEvents()).toHaveLength(3)
+      expect(deferredEvents()[2]).toMatchObject({
+        event: 'limits read deferred',
+        detail: 'busy sessions',
+      })
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+})
+
+describe('AgentOptionsStore agy 1.5.31+ model-family default effort preservation', () => {
+  it('clears stale cross-model thought_level when switching Antigravity models while keeping explicit picks', async () => {
+    const root = await tempFolder('kettu-agy-options-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+
+    const neonModel: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-neon',
+      choices: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+      ],
+    }
+    const neonEffort: ConfigOption = {
+      id: 'thought_level',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'XHigh' },
+      ],
+    }
+    const claudeModel: ConfigOption = { ...neonModel, value: 'claude-opus-5-5' }
+    const claudeDefaultEffort: ConfigOption = {
+      id: 'thought_level',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      value: 'medium',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+
+    store.started('antigravity', [neonModel, neonEffort], '/repo')
+    store.chose('antigravity', neonEffort, 'xhigh', [neonModel, { ...neonEffort, value: 'xhigh' }])
+    expect(store.rememberedOf('antigravity')).toEqual({ thought_level: 'xhigh' })
+
+    // Switching to another model family drops the stale cross-family thought_level memory
+    // so agy 1.5.31's server-configured default effort applies on the next session.
+    store.chose('antigravity', claudeModel, 'claude-opus-5-5', [claudeModel, claudeDefaultEffort])
+    expect(store.rememberedOf('antigravity')).toEqual({ model: 'claude-opus-5-5' })
+    expect(store.get('antigravity')?.levels['claude-opus-5-5']?.value).toBe('medium')
+
+    // Explicit effort choice after switching is still remembered.
+    store.chose('antigravity', claudeDefaultEffort, 'high', [
+      claudeModel,
+      { ...claudeDefaultEffort, value: 'high' },
+    ])
+    expect(store.rememberedOf('antigravity')).toEqual({
+      model: 'claude-opus-5-5',
+      thought_level: 'high',
+    })
+  })
+})

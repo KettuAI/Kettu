@@ -22,6 +22,8 @@ export interface GroupDef {
   label: string
   /** Shown after the label, as Agents counts its installed agents. */
   count?: number
+  /** Optional inline badge/pill rendered beside the group heading (e.g. external provider source). */
+  badge?: ReactNode
   /** A line under the label saying what the group is for, as affectUI's section heads have. */
   description?: ReactNode
   /** Small actions at the label's end, such as Send a test notification. */
@@ -82,16 +84,52 @@ export interface RowText {
 
 type Words = (key: string, options?: Record<string, unknown>) => string
 
-/** An entry's own name and description, for the rows an item's page draws itself. */
-export function entryText(setting: SettingId, params?: Record<string, unknown>) {
-  return rowText({ id: '', setting, params, render: () => null })
+interface CachedRowText {
+  text: RowText
+  searchable: string
 }
 
-/** A row's words in the interface's language, from its catalog entry or its item. */
-export function rowText(row: RowDef): RowText {
+const ROW_TEXT_CACHE_MAX = 2000
+let cachedLang = ''
+let cachedT: Words | null = null
+let cachedEn: Words | null = null
+const rowTextCache = new Map<string, CachedRowText>()
+
+function paramsKey(params: Record<string, unknown> | undefined): string {
+  if (!params) return ''
+  let out = ''
+  for (const [k, v] of Object.entries(params)) {
+    out += `${k}=${String(v)}\0`
+  }
+  return out
+}
+
+function itemKey(item: RowDef['item']): string {
+  if (!item) return ''
+  return `${item.name}\0${item.description ?? ''}\0${item.keywords ?? ''}`
+}
+
+function descriptionKey(description: RowDef['description']): string {
+  if (description === undefined) return '\x01'
+  if (description === null) return '\x02'
+  return description
+}
+
+function resolvedRowText(row: RowDef): CachedRowText {
+  const lang = i18n.resolvedLanguage ?? i18n.language ?? ''
+  if (lang !== cachedLang || !cachedT || !cachedEn) {
+    cachedLang = lang
+    cachedT = i18n.getFixedT(null, 'settings') as unknown as Words
+    cachedEn = i18n.getFixedT('en', 'settings') as unknown as Words
+    rowTextCache.clear()
+  }
+  const cacheKey = `${row.setting}\x1f${descriptionKey(row.description)}\x1f${itemKey(row.item)}\x1f${paramsKey(row.params)}`
+  const hit = rowTextCache.get(cacheKey)
+  if (hit) return hit
+
   const entry = CATALOG[row.setting]
-  const t = i18n.getFixedT(null, 'settings') as unknown as Words
-  const en = i18n.getFixedT('en', 'settings') as unknown as Words
+  const t = cachedT
+  const en = cachedEn
   const key = (text: EntryText) => platformKey(text, platform as Platform)
   const keywords = [...keywordKeys(entry).map((k) => t(k)), row.item?.keywords]
     .filter(Boolean)
@@ -102,12 +140,28 @@ export function rowText(row: RowDef): RowText {
       : row.item
         ? row.item.description
         : entry.description && t(key(entry.description), row.params)
-  return {
+  const text: RowText = {
     name: row.item?.name ?? t(key(entry.name), row.params),
     ...(description ? { description } : {}),
     ...(keywords ? { keywords } : {}),
     english: en(key(entry.name), row.params),
   }
+  const searchable =
+    `${text.name} ${text.description ?? ''} ${text.keywords ?? ''} ${text.english}`.toLowerCase()
+  const record: CachedRowText = { text, searchable }
+  if (rowTextCache.size >= ROW_TEXT_CACHE_MAX) rowTextCache.clear()
+  rowTextCache.set(cacheKey, record)
+  return record
+}
+
+/** An entry's own name and description, for the rows an item's page draws itself. */
+export function entryText(setting: SettingId, params?: Record<string, unknown>) {
+  return rowText({ id: '', setting, params, render: () => null })
+}
+
+/** A row's words in the interface's language, from its catalog entry or its item. */
+export function rowText(row: RowDef): RowText {
+  return resolvedRowText(row).text
 }
 
 export interface SectionDef {
@@ -131,12 +185,17 @@ export interface SectionDef {
   itemPage?: (item: string) => ReactNode
 }
 
+/** Whether every pre-split query word starts a word of the row's name, description or keywords. */
+export function matchesWords(row: RowDef, queryWords: readonly string[]): boolean {
+  if (queryWords.length === 0) return true
+  const { searchable } = resolvedRowText(row)
+  return queryWords.every((word) => wordStarts(searchable, word).length > 0)
+}
+
 /** Whether every word of the query starts a word of the row's name, description or keywords. */
 export function matches(row: RowDef, query: string): boolean {
   if (!query) return true
-  const { name, description, keywords, english } = rowText(row)
-  const text = `${name} ${description ?? ''} ${keywords ?? ''} ${english}`.toLowerCase()
-  return words(query).every((word) => wordStarts(text, word).length > 0)
+  return matchesWords(row, words(query))
 }
 
 // A description whose first match starts past this many characters shows from shortly before it.

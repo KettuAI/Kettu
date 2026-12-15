@@ -103,6 +103,7 @@ export function GroupLabel({ group }: { group: GroupDef; first?: boolean }) {
     <h2>
       {group.label}
       {group.count !== undefined && <span className="k-num">· {group.count}</span>}
+      {group.badge}
     </h2>
   )
   const description = group.description && <p>{group.description}</p>

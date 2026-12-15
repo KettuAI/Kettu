@@ -58,6 +58,14 @@ import {
   type PluginBotChannelDecl,
 } from '@shared/plugin-bot-channels'
 import {
+  isMemoryLayer,
+  PLUGIN_MEMORY_BACKEND_ID,
+  PLUGIN_MEMORY_LIMITS,
+  type PluginMemoryBackendDecl,
+  type PluginMemoryCapabilities,
+} from '@shared/plugin-memory'
+import type { MemoryLayer } from '@shared/memory'
+import {
   PLUGIN_SYNC_BACKEND_ID,
   PLUGIN_SYNC_LIMITS,
   type PluginSyncBackendDecl,
@@ -108,6 +116,7 @@ const KETTU_FIELDS = new Set([
   'channels',
   'botChannels',
   'syncBackend',
+  'memoryBackend',
 ])
 const MAX_TEXT = 2_000
 const MAX_ABOUT = 4_000
@@ -132,6 +141,15 @@ const MENTION_FIELDS = new Set(['id', 'title', 'icon'])
 const LINK_FIELDS = new Set(['id', 'patterns', 'icon'])
 const CHANNEL_FIELDS = new Set(['id', 'title', 'description'])
 const SYNC_BACKEND_FIELDS = new Set(['id', 'title', 'description'])
+const MEMORY_BACKEND_FIELDS = new Set(['id', 'title', 'description', 'layers', 'capabilities'])
+const MEMORY_CAPABILITY_KEYS = [
+  'semanticSearch',
+  'write',
+  'update',
+  'delete',
+  'sessionContext',
+] as const
+const MEMORY_CAPABILITY_FIELDS = new Set<string>(MEMORY_CAPABILITY_KEYS)
 const BOT_CHANNEL_FIELDS = new Set([
   'id',
   'title',
@@ -178,6 +196,8 @@ export interface KettuEntry {
   botChannels: PluginBotChannelDecl[]
   /** Pluggable E2EE cloud sync storage backend declaration; null when undeclared. */
   syncBackend: PluginSyncBackendDecl | null
+  /** Pluggable memory storage backend declaration; null when undeclared. */
+  memoryBackend: PluginMemoryBackendDecl | null
 }
 
 export interface PluginManifest {
@@ -711,6 +731,66 @@ export function parseSyncBackend(
   return decl
 }
 
+/** Validates and parses the pluggable memory backend (`extensions["sh.kettu"].memoryBackend`). */
+export function parseMemoryBackend(
+  value: unknown,
+  where: string,
+  warnings: string[],
+): PluginMemoryBackendDecl | null {
+  if (value === undefined) return null
+  if (!isRecord(value)) throw badField(where)
+  const { id } = value
+  if (typeof id !== 'string' || !PLUGIN_MEMORY_BACKEND_ID.test(id)) {
+    throw badField(`${where}.id`)
+  }
+  for (const key of Object.keys(value)) {
+    if (!MEMORY_BACKEND_FIELDS.has(key)) {
+      warnings.push(t('plugins.warn.memoryBackendField', { id, field: key.slice(0, 100) }))
+    }
+  }
+  const title = shortTexts(value.title, `${where}.title`, PLUGIN_MEMORY_LIMITS.title)
+  if (Object.values(title).every((text) => text.trim() === '')) throw badField(`${where}.title`)
+  const description = shortTexts(
+    value.description,
+    `${where}.description`,
+    PLUGIN_MEMORY_LIMITS.manifestDescription,
+  )
+  if (!Array.isArray(value.layers) || value.layers.length === 0 || value.layers.length > 3) {
+    throw badField(`${where}.layers`)
+  }
+  const layers: MemoryLayer[] = []
+  const seenLayers = new Set<MemoryLayer>()
+  for (const item of value.layers as unknown[]) {
+    if (!isMemoryLayer(item) || seenLayers.has(item)) {
+      throw badField(`${where}.layers`)
+    }
+    seenLayers.add(item)
+    layers.push(item)
+  }
+  if (!isRecord(value.capabilities)) throw badField(`${where}.capabilities`)
+  for (const key of Object.keys(value.capabilities)) {
+    if (!MEMORY_CAPABILITY_FIELDS.has(key)) {
+      warnings.push(
+        t('plugins.warn.memoryBackendField', {
+          id,
+          field: `capabilities.${key.slice(0, 80)}`,
+        }),
+      )
+    }
+  }
+  const capabilities = {} as PluginMemoryCapabilities
+  for (const key of MEMORY_CAPABILITY_KEYS) {
+    const flag = value.capabilities[key]
+    if (typeof flag !== 'boolean') {
+      throw badField(`${where}.capabilities.${key}`)
+    }
+    capabilities[key] = flag
+  }
+  const decl: PluginMemoryBackendDecl = { id, title, layers, capabilities }
+  if (Object.keys(description).length > 0) decl.description = description
+  return decl
+}
+
 /** Bidirectional Bot channels declared by a plugin manifest (`extensions["sh.kettu"].botChannels`). */
 export function parseBotChannels(
   value: unknown,
@@ -1059,6 +1139,10 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   if (syncBackend !== null && script === null) {
     throw refusal(t('plugins.syncBackendNeedsScript', { id: syncBackend.id }))
   }
+  const memoryBackend = parseMemoryBackend(raw.memoryBackend, `${where}.memoryBackend`, warnings)
+  if (memoryBackend !== null && script === null) {
+    throw refusal(t('plugins.memoryBackendNeedsScript', { id: memoryBackend.id }))
+  }
   const entry: KettuEntry = {
     kettu: range,
     category,
@@ -1080,6 +1164,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     channels,
     botChannels,
     syncBackend,
+    memoryBackend,
   }
   return entry
 }

@@ -37,6 +37,7 @@ import {
   isBotGrantLevel,
   isBotHandle,
   isBotLimits,
+  isBotSyncMode,
   isBotTargetRef,
   isBotWorkVisibility,
   isDefaultBotCollab,
@@ -47,6 +48,7 @@ import {
   normalizeBotCreatedBy,
   normalizeBotLimits,
   normalizeBotNotify,
+  normalizeBotRelocation,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
   BOT_PAUSED_CALLS_KEPT,
@@ -1160,6 +1162,9 @@ function parseBotJson(raw: unknown): Bot | null {
   const lastWorkAt = isTime(o.lastWorkAt) ? o.lastWorkAt : undefined
   const idleDismissedAt = isTime(o.idleDismissedAt) ? o.idleDismissedAt : undefined
   const roleChangedAt = isTime(o.roleChangedAt) ? o.roleChangedAt : undefined
+  const homeClaimedAt = isTime(o.homeClaimedAt) ? o.homeClaimedAt : undefined
+  const relocatedTo = normalizeBotRelocation(o.relocatedTo)
+  const syncMode = isBotSyncMode(o.syncMode) ? o.syncMode : undefined
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
   const mainSessionId =
@@ -1192,6 +1197,10 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
     // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
     ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+    // Kept only when non-default (`replica`), so absent defaults to `single_host`.
+    ...(syncMode === 'replica' ? { syncMode } : {}),
+    ...(homeClaimedAt !== undefined ? { homeClaimedAt } : {}),
+    ...(relocatedTo ? { relocatedTo } : {}),
     ...(roleChangedAt !== undefined ? { roleChangedAt } : {}),
     ...(o.unread === true ? { unread: true } : {}),
     ...(createdBy ? { createdBy } : {}),
@@ -1289,6 +1298,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.serviceTier === 'string' && o.serviceTier.length > 0
       ? { serviceTier: o.serviceTier }
       : {}),
+    ...(typeof o.role === 'string' && o.role.length > 0 ? { role: o.role } : {}),
     ...(isBotWorkVisibility(o.visibility) ? { visibility: o.visibility } : {}),
     worktree: o.worktree === true,
     ...(Array.isArray(o.repositories) &&

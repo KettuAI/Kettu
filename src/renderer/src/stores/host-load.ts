@@ -49,10 +49,15 @@ function setKey<K extends keyof HostLoadStore>(
   value: HostLoadStore[K][string] | undefined,
 ): void {
   useHostLoadStore.setState((state) => {
-    const next = { ...state[field] } as Record<string, unknown>
-    if (value === undefined) delete next[key]
-    else next[key] = value
-    return { [field]: next } as Partial<HostLoadStore>
+    const current = state[field] as Record<string, unknown>
+    if (value === undefined) {
+      if (!(key in current)) return state
+      const next = { ...current }
+      delete next[key]
+      return { [field]: next } as Partial<HostLoadStore>
+    }
+    if (Object.is(current[key], value)) return state
+    return { [field]: { ...current, [key]: value } } as Partial<HostLoadStore>
   })
 }
 
@@ -141,6 +146,21 @@ export function hostLoadOpened(hostId: string | null): void {
 
 /** The connection to the host ended: what it said no longer holds, and it may come back newer. */
 export function hostLoadClosed(hostId: string): void {
-  setKey('live', hostId, undefined)
-  setKey('unsupported', hostId, undefined)
+  useHostLoadStore.setState((state) => {
+    const hasLive = hostId in state.live
+    const hasUnsupported = hostId in state.unsupported
+    if (!hasLive && !hasUnsupported) return state
+    const next: Partial<HostLoadStore> = {}
+    if (hasLive) {
+      const live = { ...state.live }
+      delete live[hostId]
+      next.live = live
+    }
+    if (hasUnsupported) {
+      const unsupported = { ...state.unsupported }
+      delete unsupported[hostId]
+      next.unsupported = unsupported
+    }
+    return next
+  })
 }

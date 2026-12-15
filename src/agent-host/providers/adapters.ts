@@ -292,6 +292,19 @@ function openCodeNpmForProtocol(protocol: ProviderProtocol): string {
   return '@ai-sdk/openai-compatible'
 }
 
+// `@ai-sdk/anthropic` appends `/messages` directly to `baseURL` (its default is
+// `https://api.anthropic.com/v1`), while Kettu stores Anthropic endpoints without `/v1`
+// for `@anthropic-ai/sdk` consumers (Claude Code, Pi, DeepSeek Harness). Append `/v1`
+// unless the path already ends with a version segment so gateways receive `/v1/messages`.
+function normalizeOpenCodeBaseUrl(baseUrl: string, protocol: ProviderProtocol): string {
+  if (protocol !== 'anthropic') return baseUrl
+  const parsed = new URL(baseUrl)
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return baseUrl
+  parsed.pathname = `${cleanPath}/v1`
+  return parsed.toString().replace(/\/+$/, '')
+}
+
 const OPENCODE_ANTHROPIC_THINKING_BUDGETS: Readonly<Record<string, number>> = {
   minimal: 2_000,
   low: 4_000,
@@ -365,7 +378,7 @@ function buildPiModelEntry(
   return {
     id: m.id,
     name: m.name ?? m.id,
-    reasoning: m.reasoning === true || piLevels.length > 0,
+    reasoning: m.reasoning !== false,
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
     input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -398,7 +411,7 @@ export function buildOpenCodeProviderEntry(params: {
   modelRef: { providerID: string; id: string }
   config: Record<string, unknown>
 } {
-  const baseUrl = validateBaseUrl(params.baseUrl)
+  const baseUrl = normalizeOpenCodeBaseUrl(validateBaseUrl(params.baseUrl), params.protocol)
   const fallbackModel =
     params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
   const model = validateModelId(params.model || params.binding.mainModel || fallbackModel)
@@ -604,17 +617,12 @@ export function buildSessionProviderLaunch(
                 id: model,
                 name: model,
                 contextWindow: contextWindow ?? undefined,
-                reasoning: false,
               },
             ]
       const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
       if (!piModels.some((m) => m.id === model)) {
         piModels.unshift(
-          buildPiModelEntry(
-            { id: model, name: model, contextWindow, reasoning: false },
-            model,
-            contextWindow,
-          ),
+          buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow),
         )
       }
       const headers: Record<string, string> = { ...customHeaders }
@@ -1051,7 +1059,6 @@ export async function writeTerminalProviderConfig(
                     id: model,
                     name: model,
                     contextWindow: contextWindow ?? undefined,
-                    reasoning: false,
                   },
                 ]
           const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))

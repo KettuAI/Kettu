@@ -175,7 +175,7 @@ function fakeHost(
         reply({})
     }
   })
-  return { child: child as unknown as ChildProcess, requests, asked }
+  return { child: child as unknown as ChildProcess, requests, asked, ask }
 }
 
 function context(host: ReturnType<typeof fakeHost>, spawned: HostedSpawnOptions[] = []) {
@@ -564,6 +564,88 @@ describe('Cline connection', () => {
     const before = logs.length
     await connection.newSession('/work/app')
     expect(logs.slice(before)).toEqual(['auth authenticated', 'account api_key OpenAI Compatible'])
+  })
+
+  it('enforces PLUG-7 checkPermissionPlugin on autoApproved preflights without double-invoking interactive approvals and stays cancel-safe (#6227)', async () => {
+    const host = fakeHost()
+    const { connection } = await started(host)
+    const { sessionId } = await connection.newSession('/work/app')
+
+    let pluginCalls = 0
+    let pluginHandler: (
+      request: PermissionRequest,
+      signal: AbortSignal,
+    ) => Promise<PermissionAnswer | null> = async () => null
+
+    const thread = target(() => ({ optionId: 'allow-once' }))
+    const targetWithPlugins: SessionTarget = {
+      ...thread.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async (request, signal) => {
+        pluginCalls++
+        return pluginHandler(request, signal)
+      },
+    }
+    connection.register(sessionId, targetWithPlugins)
+
+    // 1. Prompt forwards hasPermissionPlugins: true to cline-host; interactive approval invokes
+    //    requestPermission only (never checkPermissionPlugin directly, avoiding double invocation).
+    await connection.prompt(sessionId, [{ type: 'text', text: 'KP shell' }])
+    const promptReq = host.requests.find((request) => request.method === METHOD.prompt)!
+    expect(promptReq.params).toMatchObject({ hasPermissionPlugins: true })
+    expect(thread.cards).toHaveLength(1)
+    expect(pluginCalls).toBe(0)
+
+    // 2. autoApproved preflight runs checkPermissionPlugin and denies when plugin blocks.
+    pluginHandler = async () => ({ optionId: 'reject', note: 'Denied by Guard: blocked' })
+    const deniedRes = await host.ask(METHOD.approval, {
+      sessionId,
+      toolCallId: 'call_auto_deny',
+      toolName: 'run_commands',
+      input: { command: 'rm -rf /' },
+      autoApproved: true,
+    })
+    expect(deniedRes).toEqual({ approved: false, reason: 'Denied by Guard: blocked' })
+    expect(pluginCalls).toBe(1)
+    expect(thread.cards).toHaveLength(1)
+
+    // 3. Non-denying plugin allows autoApproved preflight without showing a card.
+    pluginHandler = async () => null
+    const allowedRes = await host.ask(METHOD.approval, {
+      sessionId,
+      toolCallId: 'call_auto_ok',
+      toolName: 'run_commands',
+      input: { command: 'echo ok' },
+      autoApproved: true,
+    })
+    expect(allowedRes).toEqual({ approved: true })
+    expect(pluginCalls).toBe(2)
+    expect(thread.cards).toHaveLength(1)
+
+    // 4. Closing the session while async plugin preflight is in flight aborts and never approves.
+    let resolveDeferred!: (value: PermissionAnswer | null) => void
+    let aborted = false
+    pluginHandler = (_request, signal) =>
+      new Promise<PermissionAnswer | null>((resolve) => {
+        resolveDeferred = resolve
+        signal.addEventListener('abort', () => {
+          aborted = true
+          resolve(null)
+        })
+      })
+    const inFlight = host.ask(METHOD.approval, {
+      sessionId,
+      toolCallId: 'call_auto_cancel',
+      toolName: 'run_commands',
+      input: { command: 'echo late' },
+      autoApproved: true,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(pluginCalls).toBe(3)
+    await connection.closeSession(sessionId)
+    expect(aborted).toBe(true)
+    resolveDeferred(null)
+    expect(await inFlight).toEqual({ approved: false })
   })
 })
 

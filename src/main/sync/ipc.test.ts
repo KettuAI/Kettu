@@ -848,6 +848,15 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       ipc.invoke('config-sync:resolve-gate-items', { approveIds: [123], rejectIds: [] }),
     ).rejects.toThrow()
     await expect(ipc.invoke('config-sync:restore-recovery-code', '   ')).rejects.toThrow()
+    await expect(ipc.invoke('config-sync:set-bot-personas-backup-only', 'yes')).rejects.toThrow()
+    await expect(ipc.invoke('config-sync:takeover-bot', '../bad-id', null)).rejects.toThrow()
+    await expect(
+      ipc.invoke('config-sync:takeover-bot', 'bot-valid123', {
+        name: 'X',
+        handle: 'x',
+        agentId: 'bad-harness',
+      }),
+    ).rejects.toThrow()
 
     // 远程主机高信任模型：配对设备可直接管理端口隧道与收件箱设置，仅底层连接开关保持主机本机只读
     expect(

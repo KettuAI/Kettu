@@ -4,7 +4,7 @@
 import type { AgentId } from '@shared/agents'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
@@ -146,6 +146,15 @@ export async function checkPluginUpdate(
       warn(t('plugin.toast.updateCheckFailed', { name, error: now.updateError }))
     } else if (now?.held) {
       toast(t('plugin.toast.updateHeld', { name }), undefined, { tone: 'success' })
+    } else if (now?.availableUpdate) {
+      toast(
+        t('plugin.toast.updateAvailable', {
+          name,
+          version: now.availableUpdate.version ?? now.availableUpdate.revision,
+        }),
+        undefined,
+        { tone: 'success' },
+      )
     } else if (now && now.revision !== plugin.revision) {
       toast(t('plugin.toast.updated', { name, version: now.contents.version ?? '' }), undefined, {
         tone: 'success',
@@ -155,6 +164,49 @@ export async function checkPluginUpdate(
     }
   } catch (error) {
     warn(t('plugin.toast.updateCheckFailed', { name, error: errorMessage(error) }))
+  } finally {
+    setBusy(market, busy, false)
+  }
+}
+
+/** Installs an unchanged-permission available update when safe auto-update is off. */
+export async function applyAvailablePluginUpdate(
+  scope: HostScope,
+  plugin: InstalledKettuPlugin,
+  onNeedsReview?: (pluginId: string) => void,
+): Promise<boolean> {
+  const market = scope.useMarketplaceStore
+  const busy = pluginBusy(plugin.id)
+  if (market.getState().busy.includes(busy)) return false
+  setBusy(market, busy, true)
+  try {
+    const next = await scope.request('plugins.applyUpdate', { pluginId: plugin.id })
+    market.getState().putPlugin(next)
+    toast(
+      t('plugin.toast.updated', {
+        name: pluginTitle(next.contents, currentLocale()),
+        version: next.contents.version ?? '',
+      }),
+      undefined,
+      { tone: 'success' },
+    )
+    return true
+  } catch (error) {
+    await market.getState().loadPlugins()
+    if (errorCode(error) === 'conflict') {
+      const latest = market.getState().plugins?.find((p) => p.id === plugin.id)
+      if (latest?.held && onNeedsReview) {
+        onNeedsReview(plugin.id)
+        return false
+      }
+    }
+    warn(
+      t('toast.updateFailed', {
+        name: pluginTitle(plugin.contents, currentLocale()),
+        error: errorMessage(error),
+      }),
+    )
+    return false
   } finally {
     setBusy(market, busy, false)
   }

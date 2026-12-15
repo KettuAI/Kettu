@@ -70,15 +70,17 @@ export function useAccountShell(): Pick<
       onClick: () => openSettings(),
       dot: attention,
     },
-    userTools: (
-      <>
-        <InsecureMark />
-        <PlanRing />
-        <RemoteButton />
-      </>
-    ),
+    userTools: USER_TOOLS,
   }
 }
+
+const USER_TOOLS = (
+  <>
+    <InsecureMark />
+    <PlanRing />
+    <RemoteButton />
+  </>
+)
 
 // A hidden account's name, as the masked values elsewhere show it.
 const MASK = '•'.repeat(8)

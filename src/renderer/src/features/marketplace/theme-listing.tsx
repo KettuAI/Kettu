@@ -503,7 +503,12 @@ export function ThemeListingPage({
 
             {screen === 'image' && themeImage ? (
               <div className="mx-theme-stage mx-theme-stage--image">
-                <img src={themeImage} alt={localizedName} className="mx-theme-stage__photo" />
+                <img
+                  src={themeImage}
+                  alt={localizedName}
+                  decoding="async"
+                  className="mx-theme-stage__photo"
+                />
               </div>
             ) : (
               <div className="mx-theme-stage" data-theme={activeMode} style={stageStyle}>

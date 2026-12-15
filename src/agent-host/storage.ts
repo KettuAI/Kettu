@@ -44,7 +44,7 @@ import {
 } from '@shared/project-groups'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
-import type { SessionTaskRef } from '@shared/workflow'
+import { isStepMode, type SessionTaskRef } from '@shared/workflow'
 import {
   isAgentId,
   isQueuedComments,
@@ -1379,7 +1379,32 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
   ) {
     return {}
   }
-  return { task: { taskId: value.taskId, stepId: value.stepId, roundId: value.roundId } }
+  const ref: SessionTaskRef = {
+    taskId: value.taskId,
+    stepId: value.stepId,
+    roundId: value.roundId,
+    ...(typeof value.stepIndex === 'number' &&
+    Number.isSafeInteger(value.stepIndex) &&
+    value.stepIndex >= 1
+      ? { stepIndex: value.stepIndex }
+      : {}),
+    ...(isString(value.stepPrefix) && value.stepPrefix.trim()
+      ? { stepPrefix: value.stepPrefix }
+      : {}),
+    ...(typeof value.round === 'number' && Number.isSafeInteger(value.round) && value.round >= 1
+      ? { round: value.round }
+      : {}),
+    ...(isString(value.workflowShortName) && value.workflowShortName.trim()
+      ? { workflowShortName: value.workflowShortName }
+      : {}),
+    ...(isString(value.taskTitle) && value.taskTitle.trim() ? { taskTitle: value.taskTitle } : {}),
+    ...(isStepMode(value.stepMode) ? { stepMode: value.stepMode } : {}),
+    ...(value.generatedTitle === null || isString(value.generatedTitle)
+      ? { generatedTitle: value.generatedTitle }
+      : {}),
+    ...(typeof value.titleLocked === 'boolean' ? { titleLocked: value.titleLocked } : {}),
+  }
+  return { task: ref }
 }
 
 function routineRefOf(value: unknown): { routine?: RoutineRef } {
@@ -1796,6 +1821,10 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
     ) {
       return `session ${index} is malformed`
     }
+    const taskField = taskRefOf(item.task)
+    // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
+    // tool exposure (`report_step`) and task reconciliation never drift back to `'user'`.
+    const origin = item.origin === 'user' && taskField.task !== undefined ? 'task' : item.origin
     sessions.push({
       id: item.id,
       agentId: item.agentId as AgentId,
@@ -1816,9 +1845,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       updatedAt: item.updatedAt,
       lastViewedAt: item.lastViewedAt,
       parentId: item.parentId,
-      origin: item.origin,
+      origin,
       ...routineRefOf(item.routine),
-      ...taskRefOf(item.task),
+      ...taskField,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
       ...botTurnRestoreOf(item.botTurnRestore),
@@ -1848,7 +1877,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTime(item.pinnedAt) &&
       item.pinScope === 'project' &&
       item.scratch !== true &&
-      item.origin === 'user'
+      origin === 'user'
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),

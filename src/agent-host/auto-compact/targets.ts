@@ -5,7 +5,7 @@
 import { Document, isMap, isSeq, parseDocument, type YAMLMap } from 'yaml'
 import type { HarnessId } from '@shared/thread'
 import { t } from '../i18n'
-import { isObject, writeTextAtomic } from '../settings-file'
+import { isObject, withSettingsFileLock, writeTextAtomic } from '../settings-file'
 import {
   readConfig,
   setConfigValue,
@@ -146,26 +146,28 @@ export async function readDshThreshold(file: string): Promise<HeldValue> {
  * the row's other keys stay; a row left with only its id goes.
  */
 export async function writeDshThreshold(file: string, value: number | null): Promise<void> {
-  const { doc } = await readDshDocument(file)
-  const row = dshRow(doc)
-  if (value === null) {
-    if (!row || !row.hasIn(['config', 'thresholdRatio'])) return
-    row.deleteIn(['config', 'thresholdRatio'])
-    const config = row.get('config')
-    if (isMap(config) && config.items.length === 0) row.delete('config')
-    if (row.items.length === 1 && isSeq(doc.contents)) {
-      doc.contents.items = doc.contents.items.filter((item) => item !== row)
+  await withSettingsFileLock(file, async () => {
+    const { doc } = await readDshDocument(file)
+    const row = dshRow(doc)
+    if (value === null) {
+      if (!row || !row.hasIn(['config', 'thresholdRatio'])) return
+      row.deleteIn(['config', 'thresholdRatio'])
+      const config = row.get('config')
+      if (isMap(config) && config.items.length === 0) row.delete('config')
+      if (row.items.length === 1 && isSeq(doc.contents)) {
+        doc.contents.items = doc.contents.items.filter((item) => item !== row)
+      }
+    } else if (row) {
+      const config = row.get('config')
+      if (config !== undefined && !isMap(config)) {
+        throw new Error(t('agentConfig.rowNotMap', { row: DSH_ROW, file }))
+      }
+      row.setIn(['config', 'thresholdRatio'], storedValue(value, 'fraction'))
+    } else {
+      doc.add(
+        doc.createNode({ id: DSH_ROW, config: { thresholdRatio: storedValue(value, 'fraction') } }),
+      )
     }
-  } else if (row) {
-    const config = row.get('config')
-    if (config !== undefined && !isMap(config)) {
-      throw new Error(t('agentConfig.rowNotMap', { row: DSH_ROW, file }))
-    }
-    row.setIn(['config', 'thresholdRatio'], storedValue(value, 'fraction'))
-  } else {
-    doc.add(
-      doc.createNode({ id: DSH_ROW, config: { thresholdRatio: storedValue(value, 'fraction') } }),
-    )
-  }
-  await writeTextAtomic(file, String(doc))
+    await writeTextAtomic(file, String(doc))
+  })
 }

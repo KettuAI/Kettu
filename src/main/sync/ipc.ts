@@ -1,8 +1,17 @@
 // 配置 E2EE 云同步主进程 IPC 参数校验与通道注册模块。
 // 所有通道统一通过主进程安全门禁（isTrusted + mayUse + whenSettled）注册。
 
+import { isHarnessId } from '@shared/agents'
+import {
+  BOT_DESCRIPTION_CHARS,
+  BOT_NAME_CHARS,
+  BOT_ROLE_CHARS,
+  normalizeBotAvatar,
+  normalizeBotLimits,
+} from '@shared/bots'
 import {
   isConfigSyncDomainKey,
+  type ConfigSyncBotTakeoverFallback,
   type ConfigSyncConflictStrategy,
   type ConfigSyncDomainKey,
   type ConfigSyncResolveConflictInput,
@@ -23,6 +32,8 @@ export type ConfigSyncIpcHost = Pick<
   | 'getRecoveryCode'
   | 'setEnabled'
   | 'setDomainEnabled'
+  | 'setBotPersonasBackupOnly'
+  | 'takeoverBot'
   | 'setRelayPushEnabled'
   | 'setAutoTrustKeyHandoff'
   | 'setRequireExecutableGate'
@@ -106,6 +117,67 @@ function resolveConflictInputArg(value: unknown): ConfigSyncResolveConflictInput
   return { id, strategy: rec.strategy as ConfigSyncConflictStrategy }
 }
 
+const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
+
+/** Validates a Bot ID passed over IPC or HostAdmin for explicit local takeover. */
+export function parseTakeoverBotId(value: unknown): string {
+  const id = nonEmptyStringArg(value, 'botId', 64)
+  if (!BOT_ID_RE.test(id)) throw new Error('botId is invalid')
+  return id
+}
+
+/** Validates an optional offline fallback persona snapshot passed during explicit Bot takeover. */
+export function parseBotTakeoverFallback(
+  value: unknown,
+): ConfigSyncBotTakeoverFallback | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('fallback must be an object')
+  }
+  const rec = value as Record<string, unknown>
+  const name = nonEmptyStringArg(rec.name, 'fallback.name', BOT_NAME_CHARS)
+  const handle = nonEmptyStringArg(rec.handle, 'fallback.handle', 64)
+  if (typeof rec.agentId !== 'string' || !isHarnessId(rec.agentId)) {
+    throw new Error('fallback.agentId is invalid')
+  }
+  const avatar = normalizeBotAvatar(rec.avatar)
+  const safeAvatar =
+    avatar && avatar.kind !== 'image'
+      ? avatar
+      : ({ kind: 'preset', preset: 'fox', palette: 'fox' } as const)
+  const description =
+    typeof rec.description === 'string' ? rec.description.slice(0, BOT_DESCRIPTION_CHARS) : ''
+  const roleMarkdown =
+    typeof rec.roleMarkdown === 'string' ? rec.roleMarkdown.slice(0, BOT_ROLE_CHARS) : ''
+  const model =
+    rec.model === null || rec.model === undefined
+      ? null
+      : typeof rec.model === 'string'
+        ? rec.model.slice(0, 200)
+        : null
+  const effort =
+    rec.effort === null || rec.effort === undefined
+      ? null
+      : typeof rec.effort === 'string'
+        ? rec.effort.slice(0, 200)
+        : null
+  const limits =
+    rec.limits && typeof rec.limits === 'object' && !Array.isArray(rec.limits)
+      ? normalizeBotLimits(rec.limits as Partial<ConfigSyncBotTakeoverFallback['limits']>)
+      : undefined
+  return {
+    name,
+    handle,
+    description,
+    avatar: safeAvatar,
+    agentId: rec.agentId,
+    model,
+    effort,
+    roleMarkdown,
+    ...(limits ? { limits } : {}),
+  }
+}
+
 /** 注册全部配置 E2EE 云同步 IPC 调用通道。 */
 export function registerConfigSyncIpc(
   handle: SafeConfigSyncHandle,
@@ -131,6 +203,12 @@ export function registerConfigSyncIpc(
   )
   handle('config-sync:set-domain-enabled', 2, (_, domain, enabled) =>
     service.setDomainEnabled(domainKeyArg(domain), booleanArg(enabled, 'enabled')),
+  )
+  handle('config-sync:set-bot-personas-backup-only', 1, (_, backupOnly) =>
+    service.setBotPersonasBackupOnly(booleanArg(backupOnly, 'backupOnly')),
+  )
+  handle('config-sync:takeover-bot', 2, (_, botId, fallback) =>
+    service.takeoverBot(parseTakeoverBotId(botId), parseBotTakeoverFallback(fallback)),
   )
   handle('config-sync:set-relay-push-enabled', 1, (_, enabled) =>
     service.setRelayPushEnabled(booleanArg(enabled, 'enabled')),

@@ -2,6 +2,12 @@
 // validator, zero-eval pure AST expression evaluator, semantic passive-action notice formatter,
 // and Markdown fallback generator used by Agent Host, Desktop/Web, and future mobile clients.
 
+import {
+  findDocumentHeadTarget,
+  injectSandboxedHtmlHead,
+  safeInlineJson,
+} from './sandbox-html-inject'
+
 export const GENUI_FORMAT = 1
 
 export const GENUI_MODES = ['spec', 'html'] as const
@@ -1854,6 +1860,162 @@ function escapeHtmlText(text: string): string {
     .replaceAll('"', '&quot;')
 }
 
+export interface GenUiHostTheme {
+  mode: 'light' | 'dark'
+  vars: Record<string, string>
+}
+
+/** Builds the offline CSP `<meta>`, base styles, and `window.kettuGenUi` bridge `<script>`. */
+export function buildGenUiBridgeScript(
+  token: string,
+  initialState: GenUiState,
+  initialReadOnly: boolean,
+  theme: GenUiHostTheme,
+): string {
+  const safeToken = safeInlineJson(token)
+  const safeState = safeInlineJson(initialState)
+  const safeTheme = safeInlineJson(theme)
+  return `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}" />
+<style data-kettu-genui-base>
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif; }
+  html, body { margin: 0; padding: 0; background: transparent; color: var(--text-primary, inherit); font-size: 13px; line-height: 1.5; }
+  *, *::before, *::after { box-sizing: border-box; }
+</style>
+<script>
+(function () {
+  var TOKEN = ${safeToken};
+  var state = ${safeState};
+  var readOnly = ${initialReadOnly ? 'true' : 'false'};
+  var currentTheme = ${safeTheme};
+  var stateListeners = [];
+  var themeListeners = [];
+
+  function applyTheme(t) {
+    if (!t || typeof t !== 'object') return;
+    currentTheme = t;
+    document.documentElement.setAttribute('data-theme', t.mode === 'dark' ? 'dark' : 'light');
+    document.documentElement.style.colorScheme = t.mode === 'dark' ? 'dark' : 'light';
+    if (t.vars && typeof t.vars === 'object') {
+      var keys = Object.keys(t.vars);
+      for (var i = 0; i < keys.length; i++) {
+        document.documentElement.style.setProperty(keys[i], String(t.vars[keys[i]]));
+      }
+    }
+    api.theme = t.mode === 'dark' ? 'dark' : 'light';
+  }
+
+  function post(type, extra) {
+    try {
+      window.parent.postMessage(Object.assign({ channel: 'kettu-genui', token: TOKEN, type: type }, extra || {}), '*');
+    } catch (_) {}
+  }
+
+  var api = {
+    theme: currentTheme.mode === 'dark' ? 'dark' : 'light',
+    readOnly: readOnly,
+    state: Object.assign({}, state),
+    getState: function () { return Object.assign({}, state); },
+    setState: function (patch) {
+      if (readOnly || !patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+      state = Object.assign({}, state, patch);
+      api.state = Object.assign({}, state);
+      post('saveState', { state: state });
+    },
+    submit: function (action, opts) {
+      if (readOnly) return;
+      var o = opts && typeof opts === 'object' ? opts : {};
+      var nextState = o.state && typeof o.state === 'object' ? Object.assign({}, state, o.state) : state;
+      state = nextState;
+      api.state = Object.assign({}, state);
+      post('submit', {
+        action: typeof action === 'string' && action.trim() ? action.trim() : 'submit',
+        label: typeof o.label === 'string' ? o.label : undefined,
+        summary: typeof o.summary === 'string' ? o.summary : undefined,
+        state: nextState,
+        payload: o.payload && typeof o.payload === 'object' ? o.payload : undefined,
+      });
+    },
+    dismiss: function () {
+      if (readOnly) return;
+      post('dismiss');
+    },
+    resize: function (height) {
+      if (typeof height === 'number' && isFinite(height)) post('resize', { height: height });
+    },
+    onStateChange: function (fn) {
+      if (typeof fn !== 'function') return function () {};
+      stateListeners.push(fn);
+      return function () { stateListeners = stateListeners.filter(function (f) { return f !== fn; }); };
+    },
+    onThemeChange: function (fn) {
+      if (typeof fn !== 'function') return function () {};
+      themeListeners.push(fn);
+      return function () { themeListeners = themeListeners.filter(function (f) { return f !== fn; }); };
+    },
+  };
+
+  window.kettuGenUi = api;
+  applyTheme(currentTheme);
+
+  window.addEventListener('message', function (ev) {
+    var msg = ev.data;
+    if (!msg || msg.channel !== 'kettu-genui-host' || msg.token !== TOKEN) return;
+    if (msg.type === 'theme' && msg.theme) {
+      applyTheme(msg.theme);
+      for (var i = 0; i < themeListeners.length; i++) {
+        try { themeListeners[i](api.theme, msg.theme.vars || {}); } catch (_) {}
+      }
+    } else if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
+      state = Object.assign({}, msg.state);
+      api.state = Object.assign({}, state);
+      if (typeof msg.readOnly === 'boolean') {
+        readOnly = msg.readOnly;
+        api.readOnly = readOnly;
+      }
+      for (var j = 0; j < stateListeners.length; j++) {
+        try { stateListeners[j](api.getState(), readOnly); } catch (_) {}
+      }
+    }
+  });
+
+  function reportHeight() {
+    var body = document.body;
+    if (!body) return;
+    var h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight));
+    if (h > 0) post('resize', { height: h });
+  }
+
+  window.addEventListener('DOMContentLoaded', function () {
+    reportHeight();
+    if (typeof ResizeObserver !== 'undefined' && document.body) {
+      new ResizeObserver(reportHeight).observe(document.body);
+    }
+  });
+  window.addEventListener('load', reportHeight);
+})();
+</script>`
+}
+
+/** Assembles the strictly sandboxed `srcDoc` for a Tier-2 GenUI HTML micro-app. */
+export function buildGenUiSandboxedSrcDoc(
+  html: string,
+  token: string,
+  initialState: GenUiState,
+  readOnly: boolean,
+  theme: GenUiHostTheme,
+): string {
+  const bridge = buildGenUiBridgeScript(token, initialState, readOnly, theme)
+  return injectSandboxedHtmlHead(html, bridge)
+}
+
+/** Wraps an HTML preview option for `request_decision` with the offline sandbox CSP and base styles. */
+export function wrapDecisionSandboxedHtml(html: string): string {
+  const csp =
+    `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}">` +
+    '<style>:root{color-scheme:light}html,body{margin:0;padding:0;background:Canvas;color:CanvasText;font-family:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif;overflow:hidden}*,*::before,*::after{box-sizing:border-box}</style>'
+  return injectSandboxedHtmlHead(html, csp, { fragmentHeadPrefix: '<meta charset="utf-8">' })
+}
+
 /**
  * Wraps an inline Tier-2 GenUI HTML payload (or a Tier-1 summary fallback) as a standalone
  * HTML document suitable for promotion into a versioned Kettu Artifact.
@@ -1864,7 +2026,7 @@ export function buildGenUiStandaloneArtifactHtml(
   state: GenUiState,
   fallbackMarkdown?: string,
 ): string {
-  const safeStateJson = JSON.stringify(state).replaceAll('<', '\\u003c')
+  const safeStateJson = safeInlineJson(state)
   const stateBootstrap =
     `<script>(function(){` +
     `var s=${safeStateJson};` +
@@ -1880,10 +2042,8 @@ export function buildGenUiStandaloneArtifactHtml(
     `})();</script>`
 
   if (html && html.trim() !== '') {
-    if (/<html[\s>]/i.test(html)) {
-      return /<head[\s>]/i.test(html)
-        ? html.replace(/<head([^>]*)>/i, `<head$1>${stateBootstrap}`)
-        : `${stateBootstrap}\n${html}`
+    if (findDocumentHeadTarget(html) !== null) {
+      return injectSandboxedHtmlHead(html, stateBootstrap)
     }
     return `<!doctype html>
 <html lang="en">

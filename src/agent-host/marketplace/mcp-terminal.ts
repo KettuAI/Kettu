@@ -12,6 +12,7 @@ import path from 'node:path'
 import type { AgentId, HarnessId } from '@shared/agents'
 import { MARKET_NAME, serverFor, type MarketServer } from '@shared/marketplace'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
+import { uniqueAtomicTempPath } from '../settings-file'
 import type { McpConfigSource } from '@shared/mcp-discovery'
 import {
   formatMcpTerminalError,
@@ -1337,14 +1338,14 @@ export function bridgeDataArg(
 /** The file the bridge reads in a terminal: only the user may read it. */
 export async function writeConnectFile(dataPath: string, url: string, key: string): Promise<void> {
   const file = path.join(dataPath, CONNECT_FILE)
-  const temp = `${file}.${process.pid}.tmp`
+  const temp = uniqueAtomicTempPath(file)
   await mkdir(dataPath, { recursive: true })
   try {
     await writeFile(temp, `kettu-mcp-bridge 1\nurl=${url}\nkey=${key}\n`, { mode: 0o600 })
     await chmod(temp, 0o600)
     await rename(temp, file)
   } catch (error) {
-    await rm(temp, { force: true })
+    await rm(temp, { force: true }).catch(() => {})
     throw error
   }
 }

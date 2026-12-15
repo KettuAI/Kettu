@@ -1263,6 +1263,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     userDataPath: options.dataPath,
     getDeviceId: () => resolvedDaemonDeviceId,
     getDeviceName: hostName,
+    getHostId: async () => {
+      const pub = running.publicKey()
+      const bytes = pub ? Buffer.from(pub, 'base64') : null
+      return bytes && bytes.length === 32 ? deviceId(bytes) : null
+    },
     getAccountStatus: () =>
       account?.status() ?? { state: 'signed-out', reason: null, failure: null },
     isCloudEnabled: () => settings.get().cloud.enabled,
@@ -1443,7 +1448,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
-      return { cloudEnabled: current.cloud.enabled, source: current.updates.source }
+      return {
+        cloudEnabled: current.cloud.enabled,
+        source: current.updates.source,
+        channel: current.updates.channel,
+      }
     },
     fetch: ((input, init) => updaterFetch(String(input), init ?? {})) as typeof fetch,
     busyWork: (timeoutMs) => collectBusyWork(timeoutMs),

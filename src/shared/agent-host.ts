@@ -62,7 +62,13 @@ import type {
 } from './providers'
 import type { GenUiState } from './genui'
 import type { DecisionAnswerKind } from './decision'
-import type { AgentInboxAnswer, AgentInboxItem, AgentInboxListStatus } from './agent-inbox'
+import type {
+  AgentInboxAnswer,
+  AgentInboxArchiveReportsParams,
+  AgentInboxArchiveReportsResult,
+  AgentInboxItem,
+  AgentInboxListStatus,
+} from './agent-inbox'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -248,11 +254,15 @@ import type {
 import type { ModelRequestRaw, ModelRequestsOverview, ModelRequestsPage } from './model-requests'
 import type {
   MemoryDecision,
+  MemoryBackendId,
+  MemoryBackendStatusResponse,
   MemoryDraft,
   MemoryEntry,
   MemoryImportResult,
   MemoryImportScan,
+  MemoryListResult,
   MemoryOverview,
+  MemoryProvidersConfig,
   MemoryScope,
 } from './memory'
 import type {
@@ -321,6 +331,8 @@ import type {
   ApprovedWorkflow,
   SessionTaskRef,
   WorkflowAddSource,
+  WorkflowPlanParams,
+  WorkflowPlanResult,
   WorkflowSaveParams,
   WorkflowSaveResult,
   WireWorkflowEntry,
@@ -328,11 +340,13 @@ import type {
   WorkflowSettings,
   WorkflowSettingsChange,
   WorkflowSuggestion,
+  StepInputAttachment,
   StepPick,
   TaskStart,
   TaskStepModelPolicy,
   TaskSummary,
   TaskView,
+  TaskWorktreeChoice,
 } from './workflow'
 import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
 import type {
@@ -1778,6 +1792,41 @@ export interface KettuRole {
   origin: CommandOrigin
 }
 
+/** Skill and MCP server names a role declares in its front matter. */
+export interface RoleNeeds {
+  skills: string[]
+  mcp: string[]
+}
+
+/** Full editable/inspectable representation of a role on a host. */
+export interface EditableKettuRole {
+  /** Role reference (`<slug>` or `<qualifier>:<slug>` when duplicated). */
+  ref: string
+  /** File slug (`<slug>` from `<slug>.md` or plugin resource name). */
+  slug: string
+  title: string
+  description: string
+  suggests: RoleSuggests
+  needs: RoleNeeds
+  /** Instructions Markdown body injected into sessions using this role. */
+  body: string
+  origin: CommandOrigin
+  /** Absolute file path on the host. */
+  file: string
+}
+
+/** Input to create or update a user-owned role under `marketplace/roles/<slug>.md`. */
+export interface SaveKettuRoleParams {
+  slug: string
+  /** Previous slug when renaming an existing user role; omitted when creating or saving in place. */
+  previousSlug?: string
+  title: string
+  description?: string
+  suggests?: RoleSuggests
+  needs?: RoleNeeds
+  body: string
+}
+
 /**
  * What only a prepared session carries: New session shows its options and slash commands before
  * the first message.
@@ -1856,8 +1905,10 @@ export interface DiagnosticsBundle {
 export interface RetrySwitchAgentParams {
   agentId: AgentId
   options?: Record<string, string | boolean>
-  /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+  /** Target third-party model provider; null switches explicitly back to official login. */
   provider?: SessionProviderView | null
+  /** Target role reference, null to exit the current role, or undefined to keep it. */
+  role?: string | null
   summarize?: boolean
   language?: string
 }
@@ -2740,8 +2791,14 @@ export interface HostContract {
   'plugins.templates': { params: void; result: { templates: PluginTemplateSummary[] } }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
-  // Kettu's roles that the plugins that are on and the user's own folder hold, for New session.
+  // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
   'roles.list': { params: void; result: { roles: KettuRole[] } }
+  // Full role definitions (including instructions and dependencies) for Settings > Roles.
+  'roles.listEditable': { params: void; result: { roles: EditableKettuRole[]; rolesDir: string } }
+  // Creates or updates a user-authored role Markdown file under marketplace/roles/<slug>.md.
+  'roles.save': { params: SaveKettuRoleParams; result: { role: EditableKettuRole } }
+  // Deletes a user-authored role Markdown file under marketplace/roles/<slug>.md.
+  'roles.delete': { params: { slug: string }; result: void }
   // Workflows: the user's library. See workflow; an older host also sends the ones it shipped with.
   'workflows.list': { params: void; result: WireWorkflowEntry[] }
   'workflows.read': {
@@ -2760,6 +2817,8 @@ export interface HostContract {
   'workflows.add': { params: WorkflowAddSource; result: WireWorkflowEntry }
   // Creates or updates a user-authored workflow YAML from the editor and optionally approves it.
   'workflows.save': { params: WorkflowSaveParams; result: WorkflowSaveResult }
+  // Generates or refines a format: 2 workflow YAML in place for Stage 1 planning.
+  'workflows.plan': { params: WorkflowPlanParams; result: WorkflowPlanResult }
   // Reads a GitHub workflow again; a changed file waits for approval again.
   'workflows.update': {
     params: { workflowId: string }
@@ -2802,6 +2861,8 @@ export interface HostContract {
       // Optional global circuit breaker overrides for `start` (`null` clears workflow default).
       maxRounds?: number | null
       maxDurationMinutes?: number | null
+      // Optional workspace selection for `start`: `false` runs in the project folder, or worktree options.
+      worktree?: TaskWorktreeChoice
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -2822,6 +2883,42 @@ export interface HostContract {
   // The user's outcome on a step the workflow gives them.
   'tasks.answer': {
     params: { taskId: string; roundId: string; outcome: string; note?: string }
+    result: TaskView
+  }
+  // Submits user input (text, choice, attachments) on an `input` step and immediately advances.
+  'tasks.triggerInput': {
+    params: {
+      taskId: string
+      stepId: string
+      roundId?: string
+      text?: string
+      choice?: string
+      outcome?: string
+      attachments?: StepInputAttachment[]
+    }
+    result: TaskView
+  }
+  // Explicitly completes an active `collab` (interactive) step and advances to the next step.
+  'tasks.completeStep': {
+    params: {
+      taskId: string
+      stepId: string
+      roundId?: string
+      outcome?: string
+      note?: string
+    }
+    result: TaskView
+  }
+  // Retriggers any step with new user instructions/attachments, stopping downstream work and re-running.
+  'tasks.retriggerStep': {
+    params: {
+      taskId: string
+      stepId: string
+      text?: string
+      choice?: string
+      outcome?: string
+      attachments?: StepInputAttachment[]
+    }
     result: TaskView
   }
   // Lets a step that waits for the user go on.
@@ -3140,7 +3237,7 @@ export interface HostContract {
     params: { sessionId: string; repositoryPath: string; base?: string }
     result: SessionWorktree
   }
-  // Hands the session to another agent between turns and sends `content` as its first turn;
+  // Hands the session to another agent or role between turns and sends `content` as its first turn;
   // `options` are the values chosen for that agent, `summarize` asks it to summarize first.
   'sessions.switchAgent': {
     params: {
@@ -3148,8 +3245,10 @@ export interface HostContract {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
-      /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+      /** Target third-party model provider; null switches explicitly back to official login. */
       provider?: SessionProviderView | null
+      /** Target role reference, null to exit the current role, or undefined to keep it. */
+      role?: string | null
       summarize?: boolean
       language?: string
     }
@@ -3929,6 +4028,10 @@ export interface HostContract {
     params: { id: string }
     result: { item: AgentInboxItem }
   }
+  'agentInbox.archiveReports': {
+    params: AgentInboxArchiveReportsParams
+    result: AgentInboxArchiveReportsResult
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -4030,7 +4133,17 @@ export interface HostContract {
   // Settings › Memory: the switch, global memory, the projects with their counts, and how many
   // entries the agents' own memories hold that could be imported.
   'memory.overview': { params: void; result: MemoryOverview }
-  'memory.list': { params: { scope: MemoryScope }; result: MemoryEntry[] }
+  'memory.list': {
+    params: { scope: MemoryScope; query?: string; offset?: number; limit?: number }
+    result: MemoryEntry[]
+  }
+  // Paged / semantic memory listing with `hasMore`, `total`, and search `mode` metadata.
+  'memory.query': {
+    params: { scope: MemoryScope; query?: string; offset?: number; limit?: number }
+    result: MemoryListResult
+  }
+  // Reads one entry by scope and ID (builtin or external backend ID); null when absent.
+  'memory.get': { params: { scope: MemoryScope; id: string }; result: MemoryEntry | null }
   // Writes the user's entry: a new one when `id` is null, else that entry changed.
   'memory.save': {
     params: { scope: MemoryScope; id: string | null; draft: MemoryDraft }
@@ -4041,6 +4154,13 @@ export interface HostContract {
   'memory.moveToGlobal': { params: { project: string; id: string }; result: MemoryEntry }
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   'memory.setEnabled': { params: { enabled: boolean }; result: void }
+  // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`).
+  'memory.setProviders': { params: MemoryProvidersConfig; result: MemoryProvidersConfig }
+  // Probes live health, counts, and quota for `'builtin'` or an installed memory backend plugin.
+  'memory.backendStatus': {
+    params: { backendId: MemoryBackendId }
+    result: MemoryBackendStatusResponse
+  }
   // What the agents' own memories hold for projects Kettu knows, not yet imported.
   'memory.importScan': { params: void; result: MemoryImportScan }
   // Copies those sources into their projects' memory; `global` names the entries the user ticked
@@ -4630,10 +4750,14 @@ export const HOST_METHODS = [
   'plugins.templates',
   'commands.list',
   'roles.list',
+  'roles.listEditable',
+  'roles.save',
+  'roles.delete',
   'workflows.list',
   'workflows.read',
   'workflows.add',
   'workflows.save',
+  'workflows.plan',
   'workflows.update',
   'workflows.approve',
   'workflows.remove',
@@ -4650,6 +4774,9 @@ export const HOST_METHODS = [
   'tasks.start',
   'tasks.review',
   'tasks.answer',
+  'tasks.triggerInput',
+  'tasks.completeStep',
+  'tasks.retriggerStep',
   'tasks.retry',
   'tasks.clearAsking',
   'tasks.reopenRound',
@@ -4805,6 +4932,7 @@ export const HOST_METHODS = [
   'agentInbox.later',
   'agentInbox.reopen',
   'agentInbox.archive',
+  'agentInbox.archiveReports',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -4827,10 +4955,14 @@ export const HOST_METHODS = [
   'sessions.undoMemory',
   'memory.overview',
   'memory.list',
+  'memory.query',
+  'memory.get',
   'memory.save',
   'memory.remove',
   'memory.moveToGlobal',
   'memory.setEnabled',
+  'memory.setProviders',
+  'memory.backendStatus',
   'memory.importScan',
   'memory.import',
   'computer.stop',

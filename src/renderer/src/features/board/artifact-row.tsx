@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { ShapesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -11,7 +12,7 @@ import { openArtifactTab } from '@renderer/stores/view'
 import { Ago } from './row-parts'
 
 /** An artifact the session wrote. A click shows it beside the thread, as its card there does. */
-export function ArtifactRow({
+export const ArtifactRow = memo(function ArtifactRow({
   sessionId,
   entryId,
   artifactId,
@@ -52,4 +53,4 @@ export function ArtifactRow({
       </span>
     </button>
   )
-}
+})

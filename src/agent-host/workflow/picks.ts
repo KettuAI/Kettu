@@ -12,7 +12,6 @@ import {
   type BlockedReason,
   type CheckLine,
   type CustomModelTier,
-  type Pace,
   type PickCheck,
   type PoolCandidateDiagnostic,
   type WorkflowStep,
@@ -95,8 +94,6 @@ export interface PickFacts {
   }[]
   task: {
     text: string
-    pace: Pace
-    paceReason: string | null
     /** The starting/main session agent, model and effort inherited when a pick omits them. */
     inherited?: StepPick | null
     /** Locked `(Agent, Model)` candidate pool when Auto is restricted for this task. */
@@ -686,8 +683,6 @@ export function factsFor(
     })),
     task: {
       text: task.text,
-      pace: task.pace,
-      paceReason: task.paceReason,
       ...(shownInherited ? { inherited: shownInherited } : {}),
       ...(pool !== null ? { candidatePool: pool.map((c) => ({ ...c })) } : {}),
     },

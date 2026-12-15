@@ -5,14 +5,17 @@
 // - 端口发现仅返回回环 TCP 监听器的 `{ host, port, process? }`，绝不暴露命令行参数或环境变量。
 
 import { execFile } from 'node:child_process'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { readdir, readFile, readlink } from 'node:fs/promises'
 import net from 'node:net'
 import { promisify } from 'node:util'
+import { classifyHost } from '@shared/network-host'
 import { PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
   DEFAULT_USER_FORWARD_IDLE_MS,
+  isLoopbackForwardHost,
   isLoopbackHost,
   isValidForwardPort,
   MAX_DISCOVERED_PORTS,
@@ -42,6 +45,11 @@ const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
 export type LoopbackConnectFn = (host: string, port: number) => net.Socket
+export interface ForwardLookupAddress {
+  address: string
+  family: 4 | 6
+}
+export type ForwardLookupFn = (hostname: string) => Promise<readonly ForwardLookupAddress[]>
 export type ProbeListeningPortsFn = () => Promise<DiscoveredLoopbackPort[]>
 
 export type OpenDataStreamFn = (
@@ -66,6 +74,8 @@ export interface UserForwardsServiceOptions {
   connectTimeoutMs?: number
   /** 可注入的 TCP 回环连接工厂（便于测试）。 */
   connect?: LoopbackConnectFn
+  /** Optional DNS lookup override for hostname targets (primarily for deterministic tests). */
+  lookup?: ForwardLookupFn
   /** 可注入的只读回环监听端口探测器（便于跨平台确定性单测）。 */
   probeListeningPorts?: ProbeListeningPortsFn
   /** 活跃转发隧道集合发生变化时的回调（用于向设置页推送实时活跃列表）。 */
@@ -81,17 +91,25 @@ interface ActiveTunnel {
   readonly port: number
   readonly via: 'direct' | 'relay'
   readonly openedAt: number
+  resolvedAddress: string | null
   close(reason?: string): void
 }
 
-const defaultLoopbackConnect: LoopbackConnectFn = (host, port) => {
-  const ipVersion = net.isIP(host)
-  return net.connect({
-    host,
-    port,
-    ...(ipVersion === 6 ? { family: 6 } : ipVersion === 4 ? { family: 4 } : {}),
-    allowHalfOpen: true,
-  })
+class ForwardPolicyError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ForwardPolicyError'
+  }
+}
+
+const defaultForwardLookup: ForwardLookupFn = async (hostname) => {
+  const entries = await dnsLookup(hostname, { all: true, verbatim: true })
+  return entries
+    .filter(
+      (entry): entry is { address: string; family: 4 | 6 } =>
+        entry.family === 4 || entry.family === 6,
+    )
+    .map((entry) => ({ address: entry.address, family: entry.family }))
 }
 
 /** 检测当前宿主机的字节序（Linux `/proc/net/tcp*` 以宿主字节序编码 32 位地址字）。 */
@@ -410,7 +428,9 @@ export class UserForwardsService {
   private readonly maxPerDevice: number
   private readonly idleTimeoutMs: number
   private readonly connectTimeoutMs: number
-  private readonly connect: LoopbackConnectFn
+  private readonly customConnect?: LoopbackConnectFn
+  private readonly customLookup?: ForwardLookupFn
+  private readonly lookup: ForwardLookupFn
   private readonly probeListeningPorts: ProbeListeningPortsFn
   private nextTunnelId = 1
   private closed = false
@@ -419,7 +439,9 @@ export class UserForwardsService {
     this.maxPerDevice = options.maxPerDevice ?? MAX_USER_FORWARDS_PER_DEVICE
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_USER_FORWARD_IDLE_MS
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
-    this.connect = options.connect ?? defaultLoopbackConnect
+    this.customConnect = options.connect
+    this.customLookup = options.lookup
+    this.lookup = options.lookup ?? defaultForwardLookup
     this.probeListeningPorts = options.probeListeningPorts ?? discoverLoopbackListeningPorts
   }
 
@@ -507,7 +529,7 @@ export class UserForwardsService {
     let dropped = false
     for (const [deviceId, set] of [...this.tunnelsByDevice.entries()]) {
       for (const tunnel of [...set]) {
-        if (!isLoopbackHost(tunnel.host)) {
+        if (!isLoopbackForwardHost(tunnel.resolvedAddress ?? tunnel.host)) {
           tunnel.close(reason)
           set.delete(tunnel)
           dropped = true
@@ -523,6 +545,144 @@ export class UserForwardsService {
     if (this.closed || !this.options.allowUserForwards()) return []
     const raw = await this.probeListeningPorts()
     return sanitizeAndFilterPorts(raw, this.options.isBlockedPort)
+  }
+
+  private validateResolvedAddress(
+    address: string,
+    port: number,
+    allowLan: boolean,
+  ):
+    | { ok: true; kind: 'loopback' | 'private-lan'; canonicalIp: string; family: 4 | 6 }
+    | { ok: false; message: string } {
+    const classified = classifyHost(address)
+    if (classified.canonicalIp === null || classified.family === null) {
+      return { ok: false, message: 'Target address is not a valid IP address' }
+    }
+    if (classified.nonStandardIpv4Embedding) {
+      return {
+        ok: false,
+        message: 'Target address is outside allowed loopback and private LAN (RFC1918/ULA) ranges',
+      }
+    }
+    if (classified.kind === 'loopback') {
+      if (this.options.isBlockedPort?.(port)) {
+        return { ok: false, message: `Target loopback port ${port} is blocked on this host` }
+      }
+      return {
+        ok: true,
+        kind: 'loopback',
+        canonicalIp: classified.canonicalIp,
+        family: classified.family,
+      }
+    }
+    if (classified.kind === 'private-lan') {
+      if (!allowLan) {
+        return { ok: false, message: 'LAN port forwarding is disabled on this host' }
+      }
+      return {
+        ok: true,
+        kind: 'private-lan',
+        canonicalIp: classified.canonicalIp,
+        family: classified.family,
+      }
+    }
+    return {
+      ok: false,
+      message: 'Target address is outside allowed loopback and private LAN (RFC1918/ULA) ranges',
+    }
+  }
+
+  private filterResolvedAddresses(
+    entries: readonly ForwardLookupAddress[],
+    port: number,
+  ):
+    | { ok: true; addresses: ForwardLookupAddress[] }
+    | { ok: false; code: 'forbidden' | 'unavailable'; message: string } {
+    if (entries.length === 0) {
+      return { ok: false, code: 'unavailable', message: 'Host resolved to no addresses' }
+    }
+    const allowLanNow = this.options.allowLanForwards?.() === true
+    const accepted: ForwardLookupAddress[] = []
+    let firstRejection: string | null = null
+    for (const entry of entries) {
+      const verdict = this.validateResolvedAddress(entry.address, port, allowLanNow)
+      if (!verdict.ok) {
+        // Reject immediately if any resolved record hits a blocked loopback port.
+        if (classifyHost(entry.address).kind === 'loopback' && this.options.isBlockedPort?.(port)) {
+          return { ok: false, code: 'forbidden', message: verdict.message }
+        }
+        firstRejection ??= verdict.message
+        continue
+      }
+      accepted.push({ address: verdict.canonicalIp, family: verdict.family })
+    }
+    if (accepted.length === 0) {
+      return {
+        ok: false,
+        code: 'forbidden',
+        message:
+          firstRejection ??
+          'Target address is outside allowed loopback and private LAN (RFC1918/ULA) ranges',
+      }
+    }
+    return { ok: true, addresses: accepted }
+  }
+
+  private connectWithPolicy(host: string, port: number): net.Socket {
+    const ipVersion = net.isIP(host)
+    if (ipVersion === 4 || ipVersion === 6) {
+      return net.connect({
+        host,
+        port,
+        family: ipVersion,
+        allowHalfOpen: true,
+      })
+    }
+    let socket: net.Socket | null = null
+    const lookup: net.LookupFunction = (hostname, lookupOptions, callback) => {
+      void this.lookup(hostname).then(
+        (entries) => {
+          if (socket?.destroyed) return
+          const filtered = this.filterResolvedAddresses(entries, port)
+          if (!filtered.ok) {
+            if (filtered.code === 'forbidden') {
+              callback(new ForwardPolicyError(filtered.message), '', 4)
+            } else {
+              const err = new Error(filtered.message) as NodeJS.ErrnoException
+              err.code = 'ENOTFOUND'
+              callback(err, '', 4)
+            }
+            return
+          }
+          if (lookupOptions.all) {
+            ;(
+              callback as unknown as (
+                err: NodeJS.ErrnoException | null,
+                addresses: ForwardLookupAddress[],
+              ) => void
+            )(null, filtered.addresses)
+          } else {
+            const first = filtered.addresses[0]!
+            callback(null, first.address, first.family)
+          }
+        },
+        (error: unknown) => {
+          if (socket?.destroyed) return
+          const err =
+            error instanceof Error
+              ? (error as NodeJS.ErrnoException)
+              : (new Error(String(error)) as NodeJS.ErrnoException)
+          callback(err, '', 4)
+        },
+      )
+    }
+    socket = net.connect({
+      host,
+      port,
+      allowHalfOpen: true,
+      lookup,
+    })
+    return socket
   }
 
   private async handleForward(request: IncomingLaneRequest): Promise<void> {
@@ -542,7 +702,8 @@ export class UserForwardsService {
     }
 
     const { host, port } = parsed.target
-    if (isLoopbackHost(host) && this.options.isBlockedPort?.(port)) {
+    const hostClass = classifyHost(host)
+    if (hostClass.kind === 'loopback' && this.options.isBlockedPort?.(port)) {
       request.reject({
         code: 'forbidden',
         message: `Target loopback port ${port} is blocked on this host`,
@@ -563,6 +724,7 @@ export class UserForwardsService {
     // 在异步建连前先占用设备并发槽位，彻底杜绝并发竞态突破 64 上限
     let socket: net.Socket | null = null
     let closeImpl: ((reason?: string) => void) | null = null
+    let closedBeforeConnect = false
     const tunnel: ActiveTunnel = {
       id: `fwd-${this.nextTunnelId++}`,
       deviceId,
@@ -571,9 +733,13 @@ export class UserForwardsService {
       port,
       via: request.via,
       openedAt: Date.now(),
+      resolvedAddress: hostClass.canonicalIp,
       close: (reason) => {
         if (closeImpl) closeImpl(reason)
-        else socket?.destroy()
+        else {
+          closedBeforeConnect = true
+          socket?.destroy()
+        }
       },
     }
     if (!deviceSet) {
@@ -592,11 +758,37 @@ export class UserForwardsService {
     }
 
     try {
-      socket = this.connect(host, port)
+      if (this.customConnect) {
+        let connectHost = host
+        if (this.customLookup && net.isIP(host) === 0) {
+          const entries = await this.lookup(host)
+          const filtered = this.filterResolvedAddresses(entries, port)
+          if (!filtered.ok) {
+            if (filtered.code === 'forbidden') throw new ForwardPolicyError(filtered.message)
+            const err = new Error(filtered.message) as NodeJS.ErrnoException
+            err.code = 'ENOTFOUND'
+            throw err
+          }
+          connectHost = filtered.addresses[0]!.address
+        }
+        if (closedBeforeConnect || this.closed) {
+          throw new ForwardPolicyError('Forward tunnel closed before connecting')
+        }
+        socket = this.customConnect(connectHost, port)
+      } else {
+        socket = this.connectWithPolicy(host, port)
+      }
       await waitSocketConnect(socket, this.connectTimeoutMs)
     } catch (error) {
-      socket?.destroy()
+      if (socket) {
+        socket.on('error', () => {})
+        socket.destroy()
+      }
       releaseSlot()
+      if (error instanceof ForwardPolicyError) {
+        request.reject({ code: 'forbidden', message: error.message })
+        return
+      }
       const err = error as NodeJS.ErrnoException
       const detail =
         err.code === 'ECONNREFUSED'
@@ -608,20 +800,41 @@ export class UserForwardsService {
       return
     }
 
-    if (this.closed || !this.options.allowUserForwards()) {
-      socket.destroy()
+    const rejectConnected = (code: 'forbidden' | 'unavailable', message: string): void => {
+      socket!.on('error', () => {})
+      socket!.destroy()
       releaseSlot()
-      request.reject({
-        code: 'forbidden',
-        message: 'Loopback port forwarding is disabled on this host',
-      })
+      request.reject({ code, message })
+    }
+
+    if (this.closed || closedBeforeConnect || !this.options.allowUserForwards()) {
+      rejectConnected('forbidden', 'Loopback port forwarding is disabled on this host')
       return
     }
+
+    // Re-validate the connected peer IP before accepting the stream so alias and DNS-rebinding
+    // attacks are blocked with zero application bytes transferred.
+    const remoteAddress = socket.remoteAddress
+    if (typeof remoteAddress !== 'string' || remoteAddress.length === 0) {
+      rejectConnected('forbidden', 'Connected target has no verifiable remote address')
+      return
+    }
+    const postConnectVerdict = this.validateResolvedAddress(
+      remoteAddress,
+      port,
+      this.options.allowLanForwards?.() === true,
+    )
+    if (!postConnectVerdict.ok) {
+      rejectConnected('forbidden', postConnectVerdict.message)
+      return
+    }
+    tunnel.resolvedAddress = postConnectVerdict.canonicalIp
 
     let stream: MuxStream
     try {
       stream = request.accept()
     } catch {
+      socket.on('error', () => {})
       socket.destroy()
       releaseSlot()
       return

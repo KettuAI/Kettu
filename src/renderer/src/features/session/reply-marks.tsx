@@ -21,11 +21,46 @@ const QUOTE_REVEAL = 'reply-quote-reveal'
 const QUOTE_REVEAL_MS = 1500
 
 const marked = new Map<string, { all: Range[]; hover: Range[] }>()
+let paintedAll: Range[] = []
+let paintedHover: Range[] = []
+
+function sameRange(a: Range, b: Range): boolean {
+  return (
+    a.startContainer === b.startContainer &&
+    a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer &&
+    a.endOffset === b.endOffset
+  )
+}
+
+function sameRanges(a: readonly Range[], b: readonly Range[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!sameRange(a[i]!, b[i]!)) return false
+  }
+  return true
+}
 
 function paint(): void {
-  const all = [...marked.values()]
-  CSS.highlights.set(MARK, new Highlight(...all.flatMap((m) => m.all)))
-  CSS.highlights.set(MARK_HOVER, new Highlight(...all.flatMap((m) => m.hover)))
+  if (typeof CSS === 'undefined' || !('highlights' in CSS) || typeof Highlight !== 'function') {
+    return
+  }
+  const nextAll: Range[] = []
+  const nextHover: Range[] = []
+  for (const entry of marked.values()) {
+    for (const r of entry.all) nextAll.push(r)
+    for (const r of entry.hover) nextHover.push(r)
+  }
+  if (!sameRanges(paintedAll, nextAll)) {
+    paintedAll = nextAll
+    if (nextAll.length === 0) CSS.highlights.delete(MARK)
+    else CSS.highlights.set(MARK, new Highlight(...nextAll))
+  }
+  if (!sameRanges(paintedHover, nextHover)) {
+    paintedHover = nextHover
+    if (nextHover.length === 0) CSS.highlights.delete(MARK_HOVER)
+    else CSS.highlights.set(MARK_HOVER, new Highlight(...nextHover))
+  }
 }
 
 function messageOf(column: HTMLElement, entryId: string): HTMLElement | null {
@@ -67,8 +102,10 @@ export function ReplyMarks({
   const key = useId()
   const paneId = usePane()?.paneId ?? null
   const comments = useReplyComments(sessionId)
-  const hovered = useReplyCommentsStore((s) => s.hovered)
+  const hasComments = comments.length > 0
+  const hovered = useReplyCommentsStore((s) => (hasComments ? s.hovered : null))
   const [badges, setBadges] = useState<Badge[]>([])
+  if (!hasComments && badges.length > 0) setBadges([])
   const [layer, setLayer] = useState<HTMLDivElement | null>(null)
   const revealTimer = useRef<number | undefined>(undefined)
   const { jumpTo } = useJumpToMessage(sessionId, viewport, content, jumps)
@@ -84,6 +121,10 @@ export function ReplyMarks({
   )
 
   useEffect(() => {
+    if (comments.length === 0) {
+      if (marked.delete(key)) paint()
+      return
+    }
     const column = layer?.parentElement
     if (!layer || !column) return
     let frame = 0
@@ -109,8 +150,15 @@ export function ReplyMarks({
           left: Math.round(last.right - origin.left),
         })
       })
-      marked.set(key, { all, hover })
-      paint()
+      const prev = marked.get(key)
+      if (!prev || !sameRanges(prev.all, all) || !sameRanges(prev.hover, hover)) {
+        if (all.length === 0 && hover.length === 0) {
+          if (marked.delete(key)) paint()
+        } else {
+          marked.set(key, { all, hover })
+          paint()
+        }
+      }
       setBadges((current) => (sameBadges(current, next) ? current : next))
     }
     const schedule = (): void => {
@@ -133,8 +181,7 @@ export function ReplyMarks({
       resizeDefer.dispose()
       mutations.disconnect()
       sizes.disconnect()
-      marked.delete(key)
-      paint()
+      if (marked.delete(key)) paint()
     }
   }, [comments, hovered, key, layer])
 

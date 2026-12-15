@@ -1617,13 +1617,17 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const bot = normalizeBotView(scopeBotView(hostId, rawBot))
     if (!learnBotHost(bot.id, hostId)) return
     set((state) => {
+      const existing = state.byId[bot.id]
+      const sameBot = existing !== undefined && sameBotValue(existing, bot)
+      const sameHome = state.homes[bot.id] === hostId
       const clearPending = bot.mainSessionId !== null && bot.id in state.pendingMain
+      const pruned = pruneBotEmptyStarts(state.emptyStart, bot)
+      if (sameBot && sameHome && !clearPending && !pruned.changed) return state
       const pendingMain = clearPending ? { ...state.pendingMain } : state.pendingMain
       if (clearPending) delete pendingMain[bot.id]
-      const pruned = pruneBotEmptyStarts(state.emptyStart, bot)
       return {
-        byId: { ...state.byId, [bot.id]: bot },
-        homes: state.homes[bot.id] === hostId ? state.homes : { ...state.homes, [bot.id]: hostId },
+        ...(sameBot ? {} : { byId: { ...state.byId, [bot.id]: bot } }),
+        ...(sameHome ? {} : { homes: { ...state.homes, [bot.id]: hostId } }),
         ...(clearPending ? { pendingMain } : {}),
         ...(pruned.changed ? { emptyStart: pruned.emptyStart } : {}),
       }
@@ -1751,14 +1755,63 @@ export function botByHandle(
   return matches[0] ?? null
 }
 
+function sameBotValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!sameBotValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  let countA = 0
+  for (const key in recA) {
+    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
+    countA++
+    if (!sameBotValue(recA[key], recB[key])) return false
+  }
+  let countB = 0
+  for (const key in recB) {
+    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
+    countB++
+  }
+  return countA === countB
+}
+
+const EMPTY_BOT_REQUESTS: BotRequest[] = []
+const requestsByBotCache = new WeakMap<Record<string, BotRequest>, Map<string, BotRequest[]>>()
+
+function groupedRequestsByBot(requestsById: Record<string, BotRequest>): Map<string, BotRequest[]> {
+  let grouped = requestsByBotCache.get(requestsById)
+  if (grouped) return grouped
+  grouped = new Map<string, BotRequest[]>()
+  for (const key in requestsById) {
+    const req = requestsById[key]
+    if (!req) continue
+    let list = grouped.get(req.botId)
+    if (!list) {
+      list = []
+      grouped.set(req.botId, list)
+    }
+    list.push(req)
+  }
+  for (const list of grouped.values()) {
+    if (list.length > 1) list.sort((a, b) => b.createdAt - a.createdAt)
+  }
+  requestsByBotCache.set(requestsById, grouped)
+  return grouped
+}
+
 /** Lists requests belonging to one Bot, newest first. */
 export function requestsOfBot(
   requestsById: Record<string, BotRequest>,
   botId: string,
 ): BotRequest[] {
-  return Object.values(requestsById)
-    .filter((req) => req.botId === botId)
-    .sort((a, b) => b.createdAt - a.createdAt)
+  return groupedRequestsByBot(requestsById).get(botId) ?? EMPTY_BOT_REQUESTS
 }
 
 /** Whether a given Bot accepts traffic from an installed plugin Bot channel. */

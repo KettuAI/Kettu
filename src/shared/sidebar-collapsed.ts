@@ -395,56 +395,73 @@ export function collectVisibleSidebarOrder<
   const getNoProjectGroup = sources.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = sources.keys?.hostGroup ?? hostGroupKey
 
-  const flatten = (rows: readonly TRow[], open = true): string[] =>
-    rows.flatMap((row) =>
-      row.kind === 'session'
-        ? flattenSessionTree([row.node], open ? expanded : () => false)
-        : [
-            row.id,
-            ...(open && sources.isTaskExpanded(row as Extract<TRow, { kind: 'task' }>)
-              ? [
-                  ...(row.origin ? [row.origin.summary.id] : []),
-                  ...buildWorkflowStepRows(row.task).map((step) => step.id),
-                ]
-              : []),
-          ],
-    )
-
-  const projectRows = (project: TProject): string[] =>
-    view.collapsedProjects[project.path] ? [] : flatten(sources.projectRows(project))
-
-  const noProjectRows = (hostId: string | null): string[] =>
-    view.collapsedProjects[getNoProjectGroup(hostId)] ? [] : flatten(sources.noProjectRows(hostId))
-
-  const folderRows = (folder: VisibleOrderPinnedFolder<TProject>): string[] =>
-    folder.project ? projectRows(folder.project) : noProjectRows(folder.hostId)
-
-  const hostPins = (hostId: string | null): string[] => [
-    ...sources
-      .pinnedFolders()
-      .filter((folder) => folder.hostId === hostId)
-      .flatMap(folderRows),
-    ...flatten(sources.pinnedRows(hostId)),
-  ]
-
-  const order = [
-    ...(view.hosts ? flatten(sources.needsYouRows(), false) : []),
-    ...(pinsUnderHost || view.collapsedProjects[pinnedGroup]
-      ? []
-      : [...sources.pinnedFolders().flatMap(folderRows), ...flatten(sources.pinnedRows())]),
-    ...hosts.flatMap((hostId) => {
-      if (hasHostHeadings && view.collapsedProjects[getHostGroup(hostId)]) return []
-      return [
-        ...(pinsUnderHost ? hostPins(hostId) : []),
-        ...sources.hostEntries(hostId).flatMap((entry) => {
-          if (entry.kind === 'no-project') return noProjectRows(hostId)
-          if (entry.kind === 'project') return projectRows(entry.project)
-          return view.collapsedProjects[entry.key] ? [] : entry.projects.flatMap(projectRows)
-        }),
-      ]
-    }),
-  ]
-
   // A row Needs you lists is listed in its project as well; keyboard navigation visits it once.
-  return [...new Set(order)]
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (id: string) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    out.push(id)
+  }
+
+  const pushTree = (node: TNode, open: boolean) => {
+    push(node.summary.id)
+    if (open && node.children.length > 0 && expanded(node.summary.id)) {
+      for (const child of node.children) pushTree(child as TNode, true)
+    }
+  }
+
+  const pushRows = (rows: readonly TRow[], open = true) => {
+    for (const row of rows) {
+      if (row.kind === 'session') {
+        pushTree(row.node, open)
+      } else {
+        push(row.id)
+        if (open && sources.isTaskExpanded(row as Extract<TRow, { kind: 'task' }>)) {
+          if (row.origin) push(row.origin.summary.id)
+          for (const step of buildWorkflowStepRows(row.task)) push(step.id)
+        }
+      }
+    }
+  }
+
+  const pushProjectRows = (project: TProject) => {
+    if (!view.collapsedProjects[project.path]) pushRows(sources.projectRows(project))
+  }
+
+  const pushNoProjectRows = (hostId: string | null) => {
+    if (!view.collapsedProjects[getNoProjectGroup(hostId)]) pushRows(sources.noProjectRows(hostId))
+  }
+
+  const pushFolderRows = (folder: VisibleOrderPinnedFolder<TProject>) => {
+    if (folder.project) pushProjectRows(folder.project)
+    else pushNoProjectRows(folder.hostId)
+  }
+
+  if (view.hosts) pushRows(sources.needsYouRows(), false)
+
+  if (!pinsUnderHost && !view.collapsedProjects[pinnedGroup]) {
+    for (const folder of sources.pinnedFolders()) pushFolderRows(folder)
+    pushRows(sources.pinnedRows())
+  }
+
+  const cachedPinnedFolders = pinsUnderHost ? sources.pinnedFolders() : null
+  for (const hostId of hosts) {
+    if (hasHostHeadings && view.collapsedProjects[getHostGroup(hostId)]) continue
+    if (pinsUnderHost && cachedPinnedFolders) {
+      for (const folder of cachedPinnedFolders) {
+        if (folder.hostId === hostId) pushFolderRows(folder)
+      }
+      pushRows(sources.pinnedRows(hostId))
+    }
+    for (const entry of sources.hostEntries(hostId)) {
+      if (entry.kind === 'no-project') pushNoProjectRows(hostId)
+      else if (entry.kind === 'project') pushProjectRows(entry.project)
+      else if (!view.collapsedProjects[entry.key]) {
+        for (const project of entry.projects) pushProjectRows(project)
+      }
+    }
+  }
+
+  return out
 }

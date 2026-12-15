@@ -7,7 +7,7 @@ import type { HostLink, LinkState } from '@shared/remote/link'
 import { decodeRelayBytes, encodeRelayBytes, importRelayKey } from '@shared/remote/relay'
 import { REGIONS_CHANNEL_FEATURE, REGION_KEYS } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
-import type { HostedAccount } from './account'
+import { HostedAccount, type AccountEnv } from './account'
 import { HostedRelay, RELAY_PREFERENCE_STORAGE_KEY } from './relay-regions'
 
 const MAIN = vectors.regions.main
@@ -88,6 +88,7 @@ function mockNetwork(
     pingDelays?: Record<string, number>
     features?: string[]
     relayToken?: string
+    relayTokenGroups?: unknown
     signedRegions?: unknown
   } = {},
 ) {
@@ -126,6 +127,9 @@ function mockNetwork(
         JSON.stringify({
           token: options.relayToken ?? 'relay-token',
           expiresAt: Date.now() + 3_600_000,
+          ...(options.relayTokenGroups !== undefined
+            ? { relayGroups: options.relayTokenGroups }
+            : {}),
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )
@@ -409,5 +413,141 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       { url: HK },
       { url: MAIN },
     ])
+  })
+
+  it('propagates relayGroups from /api/v1/relay/token response and kr1 g claim back to HostedAccount', async () => {
+    const kr1ProPayload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({ k: 'k1', a: 'acct_1', g: ['official', 'community'] }),
+      ),
+    )
+    const kr1ProToken = `kr1.${kr1ProPayload}.sig`
+
+    let storedRecord: unknown = {
+      refreshToken: 'r1',
+      profile: { id: 'acct_1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: 'active',
+      plan: null,
+      usage: null,
+    }
+    const env: AccountEnv = {
+      api: {
+        exchangeCode: vi.fn(),
+        refresh: vi.fn(async () => ({
+          accessToken: 'access-1',
+          refreshToken: 'r2',
+          accessExpiresAt: Date.now() + 3_600_000,
+        })),
+        revoke: vi.fn(async () => {}),
+        me: vi.fn(),
+      },
+      record: {
+        get: async () => storedRecord,
+        put: async (value) => {
+          storedRecord = structuredClone(value)
+        },
+        remove: async () => {
+          storedRecord = undefined
+        },
+      },
+      session: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      lock: (work) => work(),
+      page: {
+        origin: 'https://app.kettu.sh',
+        pathname: '/',
+        href: 'https://app.kettu.sh/',
+        assign: () => {},
+      },
+      broadcast: () => {},
+      changed: () => {},
+    }
+    const account = new HostedAccount({
+      accountUrl: 'https://account.test',
+      client: { name: 'Safari', os: 'iPhone', version: '1.0.0' },
+      locale: () => 'en',
+      env,
+    })
+    await account.load()
+    const before = account.status()
+    expect(before.state === 'signed-in' ? before.relayGroups : null).toBeUndefined()
+
+    const emitted: ReturnType<HostedAccount['status']>[] = []
+    account.onChanged((status) => emitted.push(status))
+
+    mockNetwork({ relayToken: kr1ProToken, relayTokenGroups: [] })
+    const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe(kr1ProToken)
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+    expect(emitted.at(-1)).toMatchObject({
+      state: 'signed-in',
+      relayGroups: ['official', 'community'],
+    })
+
+    // Also propagates explicit response body relayGroups for non-kr1 tokens.
+    const updateRelayGroups = vi.fn(async () => {})
+    const freeAccount = {
+      accountId: 'acct_free',
+      accessToken: async () => 'access-free',
+      updateRelayGroups,
+    } as unknown as HostedAccount
+    mockNetwork({ relayToken: 'opaque-token', relayTokenGroups: ['community'] })
+    const freeRelay = new HostedRelay(
+      freeAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await freeRelay.token()).toBe('opaque-token')
+    expect(updateRelayGroups).toHaveBeenCalledWith(['community'])
+
+    // Discards token and skips propagation if account signed out while relayToken() was in flight.
+    let activeAccountId: string | null = 'acct_race'
+    const racedUpdate = vi.fn(async () => {})
+    const racedAccount = {
+      get accountId() {
+        return activeAccountId
+      },
+      accessToken: async () => 'access-race',
+      updateRelayGroups: racedUpdate,
+    } as unknown as HostedAccount
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const { pathname } = new URL(String(input))
+      if (pathname === '/v1') {
+        return new Response(
+          JSON.stringify({
+            relay: 'kettu',
+            protocol: 1,
+            regions: [],
+            features: ['regions', 'relay-tokens'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (pathname === '/api/v1/relay/token') {
+        activeAccountId = null
+        return new Response(
+          JSON.stringify({
+            token: kr1ProToken,
+            expiresAt: Date.now() + 3_600_000,
+            relayGroups: ['official', 'community'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+    const racedRelay = new HostedRelay(
+      racedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await racedRelay.token()).toBeNull()
+    expect(racedUpdate).not.toHaveBeenCalled()
   })
 })

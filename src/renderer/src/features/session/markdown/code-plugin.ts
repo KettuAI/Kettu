@@ -25,6 +25,7 @@ import {
   createTokenizer,
   plainResult,
   shouldOffloadToWorker,
+  SYNC_HIGHLIGHT_BUDGET_MS,
   themeName,
   tooLargeForHighlight,
   type CodeHighlightJob,
@@ -34,6 +35,10 @@ import CodeHighlightWorker from './code-highlight-worker?worker'
 
 const CHARS_PER_COST = 64
 const MAX_STREAM_PREFIXES = 8
+const DESKTOP_MAX_CACHE_ENTRIES = 600
+const DESKTOP_MAX_CACHE_COST = 180_000
+const WEB_MAX_CACHE_ENTRIES = 300
+const WEB_MAX_CACHE_COST = 72_000
 const BUILTIN_PLAIN_LANGS = new Set(['text', 'plaintext', 'txt', 'ansi'])
 
 const isWebClient = (): boolean =>
@@ -102,6 +107,10 @@ const tokenCache = new Map<string, CacheEntry>()
 let totalCost = 0
 const streamPrefixes: StreamPrefix[] = []
 
+// Per-task synchronous highlight budget reset at the end of the current JS turn.
+let syncBudgetUsedMs = 0
+let syncBudgetResetScheduled = false
+
 // Web Worker 懒加载单例、已发送资源集合与在途任务去重表。
 let workerInstance: Worker | null = null
 let workerDisabled = false
@@ -112,8 +121,40 @@ const workerJobsById = new Map<number, WorkerPendingJob>()
 const workerJobsByKey = new Map<string, WorkerPendingJob>()
 let workerFactoryOverride: (() => Worker) | null = null
 
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
+function resetSyncBudget(): void {
+  syncBudgetUsedMs = 0
+  syncBudgetResetScheduled = false
+}
+
+function scheduleSyncBudgetReset(): void {
+  if (syncBudgetResetScheduled) return
+  syncBudgetResetScheduled = true
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(resetSyncBudget)
+  } else {
+    void Promise.resolve().then(resetSyncBudget)
+  }
+}
+
+function consumeSyncBudget(elapsedMs: number): void {
+  if (elapsedMs > 0) syncBudgetUsedMs += elapsedMs
+  scheduleSyncBudgetReset()
+}
+
+function isSyncBudgetExhausted(): boolean {
+  return syncBudgetUsedMs >= SYNC_HIGHLIGHT_BUDGET_MS
+}
+
 function cacheLimits(): { maxEntries: number; maxCost: number } {
-  return isWebClient() ? { maxEntries: 120, maxCost: 24_000 } : { maxEntries: 240, maxCost: 60_000 }
+  return isWebClient()
+    ? { maxEntries: WEB_MAX_CACHE_ENTRIES, maxCost: WEB_MAX_CACHE_COST }
+    : { maxEntries: DESKTOP_MAX_CACHE_ENTRIES, maxCost: DESKTOP_MAX_CACHE_COST }
 }
 
 function getCached(key: string): HighlightResult | undefined {
@@ -334,7 +375,9 @@ function highlightOnMainAsync(
   themes: readonly [ThemeInput, ThemeInput],
   isIncomplete: boolean,
   callbacks: Iterable<(result: HighlightResult) => void>,
+  allowWorkerOffload = false,
 ): void {
+  const callbackList = Array.isArray(callbacks) ? callbacks : [...callbacks]
   void getSharedHighlighter()
     .then(async (highlighter) => {
       await Promise.all([
@@ -344,10 +387,22 @@ function highlightOnMainAsync(
       ])
       let result = getCached(key)
       if (!result) {
+        if (
+          allowWorkerOffload &&
+          !isIncomplete &&
+          callbackList.length > 0 &&
+          isSyncBudgetExhausted() &&
+          !hasMatchingStreamPrefix(lang, light, dark, code) &&
+          offloadCallbacksToWorker(key, code, lang, light, dark, themes, callbackList)
+        ) {
+          return
+        }
+        const startedAt = nowMs()
         result = highlightWith(highlighter, code, lang, light, dark, isIncomplete)
+        consumeSyncBudget(nowMs() - startedAt)
         if (!isIncomplete) setCached(key, code, result)
       }
-      for (const cb of callbacks) cb(result)
+      for (const cb of callbackList) cb(result)
     })
     .catch((error: unknown) => {
       console.error('[CodePlugin] Failed to highlight code:', error)
@@ -447,6 +502,13 @@ function dispatchWorkerJob(worker: Worker, job: WorkerPendingJob): void {
 
   const sendNow = (langRegs?: LanguageRegistration[], themeRegs?: ThemeRegistrationAny[]) => {
     if (workerInstance !== worker || !workerJobsByKey.has(job.key)) return
+    // Skip grammars and themes already posted by an earlier job in the same burst.
+    const pendingLangRegs =
+      langRegs && langRegs.length > 0 && !workerSentLangs.has(job.lang) ? langRegs : undefined
+    const pendingThemeRegs = themeRegs?.filter((reg) => {
+      const name = typeof reg === 'object' && reg !== null && 'name' in reg ? reg.name : undefined
+      return typeof name !== 'string' || !workerSentThemes.has(name)
+    })
     const id = nextWorkerJobId++
     job.id = id
     workerJobsById.set(id, job)
@@ -456,34 +518,23 @@ function dispatchWorkerJob(worker: Worker, job: WorkerPendingJob): void {
       lang: job.lang,
       light: job.light,
       dark: job.dark,
-      ...(langRegs && langRegs.length > 0 ? { langRegs } : {}),
-      ...(themeRegs && themeRegs.length > 0 ? { themeRegs } : {}),
+      ...(pendingLangRegs ? { langRegs: pendingLangRegs } : {}),
+      ...(pendingThemeRegs && pendingThemeRegs.length > 0 ? { themeRegs: pendingThemeRegs } : {}),
     }
     try {
       worker.postMessage(payload)
-      if (langRegs && langRegs.length > 0) workerSentLangs.add(job.lang)
-      if (themeRegs && themeRegs.length > 0) {
-        for (const reg of themeRegs) {
+      if (pendingLangRegs) workerSentLangs.add(job.lang)
+      if (pendingThemeRegs && pendingThemeRegs.length > 0) {
+        for (const reg of pendingThemeRegs) {
           const name =
             typeof reg === 'object' && reg !== null && 'name' in reg ? reg.name : undefined
           if (typeof name === 'string') workerSentThemes.add(name)
         }
       }
     } catch {
-      workerJobsById.delete(id)
-      workerJobsByKey.delete(job.key)
       workerDisabled = true
       disposeWorker()
-      highlightOnMainAsync(
-        job.key,
-        job.code,
-        job.lang,
-        job.light,
-        job.dark,
-        job.themes,
-        false,
-        job.callbacks,
-      )
+      failAllWorkerJobs()
     }
   }
 
@@ -517,20 +568,20 @@ function dispatchWorkerJob(worker: Worker, job: WorkerPendingJob): void {
     })
 }
 
-function offloadToWorker(
+function offloadCallbacksToWorker(
   key: string,
   code: string,
   lang: string,
   light: string,
   dark: string,
   themes: readonly [ThemeInput, ThemeInput],
-  callback: (result: HighlightResult) => void,
+  callbacks: Iterable<(result: HighlightResult) => void>,
 ): boolean {
   const worker = getWorker()
   if (!worker) return false
   const existing = workerJobsByKey.get(key)
   if (existing) {
-    existing.callbacks.add(callback)
+    for (const cb of callbacks) existing.callbacks.add(cb)
     return true
   }
   const job: WorkerPendingJob = {
@@ -541,11 +592,23 @@ function offloadToWorker(
     light,
     dark,
     themes: [themes[0], themes[1]],
-    callbacks: new Set([callback]),
+    callbacks: new Set(callbacks),
   }
   workerJobsByKey.set(key, job)
   dispatchWorkerJob(worker, job)
   return true
+}
+
+function offloadToWorker(
+  key: string,
+  code: string,
+  lang: string,
+  light: string,
+  dark: string,
+  themes: readonly [ThemeInput, ThemeInput],
+  callback: (result: HighlightResult) => void,
+): boolean {
+  return offloadCallbacksToWorker(key, code, lang, light, dark, themes, [callback])
 }
 
 /**
@@ -582,11 +645,11 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
       const cached = getCached(key)
       if (cached) return cached
 
-      // 大型静态未缓存代码块且无流式前缀可复用时，优先卸载到 Web Worker，避免阻塞主线程。
+      // Offload large static blocks or overflow cache-miss blocks after the per-task sync budget is spent.
       if (
         !isIncomplete &&
         callback &&
-        shouldOffloadToWorker(code) &&
+        (shouldOffloadToWorker(code) || isSyncBudgetExhausted()) &&
         !hasMatchingStreamPrefix(lang, light, dark, code) &&
         offloadToWorker(key, code, lang, light, dark, themes, callback)
       ) {
@@ -599,7 +662,9 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
         loadedThemes.has(dark) &&
         loadedLangs.has(lang)
       ) {
+        const startedAt = nowMs()
         const result = highlightWith(sharedHighlighter, code, lang, light, dark, isIncomplete)
+        consumeSyncBudget(nowMs() - startedAt)
         if (!isIncomplete) setCached(key, code, result)
         return result
       }
@@ -613,6 +678,7 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
         themes,
         isIncomplete,
         callback ? [callback] : [],
+        true,
       )
       return null
     },
@@ -624,6 +690,8 @@ export const _codePluginCacheForTests = {
   size: () => tokenCache.size,
   cost: () => totalCost,
   streamPrefixCount: () => streamPrefixes.length,
+  syncBudgetUsedMs: () => syncBudgetUsedMs,
+  resetSyncBudget,
   getHighlighter: () => sharedHighlighter,
   highlightWith,
   setWorkerFactory: (factory: (() => Worker) | null) => {
@@ -637,6 +705,7 @@ export const _codePluginCacheForTests = {
     tokenCache.clear()
     totalCost = 0
     streamPrefixes.length = 0
+    resetSyncBudget()
     tokenizer.reset()
     disposeWorker()
     workerJobsById.clear()

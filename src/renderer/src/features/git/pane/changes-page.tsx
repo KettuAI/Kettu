@@ -1,4 +1,15 @@
-import { useEffect, useId, useMemo, useState, type RefObject } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+  type UIEvent,
+} from 'react'
 import {
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
@@ -11,15 +22,15 @@ import type { ChangedFile, GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from '@renderer/components/ui/context-menu'
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ChangeBadge } from '@renderer/features/files/change-badge'
+import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Diff } from '@renderer/features/session/markdown'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
@@ -37,11 +48,29 @@ import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
 import { projectRelative } from '../sync'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { type Loaded, useFileDiff } from '../use-git-data'
-import { committable, leftOutExcept, tickState, toggled } from './commit-selection'
+import { committable, leftOutExcept, toggled, type TickState } from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
 
 const NO_PATHS: readonly string[] = []
 const EMPTY_OPEN: ReadonlySet<string> = new Set()
+const NO_OP_TICK = (): void => {}
+
+// Switch the flat clean list to VirtualRows once it grows past a small working tree.
+const VIRTUALIZE_THRESHOLD = 40
+
+// Collapsed row height (`h-8`) plus `gap-0.5` / `pb-0.5` spacing (`2.125rem` = 34 px at 16 px root).
+const FILE_ROW_HEIGHT =
+  (typeof document !== 'undefined'
+    ? parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    : 16) * 2.125
+
+type VirtualAnchor = { getBoundingClientRect: () => DOMRect }
+
+function pointAnchor(x: number, y: number): VirtualAnchor {
+  return {
+    getBoundingClientRect: () => DOMRect.fromRect({ x, y, width: 0, height: 0 }),
+  }
+}
 
 // Opening a full diff or file from a row keeps a dedicated tab right after the Git tab.
 const KEPT = { fromPanel: true }
@@ -97,10 +126,90 @@ export function ChangesPage({
       (data ?? []).toSorted((a, b) => +(b.status === 'conflicted') - +(a.status === 'conflicted')),
     [data],
   )
+  const filesRef = useRef(files)
+  useLayoutEffect(() => {
+    filesRef.current = files
+  }, [files])
+
+  const leftOutSet = useMemo<ReadonlySet<string>>(() => new Set(leftOut), [leftOut])
+  const conflicted = useMemo(() => files.filter((file) => file.status === 'conflicted'), [files])
+  const clean = useMemo(() => committable(files), [files])
+  const { insertions, deletions } = useMemo(() => {
+    let ins = 0
+    let del = 0
+    for (const file of clean) {
+      ins += file.insertions ?? 0
+      del += file.deletions ?? 0
+    }
+    return { insertions: ins, deletions: del }
+  }, [clean])
+  const ticked = useMemo(
+    () => clean.filter((file) => !leftOutSet.has(file.path)),
+    [clean, leftOutSet],
+  )
+  const state: TickState =
+    ticked.length === 0 ? 'none' : ticked.length === clean.length ? 'all' : 'some'
+
   const expandedPaths = useMemo(() => {
     const current = expandedState.projectPath === projectPath ? expandedState.paths : EMPTY_OPEN
     return pruneExpandedPaths(current, files)
   }, [expandedState, projectPath, files])
+
+  const diffPrefix = useMemo(
+    () => `diff:${diffId({ path: '', ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`,
+    [isSubRepo, projectPath],
+  )
+  const shownPath = shown && shown.startsWith(diffPrefix) ? shown.slice(diffPrefix.length) : null
+  const rowPanelProjectPath = isSubRepo ? ownerFolder : undefined
+
+  const cleanScrollRef = useRef(0)
+  const plainListRef = useRef<HTMLDivElement>(null)
+  const [savedScrollState, setSavedScrollState] = useState<{ projectPath: string; top: number }>(
+    () => ({ projectPath, top: 0 }),
+  )
+  const savedScroll = savedScrollState.projectPath === projectPath ? savedScrollState.top : 0
+  const useSplitScroll = conflicted.length === 0 && clean.length >= VIRTUALIZE_THRESHOLD
+  const useVirtual = useSplitScroll && expandedPaths.size === 0
+
+  useLayoutEffect(() => {
+    cleanScrollRef.current = 0
+  }, [projectPath])
+
+  useLayoutEffect(() => {
+    if (useSplitScroll && !useVirtual && plainListRef.current) {
+      plainListRef.current.scrollTop = cleanScrollRef.current
+    }
+  }, [useSplitScroll, useVirtual])
+
+  const handleVirtualScroll = useCallback((top: number) => {
+    cleanScrollRef.current = top
+  }, [])
+
+  const handlePlainScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
+    cleanScrollRef.current = event.currentTarget.scrollTop
+  }, [])
+
+  const handleTick = useCallback(
+    (path: string, on: boolean) => {
+      const current = useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
+      setLeftOut(projectPath, toggled(current, path, on))
+    },
+    [projectPath],
+  )
+
+  const handleToggle = useCallback(
+    (path: string) => {
+      setSavedScrollState({ projectPath, top: cleanScrollRef.current })
+      setExpandedState((prev) => {
+        const base =
+          prev.projectPath === projectPath
+            ? pruneExpandedPaths(prev.paths, filesRef.current)
+            : EMPTY_OPEN
+        return { projectPath, paths: toggleExpandedPath(base, path) }
+      })
+    },
+    [projectPath],
+  )
 
   if (!data) {
     return error ? (
@@ -123,22 +232,8 @@ export function ChangesPage({
     )
   }
 
-  const conflicted = files.filter((file) => file.status === 'conflicted')
-  const clean = committable(files)
-  const state = tickState(files, leftOut)
-  const insertions = clean.reduce((n, file) => n + (file.insertions ?? 0), 0)
-  const deletions = clean.reduce((n, file) => n + (file.deletions ?? 0), 0)
-  const ticked = clean.filter((file) => !leftOut.includes(file.path))
-  const toggleOpen = (path: string): void => {
-    setExpandedState((prev) => {
-      const base =
-        prev.projectPath === projectPath ? pruneExpandedPaths(prev.paths, files) : EMPTY_OPEN
-      return { projectPath, paths: toggleExpandedPath(base, path) }
-    })
-  }
-
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className={cn('flex flex-col gap-0.5', useSplitScroll && 'min-h-0 flex-1')}>
       {conflicted.length > 0 && (
         <>
           <PartHead>
@@ -149,24 +244,22 @@ export function ChangesPage({
             <FileEntry
               key={file.path}
               status={status}
-              panelProjectPath={isSubRepo ? ownerFolder : undefined}
+              panelProjectPath={rowPanelProjectPath}
               file={file}
               ticked={false}
               expanded={expandedPaths.has(file.path)}
-              shown={
-                shown ===
-                `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
-              }
-              onTick={() => {}}
-              onToggle={() => toggleOpen(file.path)}
+              shown={shownPath === file.path}
+              onTick={NO_OP_TICK}
+              onToggle={handleToggle}
               blocked={blocked}
+              deferPaint
             />
           ))}
         </>
       )}
       {clean.length > 0 && (
         <>
-          <div className="mt-1 mb-0.5 flex h-7 items-center gap-2 px-2 text-small text-tertiary">
+          <div className="mt-1 mb-0.5 flex h-7 shrink-0 items-center gap-2 px-2 text-small text-tertiary">
             <Checkbox
               checked={state === 'all'}
               indeterminate={state === 'some'}
@@ -226,23 +319,73 @@ export function ChangesPage({
               </TooltipContent>
             </Tooltip>
           </div>
-          {clean.map((file) => (
-            <FileEntry
-              key={file.path}
-              status={status}
-              panelProjectPath={isSubRepo ? ownerFolder : undefined}
-              file={file}
-              ticked={!leftOut.includes(file.path)}
-              expanded={expandedPaths.has(file.path)}
-              shown={
-                shown ===
-                `diff:${diffId({ path: file.path, ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`
-              }
-              onTick={(on) => setLeftOut(projectPath, toggled(leftOut, file.path, on))}
-              onToggle={() => toggleOpen(file.path)}
-              blocked={blocked}
-            />
-          ))}
+          {useVirtual ? (
+            <VirtualRows
+              key={projectPath}
+              count={clean.length}
+              rowHeight={FILE_ROW_HEIGHT}
+              initialScroll={savedScroll}
+              onScrollTop={handleVirtualScroll}
+              className="flex-1"
+            >
+              {(index) => {
+                const file = clean[index]!
+                return (
+                  <div key={file.path} className="pb-0.5">
+                    <FileEntry
+                      status={status}
+                      panelProjectPath={rowPanelProjectPath}
+                      file={file}
+                      ticked={!leftOutSet.has(file.path)}
+                      expanded={false}
+                      shown={shownPath === file.path}
+                      onTick={handleTick}
+                      onToggle={handleToggle}
+                      blocked={blocked}
+                    />
+                  </div>
+                )
+              }}
+            </VirtualRows>
+          ) : useSplitScroll ? (
+            <div
+              ref={plainListRef}
+              onScroll={handlePlainScroll}
+              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain"
+            >
+              {clean.map((file) => (
+                <FileEntry
+                  key={file.path}
+                  status={status}
+                  panelProjectPath={rowPanelProjectPath}
+                  file={file}
+                  ticked={!leftOutSet.has(file.path)}
+                  expanded={expandedPaths.has(file.path)}
+                  shown={shownPath === file.path}
+                  onTick={handleTick}
+                  onToggle={handleToggle}
+                  blocked={blocked}
+                  deferPaint
+                />
+              ))}
+            </div>
+          ) : (
+            clean.map((file) => (
+              <FileEntry
+                key={file.path}
+                status={status}
+                panelProjectPath={rowPanelProjectPath}
+                file={file}
+                ticked={!leftOutSet.has(file.path)}
+                expanded={expandedPaths.has(file.path)}
+                shown={shownPath === file.path}
+                onTick={handleTick}
+                onToggle={handleToggle}
+                blocked={blocked}
+                deferPaint
+              />
+            ))
+          )}
         </>
       )}
     </div>
@@ -263,7 +406,7 @@ function Loading() {
 }
 
 /** One changed file: its tick, name and line counts, with an inline diff below while expanded. */
-function FileEntry({
+const FileEntry = memo(function FileEntry({
   status,
   panelProjectPath,
   file,
@@ -273,6 +416,7 @@ function FileEntry({
   onTick,
   onToggle,
   blocked,
+  deferPaint = false,
 }: {
   status: GitStatus
   panelProjectPath?: string
@@ -281,12 +425,21 @@ function FileEntry({
   expanded: boolean
   /** The panel's diff tab shows this file's change. */
   shown: boolean
-  onTick: (on: boolean) => void
-  onToggle: () => void
+  onTick: (path: string, on: boolean) => void
+  onToggle: (path: string) => void
   blocked: boolean
+  /** Applies content-visibility containment to collapsed rows outside VirtualRows. */
+  deferPaint?: boolean
 }) {
   const { t } = useTranslation('git')
   const panelId = useId()
+  const [actionsMounted, setActionsMounted] = useState(expanded)
+  if (expanded && !actionsMounted) setActionsMounted(true)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(false)
+  const [contextAnchor, setContextAnchor] = useState<VirtualAnchor | null>(null)
+  if (menuOpen && !menuMounted) setMenuMounted(true)
+
   const slash = file.path.lastIndexOf('/')
   const name = file.path.slice(slash + 1)
   // The two folders nearest the file say enough; the tooltip has the whole path.
@@ -308,6 +461,10 @@ function FileEntry({
   const discardFile = (): void => {
     openGitDialog(status.projectPath, { kind: 'discard', paths: [file.path] })
   }
+  const handleToggleSelf = (): void => onToggle(file.path)
+  const armActions = (): void => {
+    if (!actionsMounted) setActionsMounted(true)
+  }
 
   return (
     <div
@@ -315,51 +472,61 @@ function FileEntry({
       data-expanded={expanded || undefined}
       aria-current={shown || undefined}
       className={cn(
-        'group/file rounded-xl transition-colors',
+        'group/file shrink-0 rounded-xl transition-colors',
         expanded && 'my-1 bg-card shadow-card',
+        deferPaint &&
+          !expanded &&
+          !menuOpen &&
+          !menuMounted &&
+          '[contain-intrinsic-size:auto_2rem] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
       )}
     >
-      <ContextMenu>
-        <ContextMenuTrigger
-          render={
-            <div
-              className={cn(
-                'flex h-8 items-center gap-2 rounded-xl px-2 transition-colors',
-                !expanded && 'focus-within:bg-hover hover:bg-hover',
-                shown && !expanded && 'bg-selected',
-              )}
-            />
-          }
+      <div
+        onPointerEnter={armActions}
+        onPointerDown={armActions}
+        onFocus={armActions}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          setContextAnchor(pointAnchor(event.clientX, event.clientY))
+          setMenuOpen(true)
+        }}
+        className={cn(
+          'flex h-8 items-center gap-2 rounded-xl px-2 transition-colors select-none',
+          !expanded && 'focus-within:bg-hover hover:bg-hover',
+          shown && !expanded && 'bg-selected',
+        )}
+      >
+        <Checkbox
+          checked={ticked}
+          disabled={conflicted}
+          aria-label={t('pane.changes.tick', { name })}
+          onCheckedChange={(on) => onTick(file.path, on)}
+        />
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          aria-label={t(expanded ? 'pane.changes.collapseDiff' : 'pane.changes.expandDiff', {
+            name,
+          })}
+          title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+          onClick={handleToggleSelf}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:focus-ring"
         >
-          <Checkbox
-            checked={ticked}
-            disabled={conflicted}
-            aria-label={t('pane.changes.tick', { name })}
-            onCheckedChange={onTick}
+          <Glyph
+            icon={ArrowRight01Icon}
+            size={12}
+            className={cn(
+              'shrink-0 text-placeholder transition-transform duration-(--duration-fast) motion-reduce:transition-none',
+              expanded && 'rotate-90 text-secondary',
+            )}
           />
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-controls={panelId}
-            aria-label={t(expanded ? 'pane.changes.collapseDiff' : 'pane.changes.expandDiff', {
-              name,
-            })}
-            title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-            onClick={onToggle}
-            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:focus-ring"
-          >
-            <Glyph
-              icon={ArrowRight01Icon}
-              size={12}
-              className={cn(
-                'shrink-0 text-placeholder transition-transform duration-(--duration-fast) motion-reduce:transition-none',
-                expanded && 'rotate-90 text-secondary',
-              )}
-            />
-            <ChangeBadge status={file.status} />
-            <span className="min-w-0 shrink truncate text-ui text-primary">{name}</span>
-            <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
-          </button>
+          <ChangeBadge status={file.status} />
+          <span className="min-w-0 shrink truncate text-ui text-primary">{name}</span>
+          <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
+        </button>
+        {actionsMounted && (
           <span
             className={cn(
               'hidden shrink-0 items-center group-focus-within/file:flex group-hover/file:flex',
@@ -387,53 +554,72 @@ function FileEntry({
               />
             )}
           </span>
-          {conflicted ? (
-            <span className="inline-flex h-4.5 shrink-0 items-center rounded-full bg-danger/11 px-1.75 text-caption font-medium text-danger">
-              {t('popover.conflict')}
-            </span>
-          ) : (
-            <>
-              <LineCounts insertions={file.insertions} deletions={file.deletions} />
-              {!expanded && file.insertions !== null && file.deletions !== null && (
-                <span className="group-focus-within/file:hidden group-hover/file:hidden">
-                  <LineBar insertions={file.insertions} deletions={file.deletions} />
-                </span>
-              )}
-            </>
-          )}
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <ContextMenuItem onClick={onToggle}>
-            <Glyph icon={ArrowRight01Icon} size={14} className={cn(expanded && 'rotate-90')} />
-            {t(expanded ? 'pane.changes.collapseInline' : 'pane.changes.expandInline')}
-          </ContextMenuItem>
-          <ContextMenuItem onClick={openDiffTab}>
-            <Glyph icon={LinkSquare02Icon} size={14} />
-            {t('pane.changes.openDiffTab')}
-          </ContextMenuItem>
-          {inProject !== null && (
-            <ContextMenuItem onClick={openProjectFile}>
-              <Glyph icon={File01Icon} size={14} />
-              {t('pane.changes.openInFiles')}
-            </ContextMenuItem>
-          )}
-          {!conflicted && (
-            <>
-              <ContextMenuSeparator />
-              <ContextMenuItem variant="destructive" disabled={blocked} onClick={discardFile}>
-                <Glyph icon={Delete02Icon} size={14} />
-                {t('pane.changes.discardFile')}
-              </ContextMenuItem>
-            </>
-          )}
-        </ContextMenuContent>
-      </ContextMenu>
+        )}
+        {conflicted ? (
+          <span className="inline-flex h-4.5 shrink-0 items-center rounded-full bg-danger/11 px-1.75 text-caption font-medium text-danger">
+            {t('popover.conflict')}
+          </span>
+        ) : (
+          <>
+            <LineCounts insertions={file.insertions} deletions={file.deletions} />
+            {!expanded && file.insertions !== null && file.deletions !== null && (
+              <span className="group-focus-within/file:hidden group-hover/file:hidden">
+                <LineBar insertions={file.insertions} deletions={file.deletions} />
+              </span>
+            )}
+          </>
+        )}
+      </div>
+      {menuMounted && contextAnchor && (
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onOpenChangeComplete={(open) => {
+            if (!open) {
+              setMenuMounted(false)
+              setContextAnchor(null)
+            }
+          }}
+        >
+          <DropdownMenuContent
+            anchor={contextAnchor}
+            side="right"
+            sideOffset={0}
+            align="start"
+            alignOffset={4}
+          >
+            <DropdownMenuItem onClick={handleToggleSelf}>
+              <Glyph icon={ArrowRight01Icon} size={14} className={cn(expanded && 'rotate-90')} />
+              {t(expanded ? 'pane.changes.collapseInline' : 'pane.changes.expandInline')}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={openDiffTab}>
+              <Glyph icon={LinkSquare02Icon} size={14} />
+              {t('pane.changes.openDiffTab')}
+            </DropdownMenuItem>
+            {inProject !== null && (
+              <DropdownMenuItem onClick={openProjectFile}>
+                <Glyph icon={File01Icon} size={14} />
+                {t('pane.changes.openInFiles')}
+              </DropdownMenuItem>
+            )}
+            {!conflicted && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" disabled={blocked} onClick={discardFile}>
+                  <Glyph icon={Delete02Icon} size={14} />
+                  {t('pane.changes.discardFile')}
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       {expanded && (
         <InlineDiff id={panelId} name={name} status={status} file={file} onOpenTab={openDiffTab} />
       )}
     </div>
   )
-}
+})
 
 function RowAction({
   label,

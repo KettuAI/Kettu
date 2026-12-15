@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -10,12 +10,23 @@ import {
 import type { McpServerInsight, McpToolChanges } from '@shared/mcp-insight'
 import type { AgentId } from '@shared/thread'
 import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
 import { count } from '@renderer/lib/format'
+import {
+  deriveMarketplaceUpdateSummary,
+  type MarketplaceUpdateSummary,
+} from '@shared/marketplace-updates'
 import { listingIdOf } from '@shared/market-community'
-import { missingSettings, pluginState } from '@shared/plugins'
+import { isWeb } from '@renderer/lib/platform'
+import { currentLocale } from '@renderer/lib/i18n'
+import { useNativePlugins } from './native-plugin-hooks'
+import { useHostWorkflows } from '@renderer/stores/workflows'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useMarketplaceStore } from '@renderer/stores/marketplace'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import {
   catalogEntry,
@@ -67,27 +78,21 @@ export function useMatchedServer(
 }
 
 /**
- * 聚合当前主机 Installed 空间的全部待办事项计数，用于顶栏 Installed 角标与顶部克制提醒条。
+ * 聚合当前主机 Installed 空间的全部待办与更新计数，用于顶栏 Installed 角标、侧边栏双层信号与顶部提醒条。
  */
-export interface AttentionSummary {
+export interface AttentionSummary extends MarketplaceUpdateSummary {
   total: number
-  /** Count of actionable problems shown on the Installed segment badge. */
+  /** Count of actionable problems / reviews shown on the orange Installed segment badge. */
   needsAttention: number
-  mcpSignIn: number
-  mcpError: number
-  mcpToolChanges: number
+  /** Count of routine updates available across all 6 extension kinds (shown in quiet blue). */
+  updatesCount: number
   mcpDiscovered: number
-  mcpDrift: number
-  skillsUpdates: number
   skillsExternal: number
+  /** Alias for held permission-expansion plugin updates, kept for callers. */
   pluginsUpdates: number
-  pluginsNeedsSetup: number
-  pluginsError: number
-  themesFailed: number
 }
 
-export function useAttentionSummary(): AttentionSummary {
-  const scope = useHostScope()
+function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
   const servers = scope.useSettingsStore((s) => s.settings.marketplace.mcp)
   const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
   const mcpChecks = scope.useMarketplaceStore((s) => s.mcpChecks)
@@ -98,81 +103,68 @@ export function useAttentionSummary(): AttentionSummary {
   const skills = scope.useMarketplaceStore((s) => s.skills)
   const skillUpdates = scope.useMarketplaceStore((s) => s.skillUpdates)
   const plugins = scope.useMarketplaceStore((s) => s.plugins)
-  const themeFailed = useThemesStore((s) => (scope.hostId === null ? s.state.failed : null))
+  const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
+  const workflowUpdateRisks = scope.useMarketplaceStore((s) => s.workflowUpdateRisks)
+  const { entries: workflows } = useHostWorkflows(scope.hostId)
+  const { plugins: nativePlugins } = useNativePlugins()
+  const themesState = useThemesStore((s) => s.state)
+  const cloudOff = useCloudOffHere()
+  const locale = currentLocale()
+
+  const includeLocalNative = scope.hostId === null && !isWeb
+  const includeLocalThemes = scope.hostId === null && !cloudOff
 
   return useMemo(() => {
-    let mcpSignIn = 0
-    let mcpError = 0
-    for (const server of servers) {
-      if (!server.on) continue
-      const check = mcpChecks[server.id]
-      const conn = connections?.[server.id]
-      if (check?.state === 'error') {
-        mcpError++
-      } else if (
-        check?.state === 'needs-sign-in' ||
-        (oauthFlow(server.spec) && conn && conn.state !== 'connected')
-      ) {
-        mcpSignIn++
-      }
-    }
-    const mcpToolChanges = Object.keys(toolChanges).length
+    const installedThemes = includeLocalThemes
+      ? themesState.installed.map((item) => ({
+          id: item.id,
+          name: item.theme.name,
+          marketplace: item.marketplace ?? null,
+        }))
+      : []
+
+    const core = deriveMarketplaceUpdateSummary({
+      locale,
+      servers,
+      keptSkills,
+      mcpChecks,
+      connections,
+      toolChanges,
+      terminal,
+      skillUpdates,
+      plugins,
+      nativePlugins,
+      includeLocalNative,
+      workflows,
+      workflowUpdateRisks,
+      standings: communityInstalled?.standings ?? null,
+      installedThemes,
+      themeFailed: Boolean(scope.hostId === null && themesState.failed),
+      includeLocalThemes,
+    })
+
     const mcpDiscovered = (discovery?.servers ?? []).filter(
       (row) =>
         row.existing.length === 0 ||
         (row.differentKeys.length > 0 && row.sources.some((source) => !source.imported)),
     ).length
-    const mcpDrift = (terminal ?? []).filter((row) => row.on && row.changed > 0).length
-    const skillsUpdates = Object.values(skillUpdates).filter((u) => u.hasUpdate).length
     const keptSkillNames = new Set(keptSkills.map((s) => s.name))
-    // 对外部 Agent 目录中的技能按路径去重，统计尚未托管的条目数量。
     const externalPaths = new Set(
       (skills?.own ?? []).filter((item) => !keptSkillNames.has(item.name)).map((item) => item.path),
     )
     const skillsExternal = externalPaths.size
-    const pluginsUpdates = (plugins ?? []).filter((p) => p.held !== null).length
-    const pluginsNeedsSetup = (plugins ?? []).filter(
-      (p) => p.enabled && missingSettings(p).length > 0,
-    ).length
-    const pluginsError = (plugins ?? []).filter((p) => pluginState(p) === 'error').length
-    const themesFailed = themeFailed ? 1 : 0
-    const needsAttention =
-      mcpSignIn +
-      mcpError +
-      mcpToolChanges +
-      mcpDrift +
-      pluginsNeedsSetup +
-      pluginsUpdates +
-      pluginsError +
-      themesFailed
-    const total =
-      mcpSignIn +
-      mcpError +
-      mcpToolChanges +
-      mcpDiscovered +
-      mcpDrift +
-      skillsUpdates +
-      pluginsUpdates +
-      pluginsNeedsSetup +
-      pluginsError +
-      themesFailed
 
     return {
-      total,
-      needsAttention,
-      mcpSignIn,
-      mcpError,
-      mcpToolChanges,
+      ...core,
+      total: core.attentionCount + core.updateCount + mcpDiscovered,
+      needsAttention: core.attentionCount,
+      updatesCount: core.updateCount,
       mcpDiscovered,
-      mcpDrift,
-      skillsUpdates,
       skillsExternal,
-      pluginsUpdates,
-      pluginsNeedsSetup,
-      pluginsError,
-      themesFailed,
+      pluginsUpdates: core.pluginsHeld,
     }
   }, [
+    locale,
     servers,
     keptSkills,
     mcpChecks,
@@ -183,7 +175,92 @@ export function useAttentionSummary(): AttentionSummary {
     skills,
     skillUpdates,
     plugins,
-    themeFailed,
+    nativePlugins,
+    includeLocalNative,
+    workflows,
+    workflowUpdateRisks,
+    communityInstalled,
+    themesState.installed,
+    themesState.failed,
+    includeLocalThemes,
+    scope.hostId,
+  ])
+}
+
+export function useAttentionSummary(): AttentionSummary {
+  return useAttentionSummaryForScope(useHostScope())
+}
+
+/**
+ * Local-host Marketplace update & attention summary for shell-level consumers (Sidebar,
+ * Settings › Updates) that always observe this computer's Marketplace state regardless of host scope.
+ */
+export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
+  const servers = useSettingsStore((s) => s.settings.marketplace.mcp)
+  const keptSkills = useSettingsStore((s) => s.settings.marketplace.skills)
+  const mcpChecks = useMarketplaceStore((s) => s.mcpChecks)
+  const connections = useMarketplaceStore((s) => s.connections)
+  const toolChanges = useMarketplaceStore((s) => s.mcpToolChanges)
+  const terminal = useMarketplaceStore((s) => s.terminal)
+  const skillUpdates = useMarketplaceStore((s) => s.skillUpdates)
+  const plugins = useMarketplaceStore((s) => s.plugins)
+  const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
+  const workflowUpdateRisks = useMarketplaceStore((s) => s.workflowUpdateRisks)
+  const { entries: workflows } = useHostWorkflows(null)
+  const { plugins: nativePlugins } = useNativePlugins()
+  const themesState = useThemesStore((s) => s.state)
+  const cloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
+  const locale = currentLocale()
+
+  const includeLocalNative = !isWeb
+  const includeLocalThemes = cloudEnabled
+
+  return useMemo(() => {
+    const installedThemes = includeLocalThemes
+      ? themesState.installed.map((item) => ({
+          id: item.id,
+          name: item.theme.name,
+          marketplace: item.marketplace ?? null,
+        }))
+      : []
+
+    return deriveMarketplaceUpdateSummary({
+      locale,
+      servers,
+      keptSkills,
+      mcpChecks,
+      connections,
+      toolChanges,
+      terminal,
+      skillUpdates,
+      plugins,
+      nativePlugins,
+      includeLocalNative,
+      workflows,
+      workflowUpdateRisks,
+      standings: communityInstalled?.standings ?? null,
+      installedThemes,
+      themeFailed: Boolean(themesState.failed),
+      includeLocalThemes,
+    })
+  }, [
+    locale,
+    servers,
+    keptSkills,
+    mcpChecks,
+    connections,
+    toolChanges,
+    terminal,
+    skillUpdates,
+    plugins,
+    nativePlugins,
+    includeLocalNative,
+    workflows,
+    workflowUpdateRisks,
+    communityInstalled,
+    themesState.installed,
+    themesState.failed,
+    includeLocalThemes,
   ])
 }
 
@@ -307,10 +384,41 @@ export function useTransportName(spec: McpSpec): string {
 
 const INSIGHT_MS = 5_000
 
+/** Runs `read` on an interval only while the page is visible, refreshing immediately on return. */
+export function startVisiblePoll(read: () => void, intervalMs: number): () => void {
+  let timer: ReturnType<typeof setInterval> | null = null
+  const start = () => {
+    if (timer !== null) return
+    timer = setInterval(read, intervalMs)
+  }
+  const stop = () => {
+    if (timer === null) return
+    clearInterval(timer)
+    timer = null
+  }
+  if (!isPageHidden()) {
+    read()
+    start()
+  }
+  const unsubscribe = subscribePageVisibility((hidden) => {
+    if (hidden) {
+      stop()
+    } else {
+      read()
+      start()
+    }
+  })
+  return () => {
+    unsubscribe()
+    stop()
+  }
+}
+
 /** The server's insight from its host, read again while the page shows it and when it changes. */
 export function useMcpInsight(server: MarketServer): McpServerInsight | null {
   const { request, useMarketplaceStore } = useHostScope()
   const [insight, setInsight] = useState<McpServerInsight | null>(null)
+  const lastJsonRef = useRef<string | undefined>(undefined)
   const toolChanges = useMarketplaceStore((s) => s.mcpToolChanges[server.id])
   const changed = JSON.stringify([
     server.toolsOff,
@@ -321,15 +429,22 @@ export function useMcpInsight(server: MarketServer): McpServerInsight | null {
   ])
   useEffect(() => {
     let live = true
-    const read = () =>
-      request('market.mcpInsight', { serverId: server.id })
-        .then((found) => live && setInsight(found[0] ?? null))
+    const read = () => {
+      void request('market.mcpInsight', { serverId: server.id })
+        .then((found) => {
+          if (!live) return
+          const next = found[0] ?? null
+          const serialized = JSON.stringify(next)
+          if (serialized === lastJsonRef.current) return
+          lastJsonRef.current = serialized
+          setInsight(next)
+        })
         .catch(() => undefined)
-    void read()
-    const timer = setInterval(() => void read(), INSIGHT_MS)
+    }
+    const stopPoll = startVisiblePoll(read, INSIGHT_MS)
     return () => {
       live = false
-      clearInterval(timer)
+      stopPoll()
     }
   }, [request, server.id, changed])
   return insight

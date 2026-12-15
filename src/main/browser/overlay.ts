@@ -19,7 +19,12 @@ import type { ThemesState } from '@shared/themes'
 import { createLogger } from '../log'
 import { overlayEntry } from '../renderer'
 import { markOverlay } from '../window'
-import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
+import {
+  isWindowFocusActive,
+  notifyWindowChildBlur,
+  notifyWindowChildFocus,
+  WINDOW_BLUR_SETTLE_MS,
+} from '../window-focus'
 
 const log = createLogger('browser')
 
@@ -77,9 +82,13 @@ export class PageOverlay {
   private stills = 0
   /** The still its page draws now, and who waits to hear that it is on screen. */
   private still: { id: number; shown: ((shown: boolean) => void) | null } | null = null
-  /** Host window currently watched for outside clicks, Escape and blur while the agent holds the page. */
+  /** Host window currently watched for outside clicks, Escape, focus and blur while the overlay is mounted. */
   private hostWindow: BrowserWindow | null = null
   private unbindHost: (() => void) | null = null
+  /** Last resolved OS focus state of the host window sent to the overlay page. */
+  private hostFocused = true
+  /** Short settle timer absorbing transient focus handoffs between host window and child views. */
+  private hostBlurTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly deps: PageOverlayDeps) {}
 
@@ -93,7 +102,12 @@ export class PageOverlay {
     const hostWindow = this.deps.window()
     const keepHostFocus = this.isHostRendererFocused(hostWindow)
     const view = this.view ?? this.create()
-    const state = { ...look, width: this.widthOf(at) }
+    this.hostFocused = this.resolveHostFocused(hostWindow)
+    const state: ControlOverlayState = {
+      ...look,
+      width: this.widthOf(at),
+      hostFocused: this.hostFocused,
+    }
     // A page made again sits above it, so it is added again over the new one.
     const moved = this.at?.parent !== at.parent || this.at?.contents !== at.contents
     if (moved) {
@@ -187,8 +201,10 @@ export class PageOverlay {
   send(event: ControlOverlayEvent): void {
     if (!this.view) return
     if (!this.ready) {
-      // Only the latest state matters before the page can take it.
-      if (event.type === 'state') this.queued = this.queued.filter((e) => e.type !== 'state')
+      // Only the latest state or focus update matters before the page can take it.
+      if (event.type === 'state' || event.type === 'focus') {
+        this.queued = this.queued.filter((e) => e.type !== event.type)
+      }
       this.queued.push(event)
       return
     }
@@ -264,9 +280,11 @@ export class PageOverlay {
     contents.on('blur', () => {
       this.dismissBubble()
       notifyWindowChildBlur(this.hostWindow)
+      this.scheduleHostFocusCheck()
     })
     contents.on('focus', () => {
       notifyWindowChildFocus(this.hostWindow)
+      this.setHostFocused(true)
       if (this.at) return
       this.restoreHostFocus(this.deps.window())
     })
@@ -349,7 +367,8 @@ export class PageOverlay {
   /**
    * Watches the host window while the overlay covers the page for an agent turn so clicking any
    * area outside the browser (chat thread, composer, top bar, toolbars), pressing Escape or
-   * switching windows dismisses the held-input bubble immediately.
+   * switching windows dismisses the held-input bubble immediately, and so the overlay tracks real
+   * OS window focus for its edge light instead of relying on its own unfocused `document.hasFocus()`.
    */
   private syncHostWatch(): void {
     const watching = this.state?.layout === 'full' && this.state.control.kind === 'agent'
@@ -358,7 +377,10 @@ export class PageOverlay {
       this.clearHostWatch()
       return
     }
-    if (this.hostWindow === window) return
+    if (this.hostWindow === window) {
+      this.setHostFocused(this.resolveHostFocused(window))
+      return
+    }
     this.clearHostWatch()
     const hostContents = window.webContents
     const onMouse = (_event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
@@ -376,24 +398,88 @@ export class PageOverlay {
         this.dismissBubble()
       }
     }
-    const onBlur = (): void => this.dismissBubble()
+    const onFocus = (): void => {
+      this.clearHostBlurTimer()
+      this.setHostFocused(true)
+    }
+    const onVisibleActive = (): void => {
+      if (this.resolveHostFocused(window)) {
+        this.clearHostBlurTimer()
+        this.setHostFocused(true)
+      }
+    }
+    const onBlur = (): void => {
+      this.dismissBubble()
+      this.scheduleHostFocusCheck()
+    }
+    const onMinimize = (): void => {
+      this.dismissBubble()
+      this.clearHostBlurTimer()
+      this.setHostFocused(false)
+    }
     hostContents.on('before-mouse-event', onMouse)
     hostContents.on('before-input-event', onInput)
+    hostContents.on('focus', onFocus)
+    window.on('focus', onFocus)
+    window.on('show', onVisibleActive)
+    window.on('restore', onVisibleActive)
     window.on('blur', onBlur)
+    window.on('minimize', onMinimize)
     this.hostWindow = window
+    this.setHostFocused(this.resolveHostFocused(window))
     this.unbindHost = () => {
       if (!hostContents.isDestroyed()) {
         hostContents.off('before-mouse-event', onMouse)
         hostContents.off('before-input-event', onInput)
+        hostContents.off('focus', onFocus)
       }
-      if (!window.isDestroyed()) window.off('blur', onBlur)
+      if (!window.isDestroyed()) {
+        window.off('focus', onFocus)
+        window.off('show', onVisibleActive)
+        window.off('restore', onVisibleActive)
+        window.off('blur', onBlur)
+        window.off('minimize', onMinimize)
+      }
     }
   }
 
   private clearHostWatch(): void {
+    this.clearHostBlurTimer()
     this.unbindHost?.()
     this.unbindHost = null
     this.hostWindow = null
+  }
+
+  private clearHostBlurTimer(): void {
+    if (this.hostBlurTimer !== null) {
+      clearTimeout(this.hostBlurTimer)
+      this.hostBlurTimer = null
+    }
+  }
+
+  private resolveHostFocused(window: BrowserWindow | null): boolean {
+    if (!window) return false
+    return isWindowFocusActive(window)
+  }
+
+  private scheduleHostFocusCheck(): void {
+    const window = this.hostWindow
+    if (!window) return
+    this.clearHostBlurTimer()
+    const timer = setTimeout(() => {
+      this.hostBlurTimer = null
+      if (this.hostWindow !== window) return
+      this.setHostFocused(this.resolveHostFocused(window))
+    }, WINDOW_BLUR_SETTLE_MS)
+    timer.unref?.()
+    this.hostBlurTimer = timer
+  }
+
+  private setHostFocused(focused: boolean): void {
+    if (this.hostFocused === focused) return
+    this.hostFocused = focused
+    if (this.state) this.state = { ...this.state, hostFocused: focused }
+    this.send({ type: 'focus', focused })
   }
 
   private isHostWindowFocused(window: BrowserWindow | null): window is BrowserWindow {

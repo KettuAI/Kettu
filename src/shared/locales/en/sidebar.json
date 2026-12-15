@@ -33,7 +33,11 @@
     "customize": "Customize sidebar…",
     "more": "More",
     "moreAria": "More hidden pages",
-    "hiddenMeta": "Hidden"
+    "hiddenMeta": "Hidden",
+    "marketplaceAttention_one": "1 Marketplace item needs review",
+    "marketplaceAttention_other": "{{count}} Marketplace items need review",
+    "marketplaceUpdates_one": "1 extension update available",
+    "marketplaceUpdates_other": "{{count}} extension updates available"
   },
   "search": {
     "placeholder": "Search sessions, Bots, tasks and more",
@@ -67,6 +71,8 @@
       "newSession": "New session",
       "newBot": "New Bot",
       "newWorkflow": "New workflow",
+      "manageRoles": "Manage roles",
+      "newRole": "New role",
       "openProject": "Open project…",
       "openOverview": "Open Overview",
       "openUsage": "Open Usage",

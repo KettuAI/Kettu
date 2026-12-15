@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   MemoryEntry,
   MemoryImportScan,
@@ -13,6 +13,15 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useMemoryChanges } from '@renderer/stores/memory'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+
+export const EXTERNAL_MEMORY_PAGE_SIZE = 30
+export const EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS = 300
+
+function scopeKey(scope: MemoryScope): string {
+  if (scope.layer === 'global') return 'global'
+  if (scope.layer === 'bot') return `bot\n${scope.botId}`
+  return `project\n${scope.project}`
+}
 
 /** A read of the host's memory: null until it came, then kept while a change reads it again. */
 export interface MemoryRead<T> {
@@ -81,15 +90,204 @@ export interface ProjectMemoryItem {
 export function useMemoryEntries(scope: MemoryScope | null): MemoryRead<MemoryEntry[]> {
   const { request } = useHostScope()
   return useMemoryRead(
-    scope === null
-      ? null
-      : scope.layer === 'global'
-        ? 'global'
-        : scope.layer === 'bot'
-          ? `bot\n${scope.botId}`
-          : `project\n${scope.project}`,
+    scope === null ? null : scopeKey(scope),
     scope === null ? null : () => request('memory.list', { scope }),
   )
+}
+
+/** Reads a single entry by scope and ID via `memory.get`; returns null when absent. */
+export function useMemoryEntry(
+  scope: MemoryScope | null,
+  id: string | null,
+): MemoryRead<{ entry: MemoryEntry | null }> {
+  const { request } = useHostScope()
+  return useMemoryRead(
+    scope === null || id === null ? null : `get\n${scopeKey(scope)}\n${id}`,
+    scope === null || id === null
+      ? null
+      : async () => ({ entry: await request('memory.get', { scope, id }) }),
+  )
+}
+
+/** Paged / server-searched memory read returned by `useMemoryQuery`. */
+export interface MemoryQueryRead {
+  items: MemoryEntry[] | null
+  hasMore: boolean
+  total?: number
+  mode?: 'keyword' | 'semantic'
+  loading: boolean
+  loadingMore: boolean
+  error: string | null
+  loadMore: () => void
+  retry: () => void
+}
+
+interface QueryState {
+  at: string | null
+  items: MemoryEntry[] | null
+  hasMore: boolean
+  total?: number
+  mode?: 'keyword' | 'semantic'
+  loadingMore: boolean
+  error: string | null
+}
+
+const EMPTY_QUERY_STATE: QueryState = {
+  at: null,
+  items: null,
+  hasMore: false,
+  loadingMore: false,
+  error: null,
+}
+
+/**
+ * Debounced paged query via `memory.query` for external memory layers.
+ * Resets to offset 0 when scope, debounced query, host, or memory version changes.
+ */
+export function useMemoryQuery(
+  scope: MemoryScope | null,
+  rawQuery: string,
+  options?: { enabled?: boolean; limit?: number; debounceMs?: number },
+): MemoryQueryRead {
+  const { hostId, request } = useHostScope()
+  const changes = useMemoryChanges(hostId)
+  const enabled = options?.enabled ?? true
+  const limit = options?.limit ?? EXTERNAL_MEMORY_PAGE_SIZE
+  const debounceMs = options?.debounceMs ?? EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS
+  const trimmed = rawQuery.trim()
+  const [debounced, setDebounced] = useState(trimmed)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    if (trimmed === debounced) return
+    const timer = window.setTimeout(() => setDebounced(trimmed), debounceMs)
+    return () => window.clearTimeout(timer)
+  }, [trimmed, debounced, debounceMs])
+
+  const scopeLayer = scope?.layer ?? null
+  const scopeTarget =
+    scope?.layer === 'project' ? scope.project : scope?.layer === 'bot' ? scope.botId : null
+  const resolvedScope = useCallback((): MemoryScope | null => {
+    if (scopeLayer === 'global') return { layer: 'global' }
+    if (scopeLayer === 'project' && scopeTarget !== null) {
+      return { layer: 'project', project: scopeTarget }
+    }
+    if (scopeLayer === 'bot' && scopeTarget !== null) {
+      return { layer: 'bot', botId: scopeTarget }
+    }
+    return null
+  }, [scopeLayer, scopeTarget])
+
+  const at = !enabled || scope === null ? null : `${hostId ?? ''}\n${scopeKey(scope)}\n${debounced}`
+  const [state, setState] = useState<QueryState>(EMPTY_QUERY_STATE)
+  const seqRef = useRef(0)
+  const moreInFlightRef = useRef(false)
+
+  useEffect(() => {
+    const targetScope = resolvedScope()
+    if (at === null || targetScope === null) return
+    const seq = ++seqRef.current
+    moreInFlightRef.current = false
+    request('memory.query', {
+      scope: targetScope,
+      query: debounced || undefined,
+      offset: 0,
+      limit,
+    }).then(
+      (page) => {
+        if (seqRef.current !== seq) return
+        setState({
+          at,
+          items: page.items,
+          hasMore: page.hasMore,
+          total: page.total,
+          mode: page.mode,
+          loadingMore: false,
+          error: null,
+        })
+      },
+      (reason: unknown) => {
+        if (seqRef.current !== seq) return
+        setState((prev) => ({
+          ...EMPTY_QUERY_STATE,
+          at,
+          items: prev.at === at ? prev.items : null,
+          hasMore: prev.at === at ? prev.hasMore : false,
+          total: prev.at === at ? prev.total : undefined,
+          mode: prev.at === at ? prev.mode : undefined,
+          error: memoryErrorText(reason),
+        }))
+      },
+    )
+    return () => {
+      seqRef.current += 1
+    }
+  }, [at, changes, attempt, debounced, limit, request, resolvedScope])
+
+  const mine = at !== null && state.at === at
+  const currentItems = mine ? state.items : null
+  const currentHasMore = mine ? state.hasMore : false
+
+  const loadMore = useCallback(() => {
+    const targetScope = resolvedScope()
+    if (
+      at === null ||
+      targetScope === null ||
+      !currentHasMore ||
+      !currentItems ||
+      moreInFlightRef.current
+    ) {
+      return
+    }
+    const seq = seqRef.current
+    moreInFlightRef.current = true
+    setState((prev) => (prev.at === at ? { ...prev, loadingMore: true, error: null } : prev))
+    request('memory.query', {
+      scope: targetScope,
+      query: debounced || undefined,
+      offset: currentItems.length,
+      limit,
+    }).then(
+      (page) => {
+        moreInFlightRef.current = false
+        if (seqRef.current !== seq) return
+        setState((prev) => {
+          if (prev.at !== at) return prev
+          const existing = prev.items ?? []
+          const seen = new Set(existing.map((item) => item.id))
+          const merged = [...existing, ...page.items.filter((item) => !seen.has(item.id))]
+          return {
+            ...prev,
+            items: merged,
+            hasMore: page.hasMore,
+            total: page.total ?? prev.total,
+            mode: page.mode ?? prev.mode,
+            loadingMore: false,
+            error: null,
+          }
+        })
+      },
+      (reason: unknown) => {
+        moreInFlightRef.current = false
+        if (seqRef.current !== seq) return
+        setState((prev) =>
+          prev.at === at ? { ...prev, loadingMore: false, error: memoryErrorText(reason) } : prev,
+        )
+      },
+    )
+  }, [at, currentHasMore, currentItems, debounced, limit, request, resolvedScope])
+
+  return {
+    items: currentItems,
+    hasMore: currentHasMore,
+    total: mine ? state.total : undefined,
+    mode: mine ? state.mode : undefined,
+    loading: at !== null && (!mine || (state.items === null && state.error === null)),
+    loadingMore: mine ? state.loadingMore : false,
+    error: mine ? state.error : null,
+    loadMore,
+    retry: () => setAttempt((n) => n + 1),
+  }
 }
 
 /**

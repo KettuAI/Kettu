@@ -537,7 +537,7 @@ export class Grid {
   }
 
   /** A cell's text in `book` on the sheet named `name`, formatted as it shows; '' when empty. */
-  static shownIn(book: Workbook, name: string, at: CellAt): string {
+  shownIn(book: Workbook, name: string, at: CellAt): string {
     const sheet = book.sheets.find((s) => s.name.toLowerCase() === name.toLowerCase())
     const cell =
       sheet && resolveCells(book, sheet).find((c) => c.row === at.row && c.col === at.col)

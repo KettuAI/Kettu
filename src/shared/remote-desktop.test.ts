@@ -9,6 +9,7 @@ import {
   fitRemoteDesktopViewport,
   isRemoteDesktopLocalMethod,
   isRemoteDesktopMethod,
+  isRemoteDesktopNoticeCode,
   isRemoteDesktopRemoteMethod,
   normalizeRemoteDesktopCoords,
   parseRemoteDesktopViewerControl,
@@ -36,6 +37,15 @@ describe('remote-desktop protocol codecs & validators', () => {
   it('separates Tier 3 IPC protocol version (4) from rd/video frame header version (1)', () => {
     expect(REMOTE_DESKTOP_IPC_PROTOCOL_VERSION).toBe(4)
     expect(REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION).toBe(1)
+  })
+
+  it('validates display_asleep and no_active_display notice codes alongside permission_lost', () => {
+    expect(isRemoteDesktopNoticeCode('permission_lost')).toBe(true)
+    expect(isRemoteDesktopNoticeCode('display_asleep')).toBe(true)
+    expect(isRemoteDesktopNoticeCode('no_active_display')).toBe(true)
+    expect(isRemoteDesktopNoticeCode('uipi_blocked')).toBe(true)
+    expect(isRemoteDesktopNoticeCode('encoder_fallback')).toBe(true)
+    expect(isRemoteDesktopNoticeCode('unknown_notice')).toBe(false)
   })
 
   it('declares desktop.control as a high-risk plugin permission', () => {

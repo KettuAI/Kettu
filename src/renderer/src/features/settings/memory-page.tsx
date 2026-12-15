@@ -17,8 +17,15 @@ import {
   MEMORY_DESCRIPTION_CHARS,
   MEMORY_TITLE_CHARS,
   type MemoryEntry,
+  type MemoryLayerBackendStatus,
   type MemoryScope,
+  type PluginMemoryBackendInfo,
 } from '@shared/memory'
+import {
+  BUILTIN_MEMORY_BACKEND_ID,
+  BUILTIN_MEMORY_CAPABILITIES,
+  isValidExternalMemoryUrl,
+} from '@shared/plugin-memory'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -43,23 +50,33 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { ALL_MEMORY_PROJECTS, chooseMemoryProject, getMemoryProject } from '@renderer/stores/memory'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, openSettingsItem } from '@renderer/stores/view'
-import { CONFIRM, ControlError, SetButton, Skel } from './controls'
-import { useMemoryEntries, useProjectName, writerName } from './memory-data'
+import { CONFIRM, ControlError, Pill, SetButton, Skel } from './controls'
+import { useMemoryEntry, useMemoryOverview, useProjectName, writerName } from './memory-data'
 import { memoryItemKey, NEW_MEMORY, parseMemoryItem } from './memory-items'
+import {
+  openExternalMemoryUrl,
+  resolveLayerStatus,
+  resolveProvidersConfig,
+} from './memory-providers'
+import { DegradedLayerCard, LayerSourcePill } from './memory-rows'
 import { Notice } from './rows'
 
 const back = () => openSettingsItem('memory', null)
 
 /**
- * A memory entry's page, read as a short document: its layer, title, summary, who wrote it and
- * its text; or, for `NEW_MEMORY`, an empty one being written.
+ * A memory entry's page, read as a short document: its layer, provider badge, title, summary, who
+ * wrote it and its text; or, for `NEW_MEMORY`, an empty one being written.
  */
 export function MemoryEntryPage({ item }: { item: string }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const parsed = useMemo(() => parseMemoryItem(item), [item])
   const adding = parsed?.id === NEW_MEMORY
-  const read = useMemoryEntries(parsed && !adding ? parsed.scope : null)
+  const overview = useMemoryOverview(true)
+  const read = useMemoryEntry(
+    parsed && !adding ? parsed.scope : null,
+    parsed && !adding ? parsed.id : null,
+  )
   const project = parsed?.scope.layer === 'project' ? parsed.scope.project : null
   // Back on the list, keep the entry's project selected unless the user is in the all-projects view.
   useEffect(() => {
@@ -71,18 +88,81 @@ export function MemoryEntryPage({ item }: { item: string }) {
       chooseMemoryProject(hostId, project)
     }
   }, [hostId, project])
+
+  const layerStatus = parsed ? resolveLayerStatus(overview.value, parsed.scope.layer) : null
+  const globalStatus = resolveLayerStatus(overview.value, 'global')
+  const backends = overview.value?.availableBackends
+  const providers = resolveProvidersConfig(overview.value)
+  const layerDegraded =
+    layerStatus !== null &&
+    layerStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID &&
+    layerStatus.state !== 'ready'
+
   if (parsed && adding) {
+    if (layerDegraded && layerStatus) {
+      return (
+        <Page item={item} scope={parsed.scope} layerStatus={layerStatus} backends={backends}>
+          <div className="ui-sg-card mt-4">
+            <DegradedLayerCard
+              layer={parsed.scope.layer}
+              status={layerStatus}
+              providers={providers}
+              backends={backends}
+            />
+          </div>
+        </Page>
+      )
+    }
+    if (layerStatus && layerStatus.capabilities?.write === false) {
+      return (
+        <Page
+          item={item}
+          scope={parsed.scope}
+          layerStatus={layerStatus}
+          backends={backends}
+          readOnly
+        >
+          <p className="ui-sg-hint">{t('memory.errors.readOnly')}</p>
+        </Page>
+      )
+    }
     return (
-      <Page item={item} scope={parsed.scope}>
+      <Page item={item} scope={parsed.scope} layerStatus={layerStatus} backends={backends}>
         <Editor scope={parsed.scope} entry={null} onDone={back} />
       </Page>
     )
   }
-  const entry = read.value?.find((one) => one.id === parsed?.id) ?? null
-  if (parsed && entry) return <EntryPage item={item} scope={parsed.scope} entry={entry} />
+
+  const entry = read.value?.entry ?? null
+  if (parsed && entry) {
+    return (
+      <EntryPage
+        item={item}
+        scope={parsed.scope}
+        entry={entry}
+        layerStatus={layerStatus ?? resolveLayerStatus(null, parsed.scope.layer)}
+        globalStatus={globalStatus}
+        backends={backends}
+      />
+    )
+  }
+  if (parsed && layerDegraded && layerStatus) {
+    return (
+      <Page item={item} scope={parsed.scope} layerStatus={layerStatus} backends={backends}>
+        <div className="ui-sg-card mt-4">
+          <DegradedLayerCard
+            layer={parsed.scope.layer}
+            status={layerStatus}
+            providers={providers}
+            backends={backends}
+          />
+        </div>
+      </Page>
+    )
+  }
   if (parsed && read.value === null && read.error === null) {
     return (
-      <Page item={item} scope={parsed.scope}>
+      <Page item={item} scope={parsed.scope} layerStatus={layerStatus} backends={backends}>
         <div className="k-mem__pending" aria-busy="true">
           <Skel width={320} className="h-5.5" />
           <Skel width="60%" />
@@ -95,7 +175,7 @@ export function MemoryEntryPage({ item }: { item: string }) {
     )
   }
   return (
-    <Page item={item} scope={parsed?.scope ?? null}>
+    <Page item={item} scope={parsed?.scope ?? null} layerStatus={layerStatus} backends={backends}>
       {parsed && read.value === null ? (
         <ReadFailed error={read.error ?? ''} onRetry={read.retry} />
       ) : (
@@ -122,15 +202,21 @@ export function ReadFailed({ error, onRetry }: { error: string; onRetry: () => v
   )
 }
 
-/** The way back, then the page with its layer's tag and what sits at its top right. */
+/** The way back, then the page with its layer/provider tags and what sits at its top right. */
 function Page({
   item,
   scope,
+  layerStatus,
+  backends,
+  readOnly,
   actions,
   children,
 }: {
   item: string
   scope: MemoryScope | null
+  layerStatus?: MemoryLayerBackendStatus | null
+  backends?: readonly PluginMemoryBackendInfo[]
+  readOnly?: boolean
   actions?: ReactNode
   children: ReactNode
 }) {
@@ -143,7 +229,11 @@ function Page({
       </button>
       <article data-setting-row={item} className="k-mem">
         <div className="k-mem__bar">
-          {scope ? <LayerTag scope={scope} /> : <span />}
+          <span className="k-mem__tags">
+            {scope && <LayerTag scope={scope} />}
+            {layerStatus && <LayerSourcePill status={layerStatus} backends={backends} />}
+            {readOnly && <Pill>{t('memory.entry.readOnly')}</Pill>}
+          </span>
           {actions && <span className="k-mem__actions">{actions}</span>}
         </div>
         {children}
@@ -179,10 +269,16 @@ function EntryPage({
   item,
   scope,
   entry,
+  layerStatus,
+  globalStatus,
+  backends,
 }: {
   item: string
   scope: MemoryScope
   entry: MemoryEntry
+  layerStatus: MemoryLayerBackendStatus
+  globalStatus: MemoryLayerBackendStatus
+  backends?: readonly PluginMemoryBackendInfo[]
 }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
@@ -190,6 +286,20 @@ function EntryPage({
   const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
   const who = writerName(entry, hostId) ?? t('memory.you')
+
+  const caps = layerStatus.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
+  const layerReady = layerStatus.state === 'ready'
+  const entryReadOnly = Boolean(entry.readOnly)
+  const canEdit = layerReady && caps.update && !entryReadOnly
+  const canDelete = layerReady && caps.delete && !entryReadOnly
+  const canMoveToGlobal =
+    scope.layer === 'project' &&
+    canDelete &&
+    globalStatus.state === 'ready' &&
+    (globalStatus.capabilities?.write ?? true)
+  const showReadOnlyPill = entryReadOnly || (!caps.update && !caps.delete)
+  const hasExternalUrl = isValidExternalMemoryUrl(entry.externalUrl)
+
   const moveToGlobal = async (project: string): Promise<void> => {
     try {
       const moved = await request('memory.moveToGlobal', { project, id: entry.id })
@@ -201,47 +311,71 @@ function EntryPage({
   }
   const items: MenuItem[] = []
   // Moving is the user's own consent, which a global write needs.
-  if (scope.layer === 'project')
+  if (scope.layer === 'project' && canMoveToGlobal) {
     items.push({
       label: t('memory.entry.move.button'),
       icon: Globe02Icon,
       onSelect: () => void moveToGlobal(scope.project),
     })
-  items.push({
-    label: t('memory.entry.remove.button'),
-    icon: Delete02Icon,
-    danger: true,
-    divider: items.length > 0,
-    onSelect: () => setRemoving(true),
-  })
+  }
+  if (canDelete) {
+    items.push({
+      label: t('memory.entry.remove.button'),
+      icon: Delete02Icon,
+      danger: true,
+      divider: items.length > 0,
+      onSelect: () => setRemoving(true),
+    })
+  }
   // An entry saved once has both times a moment apart; only a later change counts as one.
   const changed = entry.updatedAt - entry.createdAt > 60_000
-  const actions = editing ? undefined : (
+  const hasActions = !editing && (hasExternalUrl || canEdit || items.length > 0)
+  const actions = hasActions ? (
     <>
-      <SetButton icon={<Icon icon={Edit02Icon} size={14} />} onClick={() => setEditing(true)}>
-        {t('memory.entry.edit')}
-      </SetButton>
-      <Dropdown
-        align="end"
-        items={items}
-        trigger={({ open, toggle }) => (
-          <button
-            type="button"
-            className="ui-as-icon-btn"
-            aria-label={t('memory.entry.more')}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            onClick={toggle}
-          >
-            <Icon icon={MoreHorizontalIcon} size={16} />
-          </button>
-        )}
-      />
+      {hasExternalUrl && (
+        <SetButton
+          variant="ghost"
+          icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+          onClick={() => openExternalMemoryUrl(entry.externalUrl)}
+        >
+          {t('memory.entry.openExternally')}
+        </SetButton>
+      )}
+      {canEdit && (
+        <SetButton icon={<Icon icon={Edit02Icon} size={14} />} onClick={() => setEditing(true)}>
+          {t('memory.entry.edit')}
+        </SetButton>
+      )}
+      {items.length > 0 && (
+        <Dropdown
+          align="end"
+          items={items}
+          trigger={({ open, toggle }) => (
+            <button
+              type="button"
+              className="ui-as-icon-btn"
+              aria-label={t('memory.entry.more')}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              onClick={toggle}
+            >
+              <Icon icon={MoreHorizontalIcon} size={16} />
+            </button>
+          )}
+        />
+      )}
     </>
-  )
+  ) : undefined
   return (
-    <Page item={item} scope={scope} actions={actions}>
-      {editing ? (
+    <Page
+      item={item}
+      scope={scope}
+      layerStatus={layerStatus}
+      backends={backends}
+      readOnly={showReadOnlyPill}
+      actions={actions}
+    >
+      {editing && canEdit ? (
         <Editor scope={scope} entry={entry} onDone={() => setEditing(false)} />
       ) : (
         <>
@@ -271,7 +405,9 @@ function EntryPage({
           </div>
         </>
       )}
-      <RemoveDialog scope={scope} entry={entry} open={removing} onOpenChange={setRemoving} />
+      {canDelete && (
+        <RemoveDialog scope={scope} entry={entry} open={removing} onOpenChange={setRemoving} />
+      )}
     </Page>
   )
 }

@@ -7,29 +7,41 @@ import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
   MAX_SEND_BACK_LIMIT,
+  MAX_STEP_INPUT_CHOICES,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   MAX_TOOLS,
-  WORKFLOW_DESCRIPTION_CHARS,
-  WORKFLOW_FILE_BYTES,
-  WORKFLOW_FORMAT,
-  WORKFLOW_NAME_CHARS,
   STEP_HINT_CHARS,
   STEP_HOST_CHARS,
+  STEP_INPUT_CHOICE_CHARS,
+  STEP_INPUT_PLACEHOLDER_CHARS,
+  STEP_MODES,
+  STEP_OUTPUTS,
+  STEP_PREFIX_CHARS,
   STEP_PROJECT_CHARS,
   STEP_PROMPT_CHARS,
+  WORKFLOW_DESCRIPTION_CHARS,
+  WORKFLOW_FILE_BYTES,
+  WORKFLOW_FORMAT_V1,
+  WORKFLOW_FORMAT_V2,
+  WORKFLOW_NAME_CHARS,
+  WORKFLOW_SHORT_NAME_CHARS,
   isLocalHostAlias,
   marketToolRef,
   stepIndex,
   type HandIn,
+  type StepBy,
+  type StepInputConfig,
+  type StepMode,
+  type StepOutput,
+  type TaskEnd,
   type Workflow,
+  type WorkflowFormat,
   type WorkflowLocale,
   type WorkflowOutcome,
   type WorkflowProblem,
   type WorkflowStep,
-  type StepBy,
-  type TaskEnd,
 } from '@shared/workflow'
 import { translate, translateEnglish, type HostKey, type HostMessage } from '../i18n'
 
@@ -226,7 +238,273 @@ function readRole(value: unknown, path: string, p: Problems): string | null {
   return value
 }
 
-function readStep(value: unknown, index: number, p: Problems): WorkflowStep | null {
+function singleLineText(
+  data: Data,
+  key: string,
+  path: string,
+  max: number,
+  p: Problems,
+  optional = false,
+): string | null {
+  const val = text(data, key, path, max, p, optional)
+  if (val !== null && /[\r\n\u2028\u2029]/u.test(val)) {
+    p.add(join(path, key), 'workflowFile.oneLine')
+    return null
+  }
+  return val
+}
+
+function readBranch(value: unknown, path: string, p: Problems): WorkflowOutcome | null {
+  if (!isData(value)) {
+    p.add(path, 'workflowFile.branchMapping')
+    return null
+  }
+  knownKeys(value, path, ['label', 'to', 'end', 'limit'], p)
+  const label = text(value, 'label', path, OUTCOME_CHARS, p)
+  const to = names(own(value, 'to'), join(path, 'to'), p)
+  const endValue = own(value, 'end')
+  let end: TaskEnd | null = null
+  if (endValue !== undefined && endValue !== null) {
+    if (ENDS.includes(endValue as TaskEnd)) end = endValue as TaskEnd
+    else p.add(join(path, 'end'), 'workflowFile.doneOrDropped')
+  }
+  if (to.length === 0 && end === null && (endValue === undefined || endValue === null)) {
+    p.add(path, 'workflowFile.needsToOrEnd')
+  }
+  if (to.length > 0 && end !== null) p.add(path, 'workflowFile.bothToEnd')
+  const ownLimit = limit(own(value, 'limit'), join(path, 'limit'), p)
+  if (label === null) return null
+  return { name: label, to, end, limit: ownLimit }
+}
+
+function readStepInput(value: unknown, path: string, p: Problems): StepInputConfig | null {
+  if (value === undefined || value === null) return null
+  if (!isData(value)) {
+    p.add(path, 'workflowFile.inputMapping')
+    return null
+  }
+  knownKeys(value, path, ['placeholder', 'allow_attachments', 'required', 'choices'], p)
+  const config: StepInputConfig = {}
+  const placeholder = singleLineText(
+    value,
+    'placeholder',
+    path,
+    STEP_INPUT_PLACEHOLDER_CHARS,
+    p,
+    true,
+  )
+  if (placeholder !== null) config.placeholder = placeholder
+  const allowAtt = own(value, 'allow_attachments')
+  if (allowAtt !== undefined) {
+    if (typeof allowAtt !== 'boolean')
+      p.add(join(path, 'allow_attachments'), 'workflowFile.trueOrFalse')
+    else config.allowAttachments = allowAtt
+  }
+  const req = own(value, 'required')
+  if (req !== undefined) {
+    if (typeof req !== 'boolean') p.add(join(path, 'required'), 'workflowFile.trueOrFalse')
+    else config.required = req
+  }
+  const rawChoices = own(value, 'choices')
+  if (rawChoices !== undefined && rawChoices !== null) {
+    const at = join(path, 'choices')
+    if (!Array.isArray(rawChoices)) {
+      p.add(at, 'workflowFile.choicesList')
+    } else {
+      if (rawChoices.length > MAX_STEP_INPUT_CHOICES) {
+        p.add(at, 'workflowFile.tooManyChoices', { max: MAX_STEP_INPUT_CHOICES })
+      }
+      const choices: string[] = []
+      rawChoices.slice(0, MAX_STEP_INPUT_CHOICES).forEach((item, index) => {
+        if (typeof item !== 'string') {
+          p.add(join(at, index), 'workflowFile.choiceText', { max: STEP_INPUT_CHOICE_CHARS })
+          return
+        }
+        const trimmed = item.trim()
+        if (
+          !trimmed ||
+          trimmed.length > STEP_INPUT_CHOICE_CHARS ||
+          /[\r\n\u2028\u2029]/u.test(trimmed)
+        ) {
+          p.add(join(at, index), 'workflowFile.choiceText', { max: STEP_INPUT_CHOICE_CHARS })
+          return
+        }
+        if (!choices.some((c) => c.toLowerCase() === trimmed.toLowerCase())) choices.push(trimmed)
+      })
+      if (choices.length > 0) config.choices = choices
+    }
+  }
+  return Object.keys(config).length > 0 ? config : null
+}
+
+function readNextRouting(value: unknown, path: string, p: Problems): WorkflowOutcome | null {
+  if (value === 'done' || value === 'dropped') {
+    return { name: 'Done', to: [], end: value, limit: null }
+  }
+  if (typeof value === 'string') {
+    if (!ID.test(value)) {
+      p.add(path, 'workflowFile.nextTarget')
+      return null
+    }
+    return { name: 'Done', to: [value], end: null, limit: null }
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      p.add(path, 'workflowFile.nextTarget')
+      return null
+    }
+    const targets = names(value, path, p)
+    return targets.length > 0 ? { name: 'Done', to: targets, end: null, limit: null } : null
+  }
+  p.add(path, 'workflowFile.nextTarget')
+  return null
+}
+
+function readStepV2(value: unknown, index: number, p: Problems): WorkflowStep | null {
+  const path = join('steps', index)
+  if (!isData(value)) {
+    p.add(path, 'workflowFile.mapping')
+    return null
+  }
+  knownKeys(
+    value,
+    path,
+    ['id', 'name', 'prefix', 'mode', 'output', 'prompt', 'input', 'next', 'branches', 'options'],
+    p,
+  )
+  const idValue = own(value, 'id')
+  let id: string | null = null
+  if (typeof idValue !== 'string' || idValue.length > ID_CHARS || !ID.test(idValue)) {
+    p.add(join(path, 'id'), 'workflowFile.idFormat', { max: ID_CHARS })
+  } else id = idValue
+  const name = text(value, 'name', path, WORKFLOW_NAME_CHARS, p)
+  const prefix = singleLineText(value, 'prefix', path, STEP_PREFIX_CHARS, p, true)
+  const prompt = text(value, 'prompt', path, STEP_PROMPT_CHARS, p)
+
+  const modeValue = own(value, 'mode') ?? 'auto'
+  let mode: StepMode = 'auto'
+  if ((STEP_MODES as readonly string[]).includes(modeValue as string)) {
+    mode = modeValue as StepMode
+  } else {
+    p.add(join(path, 'mode'), 'workflowFile.modeKind')
+  }
+
+  const outputValue = own(value, 'output') ?? 'note'
+  let output: StepOutput = 'note'
+  if ((STEP_OUTPUTS as readonly string[]).includes(outputValue as string)) {
+    output = outputValue as StepOutput
+  } else {
+    p.add(join(path, 'output'), 'workflowFile.outputKind')
+  }
+
+  const rawInput = own(value, 'input')
+  let input: StepInputConfig | null = null
+  if (rawInput !== undefined && rawInput !== null) {
+    if (mode !== 'input') {
+      p.add(join(path, 'input'), 'workflowFile.inputOnlyMode')
+    } else {
+      input = readStepInput(rawInput, join(path, 'input'), p)
+    }
+  }
+
+  const rawNext = own(value, 'next')
+  const rawBranches = own(value, 'branches')
+  const hasNext = rawNext !== undefined && rawNext !== null
+  const hasBranches = rawBranches !== undefined && rawBranches !== null
+  const outcomes: WorkflowOutcome[] = []
+  if (!hasNext && !hasBranches) {
+    p.add(path, 'workflowFile.needsNextOrBranches')
+  } else if (hasNext && hasBranches) {
+    p.add(path, 'workflowFile.bothNextBranches')
+  } else if (hasNext) {
+    const single = readNextRouting(rawNext, join(path, 'next'), p)
+    if (single) outcomes.push(single)
+  } else {
+    if (!Array.isArray(rawBranches) || rawBranches.length === 0) {
+      p.add(join(path, 'branches'), 'workflowFile.oneBranch')
+    } else {
+      if (rawBranches.length > MAX_OUTCOMES) {
+        p.add(join(path, 'branches'), 'workflowFile.tooManyBranches', { max: MAX_OUTCOMES })
+      }
+      rawBranches.slice(0, MAX_OUTCOMES).forEach((item, i) => {
+        const branch = readBranch(item, join(join(path, 'branches'), i), p)
+        if (!branch) return
+        if (outcomes.some((other) => other.name.toLowerCase() === branch.name.toLowerCase())) {
+          p.add(join(join(path, 'branches'), i), 'workflowFile.branchTwice', { name: branch.name })
+          return
+        }
+        outcomes.push(branch)
+      })
+    }
+  }
+
+  let hint: string | null = null
+  let reviewOf: string[] = []
+  let tools: WorkflowStep['tools'] = { mcp: [], skills: [] }
+  let role: string | null = null
+  let host: string | null = null
+  let project: string | null = null
+
+  const rawOptions = own(value, 'options')
+  if (rawOptions !== undefined && rawOptions !== null) {
+    const optPath = join(path, 'options')
+    if (!isData(rawOptions)) {
+      p.add(optPath, 'workflowFile.optionsMapping')
+    } else if (mode === 'input' && Object.keys(rawOptions).length > 0) {
+      p.add(optPath, 'workflowFile.inputNoOptions')
+    } else {
+      knownKeys(
+        rawOptions,
+        optPath,
+        ['review_of', 'tools', 'host', 'project', 'role', 'model_hint'],
+        p,
+      )
+      reviewOf = names(own(rawOptions, 'review_of'), join(optPath, 'review_of'), p)
+      tools = readTools(own(rawOptions, 'tools'), join(optPath, 'tools'), p)
+      role = readRole(own(rawOptions, 'role'), join(optPath, 'role'), p)
+      hint = text(rawOptions, 'model_hint', optPath, STEP_HINT_CHARS, p, true)
+      host = singleLineText(rawOptions, 'host', optPath, STEP_HOST_CHARS, p, true)
+      project = singleLineText(rawOptions, 'project', optPath, STEP_PROJECT_CHARS, p, true)
+      if (project !== null && (host === null || isLocalHostAlias(host))) {
+        p.add(join(optPath, 'project'), 'workflowFile.projectNeedsHost')
+      }
+    }
+  }
+
+  if (mode === 'input' && output === 'document') {
+    p.add(join(path, 'output'), 'workflowFile.inputNoDocument')
+  }
+
+  if (id === null || name === null || prompt === null) return null
+  const by: StepBy = mode === 'input' ? 'you' : 'agent'
+  const youReview = mode === 'review'
+  const interactive = mode === 'collab'
+  const handIn: HandIn =
+    output === 'document' ? 'document' : outcomes.length >= 2 ? 'outcome' : 'note'
+
+  return {
+    id,
+    name,
+    ...(prefix === null ? {} : { prefix }),
+    mode,
+    output,
+    prompt,
+    ...(input === null ? {} : { input }),
+    by,
+    handIn,
+    outcomes,
+    youReview,
+    interactive,
+    hint,
+    reviewOf,
+    tools,
+    ...(role === null ? {} : { role }),
+    ...(host === null ? {} : { host }),
+    ...(project === null ? {} : { project }),
+  }
+}
+
+function readStepV1(value: unknown, index: number, p: Problems): WorkflowStep | null {
   const path = join('steps', index)
   if (!isData(value)) {
     p.add(path, 'workflowFile.mapping')
@@ -333,9 +611,14 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
     p.add(join(path, 'outcomes'), 'workflowFile.twoOutcomes')
   }
   if (id === null || name === null || prompt === null) return null
+  const mode: StepMode =
+    by === 'you' ? 'input' : youReview ? 'review' : interactive ? 'collab' : 'auto'
+  const output: StepOutput = handIn === 'document' ? 'document' : 'note'
   return {
     id,
     name,
+    mode,
+    output,
     prompt,
     by,
     handIn,
@@ -399,10 +682,17 @@ function readLocales(value: unknown, p: Problems): Record<string, WorkflowLocale
       p.add(path, 'workflowFile.localeMapping')
       continue
     }
-    knownKeys(raw, path, ['name', 'description', 'when', 'steps', 'outcomes'], p)
+    knownKeys(
+      raw,
+      path,
+      ['name', 'short_name', 'description', 'when', 'steps', 'prefixes', 'outcomes', 'branches'],
+      p,
+    )
     const locale: WorkflowLocale = {}
     const name = text(raw, 'name', path, WORKFLOW_NAME_CHARS, p, true)
     if (name !== null) locale.name = name
+    const shortName = singleLineText(raw, 'short_name', path, WORKFLOW_SHORT_NAME_CHARS, p, true)
+    if (shortName !== null) locale.shortName = shortName
     const description = text(raw, 'description', path, WORKFLOW_DESCRIPTION_CHARS, p, true)
     if (description !== null) locale.description = description
     const when = whenText(raw, path, p)
@@ -419,8 +709,36 @@ function readLocales(value: unknown, p: Problems): Record<string, WorkflowLocale
         locale.steps = named
       }
     }
+    const prefixes = own(raw, 'prefixes')
+    if (prefixes !== undefined && prefixes !== null) {
+      if (!isData(prefixes)) p.add(join(path, 'prefixes'), 'workflowFile.prefixNames')
+      else {
+        const named: Record<string, string> = {}
+        for (const key of Object.keys(prefixes)) {
+          const prefixText = singleLineText(
+            prefixes,
+            key,
+            join(path, 'prefixes'),
+            STEP_PREFIX_CHARS,
+            p,
+          )
+          if (prefixText !== null) named[key] = prefixText
+        }
+        locale.prefixes = named
+      }
+    }
     const outcomes = readOutcomeNames(own(raw, 'outcomes'), join(path, 'outcomes'), p)
-    if (outcomes !== null) locale.outcomes = outcomes
+    const branches = readOutcomeNames(own(raw, 'branches'), join(path, 'branches'), p)
+    if (outcomes !== null || branches !== null) {
+      const merged: Record<string, Record<string, string>> = {}
+      for (const source of [outcomes, branches]) {
+        if (!source) continue
+        for (const [stepId, map] of Object.entries(source)) {
+          merged[stepId] = { ...(merged[stepId] ?? {}), ...map }
+        }
+      }
+      locale.outcomes = merged
+    }
     locales[code] = locale
   }
   return locales
@@ -503,37 +821,75 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
     p.add('', 'workflowFile.fileMapping')
     return null
   }
-  knownKeys(
-    value,
-    '',
-    [
-      'format',
-      'name',
-      'description',
-      'when',
-      'locales',
-      'send_back_limit',
-      'max_rounds',
+  const rawFormat = own(value, 'format')
+  const isV2 = rawFormat === WORKFLOW_FORMAT_V2
+  const format: WorkflowFormat = isV2 ? WORKFLOW_FORMAT_V2 : WORKFLOW_FORMAT_V1
+  if (rawFormat !== WORKFLOW_FORMAT_V1 && rawFormat !== WORKFLOW_FORMAT_V2) {
+    p.add('format', 'workflowFile.formatValue')
+  }
+
+  let sendBackLimit = DEFAULT_SEND_BACK_LIMIT
+  let maxRounds: number | null = null
+  let maxDurationMinutes: number | null = null
+  let shortName: string | null = null
+
+  if (isV2) {
+    knownKeys(
+      value,
+      '',
+      ['format', 'name', 'short_name', 'description', 'when', 'limits', 'steps', 'locales'],
+      p,
+    )
+    shortName = singleLineText(value, 'short_name', '', WORKFLOW_SHORT_NAME_CHARS, p, true)
+    const rawLimits = own(value, 'limits')
+    if (rawLimits !== undefined && rawLimits !== null) {
+      if (!isData(rawLimits)) {
+        p.add('limits', 'workflowFile.limitsMapping')
+      } else {
+        knownKeys(rawLimits, 'limits', ['send_back', 'max_rounds', 'max_minutes'], p)
+        sendBackLimit =
+          limit(own(rawLimits, 'send_back'), 'limits.send_back', p) ?? DEFAULT_SEND_BACK_LIMIT
+        maxRounds = limit(own(rawLimits, 'max_rounds'), 'limits.max_rounds', p, MAX_WORKFLOW_ROUNDS)
+        maxDurationMinutes = limit(
+          own(rawLimits, 'max_minutes'),
+          'limits.max_minutes',
+          p,
+          MAX_WORKFLOW_DURATION_MINUTES,
+        )
+      }
+    }
+  } else {
+    knownKeys(
+      value,
+      '',
+      [
+        'format',
+        'name',
+        'description',
+        'when',
+        'locales',
+        'send_back_limit',
+        'max_rounds',
+        'max_duration_minutes',
+        'steps',
+      ],
+      p,
+    )
+    sendBackLimit =
+      limit(own(value, 'send_back_limit'), 'send_back_limit', p) ?? DEFAULT_SEND_BACK_LIMIT
+    maxRounds = limit(own(value, 'max_rounds'), 'max_rounds', p, MAX_WORKFLOW_ROUNDS)
+    maxDurationMinutes = limit(
+      own(value, 'max_duration_minutes'),
       'max_duration_minutes',
-      'steps',
-    ],
-    p,
-  )
-  if (own(value, 'format') !== WORKFLOW_FORMAT)
-    p.add('format', 'workflowFile.formatValue', { format: WORKFLOW_FORMAT })
+      p,
+      MAX_WORKFLOW_DURATION_MINUTES,
+    )
+  }
+
   const name = text(value, 'name', '', WORKFLOW_NAME_CHARS, p)
   const description = text(value, 'description', '', WORKFLOW_DESCRIPTION_CHARS, p, true) ?? ''
   const when = whenText(value, '', p)
   const locales = readLocales(own(value, 'locales'), p)
-  const sendBackLimit =
-    limit(own(value, 'send_back_limit'), 'send_back_limit', p) ?? DEFAULT_SEND_BACK_LIMIT
-  const maxRounds = limit(own(value, 'max_rounds'), 'max_rounds', p, MAX_WORKFLOW_ROUNDS)
-  const maxDurationMinutes = limit(
-    own(value, 'max_duration_minutes'),
-    'max_duration_minutes',
-    p,
-    MAX_WORKFLOW_DURATION_MINUTES,
-  )
   const stepsValue = own(value, 'steps')
   if (!Array.isArray(stepsValue) || stepsValue.length === 0) {
     p.add('steps', 'workflowFile.oneStep')
@@ -541,11 +897,14 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
   }
   if (stepsValue.length > MAX_WORKFLOW_STEPS)
     p.add('steps', 'workflowFile.tooManySteps', { max: MAX_WORKFLOW_STEPS })
-  const steps = stepsValue.slice(0, MAX_WORKFLOW_STEPS).map((step, i) => readStep(step, i, p))
+  const steps = stepsValue
+    .slice(0, MAX_WORKFLOW_STEPS)
+    .map((step, i) => (isV2 ? readStepV2(step, i, p) : readStepV1(step, i, p)))
   if (name === null || steps.some((step) => step === null)) return null
   const workflow: Workflow = {
-    format: WORKFLOW_FORMAT,
+    format,
     name,
+    ...(shortName === null ? {} : { shortName }),
     description,
     ...(when === null ? {} : { when }),
     locales,
@@ -562,6 +921,13 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
         })
       }
     }
+    for (const stepId of Object.keys(locale.prefixes ?? {})) {
+      if (!workflow.steps.some((step) => step.id === stepId)) {
+        p.add(join(join(join('locales', code), 'prefixes'), stepId), 'workflowFile.noStep', {
+          id: stepId,
+        })
+      }
+    }
     for (const [stepId, named] of Object.entries(locale.outcomes ?? {})) {
       const at = join(join(join('locales', code), 'outcomes'), stepId)
       const step = workflow.steps.find((s) => s.id === stepId)
@@ -569,9 +935,12 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
         p.add(at, 'workflowFile.noStep', { id: stepId })
         continue
       }
-      for (const name of Object.keys(named)) {
-        if (!step.outcomes.some((outcome) => outcome.name === name)) {
-          p.add(join(at, name), 'workflowFile.noOutcome', { id: stepId, name })
+      for (const outcomeLabel of Object.keys(named)) {
+        if (!step.outcomes.some((outcome) => outcome.name === outcomeLabel)) {
+          p.add(join(at, outcomeLabel), 'workflowFile.noOutcome', {
+            id: stepId,
+            name: outcomeLabel,
+          })
         }
       }
     }

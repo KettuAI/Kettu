@@ -16,20 +16,14 @@ import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { taskRowStatus } from '@renderer/features/tasks/model'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import {
-  activeProjects,
-  findProjectForPath,
-  findProjectForSession,
-  isProjectArchived,
-  isSessionInArchivedProject,
-} from '@renderer/stores/projects'
+import { isProjectArchived } from '@renderer/stores/projects'
 import {
   activeActivityTree,
   hostOfSession,
   isPersistentCompletedSummary,
   type SessionNode,
 } from '@renderer/stores/sessions'
-import { rowStatus, type RowStatus } from './row-status'
+import { rowStatus, type Background, type RowStatus } from './row-status'
 
 /**
  * Activity priority buckets for the sidebar Activity view:
@@ -134,33 +128,90 @@ function pathLeafName(path: string): string | null {
   return slash >= 0 ? clean.slice(slash + 1) || null : clean
 }
 
+interface ProjectPathIndex {
+  byPrimaryPath: Map<string, Project>
+  byAnyPath: Map<string, Project>
+  visible: Project[]
+  hints?: Map<string, string>
+}
+
+const projectPathIndexes = new WeakMap<readonly Project[], ProjectPathIndex>()
+
+function projectPathIndexOf(projects: readonly Project[]): ProjectPathIndex {
+  let index = projectPathIndexes.get(projects)
+  if (index) return index
+
+  const byPrimaryPath = new Map<string, Project>()
+  const byAnyPath = new Map<string, Project>()
+  const visible: Project[] = []
+  for (const project of projects) {
+    if (!byPrimaryPath.has(project.path)) byPrimaryPath.set(project.path, project)
+    if (!byAnyPath.has(project.path)) byAnyPath.set(project.path, project)
+    if (!isProjectArchived(project)) visible.push(project)
+  }
+  for (const project of projects) {
+    const folders = project.folders
+    if (!folders) continue
+    for (const folder of folders) {
+      if (!byAnyPath.has(folder)) byAnyPath.set(folder, project)
+    }
+  }
+  index = { byPrimaryPath, byAnyPath, visible }
+  projectPathIndexes.set(projects, index)
+  return index
+}
+
+function projectNameHintsOf(index: ProjectPathIndex): ReadonlyMap<string, string> {
+  index.hints ??= projectNameHints(index.visible)
+  return index.hints
+}
+
+function lookupProjectForSession(
+  index: ProjectPathIndex,
+  summary: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
+): Project | undefined {
+  return (
+    index.byAnyPath.get(summary.projectPath) ??
+    (summary.projectOwner ? index.byPrimaryPath.get(summary.projectOwner) : undefined)
+  )
+}
+
+function isSessionInArchivedProjectIndexed(
+  summary: Pick<SessionSummary, 'scratch' | 'projectPath' | 'projectOwner'>,
+  index: ProjectPathIndex,
+): boolean {
+  if (summary.scratch) return false
+  const owner = lookupProjectForSession(index, summary)
+  return owner !== undefined && isProjectArchived(owner)
+}
+
 function resolveProjectName(
   summary: SessionSummary,
-  projects: readonly Project[],
+  index: ProjectPathIndex,
   hints: ReadonlyMap<string, string>,
 ): string | null {
   if (summary.scratch) return null
-  const project = findProjectForSession(projects, summary)
+  const project = lookupProjectForSession(index, summary)
   if (!project) return pathLeafName(summary.projectPath)
   const hint = hints.get(project.path)
   return hint ? `${project.name} · ${hint}` : project.name
 }
 
-/** 解析 Workflow 任务所属项目的展示名称。 */
+/** Resolves the display name of the project owning a workflow task. */
 function resolveTaskProjectName(
   task: TaskSummary,
-  projects: readonly Project[],
+  index: ProjectPathIndex,
   hints: ReadonlyMap<string, string>,
 ): string | null {
-  const project = findProjectForPath(projects, task.projectPath)
+  const project = index.byAnyPath.get(task.projectPath)
   if (!project) return pathLeafName(task.projectPath)
   const hint = hints.get(project.path)
   return hint ? `${project.name} · ${hint}` : project.name
 }
 
-/** 判断 Workflow 任务所属项目是否已归档。 */
-function isTaskInArchivedProject(task: TaskSummary, projects: readonly Project[]): boolean {
-  const project = findProjectForPath(projects, task.projectPath)
+/** Returns true when a workflow task belongs to an archived project. */
+function isTaskInArchivedProject(task: TaskSummary, index: ProjectPathIndex): boolean {
+  const project = index.byAnyPath.get(task.projectPath)
   return project !== undefined && isProjectArchived(project)
 }
 
@@ -437,6 +488,133 @@ function resolveEscalatedBotWork(
   return { escalatedWorkIds, botMainByWorkId }
 }
 
+function forEachClassifiedActivitySession(
+  byId: Record<string, SessionSummary>,
+  projectIndex: ProjectPathIndex,
+  options: {
+    hosts: readonly (string | null)[] | null
+    away: readonly string[]
+    activeIds: ReadonlySet<string> | undefined
+    bots?: Record<string, BotView>
+    requestsById?: Record<string, BotRequest>
+    escalatedWorkIds?: ReadonlySet<string>
+  },
+  visit: (
+    node: SessionNode,
+    hostId: string | null,
+    classified: { bucket: ActivityBucket; status: RowStatus },
+  ) => void,
+): void {
+  const { hosts, away, activeIds, bots } = options
+  const { escalatedWorkIds, botMainByWorkId } = resolveEscalatedBotWork(
+    options.requestsById,
+    bots,
+    options.escalatedWorkIds,
+  )
+
+  const candidates: Array<{ node: SessionNode; hostId: string | null }> = []
+  for (const node of activeActivityTree(byId)) {
+    const hostId = hostOfSession(node.summary)
+    if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
+    if (hostId !== null && away.includes(hostId)) continue
+    // bot_main lives in the Bot's own directory rather than a sidebar project; skip archived chats.
+    if (node.summary.origin === 'bot_main') {
+      const bot = node.summary.bot?.botId ? bots?.[node.summary.bot.botId] : undefined
+      if (bot && botChatOfSession(bot, node.summary.id)?.archived) continue
+    } else if (isSessionInArchivedProjectIndexed(node.summary, projectIndex)) {
+      continue
+    }
+    candidates.push({ node, hostId })
+  }
+
+  const waitingBotMainIds = new Set<string>()
+  const waitingBotIds = new Set<string>()
+  const botWorkCandidates: Array<{ node: SessionNode; hostId: string | null }> = []
+
+  // Phase 1: classify ordinary sessions and bot_main first so bot_work dedup sees waiting main chats.
+  for (const entry of candidates) {
+    if (entry.node.summary.origin === 'bot_work') {
+      botWorkCandidates.push(entry)
+      continue
+    }
+    const classified = classifyActivityNode(entry.node, activeIds)
+    if (!classified) continue
+    if (entry.node.summary.origin === 'bot_main' && classified.bucket === 'waiting') {
+      waitingBotMainIds.add(entry.node.summary.id)
+      if (entry.node.summary.bot?.botId) waitingBotIds.add(entry.node.summary.bot.botId)
+    }
+    visit(entry.node, entry.hostId, classified)
+  }
+
+  // Phase 2: classify bot_work sessions.
+  for (const entry of botWorkCandidates) {
+    const classified = classifyActivityNode(entry.node, activeIds, {
+      escalatedWorkIds,
+      waitingBotMainIds,
+      waitingBotIds,
+      botMainByWorkId,
+    })
+    if (!classified) continue
+    if (classified.bucket !== 'waiting') {
+      const bot = entry.node.summary.bot?.botId ? bots?.[entry.node.summary.bot.botId] : undefined
+      if (!isBotWorkProjectVisible(entry.node.summary, bot)) continue
+    }
+    visit(entry.node, entry.hostId, classified)
+  }
+}
+
+function buildActivitySessionItems(
+  byId: Record<string, SessionSummary>,
+  projectIndex: ProjectPathIndex,
+  hints: ReadonlyMap<string, string>,
+  options: {
+    hosts: readonly (string | null)[] | null
+    away: readonly string[]
+    activeIds: ReadonlySet<string> | undefined
+    bots?: Record<string, BotView>
+    requestsById?: Record<string, BotRequest>
+    escalatedWorkIds?: ReadonlySet<string>
+  },
+  claimedStepSessionIds?: ReadonlySet<string>,
+): ActivitySession[] {
+  const { bots } = options
+  const items: ActivitySession[] = []
+  forEachClassifiedActivitySession(byId, projectIndex, options, (node, hostId, classified) => {
+    const summary = node.summary
+    if (claimedStepSessionIds?.has(summary.id)) return
+    const effectiveNode =
+      claimedStepSessionIds &&
+      claimedStepSessionIds.size > 0 &&
+      node.children.some((child) => claimedStepSessionIds.has(child.summary.id))
+        ? {
+            ...node,
+            children: node.children.filter((child) => !claimedStepSessionIds.has(child.summary.id)),
+          }
+        : node
+    const isBotMain = summary.origin === 'bot_main'
+    const isBotWork = summary.origin === 'bot_work'
+    const botId = isBotMain || isBotWork ? (summary.bot?.botId ?? null) : null
+    const botRole = isBotMain ? 'main' : isBotWork ? 'work' : null
+    const botName = botId
+      ? (bots?.[botId]?.name ?? summary.bot?.botName ?? null)
+      : (summary.bot?.botName ?? null)
+    items.push({
+      kind: 'session',
+      id: summary.id,
+      node: effectiveNode,
+      bucket: classified.bucket,
+      status: classified.status,
+      hostId,
+      projectName: isBotMain ? null : resolveProjectName(summary, projectIndex, hints),
+      botId,
+      botRole,
+      botName,
+      updatedAt: activeUpdatedAt(node),
+    })
+  })
+  return items
+}
+
 /**
  * 筛选并排序本机与已连接远端主机上的非归档活跃会话（含普通项目会话、Bot 对话与 Bot 启动的工作会话）。
  */
@@ -454,105 +632,128 @@ export function activitySessions(
 ): ActivitySession[] {
   const hosts = options?.hosts ?? null
   const away = options?.away ?? []
-  const bots = options?.bots
   const activeIds = options?.activeIds
     ? options.activeIds instanceof Set
       ? options.activeIds
       : new Set(options.activeIds)
     : undefined
-  const visible = activeProjects(projects)
-  const hints = projectNameHints(visible)
-  const { escalatedWorkIds, botMainByWorkId } = resolveEscalatedBotWork(
-    options?.requestsById,
-    bots,
-    options?.escalatedWorkIds,
-  )
-
-  const candidates: Array<{ node: SessionNode; hostId: string | null }> = []
-  for (const node of activeActivityTree(byId)) {
-    const hostId = hostOfSession(node.summary)
-    if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
-    if (hostId !== null && away.includes(hostId)) continue
-    // bot_main 位于 Bot 独立工作目录，不归属侧边栏项目；若对应对话记录已归档则跳过。
-    if (node.summary.origin === 'bot_main') {
-      const bot = node.summary.bot?.botId ? bots?.[node.summary.bot.botId] : undefined
-      if (bot && botChatOfSession(bot, node.summary.id)?.archived) continue
-    } else if (isSessionInArchivedProject(node.summary, projects)) {
-      continue
-    }
-    candidates.push({ node, hostId })
-  }
-
-  const items: ActivitySession[] = []
-  const waitingBotMainIds = new Set<string>()
-  const waitingBotIds = new Set<string>()
-  const botWorkCandidates: Array<{ node: SessionNode; hostId: string | null }> = []
-
-  const buildItem = (
-    node: SessionNode,
-    hostId: string | null,
-    classified: { bucket: ActivityBucket; status: RowStatus },
-  ): ActivitySession => {
-    const summary = node.summary
-    const isBotMain = summary.origin === 'bot_main'
-    const isBotWork = summary.origin === 'bot_work'
-    const botId = isBotMain || isBotWork ? (summary.bot?.botId ?? null) : null
-    const botRole = isBotMain ? 'main' : isBotWork ? 'work' : null
-    const botName = botId
-      ? (bots?.[botId]?.name ?? summary.bot?.botName ?? null)
-      : (summary.bot?.botName ?? null)
-    return {
-      kind: 'session',
-      id: summary.id,
-      node,
-      bucket: classified.bucket,
-      status: classified.status,
-      hostId,
-      projectName: isBotMain ? null : resolveProjectName(summary, projects, hints),
-      botId,
-      botRole,
-      botName,
-      updatedAt: activeUpdatedAt(node),
-    }
-  }
-
-  // 第一阶段：先分类普通会话与 bot_main，收集已在 waiting 桶中的 Bot 主对话，确保第二阶段 bot_work 精准防重。
-  for (const entry of candidates) {
-    if (entry.node.summary.origin === 'bot_work') {
-      botWorkCandidates.push(entry)
-      continue
-    }
-    const classified = classifyActivityNode(entry.node, activeIds)
-    if (!classified) continue
-    if (entry.node.summary.origin === 'bot_main' && classified.bucket === 'waiting') {
-      waitingBotMainIds.add(entry.node.summary.id)
-      if (entry.node.summary.bot?.botId) waitingBotIds.add(entry.node.summary.bot.botId)
-    }
-    items.push(buildItem(entry.node, entry.hostId, classified))
-  }
-
-  // 第二阶段：分类由 Bot 启动的工作会话（bot_work）。
-  for (const entry of botWorkCandidates) {
-    const classified = classifyActivityNode(entry.node, activeIds, {
-      escalatedWorkIds,
-      waitingBotMainIds,
-      waitingBotIds,
-      botMainByWorkId,
-    })
-    if (!classified) continue
-    if (classified.bucket !== 'waiting') {
-      const bot = entry.node.summary.bot?.botId ? bots?.[entry.node.summary.bot.botId] : undefined
-      if (!isBotWorkProjectVisible(entry.node.summary, bot)) continue
-    }
-    items.push(buildItem(entry.node, entry.hostId, classified))
-  }
-
+  const projectIndex = projectPathIndexOf(projects)
+  const hints = projectNameHintsOf(projectIndex)
+  const items = buildActivitySessionItems(byId, projectIndex, hints, {
+    hosts,
+    away,
+    activeIds,
+    bots: options?.bots,
+    requestsById: options?.requestsById,
+    escalatedWorkIds: options?.escalatedWorkIds,
+  })
   return items.sort(
     (a, b) =>
       BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] ||
       b.updatedAt - a.updatedAt ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   )
+}
+
+export interface ActivityItemsOptions {
+  hosts?: readonly (string | null)[] | null
+  away?: readonly string[]
+  activeIds?: ReadonlySet<string> | readonly string[]
+  activeTaskIds?: ReadonlySet<string> | readonly string[]
+  taskHosts?: Record<string, string | null>
+  bots?: Record<string, BotView>
+  requestsById?: Record<string, BotRequest>
+  escalatedWorkIds?: ReadonlySet<string>
+}
+
+/**
+ * Lightweight path for toolbar Activity counts: classifies sessions and workflow tasks directly
+ * into bucket counts without building item objects, resolving project names/hints, or sorting.
+ */
+export function countActivityItems(
+  byId: Record<string, SessionSummary>,
+  tasks: Record<string, TaskSummary>,
+  projects: readonly Project[],
+  options?: ActivityItemsOptions,
+): ActivityCounts {
+  const hosts = options?.hosts ?? null
+  const away = options?.away ?? []
+  const activeIds = options?.activeIds
+    ? options.activeIds instanceof Set
+      ? options.activeIds
+      : new Set(options.activeIds)
+    : undefined
+  const activeTaskIds = options?.activeTaskIds
+    ? options.activeTaskIds instanceof Set
+      ? options.activeTaskIds
+      : new Set(options.activeTaskIds)
+    : undefined
+  const projectIndex = projectPathIndexOf(projects)
+
+  let waiting = 0
+  let interrupted = 0
+  let running = 0
+  let background = 0
+  let completed = 0
+  let unreadCompleted = 0
+  const tally = (bucket: ActivityBucket, unread: boolean) => {
+    if (bucket === 'waiting') waiting++
+    else if (bucket === 'interrupted') interrupted++
+    else if (bucket === 'running') running++
+    else if (bucket === 'background') background++
+    else {
+      completed++
+      if (unread) unreadCompleted++
+    }
+  }
+
+  let claimedStepSessionIds: Set<string> | null = null
+  for (const key in tasks) {
+    const task = tasks[key]
+    if (!task || task.archivedAt !== null) continue
+    const hostId = options?.taskHosts?.[task.id] ?? hostOfPath(task.projectPath)
+    if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
+    if (hostId !== null && away.includes(hostId)) continue
+    if (isTaskInArchivedProject(task, projectIndex)) continue
+
+    const stepSessions = collectTaskStepSessions(task, byId)
+    if (stepSessions.length > 0) {
+      claimedStepSessionIds ??= new Set<string>()
+      for (const stepSession of stepSessions) {
+        claimedStepSessionIds.add(stepSession.id)
+      }
+    }
+    const classified = classifyActivityTask(task, stepSessions, activeTaskIds, activeIds)
+    if (!classified) continue
+    tally(classified.bucket, classified.status.unread)
+  }
+
+  forEachClassifiedActivitySession(
+    byId,
+    projectIndex,
+    {
+      hosts,
+      away,
+      activeIds,
+      bots: options?.bots,
+      requestsById: options?.requestsById,
+      escalatedWorkIds: options?.escalatedWorkIds,
+    },
+    (node, _hostId, classified) => {
+      if (claimedStepSessionIds?.has(node.summary.id)) return
+      tally(classified.bucket, classified.status.unread)
+    },
+  )
+
+  return {
+    waiting,
+    interrupted,
+    running,
+    background,
+    completed,
+    unreadCompleted,
+    total: waiting + interrupted + running + background + completed,
+  }
 }
 
 /**
@@ -563,16 +764,7 @@ export function activityItems(
   byId: Record<string, SessionSummary>,
   tasks: Record<string, TaskSummary>,
   projects: readonly Project[],
-  options?: {
-    hosts?: readonly (string | null)[] | null
-    away?: readonly string[]
-    activeIds?: ReadonlySet<string> | readonly string[]
-    activeTaskIds?: ReadonlySet<string> | readonly string[]
-    taskHosts?: Record<string, string | null>
-    bots?: Record<string, BotView>
-    requestsById?: Record<string, BotRequest>
-    escalatedWorkIds?: ReadonlySet<string>
-  },
+  options?: ActivityItemsOptions,
 ): ActivityItem[] {
   const hosts = options?.hosts ?? null
   const away = options?.away ?? []
@@ -586,21 +778,26 @@ export function activityItems(
       ? options.activeTaskIds
       : new Set(options.activeTaskIds)
     : undefined
-  const visible = activeProjects(projects)
-  const hints = projectNameHints(visible)
+  const projectIndex = projectPathIndexOf(projects)
+  const hints = projectNameHintsOf(projectIndex)
 
   const taskItems: ActivityTask[] = []
-  const claimedStepSessionIds = new Set<string>()
+  let claimedStepSessionIds: Set<string> | undefined
 
-  for (const task of Object.values(tasks)) {
+  for (const key in tasks) {
+    const task = tasks[key]
+    if (!task || task.archivedAt !== null) continue
     const hostId = options?.taskHosts?.[task.id] ?? hostOfPath(task.projectPath)
     if (hosts ? !hosts.includes(hostId) : hostId !== null) continue
     if (hostId !== null && away.includes(hostId)) continue
-    if (isTaskInArchivedProject(task, projects)) continue
+    if (isTaskInArchivedProject(task, projectIndex)) continue
 
     const stepSessions = collectTaskStepSessions(task, byId)
-    for (const stepSession of stepSessions) {
-      claimedStepSessionIds.add(stepSession.id)
+    if (stepSessions.length > 0) {
+      claimedStepSessionIds ??= new Set<string>()
+      for (const stepSession of stepSessions) {
+        claimedStepSessionIds.add(stepSession.id)
+      }
     }
     const classified = classifyActivityTask(task, stepSessions, activeTaskIds, activeIds)
     if (!classified) continue
@@ -613,42 +810,122 @@ export function activityItems(
       bucket: classified.bucket,
       status: classified.status,
       hostId,
-      projectName: resolveTaskProjectName(task, projects, hints),
+      projectName: resolveTaskProjectName(task, projectIndex, hints),
       updatedAt: activeTaskUpdatedAt(task, stepSessions),
     })
   }
 
-  // 双重防重：步骤会话及其派生子会话全部聚合进对应工作流主条目，绝不在活动视图单独刷屏或重复计数。
-  const sessionItems = activitySessions(byId, projects, {
-    hosts,
-    away,
-    activeIds,
-    bots: options?.bots,
-    requestsById: options?.requestsById,
-    escalatedWorkIds: options?.escalatedWorkIds,
-  })
-    .filter((item) => !claimedStepSessionIds.has(item.id))
-    .map((item) =>
-      item.node.children.some((child) => claimedStepSessionIds.has(child.summary.id))
-        ? {
-            ...item,
-            node: {
-              ...item.node,
-              children: item.node.children.filter(
-                (child) => !claimedStepSessionIds.has(child.summary.id),
-              ),
-            },
-          }
-        : item,
-    )
+  // Deduplicate step sessions and their descendants against top-level session entries.
+  const sessionItems = buildActivitySessionItems(
+    byId,
+    projectIndex,
+    hints,
+    {
+      hosts,
+      away,
+      activeIds,
+      bots: options?.bots,
+      requestsById: options?.requestsById,
+      escalatedWorkIds: options?.escalatedWorkIds,
+    },
+    claimedStepSessionIds,
+  )
 
-  const items: ActivityItem[] = [...sessionItems, ...taskItems]
+  const items: ActivityItem[] =
+    taskItems.length > 0 ? [...sessionItems, ...taskItems] : sessionItems
 
   return items.sort(
     (a, b) =>
       BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] ||
       b.updatedAt - a.updatedAt ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  )
+}
+
+function sameBackground(a: Background | null, b: Background | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.commands === b.commands &&
+    a.subagents === b.subagents &&
+    (a.monitors ?? 0) === (b.monitors ?? 0) &&
+    (a.scheduled ?? 0) === (b.scheduled ?? 0) &&
+    Boolean(a.unnamed) === Boolean(b.unnamed)
+  )
+}
+
+function sameRowStatus(a: RowStatus, b: RowStatus): boolean {
+  return (
+    a.waiting === b.waiting &&
+    a.failed === b.failed &&
+    a.running === b.running &&
+    a.interrupted === b.interrupted &&
+    a.starting === b.starting &&
+    a.unread === b.unread &&
+    sameBackground(a.background, b.background)
+  )
+}
+
+function sameActivityItem(a: ActivityItem, b: ActivityItem): boolean {
+  if (
+    a.kind !== b.kind ||
+    a.id !== b.id ||
+    a.bucket !== b.bucket ||
+    a.hostId !== b.hostId ||
+    a.projectName !== b.projectName ||
+    a.updatedAt !== b.updatedAt ||
+    !sameRowStatus(a.status, b.status)
+  ) {
+    return false
+  }
+  if (a.kind === 'session' && b.kind === 'session') {
+    return (
+      a.node === b.node && a.botId === b.botId && a.botRole === b.botRole && a.botName === b.botName
+    )
+  }
+  if (a.kind === 'task' && b.kind === 'task') {
+    return (
+      a.task === b.task &&
+      a.stepSessions.length === b.stepSessions.length &&
+      a.stepSessions.every((session, index) => session === b.stepSessions[index])
+    )
+  }
+  return false
+}
+
+/**
+ * Reuses item object references from `previous` whenever an activity item's underlying node/task
+ * and derived fields did not change, so memoized ActivityView rows skip re-renders.
+ */
+export function keepSameActivityItems(
+  previous: readonly ActivityItem[],
+  next: ActivityItem[],
+): ActivityItem[] {
+  if (previous.length === 0) return next
+  const prevByKey = new Map<string, ActivityItem>()
+  for (const item of previous) {
+    prevByKey.set(`${item.kind}:${item.id}`, item)
+  }
+  let allSame = previous.length === next.length
+  const out = next.map((item, index) => {
+    const old = prevByKey.get(`${item.kind}:${item.id}`)
+    const kept = old && sameActivityItem(old, item) ? old : item
+    if (allSame && previous[index] !== kept) allSame = false
+    return kept
+  })
+  return allSame ? (previous as ActivityItem[]) : out
+}
+
+/** Structural equality for ActivityCounts so shared toolbar subscribers skip unchanged commits. */
+export function sameActivityCounts(a: ActivityCounts, b: ActivityCounts): boolean {
+  return (
+    a.waiting === b.waiting &&
+    a.interrupted === b.interrupted &&
+    a.running === b.running &&
+    a.background === b.background &&
+    a.completed === b.completed &&
+    a.unreadCompleted === b.unreadCompleted &&
+    a.total === b.total
   )
 }
 

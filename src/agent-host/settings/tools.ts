@@ -172,6 +172,7 @@ export interface LocalFacts {
   harnesses: CatalogContext['harnesses']
   modes: CatalogContext['modes']
   plugins: CatalogContext['plugins']
+  memoryBackends?: CatalogContext['memoryBackends']
   facts: SettingFacts
 }
 
@@ -183,6 +184,8 @@ export interface SettingsToolsDeps {
   apply(patch: SettingsPatch): Promise<SettingsSnapshot>
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
+  /** Updates a MemoryService routing setting (`memory.defaultBackend` / `memory.layerOverrides.*`). */
+  setMemorySetting?(id: SettingId, value: SettingScalar): Promise<void>
   local(): Promise<LocalFacts>
   /**
    * Whether the session may apply non-sensitive settings directly without a card: an owner-direct
@@ -330,9 +333,13 @@ export class SettingsTools {
     const facts = { ...snapshot.facts, ...local.facts }
     const patches: SettingsPatch[] = []
     const plugins: { row: Row; to: SettingScalar }[] = []
+    const memoryItems: { row: Row; to: SettingScalar }[] = []
     for (const item of items) {
       const row = this.rowOf(item.id, ctx)
-      if (!row || !(row.entry.patch || row.entry.store === 'plugin')) {
+      if (
+        !row ||
+        !(row.entry.patch || row.entry.store === 'plugin' || row.entry.store === 'memory')
+      ) {
         throw new Refusal(`${item.name} can no longer be undone here.`)
       }
       const now = this.valueOf(row, snapshot, facts) ?? null
@@ -340,32 +347,41 @@ export class SettingsTools {
         throw new StaleUndo(`${item.place} › ${item.name} changed again since.`)
       }
       if (row.entry.store === 'plugin') plugins.push({ row, to: item.from.value })
+      else if (row.entry.store === 'memory') memoryItems.push({ row, to: item.from.value })
       else patches.push(row.entry.patch!(item.from.value, snapshot.file, row.item))
     }
-    await this.applyAll(patches, plugins)
+    await this.applyAll(patches, plugins, memoryItems)
   }
 
-  /** Applies what the rows are to hold, to the settings file and to the plugins' own records. */
+  /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */
   private applyItems(
     items: { row: Row; to: SettingScalar }[],
     snapshot: SettingsSnapshot,
   ): Promise<void> {
     const plugins = items.filter(({ row }) => row.entry.store === 'plugin')
+    const memoryItems = items.filter(({ row }) => row.entry.store === 'memory')
     const patches = items
-      .filter(({ row }) => row.entry.store !== 'plugin')
+      .filter(({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory')
       .map(({ row, to }) => row.entry.patch!(to, snapshot.file, row.item))
-    return this.applyAll(patches, plugins)
+    return this.applyAll(patches, plugins, memoryItems)
   }
 
-  /** Applies the file's patches, then each plugin's own settings. */
+  /** Applies the file's patches, plugin settings, and memory backend routing settings. */
   private async applyAll(
     patches: SettingsPatch[],
     plugins: { row: Row; to: SettingScalar }[],
+    memoryItems: { row: Row; to: SettingScalar }[] = [],
   ): Promise<void> {
     if (patches.length > 0) await this.deps.apply(mergePatches(patches))
     for (const { row, to } of plugins) {
       const at = row.item!.indexOf(':')
       await this.deps.setPluginSetting(row.item!.slice(0, at), row.item!.slice(at + 1), to)
+    }
+    for (const { row, to } of memoryItems) {
+      if (!this.deps.setMemorySetting) {
+        throw new Refusal('Memory backend routing cannot be changed on this host.')
+      }
+      await this.deps.setMemorySetting(row.id, to)
     }
   }
 
@@ -379,6 +395,7 @@ export class SettingsTools {
       harnesses: local.harnesses,
       modes: local.modes,
       plugins: local.plugins,
+      ...(local.memoryBackends ? { memoryBackends: local.memoryBackends } : {}),
     }
   }
 

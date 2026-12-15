@@ -1,12 +1,24 @@
+import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNotices } from '@renderer/features/sidebar/notices'
-import { useUpdates } from '@renderer/features/updates/use-updates'
-import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
+import { deriveFleetCombinedView } from '@shared/fleet-harness-updates'
+import { harnessUpdates } from '@renderer/features/updates/agent-updates'
+import { clockTime, subscribeClock } from '@renderer/lib/use-now'
+import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import {
+  computeFleetHarnessSummary,
+  computeFleetSummary,
+  useFleetUpdatesStore,
+} from '@renderer/stores/fleet-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
+import {
+  harnessRunningByHostKey,
+  runningByHostKey,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useSignInNotice } from '@renderer/stores/sign-in-notice'
 import { useUpdatesStore } from '@renderer/stores/updates'
-import { settingsAttention } from './model'
 
 /** This computer's name, as devices see it: "Studio Mac". */
 export function useThisComputerName(): string {
@@ -17,17 +29,170 @@ export function useThisComputerName(): string {
   return custom || remote || self || t('hosts.thisComputer')
 }
 
-/** Whether Settings needs you, which its button marks with a dot. */
-export function useSettingsAttention(): boolean {
-  const { signIn } = useNotices()
-  const dot = useUpdatesStore((s) => s.settingsDot)
-  const status = useUpdatesStore((s) => s.status)
-  const { items } = useUpdates()
-  const { combined, harnesses } = useFleetCombinedView()
-  const fleetPending =
+function hasPendingSignIn(): boolean {
+  const { order, byId } = useAgentsStore.getState()
+  const { dismissed } = useSignInNotice.getState()
+  return order.some((id) => {
+    const status = byId[id]
+    return (
+      status !== undefined &&
+      status.registered !== false &&
+      !status.disabled &&
+      status.signIn === 'required' &&
+      !dismissed.includes(status.id)
+    )
+  })
+}
+
+function readSettingsAttention(): boolean {
+  if (hasPendingSignIn()) return true
+  const updates = useUpdatesStore.getState()
+  if (!updates.settingsDot) return false
+  const status = updates.status
+  const state = status?.state
+  if (
+    (state?.kind === 'ready' || state?.kind === 'available') &&
+    status?.dismissed === state.version
+  ) {
+    return true
+  }
+  const beta = updates.beta
+  if (
+    beta &&
+    beta.cloudEnabled &&
+    beta.signedIn &&
+    beta.dismissedPrompt &&
+    beta.status?.isActiveBeta &&
+    beta.status.myVote === null &&
+    beta.activeMinutes >= beta.status.minActiveMinutes
+  ) {
+    return true
+  }
+  const agents = useAgentsStore.getState()
+  if (
+    harnessUpdates(usableAgents(agents.order, agents.byId), agents.taskErrors).offers.some(
+      (entry) => entry.skipped,
+    )
+  ) {
+    return true
+  }
+  const fleet = useFleetUpdatesStore.getState()
+  const hasRestarts = Object.keys(fleet.restartSessions).length > 0
+  const summary = computeFleetSummary(hasRestarts ? clockTime() : 0)
+  const harnesses = computeFleetHarnessSummary()
+  const combined = deriveFleetCombinedView(summary, harnesses, {
+    dismissedKey: fleet.dismissedVersion,
+    dismissedTaskIds: fleet.dismissedTaskIds,
+    batchActive: fleet.batchActive,
+    pendingConfirmKeys: Object.keys(fleet.pendingConfirmHarnesses),
+  })
+  return (
     combined.totalAttention > 0 ||
     combined.totalTriggerable > 0 ||
     harnesses.counts.manual > 0 ||
     harnesses.counts.skipped > 0
-  return settingsAttention({ signIn: signIn.length, dot, status, items, fleetPending })
+  )
+}
+
+function subscribeSettingsAttention(onStoreChange: () => void): () => void {
+  let current = readSettingsAttention()
+  let stopDotListeners: (() => void) | null = null
+  let stopClock: (() => void) | null = null
+
+  const syncClock = () => {
+    const needClock =
+      useUpdatesStore.getState().settingsDot &&
+      Object.keys(useFleetUpdatesStore.getState().restartSessions).length > 0
+    if (needClock && !stopClock) {
+      stopClock = subscribeClock(check)
+    } else if (!needClock && stopClock) {
+      stopClock()
+      stopClock = null
+    }
+  }
+
+  const check = () => {
+    syncClock()
+    const next = readSettingsAttention()
+    if (next !== current) {
+      current = next
+      onStoreChange()
+    }
+  }
+
+  const syncDotListeners = () => {
+    const dot = useUpdatesStore.getState().settingsDot
+    if (dot && !stopDotListeners) {
+      const unsubFleet = useFleetUpdatesStore.subscribe(check)
+      const unsubHosts = useHostsStore.subscribe((state, prev) => {
+        if (
+          state.status?.self !== prev.status?.self ||
+          state.status?.hosts !== prev.status?.hosts ||
+          state.sshUpdates !== prev.sshUpdates
+        ) {
+          check()
+        }
+      })
+      const unsubSessions = useSessionsStore.subscribe((state, prev) => {
+        if (
+          runningByHostKey(state.byId) !== runningByHostKey(prev.byId) ||
+          harnessRunningByHostKey(state.byId) !== harnessRunningByHostKey(prev.byId)
+        ) {
+          check()
+        }
+      })
+      stopDotListeners = () => {
+        unsubFleet()
+        unsubHosts()
+        unsubSessions()
+      }
+      syncClock()
+    } else if (!dot && stopDotListeners) {
+      stopDotListeners()
+      stopDotListeners = null
+      syncClock()
+    }
+  }
+
+  syncDotListeners()
+  const unsubAgents = useAgentsStore.subscribe(check)
+  const unsubSignIn = useSignInNotice.subscribe(check)
+  const unsubUpdates = useUpdatesStore.subscribe((state, prev) => {
+    if (state.settingsDot !== prev.settingsDot) syncDotListeners()
+    if (!state.settingsDot && !prev.settingsDot) return
+    // Download progress ticks cannot flip the Settings attention dot.
+    if (
+      state.settingsDot === prev.settingsDot &&
+      state.beta === prev.beta &&
+      state.status?.state.kind === 'downloading' &&
+      prev.status?.state.kind === 'downloading' &&
+      state.status?.dismissed === prev.status?.dismissed &&
+      state.fleetHarnessWaiting === prev.fleetHarnessWaiting &&
+      state.fleetHarnessQueued === prev.fleetHarnessQueued &&
+      state.fleetHarnessInstalling === prev.fleetHarnessInstalling &&
+      state.fleetHarnessBatch === prev.fleetHarnessBatch
+    ) {
+      return
+    }
+    check()
+  })
+
+  return () => {
+    unsubAgents()
+    unsubSignIn()
+    unsubUpdates()
+    stopDotListeners?.()
+    stopDotListeners = null
+    stopClock?.()
+    stopClock = null
+  }
+}
+
+/** Whether Settings needs you, which its button marks with a dot. */
+export function useSettingsAttention(): boolean {
+  return useSyncExternalStore(
+    subscribeSettingsAttention,
+    readSettingsAttention,
+    readSettingsAttention,
+  )
 }

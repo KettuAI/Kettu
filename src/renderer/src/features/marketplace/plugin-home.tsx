@@ -10,6 +10,7 @@ import {
   ArrowDown01Icon,
   AtIcon,
   CommandLineIcon,
+  Download01Icon,
   FlashIcon,
   Link01Icon,
   Message01Icon,
@@ -36,7 +37,10 @@ import { toast } from '@renderer/components/ui/toast'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
+import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { DangerButton, Pill } from '@renderer/features/settings/controls'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
+import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { FlashContext } from '@renderer/features/settings/model'
 import { PlaceAction } from '@renderer/features/settings/places'
 import { focusedPane } from '@renderer/features/split/layout'
@@ -56,10 +60,10 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
-import { ConfirmDialog, PluginToolAgentsDialog } from './dialogs'
-import { useAgentName } from './hooks'
+import { PluginToolAgentsDialog } from './dialogs'
+import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
-import { uninstallPlugin } from './plugin-actions'
+import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
@@ -75,7 +79,12 @@ import {
   settingRow,
 } from './plugin-model'
 import { ChannelRows, PluginSettingRow } from './plugin-settings'
-import { PluginControls, PluginInstalledSide, PluginItemsSection } from './plugin-ui'
+import {
+  PluginControls,
+  PluginInstalledSide,
+  PluginItemsSection,
+  PluginUninstallDialog,
+} from './plugin-ui'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { KindTag } from './rows'
 import { kettuPluginSubject } from './tile-art'
@@ -139,7 +148,7 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   const [choosing, setChoosing] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
-  if (!contents.script) return null
+  if (!contents.script && !contents.memoryBackend) return null
   const rows: ReactNode[] = []
   for (const pane of contents.views.filter((view) => view.pane)) {
     rows.push(
@@ -233,6 +242,33 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
               {t('plugin.where.openBots')}
             </button>
           )
+        }
+      />,
+    )
+  }
+  if (contents.memoryBackend) {
+    const mb = contents.memoryBackend
+    const mbTitle = languageText(mb.title, locale) || mb.id
+    const layersText = formatMemoryLayerNames(
+      mb.layers,
+      (layer) => t(`plugin.memoryLayer.${layer}`),
+      locale,
+    )
+    rows.push(
+      <WhereRow
+        key="memoryBackend"
+        icon={MEMORY_GLYPH}
+        place={t('plugin.where.memory')}
+        title={t('plugin.where.memoryProvider')}
+        note={t('plugin.where.memoryProviderNote', { title: mbTitle, layers: layersText })}
+        end={
+          <button
+            type="button"
+            className="k-plug-go"
+            onClick={() => openHostSettingsRow(scope.hostId, 'memory', null, 'providers')}
+          >
+            {t('plugin.where.openMemory')}
+          </button>
         }
       />,
     )
@@ -389,7 +425,6 @@ function PluginBody({
   }, [scope, plugin.id, templateKey])
   const liveTemplates =
     templateKey && loadedTemplates?.key === templateKey ? loadedTemplates.items : []
-  const title = pluginTitle(contents, currentLocale())
   const missing = missingSettings(plugin)
   const attention = plugin.enabled && missing.length > 0
   const permissions = permissionRows(contents.permissions)
@@ -506,16 +541,11 @@ function PluginBody({
             {t('plugin.page.uninstall')}
           </DangerButton>
         </div>
-        <ConfirmDialog
+        <PluginUninstallDialog
+          plugin={plugin}
           open={removing}
           onOpenChange={setRemoving}
-          title={t('plugin.remove.title', { name: title })}
-          body={t('plugin.remove.body')}
-          confirm={t('plugin.remove.confirm')}
-          action={async () => {
-            await uninstallPlugin(scope, plugin)
-            onRemoved()
-          }}
+          onRemoved={onRemoved}
         />
       </div>
     </FlashContext.Provider>
@@ -716,7 +746,8 @@ export function PluginHome({
   backLabel?: string
 }) {
   const { t } = useTranslation('marketplace')
-  const { hostId, useMarketplaceStore } = useHostScope()
+  const scope = useHostScope()
+  const { hostId, useMarketplaceStore } = scope
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const plugins = useInstalledPlugins()
@@ -724,6 +755,7 @@ export function PluginHome({
   const publisher = usePluginPublisher()
   const [updating, setUpdating] = useState(false)
   const plugin = plugins?.find((item) => item.id === id) ?? null
+  const pluginUpdating = useBusy(plugin ? pluginBusy(plugin.id) : '')
   const { focus, flash } = useLanding(plugin, hostId)
   if (!plugin) {
     return (
@@ -783,6 +815,27 @@ export function PluginHome({
             {t('plugin.row.viewUpdate')}
           </Button>
           <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
+        </div>
+      )}
+      {!plugin.held && plugin.availableUpdate && (
+        <div className="k-plug-banner" role="status">
+          <Icon icon={Download01Icon} size={16} />
+          <span>
+            <b>
+              {plugin.availableUpdate.version
+                ? t('updates.availableVersionTitle', { version: plugin.availableUpdate.version })
+                : t('updates.availableGenericTitle')}
+            </b>
+            <small>{t('updates.availableSafeNote')}</small>
+          </span>
+          <Button
+            size="md"
+            variant="primary"
+            loading={pluginUpdating}
+            onClick={() => void applyAvailablePluginUpdate(scope, plugin, () => setUpdating(true))}
+          >
+            {t('workflow.update.button')}
+          </Button>
         </div>
       )}
       {plugin.updateError && !plugin.held && (

@@ -16,6 +16,7 @@ import {
   isPluginPermission,
   pluginItem,
   pluginStatusText,
+  type PluginAvailableUpdate,
   type PluginContents,
   type PluginHeldUpdate,
   type PluginItem,
@@ -34,6 +35,7 @@ import {
   parseChannels,
   parseLinks,
   parseLocales,
+  parseMemoryBackend,
   parseMentions,
   parseSyncBackend,
   parseTags,
@@ -74,6 +76,7 @@ export interface PluginRecord {
   wasOn: string[]
   previous: { dir: string; version: string | null; revision: string | null } | null
   held: PluginHeldUpdate | null
+  availableUpdate?: PluginAvailableUpdate | null
   /** The revision the user declined or rolled back from, which no check installs again. */
   declined: string | null
   updateError: string | null
@@ -211,6 +214,16 @@ function syncBackendOf(value: unknown): PluginContents['syncBackend'] {
   }
 }
 
+/** Deserializes a stored memory backend declaration; falls back to null on invalid data. */
+function memoryBackendOf(value: unknown): PluginContents['memoryBackend'] {
+  if (value === undefined || value === null) return null
+  try {
+    return parseMemoryBackend(value, 'memoryBackend', [])
+  } catch {
+    return null
+  }
+}
+
 function tagsOf(value: unknown): string[] {
   try {
     return parseTags(value ?? undefined, 'tags')
@@ -313,6 +326,7 @@ function contentsOf(value: unknown): PluginContents | null {
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),
     syncBackend: syncBackendOf(value.syncBackend),
+    memoryBackend: memoryBackendOf(value.memoryBackend),
     hooks: value.hooks === true,
     warnings: Array.isArray(value.warnings)
       ? value.warnings.filter((item): item is string => text(item)).slice(0, MAX_ITEMS)
@@ -393,6 +407,17 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   }
 }
 
+function availableUpdateOf(value: unknown): PluginAvailableUpdate | null {
+  if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
+    return null
+  }
+  return {
+    version: nullableText(value.version),
+    revision: value.revision,
+    foundAt: value.foundAt,
+  }
+}
+
 /** The skipped skills that are skills of the package in place, each once. */
 function skippedOf(value: unknown, contents: PluginContents): PluginSkippedSkill[] {
   if (!Array.isArray(value)) return []
@@ -453,6 +478,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       wasOn: ids(raw.wasOn, id),
       previous,
       held: heldOf(raw.held),
+      availableUpdate: availableUpdateOf(raw.availableUpdate),
       declined: nullableText(raw.declined),
       updateError: nullableText(raw.updateError),
       values: valuesOf(raw.values),

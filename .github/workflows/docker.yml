@@ -5,7 +5,7 @@ name: Docker
 # hand with a version to publish the image of an earlier release again, or after a failure.
 on:
   release:
-    types: [published]
+    types: [published, released]
   workflow_dispatch:
     inputs:
       version:
@@ -35,6 +35,7 @@ jobs:
         id: version
         env:
           TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
           INPUT: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -43,14 +44,23 @@ jobs:
             echo "'$version' is not X.Y.Z" >&2
             exit 1
           fi
-          # An earlier release published again must not take latest back.
+          prerelease=false
+          if [ "$PRERELEASE" = true ]; then
+            prerelease=true
+          fi
+          # Prereleases only publish X.Y.Z and beta; stable releases publish X.Y.Z, X.Y, and latest when confirmed.
+          minor_enable=true
           latest=false
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$version" ]; then
+          if [ "$prerelease" = true ]; then
+            minor_enable=false
+          elif [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)" = "v$version" ]; then
             latest=true
           fi
           {
             echo "version=$version"
             echo "minor=${version%.*}"
+            echo "minor_enable=$minor_enable"
+            echo "beta=$prerelease"
             echo "latest=$latest"
           } >> "$GITHUB_OUTPUT"
       - id: meta
@@ -60,7 +70,8 @@ jobs:
           flavor: latest=false
           tags: |
             type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=${{ steps.version.outputs.minor }}
+            type=raw,value=${{ steps.version.outputs.minor }},enable=${{ steps.version.outputs.minor_enable }}
+            type=raw,value=beta,enable=${{ steps.version.outputs.beta }}
             type=raw,value=latest,enable=${{ steps.version.outputs.latest }}
           labels: |
             org.opencontainers.image.title=Kettu daemon

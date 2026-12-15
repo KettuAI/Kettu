@@ -41,6 +41,7 @@ import {
   DEFAULT_BOT_LIMITS,
   botChats,
   botShowsWorkInProjects,
+  botSyncMode,
   isBotPlaceGrant,
   normalizeBotCollab,
   normalizeBotNotify,
@@ -53,6 +54,7 @@ import {
   type BotHostTarget,
   type BotMcpToolGrant,
   type BotNotify,
+  type BotSyncMode,
   type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
@@ -1757,6 +1759,7 @@ function ComputerSection({
 }) {
   const { t } = useTranslation('bots')
   const moveHome = useBotsStore((s) => s.moveHome)
+  const updateBot = useBotsStore((s) => s.update)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const targets = useBotsStore((s) => s.targets)
   const resolveTargetName = useResolveHostLabel(home)
@@ -1771,7 +1774,21 @@ function ComputerSection({
   const requestsById = useBotsStore((s) => s.requestsById)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
+  const [savingSyncMode, setSavingSyncMode] = useState(false)
   const moveToName = moveTo ? resolveTargetName(moveTo.hostId, moveTo.name) : ''
+  const currentSyncMode = botSyncMode(bot)
+
+  const changeSyncMode = async (nextMode: BotSyncMode) => {
+    if (savingSyncMode || nextMode === currentSyncMode) return
+    setSavingSyncMode(true)
+    try {
+      await updateBot(bot.id, { syncMode: nextMode })
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setSavingSyncMode(false)
+    }
+  }
 
   useEffect(() => {
     void refreshTargets(home)
@@ -1822,6 +1839,43 @@ function ComputerSection({
                 onClick={toggle}
               >
                 {t('manage.moveHome')}
+              </SetButton>
+            )}
+          />
+        </PlainRow>
+        <PlainRow
+          name={t('syncMode.title')}
+          line={
+            currentSyncMode === 'replica' ? t('syncMode.replicaHint') : t('syncMode.singleHostHint')
+          }
+        >
+          <Dropdown
+            align="end"
+            title={t('syncMode.title')}
+            items={[
+              {
+                label: t('syncMode.singleHost'),
+                description: t('syncMode.singleHostHint'),
+                checked: currentSyncMode === 'single_host',
+                onSelect: () => void changeSyncMode('single_host'),
+              },
+              {
+                label: t('syncMode.replica'),
+                description: t('syncMode.replicaHint'),
+                checked: currentSyncMode === 'replica',
+                onSelect: () => void changeSyncMode('replica'),
+              },
+            ]}
+            trigger={({ open, toggle }) => (
+              <SetButton
+                aria-haspopup="menu"
+                aria-expanded={open}
+                disabled={savingSyncMode}
+                onClick={toggle}
+              >
+                {currentSyncMode === 'replica'
+                  ? t('syncMode.replicaShort')
+                  : t('syncMode.singleHostShort')}
               </SetButton>
             )}
           />

@@ -1,6 +1,10 @@
 // 隐藏收集会话（侧聊 / collectors）只读权限判定策略的单元测试。
 
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
 import { parseAgyRule } from './agy-auto-policy'
 import { withAgyMcpOrigin } from './agy-tools'
 import {
@@ -264,5 +268,98 @@ describe('hidden-permission 只读权限策略', () => {
     const generic = hiddenPermissionRecoveryPrompt([])
     expect(generic).toContain('Your previous tool request was denied')
     expect(generic).toContain('Do not call any tools on this turn.')
+  })
+
+  describe('symlink canonicalization (#6226)', () => {
+    const dirs: string[] = []
+    afterEach(async () => {
+      await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+    })
+
+    it('rejects symlinks to sensitive files or ask-rule directories, fails closed on dangling/loop symlinks, and allows valid workspace reads', async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-hidden-symlink-'))
+      dirs.push(root)
+      const cwd = path.join(root, 'workspace')
+      const home = path.join(root, 'home')
+      const otherRepo = path.join(root, 'other-repo')
+
+      await Promise.all([
+        mkdir(path.join(cwd, 'src'), { recursive: true }),
+        mkdir(path.join(cwd, 'secrets'), { recursive: true }),
+        mkdir(path.join(home, '.ssh'), { recursive: true }),
+        mkdir(otherRepo, { recursive: true }),
+      ])
+      await Promise.all([
+        writeFile(path.join(cwd, 'src', 'index.ts'), 'export const ok = true\n'),
+        writeFile(path.join(cwd, 'secrets', 'token.txt'), 'secret\n'),
+        writeFile(path.join(home, '.ssh', 'id_rsa'), 'PRIVATE KEY\n'),
+        writeFile(path.join(otherRepo, '.env'), 'SECRET=1\n'),
+      ])
+      await Promise.all([
+        symlink(path.join(home, '.ssh', 'id_rsa'), path.join(cwd, 'notes.txt')),
+        symlink(path.join(otherRepo, '.env'), path.join(cwd, 'env-link.txt')),
+        symlink(path.join(cwd, 'secrets', 'token.txt'), path.join(cwd, 'alias.txt')),
+        symlink(path.join(home, '.ssh', 'missing_key'), path.join(cwd, 'dangling.txt')),
+        symlink(path.join(cwd, 'loop-b'), path.join(cwd, 'loop-a')),
+        symlink(path.join(cwd, 'loop-a'), path.join(cwd, 'loop-b')),
+      ])
+
+      const ctx: HiddenPermissionContext = {
+        cwd,
+        agy: true,
+        platform: process.platform as Platform,
+        homeDir: home,
+        userAskRules: [parseAgyRule('read_file(secrets/)')!],
+      }
+
+      // Symlinks targeting sensitive credentials, outside .env, or user ask-rule directories are rejected.
+      for (const linkName of ['notes.txt', 'env-link.txt', 'alias.txt', 'dangling.txt', 'loop-a']) {
+        const toolCall = {
+          kind: 'read',
+          name: 'read_file',
+          rawInput: { Path: path.join(cwd, linkName) },
+        }
+        expect(isSafeHiddenReadOnlyTool(toolCall, ctx), `expected ${linkName} to be denied`).toBe(
+          false,
+        )
+        expect(resolveHiddenPermission(toolCall, OPTIONS, ctx)).toEqual({
+          decision: 'reject_once',
+          response: { outcome: { outcome: 'selected', optionId: 'deny' } },
+        })
+      }
+
+      // When reject_once is absent, unresolvable/sensitive symlinks cancel instead of allowing.
+      expect(
+        resolveHiddenPermission(
+          { kind: 'read', name: 'read_file', rawInput: { Path: path.join(cwd, 'notes.txt') } },
+          [{ optionId: 'allow', kind: 'allow_once' }],
+          ctx,
+        ),
+      ).toEqual({
+        decision: 'cancelled',
+        response: { outcome: { outcome: 'cancelled' } },
+      })
+
+      // Relative path with null cwd fails closed.
+      expect(
+        isSafeHiddenReadOnlyTool(
+          { kind: 'read', name: 'read_file', rawInput: { Path: 'notes.txt' } },
+          { ...ctx, cwd: null },
+        ),
+      ).toBe(false)
+
+      // Valid workspace existing file and non-existent path under existing workspace ancestor stay allowed.
+      for (const safePath of [
+        path.join(cwd, 'src', 'index.ts'),
+        path.join(cwd, 'src', 'missing.ts'),
+      ]) {
+        const toolCall = { kind: 'read', name: 'read_file', rawInput: { Path: safePath } }
+        expect(isSafeHiddenReadOnlyTool(toolCall, ctx)).toBe(true)
+        expect(resolveHiddenPermission(toolCall, OPTIONS, ctx)).toEqual({
+          decision: 'allow_once',
+          response: { outcome: { outcome: 'selected', optionId: 'allow' } },
+        })
+      }
+    })
   })
 })

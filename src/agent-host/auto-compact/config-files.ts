@@ -11,7 +11,7 @@ import {
 } from '@decimalturn/toml-patch'
 import { Document, isMap, parseDocument } from 'yaml'
 import { t } from '../i18n'
-import { isObject, writeTextAtomic } from '../settings-file'
+import { isObject, withSettingsFileLock, writeTextAtomic } from '../settings-file'
 
 export type ConfigFormat = 'json' | 'yaml' | 'toml'
 
@@ -103,42 +103,44 @@ export async function setConfigValue(
   key: KeyPath,
   value: unknown,
 ): Promise<boolean> {
-  const text = await readText(file)
-  const config = parseText(file, format, text)
-  checkParents(file, config, key)
-  const current = valueAt(config, key)
-  if (current === value) return false
-  if (value === undefined && current === undefined) return false
-  const removed = value === undefined ? key.slice(0, emptiedParents(config, key)) : key
-  let next: string
-  if (format === 'json') {
-    const edits = modify(text, [...removed], value, {
-      formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' },
-    })
-    next = applyEdits(text, edits)
-    if (!next.endsWith('\n')) next += '\n'
-  } else if (format === 'yaml') {
-    const doc = text.trim() === '' ? new Document({}) : parseDocument(text)
-    if (!isMap(doc.contents) && doc.contents !== null) throw unreadable(file, format)
-    if (value === undefined) doc.deleteIn(removed)
-    else doc.setIn(removed, value)
-    next = String(doc)
-  } else {
-    // A fresh parse, since a copy would turn TOML's dates into plain ones.
-    const updated = parseText(file, format, text)
-    if (value === undefined) {
-      const parent = valueAt(updated, removed.slice(0, -1))
-      if (isObject(parent)) delete parent[removed[removed.length - 1]]
+  return withSettingsFileLock(file, async () => {
+    const text = await readText(file)
+    const config = parseText(file, format, text)
+    checkParents(file, config, key)
+    const current = valueAt(config, key)
+    if (current === value) return false
+    if (value === undefined && current === undefined) return false
+    const removed = value === undefined ? key.slice(0, emptiedParents(config, key)) : key
+    let next: string
+    if (format === 'json') {
+      const edits = modify(text, [...removed], value, {
+        formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' },
+      })
+      next = applyEdits(text, edits)
+      if (!next.endsWith('\n')) next += '\n'
+    } else if (format === 'yaml') {
+      const doc = text.trim() === '' ? new Document({}) : parseDocument(text)
+      if (!isMap(doc.contents) && doc.contents !== null) throw unreadable(file, format)
+      if (value === undefined) doc.deleteIn(removed)
+      else doc.setIn(removed, value)
+      next = String(doc)
     } else {
-      let parent: Record<string, unknown> = updated
-      for (const segment of key.slice(0, -1)) {
-        if (!isObject(parent[segment])) parent[segment] = {}
-        parent = parent[segment] as Record<string, unknown>
+      // A fresh parse, since a copy would turn TOML's dates into plain ones.
+      const updated = parseText(file, format, text)
+      if (value === undefined) {
+        const parent = valueAt(updated, removed.slice(0, -1))
+        if (isObject(parent)) delete parent[removed[removed.length - 1]]
+      } else {
+        let parent: Record<string, unknown> = updated
+        for (const segment of key.slice(0, -1)) {
+          if (!isObject(parent[segment])) parent[segment] = {}
+          parent = parent[segment] as Record<string, unknown>
+        }
+        parent[key[key.length - 1]] = value
       }
-      parent[key[key.length - 1]] = value
+      next = text.trim() === '' ? stringifyToml(updated) : patchToml(text, updated)
     }
-    next = text.trim() === '' ? stringifyToml(updated) : patchToml(text, updated)
-  }
-  await writeTextAtomic(file, next)
-  return true
+    await writeTextAtomic(file, next)
+    return true
+  })
 }

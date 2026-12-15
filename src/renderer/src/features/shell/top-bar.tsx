@@ -161,7 +161,18 @@ export function CornerDragHole() {
   useLayoutEffect(() => {
     const tools = document.querySelector('.ui-as-corner__tools')
     if (!tools) return
-    const update = (): void => setRect(tools.getBoundingClientRect())
+    const update = (): void => {
+      const next = tools.getBoundingClientRect()
+      setRect((prev) =>
+        prev &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.width === next.width &&
+        prev.height === next.height
+          ? prev
+          : next,
+      )
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(tools)

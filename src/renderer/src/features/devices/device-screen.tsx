@@ -15,6 +15,7 @@ import type {
   DeviceOrientation,
   DeviceScreen as Screen,
 } from '@shared/device-host'
+import { closeVideoDecoder, teardownVideoStream } from '@shared/video-decoder'
 import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@renderer/components/affect/button'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
@@ -220,12 +221,22 @@ export function DeviceScreen({
       }, 0)
     }
 
+    const closeDecoder = (): void => {
+      const current = decoder
+      decoder = null
+      closeVideoDecoder(current)
+    }
+
     const configure = (): void => {
-      if (!description || !canDecode) return
+      if (closed || !description || !canDecode) return
       const codec = screen?.codec ?? avcCodec(description)
-      decoder?.close()
-      decoder = new VideoDecoder({
+      closeDecoder()
+      const next = new VideoDecoder({
         output: (frame) => {
+          if (closed || decoder !== next) {
+            frame.close()
+            return
+          }
           draw(frame, frame.displayWidth, frame.displayHeight)
           frame.close()
           if (!drewFrame) {
@@ -234,22 +245,32 @@ export function DeviceScreen({
           }
         },
         error: (reason) => {
+          if (decoder !== next) return
+          decoder = null
+          if (closed) return
           setStream((now) => ({ ...now, error: reason.message }))
           waitingKey = true
           configure()
         },
       })
-      decoder.configure({
-        codec,
-        description,
-        optimizeForLatency: true,
-        hardwareAcceleration: 'prefer-hardware',
-      })
+      decoder = next
+      try {
+        next.configure({
+          codec,
+          description,
+          optimizeForLatency: true,
+          hardwareAcceleration: 'prefer-hardware',
+        })
+      } catch (reason) {
+        if (decoder === next) decoder = null
+        closeVideoDecoder(next)
+        setStream((now) => ({ ...now, error: errorMessage(reason) }))
+      }
       waitingKey = true
     }
 
     const unsubscribe = window.kettu.devices.onEvent((event) => {
-      if (!('deviceId' in event) || event.deviceId !== id) return
+      if (closed || !('deviceId' in event) || event.deviceId !== id) return
       if (event.type === 'device.act') {
         setActs((last) => ({ count: last.count + 1, at: event.at }))
         return
@@ -328,15 +349,20 @@ export function DeviceScreen({
       stills = setInterval(still, STILL_EVERY_MS)
       return () => {
         closed = true
-        unsubscribe()
-        if (stills) clearInterval(stills)
+        try {
+          unsubscribe()
+        } finally {
+          if (stills) clearInterval(stills)
+        }
       }
     }
 
     const watch = (): void => {
+      if (closed) return
       window.kettu.devices
         .request('devices.watch', { deviceId: id, sessionId })
         .then((result) => {
+          if (closed) return
           if (result.screen) {
             screen = result.screen
             setOrientation(result.screen.orientation)
@@ -344,6 +370,7 @@ export function DeviceScreen({
           loadFrame()
         })
         .catch((reason: unknown) => {
+          if (closed) return
           setStream({ state: 'error', error: refusal(reason) })
         })
     }
@@ -351,6 +378,7 @@ export function DeviceScreen({
     // A device host that restarted knows no watcher: watch again once its port is back.
     let lost = false
     const stopConnection = window.kettu.devices.onConnection((connection) => {
+      if (closed) return
       if (connection !== 'connected') lost = true
       else if (lost) {
         lost = false
@@ -359,6 +387,7 @@ export function DeviceScreen({
       }
     })
     const stopRestarted = window.kettu.devices.onEvent((event) => {
+      if (closed) return
       if (event.type === 'devices.restarted') {
         waitingKey = true
         watch()
@@ -367,13 +396,19 @@ export function DeviceScreen({
 
     return () => {
       closed = true
-      unsubscribe()
-      stopConnection()
-      stopRestarted()
-      decoder?.close()
-      void window.kettu.devices
-        .request('devices.unwatch', { deviceId: id, sessionId })
-        .catch(() => undefined)
+      const current = decoder
+      decoder = null
+      teardownVideoStream({
+        unsubscribe,
+        stopConnection,
+        stopRestarted,
+        decoder: current,
+        unwatch: () => {
+          void window.kettu.devices
+            .request('devices.unwatch', { deviceId: id, sessionId })
+            .catch(() => undefined)
+        },
+      })
     }
   }, [id, sessionId, attempt])
 

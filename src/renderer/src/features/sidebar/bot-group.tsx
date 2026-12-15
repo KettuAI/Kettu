@@ -1,7 +1,16 @@
 // 侧边栏 Bots 分区：单机视图中独立置于项目列表上方，多机视图中置于每台电脑项目上方。
 // 每条 Bot 为与会话行一致的平铺两行结构，右键与 `...` 菜单完全对齐 ProjectMenuItems 视觉规范。
 
-import { lazy, memo, Suspense, useMemo, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   Archive01Icon,
@@ -15,6 +24,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
+import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import {
   collectBotWorkflowTasks,
   countVisibleRunningBotChats,
@@ -60,6 +70,7 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
   activeBotSessionsByBotId,
@@ -122,17 +133,20 @@ const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
   detailed: 44,
 }
 
-/** 获取指定主机的 Bot 列表，按本机拖拽排序优先，其余按创建时间排序。 */
-function useHostBots(hostId: string | null): BotView[] {
-  const bots = useBotsStore(useShallow((s) => botsOn(s.byId, s.homes, hostId)))
+/** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), ordered by local drag order. */
+function useHostBots(hostId: string | null, away = false): BotView[] {
+  const byId = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
+  const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const order = useViewStore((s) => s.botOrder[hostId ?? THIS_COMPUTER])
   return useMemo(() => {
+    const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
     const place = (id: string) => {
       const at = order?.indexOf(id) ?? -1
       return at < 0 ? Number.MAX_SAFE_INTEGER : at
     }
     return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-  }, [bots, order])
+  }, [byId, homes, hostId, remoteBotBackups, away, order])
 }
 
 /** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
@@ -312,7 +326,7 @@ function BotsSectionHeader({
 /**
  * 单主机视图下位于项目列表上方的 Bots 分区：支持折叠、对齐 Pinned 的悬停行尺寸菜单（含右键）及新建 Bot。
  */
-export function BotsGroup({
+export const BotsGroup = memo(function BotsGroup({
   hostId = null,
   away = false,
 }: {
@@ -321,7 +335,7 @@ export function BotsGroup({
 }) {
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
-  const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
+  const botCount = useHostBots(hostId, away).length
   const runningCount = useHostBotsRunningCount(hostId, away)
   const density = useViewStore((s) => s.botDensity)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
@@ -343,19 +357,25 @@ export function BotsGroup({
       {open && <BotList hostId={hostId} away={away} />}
     </section>
   )
-}
+})
 
 /** A host's Bots under its heading in the all-hosts view, with no heading of their own. */
-export function HostBots({ hostId, away }: { hostId: string | null; away: boolean }) {
+export const HostBots = memo(function HostBots({
+  hostId,
+  away,
+}: {
+  hostId: string | null
+  away: boolean
+}) {
   const loaded = useBotsStore((s) => s.loaded)
-  const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
+  const botCount = useHostBots(hostId, away).length
   if (!loaded || botCount === 0) return null
   return <BotList hostId={hostId} away={away} />
-}
+})
 
 /** 单台电脑下的 Bot 列表，支持拖拽排序。 */
 function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
-  const bots = useHostBots(hostId)
+  const bots = useHostBots(hostId, away)
   const density = useViewStore((s) => s.botDensity)
   const movable = !away && bots.length > 1
   return (
@@ -378,6 +398,15 @@ function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
 }
 
 const EMPTY_BOT_TREES: SessionNode[] = []
+
+function subscribeViewAndSessions(listener: () => void): () => void {
+  const unsubView = useViewStore.subscribe(listener)
+  const unsubSessions = useSessionsStore.subscribe(listener)
+  return () => {
+    unsubView()
+    unsubSessions()
+  }
+}
 
 /** 独立时间叶子组件，避免每 30 秒时钟刷新带动整张 Bot 卡片重渲染。 */
 const BotRowTime = memo(function BotRowTime({
@@ -416,21 +445,15 @@ const BotRow = memo(function BotRow({
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
-  const activeSessionId = useViewStore((s) =>
-    !s.settings.open && s.main.kind === 'session' ? s.main.sessionId : null,
-  )
-  const viewingOwnWork = useSessionsStore((s) => {
-    if (!activeSessionId) return false
-    const active = s.byId[activeSessionId]
+  const getCurrent = useCallback((): boolean => {
+    const view = useViewStore.getState()
+    if (view.settings.open) return false
+    if (view.main.kind === 'bot' || view.main.kind === 'bot-edit') return view.main.botId === bot.id
+    if (view.main.kind !== 'session') return false
+    const active = useSessionsStore.getState().byId[view.main.sessionId]
     return active?.origin === 'bot_work' && active.bot?.botId === bot.id
-  })
-  const current =
-    useViewStore(
-      (s) =>
-        !s.settings.open &&
-        ((s.main.kind === 'bot' && s.main.botId === bot.id) ||
-          (s.main.kind === 'bot-edit' && s.main.botId === bot.id)),
-    ) || viewingOwnWork
+  }, [bot.id])
+  const current = useSyncExternalStore(subscribeViewAndSessions, getCurrent, getCurrent)
   const viewing = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'bot' && s.main.botId === bot.id,
   )

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { encodeRelayBytes } from './remote/relay'
 import {
   AccountApi,
   AccountNetworkError,
@@ -324,5 +325,152 @@ describe('AccountApi client metadata and installation deviceId', () => {
       storageBytes: 1073741824,
     })
     expect(me.usage).toEqual({ devices: 7, storageBytes: 1024 })
+  })
+
+  it('parses relayGroups from /api/v1/me and /api/v1/relay/token without turning empty arrays into known entitlements', async () => {
+    const kr1ProPayload = encodeRelayBytes(
+      new TextEncoder().encode(JSON.stringify({ k: 'k1', a: 'u1', g: ['official', 'community'] })),
+    )
+    const kr1ProToken = `kr1.${kr1ProPayload}.sig`
+
+    let meBody: Record<string, unknown> = {
+      account: { id: 'u1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: { status: 'active' },
+      relayGroups: ['official', 'community'],
+    }
+    let tokenBody: Record<string, unknown> = {
+      token: kr1ProToken,
+      expiresAt: 1_900_000_000_000,
+    }
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/api/v1/me') return json(meBody)
+      if (path === '/api/v1/relay/token') return json(tokenBody)
+      return new Response(null, { status: 404 })
+    })
+    const api = new AccountApi('https://www.kettu.sh', fetchMock)
+
+    expect((await api.me('a1')).relayGroups).toEqual(['official', 'community'])
+
+    meBody = { ...meBody, relayGroups: undefined, relay_groups: ['community'] }
+    expect((await api.me('a1')).relayGroups).toEqual(['community'])
+
+    meBody = { ...meBody, relayGroups: [], relay_groups: undefined }
+    expect((await api.me('a1')).relayGroups).toBeUndefined()
+
+    meBody = { ...meBody, relayGroups: ['unknown_tier'] }
+    expect((await api.me('a1')).relayGroups).toBeUndefined()
+
+    meBody = {
+      account: { id: 'u1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
+      subscription: { status: 'active' },
+    }
+    expect((await api.me('a1')).relayGroups).toBeUndefined()
+
+    // /api/v1/relay/token falls back to the kr1 `g` claim when body relayGroups is omitted or empty.
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['official', 'community'])
+
+    tokenBody = { token: kr1ProToken, expiresAt: 1_900_000_000_000, relayGroups: [] }
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['official', 'community'])
+
+    tokenBody = { token: kr1ProToken, expiresAt: 1_900_000_000_000, relayGroups: ['bogus'] }
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['official', 'community'])
+
+    tokenBody = { token: 'opaque-token', expiresAt: 1_900_000_000_000, relayGroups: [] }
+    expect((await api.relayToken('a1')).relayGroups).toBeUndefined()
+
+    tokenBody = { token: 'opaque-token', expiresAt: 1_900_000_000_000, relay_groups: ['community'] }
+    expect((await api.relayToken('a1')).relayGroups).toEqual(['community'])
+  })
+
+  it('parses /api/v1/beta/status and submits /api/v1/beta/vote payloads', async () => {
+    const calls: Array<{ url: string; method: string; auth: string | null; body: unknown }> = []
+    const sampleStatus = {
+      version: '0.1.78',
+      isActiveBeta: true,
+      gateStatus: 'testing',
+      minActiveMinutes: 10,
+      summary: {
+        approves: 4,
+        blocks: 1,
+        totalVoters: 5,
+        approvalRate: 0.8,
+        minVoters: 5,
+        minApprovalRate: 0.8,
+        gateMet: true,
+      },
+      rewards: {
+        approveAccuratePoints: 2,
+        blockAccuratePoints: 3,
+        wrongConsolationPoints: 0,
+        settleObserveHours: 24,
+      },
+      myVote: null,
+    }
+    const votedStatus = {
+      ...sampleStatus,
+      myVote: {
+        verdict: 'block',
+        reason: 'Window flickers',
+        reportId: 'KR-7F3K2Q',
+        activeMinutes: 12,
+        updatedAt: '2026-12-16T03:00:00Z',
+        settlementStatus: 'pending',
+        settledPoints: null,
+      },
+    }
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      const headers = new Headers(init.headers)
+      const parsedBody = typeof init.body === 'string' ? JSON.parse(init.body) : null
+      calls.push({
+        url,
+        method: init.method ?? 'GET',
+        auth: headers.get('authorization'),
+        body: parsedBody,
+      })
+      const parsedUrl = new URL(url)
+      if (parsedUrl.pathname === '/api/v1/beta/status') return json(sampleStatus)
+      if (parsedUrl.pathname === '/api/v1/beta/vote') return json(votedStatus)
+      return new Response(null, { status: 404 })
+    })
+
+    const api = new AccountApi('https://www.kettu.sh', fetchMock)
+    const status = await api.betaStatus('tok-1', '0.1.78')
+    expect(status).toEqual(sampleStatus)
+    expect(calls[0]).toEqual({
+      url: 'https://www.kettu.sh/api/v1/beta/status?version=0.1.78',
+      method: 'GET',
+      auth: 'Bearer tok-1',
+      body: null,
+    })
+
+    const voted = await api.betaVote('tok-1', {
+      version: '0.1.78',
+      verdict: 'block',
+      os: 'darwin',
+      arch: 'arm64',
+      activeMinutes: 12.8,
+      reason: 'Window flickers',
+      reportId: 'KR-7F3K2Q',
+    })
+    expect(voted).toEqual(votedStatus)
+    expect(calls[1]).toEqual({
+      url: 'https://www.kettu.sh/api/v1/beta/vote',
+      method: 'POST',
+      auth: 'Bearer tok-1',
+      body: {
+        version: '0.1.78',
+        verdict: 'block',
+        os: 'darwin',
+        arch: 'arm64',
+        activeMinutes: 12,
+        reason: 'Window flickers',
+        reportId: 'KR-7F3K2Q',
+      },
+    })
+
+    const badFetch = vi.fn<AccountFetch>(async () => json({ version: '0.1.78' }))
+    const badApi = new AccountApi('https://www.kettu.sh', badFetch)
+    await expect(badApi.betaStatus('tok-1', '0.1.78')).rejects.toBeInstanceOf(AccountServiceError)
   })
 })

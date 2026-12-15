@@ -9,6 +9,8 @@
 # service. `kettu update` runs it again for a newer release. Pass options after `sh -s --`:
 #
 #   --version <version>       Install that release instead of the latest
+#   --channel <stable|beta>   Release channel to install from (default: stable)
+#   --beta                    Shorthand for --channel beta
 #   --no-service              Do not set up the service, as in a container; run `kettu run` instead
 #   --local-archive <path>    Install from a local package archive verified against KETTU_CHECKSUMS
 #
@@ -22,6 +24,7 @@ set -eu
 downloads=https://download.kettu.sh
 github=https://github.com/KettuAI/Kettu/releases
 wanted=''
+channel='stable'
 service=1
 local_archive=''
 
@@ -40,6 +43,19 @@ while [ $# -gt 0 ]; do
       ;;
     --version=*)
       wanted=${1#--version=}
+      shift
+      ;;
+    --beta)
+      channel=beta
+      shift
+      ;;
+    --channel)
+      [ $# -ge 2 ] || fail '--channel needs stable or beta'
+      channel=$2
+      shift 2
+      ;;
+    --channel=*)
+      channel=${1#--channel=}
       shift
       ;;
     --no-service)
@@ -66,6 +82,10 @@ wanted=${wanted#v}
 case $wanted in
   '' | [0-9]*.[0-9]*.[0-9]*) ;;
   *) fail "'$wanted' is not a version, such as 0.1.0" ;;
+esac
+case $channel in
+  stable | beta) ;;
+  *) fail "'$channel' is not a channel; use stable or beta" ;;
 esac
 [ -n "${HOME:-}" ] || fail 'HOME is not set'
 
@@ -226,6 +246,8 @@ fetch() {
   has_fallback=${2:-0}
   if [ -n "$wanted" ]; then
     from=$1/download/v$wanted
+  elif [ "$channel" = beta ]; then
+    from=$1/beta/latest/download
   else
     from=$1/latest/download
   fi
@@ -263,6 +285,8 @@ if ! use_local_package; then
   [ -n "$download_tool" ] || fail 'Downloading needs curl or wget'
   if [ -n "${KETTU_RELEASES_URL:-}" ]; then
     fetch "$KETTU_RELEASES_URL" 0 || fail "$why; nothing was installed"
+  elif [ "$channel" = beta ] && [ -z "$wanted" ]; then
+    fetch "$downloads" 0 || fail "$why; nothing was installed"
   elif ! fetch "$downloads" 1; then
     say "$why; trying GitHub" >&2
     fetch "$github" 0 || fail "$why; nothing was installed"

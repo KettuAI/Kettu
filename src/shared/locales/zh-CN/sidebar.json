@@ -33,7 +33,9 @@
     "customize": "自定义侧边栏…",
     "more": "更多",
     "moreAria": "更多隐藏页面",
-    "hiddenMeta": "已隐藏"
+    "hiddenMeta": "已隐藏",
+    "marketplaceAttention_other": "市场中有 {{count}} 项需要处理",
+    "marketplaceUpdates_other": "有 {{count}} 个扩展可更新"
   },
   "search": {
     "placeholder": "搜索会话、Bot、需求、产物等",
@@ -67,6 +69,8 @@
       "newSession": "新建会话",
       "newBot": "新建 Bot",
       "newWorkflow": "新建工作流",
+      "manageRoles": "管理角色",
+      "newRole": "新建角色",
       "openProject": "打开项目…",
       "openOverview": "打开总览",
       "openUsage": "打开用量",

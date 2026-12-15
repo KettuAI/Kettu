@@ -189,6 +189,7 @@ import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
+import type { BetaVerificationService } from './beta-verification'
 import type { Updater } from './updater'
 import {
   isComputerOverlay,
@@ -250,6 +251,7 @@ export interface IpcDeps {
   /** The computer's model, read once per run. */
   computerModel(): Promise<string>
   updater: Updater
+  betaVerification: BetaVerificationService
   quit: QuitFlow
   reports: Reports
   storage: AdminStorage
@@ -880,6 +882,7 @@ export function registerIpcHandlers({
   hostsStatus,
   computerModel,
   updater,
+  betaVerification,
   quit,
   reports,
   storage,
@@ -1274,6 +1277,14 @@ export function registerIpcHandlers({
   handle('update:release-notes-highlight', 2, (_, version, options) =>
     updater.releaseNotesHighlight(version, releaseHighlightOptions(options)),
   )
+  handle('update:beta-status', 1, (_, revalidate) => {
+    if (revalidate !== undefined && typeof revalidate !== 'boolean') {
+      throw new Error('revalidate must be a boolean')
+    }
+    return betaVerification.getStatus(revalidate === true)
+  })
+  handle('update:beta-vote', 1, (_, input) => betaVerification.vote(input))
+  handle('update:dismiss-beta-prompt', 0, () => betaVerification.dismissPrompt())
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()

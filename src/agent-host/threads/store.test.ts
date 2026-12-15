@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadDb } from './db'
@@ -704,5 +704,156 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
     const after = await store.search(['alpha-searchable-token'])
     expect(after.candidates.map((c) => c.sessionId)).toEqual(['s-keep'])
     expect((await store.search(['beta-removed-token'])).candidates).toEqual([])
+  })
+
+  it('dispatches high-priority page/tail reader requests ahead of queued normal reads', async () => {
+    const dispatched: string[] = []
+    let releaseFirst = (): void => {}
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let heldFirst = false
+
+    const store = open((data) => {
+      const inner = inThreadWorker(data)
+      if (!data.reader) return inner
+      return {
+        ...inner,
+        postMessage(request) {
+          dispatched.push(request.op)
+          if (!heldFirst && request.op === 'outline') {
+            heldFirst = true
+            void firstGate.then(() => inner.postMessage(request))
+            return
+          }
+          inner.postMessage(request)
+        },
+      }
+    })
+    await store.ready
+    await store.write('s-prio', change('priority-token'))
+    // Wait until the background reader worker is opened and attached.
+    await vi.waitFor(async () => {
+      dispatched.length = 0
+      await store.head('s-prio')
+      expect(dispatched).toEqual(['head'])
+    })
+    dispatched.length = 0
+
+    // Occupy the reader with one in-flight outline read, then queue normal and high reads behind it.
+    const pFirst = store.outline('s-prio')
+    const pOutline2 = store.outline('s-prio')
+    const pSearch = store.search(['priority-token'])
+    await Promise.resolve()
+    const pPage = store.page('s-prio')
+    const pTail = store.tail('s-prio', 0)
+
+    await vi.waitFor(() => expect(dispatched).toEqual(['outline']))
+    releaseFirst()
+    await Promise.all([pFirst, pOutline2, pSearch, pPage, pTail])
+
+    expect(dispatched).toEqual(['outline', 'page', 'tail', 'outline', 'search'])
+  })
+
+  it('pauses queued search, find, and snippets reads on the reader while rebuildSearchIndex runs', async () => {
+    const events: string[] = []
+    let releaseOutline = (): void => {}
+    const outlineGate = new Promise<void>((resolve) => {
+      releaseOutline = resolve
+    })
+    let releaseRebuild = (): void => {}
+    const rebuildGate = new Promise<void>((resolve) => {
+      releaseRebuild = resolve
+    })
+    let holdOutline = false
+    let holdRebuild = false
+
+    const store = open((data) => {
+      const inner = inThreadWorker(data, { startDelayMs: 5, sliceRestMs: 0 })
+      return {
+        ...inner,
+        postMessage(request) {
+          events.push(`${data.reader ? 'reader' : 'writer'}:${request.op}`)
+          if (data.reader && holdOutline && request.op === 'outline') {
+            holdOutline = false
+            void outlineGate.then(() => inner.postMessage(request))
+            return
+          }
+          if (!data.reader && holdRebuild && request.op === 'rebuildSearchIndex') {
+            holdRebuild = false
+            void rebuildGate.then(() => inner.postMessage(request))
+            return
+          }
+          inner.postMessage(request)
+        },
+      }
+    })
+    await store.ready
+    await store.write('s-rebuild', change('rebuild-barrier-token'))
+    // Ensure reader is attached before starting the sequencing test.
+    await vi.waitFor(async () => {
+      events.length = 0
+      await store.head('s-rebuild')
+      expect(events).toEqual(['reader:head'])
+    })
+    events.length = 0
+
+    holdOutline = true
+    holdRebuild = true
+
+    // 1. Occupy reader with an in-flight outline, queue search + snippets behind it, then start rebuild.
+    const pOutline = store.outline('s-rebuild')
+    const pSearch = store.search(['rebuild-barrier-token'])
+    const pSnippets = store.snippets(
+      ['rebuild-barrier-token'],
+      [{ sessionId: 's-rebuild', pos: 0 }],
+    )
+    const pRebuild = store.rebuildSearchIndex()
+
+    // Wait for initial outline to occupy the reader, then release it.
+    await vi.waitFor(() => expect(events).toContain('reader:outline'))
+    releaseOutline()
+
+    // closeSearchReader must run on the reader BEFORE writer:rebuildSearchIndex, while search/snippets stay paused.
+    await vi.waitFor(() => expect(events).toContain('writer:rebuildSearchIndex'))
+    expect(events.indexOf('reader:closeSearchReader')).toBeGreaterThan(
+      events.indexOf('reader:outline'),
+    )
+    expect(events.indexOf('reader:closeSearchReader')).toBeLessThan(
+      events.indexOf('writer:rebuildSearchIndex'),
+    )
+    expect(events).not.toContain('reader:search')
+    expect(events).not.toContain('reader:snippets')
+
+    // Non-search reads (page) still proceed on the reader during rebuild, while new find calls also pause.
+    const pFind = store.find('s-rebuild', ['rebuild-barrier-token'], 10)
+    const pageDuringRebuild = await store.page('s-rebuild')
+    expect(pageDuringRebuild?.entries).toHaveLength(1)
+    expect(events).toContain('reader:page')
+    expect(events).not.toContain('reader:search')
+    expect(events).not.toContain('reader:find')
+    expect(events).not.toContain('reader:snippets')
+
+    // Once writer finishes rebuildSearchIndex, paused search/snippets/find resume and succeed.
+    releaseRebuild()
+    const [, searchRes, snippetsRes, findRes] = await Promise.all([
+      pOutline,
+      pSearch,
+      pSnippets,
+      pFind,
+      pRebuild,
+    ])
+    expect(searchRes.candidates.map((c) => c.sessionId)).toEqual(['s-rebuild'])
+    expect(snippetsRes.length).toBeGreaterThanOrEqual(0)
+    expect(findRes.matches).toHaveLength(1)
+    expect(events.indexOf('reader:search')).toBeGreaterThan(
+      events.indexOf('writer:rebuildSearchIndex'),
+    )
+    expect(events.indexOf('reader:snippets')).toBeGreaterThan(
+      events.indexOf('writer:rebuildSearchIndex'),
+    )
+    expect(events.indexOf('reader:find')).toBeGreaterThan(
+      events.indexOf('writer:rebuildSearchIndex'),
+    )
   })
 })

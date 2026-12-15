@@ -1,4 +1,13 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { fitChangedChips, type ChipFit, type ChipRowMetrics } from '@shared/artifact-change-chips'
 import {
@@ -20,7 +29,7 @@ import {
 } from '@renderer/features/artifacts/thumbnails'
 import { useInView } from '@renderer/features/artifacts/use-in-view'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
 import { artifactRefOf, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
@@ -428,9 +437,154 @@ interface ChangeChip {
   mono?: boolean
 }
 
+interface ChipMeasureEntry {
+  row: HTMLSpanElement
+  labelRef: RefObject<HTMLSpanElement | null>
+  chipRefs: RefObject<(HTMLSpanElement | null)[]>
+  moreProbeRef: RefObject<HTMLSpanElement | null>
+  metricsRef: RefObject<ChipRowMetrics | null>
+  fitRef: RefObject<ChipFit>
+  candidateCount: number
+  totalCount: number
+  setFit: (next: ChipFit) => void
+}
+
+const pendingChipMeasures = new Set<ChipMeasureEntry>()
+let chipMeasureQueued = false
+
+const chipResizeEntries = new Map<Element, ChipMeasureEntry>()
+let sharedChipResizeObserver: ResizeObserver | null = null
+const deferredChipResizes = new Map<ChipMeasureEntry, number>()
+let stopChipShellResizeWatch: (() => void) | null = null
+
+function flushChipMeasures(): void {
+  chipMeasureQueued = false
+  if (pendingChipMeasures.size === 0) return
+  const live: ChipMeasureEntry[] = []
+  for (const entry of pendingChipMeasures) {
+    if (entry.row.isConnected) live.push(entry)
+  }
+  pendingChipMeasures.clear()
+  if (live.length === 0) return
+
+  // Phase 1: reveal all candidates and +N probes across every pending card before reading layout.
+  for (const entry of live) {
+    entry.row.dataset.measuring = ''
+  }
+
+  // Phase 2: read natural chip widths across all cards in one layout pass.
+  const measured: { entry: ChipMeasureEntry; available: number; metrics: ChipRowMetrics }[] = []
+  for (const entry of live) {
+    const available = Math.floor(entry.row.getBoundingClientRect().width)
+    if (available <= 0) continue
+    const labelWidth = entry.labelRef.current
+      ? Math.ceil(entry.labelRef.current.getBoundingClientRect().width)
+      : 0
+    const chipWidths: number[] = []
+    for (let i = 0; i < entry.candidateCount; i++) {
+      const chipEl = entry.chipRefs.current[i]
+      chipWidths.push(chipEl ? Math.ceil(chipEl.getBoundingClientRect().width) : 0)
+    }
+    const moreWidth = entry.moreProbeRef.current
+      ? Math.ceil(entry.moreProbeRef.current.getBoundingClientRect().width)
+      : 0
+    const gap = parseFloat(getComputedStyle(entry.row).columnGap) || 8
+    measured.push({ entry, available, metrics: { labelWidth, chipWidths, moreWidth, gap } })
+  }
+
+  // Phase 3: clear data-measuring across all cards together.
+  for (const entry of live) {
+    delete entry.row.dataset.measuring
+  }
+
+  // Phase 4: commit only cards whose fit changed in one synchronous pre-paint batch.
+  const updates: [ChipMeasureEntry, ChipFit][] = []
+  for (const { entry, available, metrics } of measured) {
+    entry.metricsRef.current = metrics
+    const next = fitChangedChips(available, metrics, entry.totalCount)
+    if (next.count !== entry.fitRef.current.count || next.shrink !== entry.fitRef.current.shrink) {
+      entry.fitRef.current = next
+      updates.push([entry, next])
+    }
+  }
+  if (updates.length === 0) return
+  flushSync(() => {
+    for (const [entry, next] of updates) {
+      entry.setFit(next)
+    }
+  })
+}
+
+function scheduleChipMeasure(entry: ChipMeasureEntry): void {
+  pendingChipMeasures.add(entry)
+  if (chipMeasureQueued) return
+  chipMeasureQueued = true
+  queueMicrotask(flushChipMeasures)
+}
+
+function applyChipWidth(entry: ChipMeasureEntry, width: number): void {
+  if (width <= 0) return
+  const metrics = entry.metricsRef.current
+  if (!metrics) {
+    scheduleChipMeasure(entry)
+    return
+  }
+  const next = fitChangedChips(width, metrics, entry.totalCount)
+  if (next.count === entry.fitRef.current.count && next.shrink === entry.fitRef.current.shrink) {
+    return
+  }
+  entry.fitRef.current = next
+  entry.setFit(next)
+}
+
+function observeChipRow(entry: ChipMeasureEntry): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  sharedChipResizeObserver ??= new ResizeObserver((entries) => {
+    const ready: [ChipMeasureEntry, number][] = []
+    for (const item of entries) {
+      const target = chipResizeEntries.get(item.target)
+      if (!target) continue
+      const inlineSize = item.contentBoxSize?.[0]?.inlineSize
+      const width = Math.floor(
+        typeof inlineSize === 'number' && inlineSize > 0 ? inlineSize : item.contentRect.width,
+      )
+      if (width <= 0) continue
+      ready.push([target, width])
+    }
+    if (ready.length === 0) return
+    if (isShellResizing()) {
+      for (const [target, width] of ready) deferredChipResizes.set(target, width)
+      stopChipShellResizeWatch ??= observeShellResize(null, (resizing) => {
+        if (resizing) return
+        stopChipShellResizeWatch?.()
+        stopChipShellResizeWatch = null
+        if (deferredChipResizes.size === 0) return
+        const batch = [...deferredChipResizes]
+        deferredChipResizes.clear()
+        for (const [target, width] of batch) applyChipWidth(target, width)
+      })
+      return
+    }
+    for (const [target, width] of ready) applyChipWidth(target, width)
+  })
+  chipResizeEntries.set(entry.row, entry)
+  sharedChipResizeObserver.observe(entry.row)
+  return () => {
+    deferredChipResizes.delete(entry)
+    sharedChipResizeObserver?.unobserve(entry.row)
+    chipResizeEntries.delete(entry.row)
+    if (chipResizeEntries.size === 0 && sharedChipResizeObserver) {
+      sharedChipResizeObserver.disconnect()
+      sharedChipResizeObserver = null
+      stopChipShellResizeWatch?.()
+      stopChipShellResizeWatch = null
+    }
+  }
+}
+
 /**
  * Single-row list of change chips that adapts to available card width: measures candidate chip
- * widths once per content change and rolls any overflowing chips into the trailing `+N` badge.
+ * widths once per content change (batched across cards) and rolls overflowing chips into `+N`.
  */
 function ChangedChips({ label, chips }: { label: string; chips: readonly ChangeChip[] }) {
   const { t } = useTranslation('session')
@@ -446,80 +600,44 @@ function ChangedChips({ label, chips }: { label: string; chips: readonly ChangeC
   const metricsRef = useRef<ChipRowMetrics | null>(null)
 
   const [fit, setFit] = useState<ChipFit>(() => ({ count: candidateCount, shrink: false }))
+  const fitRef = useRef<ChipFit>(fit)
+
+  useLayoutEffect(() => {
+    fitRef.current = fit
+  }, [fit])
 
   useLayoutEffect(() => {
     const row = rowRef.current
     if (!row) return
 
     metricsRef.current = null
-
-    const applyFit = (available: number) => {
-      const metrics = metricsRef.current
-      if (!metrics || available <= 0) return
-      const next = fitChangedChips(available, metrics, totalCount)
-      setFit((prev) => (prev.count === next.count && prev.shrink === next.shrink ? prev : next))
+    const entry: ChipMeasureEntry = {
+      row,
+      labelRef,
+      chipRefs,
+      moreProbeRef,
+      metricsRef,
+      fitRef,
+      candidateCount,
+      totalCount,
+      setFit,
     }
 
-    const measure = () => {
-      // Reveal all candidates and the worst-case +N probe in one pre-paint pass to capture
-      // natural chip widths without visual flicker.
-      row.dataset.measuring = ''
-      const available = Math.floor(row.getBoundingClientRect().width)
-      if (available <= 0) {
-        delete row.dataset.measuring
-        return
-      }
-      const labelWidth = labelRef.current
-        ? Math.ceil(labelRef.current.getBoundingClientRect().width)
-        : 0
-      const chipWidths: number[] = []
-      for (let i = 0; i < candidateCount; i++) {
-        const chipEl = chipRefs.current[i]
-        chipWidths.push(chipEl ? Math.ceil(chipEl.getBoundingClientRect().width) : 0)
-      }
-      const moreWidth = moreProbeRef.current
-        ? Math.ceil(moreProbeRef.current.getBoundingClientRect().width)
-        : 0
-      const gap = parseFloat(getComputedStyle(row).columnGap) || 8
-      delete row.dataset.measuring
-      metricsRef.current = { labelWidth, chipWidths, moreWidth, gap }
-      applyFit(available)
-    }
-
-    measure()
+    scheduleChipMeasure(entry)
 
     let active = true
     const fonts = typeof document !== 'undefined' ? document.fonts : undefined
     if (fonts && fonts.status !== 'loaded') {
       void fonts.ready.then(() => {
-        if (active) measure()
+        if (active) scheduleChipMeasure(entry)
       })
     }
 
-    if (typeof ResizeObserver === 'undefined') {
-      return () => {
-        active = false
-      }
-    }
-
-    const resizeDefer = createShellResizeDeferrer(row, measure)
-    const observer = new ResizeObserver((entries) => {
-      if (resizeDefer.defer()) return
-      const entry = entries[entries.length - 1]
-      if (!entry) return
-      const inlineSize = entry.contentBoxSize?.[0]?.inlineSize
-      const width = Math.floor(
-        typeof inlineSize === 'number' && inlineSize > 0 ? inlineSize : entry.contentRect.width,
-      )
-      if (width <= 0) return
-      if (!metricsRef.current) measure()
-      else applyFit(width)
-    })
-    observer.observe(row)
+    const stopObserving = observeChipRow(entry)
     return () => {
       active = false
-      resizeDefer.dispose()
-      observer.disconnect()
+      pendingChipMeasures.delete(entry)
+      stopObserving()
     }
   }, [contentKey, candidateCount, totalCount])
 

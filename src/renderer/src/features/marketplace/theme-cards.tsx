@@ -133,7 +133,13 @@ export function ThemeDiscoverCard({
         {rich && (
           <div className="mx-theme-card__stage">
             {item.themeImage ? (
-              <img src={item.themeImage} alt="" className="mx-theme-card__img" />
+              <img
+                src={item.themeImage}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="mx-theme-card__img"
+              />
             ) : (
               <ThemePreview
                 light={lightPreview}
@@ -151,7 +157,13 @@ export function ThemeDiscoverCard({
           {!rich && (
             <span aria-hidden className="mx-theme-tile">
               {item.themeImage ? (
-                <img src={item.themeImage} alt="" className="mx-theme-tile__img" />
+                <img
+                  src={item.themeImage}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className="mx-theme-tile__img"
+                />
               ) : (
                 <ThemePreview
                   light={lightPreview}

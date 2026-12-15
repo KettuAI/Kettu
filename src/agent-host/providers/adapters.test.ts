@@ -15,6 +15,7 @@ import { compactWindows, contextWindow } from '../claude/compact-window'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import {
   buildOfficialClaudeIsolationEnv,
+  buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
   inspectClaudeNativeEndpoint,
@@ -23,6 +24,7 @@ import {
   terminalConfigPath,
   writeTerminalProviderConfig,
 } from './adapters'
+import { deriveProtocolEndpointsFromBaseUrl } from './probe'
 
 const tempDirs: string[] = []
 
@@ -246,7 +248,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(spec.opencodeProviderEntry?.config).toMatchObject({
       npm: '@ai-sdk/anthropic',
       options: {
-        baseURL: 'https://api.deepseek.com/anthropic',
+        baseURL: 'https://api.deepseek.com/anthropic/v1',
         apiKey: 'sk-ds-123456',
         headers: {
           'X-Custom': '1',
@@ -265,7 +267,96 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     )
     expect(merged.skills).toEqual({ paths: ['/kettu/skills'] })
     expect(merged.provider.kettu_deepseek.options.baseURL).toBe(
-      'https://api.deepseek.com/anthropic',
+      'https://api.deepseek.com/anthropic/v1',
+    )
+  })
+
+  it('normalizes OpenCode Anthropic baseURL with /v1 without duplicating version segments', async () => {
+    const provider = makeProvider({
+      id: 'custom-gw',
+      name: 'Custom Gateway',
+      authKind: 'x-api-key',
+    })
+    const binding = { providerId: 'custom-gw', mainModel: 'claude-sonnet-4-5' }
+
+    const cases: Array<[string, string]> = [
+      ['https://gateway.example.com', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/v1', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/v1/', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/V1', 'https://gateway.example.com/V1'],
+      ['https://gateway.example.com/v2', 'https://gateway.example.com/v2'],
+      ['https://gateway.example.com/v1beta', 'https://gateway.example.com/v1beta'],
+      ['https://gateway.example.com/proxy', 'https://gateway.example.com/proxy/v1'],
+      ['https://gateway.example.com/proxy/', 'https://gateway.example.com/proxy/v1'],
+      ['https://gateway.example.com/proxy/v1', 'https://gateway.example.com/proxy/v1'],
+      ['https://gateway.example.com/proxy/v1/', 'https://gateway.example.com/proxy/v1'],
+      ['http://127.0.0.1:3425', 'http://127.0.0.1:3425/v1'],
+      ['https://gateway.example.com?tenant=a', 'https://gateway.example.com/v1?tenant=a'],
+    ]
+
+    for (const [inputUrl, expectedUrl] of cases) {
+      const built = buildOpenCodeProviderEntry({
+        provider,
+        binding,
+        protocol: 'anthropic',
+        baseUrl: inputUrl,
+        apiKey: 'sk-ant-test',
+        model: 'claude-sonnet-4-5',
+      })
+      expect(built.config.npm).toBe('@ai-sdk/anthropic')
+      expect((built.config.options as Record<string, unknown>).baseURL).toBe(expectedUrl)
+    }
+
+    // Bare-origin gateway derived by probe.ts (which strips /v1 for @anthropic-ai/sdk)
+    // still yields a /v1 baseURL for OpenCode's @ai-sdk/anthropic while keeping chat/responses unchanged.
+    const derived = deriveProtocolEndpointsFromBaseUrl('https://gateway.example.com/v1')
+    expect(derived.anthropic).toBe('https://gateway.example.com')
+    const fromDerived = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding,
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: derived.anthropic,
+      apiKey: 'sk-ant-test',
+    })
+    expect(
+      (fromDerived.opencodeProviderEntry?.config.options as Record<string, unknown>).baseURL,
+    ).toBe('https://gateway.example.com/v1')
+
+    // Non-Anthropic protocols keep custom unversioned paths intact.
+    const chatBuilt = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'chat',
+      baseUrl: 'https://gateway.example.com/custom-chat',
+      apiKey: 'sk-chat-test',
+      model: 'deepseek-chat',
+    })
+    expect((chatBuilt.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/custom-chat',
+    )
+
+    // Terminal opencode.json write uses the same normalized baseURL.
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'opencode',
+      harnessId: 'opencode',
+      env: { XDG_CONFIG_HOME: path.join(root, '.config') },
+      platform: 'darwin',
+      home: root,
+      provider,
+      binding,
+      protocol: 'anthropic',
+      baseUrl: 'https://gateway.example.com',
+      token: 'sk-ant-test',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    expect(written.provider['kettu_custom-gw'].options.baseURL).toBe(
+      'https://gateway.example.com/v1',
     )
   })
 
@@ -969,5 +1060,152 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       medium: null,
       max: 'max',
     })
+  })
+
+  it('defaults unspecified and fallback Pi custom provider models to reasoning: true while honoring reasoning: false', async () => {
+    const provider = makeProvider({
+      id: 'relay-default',
+      name: 'Relay Default',
+      models: [
+        {
+          id: 'unspecified-model',
+          name: 'Unspecified Model',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'explicit-disabled',
+          name: 'Explicit Disabled',
+          contextWindow: 64_000,
+          reasoning: false,
+          reasoningLevels: ['low', 'high'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'explicit-levels-only',
+          name: 'Explicit Levels Only',
+          contextWindow: 128_000,
+          reasoningLevels: ['low', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // Unspecified reasoning defaults to true with standard Pi levels.
+    const unspecifiedSpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay-default', mainModel: 'unspecified-model' },
+      protocol: 'chat',
+      model: 'unspecified-model',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(unspecifiedSpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'unspecified-model'),
+    ).toMatchObject({
+      reasoning: true,
+    })
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'unspecified-model')
+        ?.thinkingLevelMap,
+    ).toBeUndefined()
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'explicit-disabled'),
+    ).toMatchObject({
+      reasoning: false,
+    })
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'explicit-disabled')
+        ?.thinkingLevelMap,
+    ).toBeUndefined()
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'explicit-levels-only'),
+    ).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        medium: null,
+        high: null,
+        xhigh: 'xhigh',
+        max: 'max',
+      },
+    })
+
+    // Explicit reasoning: false keeps effortLevels empty and reasoning: false.
+    const disabledSpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay-default', mainModel: 'explicit-disabled' },
+      protocol: 'chat',
+      model: 'explicit-disabled',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(disabledSpec.effortLevels).toEqual([])
+
+    // Selected model not listed in provider.models gets a fallback entry with reasoning: true.
+    const unlistedSpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay-default', mainModel: 'manual-model' },
+      protocol: 'chat',
+      model: 'manual-model',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(unlistedSpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(unlistedSpec.piProvider?.models[0]).toMatchObject({
+      id: 'manual-model',
+      reasoning: true,
+    })
+
+    // Empty provider.models fallback in both session launch and terminal models.json defaults to reasoning: true.
+    const emptyProvider = makeProvider({
+      id: 'empty-relay',
+      name: 'Empty Relay',
+      models: [],
+    })
+    const emptySpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider: emptyProvider,
+      binding: { providerId: 'empty-relay', mainModel: 'fallback-model' },
+      protocol: 'chat',
+      model: 'fallback-model',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(emptySpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(emptySpec.piProvider?.models).toEqual([
+      expect.objectContaining({ id: 'fallback-model', reasoning: true }),
+    ])
+
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'pi',
+      harnessId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider: emptyProvider,
+      binding: { providerId: 'empty-relay', mainModel: 'fallback-model' },
+      protocol: 'chat',
+      baseUrl: 'https://relay.example.com/v1',
+      token: 'sk-relay',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    expect(written.providers['kettu_empty-relay'].models).toEqual([
+      expect.objectContaining({ id: 'fallback-model', reasoning: true }),
+    ])
   })
 })

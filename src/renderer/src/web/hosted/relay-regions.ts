@@ -19,8 +19,10 @@ import {
   REGIONS_FEATURE,
   REPORTS_FEATURE,
   hostOwnRelays,
+  parseAccountRelayGroups,
   parseRelayInfo,
   relayInfoPath,
+  relayTokenGroups,
   reportsPath,
   trustedRelay,
   type HostRelay,
@@ -105,7 +107,8 @@ export class HostedRelay {
   private stats: RelayStats | null = null
   private features: string[] | null = null
   private featuresAt = -Infinity
-  private relay: { token: string; expiresAt: number } | null = null
+  private relay: { token: string; expiresAt: number; relayGroups?: RelayGroup[] } | null = null
+  private relayAccountId: string | null | undefined = undefined
   private relayOnly = false
   private readonly api: AccountApi
   private readonly links = new Map<string, HostLink>()
@@ -305,8 +308,14 @@ export class HostedRelay {
     const access = await this.account.accessToken()
     if (!access) {
       this.relay = null
+      this.relayAccountId = undefined
       this.relayOnly = false
       return null
+    }
+    const accountId = this.account.accountId
+    if (this.relay && this.relayAccountId !== accountId) {
+      this.relay = null
+      this.relayAccountId = undefined
     }
     await this.readFeatures()
     if (!this.features?.includes(RELAY_TOKENS_FEATURE)) {
@@ -316,7 +325,20 @@ export class HostedRelay {
     const now = Date.now()
     if (!this.relay || this.relay.expiresAt - now < RENEW_MS) {
       try {
-        this.relay = await this.api.relayToken(access)
+        const fetched = await this.api.relayToken(access)
+        if (this.account.accountId !== accountId) {
+          this.relay = null
+          this.relayAccountId = undefined
+          this.relayOnly = false
+          return null
+        }
+        this.relay = fetched
+        this.relayAccountId = accountId
+        const groups =
+          parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
+        if (groups) {
+          await this.account.updateRelayGroups?.(groups).catch(() => undefined)
+        }
       } catch {
         // The one held while it lasts; else the access token, for the main relay alone.
         if (this.relay && this.relay.expiresAt - now < 30_000) this.relay = null

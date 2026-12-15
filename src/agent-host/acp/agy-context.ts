@@ -10,28 +10,24 @@
 import { open, readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
-import type {
-  ContextBreakdown,
-  ContextDefinitionEstimate,
-  ContextEstimates,
-  ContextList,
-} from '@shared/context'
+import type { ContextBreakdown, ContextDefinitionEstimate, ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
 import type { McpServer } from '../connection'
 import type { Env } from '../find-command'
 import { frontmatter } from '../marketplace/frontmatter'
 import { proxyFetch } from '../proxy-fetch'
+import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {
-  decodeAgyGenMetadata,
-  decodeAgyStepMetadata,
-  resolveAgyModelName,
-  type AgyContextTokenGroup,
-  type AgyProtoGenMetadata,
-} from './agy-proto'
-import { sqliteWalStatSignature, statSqliteWithWal, withAgySqliteReadOnly } from './agy-sqlite'
+  mapAgyContextBreakdown,
+  readAgyContextSnapshotFromDb,
+  readAgyMaxGenIdxFromDb,
+  type AgyContextSnapshot,
+} from './agy-sqlite-queries'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
+import { runAgyWorkerRequest } from './agy-worker-client'
+
+export { mapAgyContextBreakdown, type AgyContextSnapshot }
 
 const UTF8_BYTES_PER_TOKEN = 4
 const SKILLS_TIMEOUT_MS = 15_000
@@ -53,374 +49,9 @@ function silentCliEnv(env: Env, platform: Platform): Env {
   return next
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1).replace(/\.0$/, '')}k tokens`
-  return `${tokens} tokens`
-}
-
-function shareOf(tokens: number, size: number): number | null {
-  if (size <= 0) return null
-  return Math.round((tokens / size) * 1000) / 10
-}
-
-function apiInputTokens(usage: AgyProtoGenMetadata['usage']): number {
-  if (!usage) return 0
-  const input = Number.isFinite(usage.inputTokens) ? Math.max(0, Math.round(usage.inputTokens)) : 0
-  const cacheRead = Number.isFinite(usage.cacheReadTokens)
-    ? Math.max(0, Math.round(usage.cacheReadTokens))
-    : 0
-  return input + cacheRead
-}
-
-/**
- * Calibrates local estimated context buckets so their sum matches the real API prompt token count
- * (`inputTokens + cacheReadTokens`) from the same `gen_metadata` record.
- *
- * When a `Messages` bucket is present and static overhead fits below `targetTotal`, static buckets
- * stay untouched (keeping their expanded child lists consistent) and `Messages` absorbs the
- * estimation delta. Otherwise, all buckets scale proportionally with largest-remainder integer
- * rounding so the calibrated total equals `targetTotal` with no negative or zero-token entries.
- */
-function calibrateBucketTokens(
-  buckets: ReadonlyMap<string, number>,
-  summedUsed: number,
-  targetTotal: number,
-): Map<string, number> {
-  if (summedUsed <= 0 || summedUsed === targetTotal) return new Map(buckets)
-
-  const messageTokens = buckets.get('Messages')
-  if (messageTokens !== undefined) {
-    const nonMessageSum = summedUsed - messageTokens
-    if (nonMessageSum < targetTotal) {
-      const calibrated = new Map(buckets)
-      calibrated.set('Messages', targetTotal - nonMessageSum)
-      return calibrated
-    }
-  }
-
-  const entries = [...buckets.entries()].map(([name, tokens], index) => {
-    const exact = (tokens * targetTotal) / summedUsed
-    const floor = Math.floor(exact)
-    return { name, tokens, index, floor, remainder: exact - floor }
-  })
-
-  const remaining = targetTotal - entries.reduce((sum, entry) => sum + entry.floor, 0)
-  const byRemainder = [...entries].sort(
-    (a, b) => b.remainder - a.remainder || b.tokens - a.tokens || a.index - b.index,
-  )
-  for (let i = 0; i < remaining && i < byRemainder.length; i++) {
-    byRemainder[i]!.floor += 1
-  }
-
-  const calibrated = new Map<string, number>()
-  for (const entry of entries) {
-    if (entry.floor > 0) calibrated.set(entry.name, entry.floor)
-  }
-  return calibrated
-}
-
-/**
- * 将 Antigravity `gen_metadata` 中的官方上下文构成映射为 Kettu 的 `ContextBreakdown`。
- * 分类名与 Kettu `context-bar.ts` 对齐，可直接复用多色进度条与分类明细面板。
- */
-export function mapAgyContextBreakdown(
-  gen: AgyProtoGenMetadata,
-  now: number,
-): ContextBreakdown | null {
-  const cw = gen.contextWindow
-  if (!cw || cw.groups.length === 0) return null
-
-  const bucketTokens = new Map<string, number>()
-  const addBucket = (name: string, tokens: number): void => {
-    if (tokens <= 0) return
-    bucketTokens.set(name, (bucketTokens.get(name) ?? 0) + tokens)
-  }
-
-  const mcpServerTokens = new Map<string, number>()
-  const systemToolItems: { name: string; detail: string | null; tokens: string; raw: number }[] = []
-  const skillItems: { name: string; detail: string | null; tokens: string; raw: number }[] = []
-  const ruleItems: { name: string; detail: string | null; tokens: string; raw: number }[] = []
-
-  const classifyGroup = (group: AgyContextTokenGroup): void => {
-    const lower = group.name.trim().toLowerCase()
-    if (lower === 'chat messages' || group.type === 7) {
-      addBucket('Messages', group.tokens)
-      return
-    }
-    if (lower === 'rules' || group.type === 3) {
-      addBucket('Memory files', group.tokens)
-      for (const child of group.children) {
-        if (child.name && child.tokens > 0) {
-          ruleItems.push({
-            name: child.name,
-            detail: null,
-            tokens: formatCompactTokens(child.tokens),
-            raw: child.tokens,
-          })
-        }
-      }
-      return
-    }
-    if (lower === 'mcp tools' || group.type === 4) {
-      addBucket('MCP tools', group.tokens)
-      for (const child of group.children) {
-        if (child.name && child.tokens > 0) {
-          mcpServerTokens.set(child.name, (mcpServerTokens.get(child.name) ?? 0) + child.tokens)
-        }
-      }
-      return
-    }
-    if (lower === 'tools' || group.type === 2) {
-      if (group.children.length === 0) {
-        addBucket('System tools', group.tokens)
-        return
-      }
-      let mcpSum = 0
-      let sysSum = 0
-      for (const child of group.children) {
-        if (child.tokens <= 0) continue
-        const mcpMatch = /^mcp_([^_]+)_/.exec(child.name)
-        if (mcpMatch?.[1]) {
-          mcpSum += child.tokens
-          const server = mcpMatch[1]
-          mcpServerTokens.set(server, (mcpServerTokens.get(server) ?? 0) + child.tokens)
-        } else {
-          sysSum += child.tokens
-          systemToolItems.push({
-            name: child.name,
-            detail: null,
-            tokens: formatCompactTokens(child.tokens),
-            raw: child.tokens,
-          })
-        }
-      }
-      const unaccounted = Math.max(0, group.tokens - mcpSum - sysSum)
-      addBucket('MCP tools', mcpSum)
-      addBucket('System tools', sysSum + unaccounted)
-      return
-    }
-    if (lower === 'skills' || group.type === 5) {
-      addBucket('Skills', group.tokens)
-      for (const child of group.children) {
-        if (child.name && child.tokens > 0) {
-          skillItems.push({
-            name: child.name,
-            detail: null,
-            tokens: formatCompactTokens(child.tokens),
-            raw: child.tokens,
-          })
-        }
-      }
-      return
-    }
-    if (lower === 'system prompt' || lower === 'unspecified' || group.type === 1) {
-      addBucket('System prompt', group.tokens)
-      return
-    }
-    if (lower === 'subagents' || group.type === 6) {
-      addBucket('Subagents', group.tokens)
-      return
-    }
-    addBucket(group.name.trim() || 'Other', group.tokens)
-  }
-
-  for (const group of cw.groups) classifyGroup(group)
-  if (bucketTokens.size === 0) return null
-
-  const summedUsed = [...bucketTokens.values()].reduce((sum, val) => sum + val, 0)
-  const apiUsed = apiInputTokens(gen.usage)
-  const calibratedBuckets =
-    apiUsed > 0 ? calibrateBucketTokens(bucketTokens, summedUsed, apiUsed) : bucketTokens
-  const used =
-    apiUsed > 0 ? apiUsed : cw.totalTokens > 0 ? Math.max(summedUsed, cw.totalTokens) : summedUsed
-  const size = cw.maxContextTokens > 0 ? cw.maxContextTokens : 0
-
-  const categories: ContextBreakdown['categories'] = [...calibratedBuckets.entries()].map(
-    ([name, tokens]) => ({
-      name,
-      tokens,
-      share: shareOf(tokens, size),
-    }),
-  )
-  if (size > used) {
-    const free = size - used
-    categories.push({ name: 'Free space', tokens: free, share: shareOf(free, size) })
-  }
-
-  const lists: ContextList[] = []
-  if (mcpServerTokens.size > 0) {
-    const items = [...mcpServerTokens.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([name, tokens]) => ({ name, detail: null, tokens: formatCompactTokens(tokens) }))
-    lists.push({ name: 'MCP tools', items })
-  }
-  if (skillItems.length > 0) {
-    lists.push({
-      name: 'Skills',
-      items: skillItems
-        .sort((a, b) => b.raw - a.raw || a.name.localeCompare(b.name))
-        .map(({ name, detail, tokens }) => ({ name, detail, tokens })),
-    })
-  }
-  if (ruleItems.length > 0) {
-    lists.push({
-      name: 'Memory files',
-      items: ruleItems
-        .sort((a, b) => b.raw - a.raw || a.name.localeCompare(b.name))
-        .map(({ name, detail, tokens }) => ({ name, detail, tokens })),
-    })
-  }
-  if (systemToolItems.length > 0) {
-    lists.push({
-      name: 'System tools',
-      items: systemToolItems
-        .sort((a, b) => b.raw - a.raw || a.name.localeCompare(b.name))
-        .slice(0, 20)
-        .map(({ name, detail, tokens }) => ({ name, detail, tokens })),
-    })
-  }
-
-  const model =
-    gen.modelDisplayName ??
-    resolveAgyModelName({
-      responseModel: gen.responseModel,
-      model: gen.model,
-      extraModelEnum: gen.extraMeta.model_enum,
-    })
-
-  return {
-    model,
-    used,
-    size,
-    categories,
-    lists,
-    observedAt: now,
-  }
-}
-
 export interface AgyContextReadOptions {
   /** Minimum `gen_metadata.idx` required to treat stored breakdown rows as current. */
   minGenIdx?: number | null
-}
-
-export interface AgyContextSnapshot {
-  breakdown: ContextBreakdown | null
-  maxGenIdx: number | null
-}
-
-const AGY_PLANNER_STEP_TYPE = 15
-const AGY_CHECKPOINT_STEP_TYPE = 23
-
-function maxOptionalInt(a: number | null, b: number | null): number | null {
-  if (a === null) return b
-  if (b === null) return a
-  return Math.max(a, b)
-}
-
-function readMaxGenMetadataIdx(db: DatabaseSync): number | null {
-  try {
-    const row = db.prepare('SELECT MAX(idx) AS maxIdx FROM gen_metadata').get() as
-      { maxIdx?: unknown } | undefined
-    return typeof row?.maxIdx === 'number' && Number.isFinite(row.maxIdx) ? row.maxIdx : null
-  } catch {
-    return null
-  }
-}
-
-interface AgyStepsGuard {
-  compactedWithoutReply: boolean
-  floorGenIdx: number | null
-  laggingGenIdx: number | null
-}
-
-function inspectAgyStepsGuard(db: DatabaseSync): AgyStepsGuard {
-  const empty: AgyStepsGuard = {
-    compactedWithoutReply: false,
-    floorGenIdx: null,
-    laggingGenIdx: null,
-  }
-  try {
-    const table = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1")
-      .get()
-    if (!table) return empty
-  } catch {
-    return empty
-  }
-
-  const stepRows = db
-    .prepare(
-      `SELECT idx, step_type, metadata FROM steps WHERE step_type IN (${AGY_PLANNER_STEP_TYPE}, ${AGY_CHECKPOINT_STEP_TYPE}) ORDER BY idx DESC LIMIT 16`,
-    )
-    .all() as { idx?: unknown; step_type?: unknown; metadata?: unknown }[]
-  if (stepRows.length === 0) return empty
-
-  const parsed = stepRows
-    .filter(
-      (r): r is { idx: number; step_type: number; metadata?: unknown } =>
-        typeof r.idx === 'number' && typeof r.step_type === 'number',
-    )
-    .map((r) => ({
-      idx: r.idx,
-      stepType: r.step_type,
-      meta: r.metadata ? decodeAgyStepMetadata(r.metadata, r.idx) : null,
-    }))
-  if (parsed.length === 0) return empty
-
-  const latestCheckpoint = parsed.find((r) => r.stepType === AGY_CHECKPOINT_STEP_TYPE) ?? null
-  let floorGenIdx: number | null = null
-  if (latestCheckpoint) {
-    const postPlanners = parsed.filter(
-      (r) => r.stepType === AGY_PLANNER_STEP_TYPE && r.idx > latestCheckpoint.idx,
-    )
-    if (postPlanners.length === 0) {
-      // Compaction ran (manual or auto CHECKPOINT) and no post-compaction planner step exists yet.
-      return { compactedWithoutReply: true, floorGenIdx: null, laggingGenIdx: null }
-    }
-    const oldestPostWithIdx = [...postPlanners]
-      .reverse()
-      .find((r) => r.meta?.genMetadataIdx !== null && r.meta?.genMetadataIdx !== undefined)
-    const checkpointGenIdx =
-      latestCheckpoint.meta?.genMetadataIdx !== null &&
-      latestCheckpoint.meta?.genMetadataIdx !== undefined
-        ? latestCheckpoint.meta.genMetadataIdx
-        : null
-    const postGenIdx =
-      oldestPostWithIdx?.meta?.genMetadataIdx !== null &&
-      oldestPostWithIdx?.meta?.genMetadataIdx !== undefined
-        ? oldestPostWithIdx.meta.genMetadataIdx
-        : null
-    if (checkpointGenIdx !== null || postGenIdx !== null) {
-      floorGenIdx =
-        checkpointGenIdx !== null && postGenIdx !== null
-          ? Math.max(checkpointGenIdx, postGenIdx)
-          : (postGenIdx ?? checkpointGenIdx)
-    } else {
-      const prePlanner = parsed.find(
-        (r) => r.stepType === AGY_PLANNER_STEP_TYPE && r.idx < latestCheckpoint.idx,
-      )
-      if (
-        prePlanner?.meta?.genMetadataIdx !== null &&
-        prePlanner?.meta?.genMetadataIdx !== undefined
-      ) {
-        floorGenIdx = prePlanner.meta.genMetadataIdx + 1
-      } else {
-        // Legacy rows lack genMetadataIdx on both CHECKPOINT and PLANNER_RESPONSE: require a flushed post-cp step.
-        const anyPostGen = postPlanners.some((r) => r.meta?.genMetadataIdx != null)
-        if (!anyPostGen && latestCheckpoint.meta?.genMetadataIdx == null) {
-          return { compactedWithoutReply: true, floorGenIdx: null, laggingGenIdx: null }
-        }
-      }
-    }
-  }
-
-  const latestPlanner = parsed.find((r) => r.stepType === AGY_PLANNER_STEP_TYPE) ?? null
-  const laggingGenIdx =
-    latestPlanner?.meta?.genMetadataIdx !== null &&
-    latestPlanner?.meta?.genMetadataIdx !== undefined
-      ? latestPlanner.meta.genMetadataIdx
-      : null
-  return { compactedWithoutReply: false, floorGenIdx, laggingGenIdx }
 }
 
 const AGY_CONTEXT_CACHE_LIMIT = 64
@@ -458,7 +89,8 @@ export async function readAgyMaxGenIdx(
       setBoundedAgyCache(agyMaxGenIdxCache, dbFile, cached)
       return cached.value
     }
-    const value = await withAgySqliteReadOnly(dbFile, (db) => readMaxGenMetadataIdx(db))
+    const fromWorker = await runAgyWorkerRequest<number | null>({ op: 'maxGenIdx', dbFile })
+    const value = fromWorker.handled ? fromWorker.value : await readAgyMaxGenIdxFromDb(dbFile)
     setBoundedAgyCache(agyMaxGenIdxCache, dbFile, { sig, value })
     return value
   } catch {
@@ -494,33 +126,16 @@ export async function readAgyContextSnapshot(
       const { breakdown, maxGenIdx } = cached.value
       return breakdown ? { breakdown: { ...breakdown, observedAt: now }, maxGenIdx } : cached.value
     }
-    const snapshot = (await withAgySqliteReadOnly(dbFile, (db) => {
-      const maxGenIdx = readMaxGenMetadataIdx(db)
-      const guard = inspectAgyStepsGuard(db)
-      if (guard.compactedWithoutReply) return { breakdown: null, maxGenIdx }
-      if (guard.laggingGenIdx !== null && (maxGenIdx === null || maxGenIdx < guard.laggingGenIdx)) {
-        return { breakdown: null, maxGenIdx }
-      }
-      const floor = maxOptionalInt(guard.floorGenIdx, options.minGenIdx ?? null)
-      if (floor !== null && (maxGenIdx === null || maxGenIdx < floor)) {
-        return { breakdown: null, maxGenIdx }
-      }
-      const rows = db
-        .prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 8')
-        .all() as {
-        idx?: unknown
-        data?: unknown
-      }[]
-      for (const row of rows) {
-        if (floor !== null && typeof row.idx === 'number' && row.idx < floor) break
-        if (!row.data) continue
-        const gen = decodeAgyGenMetadata(row.data, { includeContext: true })
-        if (!gen) continue
-        const breakdown = mapAgyContextBreakdown(gen, now)
-        if (breakdown) return { breakdown, maxGenIdx }
-      }
-      return { breakdown: null, maxGenIdx }
-    })) ?? { breakdown: null, maxGenIdx: null }
+    const minGenIdx = options.minGenIdx ?? null
+    const fromWorker = await runAgyWorkerRequest<AgyContextSnapshot>({
+      op: 'contextSnapshot',
+      dbFile,
+      now,
+      minGenIdx,
+    })
+    const snapshot = fromWorker.handled
+      ? fromWorker.value
+      : await readAgyContextSnapshotFromDb(dbFile, now, minGenIdx)
     setBoundedAgyCache(agyContextSnapshotCache, cacheKey, { sig, value: snapshot })
     return snapshot
   } catch {

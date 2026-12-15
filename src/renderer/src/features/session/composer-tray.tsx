@@ -10,20 +10,31 @@ import {
 } from 'react'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentId, ComputerUseView, SessionView } from '@shared/thread'
-import { emitAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { SwarmWorkerTrayRow } from '@renderer/features/swarm/swarm-worker-bar'
 import { useBackLayer } from '@renderer/stores/back-layers'
+import type { StashedPrompt } from '@renderer/stores/prompt-stash'
+import { StashTraySection } from './composer/prompt-stash-tray'
 import { InterSessionQueueStack } from './inter-session-queue'
 import { QueueStack } from './queue-stack'
 import { SessionLiveDock } from './session-live-dock'
 import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
 
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'queue'
+type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash' | 'queue'
+
+export interface ComposerTrayStashProps {
+  items: readonly StashedPrompt[]
+  hasDraft: boolean
+  disabled: boolean
+  onRestore: (id: string) => void
+  onRemove: (id: string) => void
+  onClearAll: () => void
+}
 
 type TrayProps = {
   /** The session's state row, the tray's topmost. */
@@ -46,6 +57,8 @@ type TrayProps = {
       showBackground: boolean
       /** Active Swarm worker metadata for direct-message sub-sessions. */
       swarmWorker?: SwarmMemberInfo
+      /** Session-scoped prompt stash entries and actions for the tray row above the queue. */
+      stash?: ComposerTrayStashProps
     }
 )
 
@@ -58,7 +71,9 @@ type TrayProps = {
 export function ComposerTray(props: TrayProps) {
   const { state } = props
   const session = props.alone ? (props.session ?? null) : props.session
-  const focused = usePane()?.focused ?? true
+  const pane = usePane()
+  const focused = pane?.focused ?? true
+  const paneId = pane?.paneId ?? null
   const root = useRef<HTMLDivElement>(null)
   const stack = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState<TrayKind | null>(null)
@@ -69,9 +84,11 @@ export function ComposerTray(props: TrayProps) {
   const [liveError, setLiveError] = useState<string | null>(null)
   const [queueError, setQueueError] = useState<string | null>(null)
   const hasQueue = !props.alone && (session?.queue.length ?? 0) > 0
+  const hasStash = !props.alone && (props.stash?.items.length ?? 0) > 0
   const hasInterSessionQueue = (session?.pendingInterSession?.length ?? 0) > 0
   if (
     (open === 'queue' && !hasQueue) ||
+    (open === 'stash' && !hasStash) ||
     (open === 'inter-session' && !hasInterSessionQueue) ||
     (open === 'state' && !state)
   ) {
@@ -101,6 +118,10 @@ export function ComposerTray(props: TrayProps) {
     (next: boolean) => (next ? show('inter-session') : close()),
     [show, close],
   )
+  const onStashOpen = useCallback(
+    (next: boolean) => (next ? show('stash') : close()),
+    [show, close],
+  )
   const onQueueOpen = useCallback(
     (next: boolean) => (next ? show('queue') : close()),
     [show, close],
@@ -115,6 +136,28 @@ export function ComposerTray(props: TrayProps) {
   )
 
   useBackLayer(open !== null, close)
+
+  // Handle targeted Alt+Shift+S / cancel-restore stash tray events for this session & pane only.
+  const stashSessionId = props.alone ? null : props.session.id
+  useEffect(() => {
+    if (!stashSessionId) return
+    return onAppEvent((event) => {
+      if (event.kind !== 'stash-tray') return
+      if (event.scopeKey !== stashSessionId) return
+      if (event.paneId !== null && event.paneId !== paneId) return
+      if (event.action === 'close') {
+        if (open === 'stash') {
+          setOpen(null)
+          setRestHeight(null)
+        }
+      } else if (event.action === 'open') {
+        if (hasStash) show('stash')
+      } else if (event.action === 'toggle') {
+        if (open === 'stash') close()
+        else if (hasStash) show('stash')
+      }
+    })
+  }, [stashSessionId, paneId, hasStash, open, show, close])
 
   useEffect(() => {
     if (open === null) return
@@ -139,6 +182,13 @@ export function ComposerTray(props: TrayProps) {
       if (event.key !== 'Escape' || event.repeat || event.isComposing) return
       event.preventDefault()
       event.stopPropagation()
+      const cancelConfirm = stack.current?.querySelector<HTMLButtonElement>(
+        '[data-tray-cancel-confirm]',
+      )
+      if (cancelConfirm) {
+        cancelConfirm.click()
+        return
+      }
       setOpen(null)
       setRestHeight(null)
       emitAppEvent({ kind: 'focus-composer' })
@@ -151,9 +201,11 @@ export function ComposerTray(props: TrayProps) {
     }
   }, [open])
 
-  // The open queue keeps the whole tray within half of the session area.
+  // The open queue or stash keeps the whole tray within half of the session area.
   useLayoutEffect(() => {
-    if ((open !== 'queue' && open !== 'inter-session') || restHeight === null) return
+    if ((open !== 'queue' && open !== 'inter-session' && open !== 'stash') || restHeight === null) {
+      return
+    }
     const el = root.current
     const area = el?.closest('.ks-session-stage')
     const body = el?.closest('.ui-ccc__body')
@@ -228,6 +280,19 @@ export function ComposerTray(props: TrayProps) {
             open={open === 'inter-session'}
             onOpenChange={onInterSessionOpen}
             maxListHeight={open === 'inter-session' ? listMax : null}
+          />
+        )}
+        {!props.alone && props.stash && hasStash && (
+          <StashTraySection
+            items={props.stash.items}
+            hasDraft={props.stash.hasDraft}
+            disabled={props.stash.disabled}
+            open={open === 'stash'}
+            onOpenChange={onStashOpen}
+            onRestore={props.stash.onRestore}
+            onRemove={props.stash.onRemove}
+            onClearAll={props.stash.onClearAll}
+            maxListHeight={open === 'stash' ? listMax : null}
           />
         )}
         {session && hasQueue && (

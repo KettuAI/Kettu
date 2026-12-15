@@ -12,6 +12,7 @@ import {
   botPanelWidthBounds,
   clampBotPanelWidth,
   dragBotPanelWidth,
+  ICONS_ONLY_BOT_PANEL_WIDTH,
   MAX_BOT_PANEL_WIDTH,
   MIN_BOT_PANEL_WIDTH,
   resetBotPanelWidth,
@@ -56,22 +57,22 @@ function syncSeparatorAria(handle: HTMLDivElement, available: number, currentWid
 
 /**
  * Drag and keyboard resize handle overlaid on the 1px divider of the Bot column.
- * Updates `--kbp-w` directly during pointer moves and reports the live width so the
- * column can switch to icon-only tabs below 360 px without re-rendering the chat thread.
+ * Updates `--kbp-w` directly during pointer moves and reports only crossings of the
+ * icon-only tab threshold so the workbench does not re-render on every move.
  */
 export function BotColumnResizer({
   botId,
   containerRef,
   slotRef,
   onResizeStart,
-  onLiveWidth,
+  onLiveIconsOnly,
   onResizeEnd,
 }: {
   botId: string
   containerRef: RefObject<HTMLDivElement | null>
   slotRef: RefObject<HTMLDivElement | null>
   onResizeStart?: () => void
-  onLiveWidth?: (width: number | null) => void
+  onLiveIconsOnly?: (iconsOnly: boolean | null) => void
   onResizeEnd?: () => void
 }) {
   const { t } = useTranslation('bots')
@@ -111,6 +112,8 @@ export function BotColumnResizer({
     const startX = event.clientX
     const startWidth = metrics.currentWidth
     let latest = startWidth
+    let lastIconsOnly = startWidth < ICONS_ONLY_BOT_PANEL_WIDTH
+    let reportedIconsOnly = false
     let moved = false
     let finished = false
 
@@ -126,7 +129,12 @@ export function BotColumnResizer({
       latest = next
       slot.style.setProperty('--kbp-w', `${next}px`)
       handle.setAttribute('aria-valuenow', String(next))
-      onLiveWidth?.(next)
+      const nextIconsOnly = next < ICONS_ONLY_BOT_PANEL_WIDTH
+      if (nextIconsOnly !== lastIconsOnly) {
+        lastIconsOnly = nextIconsOnly
+        reportedIconsOnly = true
+        onLiveIconsOnly?.(nextIconsOnly)
+      }
     }
 
     const finish = (commit: boolean) => {
@@ -147,12 +155,16 @@ export function BotColumnResizer({
       setDragging(false)
       if (commit && moved) {
         setBotPanelWidth(botId, latest)
+        handle.setAttribute('aria-valuenow', String(latest))
       } else {
         const stored = botPanelWidth(useBotPanelStore.getState(), botId)
         slot.style.setProperty('--kbp-w', `${stored}px`)
         handle.setAttribute('aria-valuenow', String(stored))
       }
-      onLiveWidth?.(null)
+      if (reportedIconsOnly) {
+        reportedIconsOnly = false
+        onLiveIconsOnly?.(null)
+      }
       onResizeEnd?.()
     }
 

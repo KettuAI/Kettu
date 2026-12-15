@@ -20,15 +20,31 @@ function Fallback({ tex, error }: { tex: string; error: TexError }) {
 function Formula({ tex, display }: { tex: string; display: boolean }) {
   const live = useContext(LiveContext)
   const ref = useRef<HTMLSpanElement>(null)
+  const drawn = useRef<{ tex: string; display: boolean } | null>(null)
   const [failed, setFailed] = useState<{ tex: string; error: TexError; view: FormulaView } | null>(
     null,
   )
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
+    if (drawn.current?.tex === tex && drawn.current.display === display) return
     const error = drawTex(tex, display, element, live)
+    drawn.current = error ? null : { tex, display }
     const view = formulaView(!!error, live, element.childNodes.length > 0)
-    setFailed(error ? { tex, error, view } : null)
+    setFailed((current) => {
+      if (!error) return current === null ? current : null
+      if (
+        current &&
+        current.tex === tex &&
+        current.view === view &&
+        current.error.message === error.message &&
+        current.error.start === error.start &&
+        current.error.end === error.end
+      ) {
+        return current
+      }
+      return { tex, error, view }
+    })
   }, [tex, display, live])
   const view = failed?.view ?? 'drawing'
   return (

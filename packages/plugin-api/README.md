@@ -65,7 +65,8 @@ hex, so `2 * length` characters, and needs no permission.
 brings, `network.download(url, init)` sends a GET to an address `network.fetch` could reach and
 keeps the body, up to 10 MB, on the host: the script gets `{ status, headers, file }`, with
 `file` as `{ handle, size }` for a 2xx response, and passes `{ name, handle }` in the `files` of
-`bots.inbound`. A handle works once, for the plugin that downloaded it, for 5 minutes or until its
+`bots.inbound` or `{ hostId, handle, fileName }` to `remote.inbox.send`. A handle works once, for
+the plugin that downloaded it, for 5 minutes or until its
 script is unloaded, and a plugin holds at most 10 such files, 64 MB in all. Small files may still
 go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one call carries.
 
@@ -208,6 +209,46 @@ agent asks to run, which Kettu says when the plugin is installed. The plugin may
 never always allow, and the call fails for a request that no longer waits or that no notice told
 the plugin of in this way. Questions and plans are never answered this way. The thread shows the
 answer as given from `from` and relayed by the plugin.
+
+## Memory backends
+
+A plugin with a script may declare a pluggable memory storage backend under
+`extensions["sh.kettu"].memoryBackend`: an `id` (`/^[a-z][a-z0-9-]{0,39}$/`), localized `title`
+(and optional `description`), a non-empty unique subset of `layers` (`global`, `project`, `bot`),
+and its `capabilities` (`semanticSearch`, `write`, `update`, `delete`, `sessionContext`).
+
+```json
+"memoryBackend": {
+  "id": "example-memory",
+  "title": { "en": "Example Memory", "zh-CN": "示例记忆" },
+  "layers": ["global", "project", "bot"],
+  "capabilities": {
+    "semanticSearch": true,
+    "write": true,
+    "update": true,
+    "delete": true,
+    "sessionContext": true
+  }
+}
+```
+
+Kettu wakes the script on demand using the `memoryBackend:<id>` activation trigger and invokes
+seven hooks:
+
+- `memory.getStatus` (5,000 ms deadline): returns `{ healthy, summary?, counts?, quota? }`.
+- `memory.getSessionContext` (1,500 ms hard fail-open deadline): returns `{ kind: 'entries', entries, total? }`
+  or `{ kind: 'text', text, total? }` bounded for the session-start prompt. Timeouts or errors fail
+  open so session startup is never blocked.
+- `memory.list`: lists or semantically searches memories for `scope` (`offset`, `limit <= 100`, optional `query`).
+- `memory.get`: reads a single entry by `id`, returning `MemoryBackendEntry | null`.
+- `memory.create` / `memory.update` / `memory.delete`: mutates entries and returns `{ ok: true, ... }`
+  or `{ ok: false, code, message }`.
+
+Project scopes carry a portable cross-machine `projectKey` and `projectName` (never local
+filesystem paths). Entry IDs must match `/^[A-Za-z0-9._:/-]{1,128}$/`, `title` is 1..80 chars,
+`description` is 0..200 chars, `body` is 0..8,000 chars, and optional `externalUrl` must be an
+`https://` URL up to 2,048 chars. Secret detection, confirmation policies, and `<kettu-memory>`
+output bounding remain enforced by the host.
 
 ## Versions
 

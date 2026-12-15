@@ -309,7 +309,7 @@ export function Segment({ run }: { run: CheckRun }) {
       )}
     >
       {running && (
-        <span className="absolute inset-0 motion-safe:animate-[sheen_1.6s_var(--ease-standard)_infinite]">
+        <span className="absolute inset-0 animate-sheen">
           <span className="block h-full w-2/5 rounded-xs bg-(--text-tertiary) opacity-60" />
         </span>
       )}

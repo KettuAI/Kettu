@@ -738,6 +738,71 @@ export function isBotPrivate(bot: { collab?: Partial<BotCollab> | null }): boole
   return bot.collab?.private === true
 }
 
+/**
+ * How a Bot syncs across paired computers under E2EE config sync:
+ * - `'single_host'` (default): One canonical Bot instance lives on its Home Host and can manage
+ *   multiple paired computers via grants. Config sync backs up persona & memory without cloning
+ *   a second independent local Bot on other computers.
+ * - `'replica'`: Persona template mode that instantiates an independent local copy on each synced
+ *   computer.
+ */
+export const BOT_SYNC_MODES = ['single_host', 'replica'] as const
+export type BotSyncMode = (typeof BOT_SYNC_MODES)[number]
+
+/** Default cross-device sync mode for Bots: single canonical Home Host instance. */
+export const DEFAULT_BOT_SYNC_MODE: BotSyncMode = 'single_host'
+
+export function isBotSyncMode(value: unknown): value is BotSyncMode {
+  return value === 'single_host' || value === 'replica'
+}
+
+/** Effective sync mode for a Bot; absent defaults to `'single_host'`. */
+export function botSyncMode(bot: Pick<Bot, 'syncMode'> | null | undefined): BotSyncMode {
+  return bot?.syncMode === 'replica' ? 'replica' : DEFAULT_BOT_SYNC_MODE
+}
+
+/**
+ * Recorded on the former Home Host when another computer explicitly took over a single-host Bot.
+ * The old local copy is paused and excluded from sync exports so it never splits or overwrites
+ * the new Home Host, while keeping local history intact until the user deletes it.
+ */
+export interface BotRelocationInfo {
+  hostId: string | null
+  hostName: string | null
+  at: number
+}
+
+/** Normalizes persisted relocation metadata from untrusted JSON. */
+export function normalizeBotRelocation(raw: unknown): BotRelocationInfo | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const o = raw as Record<string, unknown>
+  const at = typeof o.at === 'number' && Number.isFinite(o.at) && o.at > 0 ? o.at : 0
+  if (!at) return undefined
+  const hostId = typeof o.hostId === 'string' && o.hostId.trim().length > 0 ? o.hostId.trim() : null
+  const hostName =
+    typeof o.hostName === 'string' && o.hostName.trim().length > 0 ? o.hostName.trim() : null
+  if (!hostId && !hostName) return undefined
+  return { hostId, hostName, at }
+}
+
+/**
+ * True when a local Bot has no conversations, grants, external channels, webhooks, or recorded
+ * work yet (characteristic of a blank clone created by older persona sync).
+ */
+export function isBlankBotClone(
+  bot: Pick<Bot, 'mainSessionId' | 'chats' | 'grants' | 'channels' | 'webhooks' | 'lastWorkAt'>,
+  hasRequests = false,
+): boolean {
+  if (hasRequests) return false
+  if (bot.mainSessionId) return false
+  if (bot.lastWorkAt !== undefined) return false
+  if (bot.grants.length > 0) return false
+  if (bot.webhooks && bot.webhooks.length > 0) return false
+  if (bot.channels && Object.values(bot.channels).some((entry) => entry?.enabled)) return false
+  if (bot.chats && bot.chats.some((chat) => Boolean(chat.sessionId))) return false
+  return true
+}
+
 /** Placement/visibility state of a Bot work session: private to the Bot, or visible & collaborative in its Project. */
 export type BotWorkVisibility = 'bot_private' | 'project'
 
@@ -1451,6 +1516,12 @@ export interface Bot {
   collab?: BotCollab
   /** Whether project work sessions appear under their projects in the sidebar; defaults to true when absent. */
   showWorkInProjects?: boolean
+  /** Cross-device config sync mode; absent defaults to `'single_host'`. */
+  syncMode?: BotSyncMode
+  /** Monotonic timestamp (ms) set when this host explicitly took over or moved in this Bot. */
+  homeClaimedAt?: number
+  /** Present when another computer explicitly took over this single-host Bot while this host was away. */
+  relocatedTo?: BotRelocationInfo
   /** When ROLE.md was last changed; absent on a Bot saved before it was recorded. */
   roleChangedAt?: number
   /** Persisted unread flag set when background work completes while this Bot is not viewed. */
@@ -1603,6 +1674,8 @@ export interface BotDraft {
   chatLevel?: BotGrantLevel
   /** Whether project work sessions appear under their projects in the sidebar; defaults to true. */
   showWorkInProjects?: boolean
+  /** Cross-device config sync mode; defaults to `'single_host'`. */
+  syncMode?: BotSyncMode
 }
 
 /** Partial update payload for an existing Bot. */
@@ -1636,6 +1709,8 @@ export interface BotChanges {
   collab?: Partial<BotCollab>
   /** Whether project work sessions appear under their projects in the sidebar; true restores the default. */
   showWorkInProjects?: boolean
+  /** Cross-device config sync mode (`'single_host'` or `'replica'`). */
+  syncMode?: BotSyncMode
 }
 
 /** Lifecycle status of a single Bot dispatch / offline pending request. */
@@ -1787,6 +1862,8 @@ export interface BotRequest {
   requestedMode?: string | null
   /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
   serviceTier?: string | null
+  /** Optional explicit role reference forwarded from `start_session(role: ...)`. */
+  role?: string | null
   /** Placement/visibility of this work session (`bot_private` or `project`); absent inherits Bot default. */
   visibility?: BotWorkVisibility
   worktree: boolean
@@ -2353,6 +2430,8 @@ export type BotRemoteCall =
       mode?: string | null
       /** Optional speed tier requested by `start_session`. */
       serviceTier?: string | null
+      /** Optional explicit role reference requested by `start_session`. */
+      role?: string | null
       worktree?: boolean
       /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
       repositories?: string[]

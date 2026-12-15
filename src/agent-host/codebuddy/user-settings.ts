@@ -10,7 +10,7 @@ import {
   type CodebuddyShellOverride,
 } from '@shared/agents'
 import { t } from '../i18n'
-import { isObject, readSettings, writeSettings } from '../settings-file'
+import { isObject, readSettings, withSettingsFileLock, writeSettings } from '../settings-file'
 
 /** Reads the site from the file; a file that names none follows the agent's sign-in. */
 export async function readCodebuddySite(
@@ -46,20 +46,22 @@ export function checkCodebuddySite(change: CodebuddySiteChange): CodebuddySiteCh
 /** Writes the site into the settings file, or removes it for automatic; nothing else changes. */
 export async function writeCodebuddySite(file: string, input: CodebuddySiteChange): Promise<void> {
   const { site } = checkCodebuddySite(input)
-  const settings = await readSettings(file)
-  const env = isObject(settings.env) ? { ...settings.env } : {}
-  if (site === 'automatic') {
-    if (!(CODEBUDDY_SITE_VARIABLE in env)) return
-    delete env[CODEBUDDY_SITE_VARIABLE]
-  } else {
-    const value = CODEBUDDY_SITE_VALUES[site]
-    if (env[CODEBUDDY_SITE_VARIABLE] === value) return
-    env[CODEBUDDY_SITE_VARIABLE] = value
-  }
-  const next = { ...settings }
-  if (Object.keys(env).length > 0) next.env = env
-  else delete next.env
-  await writeSettings(file, next)
+  await withSettingsFileLock(file, async () => {
+    const settings = await readSettings(file)
+    const env = isObject(settings.env) ? { ...settings.env } : {}
+    if (site === 'automatic') {
+      if (!(CODEBUDDY_SITE_VARIABLE in env)) return
+      delete env[CODEBUDDY_SITE_VARIABLE]
+    } else {
+      const value = CODEBUDDY_SITE_VALUES[site]
+      if (env[CODEBUDDY_SITE_VARIABLE] === value) return
+      env[CODEBUDDY_SITE_VARIABLE] = value
+    }
+    const next = { ...settings }
+    if (Object.keys(env).length > 0) next.env = env
+    else delete next.env
+    await writeSettings(file, next)
+  })
 }
 
 /**

@@ -7,6 +7,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
+import type { ThreadState } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -22,6 +24,29 @@ import type { EntryProps } from './basic'
 
 const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
 
+// Latest report entry ID per delegationId, indexed once per `order` reference.
+const reportIdByOrder = new WeakMap<readonly string[], Map<string, string>>()
+
+function reportIdIndex(thread: ThreadState): Map<string, string> {
+  let index = reportIdByOrder.get(thread.order)
+  if (!index) {
+    index = new Map()
+    for (let i = thread.order.length - 1; i >= 0; i--) {
+      const id = thread.order[i]!
+      const candidate = thread.byId[id]
+      if (
+        candidate?.kind === 'remote_delegation' &&
+        candidate.phase === 'report' &&
+        !index.has(candidate.delegationId)
+      ) {
+        index.set(candidate.delegationId, id)
+      }
+    }
+    reportIdByOrder.set(thread.order, index)
+  }
+  return index
+}
+
 /**
  * Renders a persisted manual cross-host delegation record in the origin session's thread:
  * - `phase: 'started'`: compact live link showing the target computer, project, agent, title,
@@ -36,23 +61,23 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
   const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'remote_delegation')
   const animation = useEntryAnimation(sessionId, entryId)
-  const targetSession = useSessionsStore((s) => (entry ? s.byId[entry.targetSessionId] : undefined))
+  const targetSession = useSessionsStore(
+    useShallow((s) => {
+      const target = entry ? s.byId[entry.targetSessionId] : undefined
+      return target
+        ? { title: target.title, attention: target.attention, status: target.status }
+        : null
+    }),
+  )
   const remoteHost = useOtherHost(entry?.targetHostId ?? null)
   const settledReport = useThreadsStore((s) => {
     if (!entry || entry.phase !== 'started') return null
     const thread = s.replicas[sessionId]?.state
     if (!thread) return null
-    for (let i = thread.order.length - 1; i >= 0; i--) {
-      const candidate = thread.byId[thread.order[i]!]
-      if (
-        candidate?.kind === 'remote_delegation' &&
-        candidate.phase === 'report' &&
-        candidate.delegationId === entry.delegationId
-      ) {
-        return candidate
-      }
-    }
-    return null
+    const reportId = reportIdIndex(thread).get(entry.delegationId)
+    if (!reportId) return null
+    const candidate = thread.byId[reportId]
+    return candidate?.kind === 'remote_delegation' ? candidate : null
   })
   const today = useClock(dayStart)
 
@@ -62,7 +87,7 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
   const hostName = remoteHost?.name ?? entry.targetHostName
   const hostPlatform = remoteHost?.platform ?? entry.targetHostPlatform ?? ''
   const hostOffline = entry.targetHostId !== null && isAway(remoteHost?.connection ?? null)
-  const canOpen = targetSession !== undefined || entry.targetProjectPath !== null
+  const canOpen = targetSession !== null || entry.targetProjectPath !== null
   const onOpen = () => {
     openRemoteDelegatedSession({
       targetHostId: entry.targetHostId,

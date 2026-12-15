@@ -870,10 +870,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
             initial={{ opacity: 0 }}
             animate={{ opacity: closing ? 0 : 1 }}
             transition={fade}
-            className={cn(
-              'pointer-events-none absolute inset-x-0 bottom-1.5 z-10 flex flex-col items-center gap-2 px-3',
-              closing && '*:pointer-events-none',
-            )}
+            className="pointer-events-none absolute inset-x-0 bottom-1.5 z-10 flex flex-col items-center gap-2 px-3"
           >
             <AnimatePresence>
               {notice && (
@@ -885,7 +882,8 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
                   exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.97 }}
                   transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
                   className={cn(
-                    'pointer-events-auto max-w-xl rounded-xl bg-popover py-2 pr-3.5 pl-2.5 text-meta font-medium text-popover-foreground shadow-float ring-1',
+                    'max-w-xl rounded-xl bg-popover py-2 pr-3.5 pl-2.5 text-meta font-medium text-popover-foreground shadow-float ring-1',
+                    closing ? 'pointer-events-none' : 'pointer-events-auto',
                     notice.tone === 'failed' ? 'ring-danger/35' : 'ring-success/30',
                     !(several || zoom) && 'mb-2',
                   )}
@@ -925,7 +923,10 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
             {(several || zoom) && (
               <div
                 role="toolbar"
-                className="pointer-events-auto flex h-9 items-center gap-0.5 rounded-xl bg-popover px-1 shadow-md ring-1 ring-border"
+                className={cn(
+                  'flex h-9 items-center gap-0.5 rounded-xl bg-popover px-1 shadow-md ring-1 ring-border',
+                  closing ? 'pointer-events-none' : 'pointer-events-auto',
+                )}
               >
                 {several && (
                   <>

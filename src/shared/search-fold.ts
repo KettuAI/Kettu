@@ -7,12 +7,30 @@ interface Folded {
   from: number[]
 }
 
+const ASCII_SIMPLE_LOWER = 'I'.toLocaleLowerCase() === 'i'
+
+function isFastFoldable(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80 || (code >= 0x4e00 && code <= 0x9fff)) continue
+    return false
+  }
+  return true
+}
+
 function foldChar(char: string): string {
   return char.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
 }
 
 /** The text without case and accents, remembering where each character came from. */
 export function fold(text: string): Folded {
+  if (text.length === 0) return { text: '', from: [0] }
+  if (isFastFoldable(text)) {
+    const folded = ASCII_SIMPLE_LOWER ? text.toLowerCase() : text.toLocaleLowerCase()
+    const from = new Array<number>(text.length + 1)
+    for (let i = 0; i <= text.length; i++) from[i] = i
+    return { text: folded, from }
+  }
   let folded = ''
   const from: number[] = []
   let at = 0
@@ -28,6 +46,10 @@ export function fold(text: string): Folded {
 
 /** The text as matching reads it: no case, no accents. */
 export function foldText(text: string): string {
+  if (text.length === 0) return ''
+  if (isFastFoldable(text)) {
+    return ASCII_SIMPLE_LOWER ? text.toLowerCase() : text.toLocaleLowerCase()
+  }
   return fold(text).text
 }
 
@@ -36,7 +58,15 @@ export function foldText(text: string): string {
  * back, enough to tell whether words occur in it.
  */
 export function foldBulk(text: string): string {
-  return text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
+  if (text.length === 0) return ''
+  if (isFastFoldable(text)) {
+    return ASCII_SIMPLE_LOWER ? text.toLowerCase() : text.toLocaleLowerCase()
+  }
+  const stripped = text.normalize('NFD').replace(/\p{M}/gu, '')
+  // Whole-string toLocaleLowerCase maps word-final Greek Sigma (U+03A3) to final sigma (U+03C2),
+  // whereas per-character foldText/queryWords maps it to medial sigma (U+03C3).
+  if (stripped.includes('\u03a3')) return fold(text).text
+  return stripped.toLocaleLowerCase()
 }
 
 /** The words of a query, folded. */

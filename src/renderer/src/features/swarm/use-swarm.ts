@@ -15,7 +15,7 @@ import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-
 import { writeDraft } from '@renderer/features/session/composer/drafts'
 import { closeBotSwarm, openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { focusSession, useThreadsStore } from '@renderer/stores/threads'
+import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import {
   buildCoordinatorActionDraft,
@@ -95,12 +95,16 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
   )
   const hasSwarm = Boolean(coordinatorSessionId && (snapshot || badge || swarmMember))
 
+  const watchedCoordinatorId =
+    coordinatorSessionId && sessionId && coordinatorSessionId !== sessionId
+      ? coordinatorSessionId
+      : null
   useEffect(() => {
-    if (!coordinatorSessionId || !sessionId || coordinatorSessionId === sessionId) return
-    const replica = useThreadsStore.getState().replicas[coordinatorSessionId]
-    if (replica?.status === 'ready') return
-    void focusSession(coordinatorSessionId)
-  }, [coordinatorSessionId, sessionId])
+    if (!watchedCoordinatorId) return
+    const replica = useThreadsStore.getState().replicas[watchedCoordinatorId]
+    if (replica?.status !== 'ready') void focusSession(watchedCoordinatorId)
+    return registerLiveViewer(watchedCoordinatorId)
+  }, [watchedCoordinatorId])
 
   const openSwarmPane = useCallback(() => {
     if (!sessionId || !coordinatorSessionId) return

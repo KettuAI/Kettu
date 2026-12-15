@@ -1,5 +1,10 @@
 import { useEffect } from 'react'
-import type { AttentionNotice } from '@shared/attention'
+import {
+  attentionNoticeCommand,
+  attentionNoticeKey,
+  isTaskAttentionNotice,
+  type AttentionNotice,
+} from '@shared/attention'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { eventToast } from '@renderer/components/ui/toast'
@@ -7,7 +12,15 @@ import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, shownBotId, shownLayoutSessions, useViewStore } from '@renderer/stores/view'
+import { useTasksStore } from '@renderer/stores/tasks'
+import {
+  openSession,
+  openTask,
+  shownBotId,
+  shownLayoutSessions,
+  shownTaskId,
+  useViewStore,
+} from '@renderer/stores/view'
 import type { ToastId } from '@renderer/components/affect/toaster'
 
 // While the window is in front, a session's turn that ends, fails or waits for the user shows as
@@ -93,7 +106,10 @@ export function buildAttentionToastContent(
   const ordered = [...notices].reverse()
   return {
     title: i18n.t(
-      notices.every((each) => each.kind === 'turn-ended' || each.kind === 'routine-ended')
+      notices.every(
+        (each) =>
+          each.kind === 'turn-ended' || each.kind === 'routine-ended' || each.kind === 'task-ended',
+      )
         ? 'shell:turnNotice.finished'
         : 'shell:turnNotice.waiting',
       { lng: locale, count: notices.length },
@@ -108,21 +124,34 @@ export function buildAttentionToastContent(
 
 export function noticeOf(notice: AttentionNotice): void {
   const view = useViewStore.getState()
-  if (shownLayoutSessions(view).includes(notice.sessionId)) return
-  const activeBotId = shownBotId(view)
-  if (activeBotId && shownBotChatSession(activeBotId) === notice.sessionId) return
+  if (isTaskAttentionNotice(notice)) {
+    if (shownTaskId(view) === notice.taskId) return
+    if (notice.sessionId && shownLayoutSessions(view).includes(notice.sessionId)) return
+  } else {
+    if (shownLayoutSessions(view).includes(notice.sessionId)) return
+    const activeBotId = shownBotId(view)
+    if (activeBotId && shownBotChatSession(activeBotId) === notice.sessionId) return
+  }
   const notices = shown?.notices ?? new Map<string, AttentionNotice>()
-  // A session's newer turn replaces its older one, and moves to the end as the latest.
-  notices.delete(notice.sessionId)
-  notices.set(notice.sessionId, notice)
-  const latest = notice.sessionId
+  const key = attentionNoticeKey(notice)
+  // A newer notice for the same session or workflow task replaces its older one and moves last.
+  notices.delete(key)
+  notices.set(key, notice)
+  const command = attentionNoticeCommand(notice)
   const content = buildAttentionToastContent([...notices.values()])
   const id = eventToast(
     content,
     {
       label: i18n.t('shell:turnNotice.open'),
       onClick: () => {
-        const summary = useSessionsStore.getState().byId[latest]
+        if (command.kind === 'open-task') {
+          const tasks = useTasksStore.getState()
+          if (tasks.summaries[command.taskId] || tasks.views[command.taskId]) {
+            openTask(command.taskId)
+          }
+          return
+        }
+        const summary = useSessionsStore.getState().byId[command.sessionId]
         if (!summary) return
         if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
           openBotChat(summary.bot.botId, summary.id)
@@ -142,6 +171,12 @@ export function noticeOf(notice: AttentionNotice): void {
 }
 
 function titleOf(notice: AttentionNotice): string {
+  if (isTaskAttentionNotice(notice)) {
+    const tasks = useTasksStore.getState()
+    const raw =
+      tasks.summaries[notice.taskId]?.title ?? tasks.views[notice.taskId]?.title ?? notice.title
+    return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
+  }
   const summary = useSessionsStore.getState().byId[notice.sessionId]
   const bot = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId] : undefined
   // A Bot's chat reads as the chat strip names it, "Dev · Main chat"; work sessions keep theirs.

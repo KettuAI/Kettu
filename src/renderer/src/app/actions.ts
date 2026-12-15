@@ -18,6 +18,7 @@ import {
   clearSessionCancelRestore,
   trackNewSessionSend,
 } from '@renderer/features/session/composer/cancel-restore'
+import { removeStashedPromptsForDeletedSession } from '@renderer/features/session/composer/use-prompt-stash'
 import {
   clearDraft,
   draftedSessions,
@@ -118,6 +119,7 @@ import {
   scheduleArchivedStatsRefresh,
 } from '@renderer/stores/archived-sessions'
 import {
+  childSummaries,
   hostOfSession,
   isScratchFolder,
   listedSubSessions,
@@ -649,6 +651,9 @@ export async function retrySession(
           agentId: pending.agentId,
           ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
           ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
+          ...(pending.role !== undefined
+            ? { role: pending.role === null ? null : pending.role.ref }
+            : {}),
           ...(pending.summarize ? { summarize: true } : {}),
           ...(language ? { language } : {}),
         }
@@ -910,6 +915,90 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
   for (const id of archived) closeSessionInSplit(id)
 }
 
+/**
+ * Archives multiple sessions in parallel, committing all optimistic archives in one store update
+ * and rolling back any failures in one store update.
+ */
+export async function archiveMany(
+  sessionIds: readonly string[],
+  subSessions = true,
+): Promise<PromiseSettledResult<void>[]> {
+  if (sessionIds.length === 0) return []
+  const { byId } = useSessionsStore.getState()
+  const uniqueIds = [...new Set(sessionIds)]
+  const entryById = new Map<
+    string,
+    {
+      sessionId: string
+      summary: SessionSummary | undefined
+      leaving: string[]
+      archived: string[]
+    }
+  >()
+  for (const sessionId of uniqueIds) {
+    const leaving = subSessions ? [] : listedSubSessions(byId, sessionId).map((s) => s.id)
+    entryById.set(sessionId, {
+      sessionId,
+      summary: byId[sessionId],
+      leaving,
+      archived: archivedWith([sessionId], subSessions),
+    })
+  }
+  const entries = [...entryById.values()]
+  const settle = useSessionsStore
+    .getState()
+    .archiveMany(entries.map(({ sessionId, leaving }) => ({ sessionId, leaving })))
+  const promiseById = new Map<string, Promise<void>>()
+  for (const { sessionId } of entries) {
+    promiseById.set(
+      sessionId,
+      host('sessions.archive', subSessions ? { sessionId } : { sessionId, subSessions }).then(
+        () => undefined,
+      ),
+    )
+  }
+  const results = await Promise.allSettled(
+    sessionIds.map((sessionId) => promiseById.get(sessionId)!),
+  )
+  const succeededById = new Map<string, boolean>()
+  results.forEach((result, index) => {
+    const sessionId = sessionIds[index]!
+    if (!succeededById.has(sessionId)) {
+      succeededById.set(sessionId, result.status === 'fulfilled')
+    }
+  })
+  settle(
+    entries.map(({ sessionId }) => ({
+      sessionId,
+      archived: succeededById.get(sessionId) === true,
+    })),
+  )
+  const archivedSet = new Set<string>()
+  let leaveSummary: SessionSummary | undefined
+  const { main, layout } = useViewStore.getState()
+  const activeSingleId = !isSplit(layout) && main.kind === 'session' ? main.sessionId : null
+  for (const entry of entries) {
+    if (succeededById.get(entry.sessionId) !== true) continue
+    for (const id of entry.archived) {
+      archivedSet.add(id)
+      if (activeSingleId !== null && id === activeSingleId && leaveSummary === undefined) {
+        leaveSummary = entry.summary
+      }
+    }
+  }
+  if (archivedSet.size > 0) {
+    for (const id of archivedSet) {
+      forgetSession(id)
+      clearFloatingBoardAutoHidden(id)
+    }
+    if (activeSingleId !== null && archivedSet.has(activeSingleId)) {
+      leaveSession(leaveSummary)
+    }
+    for (const id of archivedSet) closeSessionInSplit(id)
+  }
+  return results
+}
+
 export async function unarchiveSession(sessionId: string): Promise<void> {
   const targetHost = sessionHost(sessionId)
   await host('sessions.unarchive', { sessionId })
@@ -1034,6 +1123,7 @@ export async function deleteSession(
     clearDraft(id)
     clearSessionCancelRestore(id)
     dropAttachments(id)
+    removeStashedPromptsForDeletedSession(id)
     closeSessionInSplit(id)
   }
 }
@@ -1049,6 +1139,7 @@ export function sessionRemoved(sessionId: string): void {
   clearDraft(sessionId)
   clearSessionCancelRestore(sessionId)
   dropAttachments(sessionId)
+  removeStashedPromptsForDeletedSession(sessionId)
   closeSessionInSplit(sessionId)
 }
 
@@ -1239,12 +1330,13 @@ export async function terminalsAtStake(sessionIds: readonly string[]): Promise<T
 function descendantIds(sessionId: string): string[] {
   const { byId } = useSessionsStore.getState()
   const ids: string[] = []
+  const seen = new Set<string>([sessionId])
   const walk = (id: string) => {
-    for (const s of Object.values(byId)) {
-      if (s.parentId === id) {
-        ids.push(s.id)
-        walk(s.id)
-      }
+    for (const s of childSummaries(byId, id)) {
+      if (seen.has(s.id)) continue
+      seen.add(s.id)
+      ids.push(s.id)
+      walk(s.id)
     }
   }
   walk(sessionId)

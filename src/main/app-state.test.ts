@@ -1,0 +1,100 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { AppStateStore } from './app-state'
+
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+describe('AppStateStore local rollout and beta fields', () => {
+  it('auto-initializes rolloutSeed once on fresh load and preserves it across reloads', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-'))
+    tempDirs.push(dir)
+
+    const store1 = await AppStateStore.load(dir)
+    const seed = store1.get().rolloutSeed
+    expect(seed).toMatch(/^[0-9a-f]{32}$/)
+    expect(store1.get().versionActiveMinutes).toBeNull()
+    expect(store1.get().dismissedBetaPromptVersion).toBeNull()
+    await store1.flush()
+
+    const persisted = JSON.parse(await readFile(join(dir, 'app-state.json'), 'utf8')) as Record<
+      string,
+      unknown
+    >
+    expect(persisted.rolloutSeed).toBe(seed)
+
+    const store2 = await AppStateStore.load(dir)
+    expect(store2.get().rolloutSeed).toBe(seed)
+    await store2.flush()
+  })
+
+  it('loads legacy app-state.json lacking rollout and beta fields without quarantining', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-legacy-'))
+    tempDirs.push(dir)
+
+    await writeFile(
+      join(dir, 'app-state.json'),
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.60',
+        dismissedUpdate: '0.1.61',
+      }),
+      'utf8',
+    )
+
+    const store = await AppStateStore.load(dir)
+    expect(store.get().lastRunVersion).toBe('0.1.60')
+    expect(store.get().dismissedUpdate).toBe('0.1.61')
+    expect(store.get().rolloutSeed).toMatch(/^[0-9a-f]{32}$/)
+    expect(store.get().versionActiveMinutes).toBeNull()
+    expect(store.get().dismissedBetaPromptVersion).toBeNull()
+    await store.flush()
+  })
+
+  it('persists and reloads versionActiveMinutes and dismissedBetaPromptVersion', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-beta-'))
+    tempDirs.push(dir)
+
+    const store1 = await AppStateStore.load(dir)
+    store1.update({
+      versionActiveMinutes: { version: '0.2.0', minutes: 45 },
+      dismissedBetaPromptVersion: '0.2.0',
+    })
+    await store1.flush()
+
+    const store2 = await AppStateStore.load(dir)
+    expect(store2.get().versionActiveMinutes).toEqual({ version: '0.2.0', minutes: 45 })
+    expect(store2.get().dismissedBetaPromptVersion).toBe('0.2.0')
+    await store2.flush()
+  })
+
+  it('drops malformed versionActiveMinutes and regenerates invalid rolloutSeed safely', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-malformed-'))
+    tempDirs.push(dir)
+
+    await writeFile(
+      join(dir, 'app-state.json'),
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.70',
+        dismissedUpdate: null,
+        rolloutSeed: 'not-valid-hex',
+        versionActiveMinutes: { version: '0.1.70', minutes: -5 },
+        dismissedBetaPromptVersion: '0.1.71',
+      }),
+      'utf8',
+    )
+
+    const store = await AppStateStore.load(dir)
+    expect(store.get().lastRunVersion).toBe('0.1.70')
+    expect(store.get().rolloutSeed).toMatch(/^[0-9a-f]{32}$/)
+    expect(store.get().versionActiveMinutes).toBeNull()
+    expect(store.get().dismissedBetaPromptVersion).toBe('0.1.71')
+    await store.flush()
+  })
+})

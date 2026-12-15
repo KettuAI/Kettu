@@ -2,9 +2,9 @@
 // with `--gemini-dir` and keeps agy's token in a file there, never in the keychain entry the
 // default agent and the user's terminal `agy` share.
 
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
@@ -423,5 +423,275 @@ describe('an added Google Antigravity agent', () => {
     expect(okStatus.limitsError).toBeUndefined()
     expect(okStatus.limitsErrorAction).toBeUndefined()
     expect(okStatus.limits).toHaveLength(1)
+  })
+
+  it('does not defer isolated antigravity~* limit reads even when busySessions >= 3 (#6277)', async () => {
+    const dir = await tempFolder('kettu-agy-isolated-busy-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const tokenFile = antigravityTokenFile(folder)
+    await mkdir(path.dirname(tokenFile), { recursive: true })
+    await writeFile(
+      tokenFile,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+      'utf8',
+    )
+
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  window: '5h',
+                  remaining_fraction: 0.8,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const seenEnvs: Env[] = []
+    const runProgram = vi.fn(async (opts: ProgramOptions): Promise<ProgramRun> => {
+      seenEnvs.push({ ...opts.env })
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const { agents } = await manager(program, folder, { version: '1.5.28', runProgram })
+    agents.hooks = {
+      liveSessions: () => 5,
+      busySessions: () => 5,
+      activeTurnSessions: () => 5,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+    await agents.detectAll()
+
+    // Non-forced refresh must run immediately in the isolated probe home despite 5 busy sessions.
+    await agents.refreshLimits('antigravity~work')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(seenEnvs[0]?.[FILE_TOKEN]).toBe('1')
+    const expectedProbeHome = antigravityUsageProbeHome(
+      folder,
+      process.platform === 'win32' ? 'win32' : process.platform,
+    )
+    expect(seenEnvs[0]?.[process.platform === 'win32' ? 'USERPROFILE' : 'HOME']).toBe(
+      expectedProbeHome,
+    )
+    expect(agents.status('antigravity~work').limits[0]?.usedPercent).toBe(20)
+    await agents.stopAll()
+  })
+
+  it('runs file-backed default antigravity account in isolated probe home while busy and falls back safely if token disappears (#6277)', async () => {
+    const dir = await tempFolder('kettu-agy-default-file-probe-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const defaultHome = path.join(dir, 'default-home')
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const tokenPath = antigravityTokenFile(defaultHome, platform)
+    const authStatePath = path.join(
+      defaultHome,
+      '.gemini',
+      'antigravity-cli',
+      'cache',
+      'acp-auth-state.json',
+    )
+    const logDir = path.join(defaultHome, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(path.dirname(authStatePath), { recursive: true })
+    await mkdir(logDir, { recursive: true })
+    await writeFile(authStatePath, JSON.stringify({ methodId: 'oauth-personal' }), 'utf8')
+    await writeFile(
+      path.join(logDir, 'cli-20261201_080000.log'),
+      'I1201 08:00:00.100000 1 composite_token_storage.go:42] Using file-based token storage\n',
+      'utf8',
+    )
+    await writeFile(
+      tokenPath,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.default-file',
+          refresh_token: '1//default-file',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+      }),
+      'utf8',
+    )
+
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  window: '5h',
+                  remaining_fraction: 0.65,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const probeHome = antigravityUsageProbeHome(defaultHome, platform)
+    const probeLogDir = path.join(probeHome, '.gemini', 'antigravity-cli', 'log')
+    const seenEnvs: Env[] = []
+    const runProgram = vi.fn(async (opts: ProgramOptions): Promise<ProgramRun> => {
+      seenEnvs.push({ ...opts.env })
+      await mkdir(probeLogDir, { recursive: true })
+      await writeFile(
+        path.join(probeLogDir, 'cli-20261201_090000.log'),
+        [
+          'I1201 09:00:00.100000 1 composite_token_storage.go:42] Using file-based token storage',
+          'I1201 09:00:00.200000 1 server_oauth.go:221] applyAuthResult: email=default-file@example.com',
+        ].join('\n'),
+        'utf8',
+      )
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    let activeTurns = 4
+    const homeEnvKey = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+    const { agents } = await manager(program, folder, {
+      version: '1.5.28',
+      baseEnv: { [homeEnvKey]: defaultHome },
+      runProgram,
+    })
+    agents.hooks = {
+      liveSessions: () => activeTurns,
+      busySessions: () => activeTurns,
+      activeTurnSessions: () => activeTurns,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+    await agents.detectAll()
+
+    // File-backed default account refreshes while busy via probeHome with FILE_TOKEN forced on,
+    // and picks up observed email from the probe CLI log.
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(seenEnvs[0]?.[homeEnvKey]).toBe(probeHome)
+    expect(seenEnvs[0]?.[FILE_TOKEN]).toBe('1')
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(35)
+    expect(agents.status('antigravity').account?.email).toBe('default-file@example.com')
+
+    // If the local token file disappears before the next refresh, fall back safely to shared-home
+    // busy protection (defers while active turns run, then runs against defaultHome once idle).
+    await rm(tokenPath, { force: true })
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000)
+    try {
+      await agents.refreshLimits('antigravity')
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      activeTurns = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+      expect(seenEnvs[1]?.[homeEnvKey]).toBe(defaultHome)
+      expect(seenEnvs[1]?.[FILE_TOKEN]).toBeUndefined()
+    } finally {
+      nowSpy.mockRestore()
+    }
+    await agents.stopAll()
+  })
+
+  it('keeps file-backed default account on shared-home deferral on agy < 1.5.16 without throwing agyIsolationTooOld (#6277)', async () => {
+    const dir = await tempFolder('kettu-agy-default-old-file-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const defaultHome = path.join(dir, 'default-home')
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const tokenPath = antigravityTokenFile(defaultHome, platform)
+    const authStatePath = path.join(
+      defaultHome,
+      '.gemini',
+      'antigravity-cli',
+      'cache',
+      'acp-auth-state.json',
+    )
+    const logDir = path.join(defaultHome, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(path.dirname(authStatePath), { recursive: true })
+    await mkdir(logDir, { recursive: true })
+    await writeFile(authStatePath, JSON.stringify({ methodId: 'oauth-personal' }), 'utf8')
+    await writeFile(
+      path.join(logDir, 'cli-20261201_080000.log'),
+      'I1201 08:00:00.100000 1 composite_token_storage.go:42] Using file-based token storage\n',
+      'utf8',
+    )
+    await writeFile(
+      tokenPath,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.old-default',
+          refresh_token: '1//old-default',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'old-default@example.com',
+      }),
+      'utf8',
+    )
+
+    const runProgram = vi.fn<(_: ProgramOptions) => Promise<ProgramRun>>()
+    const homeEnvKey = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+    const { agents } = await manager(program, folder, {
+      version: '1.5.15',
+      baseEnv: { [homeEnvKey]: defaultHome },
+      runProgram,
+    })
+    agents.hooks = {
+      liveSessions: () => 1,
+      busySessions: () => 1,
+      activeTurnSessions: () => 1,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+    await agents.detectAll()
+
+    // On agy 1.5.15 (< 1.5.16), file-backed default account must NOT throw agyIsolationTooOld
+    // and must still defer while an active turn is running.
+    await expect(agents.refreshLimits('antigravity')).resolves.toBeUndefined()
+    expect(runProgram).not.toHaveBeenCalled()
+    await agents.stopAll()
   })
 })

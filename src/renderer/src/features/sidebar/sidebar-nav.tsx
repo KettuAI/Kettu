@@ -3,9 +3,11 @@ import { MoreHorizontalIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SidebarPage } from '@shared/settings'
+import { deriveSidebarMarketplaceSignal } from '@shared/marketplace-updates'
 import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sidebar-nav-hidden'
 import { newSession } from '@renderer/app/actions'
 import type { AppShellProps, ShellNavItem } from '@renderer/components/affect/app-shell'
+import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
 import { useOverviewBadge } from '@renderer/features/overview/use-overview'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
@@ -17,8 +19,9 @@ import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useViewStore } from '@renderer/stores/view'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import {
+  MarketplaceSignalMark,
   NavShortcut,
   OverviewBadge,
   RemoteDesktopSignalMark,
@@ -53,6 +56,18 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const usageEnd = useUsageEnd()
   const overviewBadge = useOverviewBadge()
   const remoteDesktop = useRemoteDesktopAvailability()
+  const marketplaceSummary = useLocalMarketplaceSummary()
+  const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
+  const openMarketplaceSmart = () => {
+    if (
+      current !== 'marketplace' &&
+      (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0)
+    ) {
+      openMarketplace({ tab: 'installed' })
+      return
+    }
+    OPEN_PAGE.marketplace()
+  }
   const focusedPaneId = useViewStore((s) => s.layout.focus)
   const focusedPending = usePendingSession((s) => Boolean(s.byPane[focusedPaneId]))
   const current = useViewStore((s) => {
@@ -85,7 +100,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name },
-    marketplace: {},
+    marketplace: {
+      end: marketplaceSignal ? <MarketplaceSignalMark signal={marketplaceSignal} /> : undefined,
+    },
     usage: { end: usageEnd },
     remoteDesktop: {
       end: (
@@ -125,12 +142,18 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
             icon: MoreHorizontalIcon,
             ariaLabel: t('nav.moreAria'),
             noNavigate: true,
+            end:
+              hiddenPages.includes('marketplace') && marketplaceSignal ? (
+                <MarketplaceSignalMark signal={marketplaceSignal} />
+              ) : undefined,
             wrap: (row: ReactElement) => (
               <HiddenPagesMenu
                 row={row}
                 pages={hiddenPages}
                 labels={labels}
                 activePage={activeSidebarPage}
+                marketplaceSignal={marketplaceSignal}
+                onOpenMarketplace={openMarketplaceSmart}
               />
             ),
           },
@@ -143,7 +166,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     onNavigate: (label) => {
       if (label === labels.newSession) return newSession()
       const page = order.find((p) => labels[p] === label)
-      if (page) OPEN_PAGE[page]()
+      if (!page) return
+      if (page === 'marketplace') return openMarketplaceSmart()
+      OPEN_PAGE[page]()
     },
   }
 }

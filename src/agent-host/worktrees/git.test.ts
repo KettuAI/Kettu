@@ -7,7 +7,7 @@ import type { Platform } from '@shared/platform'
 import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import type { WorktreeGit } from './api'
-import { createWorktreeGit } from './git'
+import { createWorktreeGit, parseDotGitPointer, resolveGitPath, verifyWorktreeDotGit } from './git'
 import { WorktreeManager } from './manager'
 
 const PLATFORM = process.platform as Platform
@@ -833,6 +833,96 @@ describe('createWorktreeGit', () => {
         baseOid: baseSha,
         bareMain: false,
       })
+    })
+  })
+
+  describe('worktree .git integrity and Windows path handling (#6237)', () => {
+    it('parses gitdir pointers with BOM/CRLF and normalizes Windows, relative, and MSYS paths', () => {
+      expect(
+        parseDotGitPointer('\uFEFFgitdir: C:\\Users\\dev\\repo\\.git\\worktrees\\step-3\r\n'),
+      ).toBe('C:\\Users\\dev\\repo\\.git\\worktrees\\step-3')
+      expect(parseDotGitPointer('not a gitdir file\n')).toBeNull()
+
+      expect(
+        resolveGitPath(
+          'C:\\Users\\dev\\repo-worktrees\\step-3',
+          'C:/Users/dev/repo/.git/worktrees/step-3',
+          'win32',
+        ),
+      ).toBe('C:\\Users\\dev\\repo\\.git\\worktrees\\step-3')
+      expect(
+        resolveGitPath(
+          'C:\\Users\\dev\\repo-worktrees\\step-3',
+          '/c/Users/dev/repo/.git/worktrees/step-3',
+          'win32',
+        ),
+      ).toBe('C:\\Users\\dev\\repo\\.git\\worktrees\\step-3')
+      expect(
+        resolveGitPath(
+          'C:\\Users\\dev\\repo-worktrees\\step-3',
+          '../../repo/.git/worktrees/step-3',
+          'win32',
+        ),
+      ).toBe('C:\\Users\\dev\\repo\\.git\\worktrees\\step-3')
+    })
+
+    it('places subdirectory single-repo worktrees beside the repo root with valid .git and mapped cwd', async () => {
+      const subDir = path.join(project, 'packages', 'web')
+      await mkdir(subDir, { recursive: true })
+      await commit(project, path.join('packages', 'web', 'index.ts'), 'export const ok = true\n')
+
+      const record = await worktrees.create({
+        projectPath: subDir,
+        text: 'Subdir workflow step',
+        ...base,
+      })
+      expect(path.dirname(record.path)).toBe(path.join(dir, 'project-worktrees'))
+      expect(record.cwd).toBe(path.join(record.path, 'packages', 'web'))
+      expect(await worktrees.isIntact!(record)).toBe(true)
+      expect((await verifyWorktreeDotGit(record.path, PLATFORM)).ok).toBe(true)
+      expect(git(record.cwd!, 'rev-parse', '--is-inside-work-tree').trim()).toBe('true')
+    })
+
+    it('detects missing .git metadata via isIntact and cleans broken leftover dirs on recreate', async () => {
+      const record = await create('Missing dotgit recovery')
+      expect(await worktrees.isIntact!(record)).toBe(true)
+
+      // Simulate a corrupted Windows worktree where the directory remains on disk without .git.
+      await rm(path.join(record.path, '.git'), { force: true })
+      expect(await isThere(record.path)).toBe(true)
+      expect(await worktrees.isIntact!(record)).toBe(false)
+
+      await worktrees.recreate(project, record)
+      expect(await worktrees.isIntact!(record)).toBe(true)
+      expect(git(record.path, 'branch', '--show-current').trim()).toBe(record.branch)
+    })
+
+    it('rejects and rolls back when git worktree add leaves a folder missing .git metadata', async () => {
+      const brokenGit = createWorktreeGit({
+        exec: async (cmd, args, opts) => {
+          if (cmd === 'git' && args.includes('worktree') && args.includes('add')) {
+            const sep = args.indexOf('--')
+            const folder = sep >= 0 ? args[sep + 1] : undefined
+            if (folder) await mkdir(folder, { recursive: true })
+            return { stdout: '', stderr: '', code: 0, signal: null, failure: null, message: '' }
+          }
+          return exec(cmd, args, opts)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+        removeRetryDelaysMs: [1],
+      })
+
+      await expect(
+        brokenGit.create({
+          projectPath: project,
+          text: 'Broken dotgit checkout',
+          ...base,
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+
+      const entries = git(project, 'worktree', 'list', '--porcelain')
+      expect(entries).not.toContain('broken-dotgit-checkout')
     })
   })
 })

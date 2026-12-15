@@ -61,6 +61,8 @@ export interface PermissionRequest {
    * the user answers it or the session closes.
    */
   nonBlocking?: true
+  /** True when the adapter already passed this request through `checkPermissionPlugin`. */
+  pluginChecked?: true
 }
 
 /** `note` is set only for an option that takes one, and only when the user wrote something. */
@@ -159,6 +161,8 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
+  /** Plan limits observed passively from an in-session report (e.g. `agy acp` `/usage`). */
+  limitsObserved?(limits: PlanLimit[], now: number): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
@@ -197,6 +201,8 @@ export interface AgentInit {
     resumeSession: boolean
     closeSession: boolean
     deleteSession: boolean
+    /** Syncs session archive/unarchive state with the upstream agent (e.g. Codex `thread/archive`). */
+    archiveSession?: boolean
     forkSession: boolean
     /** A fork up to a message, which only some adapters take, outside ACP. */
     forkAtMessage: boolean
@@ -692,6 +698,13 @@ export interface SessionOptions {
   /** Preferred available model to use when a stored session's recorded model was deleted. */
   fallbackModel?: string
   /**
+   * Suppresses a harness's own native computer-use feature/plugins (such as Codex's
+   * `features.computer_use` and bundled `unified-computer-use@openai-bundled` / `mcp__cua_repl`):
+   * set whenever Kettu's Computer use setting is off or Kettu supplies its own policy-guarded
+   * `computer_*` MCP tools.
+   */
+  disableNativeComputerUse?: boolean
+  /**
    * When true, allow loading/opening a session whose recorded model was deleted in a detached
    * readable state if the harness cannot reattach live on a fallback model.
    */
@@ -791,6 +804,10 @@ export interface AgentConnection {
   ): Promise<OpenedSession>
   closeSession(sessionId: string): Promise<void>
   deleteSession(sessionId: string): Promise<void>
+  /** Marks a session archived upstream when `capabilities.archiveSession` is true. */
+  archiveSession?(sessionId: string): Promise<void>
+  /** Restores an archived session upstream when `capabilities.archiveSession` is true. */
+  unarchiveSession?(sessionId: string): Promise<void>
   listSessions(
     cwd: string | null,
     cursor: string | null,
@@ -973,6 +990,12 @@ export interface AgentConnection {
    * runs the agent's report command in a hidden session.
    */
   readLimits?(): Promise<PlanLimit[]>
+  /**
+   * Reads refreshed account plan limits in-process over an already-running session connection
+   * (e.g. `agy acp` 1.5.31+ `/usage`) without spawning a second CLI subprocess.
+   * Returns `null` when unavailable or unsupported.
+   */
+  readLiveLimits?(existingLimits?: readonly PlanLimit[]): Promise<PlanLimit[] | null>
   /** A request of the agent's own protocol outside any session, for what only its harness has. */
   request?<T>(method: string, params?: unknown): Promise<T>
   /**

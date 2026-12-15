@@ -88,6 +88,7 @@ export const ProjectConfigSkippedBanner = memo(function ProjectConfigSkippedBann
   return (
     <div className="ks-project-config-banner px-8 pt-2.5">
       <div
+        data-thread-column=""
         className="ks-project-config-banner__card mx-auto flex w-full max-w-(--thread-column) items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs"
         role="status"
       >

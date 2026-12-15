@@ -236,6 +236,7 @@ function systemLocale(): Locale {
   return isLocale(value) ? value : 'en'
 }
 const onUpdateChanged = subscribe('update:changed')
+const onBetaChanged = subscribe('update:beta-changed')
 const onConfirmQuitResolved = subscribe('app:confirm-quit-resolved')
 const onDebugChanged = subscribe('debug:changed')
 const onRecordingChanged = subscribe('report:recording-changed')
@@ -422,6 +423,9 @@ const api: KettuApi = {
     setEnabled: (enabled) => invoke('config-sync:set-enabled', enabled),
     setDomainEnabled: (domain, enabled) =>
       invoke('config-sync:set-domain-enabled', domain, enabled),
+    setBotPersonasBackupOnly: (backupOnly) =>
+      invoke('config-sync:set-bot-personas-backup-only', backupOnly),
+    takeoverBot: (botId, fallback) => invoke('config-sync:takeover-bot', botId, fallback ?? null),
     setRelayPushEnabled: (enabled) => invoke('config-sync:set-relay-push-enabled', enabled),
     setAutoTrustKeyHandoff: (enabled) => invoke('config-sync:set-auto-trust-handoff', enabled),
     setRequireExecutableGate: (enabled) =>
@@ -630,6 +634,7 @@ const api: KettuApi = {
     restart: (id) => invoke('native-plugins:restart', id),
     checkUpdates: (id) => invoke('native-plugins:check-updates', id ?? null),
     update: (id) => invoke('native-plugins:update', id),
+    deferUpdate: (id, defer = true) => invoke('native-plugins:defer-update', id, defer),
     rollback: (id) => invoke('native-plugins:rollback', id),
     onChanged: onNativePluginsChanged,
   },
@@ -751,7 +756,11 @@ const api: KettuApi = {
     releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
     releaseNotesHighlight: (version, options) =>
       invoke('update:release-notes-highlight', version, options),
+    betaStatus: (revalidate) => invoke('update:beta-status', revalidate),
+    betaVote: (input) => invoke('update:beta-vote', input),
+    dismissBetaPrompt: () => invoke('update:dismiss-beta-prompt'),
     onChanged: onUpdateChanged,
+    onBetaChanged,
   },
   agents: {
     request: (method, params) => agents.request(method, params),

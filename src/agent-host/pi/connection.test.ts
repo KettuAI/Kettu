@@ -4175,6 +4175,278 @@ describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone off
     expect(pollutedOffline.thread().session.title).toBe('delegate')
     expect(pollutedOffline.effects.some((e) => e.kind === 'title')).toBe(false)
   })
+
+  it('keeps async subagents and FS watchers alive across compaction empty widgets, preserves foreground runs, and avoids end_turn race before failed notify (#6248)', async () => {
+    const { connection, spawned, cwd, agentDir } = await connect({ version: '1.10.0' })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const parentFile = path.join(cwdDir, `2026-12-16T02-00-00-000Z_${opened.sessionId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    pi.state = { ...pi.state, sessionFile: parentFile }
+    await writeFile(
+      parentFile,
+      `${JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd })}\n`,
+    )
+
+    const asyncFile = path.join(parentBase, 'run-compact-1', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(asyncFile), { recursive: true })
+    await writeFile(
+      asyncFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-compact-1',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c1',
+          parentId: null,
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Before compaction' }] },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    const parentWatch = watch()
+    connection.register(opened.sessionId, parentWatch.target)
+
+    const asyncAcpId = piSubagentSessionId(opened.sessionId, ['run-compact-1'])
+    const fgAcpId = piSubagentSessionId(opened.sessionId, ['fg-concurrent-1'])
+    const asyncWatch = watch()
+    asyncWatch.target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            subagent: { description: null, canCancel: false, stateKnown: true, stopReason: null },
+          },
+        },
+      ],
+      effects: [],
+    })
+    connection.register(asyncAcpId, asyncWatch.target)
+
+    const sendSnapshot = (id: string) =>
+      pi.send({
+        type: 'extension_ui_request',
+        id,
+        method: 'setWidget',
+        widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+        widgetLines: [
+          `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+            kind: 'pi-subagents.async-status-snapshot',
+            version: 1,
+            omitted: { runs: 0, children: 0, byteLimitExceeded: false },
+            runs: [
+              {
+                id: 'run-compact-1',
+                kind: 'subagent',
+                label: 'Background worker',
+                state: 'running',
+                children: [],
+              },
+            ],
+          })}`,
+        ],
+      })
+
+    // 1. Start running async subagent + attach live `.jsonl` tail watcher.
+    sendSnapshot('w-compact-1')
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === asyncAcpId && e.state?.kind === 'running',
+        ),
+      ).toBe(true),
+    )
+    await connection.ensureSubagentLoaded(asyncAcpId, opened.sessionId)
+    expect(
+      asyncWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'Before compaction'),
+    ).toBe(true)
+
+    // 2. Parent compaction hides `subagent-async` widget temporarily -> must NOT settle or drop backgroundRunning.
+    pi.send({ type: 'compaction_start', reason: 'manual' })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-compact-hide',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    expect(
+      parentWatch.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === asyncAcpId && e.state?.kind === 'idle',
+      ),
+    ).toBe(false)
+    expect(
+      parentWatch.effects.some((e) => e.kind === 'backgroundRunning' && e.running === false),
+    ).toBe(false)
+
+    // 3. Compaction ends and snapshot resumes; live `.jsonl` append still streams into watched child.
+    pi.send({ type: 'compaction_end', result: { summary: 'Compacted' } })
+    sendSnapshot('w-compact-resume')
+    await appendFile(
+      asyncFile,
+      `${JSON.stringify({
+        type: 'message',
+        id: 'c2',
+        parentId: 'c1',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'After compaction' }] },
+      })}\n`,
+    )
+    await vi.waitFor(() =>
+      expect(
+        asyncWatch.entries().some((e) => e.kind === 'agent' && e.markdown === 'After compaction'),
+      ).toBe(true),
+    )
+
+    // 3b. If the subagent briefly settles (closing its FS watcher) and later resumes running in a
+    //     fresh snapshot, `handleSubagentWidget` must re-attach the FS watcher automatically.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-compact-paused',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+      widgetLines: [
+        `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+          kind: 'pi-subagents.async-status-snapshot',
+          version: 1,
+          omitted: { runs: 0, children: 0, byteLimitExceeded: false },
+          runs: [
+            {
+              id: 'run-compact-1',
+              kind: 'subagent',
+              label: 'Background worker',
+              state: 'paused',
+              children: [],
+            },
+          ],
+        })}`,
+      ],
+    })
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) =>
+            e.kind === 'subagent' &&
+            e.sessionId === asyncAcpId &&
+            e.state?.kind === 'idle' &&
+            e.state.stopReason === 'paused',
+        ),
+      ).toBe(true),
+    )
+    sendSnapshot('w-compact-reattach')
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.filter(
+          (e) => e.kind === 'subagent' && e.sessionId === asyncAcpId && e.state?.kind === 'running',
+        ).length,
+      ).toBeGreaterThanOrEqual(2),
+    )
+    await appendFile(
+      asyncFile,
+      `${JSON.stringify({
+        type: 'message',
+        id: 'c3',
+        parentId: 'c2',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'After watcher reattach' }] },
+      })}\n`,
+    )
+    await vi.waitFor(() =>
+      expect(
+        asyncWatch
+          .entries()
+          .some((e) => e.kind === 'agent' && e.markdown === 'After watcher reattach'),
+      ).toBe(true),
+    )
+
+    // 4. Start a concurrent foreground subagent (`isAsync: false`), then clear the async widget
+    //    followed immediately by a failing `subagent-notify`: foreground stays running, async settles
+    //    as `error` (not prematurely overwritten with `end_turn`).
+    pi.send({
+      type: 'tool_execution_start',
+      toolCallId: 'tc-fg-sync',
+      toolName: 'subagent',
+      args: { agent: 'delegate', task: 'Foreground check', async: false },
+    })
+    pi.send({
+      type: 'tool_execution_update',
+      toolCallId: 'tc-fg-sync',
+      toolName: 'subagent',
+      args: { agent: 'delegate', task: 'Foreground check', async: false },
+      partialResult: { details: { mode: 'single', runId: 'fg-concurrent-1', results: [] } },
+    })
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === fgAcpId && e.state?.kind === 'running',
+        ),
+      ).toBe(true),
+    )
+
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'w-async-empty-fail',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+    })
+    pi.send({
+      type: 'message_end',
+      message: {
+        role: 'custom',
+        customType: 'subagent-notify',
+        display: false,
+        content: 'Background task failed',
+        details: {
+          runs: [
+            {
+              runId: 'run-compact-1',
+              agent: 'worker',
+              status: 'failed',
+              source: 'async',
+              error: 'Command exited with status 1',
+            },
+          ],
+        },
+      },
+    })
+
+    await vi.waitFor(() =>
+      expect(
+        parentWatch.effects.some(
+          (e) =>
+            e.kind === 'subagent' &&
+            e.sessionId === asyncAcpId &&
+            e.state?.kind === 'idle' &&
+            e.state.stopReason === 'error',
+        ),
+      ).toBe(true),
+    )
+    // Wait past the empty-widget settle window to confirm neither `end_turn` nor foreground settle fired.
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    expect(
+      parentWatch.effects.some(
+        (e) =>
+          e.kind === 'subagent' &&
+          e.sessionId === asyncAcpId &&
+          e.state?.kind === 'idle' &&
+          e.state.stopReason === 'end_turn',
+      ),
+    ).toBe(false)
+    expect(
+      parentWatch.effects.some(
+        (e) => e.kind === 'subagent' && e.sessionId === fgAcpId && e.state?.kind === 'idle',
+      ),
+    ).toBe(false)
+
+    await connection.closeSession(opened.sessionId)
+  })
 })
 
 describe('Pi resume startup exit diagnostics and cleanup (#5827)', () => {
@@ -4296,5 +4568,401 @@ describe('Pi resume startup exit diagnostics and cleanup (#5827)', () => {
       kind: 'agent_error',
       data: { piResumeExited: true },
     })
+  })
+})
+
+describe('Pi PLUG-7 permission plugin enforcement on auto-allow paths (#6227)', () => {
+  it('invokes checkPermissionPlugin before full-access, auto, session_grant, and recheckPendingGates auto-allow, avoids duplicate interactive checks, and stays cancel-safe', async () => {
+    const { connection, spawned, cwd } = await connect({
+      version: '1.8.0',
+      piPermissionModes: true,
+    })
+    await writeFile(path.join(cwd, 'app.ts'), 'export const x = 1\n')
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const nonce = pi.options.env[PERMISSION_NONCE_VARIABLE]!
+
+    let pluginsActive = true
+    let pluginHandler: (
+      request: PermissionRequest,
+      signal: AbortSignal,
+    ) => Promise<PermissionAnswer | null> = async () => null
+    let pluginCalls = 0
+    const pending: { request: PermissionRequest; resolve: (a: PermissionAnswer) => void }[] = []
+
+    const seen = watch((request, signal) => {
+      // Simulate SessionsManager.pluginCheck: skip plugin check when already preflighted.
+      if (pluginsActive && !request.pluginChecked) {
+        pluginCalls++
+      }
+      return new Promise<PermissionAnswer>((resolve, reject) => {
+        pending.push({ request, resolve })
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    const targetWithPlugins: SessionTarget = {
+      ...seen.target,
+      hasPermissionPlugins: () => pluginsActive,
+      checkPermissionPlugin: async (request, signal) => {
+        pluginCalls++
+        return pluginHandler(request, signal)
+      },
+    }
+    connection.register(opened.sessionId, targetWithPlugins)
+
+    const sendGate = (id: string, toolCallId: string, toolName: string, input: unknown) =>
+      pi.send({
+        type: 'extension_ui_request',
+        id,
+        method: 'confirm',
+        title: PERMISSION_TITLE,
+        message: JSON.stringify({
+          nonce,
+          toolCallId,
+          toolName,
+          input,
+          parentToolCallId: null,
+        }),
+      })
+
+    // 1. Auto mode: denying plugin blocks safe bash command; non-denying plugin allows it.
+    pluginHandler = async () => ({ optionId: 'reject' })
+    sendGate('req-auto-deny', 'c-auto-deny', 'bash', { command: 'git status' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-auto-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(1)
+    expect(pending).toHaveLength(0)
+
+    pluginHandler = async () => null
+    sendGate('req-auto-allow', 'c-auto-allow', 'bash', { command: 'git status' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-auto-allow',
+        confirmed: true,
+      }),
+    )
+    expect(pluginCalls).toBe(2)
+
+    // 2. Interactive approval invokes permission plugin at most once and records session grant;
+    //    subsequent session_grant auto-allow is still blocked when a plugin denies.
+    sendGate('req-grant-1', 'c-grant-1', 'mcp__github__create_issue', { title: 'one' })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    expect(pluginCalls).toBe(3)
+    expect(pending[0]!.request.pluginChecked).toBe(true)
+    pending[0]!.resolve({ optionId: PI_SESSION_ALLOW_OPTION_ID })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-grant-1',
+        confirmed: true,
+      }),
+    )
+
+    pluginHandler = async () => ({ optionId: 'reject' })
+    sendGate('req-grant-2', 'c-grant-2', 'mcp__github__create_issue', { title: 'two' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-grant-2',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(4)
+
+    // 3. Full-access mode: denying plugin still blocks destructive bash; non-denying allows.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'full-access')
+    sendGate('req-full-deny', 'c-full-deny', 'bash', { command: 'rm -rf dist' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-full-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(5)
+
+    pluginHandler = async () => null
+    sendGate('req-full-allow', 'c-full-allow', 'bash', { command: 'rm -rf dist' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-full-allow',
+        confirmed: true,
+      }),
+    )
+    expect(pluginCalls).toBe(6)
+
+    // 4. recheckPendingGates: a gate queued while plugins were inactive cannot auto-approve on
+    //    mode switch if a denying plugin is now active.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'default')
+    pluginsActive = false
+    sendGate('req-recheck-deny', 'c-recheck-deny', 'write', {
+      path: 'app.ts',
+      content: 'export const x = 2\n',
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    expect(pending[1]!.request.pluginChecked).toBeUndefined()
+
+    pluginsActive = true
+    pluginHandler = async () => ({ optionId: 'reject' })
+    await connection.setConfigOption(opened.sessionId, 'mode', 'accept-edits')
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-recheck-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginCalls).toBe(7)
+
+    // 5. Cancellation during async plugin preflight never produces a stale confirmed: true.
+    let resolveDeferred!: (value: PermissionAnswer | null) => void
+    let preflightAborted = false
+    pluginHandler = (_request, signal) =>
+      new Promise<PermissionAnswer | null>((resolve) => {
+        resolveDeferred = resolve
+        signal.addEventListener('abort', () => {
+          preflightAborted = true
+        })
+      })
+    await connection.setConfigOption(opened.sessionId, 'mode', 'full-access')
+    sendGate('req-cancel-preflight', 'c-cancel-preflight', 'bash', { command: 'echo hi' })
+    await vi.waitFor(() => expect(pluginCalls).toBe(8))
+    await connection.closeSession(opened.sessionId)
+    expect(preflightAborted).toBe(true)
+    resolveDeferred(null)
+    await tick()
+    expect(
+      pi
+        .sent('extension_ui_response')
+        .filter((msg) => msg.id === 'req-cancel-preflight' && msg.confirmed === true),
+    ).toHaveLength(0)
+  })
+})
+
+describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
+  it('pre-reports per-model modelLevels on newSession, resumeSession, and loadSession', async () => {
+    const catalog = [
+      {
+        provider: 'relay',
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        reasoning: false,
+      },
+      {
+        provider: 'relay',
+        id: 'default-reasoner',
+        name: 'Default Reasoner',
+        reasoning: true,
+      },
+      {
+        provider: 'relay',
+        id: 'mapped-reasoner',
+        name: 'Mapped Reasoner',
+        reasoning: true,
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          medium: null,
+          xhigh: 'xhigh',
+          max: 'max',
+        },
+      },
+      {
+        provider: 'relay',
+        id: 'unknown-flag',
+        name: 'Unknown Flag',
+      },
+      {
+        provider: 'kettu_managed',
+        id: 'managed-model',
+        name: 'Managed Model',
+        reasoning: true,
+      },
+    ]
+
+    const { connection, cwd } = await connect({
+      script: (pi) => {
+        pi.models = catalog
+        pi.state = {
+          ...pi.state,
+          model: catalog[0],
+          thinkingLevel: 'off',
+        }
+        pi.handlers.get_available_thinking_levels = () => ({ levels: ['off'] })
+      },
+    })
+
+    const assertModelLevels = (levels: Record<string, unknown> | undefined) => {
+      expect(levels).toBeDefined()
+      expect(levels?.['relay/plain-chat']).toBeNull()
+      expect(levels?.['relay/default-reasoner']).toMatchObject({
+        id: 'thought_level',
+        category: 'thought_level',
+        type: 'select',
+        value: 'medium',
+        choices: [
+          { value: 'off', name: 'Thinking: off' },
+          { value: 'minimal', name: 'Thinking: minimal' },
+          { value: 'low', name: 'Thinking: low' },
+          { value: 'medium', name: 'Thinking: medium' },
+          { value: 'high', name: 'Thinking: high' },
+        ],
+      })
+      expect(levels?.['relay/mapped-reasoner']).toMatchObject({
+        id: 'thought_level',
+        category: 'thought_level',
+        type: 'select',
+        value: 'low',
+        choices: [
+          { value: 'low', name: 'Thinking: low' },
+          { value: 'high', name: 'Thinking: high' },
+          { value: 'xhigh', name: 'Thinking: xhigh' },
+          { value: 'max', name: 'Thinking: max' },
+        ],
+      })
+      expect('relay/unknown-flag' in (levels ?? {})).toBe(false)
+      expect('kettu_managed/managed-model' in (levels ?? {})).toBe(false)
+    }
+
+    const opened = await connection.newSession(cwd)
+    assertModelLevels(opened.modelLevels)
+    await connection.closeSession(opened.sessionId)
+
+    const resumed = await connection.resumeSession(opened.sessionId, cwd)
+    assertModelLevels(resumed.modelLevels)
+    await connection.closeSession(opened.sessionId)
+
+    const loaded = await connection.loadSession(opened.sessionId, cwd)
+    assertModelLevels(loaded.modelLevels)
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('falls back to model-derived thinking levels when get_available_thinking_levels fails on a reasoning model', async () => {
+    const plain = {
+      provider: 'relay',
+      id: 'plain-chat',
+      name: 'Plain Chat',
+      reasoning: false,
+    }
+    const reasoner = {
+      provider: 'relay',
+      id: 'default-reasoner',
+      name: 'Default Reasoner',
+      reasoning: true,
+    }
+    const mapped = {
+      provider: 'relay',
+      id: 'mapped-reasoner',
+      name: 'Mapped Reasoner',
+      reasoning: true,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        medium: null,
+        max: 'max',
+      },
+    }
+    const catalog = [reasoner, plain, mapped]
+
+    const { connection, cwd } = await connect({
+      script: (pi) => {
+        pi.models = catalog
+        pi.state = {
+          ...pi.state,
+          model: reasoner,
+          thinkingLevel: 'medium',
+        }
+        pi.handlers.get_available_thinking_levels = () => {
+          throw new Error('get_available_thinking_levels timed out')
+        }
+        pi.handlers.set_model = (command) => {
+          const found = catalog.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = {
+            ...pi.state,
+            model: found,
+            thinkingLevel: found.reasoning ? 'high' : 'off',
+          }
+          return found
+        }
+      },
+    })
+
+    // Initial open on a reasoning: true model with failed RPC still exposes off..high.
+    const opened = await connection.newSession(cwd)
+    const initialLevel = opened.config.find((o) => o.id === 'thought_level')
+    expect(initialLevel?.value).toBe('medium')
+    expect(initialLevel?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    // Switching to a mapped reasoning model with failed RPC falls back to its thinkingLevelMap levels.
+    const switched = await connection.setConfigOption(
+      opened.sessionId,
+      'model',
+      'relay/mapped-reasoner',
+    )
+    const switchedLevel = switched.find((o) => o.id === 'thought_level')
+    expect(switchedLevel?.value).toBe('high')
+    expect(switchedLevel?.choices?.map((c) => c.value)).toEqual(['low', 'high', 'max'])
+
+    await connection.closeSession(opened.sessionId)
+
+    // Switching away from a non-reasoning model (whose previous RPC returned ['off']) to a
+    // reasoning model when the follow-up get_available_thinking_levels fails must clear stale ['off'].
+    let failLevels = false
+    const second = await connect({
+      script: (pi) => {
+        pi.models = catalog
+        pi.state = {
+          ...pi.state,
+          model: plain,
+          thinkingLevel: 'off',
+        }
+        pi.handlers.get_available_thinking_levels = () => {
+          if (failLevels) throw new Error('get_available_thinking_levels timed out')
+          return { levels: ['off'] }
+        }
+        pi.handlers.set_model = (command) => {
+          const found = catalog.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = {
+            ...pi.state,
+            model: found,
+            thinkingLevel: found.reasoning ? 'high' : 'off',
+          }
+          return found
+        }
+      },
+    })
+    const openedPlain = await second.connection.newSession(second.cwd)
+    expect(
+      openedPlain.config.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value),
+    ).toEqual(['off'])
+    failLevels = true
+    const afterSwitch = await second.connection.setConfigOption(
+      openedPlain.sessionId,
+      'model',
+      'relay/mapped-reasoner',
+    )
+    expect(afterSwitch.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual(
+      ['low', 'high', 'max'],
+    )
+    await second.connection.closeSession(openedPlain.sessionId)
   })
 })

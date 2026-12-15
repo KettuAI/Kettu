@@ -598,11 +598,17 @@ export interface ListMcpServerStatusResponse {
 export interface ConfigLayer {
   name?: { type?: string } | null
   disabledReason?: string | null
-  config?: { mcp_servers?: Record<string, JsonValue> | null } | null
+  config?: {
+    mcp_servers?: Record<string, JsonValue> | null
+    plugins?: Record<string, JsonValue> | null
+  } | null
 }
 
 export interface ConfigReadResponse {
-  config?: { mcp_servers?: Record<string, JsonValue> | null } | null
+  config?: {
+    mcp_servers?: Record<string, JsonValue> | null
+    plugins?: Record<string, JsonValue> | null
+  } | null
   layers?: ConfigLayer[] | null
 }
 

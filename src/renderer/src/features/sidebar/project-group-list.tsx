@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -64,20 +65,19 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import {
   groupSessionTree,
   projectGroupSummaries,
   useSessionsStore,
-  type SidebarTabStop,
 } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
 import { folderStatusCounts, folderStatusText } from './folder-status'
 import { dissolveGroupAndCleanup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
+import { useIsGroupTabStop } from './tab-stop-store'
 import { useRenaming } from './use-renaming'
 
 const pointerDefaults = PointerSensor.defaults.activationConstraints
@@ -289,11 +289,11 @@ function pointerOf(event: DragStartEvent | DragMoveEvent | DragEndEvent): { x: n
  * ungrouped projects, with sibling-bridge drag & drop for reordering groups and dragging projects
  * into, out of, and across groups without shadowing inner session row draggables.
  */
-export function GroupedProjectList({
+export const GroupedProjectList = memo(function GroupedProjectList({
   hostId,
   projects,
   groups,
-  stop,
+  shownBotIds,
   away,
   onToggleCollapse,
   onCreateGroup,
@@ -303,7 +303,7 @@ export function GroupedProjectList({
   hostId: string | null
   projects: readonly Project[]
   groups: readonly ProjectGroup[]
-  stop: SidebarTabStop | null
+  shownBotIds: ReadonlySet<string> | undefined
   away: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
@@ -545,7 +545,7 @@ export function GroupedProjectList({
               group={group}
               projects={sectionProjects}
               allProjects={allProjects}
-              stop={stop}
+              shownBotIds={shownBotIds}
               away={away}
               canDragGroup={canDragGroups}
               canDragProjects={canDragProjects}
@@ -632,7 +632,7 @@ export function GroupedProjectList({
       </DragDropProvider>
     </>
   )
-}
+})
 
 const NOOP = () => {}
 
@@ -641,10 +641,10 @@ const NOOP = () => {}
  * and optional No project group) in unified activity order with manual drag-reordering disabled
  * so switching back to manual mode preserves the user's saved project and group order.
  */
-export function ActivityGroupedProjectList({
+export const ActivityGroupedProjectList = memo(function ActivityGroupedProjectList({
   hostId,
   entries,
-  stop,
+  shownBotIds,
   away,
   onToggleCollapse,
   onCreateGroup,
@@ -654,7 +654,7 @@ export function ActivityGroupedProjectList({
 }: {
   hostId: string | null
   entries: readonly HostSidebarEntry<Project>[]
-  stop: SidebarTabStop | null
+  shownBotIds: ReadonlySet<string> | undefined
   away: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
@@ -687,7 +687,7 @@ export function ActivityGroupedProjectList({
             group={entry.group}
             projects={entry.projects}
             allProjects={allProjects}
-            stop={stop}
+            shownBotIds={shownBotIds}
             away={away}
             canDragGroup={false}
             canDragProjects={false}
@@ -709,7 +709,7 @@ export function ActivityGroupedProjectList({
       })}
     </div>
   )
-}
+})
 
 function DraggableProjectSlot({
   project,
@@ -749,12 +749,12 @@ function DraggableProjectSlot({
   )
 }
 
-function ProjectGroupSection({
+const ProjectGroupSection = memo(function ProjectGroupSection({
   hostId,
   group,
   projects,
   allProjects,
-  stop,
+  shownBotIds,
   away,
   canDragGroup,
   canDragProjects,
@@ -776,7 +776,7 @@ function ProjectGroupSection({
   group: ProjectGroup
   projects: readonly Project[]
   allProjects: readonly Project[]
-  stop: SidebarTabStop | null
+  shownBotIds: ReadonlySet<string> | undefined
   away: boolean
   canDragGroup: boolean
   canDragProjects: boolean
@@ -885,7 +885,7 @@ function ProjectGroupSection({
   }
 
   const toggle = () => onToggleCollapse(collapseKey)
-  const isTabStop = stop?.kind === 'group' && stop.key === collapseKey
+  const isTabStop = useIsGroupTabStop(collapseKey)
 
   const handleHeaderKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.defaultPrevented) return
@@ -958,7 +958,12 @@ function ProjectGroupSection({
       <span className="kettu-pg-head__count tabular-nums">{projects.length}</span>
       {!open && !away && projects.length > 0 && (
         <span className="kettu-pg-head__status">
-          <CollapsedGroupStatus hostId={hostId} projects={projects} allProjects={allProjects} />
+          <CollapsedGroupStatus
+            hostId={hostId}
+            projects={projects}
+            allProjects={allProjects}
+            shownBotIds={shownBotIds}
+          />
         </span>
       )}
     </button>
@@ -1082,7 +1087,7 @@ function ProjectGroupSection({
       )}
     </section>
   )
-}
+})
 
 /**
  * Aggregated status dots shown on a collapsed project group header. Only mounted while the group
@@ -1092,15 +1097,15 @@ function CollapsedGroupStatus({
   hostId,
   projects,
   allProjects,
+  shownBotIds,
 }: {
   hostId: string | null
   projects: readonly Project[]
   allProjects: readonly Project[]
+  shownBotIds: ReadonlySet<string> | undefined
 }) {
   const { t } = useTranslation('sidebar')
   const tasksById = useTasksStore((s) => s.summaries)
-  const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
-  const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
   const [waiting, failed, running, background, interrupted, starting, unread] = useSessionsStore(
     useShallow((s): [number, number, number, number, number, number, number] => {
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {

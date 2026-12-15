@@ -1,10 +1,15 @@
 import { useEffect, useState, type RefObject } from 'react'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { railDensity, type RailDensity } from './rail'
 
 export interface RailBox {
   height: number
   density: RailDensity
+}
+
+function roundedDiff(a: number, b: number): number {
+  return Math.round((a - b) * 10) / 10
 }
 
 /**
@@ -21,67 +26,153 @@ export function useRailBox(
     const column = content.current
     if (!view || !column) return
     const slot = column.parentElement
-    const measure = (): void => {
-      const inset = Number.parseFloat(getComputedStyle(column).paddingLeft) || 0
+    const hasSlot = Boolean(slot && slot !== view)
+
+    let viewContentH: number | null = null
+    let viewBorderW: number | null = null
+    let viewPadDiffY: number | null = null
+    let cachedViewPadY: number | null = null
+
+    let columnBorderW: number | null = null
+    let columnContentW: number | null = null
+    let columnPadDiffX: number | null = null
+    let cachedInset: number | null = null
+
+    let slotBorderW: number | null = null
+    let slotContentW: number | null = null
+    let slotPadDiffX: number | null = null
+    let cachedSlotPadLeft: number | null = null
+
+    const measure = (forceDomRead: boolean): void => {
+      let inset = !forceDomRead ? cachedInset : null
+      if (inset === null) {
+        inset = Number.parseFloat(getComputedStyle(column).paddingLeft) || 0
+        cachedInset = inset
+      }
+
       // Compute layout left from the slot's un-transformed width so floating board glides do not
       // skew the reading, and observe the slot so padding-right changes trigger re-measurement.
       let columnLeft: number
-      if (slot && slot !== view) {
-        const slotStyle = getComputedStyle(slot)
-        const padLeft = Number.parseFloat(slotStyle.paddingLeft) || 0
-        const padRight = Number.parseFloat(slotStyle.paddingRight) || 0
-        const available = Math.max(0, slot.clientWidth - padLeft - padRight)
-        columnLeft = padLeft + Math.max(0, (available - column.offsetWidth) / 2)
+      if (slot && hasSlot) {
+        let padLeft = !forceDomRead ? cachedSlotPadLeft : null
+        let available: number
+        if (padLeft !== null && slotContentW !== null) {
+          available = Math.max(0, slotContentW)
+        } else {
+          const slotStyle = getComputedStyle(slot)
+          padLeft = Number.parseFloat(slotStyle.paddingLeft) || 0
+          cachedSlotPadLeft = padLeft
+          if (!forceDomRead && slotContentW !== null) {
+            available = Math.max(0, slotContentW)
+          } else {
+            const padRight = Number.parseFloat(slotStyle.paddingRight) || 0
+            available = Math.max(0, slot.clientWidth - padLeft - padRight)
+          }
+        }
+        const colWidth =
+          !forceDomRead && columnBorderW !== null ? columnBorderW : column.offsetWidth
+        columnLeft = padLeft + Math.max(0, (available - colWidth) / 2)
       } else {
         columnLeft = column.getBoundingClientRect().left - view.getBoundingClientRect().left
       }
+
+      let height: number
+      if (!forceDomRead && viewContentH !== null && cachedViewPadY !== null) {
+        height = Math.round(viewContentH + cachedViewPadY)
+      } else {
+        if (cachedViewPadY === null || forceDomRead) {
+          const viewStyle = getComputedStyle(view)
+          cachedViewPadY =
+            (Number.parseFloat(viewStyle.paddingTop) || 0) +
+            (Number.parseFloat(viewStyle.paddingBottom) || 0)
+        }
+        height =
+          !forceDomRead && viewContentH !== null
+            ? Math.round(viewContentH + cachedViewPadY)
+            : view.clientHeight
+      }
+
       const next: RailBox = {
-        height: view.clientHeight,
+        height,
         density: railDensity(columnLeft, inset),
       }
       setBox((current) =>
         current.height === next.height && current.density === next.density ? current : next,
       )
     }
-    measure()
-    const resizeDefer = createShellResizeDeferrer(view, measure)
-    let lastColumnBorderW = -1
-    let lastColumnContentW = -1
-    let lastSlotBorderW = -1
-    let lastSlotContentW = -1
+
+    measure(true)
+    const resizeDefer = createShellResizeDeferrer(view, () => measure(false))
     const observer = new ResizeObserver((entries) => {
-      // Streaming only grows column/slot height; only viewport resizes or horizontal geometry
+      // Streaming only grows column/slot height; only viewport height or horizontal geometry
       // changes affect rail height and density.
       let relevant = false
       for (const entry of entries) {
         if (entry.target === view) {
-          relevant = true
-          break
-        }
-        const borderW = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
-        const contentW = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
-        if (entry.target === column) {
-          if (borderW !== lastColumnBorderW || contentW !== lastColumnContentW) {
-            lastColumnBorderW = borderW
-            lastColumnContentW = contentW
+          const borderH = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+          const contentH = entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+          const diffY = roundedDiff(borderH, contentH)
+          if (diffY !== viewPadDiffY) {
+            viewPadDiffY = diffY
+            cachedViewPadY = null
+            relevant = true
+          }
+          if (contentH !== viewContentH) {
+            viewContentH = contentH
+            relevant = true
+          }
+          if (!hasSlot) {
+            const borderW = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+            if (borderW !== viewBorderW) {
+              viewBorderW = borderW
+              relevant = true
+            }
+          }
+        } else if (entry.target === column) {
+          const borderW = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+          const contentW = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+          const diffX = roundedDiff(borderW, contentW)
+          if (diffX !== columnPadDiffX) {
+            columnPadDiffX = diffX
+            cachedInset = null
+            relevant = true
+          }
+          if (borderW !== columnBorderW || contentW !== columnContentW) {
+            columnBorderW = borderW
+            columnContentW = contentW
             relevant = true
           }
         } else if (entry.target === slot) {
-          if (borderW !== lastSlotBorderW || contentW !== lastSlotContentW) {
-            lastSlotBorderW = borderW
-            lastSlotContentW = contentW
+          const borderW = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+          const contentW = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+          const diffX = roundedDiff(borderW, contentW)
+          if (diffX !== slotPadDiffX) {
+            slotPadDiffX = diffX
+            cachedSlotPadLeft = null
+            relevant = true
+          }
+          if (borderW !== slotBorderW || contentW !== slotContentW) {
+            slotBorderW = borderW
+            slotContentW = contentW
             relevant = true
           }
         }
       }
       if (!relevant) return
       if (resizeDefer.defer()) return
-      measure()
+      measure(false)
     })
     observer.observe(view)
     observer.observe(column)
-    if (slot && slot !== view) observer.observe(slot)
+    if (slot && hasSlot) observer.observe(slot)
+    const unsubTheme = onThemeStyleChange(() => {
+      cachedInset = null
+      cachedSlotPadLeft = null
+      cachedViewPadY = null
+      measure(true)
+    })
     return () => {
+      unsubTheme()
       resizeDefer.dispose()
       observer.disconnect()
     }

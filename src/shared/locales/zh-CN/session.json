@@ -7,6 +7,7 @@
     "needsApproval": "需要授权",
     "pending": "等待中",
     "running": "运行中",
+    "stopping": "停止中",
     "done": "已完成",
     "failed": "失败",
     "cancelled": "已取消"
@@ -121,7 +122,7 @@
     "send_message": "发送消息",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
-    "post_inbox": "发送收件箱消息",
+    "post_inbox": "发送总览评审",
     "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
     "report_problem": "起草问题报告",
@@ -875,10 +876,10 @@
     },
     "decisionUndo": "撤回了上一次选择",
     "inboxAnswer": {
-      "withLabel": "来自收件箱的回复：{{label}}",
-      "withLabelAndNote": "来自收件箱的回复：{{label}} — {{note}}",
-      "withNote": "来自收件箱的回复：{{note}}",
-      "bare": "来自收件箱的回复"
+      "withLabel": "来自总览的回复：{{label}}",
+      "withLabelAndNote": "来自总览的回复：{{label}} — {{note}}",
+      "withNote": "来自总览的回复：{{note}}",
+      "bare": "来自总览的回复"
     },
     "fileAccessReopened": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务",
     "fileAccessAllowed": "已允许读取 {{label}}，接着刚才的任务"
@@ -1583,7 +1584,31 @@
       "stepFixedOption": "手动固定",
       "stepAutoWithHint": "选模型提示（hint）：{{hint}}",
       "stepAutoNoHint": "运行时由交棒 Agent 结合你的需求复杂度与套餐余量自动选模型。",
-      "stepFixedAgentLabel": "固定 Agent 与模型："
+      "stepFixedAgentLabel": "固定 Agent 与模型：",
+      "executionSettings": "执行设置",
+      "executionSettingsTitle": "执行设置",
+      "executionSettingsHint": "本次运行的可选高级设置，默认配置即可直接执行。",
+      "autoTrayLabel": "Auto",
+      "autoTrayHint": "每步自动挑选最合适的模型，点击可调整执行策略。",
+      "autoApproveNotice": "点击开始将自动批准并执行",
+      "autoInstallNotice": "点击开始将自动安装并执行",
+      "aiPlanTitle": "原地规划你的工作流",
+      "aiPlanInputPlaceholder": "描述你想要的流程步骤（如：先收集需求输入、再协作设计、前后端并行开发、最后人工审阅）…",
+      "aiPlanButton": "生成流程图",
+      "aiPlanning": "正在规划流程图…",
+      "aiRefinePlaceholder": "继续让 AI 微调流程图（如：在第 2 步前加人工确认、把测试拆成并行）…",
+      "aiRefineButton": "微调",
+      "aiRegenerate": "重新规划",
+      "aiOpenInEditor": "在编排器打开",
+      "aiDraftReadyHint": "流程图已就绪 — 在下方输入具体需求，一键开始执行。",
+      "aiDraftCapMeta": "AI 规划 · {{count}} 步",
+      "startRun": "开始执行",
+      "mode": {
+        "auto": "自动",
+        "input": "输入",
+        "collab": "协作",
+        "review": "审阅"
+      }
     }
   },
   "signIn": {
@@ -1622,6 +1647,10 @@
   "takeover": {
     "title": "由 {{agent}} 接手",
     "carried_other": "由 {{agent}} 接手 · 带上前面 {{count}} 轮",
+    "roleTitle": "{{agent}} 切换为角色「{{role}}」",
+    "roleCarried_other": "{{agent}} 切换为角色「{{role}}」· 带上前面 {{count}} 轮",
+    "roleClearedTitle": "{{agent}} 退出角色「{{role}}」",
+    "roleClearedCarried_other": "{{agent}} 退出角色「{{role}}」· 带上前面 {{count}} 轮",
     "omitted_other": "带过去的内容。还有 {{count}} 轮没带，它能用读历史的工具取回。",
     "whole": "带过去的内容。",
     "summarize": "已要求它先总结前面的对话再接着做"
@@ -2263,7 +2292,15 @@
       "usesMore": "比直接做多用一些额度",
       "usesMuchMore": "比直接做多用不少额度",
       "worktree": "新工作树",
+      "worktreeChooseRepos": "新工作树 · 请选仓库",
       "projectFolder": "在项目文件夹里做",
+      "workspacePicker": {
+        "label": "工作流运行目录",
+        "local": "项目文件夹",
+        "localHint": "直接在项目目录里运行，不新建工作树。",
+        "localMultiHint": "直接在项目目录里运行，不新建工作树；如需隔离改动，可切到「新工作树」并勾选目标仓库。",
+        "worktreeHint": "为这次工作流创建独立分支与工作树，不干扰当前工作区。"
+      },
       "agentSteps_other": "{{count}} 步由智能体做",
       "waits_other": "{{count}} 处等你",
       "node": {

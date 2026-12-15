@@ -592,6 +592,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
         (key === 'repositories' &&
           (method === 'sessions.create' ||
             method === 'tasks.start' ||
+            method === 'workflows.answerSuggestion' ||
             method === 'projects.setWorktreeSettings'))) &&
       Array.isArray(value)
     ) {
@@ -642,7 +643,18 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
     }
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
-  if (method === 'sessions.list') qualifySessions(hostId, result)
+  if (method === 'sessions.list') {
+    qualifySessions(hostId, result)
+    return result
+  }
+  if (method === 'sessions.snapshot' || method === 'sessions.open') {
+    qualifySessionSnapshot(hostId, result)
+    return result
+  }
+  if (method === 'sessions.page') {
+    qualifyOlderPage(hostId, result)
+    return result
+  }
   if (method === 'sessions.archivedStats') qualifyArchivedStats(hostId, result)
   if (method === 'sessions.search') learnSearchHits(hostId, result)
   if (method.startsWith('routines.')) qualifyRoutines(hostId, result)
@@ -687,7 +699,7 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
         case 'thread.truncate':
           break
         case 'entry.add':
-          qualify(hostId, patch.entry, 0)
+          qualifyThreadEntry(hostId, patch.entry)
           break
         case 'entry.update':
         case 'session.update':
@@ -698,6 +710,10 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
           break
       }
     }
+    return event
+  }
+  if (event.type === 'session.summary') {
+    qualifySession(hostId, event.summary)
     return event
   }
   if (event.type.startsWith('bot.')) {
@@ -1051,6 +1067,8 @@ function qualifySession(hostId: string, value: unknown): void {
     folders?: unknown
     origin?: unknown
     bot?: unknown
+    worktree?: unknown
+    agentWorktree?: unknown
   } | null
   if (!record || typeof record.id !== 'string' || typeof record.agentId !== 'string') return
   const rawProjectPath =
@@ -1068,11 +1086,92 @@ function qualifySession(hostId: string, value: unknown): void {
   }
   sessionHosts.set(record.id, hostId)
   qualifySessionBot(hostId, record, rawProjectPath)
+  if (record.worktree !== undefined) qualifyWorktree(hostId, record.worktree)
+  if (record.agentWorktree !== undefined) qualifyWorktree(hostId, record.agentWorktree)
 }
 
 function qualifySessions(hostId: string, value: unknown): void {
-  for (const session of Array.isArray(value) ? value : [value]) {
-    qualifySession(hostId, session)
+  if (Array.isArray(value)) {
+    for (const session of value) qualifySession(hostId, session)
+    return
+  }
+  if (typeof value === 'object' && value !== null) {
+    const delta = value as { changed?: unknown }
+    if (Array.isArray(delta.changed)) {
+      for (const session of delta.changed) qualifySession(hostId, session)
+      return
+    }
+  }
+  qualifySession(hostId, value)
+}
+
+function qualifyHandoff(hostId: string, value: unknown): void {
+  const handoff = value as { botId?: unknown; name?: unknown } | null | undefined
+  if (
+    typeof handoff?.botId === 'string' &&
+    handoff.botId.length > 0 &&
+    typeof handoff.name === 'string'
+  ) {
+    handoff.botId = botKey(hostId, handoff.botId)
+  }
+}
+
+function qualifyThreadEntry(hostId: string, entry: unknown): void {
+  if (typeof entry !== 'object' || entry === null) return
+  const record = entry as Record<string, unknown>
+  switch (record.kind) {
+    case 'agent':
+    case 'thought':
+    case 'plan':
+    case 'compaction':
+    case 'turn_end':
+    case 'subagent':
+    case 'session_started':
+    case 'session_message':
+    case 'notice':
+      return
+    case 'user': {
+      const from = record.from as { handoff?: unknown } | null | undefined
+      if (from?.handoff !== undefined) qualifyHandoff(hostId, from.handoff)
+      return
+    }
+    case 'tool':
+      if (record.structured !== undefined) qualify(hostId, record.structured, 0)
+      return
+    case 'artifact':
+      if (typeof record.artifactId === 'string') hintArtifactHost(record.artifactId, hostId)
+      return
+    default:
+      qualify(hostId, entry, 0)
+  }
+}
+
+function qualifySessionView(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  qualifySession(hostId, value)
+  const view = value as { queue?: unknown }
+  if (Array.isArray(view.queue)) {
+    for (const item of view.queue) {
+      const from = (item as { from?: { handoff?: unknown } } | null)?.from
+      if (from?.handoff !== undefined) qualifyHandoff(hostId, from.handoff)
+    }
+  }
+}
+
+function qualifySessionSnapshot(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const snapshot = value as { session?: unknown; entries?: unknown }
+  if (snapshot.session !== undefined) qualifySessionView(hostId, snapshot.session)
+  if (Array.isArray(snapshot.entries)) {
+    for (const entry of snapshot.entries) qualifyThreadEntry(hostId, entry)
+  }
+}
+
+function qualifyOlderPage(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const page = value as { entries?: unknown }
+  if (Array.isArray(page.entries)) {
+    for (const entry of page.entries) qualifyThreadEntry(hostId, entry)
   }
 }
 

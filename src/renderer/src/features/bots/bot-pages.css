@@ -380,6 +380,9 @@
   color: var(--shell-faint);
 }
 .kbg-pop__list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -1429,6 +1432,11 @@
 .kbc-pop.ui-as-popover {
   width: 380px;
   padding: 6px;
+}
+.kbc-pop__menu {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-selected);
 }
 .kbc-pop__h {
   display: flex;
@@ -5003,6 +5011,62 @@ button.kbs-crumb:hover {
   font-weight: var(--weight-medium);
   color: var(--text-secondary);
 }
+.kbmd-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  max-width: 220px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  font-family: inherit;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-xs) ease,
+    border-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kbmd-source-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbmd-ro-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+}
+.kbmd-ro-title {
+  margin: 0;
+  padding: 4px 0;
+  font-family: var(--font-display);
+  font-size: calc(24px * var(--type-scale-display));
+  font-weight: var(--weight-semibold);
+  line-height: 32px;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.kbmd-ro-summary {
+  margin: 6px 0 0;
+  padding: 2px 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
 .kbmd-layer-hint {
   font-size: var(--text-small);
   color: var(--text-tertiary);
@@ -5876,6 +5940,101 @@ button.kbs-crumb:hover {
   background: var(--bg-hover);
   color: var(--ink);
 }
+.kbp-search-box__badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+/* Lightweight source indicator bar above the Bot right-panel Memory list */
+.kbp-mem-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0 0 6px;
+  min-width: 0;
+}
+.kbp-mem-source__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  min-width: 0;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-xs) ease,
+    border-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kbp-mem-source__pill:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbp-mem-source__link {
+  flex: none;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kbp-mem-source__link:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbp-mem-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 32px;
+  margin-top: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kbp-mem-more:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kbp-mem-more:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 
 /* 44px contextual footer aligned at 20px horizontal inset. */
 .kbp-foot-v {
@@ -5983,6 +6142,20 @@ button.kbs-crumb:hover {
   font-size: 13.5px;
   font-weight: var(--weight-semibold);
   color: var(--ink);
+}
+.kbp-empty-card__detail {
+  max-width: 100%;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.kbp-empty-card__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: calc(6px * var(--spacing-scale));
+  margin-top: 8px;
 }
 .kbp-none-v {
   display: flex;

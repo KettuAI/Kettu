@@ -2036,6 +2036,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
 
   function createAgentHarness(opts?: {
     enabled?: boolean
+    computerUseEnabled?: boolean
     allowRemote?: boolean
     autoLockOnDisconnect?: boolean
     permissions?: { screenRecording: boolean; accessibility: boolean }
@@ -2051,6 +2052,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       enabled: opts?.enabled ?? true,
       autoLockOnDisconnect: opts?.autoLockOnDisconnect ?? true,
     }
+    let computerUseEnabled = opts?.computerUseEnabled ?? true
     let allowRemote = opts?.allowRemote ?? true
     let computerHold: ComputerHold | null = opts?.computerHold ?? null
     const indicators: (RemoteDesktopIndicatorState | null)[] = []
@@ -2059,6 +2061,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
+      getComputerUseEnabled: () => computerUseEnabled,
       getAllowRemoteAgentAutomation: () => allowRemote,
       getHostName: () => 'Studio Mac',
       getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
@@ -2100,6 +2103,9 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       lockScreen,
       setAllowRemote: (v: boolean) => {
         allowRemote = v
+      },
+      setComputerUseEnabled: (v: boolean) => {
+        computerUseEnabled = v
       },
       setComputerHold: (h: ComputerHold | null) => {
         computerHold = h
@@ -2616,5 +2622,441 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('refuses local and remote Agent screen vision calls and terminates active local agent sessions when computerUse.enabled is false (#6145)', async () => {
+    const h = createAgentHarness({ computerUseEnabled: false, allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 1)
+      return handle
+    }
+
+    const refusedLocal = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(refusedLocal.isError).toBe(true)
+    expect(refusedLocal.structuredContent?.code).toBe('unavailable')
+
+    const refusedRemote = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(refusedRemote.isError).toBe(true)
+    expect(refusedRemote.structuredContent?.code).toBe('unavailable')
+    expect(h.bridge.viewerHandles.size).toBe(0)
+
+    // Enable, establish a local agent session, then flip computerUse.enabled off -> session terminates.
+    h.setComputerUseEnabled(true)
+    const ok = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(ok.isError).toBeUndefined()
+    expect(h.service.getIndicatorState()).not.toBeNull()
+
+    h.setComputerUseEnabled(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    expect(h.service.getIndicatorState()).toBeNull()
+    await h.service.dispose()
+  })
+})
+
+describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, and notice classification (#6147)', () => {
+  function makeBlockerTracker() {
+    let nextId = 1
+    const active = new Set<number>()
+    const started: number[] = []
+    const stopped: number[] = []
+    return {
+      blocker: {
+        start: () => {
+          const id = nextId++
+          active.add(id)
+          started.push(id)
+          return id
+        },
+        stop: (id: number) => {
+          active.delete(id)
+          stopped.push(id)
+        },
+        isStarted: (id: number) => active.has(id),
+      },
+      active,
+      started,
+      stopped,
+    }
+  }
+
+  it('wakes a sleeping macOS display on remoteDesktop.open (even with stale cached state) and manages display-sleep blocker across open/pause/unpause/close', async () => {
+    const bridge = new MockPluginBridge()
+    // Simulate helper that started earlier while displays were awake (cached displays non-empty),
+    // then the external display went to sleep before the remote viewer connected.
+    bridge.runState = { state: 'running' }
+    bridge.state = {
+      version: '1.1.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: structuredClone(TEST_DISPLAYS),
+    }
+
+    let awake = false
+    let wakeCalls = 0
+    let probeCalls = 0
+    bridge.probe = async () => {
+      probeCalls++
+      // Display wakes up on the second probe after wakeDisplay() runs.
+      const displays = awake ? structuredClone(TEST_DISPLAYS) : []
+      bridge.state = { ...bridge.state, displays }
+      return structuredClone(bridge.state)
+    }
+
+    const wakeDisplay = vi.fn(async () => {
+      wakeCalls++
+      awake = true
+      return true
+    })
+    const blockerTracker = makeBlockerTracker()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      bridge,
+      wakeDisplay,
+      inspectDisplayState: async () => (awake ? 'active' : 'asleep'),
+      displaySleepBlocker: blockerTracker.blocker,
+      wakeRetryDelaysMs: [0, 0, 0],
+    })
+
+    const port = createMemoryPortPair()
+    service.connectRemotePort({ deviceId: 'dev-a', deviceName: 'iPad', via: 'direct' }, port.host)
+
+    const opened = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+      displays: RemoteDesktopDisplay[]
+    }
+
+    expect(wakeCalls).toBe(1)
+    expect(probeCalls).toBeGreaterThanOrEqual(2)
+    expect(opened.displays).toEqual(TEST_DISPLAYS)
+    expect(blockerTracker.active.size).toBe(1)
+
+    // Pausing the only viewer releases the display-sleep blocker.
+    await port.rpc('remoteDesktop.pause', { viewerId: opened.viewerId, paused: true })
+    expect(blockerTracker.active.size).toBe(0)
+    expect(blockerTracker.stopped).toHaveLength(1)
+
+    // Display sleeps again while paused; unpausing reacquires blocker and wakes display.
+    awake = false
+    await port.rpc('remoteDesktop.pause', { viewerId: opened.viewerId, paused: false })
+    expect(wakeCalls).toBe(2)
+    expect(blockerTracker.active.size).toBe(1)
+
+    // Closing the viewer releases the display-sleep blocker cleanly.
+    await port.rpc('remoteDesktop.close', { viewerId: opened.viewerId })
+    expect(blockerTracker.active.size).toBe(0)
+
+    await service.dispose()
+  })
+
+  it('wakes a sleeping macOS display on remoteDesktop.probePermissions when authorized, and does not wake when permissions are missing', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.state = {
+      version: '1.1.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: false, accessibility: true },
+      displays: [],
+    }
+
+    let awake = false
+    const wakeDisplay = vi.fn(async () => {
+      awake = true
+      return true
+    })
+    bridge.probe = async () => {
+      bridge.state = {
+        ...bridge.state,
+        displays: awake ? structuredClone(TEST_DISPLAYS) : [],
+      }
+      return structuredClone(bridge.state)
+    }
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      bridge,
+      wakeDisplay,
+      wakeRetryDelaysMs: [0, 0],
+    })
+
+    const port = createMemoryPortPair()
+    service.connectLocalPort(port.host)
+
+    // Missing Screen Recording permission must NOT wake the display.
+    const deniedStatus = (await port.rpc('remoteDesktop.probePermissions', {})) as {
+      permissionsReady: boolean
+      displays: RemoteDesktopDisplay[]
+    }
+    expect(deniedStatus.permissionsReady).toBe(false)
+    expect(deniedStatus.displays).toEqual([])
+    expect(wakeDisplay).not.toHaveBeenCalled()
+
+    // Once authorized, probePermissions wakes the sleeping display and populates displays.
+    bridge.state.permissions = { screenRecording: true, accessibility: true }
+    const readyStatus = (await port.rpc('remoteDesktop.probePermissions', {})) as {
+      permissionsReady: boolean
+      displays: RemoteDesktopDisplay[]
+    }
+    expect(wakeDisplay).toHaveBeenCalledTimes(1)
+    expect(readyStatus.permissionsReady).toBe(true)
+    expect(readyStatus.displays).toEqual(TEST_DISPLAYS)
+
+    await service.dispose()
+  })
+
+  it('reclassifies macOS plugin permission_lost notices to display_asleep or no_active_display when TCC permissions are intact and 0 displays are active', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.state = {
+      version: '1.1.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: [],
+    }
+    let inspectedState: 'asleep' | 'none' = 'asleep'
+    const wakeDisplay = vi.fn(async () => true)
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      bridge,
+      wakeDisplay,
+      inspectDisplayState: async () => inspectedState,
+      wakeRetryDelaysMs: [0],
+    })
+
+    const port = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'dev-b', deviceName: 'MacBook', via: 'direct' },
+      port.host,
+    )
+
+    const opened = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+    }
+    const handle = bridge.viewerHandles.get(opened.viewerId)!
+
+    // 1. Online display still asleep with intact permissions -> display_asleep (NOT permission_lost).
+    inspectedState = 'asleep'
+    handle.emitControl({
+      type: 'notice',
+      code: 'permission_lost',
+      message: 'Failed to start macOS ScreenCaptureKit capture stream',
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    const notices1 = port.clientEvents.filter((e) => e.type === 'remoteDesktop.notice')
+    expect(notices1).toHaveLength(1)
+    expect(notices1[0]).toMatchObject({
+      type: 'remoteDesktop.notice',
+      viewerId: opened.viewerId,
+      code: 'display_asleep',
+    })
+
+    // 2. Headless host (no online display) with intact permissions -> no_active_display.
+    inspectedState = 'none'
+    handle.emitControl({
+      type: 'notice',
+      code: 'permission_lost',
+      message: 'SCShareableContent returned 0 displays',
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    const notices2 = port.clientEvents.filter((e) => e.type === 'remoteDesktop.notice')
+    expect(notices2).toHaveLength(2)
+    expect(notices2[1]).toMatchObject({
+      type: 'remoteDesktop.notice',
+      viewerId: opened.viewerId,
+      code: 'no_active_display',
+    })
+
+    // 3. Genuine revocation (permissions false) -> keeps permission_lost.
+    bridge.state.permissions = { screenRecording: false, accessibility: true }
+    handle.emitControl({
+      type: 'notice',
+      code: 'permission_lost',
+      message: 'Screen Recording permission revoked',
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    const notices3 = port.clientEvents.filter((e) => e.type === 'remoteDesktop.notice')
+    expect(notices3).toHaveLength(3)
+    expect(notices3[2]).toMatchObject({
+      type: 'remoteDesktop.notice',
+      viewerId: opened.viewerId,
+      code: 'permission_lost',
+    })
+
+    // 4. Cached TCC true while displays ARE active (>0) -> still keeps permission_lost so real
+    // mid-session revocations are never masked.
+    bridge.state.permissions = { screenRecording: true, accessibility: true }
+    bridge.state.displays = structuredClone(TEST_DISPLAYS)
+    handle.emitControl({
+      type: 'notice',
+      code: 'permission_lost',
+      message: 'SCStreamErrorUserDeclined',
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    const notices4 = port.clientEvents.filter((e) => e.type === 'remoteDesktop.notice')
+    expect(notices4).toHaveLength(4)
+    expect(notices4[3]).toMatchObject({
+      type: 'remoteDesktop.notice',
+      viewerId: opened.viewerId,
+      code: 'permission_lost',
+    })
+
+    await service.dispose()
+  })
+
+  it('wakes sleeping macOS displays on computer_screen_snapshot and returns a clear error when displays remain asleep', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.state = {
+      version: '1.1.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: [],
+    }
+    let awake = false
+    const wakeDisplay = vi.fn(async () => {
+      awake = true
+      return true
+    })
+    bridge.probe = async () => {
+      bridge.state = {
+        ...bridge.state,
+        displays: awake ? structuredClone(TEST_DISPLAYS) : [],
+      }
+      return structuredClone(bridge.state)
+    }
+
+    const origOpen = bridge.openViewerStreams.bind(bridge)
+    bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      const origSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        await origSend(msg)
+        if (msg.type === 'video.requestKeyframe') {
+          const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+          const packet = encodeRemoteDesktopVideoFrame({
+            kind: 'jpeg',
+            displayIndex: 0,
+            cursorIncluded: true,
+            hardwareEncoded: false,
+            seq: 1,
+            timestampUs: 16_000,
+            width: 1280,
+            height: 800,
+            payload: jpeg,
+          })
+          queueMicrotask(() => handle.emitVideo(packet))
+        }
+      }
+      return handle
+    }
+
+    const blockerTracker = makeBlockerTracker()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getComputerUseEnabled: () => true,
+      getAllowRemoteAgentAutomation: () => true,
+      getHostName: () => 'Mac Mini',
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      bridge,
+      wakeDisplay,
+      inspectDisplayState: async () => 'asleep' as const,
+      displaySleepBlocker: blockerTracker.blocker,
+      wakeRetryDelaysMs: [0, 0],
+      agentFrameTimeoutMs: 2_000,
+    })
+
+    const snap = await service.handleAgentCall(
+      'local',
+      {
+        agentId: 'codex',
+        agentName: 'Codex',
+        sourceHostName: 'Mac Mini',
+        sourceSessionId: 'sess-wake-1',
+        sessionTitle: 'Wake test',
+      },
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(wakeDisplay).toHaveBeenCalledTimes(1)
+    expect(snap.isError).toBeUndefined()
+    // Blocker was acquired during capture and released once snapshot finished and paused.
+    expect(blockerTracker.started).toHaveLength(1)
+    expect(blockerTracker.active.size).toBe(0)
+
+    // When wake fails to produce any active display, fail fast with display-asleep guidance.
+    const stuckBridge = new MockPluginBridge()
+    stuckBridge.state = {
+      version: '1.1.0',
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: [],
+    }
+    const stuckService = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getComputerUseEnabled: () => true,
+      getAllowRemoteAgentAutomation: () => true,
+      getHostName: () => 'Mac Mini',
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      bridge: stuckBridge,
+      wakeDisplay: async () => true,
+      inspectDisplayState: async () => 'asleep' as const,
+      wakeRetryDelaysMs: [0],
+      agentFrameTimeoutMs: 2_000,
+    })
+    const asleepFail = await stuckService.handleAgentCall(
+      'local',
+      {
+        agentId: 'codex',
+        agentName: 'Codex',
+        sourceHostName: 'Mac Mini',
+        sourceSessionId: 'sess-wake-2',
+        sessionTitle: 'Stuck asleep',
+      },
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(asleepFail.isError).toBe(true)
+    expect(asleepFail.structuredContent?.code).toBe('unavailable')
+    expect(asleepFail.content[0]?.type === 'text' && asleepFail.content[0].text).toContain('asleep')
+
+    await service.dispose()
+    await stuckService.dispose()
   })
 })

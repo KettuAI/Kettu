@@ -4,8 +4,8 @@
 
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { AgentId, HarnessId } from './agents'
-import type { Bot, BotAvatar } from './bots'
-import type { MemorySource } from './memory'
+import type { Bot, BotAvatar, BotRelocationInfo, BotSyncMode } from './bots'
+import type { MemoryProvidersConfig, MemorySource } from './memory'
 import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
 import type { ProjectIcon } from './project-icon'
 import type { ProjectScript } from './project-scripts'
@@ -119,6 +119,15 @@ export interface HostSyncBotPersonaItem {
   notify?: Bot['notify']
   collab?: Bot['collab']
   showWorkInProjects?: Bot['showWorkInProjects']
+  syncMode?: BotSyncMode
+  homeHostId?: string | null
+  homeHostName?: string | null
+  homeDeviceId?: string | null
+  homeClaimedAt?: number
+  /** Internal directive set by explicit local takeover to instantiate or reactivate on this host. */
+  forceInstantiate?: boolean
+  /** Internal directive set when another host explicitly took over this single-host Bot. */
+  relocatedTo?: BotRelocationInfo | null
 }
 
 /** 经 provider 脱敏后的便携定时任务模板（远端模板恒为暂停态）。 */
@@ -217,6 +226,8 @@ export interface HostSyncSnapshot {
   routines: Routine[]
   modelProviders: ModelProvider[]
   memories?: HostSyncMemoryEntry[]
+  /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
+  memoryProviders?: MemoryProvidersConfig
   projectMetas?: HostSyncProjectMetaItem[]
   /** 插件自带的只读工作流 ID 列表，供主进程同步适配器排除插件工作流导出。 */
   pluginWorkflowIds?: string[]
@@ -250,6 +261,8 @@ export interface HostSyncApplyRequest {
     projectKey?: string | null
     botId?: string | null
   }>
+  /** Synced memory backend routing config from the `settings` E2EE sync domain. */
+  memoryProviders?: MemoryProvidersConfig
   projectMetaUpserts?: HostSyncProjectMetaItem[]
 }
 

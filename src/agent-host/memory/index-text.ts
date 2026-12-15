@@ -1,7 +1,10 @@
 // The text a session starts with: the index of both layers, project first, marked as reference
-// data, and how to use memory with the tools the session has.
+// data, and how to use memory with the tools the session has. Supports both entry-list and
+// free-text session contexts from pluggable memory backends while enforcing tag defanging and the
+// `INDEX_BYTES` output budget.
 
 import type { MemoryEntry } from '@shared/memory'
+import { BUILTIN_MEMORY_CAPABILITIES, type PluginMemoryCapabilities } from '@shared/plugin-memory'
 import { cut, oneLine } from './entry-file'
 import {
   FORGET_MEMORY_TOOL,
@@ -11,7 +14,7 @@ import {
   UPDATE_MEMORY_TOOL,
 } from './tools'
 
-/** The most the listed entries take, in UTF-8 bytes. */
+/** The most the listed entries or context text take, in UTF-8 bytes. */
 export const INDEX_BYTES = 4_000
 /** A hand-edited entry's line is cut to this, so one cannot take the whole budget. */
 const LINE_CHARS = 200
@@ -60,8 +63,8 @@ const WITHOUT_PROJECT = [
   'Never save secrets.',
 ].join(' ')
 
-// 索引里一条记忆都没有时，读取、合并与腾空间的说明都用不上，只留下如何保存，
-// 每次请求省下约一半的尾注；有了条目后的下一个会话会重新拿到完整说明。
+// When no entries exist yet, omit read/merge/space instructions to save prompt tokens on empty
+// sessions; once entries exist, subsequent sessions receive the full maintenance guide.
 const EMPTY_WITH_PROJECT = `${SAVE_WITH_PROJECT} ${SCOPE_WITH_PROJECT}`
 
 const EMPTY_WITHOUT_PROJECT = `${NO_PROJECT} ${SAVE_WITHOUT_PROJECT} Never save secrets.`
@@ -69,22 +72,55 @@ const EMPTY_WITHOUT_PROJECT = `${NO_PROJECT} ${SAVE_WITHOUT_PROJECT} Never save 
 const READ_ONLY =
   'This session can read this index only: it cannot read entries in full or change memory.'
 
-/** Text from an entry or a project name, which must not close the block it is listed in. */
-function defanged(text: string): string {
-  return text.replace(/<(\/?\s*kettu-memory)/gi, '($1')
+const TOOLS_ALL_READ_ONLY =
+  `Read entries in full with ${READ_MEMORY_TOOL} or search with ${LIST_MEMORIES_TOOL}; ` +
+  'active memory layers are read-only and cannot be modified.'
+
+const SEMANTIC_SEARCH_HINT = `${LIST_MEMORIES_TOOL} supports semantic search via query.`
+
+/** Defangs any `<kettu-memory>` or `<kettu-bot-memory>` tags so entry text cannot break out of the block. */
+export function defangMemoryText(text: string): string {
+  return text.replace(/<(\/?\s*kettu-(?:bot-)?memory)/gi, '($1')
 }
 
-function line(entry: MemoryEntry): string {
+export type MemoryIndexEntry = Pick<MemoryEntry, 'id' | 'title' | 'description'>
+
+export interface LayerContextInput {
+  entries?: MemoryIndexEntry[]
+  text?: string
+  total?: number
+  capabilities?: PluginMemoryCapabilities
+  unavailable?: boolean
+}
+
+function entryLine(entry: MemoryIndexEntry): string {
   const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`
-  return defanged(`- [${entry.id}] ${cut(oneLine(text), LINE_CHARS)}`)
+  return defangMemoryText(`- [${entry.id}] ${cut(oneLine(text), LINE_CHARS)}`)
 }
 
-function bytes(lines: string[]): number {
+function lineBytes(lines: string[]): number {
   return lines.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8') + 1, 0)
 }
 
+/** Truncates UTF-8 text cleanly to fit within `maxBytes` without splitting surrogate pairs or multi-byte chars. */
+function truncateUtf8Bytes(text: string, maxBytes: number): { value: string; truncated: boolean } {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return { value: text, truncated: false }
+  const ellipsis = '\u2026'
+  const ellipsisBytes = Buffer.byteLength(ellipsis, 'utf8')
+  const limit = Math.max(0, maxBytes - ellipsisBytes)
+  let out = ''
+  let used = 0
+  for (const ch of text) {
+    const size = Buffer.byteLength(ch, 'utf8')
+    if (used + size > limit) break
+    out += ch
+    used += size
+  }
+  return { value: limit > 0 ? `${out.trimEnd()}${ellipsis}` : '', truncated: true }
+}
+
 /** The lines that fit in `budget`, newest first as given. */
-function fit(lines: string[], budget: number): string[] {
+function fitLines(lines: string[], budget: number): string[] {
   const out: string[] = []
   let used = 0
   for (const text of lines) {
@@ -95,10 +131,83 @@ function fit(lines: string[], budget: number): string[] {
   return out
 }
 
-function section(heading: string, all: string[], shown: string[], tools: boolean): string[] {
-  if (all.length === 0) return [heading, '(none yet)']
+interface NormalizedLayer {
+  kind: 'entries' | 'text' | 'unavailable'
+  lines: string[]
+  total: number
+  rawText: string
+  capabilities: PluginMemoryCapabilities
+}
+
+function normalizeLayer(input: MemoryIndexEntry[] | LayerContextInput): NormalizedLayer {
+  if (Array.isArray(input)) {
+    const lines = input.map(entryLine)
+    return {
+      kind: 'entries',
+      lines,
+      total: lines.length,
+      rawText: '',
+      capabilities: BUILTIN_MEMORY_CAPABILITIES,
+    }
+  }
+  const capabilities = input.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
+  if (input.unavailable) {
+    return { kind: 'unavailable', lines: [], total: 0, rawText: '', capabilities }
+  }
+  if (typeof input.text === 'string') {
+    const cleaned = defangMemoryText(input.text.replace(/\r\n?/g, '\n').trim())
+    const lines = cleaned === '' ? [] : cleaned.split('\n')
+    return {
+      kind: 'text',
+      lines,
+      total: input.total ?? (cleaned === '' ? 0 : 1),
+      rawText: cleaned,
+      capabilities,
+    }
+  }
+  const entries = input.entries ?? []
+  const lines = entries.map(entryLine)
+  return {
+    kind: 'entries',
+    lines,
+    total: Math.max(lines.length, input.total ?? lines.length),
+    rawText: '',
+    capabilities,
+  }
+}
+
+function layerNeedBytes(layer: NormalizedLayer): number {
+  if (layer.kind === 'unavailable') return 0
+  if (layer.kind === 'text') {
+    return layer.rawText === '' ? 0 : Buffer.byteLength(layer.rawText, 'utf8') + 1
+  }
+  return lineBytes(layer.lines)
+}
+
+function renderLayerSection(
+  heading: string,
+  layer: NormalizedLayer,
+  budget: number,
+  tools: boolean,
+): string[] {
+  if (layer.kind === 'unavailable') {
+    return [heading, '(temporarily unavailable)']
+  }
+  if (layer.kind === 'text') {
+    if (layer.rawText === '') return [heading, '(none yet)']
+    const { value, truncated } = truncateUtf8Bytes(layer.rawText, Math.max(0, budget - 1))
+    const out = [heading, value]
+    if (truncated) {
+      out.push(
+        tools ? `(truncated; ${LIST_MEMORIES_TOOL} shows more)` : '(truncated to fit context)',
+      )
+    }
+    return out
+  }
+  if (layer.lines.length === 0) return [heading, '(none yet)']
+  const shown = fitLines(layer.lines, budget)
   const out = [heading, ...shown]
-  const more = all.length - shown.length
+  const more = Math.max(layer.lines.length, layer.total) - shown.length
   if (more > 0) {
     const entries = more === 1 ? '1 more entry' : `${more} more entries`
     out.push(tools ? `(${entries}; ${LIST_MEMORIES_TOOL} shows them)` : `(${entries} not shown)`)
@@ -106,56 +215,108 @@ function section(heading: string, all: string[], shown: string[], tools: boolean
   return out
 }
 
-export interface IndexInput {
-  /** The session's project and its entries, newest updated first; null without a project. */
-  project: { name: string; entries: MemoryEntry[] } | null
-  /** Newest updated first. */
-  global: MemoryEntry[]
-  /** Whether the session has the memory tools. */
-  tools: boolean
-  /** 会话在本块之外还能看到 Bot 的记忆，此时即使本块为空也要保留读取与维护说明。 */
-  botMemory?: boolean
+function hasNonDefaultCapabilities(
+  layers: { name: 'project' | 'global'; capabilities: PluginMemoryCapabilities }[],
+): boolean {
+  return layers.some(
+    ({ capabilities: c }) =>
+      c.semanticSearch || !c.write || !c.update || !c.delete || !c.sessionContext,
+  )
 }
 
-export function indexText({ project, global, tools, botMemory = false }: IndexInput): string {
-  const projectLines = (project?.entries ?? []).map(line)
-  const globalLines = global.map(line)
-  // Each layer is sure of half the budget, and takes what the other leaves.
-  const globalNeed = bytes(globalLines)
-  const globalBudget = Math.min(
-    globalNeed,
-    Math.max(INDEX_BYTES / 2, INDEX_BYTES - bytes(projectLines)),
-  )
-  const out = ['<kettu-memory>', PREAMBLE, '']
-  if (project) {
-    const shown = fit(projectLines, INDEX_BYTES - globalBudget)
-    out.push(
-      ...section(
-        `Project memory (${defanged(oneLine(project.name))}):`,
-        projectLines,
-        shown,
-        tools,
-      ),
-    )
-  }
-  out.push(
-    ...section(
-      'Global memory (about the user):',
-      globalLines,
-      fit(globalLines, globalBudget),
-      tools,
-    ),
-  )
-  const empty = projectLines.length === 0 && globalLines.length === 0 && !botMemory
-  const how = !tools
-    ? READ_ONLY
-    : project
+function buildInstructions(
+  hasProject: boolean,
+  empty: boolean,
+  tools: boolean,
+  layers: { name: 'project' | 'global'; capabilities: PluginMemoryCapabilities }[],
+): string {
+  if (!tools) return READ_ONLY
+  if (!hasNonDefaultCapabilities(layers)) {
+    return hasProject
       ? empty
         ? EMPTY_WITH_PROJECT
         : WITH_PROJECT
       : empty
         ? EMPTY_WITHOUT_PROJECT
         : WITHOUT_PROJECT
+  }
+
+  const anySemantic = layers.some(({ capabilities: c }) => c.semanticSearch)
+  const anyWritable = layers.some(({ capabilities: c }) => c.write || c.update || c.delete)
+  const readOnlyNames = layers
+    .filter(({ capabilities: c }) => !c.write)
+    .map(({ name }) => `${name} memory`)
+
+  if (!anyWritable) {
+    return anySemantic ? `${TOOLS_ALL_READ_ONLY} ${SEMANTIC_SEARCH_HINT}` : TOOLS_ALL_READ_ONLY
+  }
+
+  const parts: string[] = []
+  const base = hasProject
+    ? empty && !anySemantic
+      ? EMPTY_WITH_PROJECT
+      : WITH_PROJECT
+    : empty && !anySemantic
+      ? EMPTY_WITHOUT_PROJECT
+      : WITHOUT_PROJECT
+  parts.push(base)
+  if (anySemantic) parts.push(SEMANTIC_SEARCH_HINT)
+  if (readOnlyNames.length > 0) {
+    parts.push(`Note: ${readOnlyNames.join(' and ')} is read-only.`)
+  }
+  return parts.join(' ')
+}
+
+export interface IndexInput {
+  /** The session's project and its entries/context, newest updated first; null without a project. */
+  project: ({ name: string } & LayerContextInput) | null
+  /** Global entries or structured layer context, newest updated first. */
+  global: MemoryIndexEntry[] | LayerContextInput
+  /** Whether the session has the memory tools. */
+  tools: boolean
+  /** Session also receives Bot memory outside this block, so keep full read/maintain hints even when empty. */
+  botMemory?: boolean
+}
+
+export function indexText({ project, global, tools, botMemory = false }: IndexInput): string {
+  const projectLayer = project ? normalizeLayer(project) : null
+  const globalLayer = normalizeLayer(global)
+
+  const projectNeed = projectLayer ? layerNeedBytes(projectLayer) : 0
+  const globalNeed = layerNeedBytes(globalLayer)
+  // Each layer is guaranteed half the budget, and takes whatever the other leaves unused.
+  const globalBudget = Math.min(globalNeed, Math.max(INDEX_BYTES / 2, INDEX_BYTES - projectNeed))
+  const projectBudget = INDEX_BYTES - globalBudget
+
+  const out = ['<kettu-memory>', PREAMBLE, '']
+  if (project && projectLayer) {
+    out.push(
+      ...renderLayerSection(
+        `Project memory (${defangMemoryText(oneLine(project.name))}):`,
+        projectLayer,
+        projectBudget,
+        tools,
+      ),
+    )
+  }
+  out.push(
+    ...renderLayerSection('Global memory (about the user):', globalLayer, globalBudget, tools),
+  )
+
+  const projectEmpty =
+    !projectLayer ||
+    (projectLayer.kind === 'entries' && projectLayer.lines.length === 0) ||
+    (projectLayer.kind === 'text' && projectLayer.rawText === '')
+  const globalEmpty =
+    (globalLayer.kind === 'entries' && globalLayer.lines.length === 0) ||
+    (globalLayer.kind === 'text' && globalLayer.rawText === '')
+  const empty = projectEmpty && globalEmpty && !botMemory
+
+  const activeLayers: { name: 'project' | 'global'; capabilities: PluginMemoryCapabilities }[] = []
+  if (projectLayer) activeLayers.push({ name: 'project', capabilities: projectLayer.capabilities })
+  activeLayers.push({ name: 'global', capabilities: globalLayer.capabilities })
+
+  const how = buildInstructions(project !== null, empty, tools, activeLayers)
   out.push('', how, '</kettu-memory>')
   return out.join('\n')
 }

@@ -14,6 +14,7 @@ import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { SurfacePill } from '@renderer/components/control/surface-pill'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
 import { useOverlaySettings } from '@renderer/components/control/overlay-runtime'
+import { setWindowBlurred } from '@renderer/lib/page-visibility'
 import { useSurfacePill } from '@renderer/stores/surface-pill'
 
 const overlay = (window.kettu as unknown as ControlOverlayApi).overlay
@@ -45,6 +46,7 @@ export function OverlayRoot() {
 function OverlayPage() {
   const { t } = useTranslation('control')
   const [state, setState] = useState<ControlOverlayState | null>(null)
+  const [hostFocused, setHostFocused] = useState(true)
   const [act, setAct] = useState<{ count: number; at: ControlPoint | null }>({
     count: 0,
     at: null,
@@ -84,11 +86,20 @@ function OverlayPage() {
       if (event.type === 'state') {
         current.current = event.state
         setState(event.state)
+        if (typeof event.state.hostFocused === 'boolean') {
+          setHostFocused(event.state.hostFocused)
+          setWindowBlurred(!event.state.hostFocused)
+        }
         if (event.state.control.kind !== 'agent') {
           lastScrollHeldAt.current = 0
           clear()
           setPointer(null)
         }
+        return
+      }
+      if (event.type === 'focus') {
+        setHostFocused(event.focused)
+        setWindowBlurred(!event.focused)
         return
       }
       if (event.type === 'act') {
@@ -252,7 +263,13 @@ function OverlayPage() {
       )}
       <AnimatePresence>
         {agentState && (
-          <SurfaceLight key="light" act={act.count} at={act.at} radius={state.radius} />
+          <SurfaceLight
+            key="light"
+            act={act.count}
+            at={act.at}
+            radius={state.radius > 0 ? `0 0 ${state.radius}px ${state.radius}px` : 0}
+            paused={!hostFocused}
+          />
         )}
       </AnimatePresence>
       {agentState && pointer && (

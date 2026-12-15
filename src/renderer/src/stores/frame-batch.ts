@@ -1,16 +1,22 @@
-// 统一渲染帧合批调度：将同一帧内到达的 session.patches 与 session.summary 合并到单次
-// requestAnimationFrame 回调中，严格按「先补丁 -> 再摘要 -> 后回合结束副作用」顺序提交，
-// 避免跨 store 撕裂与双倍 React 渲染。
+// Coalesces session.patches and session.summary updates arriving within one animation frame so
+// patches, summaries, and turn-end callbacks always commit in strict order without tearing.
 
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 
-type ThreadFlushFn = () => void
+export type ThreadFlushMode = 'frame' | 'all'
+
+type ThreadFlushFn = (mode: ThreadFlushMode) => void
 type SummaryCommitFn = (summaries: readonly SessionSummary[]) => void
 type SummaryLookupFn = (id: string) => SessionSummary | undefined
 type TurnEndedFn = (summary: SessionSummary) => void
 
+/** Short timer for batching session.summary bursts while the page is hidden and rAF is paused. */
+const HIDDEN_SUMMARY_FLUSH_MS = 100
+
 let frameId = 0
+let hiddenSummaryTimer: ReturnType<typeof setTimeout> | null = null
+let pendingFallbackCommit: ((summary: SessionSummary) => void) | undefined
 let threadFlush: ThreadFlushFn | null = null
 let summaryCommit: SummaryCommitFn | null = null
 let summaryLookup: SummaryLookupFn | null = null
@@ -19,21 +25,52 @@ let visibilitySubscribed = false
 const pendingSummaries = new Map<string, SessionSummary>()
 const pendingTurnEnded = new Map<string, { summary: SessionSummary; callback: TurnEndedFn }>()
 
+function clearHiddenSummaryTimer(): void {
+  if (hiddenSummaryTimer !== null) {
+    clearTimeout(hiddenSummaryTimer)
+    hiddenSummaryTimer = null
+  }
+}
+
+function scheduleHiddenSummaryFlush(): void {
+  if (hiddenSummaryTimer !== null) return
+  hiddenSummaryTimer = setTimeout(() => {
+    hiddenSummaryTimer = null
+    const fallback = pendingFallbackCommit
+    pendingFallbackCommit = undefined
+    flushSummaries(fallback)
+  }, HIDDEN_SUMMARY_FLUSH_MS)
+}
+
 function ensureVisibilityFlush(): void {
   if (visibilitySubscribed) return
   visibilitySubscribed = true
-  // 窗口从隐藏切回可见时立刻冲刷积压帧，避免等待下一次 rAF。
+  // Flush queued frames as soon as the window becomes visible, and batch summaries with a short
+  // timer if the window hides while summaries are still pending for a paused rAF.
   subscribePageVisibility((hidden) => {
-    if (!hidden && (frameId !== 0 || pendingSummaries.size > 0)) flushFrame()
+    if (!hidden) {
+      if (
+        frameId !== 0 ||
+        hiddenSummaryTimer !== null ||
+        pendingSummaries.size > 0 ||
+        pendingTurnEnded.size > 0
+      ) {
+        flushFrame('all')
+      }
+      return
+    }
+    if (pendingSummaries.size > 0 || pendingTurnEnded.size > 0) {
+      scheduleHiddenSummaryFlush()
+    }
   })
 }
 
-/** 注册线程补丁的帧冲刷回调（由 threads store 初始化时注册）。 */
+/** Registers the thread-patch flush callback invoked during frame and background flushes. */
 export function registerThreadFrameFlush(fn: ThreadFlushFn): void {
   threadFlush = fn
 }
 
-/** 注册会话摘要的批量提交与当前状态查询回调（由 sessions store 初始化时注册）。 */
+/** Registers the session-summary batch commit and current-summary lookup callbacks. */
 export function registerSummaryFrameHandlers(
   commit: SummaryCommitFn,
   lookup: SummaryLookupFn,
@@ -42,21 +79,26 @@ export function registerSummaryFrameHandlers(
   summaryLookup = lookup
 }
 
-/** 请求在下一动画帧执行一次统一合批提交（供 threads store 入队补丁后调用）。 */
+/** Schedules a unified animation-frame flush (visible/pinned/urgent patches plus summaries). */
 export function scheduleFrameFlush(): void {
   ensureVisibilityFlush()
   if (frameId !== 0) return
   if (typeof requestAnimationFrame !== 'function') {
-    flushFrame()
+    flushFrame('all')
     return
   }
-  frameId = requestAnimationFrame(flushFrame)
+  frameId = requestAnimationFrame(() => {
+    frameId = 0
+    flushFrame('frame')
+  })
 }
 
 /**
- * 入队一条 session.summary：
- * - 在同一 rAF 帧内自动去重并保留最新状态，但逐条检测 running -> non-running 回合结束跃迁防止吞并；
- * - 无 rAF 环境（如单元测试）或页面隐藏态下直接提交，保证测试与后台文件失效不被挂起。
+ * Enqueues a `session.summary` update:
+ * - Deduplicates per session within the batch while tracking every running -> non-running turn-end
+ *   transition in chronological order.
+ * - Batches on rAF while visible, batches on a short timer while the page is hidden, and commits
+ *   synchronously in non-rAF environments (such as unit tests).
  */
 export function enqueueSessionSummary(
   summary: SessionSummary,
@@ -67,24 +109,35 @@ export function enqueueSessionSummary(
   const lookup = fallbackLookup ?? summaryLookup
   const prev = pendingSummaries.get(summary.id) ?? lookup?.(summary.id)
   if (onTurnEnded && prev && isActivelyRunning(prev) && !isActivelyRunning(summary)) {
+    pendingTurnEnded.delete(summary.id)
     pendingTurnEnded.set(summary.id, { summary, callback: onTurnEnded })
   }
   pendingSummaries.set(summary.id, summary)
 
-  if (typeof requestAnimationFrame !== 'function' || isPageHidden()) {
+  if (typeof requestAnimationFrame !== 'function') {
     flushSummaries(fallbackCommit)
+    return
+  }
+  ensureVisibilityFlush()
+  if (isPageHidden()) {
+    if (fallbackCommit) pendingFallbackCommit = fallbackCommit
+    scheduleHiddenSummaryFlush()
     return
   }
   scheduleFrameFlush()
 }
 
-/** 取消某会话尚未提交的挂起 summary（用于删除、归档等乐观更新前防止旧摘要回写）。 */
+/** Drops any pending summary and turn-end callback for `sessionId` before optimistic updates. */
 export function cancelPendingSummary(sessionId: string): void {
   pendingSummaries.delete(sessionId)
   pendingTurnEnded.delete(sessionId)
+  if (pendingSummaries.size === 0 && pendingTurnEnded.size === 0) {
+    clearHiddenSummaryTimer()
+    pendingFallbackCommit = undefined
+  }
 }
 
-/** 批量取消满足条件的挂起 summary（用于 setAll 覆盖整台主机列表前防回写）。 */
+/** Drops pending summaries matching `predicate` before a host-wide `setAll` replacement. */
 export function cancelPendingSummariesWhere(predicate: (summary: SessionSummary) => boolean): void {
   for (const [id, summary] of pendingSummaries) {
     if (predicate(summary)) {
@@ -92,9 +145,16 @@ export function cancelPendingSummariesWhere(predicate: (summary: SessionSummary)
       pendingTurnEnded.delete(id)
     }
   }
+  if (pendingSummaries.size === 0 && pendingTurnEnded.size === 0) {
+    clearHiddenSummaryTimer()
+    pendingFallbackCommit = undefined
+  }
 }
 
 function flushSummaries(fallbackCommit?: (summary: SessionSummary) => void): void {
+  clearHiddenSummaryTimer()
+  const fallback = fallbackCommit ?? pendingFallbackCommit
+  pendingFallbackCommit = undefined
   if (pendingSummaries.size === 0 && pendingTurnEnded.size === 0) return
   const summaries = [...pendingSummaries.values()]
   const ended = [...pendingTurnEnded.values()]
@@ -104,8 +164,8 @@ function flushSummaries(fallbackCommit?: (summary: SessionSummary) => void): voi
   if (summaries.length > 0) {
     if (summaryCommit) {
       summaryCommit(summaries)
-    } else if (fallbackCommit) {
-      for (const summary of summaries) fallbackCommit(summary)
+    } else if (fallback) {
+      for (const summary of summaries) fallback(summary)
     }
   }
   for (const item of ended) {
@@ -113,12 +173,17 @@ function flushSummaries(fallbackCommit?: (summary: SessionSummary) => void): voi
   }
 }
 
-/** 立即同步冲刷当前挂起的补丁与摘要（严格先补丁、后摘要、最后回合结束副作用）。 */
-export function flushFrame(): void {
+/**
+ * Synchronously flushes queued patches and summaries in strict order (patches -> summaries ->
+ * turn-end callbacks). `'frame'` drains only visible/pinned/urgent thread batches so background
+ * batches stay on their timer; `'all'` drains every queued thread batch.
+ */
+export function flushFrame(mode: ThreadFlushMode = 'all'): void {
   if (frameId !== 0) {
     if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
     frameId = 0
   }
-  threadFlush?.()
+  clearHiddenSummaryTimer()
+  threadFlush?.(mode)
   flushSummaries()
 }

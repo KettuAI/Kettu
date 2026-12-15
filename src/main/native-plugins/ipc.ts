@@ -16,6 +16,7 @@ export type NativePluginIpcHost = Pick<
   | 'restart'
   | 'checkForUpdates'
   | 'update'
+  | 'deferUpdate'
   | 'rollback'
 >
 
@@ -45,7 +46,7 @@ export function nativePluginEnabledArg(value: unknown): boolean {
   return value
 }
 
-/** 注册客户端原生插件的 8 个标准调用通道。 */
+/** 注册客户端原生插件的 9 个标准调用通道。 */
 export function registerNativePluginIpc(handle: SafeIpcHandle, host: NativePluginIpcHost): void {
   handle('native-plugins:list', 0, () => host.list())
   handle('native-plugins:install', 1, (_, id) => host.install(nativePluginIdArg(id)))
@@ -58,5 +59,11 @@ export function registerNativePluginIpc(handle: SafeIpcHandle, host: NativePlugi
     host.checkForUpdates(id === undefined || id === null ? undefined : nativePluginIdArg(id)),
   )
   handle('native-plugins:update', 1, (_, id) => host.update(nativePluginIdArg(id)))
+  handle('native-plugins:defer-update', 2, (_, id, defer) =>
+    host.deferUpdate(
+      nativePluginIdArg(id),
+      defer === undefined ? true : nativePluginEnabledArg(defer),
+    ),
+  )
   handle('native-plugins:rollback', 1, (_, id) => host.rollback(nativePluginIdArg(id)))
 }

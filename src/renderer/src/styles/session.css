@@ -1,5 +1,11 @@
 /* session: the thread and the session header, on affectUI's AI Chat screen (features/session). */
 
+@property --thread-column-drag {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* The session view: the thread's column, which the composer under it keeps to. */
 .ks-session {
   /* The default width for the chosen Appearance preset, scaled with the prose size. */
@@ -23,9 +29,31 @@
 .ks-thread__column {
   max-width: calc(var(--thread-column) + 64px);
 }
+.ks-thread__column[data-thread-width-dragging] {
+  max-width: calc(var(--thread-column-drag) + 64px);
+}
+[data-thread-column][data-thread-width-dragging] {
+  max-width: var(--thread-column-drag);
+}
 /* Reserve at least the compact outline rail's clearance on the left edge even if rem scales down. */
 .ks-thread .ks-thread__column {
   padding-left: max(2rem, 26px);
+}
+
+/* Non-floating baseline gutter alignment so thread width grips, composer, and jump button stay
+   centered on the thread before the lazy Board stylesheet loads. */
+.ks-composer-gutter {
+  padding-right: var(--kb-gutter, 0px);
+}
+.ks-width-grips {
+  right: var(--kb-gutter, 0px);
+}
+.ks-session-stage
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-thread
+  > :is([data-slot='message-scroller-button'], .ks-jump) {
+  inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
 }
 
 /* The handles on the column's side edges, in the room the column's padding leaves: a full-height
@@ -964,13 +992,9 @@
     display: none;
   }
 }
-:root[data-reduce-motion='always'] .ks-status__glint {
+:root[data-reduce-motion='always'] .ks-status__glint,
+:root[data-motion-none] .ks-status__glint {
   display: none;
-}
-@container style(--motion-none: on) {
-  .ks-status__glint {
-    display: none;
-  }
 }
 @keyframes ks-fade-in {
   from {
@@ -987,6 +1011,39 @@
 .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__trail,
 .ui-tcc-group[data-open] > .ui-tcc-group__top > .ui-tcc__trail {
   display: none;
+}
+/* Ordered 1-4-up inline thumbnail gallery surfaced beneath collapsed image-generation tool steps. */
+.ks-gen-gallery-wrap {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 600px;
+  margin-top: var(--space-2);
+  margin-bottom: calc(6px * var(--spacing-scale));
+}
+.ks-gen-gallery {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}
+.ks-gen-gallery[data-count='1'] {
+  display: flex;
+  align-items: flex-start;
+}
+.ks-gen-gallery[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 440px;
+}
+.ks-gen-gallery[data-count='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ks-gen-gallery[data-count='4'] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@container (max-width: 420px) {
+  .ks-gen-gallery[data-count='3'],
+  .ks-gen-gallery[data-count='4'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .ks-tool-note {
   color: var(--thread-muted);
@@ -1484,6 +1541,7 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   min-width: 0;
+  contain: layout;
   animation: ks-fold-open var(--duration-open) var(--ease-out-quint) both;
   & > * {
     min-width: 0;
@@ -1649,6 +1707,7 @@
    only when someone opens it. */
 .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
   grid-template-columns: minmax(0, 1fr);
+  contain: layout;
   transition:
     grid-template-rows var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale)),
     opacity var(--duration-xs) ease;
@@ -1671,8 +1730,12 @@
   &:nth-child(n + 4) {
     animation-delay: calc(100ms * var(--motion-scale));
   }
+  &:nth-child(n + 5) {
+    animation-name: ks-rise-plain;
+  }
 }
-/* Steps start 20 ms apart, the last within 160 ms however many there are. */
+/* Steps start 20 ms apart, the last within 160 ms however many there are. Steps past index 8 drop
+   the blur filter so expanding a large run does not spin up dozens of blur compositor layers. */
 .ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > * {
   &:nth-child(2) {
     animation-delay: calc(20ms * var(--motion-scale));
@@ -1696,6 +1759,7 @@
     animation-delay: var(--duration-sm);
   }
   &:nth-child(n + 9) {
+    animation-name: ks-rise-plain;
     animation-delay: var(--duration-md);
   }
 }
@@ -1703,6 +1767,12 @@
   from {
     opacity: 0;
     filter: blur(4px);
+    transform: translateY(4px);
+  }
+}
+@keyframes ks-rise-plain {
+  from {
+    opacity: 0;
     transform: translateY(4px);
   }
 }
@@ -2031,8 +2101,6 @@
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
-  & .ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
-  & .ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > *,
   & .ks-fold-in,
   & .ks-compaction-summary {
     animation: none;
@@ -5526,6 +5594,15 @@
   opacity: 1;
 }
 .ks-changes__actions .ks-btn--solid:hover {
+  background: var(--primary-hover-from);
+}
+.ks-btn--primary,
+.ks-btn--primary:hover {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+}
+.ks-btn--primary:hover {
   background: var(--primary-hover-from);
 }
 .ks-btn--stop,

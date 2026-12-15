@@ -398,6 +398,22 @@ describe('project update and multi-folder host path qualification', () => {
         settings: { branchTemplate: 'kettu/{slug}', copy: [], setup: null, waitForSetup: true },
       }),
     ).toBe(HOST_A)
+
+    expect(
+      toHost(
+        'workflows.answerSuggestion',
+        {
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          worktree: { repositories: [onHost(HOST_A, '/srv/app/api')] },
+        },
+        0,
+      ),
+    ).toEqual({
+      id: 'wfs-aaaaaaaaaaaa',
+      answer: 'start',
+      worktree: { repositories: ['/srv/app/api'] },
+    })
   })
 
   it('qualifies Project.repositories, projects.rescan and git.repositories across hosts', () => {
@@ -1899,5 +1915,278 @@ describe('isWindowRevokedError', () => {
       isWindowRevokedError(new PortRequestError({ code: 'host_offline', message: 'offline' })),
     ).toBe(false)
     expect(isWindowRevokedError(new Error('Network timeout'))).toBe(false)
+  })
+})
+
+describe('fromHost and fromHostEvent fast qualification paths', () => {
+  it('qualifies sessions.list arrays and SessionListDelta with worktrees and bot refs', () => {
+    try {
+      const worktree = {
+        path: '/wt/feat',
+        cwd: '/wt/feat/sub',
+        repositories: [{ repo: '/repo/a', path: '/wt/feat/a' }],
+        kept: [{ repo: '/repo/b', path: '/wt/feat/b' }],
+      }
+      const agentWorktree = {
+        path: '/wt/agent',
+        cwd: '/wt/agent',
+      }
+      const delta = fromHost(HOST_A, 'sessions.list', {
+        changed: [
+          {
+            id: 'sess-delta-1',
+            agentId: 'codex',
+            projectPath: '/repo/a',
+            projectOwner: '/repo/owner',
+            folders: ['/repo/a', '/repo/extra'],
+            origin: 'bot_main',
+            bot: { botId: 'bot-fast-1', role: 'main', homeHostId: null },
+            worktree,
+            agentWorktree,
+          },
+        ],
+        removed: ['sess-gone-1'],
+        token: 'tok-1',
+      }) as {
+        changed: Array<{
+          id: string
+          projectPath: string
+          projectOwner: string
+          folders: string[]
+          bot?: { botId: string }
+          worktree?: {
+            path: string
+            cwd: string
+            repositories: Array<{ repo: string; path: string }>
+            kept: Array<{ repo: string; path: string }>
+          }
+          agentWorktree?: { path: string; cwd: string }
+        }>
+        removed: string[]
+      }
+
+      const item = delta.changed[0]!
+      expect(sessionHost('sess-delta-1')).toBe(HOST_A)
+      expect(item.projectPath).toBe(onHost(HOST_A, '/repo/a'))
+      expect(item.projectOwner).toBe(onHost(HOST_A, '/repo/owner'))
+      expect(item.folders).toEqual([onHost(HOST_A, '/repo/a'), onHost(HOST_A, '/repo/extra')])
+      expect(item.bot?.botId).toBe(botKey(HOST_A, 'bot-fast-1'))
+      expect(item.worktree).toEqual({
+        path: onHost(HOST_A, '/wt/feat'),
+        cwd: onHost(HOST_A, '/wt/feat/sub'),
+        repositories: [{ repo: onHost(HOST_A, '/repo/a'), path: onHost(HOST_A, '/wt/feat/a') }],
+        kept: [{ repo: onHost(HOST_A, '/repo/b'), path: onHost(HOST_A, '/wt/feat/b') }],
+      })
+      expect(item.agentWorktree).toEqual({
+        path: onHost(HOST_A, '/wt/agent'),
+        cwd: onHost(HOST_A, '/wt/agent'),
+      })
+    } finally {
+      forgetHostSessions(HOST_A)
+    }
+  })
+
+  it('qualifies sessions.open, sessions.snapshot, and sessions.page across queue handoffs and all entry kinds', () => {
+    const makeEntries = (suffix: string) => [
+      { kind: 'agent', id: `a-${suffix}`, content: [{ type: 'text', text: 'hello' }] },
+      { kind: 'thought', id: `th-${suffix}`, text: 'hmm' },
+      { kind: 'plan', id: `pl-${suffix}`, entries: [] },
+      { kind: 'compaction', id: `cp-${suffix}`, summary: 'compact' },
+      { kind: 'turn_end', id: `te-${suffix}`, stopReason: 'end_turn' },
+      { kind: 'subagent', id: `sa-${suffix}`, sessionId: `child-${suffix}` },
+      { kind: 'session_started', id: `ss-${suffix}`, sessionId: `other-${suffix}` },
+      { kind: 'session_message', id: `sm-${suffix}`, text: 'msg' },
+      { kind: 'notice', id: `nt-${suffix}`, text: 'note' },
+      {
+        kind: 'user',
+        id: `u-${suffix}`,
+        content: [{ type: 'text', text: 'hi' }],
+        from: { handoff: { botId: `bot-ho-${suffix}`, name: 'Helper' } },
+      },
+      {
+        kind: 'tool',
+        id: `tl-${suffix}`,
+        structured: {
+          kind: 'bot_change',
+          botId: `bot-tool-${suffix}`,
+          proposer: { botId: `bot-prop-${suffix}` },
+          outcome: { kind: 'done', botId: `bot-out-${suffix}` },
+          worktree: { path: `/wt/tool-${suffix}` },
+        },
+      },
+      { kind: 'artifact', id: `ar-${suffix}`, artifactId: `art-fast-${suffix}` },
+      {
+        kind: 'custom_unknown',
+        id: `cu-${suffix}`,
+        projectPath: `/custom/${suffix}`,
+        handoff: { botId: `bot-custom-${suffix}`, name: 'Custom' },
+      },
+    ]
+
+    try {
+      for (const method of ['sessions.open', 'sessions.snapshot'] as const) {
+        const tag = method === 'sessions.open' ? 'open' : 'snap'
+        const res = fromHost(HOST_A, method, {
+          session: {
+            id: `sess-${tag}`,
+            agentId: 'claude-code',
+            projectPath: `/proj/${tag}`,
+            worktree: { path: `/wt/${tag}` },
+            agentWorktree: { cwd: `/awt/${tag}` },
+            queue: [
+              {
+                id: 'q1',
+                content: [],
+                from: { handoff: { botId: `bot-q-${tag}`, name: 'Queued' } },
+              },
+            ],
+          },
+          entries: makeEntries(tag),
+          seq: 1,
+        }) as {
+          session: {
+            projectPath: string
+            worktree: { path: string }
+            agentWorktree: { cwd: string }
+            queue: Array<{ from: { handoff: { botId: string } } }>
+          }
+          entries: Array<Record<string, unknown>>
+        }
+
+        expect(sessionHost(`sess-${tag}`)).toBe(HOST_A)
+        expect(res.session.projectPath).toBe(onHost(HOST_A, `/proj/${tag}`))
+        expect(res.session.worktree.path).toBe(onHost(HOST_A, `/wt/${tag}`))
+        expect(res.session.agentWorktree.cwd).toBe(onHost(HOST_A, `/awt/${tag}`))
+        expect(res.session.queue[0]?.from.handoff.botId).toBe(botKey(HOST_A, `bot-q-${tag}`))
+
+        const userEntry = res.entries.find((e) => e.kind === 'user') as {
+          from: { handoff: { botId: string } }
+        }
+        expect(userEntry.from.handoff.botId).toBe(botKey(HOST_A, `bot-ho-${tag}`))
+
+        const toolEntry = res.entries.find((e) => e.kind === 'tool') as {
+          structured: {
+            botId: string
+            proposer: { botId: string }
+            outcome: { botId: string }
+            worktree: { path: string }
+          }
+        }
+        expect(toolEntry.structured.botId).toBe(botKey(HOST_A, `bot-tool-${tag}`))
+        expect(toolEntry.structured.proposer.botId).toBe(botKey(HOST_A, `bot-prop-${tag}`))
+        expect(toolEntry.structured.outcome.botId).toBe(botKey(HOST_A, `bot-out-${tag}`))
+        expect(toolEntry.structured.worktree.path).toBe(onHost(HOST_A, `/wt/tool-${tag}`))
+
+        expect(routeOf('artifacts.get', { id: `art-fast-${tag}` })).toBe(HOST_A)
+
+        const customEntry = res.entries.find((e) => e.kind === 'custom_unknown') as {
+          projectPath: string
+          handoff: { botId: string }
+        }
+        expect(customEntry.projectPath).toBe(onHost(HOST_A, `/custom/${tag}`))
+        expect(customEntry.handoff.botId).toBe(botKey(HOST_A, `bot-custom-${tag}`))
+      }
+
+      const page = fromHost(HOST_A, 'sessions.page', {
+        entries: makeEntries('page'),
+        older: null,
+      }) as { entries: Array<Record<string, unknown>> }
+      const pageUser = page.entries.find((e) => e.kind === 'user') as {
+        from: { handoff: { botId: string } }
+      }
+      expect(pageUser.from.handoff.botId).toBe(botKey(HOST_A, 'bot-ho-page'))
+      expect(routeOf('artifacts.get', { id: 'art-fast-page' })).toBe(HOST_A)
+      const pageTool = page.entries.find((e) => e.kind === 'tool') as {
+        structured: { worktree: { path: string } }
+      }
+      expect(pageTool.structured.worktree.path).toBe(onHost(HOST_A, '/wt/tool-page'))
+    } finally {
+      forgetHostSessions(HOST_A)
+    }
+  })
+
+  it('qualifies session.patches entry.add and session.summary fast paths in fromHostEvent', () => {
+    try {
+      const patched = fromHostEvent(HOST_A, {
+        type: 'session.patches',
+        batch: {
+          sessionId: 'sess-patch-1',
+          seq: 2,
+          patches: [
+            { op: 'entry.appendText', id: 'a1', text: 'chunk' } as never,
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'user',
+                id: 'u-patch',
+                content: [{ type: 'text', text: 'ping' }],
+                from: { handoff: { botId: 'bot-patch-ho', name: 'Peer' } },
+              } as never,
+            },
+            {
+              op: 'entry.add',
+              entry: { kind: 'artifact', id: 'ar-patch', artifactId: 'art-patch-1' } as never,
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 'tl-patch',
+                structured: { worktree: { path: '/wt/patch-tool' } },
+              } as never,
+            },
+            {
+              op: 'session.update',
+              changes: {
+                worktree: { path: '/wt/patch-session' },
+                agentWorktree: { cwd: '/awt/patch-session' },
+              } as never,
+            },
+          ],
+        },
+      })
+
+      expect(sessionHost('sess-patch-1')).toBe(HOST_A)
+      expect(routeOf('artifacts.get', { id: 'art-patch-1' })).toBe(HOST_A)
+      if (patched.type !== 'session.patches') throw new Error('Expected session.patches')
+      const addedUser = patched.batch.patches[1] as unknown as {
+        entry: { from: { handoff: { botId: string } } }
+      }
+      expect(addedUser.entry.from.handoff.botId).toBe(botKey(HOST_A, 'bot-patch-ho'))
+      const addedTool = patched.batch.patches[3] as unknown as {
+        entry: { structured: { worktree: { path: string } } }
+      }
+      expect(addedTool.entry.structured.worktree.path).toBe(onHost(HOST_A, '/wt/patch-tool'))
+      const sessionUpdate = patched.batch.patches[4] as unknown as {
+        changes: { worktree: { path: string }; agentWorktree: { cwd: string } }
+      }
+      expect(sessionUpdate.changes.worktree.path).toBe(onHost(HOST_A, '/wt/patch-session'))
+      expect(sessionUpdate.changes.agentWorktree.cwd).toBe(onHost(HOST_A, '/awt/patch-session'))
+
+      const summaryEvt = fromHostEvent(HOST_A, {
+        type: 'session.summary',
+        summary: {
+          id: 'sess-sum-fast',
+          agentId: 'codex',
+          projectPath: '/repo/sum',
+          projectOwner: '/repo/sum-owner',
+          folders: ['/repo/sum'],
+          worktree: { path: '/wt/sum' },
+          agentWorktree: { path: '/awt/sum', branch: null },
+          origin: 'bot_main',
+          bot: { botId: 'bot-sum-1', role: 'main', homeHostId: null },
+        } as never,
+      })
+      expect(sessionHost('sess-sum-fast')).toBe(HOST_A)
+      if (summaryEvt.type !== 'session.summary') throw new Error('Expected session.summary')
+      expect(summaryEvt.summary.projectPath).toBe(onHost(HOST_A, '/repo/sum'))
+      expect(summaryEvt.summary.projectOwner).toBe(onHost(HOST_A, '/repo/sum-owner'))
+      expect(summaryEvt.summary.folders).toEqual([onHost(HOST_A, '/repo/sum')])
+      expect(summaryEvt.summary.worktree?.path).toBe(onHost(HOST_A, '/wt/sum'))
+      expect(summaryEvt.summary.agentWorktree?.path).toBe(onHost(HOST_A, '/awt/sum'))
+      expect(summaryEvt.summary.bot?.botId).toBe(botKey(HOST_A, 'bot-sum-1'))
+    } finally {
+      forgetHostSessions(HOST_A)
+    }
   })
 })

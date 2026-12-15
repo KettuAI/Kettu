@@ -1,5 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { GENUI_LIMITS, GENUI_SANDBOX_CSP, validateGenUiState, type GenUiState } from '@shared/genui'
+import {
+  buildGenUiSandboxedSrcDoc,
+  GENUI_LIMITS,
+  validateGenUiState,
+  type GenUiHostTheme,
+  type GenUiState,
+} from '@shared/genui'
 
 const THEME_TOKEN_NAMES = [
   '--bg-app',
@@ -46,7 +52,7 @@ function isDesktopClient(): boolean {
   return window.kettu?.client === 'desktop'
 }
 
-function readHostTheme(): { mode: 'light' | 'dark'; vars: Record<string, string> } {
+function readHostTheme(): GenUiHostTheme {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return { mode: 'light', vars: {} }
   }
@@ -64,154 +70,6 @@ function readHostTheme(): { mode: 'light' | 'dark'; vars: Record<string, string>
     if (val) vars[name] = val
   }
   return { mode, vars }
-}
-
-function buildBridgeScript(
-  token: string,
-  initialState: GenUiState,
-  initialReadOnly: boolean,
-  theme: { mode: 'light' | 'dark'; vars: Record<string, string> },
-): string {
-  const safeToken = JSON.stringify(token)
-  const safeState = JSON.stringify(initialState).replaceAll('<', '\\u003c')
-  const safeTheme = JSON.stringify(theme).replaceAll('<', '\\u003c')
-  return `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}" />
-<style data-kettu-genui-base>
-  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif; }
-  html, body { margin: 0; padding: 0; background: transparent; color: var(--text-primary, inherit); font-size: 13px; line-height: 1.5; }
-  *, *::before, *::after { box-sizing: border-box; }
-</style>
-<script>
-(function () {
-  var TOKEN = ${safeToken};
-  var state = ${safeState};
-  var readOnly = ${initialReadOnly ? 'true' : 'false'};
-  var currentTheme = ${safeTheme};
-  var stateListeners = [];
-  var themeListeners = [];
-
-  function applyTheme(t) {
-    if (!t || typeof t !== 'object') return;
-    currentTheme = t;
-    document.documentElement.setAttribute('data-theme', t.mode === 'dark' ? 'dark' : 'light');
-    document.documentElement.style.colorScheme = t.mode === 'dark' ? 'dark' : 'light';
-    if (t.vars && typeof t.vars === 'object') {
-      var keys = Object.keys(t.vars);
-      for (var i = 0; i < keys.length; i++) {
-        document.documentElement.style.setProperty(keys[i], String(t.vars[keys[i]]));
-      }
-    }
-    api.theme = t.mode === 'dark' ? 'dark' : 'light';
-  }
-
-  function post(type, extra) {
-    try {
-      window.parent.postMessage(Object.assign({ channel: 'kettu-genui', token: TOKEN, type: type }, extra || {}), '*');
-    } catch (_) {}
-  }
-
-  var api = {
-    theme: currentTheme.mode === 'dark' ? 'dark' : 'light',
-    readOnly: readOnly,
-    state: Object.assign({}, state),
-    getState: function () { return Object.assign({}, state); },
-    setState: function (patch) {
-      if (readOnly || !patch || typeof patch !== 'object' || Array.isArray(patch)) return;
-      state = Object.assign({}, state, patch);
-      api.state = Object.assign({}, state);
-      post('saveState', { state: state });
-    },
-    submit: function (action, opts) {
-      if (readOnly) return;
-      var o = opts && typeof opts === 'object' ? opts : {};
-      var nextState = o.state && typeof o.state === 'object' ? Object.assign({}, state, o.state) : state;
-      state = nextState;
-      api.state = Object.assign({}, state);
-      post('submit', {
-        action: typeof action === 'string' && action.trim() ? action.trim() : 'submit',
-        label: typeof o.label === 'string' ? o.label : undefined,
-        summary: typeof o.summary === 'string' ? o.summary : undefined,
-        state: nextState,
-        payload: o.payload && typeof o.payload === 'object' ? o.payload : undefined,
-      });
-    },
-    dismiss: function () {
-      if (readOnly) return;
-      post('dismiss');
-    },
-    resize: function (height) {
-      if (typeof height === 'number' && isFinite(height)) post('resize', { height: height });
-    },
-    onStateChange: function (fn) {
-      if (typeof fn !== 'function') return function () {};
-      stateListeners.push(fn);
-      return function () { stateListeners = stateListeners.filter(function (f) { return f !== fn; }); };
-    },
-    onThemeChange: function (fn) {
-      if (typeof fn !== 'function') return function () {};
-      themeListeners.push(fn);
-      return function () { themeListeners = themeListeners.filter(function (f) { return f !== fn; }); };
-    },
-  };
-
-  window.kettuGenUi = api;
-  applyTheme(currentTheme);
-
-  window.addEventListener('message', function (ev) {
-    var msg = ev.data;
-    if (!msg || msg.channel !== 'kettu-genui-host' || msg.token !== TOKEN) return;
-    if (msg.type === 'theme' && msg.theme) {
-      applyTheme(msg.theme);
-      for (var i = 0; i < themeListeners.length; i++) {
-        try { themeListeners[i](api.theme, msg.theme.vars || {}); } catch (_) {}
-      }
-    } else if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
-      state = Object.assign({}, msg.state);
-      api.state = Object.assign({}, state);
-      if (typeof msg.readOnly === 'boolean') {
-        readOnly = msg.readOnly;
-        api.readOnly = readOnly;
-      }
-      for (var j = 0; j < stateListeners.length; j++) {
-        try { stateListeners[j](api.getState(), readOnly); } catch (_) {}
-      }
-    }
-  });
-
-  function reportHeight() {
-    var body = document.body;
-    if (!body) return;
-    var h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight));
-    if (h > 0) post('resize', { height: h });
-  }
-
-  window.addEventListener('DOMContentLoaded', function () {
-    reportHeight();
-    if (typeof ResizeObserver !== 'undefined' && document.body) {
-      new ResizeObserver(reportHeight).observe(document.body);
-    }
-  });
-  window.addEventListener('load', reportHeight);
-})();
-</script>`
-}
-
-/** Assembles the strictly sandboxed `srcDoc` for a Tier-2 GenUI HTML micro-app. */
-function buildGenUiSandboxedSrcDoc(
-  html: string,
-  token: string,
-  initialState: GenUiState,
-  readOnly: boolean,
-  theme: { mode: 'light' | 'dark'; vars: Record<string, string> },
-): string {
-  const bridge = buildBridgeScript(token, initialState, readOnly, theme)
-  if (/<head[\s>]/i.test(html)) {
-    return html.replace(/<head([^>]*)>/i, `<head$1>${bridge}`)
-  }
-  if (/<html[\s>]/i.test(html)) {
-    return html.replace(/<html([^>]*)>/i, `<html$1><head>${bridge}</head>`)
-  }
-  return `<!doctype html><html><head>${bridge}</head><body>${html}</body></html>`
 }
 
 export interface GenUiHtmlFrameProps {
