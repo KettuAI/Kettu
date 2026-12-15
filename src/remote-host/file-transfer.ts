@@ -247,7 +247,12 @@ export class HostFileTransferService {
       while (remaining > 0 && !cancelled && !stream.closed) {
         const toRead = Math.min(CHUNK_BYTES, remaining)
         const { bytesRead } = await handle.read(buf, 0, toRead, pos)
-        if (bytesRead === 0) break
+        if (cancelled || stream.closed) break
+        if (bytesRead === 0) {
+          throw new Error(
+            `File ended early while reading (sent ${length - remaining} of ${length} bytes)`,
+          )
+        }
         const chunk = new Uint8Array(bytesRead)
         chunk.set(buf.subarray(0, bytesRead))
         await stream.write(chunk)
@@ -255,6 +260,11 @@ export class HostFileTransferService {
         remaining -= bytesRead
       }
       if (!cancelled && !stream.closed) {
+        if (remaining !== 0) {
+          throw new Error(
+            `File ended early while reading (sent ${length - remaining} of ${length} bytes)`,
+          )
+        }
         await stream.end()
       }
     } catch (error) {
@@ -581,13 +591,32 @@ async function openTransferStream(
   })
 }
 
+function parsePullFileAck(rawHeader: unknown): PullFileAck {
+  if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+    throw new Error(
+      isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
+        ? rawHeader.message
+        : 'Remote file pull rejected',
+    )
+  }
+  if (
+    typeof rawHeader.length !== 'number' ||
+    !Number.isSafeInteger(rawHeader.length) ||
+    rawHeader.length < 0
+  ) {
+    throw new Error('Remote file pull ACK missing valid length')
+  }
+  return rawHeader as unknown as PullFileAck
+}
+
 /** Reads the first NDJSON control line from a MuxStream and preserves any trailing binary bytes. */
-async function readFirstFrameAndRemainder(
+async function readFirstFrameAndRemainder<T>(
   stream: MuxStream,
+  parseHeader: (raw: unknown) => T,
   onBodyChunk: (chunk: Uint8Array) => Promise<void>,
   onDone: () => void,
   onAbort: (err: Error) => void,
-): Promise<unknown> {
+): Promise<T> {
   return new Promise((resolve, reject) => {
     let headerSettled = false
     let failed = false
@@ -624,14 +653,16 @@ async function readFirstFrameAndRemainder(
             }
             const line = textDecoder.decode(merged.subarray(0, nl))
             const rest = merged.subarray(nl + 1)
+            let parsed: T
             try {
-              const parsed = JSON.parse(line) as unknown
-              headerSettled = true
-              resolve(parsed)
+              const raw = JSON.parse(line) as unknown
+              parsed = parseHeader(raw)
             } catch (err) {
               fail(err instanceof Error ? err : new Error('Malformed control frame'))
               return
             }
+            headerSettled = true
+            resolve(parsed)
             if (rest.length > 0) {
               await onBodyChunk(rest)
             }
@@ -659,7 +690,19 @@ async function readFirstFrameAndRemainder(
 
     stream.onClose((error) => {
       if (error || !stream.remoteEnded) {
-        fail(new PortRequestError(error ?? { code: 'unavailable', message: 'Transfer cancelled' }))
+        if (failed) return
+        failed = true
+        const err = new PortRequestError(
+          error ?? { code: 'unavailable', message: 'Transfer cancelled' },
+        )
+        void chain.then(() => {
+          if (!headerSettled) {
+            headerSettled = true
+            reject(err)
+          } else {
+            onAbort(err)
+          }
+        })
       }
     })
   })
@@ -707,7 +750,7 @@ export async function pullRemoteFileToPath(
 
     const hasher = createHash('sha256')
     let bytesWritten = 0
-    let totalBytes: number | null = null
+    let expectedLength: number | null = null
     let doneResolve!: () => void
     let doneReject!: (err: Error) => void
     const finished = new Promise<void>((res, rej) => {
@@ -716,30 +759,34 @@ export async function pullRemoteFileToPath(
     })
     finished.catch(() => {})
 
-    const rawHeader = await readFirstFrameAndRemainder(
+    const ack = await readFirstFrameAndRemainder(
       stream,
+      (rawHeader) => {
+        const parsed = parsePullFileAck(rawHeader)
+        expectedLength = parsed.length
+        return parsed
+      },
       async (chunk) => {
         throwIfAborted(signal)
+        if (expectedLength !== null && bytesWritten + chunk.byteLength > expectedLength) {
+          throw new Error(`Remote file download exceeded declared length (${expectedLength} bytes)`)
+        }
         await handle!.write(chunk)
         hasher.update(chunk)
         bytesWritten += chunk.byteLength
-        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes })
+        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: expectedLength })
       },
       () => doneResolve(),
       (err) => doneReject(err),
     )
-    if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
-      throw new Error(
-        isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
-          ? rawHeader.message
-          : 'Remote file pull rejected',
-      )
-    }
-    const ack = rawHeader as unknown as PullFileAck
-    totalBytes = ack.length
-    options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes })
+    options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: ack.length })
     await finished
     throwIfAborted(signal)
+    if (bytesWritten !== ack.length) {
+      throw new Error(
+        `Incomplete remote file download: received ${bytesWritten} of ${ack.length} bytes`,
+      )
+    }
     // Half-close local sending direction so both endpoints release the logical stream slot.
     await stream.end()
     throwIfAborted(signal)
@@ -813,8 +860,18 @@ export async function pullRemoteArchiveToPath(
     })
     finished.catch(() => {})
 
-    const rawHeader = await readFirstFrameAndRemainder(
+    const ack = await readFirstFrameAndRemainder(
       stream,
+      (rawHeader) => {
+        if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+          throw new Error(
+            isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
+              ? rawHeader.message
+              : 'Remote archive pull rejected',
+          )
+        }
+        return rawHeader as unknown as PullArchiveAck
+      },
       async (chunk) => {
         throwIfAborted(signal)
         await handle!.write(chunk)
@@ -824,14 +881,6 @@ export async function pullRemoteArchiveToPath(
       () => doneResolve(),
       (err) => doneReject(err),
     )
-    if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
-      throw new Error(
-        isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
-          ? rawHeader.message
-          : 'Remote archive pull rejected',
-      )
-    }
-    const ack = rawHeader as unknown as PullArchiveAck
     await finished
     throwIfAborted(signal)
     // Half-close local sending direction so both endpoints release the logical stream slot.
