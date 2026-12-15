@@ -33,6 +33,8 @@ export function WindowLight({ state }: { state: ComputerOverlayState }) {
             act={act?.seq ?? 0}
             at={at}
             radius={frame.inside ? 0 : RADIUS}
+            paused={false}
+            wide={!frame.inside}
           />
         )}
       </AnimatePresence>
