@@ -1773,6 +1773,7 @@ export class AgentHost {
       update: (botId, changes) => this.bots.update(botId, changes),
       checkCreate: (draft) => this.bots.checkCreate(draft),
       checkUpdate: (botId, changes) => this.bots.checkUpdate(botId, changes),
+      resolveAgentSwitch: (current, changes) => this.bots.resolveAgentSwitch(current, changes),
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       inspectRegisterProject: (params) => this.bots.inspectRegisterProject(params),
@@ -3745,6 +3746,9 @@ export class AgentHost {
       refreshAgentLimits: (agentId) =>
         this.agents.refreshLimits(agentId, { skipCooldown: true, probePlan: false }),
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
+      hasProviderBinding: (agentId, providerId) =>
+        this.agentProviders?.getConfig(agentId).bindings.some((b) => b.providerId === providerId) ??
+        true,
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
