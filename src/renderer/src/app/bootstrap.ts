@@ -193,6 +193,7 @@ import {
   loadToday,
   loadUsageStatus,
   receiveUsageStatus,
+  refreshOpenCodeLimits,
   usageChanged,
 } from '@renderer/stores/usage'
 import {
@@ -1030,10 +1031,14 @@ export function bootstrap(): Promise<unknown> {
       ? (listener) => onDesktopWindowFocus.call(window.kettu.app, listener)
       : undefined,
   )
+  window.addEventListener('online', () => {
+    refreshOpenCodeLimits({ force: true, onlyWhenNeedsRecovery: true, includeRemote: true })
+  })
   window.addEventListener('focus', () => {
     showFront()
     refreshShownProject()
     refreshWatchedFiles()
+    refreshOpenCodeLimits({ force: false, onlyWhenNeedsRecovery: false, includeRemote: false })
   })
   // 窗口短时隐藏时延迟 15s 再向宿主发送空引用列表，避免快速切窗造成 <1 items>/<0 items> 震荡。
   let hideReferencesTimer: ReturnType<typeof setTimeout> | null = null

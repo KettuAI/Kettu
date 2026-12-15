@@ -92,7 +92,7 @@ import { cn } from '@renderer/lib/utils'
 import {
   agentName,
   agentsOn,
-  isInstalled,
+  isRunnableHarness,
   usableAgents,
   useAgentsStore,
 } from '@renderer/stores/agents'
@@ -296,7 +296,9 @@ export function SessionMenuItems({
   const agents = useAgentsStore(
     useShallow((s) => {
       const { order, byId } = agentsOn(s, hostId)
-      return usableAgents(order, byId).filter((a) => isInstalled(a) && !a.hidden && !a.disabled)
+      return usableAgents(order, byId).filter(
+        (a) => isRunnableHarness(a) && !a.hidden && !a.disabled,
+      )
     }),
   )
   const canFork = useAgentsStore(

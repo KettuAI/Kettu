@@ -47,6 +47,7 @@ function createFakeConnection(steering: boolean) {
   const steers: { acpSessionId: string; text: string; interSession: boolean | undefined }[] = []
   const cancels: string[] = []
   let steerOutcome: 'injected' | 'promptRequired' = 'injected'
+  let steerError: Error | null = null
 
   const connection = {
     register(acpSessionId: string, target: SessionTarget) {
@@ -107,6 +108,7 @@ function createFakeConnection(steering: boolean) {
         text: blocksText(blocks),
         interSession: options?.interSession,
       })
+      if (steerError) throw steerError
       return steerOutcome
     },
     async cancel(acpSessionId: string) {
@@ -127,6 +129,9 @@ function createFakeConnection(steering: boolean) {
     cancels,
     setSteerOutcome(outcome: 'injected' | 'promptRequired') {
       steerOutcome = outcome
+    },
+    setSteerError(error: Error | null) {
+      steerError = error
     },
     capabilities: { steering, listSessions: false, loadSession: false, resumeSession: true },
   }
@@ -194,6 +199,7 @@ function setup(
   ) as unknown as SessionEvents
 
   const file = sessionsFile(dir, () => {})
+  const diagnostics = new Diagnostics()
   const sessions = new SessionManager({
     platform: 'darwin',
     agents,
@@ -208,7 +214,7 @@ function setup(
     portOpen: () => false,
     threads: null,
     reportsDir: path.join(dir, 'reports'),
-    diagnostics: new Diagnostics(),
+    diagnostics,
     git: () => null,
     events,
     settings: () =>
@@ -218,7 +224,7 @@ function setup(
       }) as never,
   })
   managers.push(sessions)
-  return { sessions, fake, startedSessions, patchBatches, file }
+  return { sessions, fake, startedSessions, patchBatches, file, diagnostics }
 }
 
 const isReport = (entry: ThreadEntry) => entry.kind === 'user' && entry.from?.ended !== undefined
@@ -1071,6 +1077,58 @@ describe('user prompt priority over queued Bot subtask completion reports (#5475
     expect(fake.prompts[2]!.text).toContain('Subtask A done')
     expect(fake.prompts[2]!.text).toContain('Subtask B done')
     expect(sessions.pendingInterSessionOf(caller.id)).toEqual([])
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('falls back to cancel with a warning when sendFromTool(now=true) hits promptRequired or a steer error on a running steering turn (#6061)', async () => {
+    const { sessions, fake, diagnostics } = setup(true)
+    await sessions.load()
+    const warnSpy = vi.spyOn(diagnostics, 'log')
+
+    const caller = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const childId = await sessions.startFromTool(caller.id, {
+      prompt: 'Long tool loop',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+
+    // 1. Steering returns promptRequired while the turn is still running -> falls back to cancel.
+    fake.setSteerOutcome('promptRequired')
+    const first = await sessions.sendFromTool(
+      childId,
+      'Stop loop and wrap up',
+      { sessionId: caller.id, title: 'Caller', report: false },
+      true,
+    )
+    expect(first).toEqual({ delivered: 'interrupted' })
+    expect(fake.steers).toHaveLength(1)
+    expect(fake.cancels).toHaveLength(1)
+    expect(warnSpy).toHaveBeenCalledWith(
+      'warn',
+      expect.stringContaining('promptRequired while turn is still running'),
+    )
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.text).toBe('Stop loop and wrap up')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
+
+    // 2. Steering throws on the next running turn -> logs warning and falls back to cancel.
+    warnSpy.mockClear()
+    fake.setSteerOutcome('injected')
+    fake.setSteerError(new Error('steering RPC rejected'))
+    const second = await sessions.sendFromTool(
+      childId,
+      'Abort immediately',
+      { sessionId: caller.id, title: 'Caller', report: false },
+      true,
+    )
+    expect(second).toEqual({ delivered: 'interrupted' })
+    expect(fake.steers).toHaveLength(2)
+    expect(fake.cancels).toHaveLength(2)
+    expect(warnSpy).toHaveBeenCalledWith('warn', expect.stringContaining('steering RPC rejected'))
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.prompts[2]!.text).toBe('Abort immediately')
+    expect(sessions.pendingInterSessionOf(childId)).toEqual([])
     fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
   })
 })

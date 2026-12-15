@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
-import type { TerminalInfo } from '@shared/terminal-host'
+import { TERMINAL_FLOW, type TerminalInfo } from '@shared/terminal-host'
 import { ProjectRegistry } from './projects'
 import type { TtyModes } from './password'
 import { type PtyProcess, TerminalManager } from './terminals'
@@ -2023,5 +2023,135 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     ptys[0]!.emit('\x1b[6n')
     await vi.advanceTimersByTimeAsync(20)
     expect(ptys[0]!.written).toEqual(['\x1b[3;5R'])
+  })
+
+  it('does not attach a port closed during async create or stall flow control (#5998)', async () => {
+    let delayProjectMatch = false
+    let enteredProjectMatch!: () => void
+    let resumeProjectMatch!: () => void
+    const enteredProjectMatchPromise = new Promise<void>((resolve) => {
+      enteredProjectMatch = resolve
+    })
+    const resumeProjectMatchPromise = new Promise<void>((resolve) => {
+      resumeProjectMatch = resolve
+    })
+
+    const projectPath = '/work/app'
+    const projects = new ProjectRegistry('linux', async (target) => {
+      if (delayProjectMatch) {
+        enteredProjectMatch()
+        await resumeProjectMatchPromise
+      }
+      return target
+    })
+    projects.set([projectPath])
+    await projects.match(projectPath)
+
+    const ptys: FakePty[] = []
+    const dataEvents: Array<{ id: string; ports: string[] }> = []
+    const openPorts = new Set<string>(['closed-window', 'closed-during-pty', 'reconnected-window'])
+    let enteredLoadPty!: () => void
+    let resumeLoadPty!: () => void
+    const enteredLoadPtyPromise = new Promise<void>((resolve) => {
+      enteredLoadPty = resolve
+    })
+    const resumeLoadPtyPromise = new Promise<void>((resolve) => {
+      resumeLoadPty = resolve
+    })
+
+    const manager = new TerminalManager({
+      platform: 'linux',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/sh' },
+      projects,
+      findOnPath: async () => null,
+      now: () => 10_000,
+      isPortOpen: (port) => openPorts.has(port),
+      loadPty: async () => {
+        return () => {
+          const pty = new FakePty(4242 + ptys.length)
+          ptys.push(pty)
+          return pty
+        }
+      },
+      sink: {
+        data: (id, _data, ports) => dataEvents.push({ id, ports: [...ports] }),
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    // 1. Port closes while create() is awaiting project matching.
+    delayProjectMatch = true
+    const creating = manager.create('closed-window', { projectPath, cols: 80, rows: 24 })
+    await enteredProjectMatchPromise
+    openPorts.delete('closed-window')
+    manager.detach('closed-window')
+    delayProjectMatch = false
+    resumeProjectMatch()
+    const terminal = await creating
+
+    manager.attach('reconnected-window', terminal.id)
+    const chars = TERMINAL_FLOW.highWatermark + 1
+    ptys[0]!.emit('x'.repeat(chars))
+    expect(ptys[0]!.pauseCalls).toBe(1)
+    expect(ptys[0]!.resumeCalls).toBe(0)
+    expect(dataEvents.every((event) => !event.ports.includes('closed-window'))).toBe(true)
+
+    manager.ack('reconnected-window', terminal.id, chars)
+    expect(ptys[0]!.resumeCalls).toBe(1)
+
+    // 2. Port closes while create() is awaiting loadPty() inside spawn().
+    const manager2 = new TerminalManager({
+      platform: 'linux',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/sh' },
+      projects,
+      findOnPath: async () => null,
+      now: () => 10_000,
+      loadPty: async () => {
+        enteredLoadPty()
+        await resumeLoadPtyPromise
+        return () => {
+          const pty = new FakePty(5000)
+          ptys.push(pty)
+          return pty
+        }
+      },
+      sink: {
+        data: (id, _data, ports) => dataEvents.push({ id, ports: [...ports] }),
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+    const creatingDuringPty = manager2.create('closed-during-pty', {
+      projectPath,
+      cols: 80,
+      rows: 24,
+    })
+    await enteredLoadPtyPromise
+    manager2.detach('closed-during-pty')
+    resumeLoadPty()
+    const terminal2 = await creatingDuringPty
+
+    manager2.attach('reconnected-window', terminal2.id)
+    ptys[1]!.emit('y'.repeat(chars))
+    expect(ptys[1]!.pauseCalls).toBe(1)
+    expect(ptys[1]!.resumeCalls).toBe(0)
+    manager2.ack('reconnected-window', terminal2.id, chars)
+    expect(ptys[1]!.resumeCalls).toBe(1)
+
+    // 3. Attaching an already-closed port when isPortOpen reports false never subscribes it.
+    manager.attach('closed-window', terminal.id)
+    ptys[0]!.emit('z'.repeat(chars))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(ptys[0]!.pauseCalls).toBe(2)
+    manager.ack('reconnected-window', terminal.id, chars)
+    expect(ptys[0]!.resumeCalls).toBe(2)
+
+    manager.dispose()
+    manager2.dispose()
   })
 })

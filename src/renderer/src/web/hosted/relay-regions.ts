@@ -14,6 +14,7 @@ import type {
 import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
+  MAX_REGIONS,
   RELAY_TOKENS_FEATURE,
   REGIONS_FEATURE,
   REPORTS_FEATURE,
@@ -55,6 +56,8 @@ const FEATURES_MS = 10 * 60_000
 const TICK_MS = 60 * 60_000
 const TIMEOUT_MS = 15_000
 const STATS = 'relay-stats'
+/** Maximum cold-start community domain regions included when ranked host regions are empty. */
+const COLD_START_COMMUNITY_REGIONS = 3
 /** localStorage key persisting the hosted web client's preferred relay node. */
 export const RELAY_PREFERENCE_STORAGE_KEY = 'kettu.relayPreference'
 
@@ -335,40 +338,124 @@ export class HostedRelay {
 
   /** A host's regions to try, honoring manual preference, host priority policy, and stability score. */
   endpoints(hostId: string, named: string[]): RelayEndpoint[] {
-    const ranked = this.relayOnly ? (this.devices.ranked(hostId) ?? []) : []
-    const official = [
-      ...ranked.map(({ url, id, group, rtt, penaltyMs }, order) => {
-        const penalty = penaltyMs ?? this.devices.regionPenalty(url)
+    const activeGroups = this.hostGroups.get(hostId)
+    const cloudPermitted = activeGroups === undefined || activeGroups.length > 0
+    const groupPermitted = (url: string, id?: string, group?: RelayGroup): boolean => {
+      if (!activeGroups) return true
+      if (activeGroups.length === 0) return false
+      if (url === this.main || id === 'main') return activeGroups.includes('community')
+      const listed = group === undefined ? this.source.regionByUrl(url) : null
+      const resolvedGroup =
+        group !== undefined || id !== undefined
+          ? regionGroupOf({ id: id ?? listed?.id ?? '', group: group ?? listed?.group })
+          : listed
+            ? regionGroupOf(listed)
+            : 'community'
+      return activeGroups.includes(resolvedGroup === 'official' ? 'official' : 'community')
+    }
+    const ranked =
+      this.relayOnly && cloudPermitted
+        ? (this.devices.ranked(hostId) ?? []).filter((region) =>
+            groupPermitted(region.url, region.id, region.group),
+          )
+        : []
+    const official: {
+      endpoint: RelayEndpoint
+      slot: RelayGroup
+      tier: number
+      score: number | null
+      unknownPenalty: number
+      order: number
+    }[] = ranked.map(({ url, id, group, rtt, penaltyMs }, order) => {
+      const penalty = penaltyMs ?? this.devices.regionPenalty(url)
+      const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
+      const slotGroup: RelayGroup =
+        regionGroupOf({ id, group }) === 'official' ? 'official' : 'community'
+      return {
+        endpoint: { url } as RelayEndpoint,
+        slot: slotGroup,
+        tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
+        score: rtt !== null ? effectiveRtt(rtt) + penalty + failPenalty : null,
+        unknownPenalty: penalty + failPenalty,
+        order,
+      }
+    })
+    if (this.relayOnly && ranked.length === 0 && cloudPermitted && this.source.list) {
+      let officialCount = 0
+      let communityCount = 0
+      const candidates = this.source.list.regions
+        .filter(
+          (region) =>
+            region.state === 'active' &&
+            !region.pin &&
+            region.url !== this.main &&
+            trustedRelay(region.url, this.main) &&
+            groupPermitted(region.url, region.id, region.group),
+        )
+        .map((region, idx) => {
+          const rtt = this.times.rtt(region)
+          const failPenalty = failurePenalty(this.devices.recentFailureCount(region.url))
+          const slotGroup: RelayGroup =
+            regionGroupOf(region) === 'official' ? 'official' : 'community'
+          return {
+            region,
+            slot: slotGroup,
+            tier: this.devices.isDrained(region.url)
+              ? 2
+              : this.devices.isCoolingDown(region.url)
+                ? 1
+                : 0,
+            score: rtt !== null ? effectiveRtt(rtt) + region.penaltyMs + failPenalty : null,
+            unknownPenalty: region.penaltyMs + failPenalty,
+            order: idx,
+          }
+        })
+      candidates.sort((a, b) => {
+        if (a.tier !== b.tier) return a.tier - b.tier
+        if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
+        if (a.score === null && b.score !== null) return 1
+        if (a.score !== null && b.score === null) return -1
+        if (a.unknownPenalty !== b.unknownPenalty) return a.unknownPenalty - b.unknownPenalty
+        return a.order - b.order
+      })
+      for (const candidate of candidates) {
+        if (official.some((entry) => entry.endpoint.url === candidate.region.url)) continue
+        if (candidate.slot === 'official') {
+          if (officialCount >= MAX_REGIONS) continue
+          officialCount++
+        } else {
+          if (communityCount >= COLD_START_COMMUNITY_REGIONS) continue
+          communityCount++
+        }
+        official.push({
+          endpoint: { url: candidate.region.url },
+          slot: candidate.slot,
+          tier: candidate.tier,
+          score: candidate.score,
+          unknownPenalty: candidate.unknownPenalty,
+          order: official.length,
+        })
+      }
+    }
+    if (cloudPermitted) {
+      for (const url of this.allowed(named)) {
+        if (!groupPermitted(url)) continue
+        if (official.some((entry) => entry.endpoint.url === url)) continue
+        const penalty = this.devices.regionPenalty(url)
         const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
+        const listed = this.source.regionByUrl(url)
         const slotGroup: RelayGroup =
-          regionGroupOf({ id, group }) === 'official' ? 'official' : 'community'
-        return {
-          endpoint: { url } as RelayEndpoint,
+          listed && regionGroupOf(listed) === 'official' ? 'official' : 'community'
+        official.push({
+          endpoint: { url },
           slot: slotGroup,
           tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
-          score: rtt !== null ? effectiveRtt(rtt) + penalty + failPenalty : null,
+          score: null,
           unknownPenalty: penalty + failPenalty,
-          order,
-        }
-      }),
-      ...this.allowed(named)
-        .filter((url) => !ranked.some((region) => region.url === url))
-        .map((url, idx) => {
-          const penalty = this.devices.regionPenalty(url)
-          const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
-          const listed = this.source.regionByUrl(url)
-          const slotGroup: RelayGroup =
-            listed && regionGroupOf(listed) === 'official' ? 'official' : 'community'
-          return {
-            endpoint: { url } as RelayEndpoint,
-            slot: slotGroup,
-            tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
-            score: null as number | null,
-            unknownPenalty: penalty + failPenalty,
-            order: ranked.length + idx,
-          }
-        }),
-    ]
+          order: official.length,
+        })
+      }
+    }
     const compare = (
       a: { tier: number; score: number | null; unknownPenalty: number; order: number },
       b: { tier: number; score: number | null; unknownPenalty: number; order: number },

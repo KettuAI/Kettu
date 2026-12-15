@@ -354,13 +354,50 @@ export type UploadSource = { bytes: ArrayBuffer } | { path: string }
 /** Makes a new entry at a path where nothing may be, and leaves nothing there when it fails. */
 type MakeAt = (at: string) => Promise<void>
 
+class KeyLock {
+  private readonly tails = new Map<string, Promise<void>>()
+
+  async run<T>(keys: readonly string[], fn: () => Promise<T>): Promise<T> {
+    const ordered = [...new Set(keys)].sort()
+    return this.acquire(ordered, 0, fn)
+  }
+
+  private async acquire<T>(
+    keys: readonly string[],
+    index: number,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (index >= keys.length) return fn()
+    const key = keys[index]!
+    const prev = this.tails.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const next = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.tails.set(key, next)
+    await prev
+    try {
+      return await this.acquire(keys, index + 1, fn)
+    } finally {
+      release()
+      if (this.tails.get(key) === next) this.tails.delete(key)
+    }
+  }
+}
+
 export class FilesService {
   private readonly limits: FilesLimits
   private readonly paths: path.PlatformPath
+  private readonly locks = new KeyLock()
 
   constructor(private readonly deps: FilesServiceDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits }
     this.paths = deps.platform === 'win32' ? path.win32 : path.posix
+  }
+
+  private lockKey(real: string): string {
+    const key = pathKey(real, this.deps.platform)
+    return this.deps.platform === 'darwin' ? key.toLowerCase() : key
   }
 
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
@@ -845,18 +882,29 @@ export class FilesService {
     if (bytes.length > limit) {
       throw invalidParams(t('files.textTooLarge', { bytes: limit }))
     }
-    const real = await this.resolveInside(root, relative)
-    const info = await this.fileStat(real, relative)
-    if (version !== null) {
-      const current = info.size > limit ? null : await this.readFile(real, info.size)
-      if (current === null || versionOf(current) !== version) {
-        throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
-      }
+    // Serialize version check and atomic commit per canonical file identity so concurrent saves
+    // against the same base version cannot both pass before either writes.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const real = await this.resolveInside(root, relative)
+      const key = this.lockKey(real)
+      const written = await this.locks.run([key], async () => {
+        const currentReal = await this.resolveInside(root, relative)
+        if (this.lockKey(currentReal) !== key) return null
+        const info = await this.fileStat(currentReal, relative)
+        if (version !== null) {
+          const current = info.size > limit ? null : await this.readFile(currentReal, info.size)
+          if (current === null || versionOf(current) !== version) {
+            throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+          }
+        }
+        // A rename would leave the other names of a hard-linked file with the old text.
+        if (info.nlink > 1) await this.writeInPlace(currentReal, bytes)
+        else await this.replace(currentReal, bytes, info.mode)
+        return { version: versionOf(bytes), size: bytes.length }
+      })
+      if (written !== null) return written
     }
-    // A rename would leave the other names of a hard-linked file with the old text.
-    if (info.nlink > 1) await this.writeInPlace(real, bytes)
-    else await this.replace(real, bytes, info.mode)
-    return { version: versionOf(bytes), size: bytes.length }
+    throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
   }
 
   /** A new empty file or folder at `relativePath`, with the folders above it made when missing. */
@@ -890,19 +938,22 @@ export class FilesService {
       throw invalidParams(t('files.moveIntoItself', { path: source }))
     }
     const destination = this.paths.join(parent, nameOf(target))
-    const there = await lstat(destination).catch((error: unknown) => {
-      if (isGone(error)) return null
-      throw error
+    await this.locks.run([this.lockKey(real), this.lockKey(destination)], async () => {
+      const currentInfo = await this.entryStat(real, source)
+      const there = await lstat(destination).catch((error: unknown) => {
+        if (isGone(error)) return null
+        throw error
+      })
+      // Only a change of case finds the entry itself there; another name of a hard link does not.
+      const itself =
+        there !== null &&
+        there.ino === currentInfo.ino &&
+        there.dev === currentInfo.dev &&
+        nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
+      if (there && !itself)
+        throw new HostError('conflict', t('files.alreadyExists', { path: target }))
+      await rename(real, destination)
     })
-    // Only a change of case finds the entry itself there; another name of a hard link does not.
-    const itself =
-      there !== null &&
-      there.ino === info.ino &&
-      there.dev === info.dev &&
-      nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
-    if (there && !itself)
-      throw new HostError('conflict', t('files.alreadyExists', { path: target }))
-    await rename(real, destination)
   }
 
   /**

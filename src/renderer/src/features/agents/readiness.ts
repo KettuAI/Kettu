@@ -35,6 +35,10 @@ export function readiness(status: AgentStatus): AgentReadiness {
     case 'failed':
       return { kind: 'failed', message: status.detail ?? i18n.t('agents:readiness.couldNotStart') }
     default:
+      if (status.uninstalled || awaitsPackage(status)) {
+        const problem = harnessProblem(status)!
+        return { kind: 'missing', message: problem.text, problem }
+      }
       return status.signIn === 'required' ? { kind: 'sign-in' } : { kind: 'ready' }
   }
 }

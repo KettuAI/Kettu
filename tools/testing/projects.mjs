@@ -77,6 +77,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/update-provider.test.ts',
   'src/remote-host/client-relay-preference.test.ts',
   'src/remote-host/relay-regions-rules.test.ts',
+  'src/remote-host/start.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',

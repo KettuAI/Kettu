@@ -15,7 +15,6 @@ import type { Platform } from '@shared/platform'
 import type { HostSettings } from '@shared/settings'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/thread'
 import { listInstalled, type InstalledAdapter } from './adapter-install'
-import { AGORAGENTIC } from './agents/agoragentic'
 import { AMP } from './agents/amp'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { AUGGIE } from './agents/auggie'
@@ -300,7 +299,6 @@ export function protocolOf(def: AgentDefinition): AgentProtocol {
 
 // Re-exported so a definition is still read from the catalog that lists it.
 export {
-  AGORAGENTIC,
   AMP,
   ANTIGRAVITY,
   AUGGIE,
@@ -370,7 +368,6 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     QODER,
     QODER_CN,
     SIGIT,
-    AGORAGENTIC,
     AUTOHAND,
     ANTIGRAVITY,
     GEMINI,

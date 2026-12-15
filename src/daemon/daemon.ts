@@ -1058,7 +1058,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     relayKey: relayKey?.privateKey ?? null,
     accessKey: primaryAccessKey,
     accessKeys: () => accessKeys,
-    relayGroups: () => account?.relayGroups() ?? [],
+    relayGroups: () => account?.knownRelayGroups() ?? undefined,
     newRelayKey: async () => (await newRelayHostKey(options.dataPath)).privateKey,
     relayUrl,
     pushUrl,

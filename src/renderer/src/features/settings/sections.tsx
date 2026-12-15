@@ -91,7 +91,7 @@ import { formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { agentName, isInstalled, menuAgents, usableAgents } from '@renderer/stores/agents'
+import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openSettingsRow } from '@renderer/stores/view'
 import { advancedProxyBrowserLinkage } from '@renderer/stores/browser-proxy-state'
@@ -191,7 +191,7 @@ export function DefaultAgent() {
   const options = [
     { value: 'ask', label: t('general.defaultAgent.askEachTime') },
     ...agents.map((agent) => {
-      const reason = isInstalled(agent) ? null : harnessReason(agent)
+      const reason = harnessReason(agent)
       const off = agent.disabled === true
       return {
         value: agent.id as string,

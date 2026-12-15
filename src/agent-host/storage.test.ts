@@ -2461,4 +2461,31 @@ describe('the host files', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('keeps parsing persisted sessions that reference retired agoragentic (#6055)', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-retired-1',
+          agentId: 'agoragentic',
+          acpSessionId: 'acp-1',
+          projectPath: '/tmp/project',
+          title: 'Legacy session',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions).toHaveLength(1)
+      expect(parsed.sessions[0]?.agentId).toBe('agoragentic')
+    }
+  })
 })

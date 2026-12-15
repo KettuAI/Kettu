@@ -122,6 +122,8 @@ export interface TerminalManagerOptions {
   killWindowsTree?: (pid: number) => Promise<void>
   /** Whether a port serves a paired device, which never pauses the pty; none do when absent. */
   isDevicePort?: (port: string) => boolean
+  /** Whether a port is still connected; when absent, port lifetime is tracked via `detach`. */
+  isPortOpen?: (port: string) => boolean
   /** The user handed back a terminal an agent's turn uses, after holding it for `durationMs`. */
   handedBack?: (sessionId: string, durationMs: number) => void
   /** Reads the arguments of the program in a pty's foreground; titles keep its name when absent. */
@@ -234,9 +236,15 @@ function programTitle(title: string): string {
   return /(?:^|[\\/]|:\s+)([^\\/:]+)\.exe$/i.exec(title)?.[1] ?? title
 }
 
+interface PendingCreate {
+  detached: boolean
+  terminal: Terminal | null
+}
+
 /** Owns every pty: spawning, output batching, flow control, replay, titles and exit. */
 export class TerminalManager {
   private readonly terminals = new Map<string, Terminal>()
+  private readonly pendingCreates = new Map<string, Set<PendingCreate>>()
   private shellPath: string | null = null
   /** 按当前 shellPath 缓存已解析的 Shell 规格，避免重复扫 PATH 与 Windows 别名探测。 */
   private resolvedShell: Promise<ShellSpec> | null = null
@@ -340,81 +348,111 @@ export class TerminalManager {
       autoRun?: boolean
     } = {},
   ): Promise<TerminalInfo> {
-    const project = await this.options.projects.match(params.projectPath)
-    if (!project) {
-      throw new TerminalError('restricted', t('terminal.unknownProject'))
+    let pending: PendingCreate | null = null
+    if (port !== null) {
+      pending = {
+        detached: this.options.isPortOpen ? !this.options.isPortOpen(port) : false,
+        terminal: null,
+      }
+      if (!pending.detached) {
+        let set = this.pendingCreates.get(port)
+        if (!set) {
+          set = new Set()
+          this.pendingCreates.set(port, set)
+        }
+        set.add(pending)
+      }
     }
-    const cwd =
-      params.folder === undefined
-        ? project.cwd
-        : await this.options.projects.folderIn(project, params.folder)
-    if (cwd === null) {
-      throw new TerminalError('restricted', t('terminal.outsideProject'))
+    try {
+      const project = await this.options.projects.match(params.projectPath)
+      if (!project) {
+        throw new TerminalError('restricted', t('terminal.unknownProject'))
+      }
+      const cwd =
+        params.folder === undefined
+          ? project.cwd
+          : await this.options.projects.folderIn(project, params.folder)
+      if (cwd === null) {
+        throw new TerminalError('restricted', t('terminal.outsideProject'))
+      }
+      const shell = await this.resolveShellSpec()
+      const authCommand =
+        owner === null && Boolean(params.command?.run && this.authCommands.has(params.command.text))
+      const now = this.now()
+      const subscribeInitialPort = port !== null && this.isPortAlive(port, pending)
+      const terminal: Terminal = {
+        info: {
+          id: randomUUID(),
+          projectPath: project.projectPath,
+          sessionId: params.sessionId ?? null,
+          shell: shell.name,
+          title: naming.title || shell.name,
+          name: naming.name ?? null,
+          namedBy: naming.name ? (naming.namedBy ?? 'agent') : null,
+          busy: false,
+          exitCode: null,
+          createdAt: Date.now(),
+          owner,
+          agentAllowed: false,
+          control: { kind: 'idle' },
+          waiting: null,
+          localUrl: null,
+        },
+        cwd,
+        shell,
+        cols: params.cols,
+        rows: params.rows,
+        pty: null,
+        generation: 0,
+        replay: new ReplayBuffer(),
+        flow: new FlowControl(),
+        devices: new DeviceFlow(),
+        scanner: new OutputScanner(),
+        dsr: new TerminalDsrResponder(),
+        ports: new Set(subscribeInitialPort ? [port] : []),
+        pending: '',
+        batchTimer: null,
+        titleTimer: null,
+        shellProcess: null,
+        program: null,
+        command: params.command ?? null,
+        agentCommand: owner !== null && params.command !== undefined,
+        autoRun: (owner !== null || naming.autoRun === true) && params.command !== undefined,
+        authCommand,
+        watchWindowsBusy: false,
+        windowsBusyStartedAt: 0,
+        readyTimer: null,
+        readyLimit: null,
+        typed: null,
+        tail: '',
+        lastOutputAt: now,
+        lastUsedAt: now,
+        commandTypedAt: null,
+        commandCompleted: false,
+        waiters: 0,
+        lastFlushAt: 0,
+        lastResizeAt: null,
+        lastPasswordCheckKey: null,
+        quietTimer: null,
+        quietSeq: 0,
+      }
+      if (pending) pending.terminal = terminal
+      await this.spawn(terminal)
+      if (port !== null && !this.isPortAlive(port, pending)) {
+        this.removePortFromTerminal(terminal, port)
+      }
+      this.terminals.set(terminal.info.id, terminal)
+      this.options.sink.info(this.view(terminal))
+      return this.view(terminal)
+    } finally {
+      if (port !== null && pending !== null) {
+        const set = this.pendingCreates.get(port)
+        if (set) {
+          set.delete(pending)
+          if (set.size === 0) this.pendingCreates.delete(port)
+        }
+      }
     }
-    const shell = await this.resolveShellSpec()
-    const authCommand =
-      owner === null && Boolean(params.command?.run && this.authCommands.has(params.command.text))
-    const now = this.now()
-    const terminal: Terminal = {
-      info: {
-        id: randomUUID(),
-        projectPath: project.projectPath,
-        sessionId: params.sessionId ?? null,
-        shell: shell.name,
-        title: naming.title || shell.name,
-        name: naming.name ?? null,
-        namedBy: naming.name ? (naming.namedBy ?? 'agent') : null,
-        busy: false,
-        exitCode: null,
-        createdAt: Date.now(),
-        owner,
-        agentAllowed: false,
-        control: { kind: 'idle' },
-        waiting: null,
-        localUrl: null,
-      },
-      cwd,
-      shell,
-      cols: params.cols,
-      rows: params.rows,
-      pty: null,
-      generation: 0,
-      replay: new ReplayBuffer(),
-      flow: new FlowControl(),
-      devices: new DeviceFlow(),
-      scanner: new OutputScanner(),
-      dsr: new TerminalDsrResponder(),
-      ports: new Set(port === null ? [] : [port]),
-      pending: '',
-      batchTimer: null,
-      titleTimer: null,
-      shellProcess: null,
-      program: null,
-      command: params.command ?? null,
-      agentCommand: owner !== null && params.command !== undefined,
-      autoRun: (owner !== null || naming.autoRun === true) && params.command !== undefined,
-      authCommand,
-      watchWindowsBusy: false,
-      windowsBusyStartedAt: 0,
-      readyTimer: null,
-      readyLimit: null,
-      typed: null,
-      tail: '',
-      lastOutputAt: now,
-      lastUsedAt: now,
-      commandTypedAt: null,
-      commandCompleted: false,
-      waiters: 0,
-      lastFlushAt: 0,
-      lastResizeAt: null,
-      lastPasswordCheckKey: null,
-      quietTimer: null,
-      quietSeq: 0,
-    }
-    await this.spawn(terminal)
-    this.terminals.set(terminal.info.id, terminal)
-    this.options.sink.info(this.view(terminal))
-    return this.view(terminal)
   }
 
   async list(projectPath?: string): Promise<TerminalInfo[]> {
@@ -452,8 +490,10 @@ export class TerminalManager {
     const terminal = this.get(id)
     terminal.lastUsedAt = this.now()
     this.flush(terminal)
-    terminal.ports.add(port)
-    if (this.isDevice(port)) terminal.devices.reset(port)
+    if (!this.options.isPortOpen || this.options.isPortOpen(port)) {
+      terminal.ports.add(port)
+      if (this.isDevice(port)) terminal.devices.reset(port)
+    }
     return { replay: terminal.replay.snapshot() }
   }
 
@@ -1266,10 +1306,16 @@ export class TerminalManager {
 
   /** A port went away: it no longer receives data or holds back a paused pty. */
   detach(port: string): void {
+    const pending = this.pendingCreates.get(port)
+    if (pending) {
+      for (const entry of pending) {
+        entry.detached = true
+        if (entry.terminal) this.removePortFromTerminal(entry.terminal, port)
+      }
+      this.pendingCreates.delete(port)
+    }
     for (const terminal of this.terminals.values()) {
-      if (!terminal.ports.delete(port)) continue
-      terminal.devices.removePort(port)
-      this.applyFlow(terminal, terminal.flow.removePort(port))
+      this.removePortFromTerminal(terminal, port)
     }
   }
 
@@ -1312,11 +1358,26 @@ export class TerminalManager {
       clearTimeout(this.windowsBusyTimer)
       this.windowsBusyTimer = null
     }
+    for (const entries of this.pendingCreates.values()) {
+      for (const entry of entries) entry.detached = true
+    }
+    this.pendingCreates.clear()
     for (const terminal of this.terminals.values()) {
       terminal.watchWindowsBusy = false
       this.stopPty(terminal, true)
     }
     this.terminals.clear()
+  }
+
+  private isPortAlive(port: string, pending: PendingCreate | null): boolean {
+    if (pending?.detached) return false
+    return this.options.isPortOpen ? this.options.isPortOpen(port) : true
+  }
+
+  private removePortFromTerminal(terminal: Terminal, port: string): void {
+    if (!terminal.ports.delete(port)) return
+    terminal.devices.removePort(port)
+    this.applyFlow(terminal, terminal.flow.removePort(port))
   }
 
   private isDevice(port: string): boolean {

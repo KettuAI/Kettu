@@ -205,8 +205,52 @@ export function loadContext(sessionId: string, key: string, force = false): void
 }
 
 /** Asks the agent for the current use of its plan limits; they arrive in its status. */
-export function refreshLimits(agentId: AgentId, hostId: string | null = null): Promise<void> {
-  return hostAt(hostId, 'agents.refreshLimits', { agentId })
+export function refreshLimits(
+  agentId: AgentId,
+  hostId: string | null = null,
+  options?: { force?: boolean },
+): Promise<void> {
+  return hostAt(hostId, 'agents.refreshLimits', {
+    agentId,
+    ...(options?.force ? { force: true } : {}),
+  })
+}
+
+/**
+ * Refreshes configured OpenCode agents' provider usage on network reconnect or window focus so
+ * failed or empty readings recover automatically without visiting Settings > Agents > Providers.
+ */
+export function refreshOpenCodeLimits(options?: {
+  force?: boolean
+  onlyWhenNeedsRecovery?: boolean
+  includeRemote?: boolean
+}): void {
+  const state = useAgentsStore.getState()
+  const hosts: (string | null)[] = options?.includeRemote
+    ? [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
+    : [null]
+  for (const hostId of hosts) {
+    if (!reachable(hostId)) continue
+    for (const agent of listedAgents(agentsOn(state, hostId))) {
+      if (
+        agent.harnessId !== 'opencode' ||
+        agent.registered === false ||
+        agent.disabled ||
+        (agent.state !== 'ready' && agent.state !== 'available')
+      ) {
+        continue
+      }
+      if (options?.onlyWhenNeedsRecovery) {
+        const needsRecovery =
+          agent.providersError !== null ||
+          (agent.providers?.length ?? 0) === 0 ||
+          agent.providers?.some((provider) => provider.usage?.state === 'error') === true ||
+          (agent.account !== null && agent.limits.length === 0)
+        if (!needsRecovery) continue
+      }
+      void refreshLimits(agent.id, hostId, { force: options?.force }).catch(() => {})
+    }
+  }
 }
 
 /** Spends one of an account's reset credits through `hostId`'s agent; it cannot be undone. */

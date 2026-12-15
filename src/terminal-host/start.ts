@@ -83,6 +83,7 @@ export function startTerminalHost(
       warn,
       log: logShell,
       isDevicePort: (port) => server?.isDevice(port) ?? false,
+      isPortOpen: (port) => server?.isOpen(port) ?? false,
       handedBack: (sessionId, durationMs) =>
         send({ type: 'terminal-host:handed-back', sessionId, durationMs: Math.round(durationMs) }),
       commandLine: (pty) => readCommandLine(message.platform, pty.pid, pty.ptsName),

@@ -63,12 +63,14 @@ export function autoArchiveRefusalMessage(
     case 'bot_work_disabled':
       return (
         `Cannot auto-archive Bot work session "${sessionTitle}" because auto-archiving finished ` +
-        'Bot work sessions is turned off in Settings > Conversation. Leave it in the sidebar for the user to review and archive.'
+        'Bot work sessions is turned off in Settings > Bots > Work sessions > Auto-archive finished Bot work sessions ' +
+        '(setting id: conversation.auto-archive-finished-bot-work). Leave it in the sidebar for the user to review and archive.'
       )
     case 'user_session_disabled':
       return (
         `Cannot archive "${sessionTitle}" because allowing agents to archive sessions is turned off ` +
-        'in Settings > Conversation. Leave it in the sidebar for the user to archive manually.'
+        'in Settings > Agents > Sessions agents start > Allow agents to archive sessions ' +
+        '(setting id: conversation.auto-archive-finished-sessions). Leave it in the sidebar for the user to archive manually.'
       )
   }
 }

@@ -68,6 +68,10 @@ function createFakeBridge() {
   const reports: Array<{ sessionId: string; text: string; from: FromSession }> = []
   const stopped: string[] = []
   const archived: string[] = []
+  const resolvedWorkAutoInbox: Array<{
+    sessionIds: readonly string[]
+    options?: { label: string; outcome: string }
+  }> = []
   let nextWorktreeResult: 'removed' | 'merged_kept' | 'kept' | 'gone' = 'removed'
 
   const bridge: BotSessionBridge = {
@@ -100,6 +104,9 @@ function createFakeBridge() {
     ),
     archiveSession: vi.fn(async (sessionId) => {
       archived.push(sessionId)
+    }),
+    resolveWorkAutoInbox: vi.fn((sessionIds, options) => {
+      resolvedWorkAutoInbox.push({ sessionIds: [...sessionIds], options })
     }),
     deleteSession: vi.fn(async () => {}),
     stopSession: vi.fn(async (sessionId) => {
@@ -141,6 +148,7 @@ function createFakeBridge() {
     reports,
     stopped,
     archived,
+    resolvedWorkAutoInbox,
     setWorktreeResult(result: 'removed' | 'merged_kept' | 'kept' | 'gone') {
       nextWorktreeResult = result
     },
@@ -556,5 +564,178 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(fake.refreshReleases).toContain(mainId)
     })
     expect((await manager.workOf(bot.id)).find((r) => r.id === parent.id)?.status).toBe('delivered')
+  })
+
+  it('blocks stale pre-wake ready snapshots via wakeBoundaries until woken folder work enters its next turn (#6051)', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Run coordinated folder work' })
+
+    const parent = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Parent folder work',
+      prompt: 'Delegate child and summarize',
+    })
+    const child = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      parentSessionId: parent.sessionId!,
+      title: 'Child project work',
+      prompt: 'Apply fix',
+    })
+
+    // Parent's initial turn finishes while child is still active.
+    const priorParentTurnEndedAt = clock + 1_000
+    clock = priorParentTurnEndedAt
+    fake.workStates.set(parent.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: priorParentTurnEndedAt,
+      lastTurnReason: 'end_turn',
+      workPending: true,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: priorParentTurnEndedAt,
+      lastTurnReason: 'end_turn',
+      workPending: true,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === parent.id)?.status).toBe('running')
+
+    // Child finishes -> reportToFolderWork wakes parent and sets wakeBoundaries.
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: child.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    expect(fake.reports.some((r) => r.sessionId === parent.sessionId)).toBe(true)
+
+    // Stale pre-wake ready+workPending=false snapshot must NOT settle parent prematurely.
+    fake.repliesBySession.set(parent.sessionId!, null)
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: priorParentTurnEndedAt,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === parent.id)?.status).toBe('running')
+
+    // Intermediate workPending=true while still ready must also keep wakeBoundaries armed.
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: priorParentTurnEndedAt,
+      lastTurnReason: 'end_turn',
+      workPending: true,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: priorParentTurnEndedAt,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === parent.id)?.status).toBe('running')
+
+    // Once the woken turn actually enters running and finishes, parent settles with its real summary.
+    clock += 500
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+      workPending: false,
+    })
+    clock += 2_000
+    fake.repliesBySession.set(parent.sessionId!, 'Full post-wake summary from parent.')
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    const settled = (await manager.workOf(bot.id)).find((r) => r.id === parent.id)!
+    expect(settled.status).toBe('delivered')
+    expect(settled.summary).toBe('Full post-wake summary from parent.')
+  })
+
+  it('reports settled bot_work sessions for bot_main continuation and clears auto inbox on archiveRequests (#6062)', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'antigravity',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Start tasks' })
+
+    const doneReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Finished work',
+      prompt: 'Do first task',
+    })
+    const activeReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Still running work',
+      prompt: 'Do second task',
+    })
+
+    // Neither work session is settled while running.
+    expect(manager.settledWorkSessionsForSession(mainId)).toEqual([])
+
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: doneReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+
+    // Once the debounced report flushes to mainId, only the settled work session is eligible.
+    await vi.waitFor(() => {
+      expect(manager.settledWorkSessionsForSession(mainId)).toEqual([doneReq.sessionId!])
+    })
+    expect(manager.settledWorkSessionsForSession(mainId)).not.toContain(activeReq.sessionId!)
+
+    // Dismissing the finished request via archiveRequests resolves residual auto inbox items.
+    fake.resolvedWorkAutoInbox.length = 0
+    await manager.archiveRequests([doneReq.id])
+    expect(fake.resolvedWorkAutoInbox).toEqual([
+      {
+        sessionIds: [doneReq.sessionId!],
+        options: { label: 'Archived', outcome: 'Session archived' },
+      },
+    ])
   })
 })

@@ -277,6 +277,99 @@ describe('Swarm 共享模型纯函数', () => {
       ).toBe(true)
       expect(isSwarmMemberInfo({ name: 'echo' })).toBe(false)
     })
+
+    it('keeps swarm status done and converges all-killed workstreams without [done] tags even while coordinator chats (#6073)', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', role: 'coordinator', state: 'working', lastPostSeq: 1 }),
+        makeMember({ name: 'reviewer-a', role: 'worker', state: 'killed', lastPostSeq: 2 }),
+        makeMember({ name: 'reviewer-b', role: 'worker', state: 'killed', lastPostSeq: 3 }),
+      ]
+      const posts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'coordinator',
+          text: '@reviewer-a @reviewer-b review',
+          kind: 'brief',
+        }),
+        makePost({ seq: 2, agent: 'reviewer-a', text: '@coordinator [done] clean' }),
+        // reviewer-b reported back without a literal [done] tag before being killed.
+        makePost({
+          seq: 3,
+          agent: 'reviewer-b',
+          text: '@coordinator finished checking everything',
+        }),
+      ]
+
+      const explicitOverview = deriveSwarmOverview(members, posts, {
+        threads: [{ id: 'review', title: 'Review', tasks: ['reviewer-a', 'reviewer-b'] }],
+      })
+      expect(explicitOverview.doneCount).toBe(2)
+      expect(explicitOverview.totalCount).toBe(2)
+      expect(explicitOverview.streams).toEqual([
+        {
+          id: 'review',
+          title: 'Review',
+          members: ['reviewer-a', 'reviewer-b'],
+          doneCount: 2,
+          totalCount: 2,
+          status: 'done',
+        },
+      ])
+      expect(deriveSwarmStatus(members, explicitOverview, posts.length)).toBe('done')
+
+      const snapshot: SwarmSnapshot = {
+        swarmId: 'coord-ended',
+        title: 'Ended Swarm',
+        status: deriveSwarmStatus(members, explicitOverview, posts.length),
+        createdAt: '2026-12-08T19:57:34Z',
+        source: 'disk',
+        members,
+        posts,
+        channels: [DEFAULT_SWARM_CHANNEL],
+        overview: explicitOverview,
+      }
+      expect(deriveSwarmBadgeSummary(snapshot).activeCount).toBe(0)
+      expect(countSwarmActivity(snapshot, [])).toEqual({ workingCount: 0, needsYouCount: 0 })
+      expect(deriveSwarmLanes(snapshot, [], Date.parse('2026-12-08T20:00:00Z')).workingCount).toBe(
+        0,
+      )
+
+      // Auto-grouped streams where no worker posted [done] also converge to done once all are killed.
+      const noDonePosts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'coordinator',
+          text: '@reviewer-a @reviewer-b go',
+          kind: 'brief',
+        }),
+        makePost({ seq: 2, agent: 'reviewer-a', text: '@coordinator report A' }),
+        makePost({ seq: 3, agent: 'reviewer-b', text: '@coordinator report B' }),
+      ]
+      const autoOverview = deriveSwarmOverview(members, noDonePosts)
+      expect(autoOverview.streams.every((s) => s.status === 'done')).toBe(true)
+      expect(autoOverview.doneCount).toBe(2)
+      expect(autoOverview.totalCount).toBe(2)
+      expect(deriveSwarmStatus(members, autoOverview, noDonePosts.length)).toBe('done')
+
+      // Brand-new bootstrapping swarm (0 workers yet) stays active while coordinator works.
+      const bootstrapMembers: SwarmMember[] = [
+        makeMember({ name: 'coordinator', role: 'coordinator', state: 'working' }),
+      ]
+      const bootstrapOverview = deriveSwarmOverview(bootstrapMembers, [])
+      expect(deriveSwarmStatus(bootstrapMembers, bootstrapOverview, 0)).toBe('active')
+
+      // Adding a new living worker later reactivates the swarm, and partial kill stays active.
+      const revivedMembers: SwarmMember[] = [
+        ...members,
+        makeMember({ name: 'fixer-1', role: 'worker', state: 'working', lastPostSeq: 0 }),
+      ]
+      const revivedOverview = deriveSwarmOverview(revivedMembers, posts, {
+        threads: [{ id: 'fix', title: 'Fix', tasks: ['reviewer-b', 'fixer-1'] }],
+      })
+      expect(revivedOverview.streams[0]?.status).toBe('active')
+      expect(revivedOverview.streams[0]?.doneCount).toBe(0)
+      expect(deriveSwarmStatus(revivedMembers, revivedOverview, posts.length)).toBe('active')
+    })
   })
 
   describe('成员泳道与消息板推导', () => {

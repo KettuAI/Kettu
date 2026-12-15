@@ -10,6 +10,7 @@ import path from 'node:path'
 import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
+  MAX_REGIONS,
   RELAY_PROTOCOL,
   RELAY_TOKENS_FEATURE,
   REGIONS_FEATURE,
@@ -780,16 +781,95 @@ export class RemoteRegions {
     }
   }
 
-  /** What a device that reads it hears of the host's regions; null without a list. */
+  /**
+   * What a device that reads it hears of the host's regions; null without a list. Caps entries at
+   * `MAX_REGIONS`, deduplicating by `id`, preserving `main` when present, and prioritizing
+   * connected official + community legs so `parseRelayRegions()` never rejects the message.
+   */
   regionsMessage(
-    legs: readonly (RelayRegion & { hostRtt: number | null })[],
+    legs: readonly (RelayRegion & {
+      hostRtt: number | null
+      connection?: RelayStatus['connection']
+    })[],
   ): RelayRegionsMessage | null {
     const signed = this.source.signed
     if (!signed || !this.source.list) return null
+    type AnnotatedLeg = {
+      id: string
+      hostRtt: number | null
+      order: number
+      connected: boolean
+      isMain: boolean
+      group: RelayGroup | 'main'
+    }
+    const byId = new Map<string, AnnotatedLeg>()
+    legs.forEach((leg, order) => {
+      const isMain = leg.url === this.options.main || leg.id === 'main'
+      const connected = leg.connection ? leg.connection.state === 'connected' : true
+      const group: RelayGroup | 'main' = isMain
+        ? 'main'
+        : (leg.group ?? (this.regionGroup(leg.url) === 'official' ? 'official' : 'community'))
+      const existing = byId.get(leg.id)
+      if (!existing || (!existing.connected && connected)) {
+        byId.set(leg.id, {
+          id: leg.id,
+          hostRtt: leg.hostRtt,
+          order: existing?.order ?? order,
+          connected,
+          isMain,
+          group,
+        })
+      }
+    })
+    const unique = [...byId.values()].sort((a, b) => a.order - b.order)
+    if (unique.length <= MAX_REGIONS) {
+      return {
+        type: 'relay.regions',
+        list: signed,
+        regions: unique.map((leg) => ({ id: leg.id, rtt: leg.hostRtt })),
+      }
+    }
+    const compareLegs = (a: AnnotatedLeg, b: AnnotatedLeg): number => {
+      if (a.connected !== b.connected) return a.connected ? -1 : 1
+      if (a.hostRtt !== null && b.hostRtt !== null && a.hostRtt !== b.hostRtt) {
+        return a.hostRtt - b.hostRtt
+      }
+      if (a.hostRtt === null && b.hostRtt !== null) return 1
+      if (a.hostRtt !== null && b.hostRtt === null) return -1
+      return a.order - b.order
+    }
+    const mainLeg = unique.find((leg) => leg.isMain) ?? null
+    const officialConnected = unique
+      .filter((leg) => !leg.isMain && leg.group === 'official' && leg.connected)
+      .sort(compareLegs)
+    const communityConnected = unique
+      .filter((leg) => !leg.isMain && leg.group !== 'official' && leg.connected)
+      .sort(compareLegs)
+    const officialOther = unique
+      .filter((leg) => !leg.isMain && leg.group === 'official' && !leg.connected)
+      .sort(compareLegs)
+    const communityOther = unique
+      .filter((leg) => !leg.isMain && leg.group !== 'official' && !leg.connected)
+      .sort(compareLegs)
+
+    const budget = MAX_REGIONS - (mainLeg ? 1 : 0)
+    const picked: AnnotatedLeg[] = []
+    const interleave = (a: readonly AnnotatedLeg[], b: readonly AnnotatedLeg[]): void => {
+      let i = 0
+      let j = 0
+      while (picked.length < budget && (i < a.length || j < b.length)) {
+        if (i < a.length && picked.length < budget) picked.push(a[i++]!)
+        if (j < b.length && picked.length < budget) picked.push(b[j++]!)
+      }
+    }
+    interleave(officialConnected, communityConnected)
+    interleave(officialOther, communityOther)
+    const selected = mainLeg ? [...picked, mainLeg] : picked
+    selected.sort((a, b) => a.order - b.order)
     return {
       type: 'relay.regions',
       list: signed,
-      regions: legs.map((leg) => ({ id: leg.id, rtt: leg.hostRtt })),
+      regions: selected.map((leg) => ({ id: leg.id, rtt: leg.hostRtt })),
     }
   }
 

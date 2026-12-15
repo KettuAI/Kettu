@@ -424,15 +424,18 @@ function buildWorkstream(
   let doneCount = 0
   let anyWorking = false
   let anyPosted = false
+  let allKilled = uniqueMembers.length > 0
   for (const name of uniqueMembers) {
     if (doneSet.has(name)) doneCount++
     const member = memberByName.get(name)
     if (member?.state === 'working') anyWorking = true
     if ((member?.lastPostSeq ?? 0) > 0) anyPosted = true
+    if (member?.state !== 'killed') allKilled = false
   }
   const totalCount = uniqueMembers.length
+  const effectiveDoneCount = allKilled ? totalCount : doneCount
   const status: SwarmWorkstream['status'] =
-    totalCount > 0 && doneCount >= totalCount
+    totalCount > 0 && (effectiveDoneCount >= totalCount || allKilled)
       ? 'done'
       : anyWorking || doneCount > 0 || anyPosted
         ? 'active'
@@ -442,7 +445,7 @@ function buildWorkstream(
     title,
     ...(goal ? { goal } : {}),
     members: uniqueMembers,
-    doneCount,
+    doneCount: effectiveDoneCount,
     totalCount,
     status,
   }
@@ -528,15 +531,19 @@ export function deriveSwarmOverview(
 
   // 顶层完成数与总数按所有纳入统计的唯一工作流成员汇总（无工作流时退回 effectiveWorkers）。
   const trackedNames = new Set<string>()
+  const completedStreamMembers = new Set<string>()
   for (const stream of streams) {
-    for (const name of stream.members) trackedNames.add(name)
+    for (const name of stream.members) {
+      trackedNames.add(name)
+      if (stream.status === 'done') completedStreamMembers.add(name)
+    }
   }
   if (trackedNames.size === 0) {
     for (const worker of effectiveWorkers) trackedNames.add(worker.name)
   }
   let doneCount = 0
   for (const name of trackedNames) {
-    if (doneSet.has(name)) doneCount++
+    if (doneSet.has(name) || completedStreamMembers.has(name)) doneCount++
   }
 
   return {
@@ -547,16 +554,25 @@ export function deriveSwarmOverview(
   }
 }
 
-/** 依据成员运行态与概览进度推导 Swarm 整体状态。 */
+/** True when at least one worker exists and every worker has been permanently killed. */
+function allSwarmWorkersKilled(members: readonly SwarmMember[]): boolean {
+  const workers = members.filter((m) => m.role !== 'coordinator')
+  return workers.length > 0 && workers.every((m) => m.state === 'killed')
+}
+
 export function deriveSwarmStatus(
   members: readonly SwarmMember[],
   overview: SwarmOverview,
   postCount = 0,
 ): SwarmStatus {
+  // Once every worker has been killed, subsequent normal conversation on the coordinator must
+  // not resurrect the ended swarm as active.
+  if (allSwarmWorkersKilled(members)) return 'done'
   if (members.some((m) => m.state === 'working')) return 'active'
   if (overview.totalCount > 0 && overview.doneCount >= overview.totalCount) return 'done'
-  const workers = members.filter((m) => m.role !== 'coordinator')
-  if (workers.length > 0 && workers.every((m) => m.state === 'killed')) return 'done'
+  if (overview.streams.length > 0 && overview.streams.every((stream) => stream.status === 'done')) {
+    return 'done'
+  }
   if (members.length === 0 && postCount === 0) return 'idle'
   return 'idle'
 }
@@ -574,12 +590,15 @@ export function deriveSwarmBadgeSummary(
   snapshot: SwarmSnapshot,
   waitingApprovalCount = 0,
 ): SwarmBadgeSummary {
+  const endedByKill = allSwarmWorkersKilled(snapshot.members)
   let activeCount = 0
   let totalCount = 0
   for (const member of snapshot.members) {
     if (member.state === 'killed') continue
     totalCount++
-    if (member.state === 'working') activeCount++
+    if (member.state === 'working' && !(endedByKill && member.role === 'coordinator')) {
+      activeCount++
+    }
   }
   const latest =
     snapshot.posts.length > 0
@@ -1156,6 +1175,7 @@ export function countSwarmActivity(
     if (key) approvalMembers.add(key)
   }
 
+  const endedByKill = allSwarmWorkersKilled(snapshot.members)
   let workingCount = 0
   let matchedApprovals = 0
   for (const member of snapshot.members) {
@@ -1164,7 +1184,7 @@ export function countSwarmActivity(
       matchedApprovals++
       continue
     }
-    if (member.state === 'working') {
+    if (member.state === 'working' && !(endedByKill && member.role === 'coordinator')) {
       workingCount++
     }
   }
@@ -1405,7 +1425,10 @@ export function deriveSwarmLanes(
         approval: activeApproval,
       })
       needsYouCount++
-    } else if (member.state === 'working') {
+    } else if (
+      member.state === 'working' &&
+      !(allSwarmWorkersKilled(snapshot.members) && member.role === 'coordinator')
+    ) {
       const trigger = findTrigger(prevOwnSeq, null)
       if (openStall) {
         const resumeAt = trigger
