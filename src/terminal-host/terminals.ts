@@ -28,6 +28,7 @@ import { looksLikePasswordPrompt, readsPassword, type TtyModes } from './passwor
 import { plainTail } from '@shared/terminal-text'
 import type { ProjectRegistry } from './projects'
 import { ReplayBuffer } from './replay'
+import { SensitiveOutputGuard } from './sensitive-output'
 import {
   applyTerminalProxy,
   type Environment,
@@ -172,6 +173,9 @@ interface Terminal {
   pty: PtyProcess | null
   generation: number
   replay: ReplayBuffer
+  /** Agent-visible sanitized output buffer (kept separate from the user's raw xterm replay). */
+  agentReplay: ReplayBuffer
+  sensitive: SensitiveOutputGuard
   flow: FlowControl // windows' ports
   devices: DeviceFlow // devices' ports
   scanner: OutputScanner
@@ -263,9 +267,12 @@ export class TerminalManager {
     this.findOnPath =
       options.findOnPath ?? pathLookup(options.env, options.platform, { log: options.log })
     this.controls = new SurfaceControls({
-      changed: (id) => {
+      changed: (id, state) => {
         const terminal = this.terminals.get(id)
-        if (terminal) this.options.sink.info(this.view(terminal))
+        if (!terminal) return
+        if (state.kind === 'you') terminal.sensitive.beginTakeover(this.now())
+        else terminal.sensitive.endTakeover(this.now())
+        this.options.sink.info(this.view(terminal))
       },
       handedBack: (id, durationMs) => {
         const terminal = this.terminals.get(id)
@@ -405,6 +412,8 @@ export class TerminalManager {
         pty: null,
         generation: 0,
         replay: new ReplayBuffer(),
+        agentReplay: new ReplayBuffer(),
+        sensitive: new SensitiveOutputGuard(),
         flow: new FlowControl(),
         devices: new DeviceFlow(),
         scanner: new OutputScanner(),
@@ -514,7 +523,15 @@ export class TerminalManager {
     if (this.controls.holdsInput(id) && data !== CTRL_C && terminal.info.waiting !== 'password') {
       return
     }
-    terminal.lastUsedAt = this.now()
+    const now = this.now()
+    terminal.lastUsedAt = now
+    if (terminal.pending.length > 0) this.flush(terminal)
+    const inTakeover = this.controls.state(id).kind === 'you'
+    const isPasswordPrompt =
+      terminal.info.waiting === 'password' || this.endsWithPasswordPrompt(terminal)
+    if (inTakeover || isPasswordPrompt) {
+      terminal.sensitive.recordUserInput(data, { inTakeover, isPasswordPrompt, now })
+    }
     // User input may trigger a fresh password prompt with identical text (e.g. wrong password retry).
     terminal.lastPasswordCheckKey = null
     if (PASSWORD_END_INPUT.test(data)) {
@@ -525,13 +542,15 @@ export class TerminalManager {
 
   /** The user's Take over; false when no agent's turn uses the terminal. */
   takeOver(id: string): boolean {
-    this.get(id)
+    const terminal = this.get(id)
+    this.flush(terminal)
     return this.controls.takeOver(id)
   }
 
   /** The user's Hand back: the agent's waiting calls go on. */
   handBack(id: string): boolean {
-    this.get(id)
+    const terminal = this.get(id)
+    this.flush(terminal)
     return this.controls.handBack(id)
   }
 
@@ -571,9 +590,11 @@ export class TerminalManager {
           return { result: this.agentRename(call) }
         case 'read': {
           const terminal = this.owned(call.sessionId, call.terminalId)
+          if (this.controls.state(terminal.info.id).kind === 'you') {
+            return { result: { kind: 'held' } }
+          }
           terminal.lastUsedAt = this.now()
-          this.flush(terminal)
-          const output = plainTail(terminal.replay.snapshot(), call.lines)
+          const output = this.agentOutput(terminal, call.lines)
           return { result: { kind: 'output', terminal: agentView(terminal), output } }
         }
         case 'input': {
@@ -1115,8 +1136,10 @@ export class TerminalManager {
   private async agentWait(
     call: Extract<TerminalCall, { kind: 'wait' }>,
   ): Promise<TerminalCallAnswer> {
-    const started = this.now()
+    let started = this.now()
+    const deadline = started + TERMINAL_WAIT_MS
     let sawBusy = false
+    let wasHeld = false
     let reason: TerminalWaitReason
     let tracked: Terminal | null = null
     try {
@@ -1127,12 +1150,22 @@ export class TerminalManager {
           tracked = terminal
           tracked.waiters += 1
         }
-        terminal.lastUsedAt = this.now()
-        const { info } = terminal
         const now = this.now()
+        terminal.lastUsedAt = now
+        const { info } = terminal
         // Windows tells no foreground process, so there a command's end shows only as quiet.
         const knowsBusy = this.options.platform !== 'win32'
         sawBusy ||= info.busy
+        if (this.controls.state(terminal.info.id).kind === 'you') {
+          wasHeld = true
+          if (now >= deadline) return { result: { kind: 'held' } }
+          await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
+          continue
+        }
+        if (wasHeld) {
+          wasHeld = false
+          started = now
+        }
         if (info.exitCode !== null) reason = 'exited'
         else if (info.waiting === 'password') reason = 'password'
         else if (knowsBusy && sawBusy && !info.busy) reason = 'ended'
@@ -1149,7 +1182,7 @@ export class TerminalManager {
           now - terminal.lastOutputAt >= TERMINAL_QUIET_MS
         ) {
           reason = 'quiet'
-        } else if (now - started >= TERMINAL_WAIT_MS) reason = 'timeout'
+        } else if (now >= deadline) reason = 'timeout'
         else {
           await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
           continue
@@ -1158,13 +1191,27 @@ export class TerminalManager {
           terminal.commandCompleted = true
           this.releaseIdleAgentControl(terminal)
         }
-        this.flush(terminal)
-        const output = plainTail(terminal.replay.snapshot(), call.lines)
+        const output = this.agentOutput(terminal, call.lines)
         return { result: { kind: 'output', terminal: agentView(terminal), output, reason } }
       }
     } finally {
       if (tracked) tracked.waiters = Math.max(0, tracked.waiters - 1)
     }
+  }
+
+  private endsWithPasswordPrompt(terminal: Terminal): boolean {
+    const line = plainTail(terminal.tail.slice(terminal.tail.lastIndexOf('\n') + 1), 1)
+    return line.length > 0 && looksLikePasswordPrompt(line)
+  }
+
+  /** Plain text returned to `terminal_read` / `terminal_wait`, scrubbed of takeover/password secrets. */
+  private agentOutput(terminal: Terminal, lines: number): string {
+    this.flush(terminal)
+    const { append, preview } = terminal.sensitive.drainOrPreviewStaged(this.now())
+    if (append.length > 0) terminal.agentReplay.append(append)
+    const snapshot = terminal.agentReplay.snapshot()
+    const raw = preview.length > 0 ? snapshot + preview : snapshot
+    return terminal.sensitive.sanitizePlainOutput(plainTail(raw, lines))
   }
 
   /**
@@ -1260,6 +1307,7 @@ export class TerminalManager {
     const terminal = this.get(id)
     this.stopWindowsBusyWatch(terminal)
     this.stopPty(terminal)
+    terminal.sensitive.reset()
     this.terminals.delete(id)
     this.controls.forget(id)
     this.options.sink.removed(id)
@@ -1297,6 +1345,8 @@ export class TerminalManager {
     terminal.lastPasswordCheckKey = null
     terminal.scanner.reset()
     terminal.dsr.reset()
+    terminal.sensitive.reset()
+    terminal.agentReplay = new ReplayBuffer()
     terminal.flow = new FlowControl()
     terminal.devices = new DeviceFlow()
     await this.spawn(terminal)
@@ -1364,6 +1414,7 @@ export class TerminalManager {
     this.pendingCreates.clear()
     for (const terminal of this.terminals.values()) {
       terminal.watchWindowsBusy = false
+      terminal.sensitive.reset()
       this.stopPty(terminal, true)
     }
     this.terminals.clear()
@@ -1479,6 +1530,8 @@ export class TerminalManager {
     terminal.pending = ''
     terminal.lastFlushAt = this.now()
     terminal.replay.append(data)
+    const safeForAgent = terminal.sensitive.ingestOutput(data, terminal.lastFlushAt)
+    if (safeForAgent.length > 0) terminal.agentReplay.append(safeForAgent)
     const prevUrl = terminal.scanner.localUrl
     terminal.scanner.scan(data)
     if (terminal.scanner.localUrl !== prevUrl) {

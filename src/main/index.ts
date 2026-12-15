@@ -1201,6 +1201,7 @@ async function start(): Promise<void> {
     supported: remoteDesktopSupported,
     platform: process.platform,
     getSettings: () => settings.get().remoteDesktop,
+    getComputerUseEnabled: () => settings.get().computerUse.enabled,
     getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
     getHostName: () => settings.get().remote.name?.trim() || hostname(),
     disableRemoteDesktopSetting: () => {

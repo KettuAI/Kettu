@@ -1249,6 +1249,8 @@ export interface SessionManagerDeps {
   }): void
   /** Whether a port is still open, so a failed start knows whether its window can take its message. */
   portOpen(portId: string): boolean
+  /** Whether Kettu's Computer use is currently enabled in host settings. */
+  computerUseEnabled?(): boolean
   /** The paired device an open port serves, null for a window's; without it every port is one. */
   portDevice?(portId: string): PortDevice | null
   /** Whether at least one full local desktop window port is connected to this host. */
@@ -14507,6 +14509,9 @@ export class SessionManager {
         officialProviderIsolation = true
       }
     }
+    const computerUseEnabled = this.deps.computerUseEnabled?.()
+    const disableNativeComputerUse =
+      computerUseEnabled === false || (reached && computerUseEnabled === true)
     return {
       mcpServers: [
         ...own,
@@ -14517,6 +14522,7 @@ export class SessionManager {
       ...(project.declared.length > 0 ? { projectServers: project.declared } : {}),
       ...(projectHooks ? { projectHooks } : {}),
       ...(memory ? { memory } : {}),
+      ...(disableNativeComputerUse ? { disableNativeComputerUse: true } : {}),
       ...(record.instructionsAhead ? { promptAhead: true } : {}),
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),

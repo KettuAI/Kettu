@@ -368,6 +368,15 @@ function sandboxMode(policy: SandboxPolicy): SandboxMode {
   return 'workspace-write'
 }
 
+/** Codex bundled computer-use plugins disabled whenever Kettu disables native computer use. */
+const CODEX_BUNDLED_COMPUTER_USE_PLUGINS = [
+  'unified-computer-use@openai-bundled',
+  'computer-use@openai-bundled',
+] as const
+
+const CODEX_COMPUTER_USE_PLUGIN_RE = /(?:^|[-_/@])computer[-_]?use(?:$|[-_/@])|cua_repl/i
+const CODEX_COMPUTER_USE_MCP_SERVERS = ['cua_repl', 'cua'] as const
+
 type McpServerTransport = { command: string } | { url: string }
 
 interface ConfiguredMcpServers {
@@ -377,6 +386,8 @@ interface ConfiguredMcpServers {
   enabled: ReadonlySet<string>
   /** Minimal transport (`command` or `url`) from active layers, preserved on disabled overrides. */
   transports: ReadonlyMap<string, McpServerTransport>
+  /** Configured plugin ids in active layers matching Codex's computer-use / CUA plugins. */
+  computerUsePlugins: ReadonlySet<string>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -386,6 +397,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function mcpServerTable(value: unknown): Record<string, unknown> {
   if (!isRecord(value) || !isRecord(value.mcp_servers)) return {}
   return value.mcp_servers
+}
+
+function pluginTable(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || !isRecord(value.plugins)) return {}
+  return value.plugins
 }
 
 function mcpServerTransport(value: unknown): McpServerTransport | null {
@@ -411,12 +427,16 @@ function extractConfiguredMcp(
   const names = new Set<string>()
   const enabledState = new Map<string, boolean>()
   const transports = new Map<string, McpServerTransport>()
+  const computerUsePlugins = new Set<string>()
   const effective = mcpServerTable(response.config)
+  const effectivePlugins = pluginTable(response.config)
   if (Array.isArray(response.layers) && response.layers.length > 0) {
     const allLayerNames = new Set<string>()
+    const allLayerPlugins = new Set<string>()
     // Layers are returned highest precedence first; walk lowest-to-highest so overrides win.
     for (const layer of [...response.layers].reverse()) {
       const table = mcpServerTable(layer.config)
+      const plugins = pluginTable(layer.config)
       const active = projectTrusted || layer.name?.type !== 'project'
       for (const [name, raw] of Object.entries(table)) {
         allLayerNames.add(name)
@@ -430,6 +450,11 @@ function extractConfiguredMcp(
         const transport = mcpServerTransport(raw)
         if (transport) transports.set(name, transport)
       }
+      for (const pluginId of Object.keys(plugins)) {
+        allLayerPlugins.add(pluginId)
+        if (!active) continue
+        if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
+      }
     }
     // Include keys from `config.mcp_servers` that did not originate from any reported layer.
     for (const [name, raw] of Object.entries(effective)) {
@@ -439,6 +464,10 @@ function extractConfiguredMcp(
       const transport = mcpServerTransport(raw)
       if (transport) transports.set(name, transport)
     }
+    for (const pluginId of Object.keys(effectivePlugins)) {
+      if (allLayerPlugins.has(pluginId)) continue
+      if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
+    }
   } else {
     for (const [name, raw] of Object.entries(effective)) {
       names.add(name)
@@ -446,9 +475,12 @@ function extractConfiguredMcp(
       const transport = mcpServerTransport(raw)
       if (transport) transports.set(name, transport)
     }
+    for (const pluginId of Object.keys(effectivePlugins)) {
+      if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
+    }
   }
   const enabled = new Set([...names].filter((name) => enabledState.get(name) !== false))
-  return { names, enabled, transports }
+  return { names, enabled, transports, computerUsePlugins }
 }
 
 /**
@@ -522,6 +554,9 @@ function sessionConfig(
     ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
     ...(options.projectServers ?? []),
     ...autoReplaced,
+    ...(options.disableNativeComputerUse && configured !== null
+      ? CODEX_COMPUTER_USE_MCP_SERVERS.filter((name) => configured.names.has(name))
+      : []),
   ].filter((name) => !used.has(name) && (configured === null || configured.names.has(name)))
   for (const name of new Set(off)) {
     const transport = configured?.transports.get(name)
@@ -531,6 +566,16 @@ function sessionConfig(
   if (options.memory) {
     features.memories = false
     config.memories = { use_memories: false, generate_memories: false }
+  }
+  if (options.disableNativeComputerUse) {
+    features.computer_use = false
+    const disabledPlugins: Record<string, JsonValue> = Object.fromEntries(
+      CODEX_BUNDLED_COMPUTER_USE_PLUGINS.map((id) => [id, { enabled: false }]),
+    )
+    for (const pluginId of configured?.computerUsePlugins ?? []) {
+      disabledPlugins[pluginId] = { enabled: false }
+    }
+    config.plugins = disabledPlugins
   }
   return { config, dynamicMcpServers: used }
 }
@@ -1306,7 +1351,11 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<ConfiguredMcpServers | null> {
-    if ((options.mcpServers?.length ?? 0) === 0 && (options.projectServers?.length ?? 0) === 0) {
+    if (
+      (options.mcpServers?.length ?? 0) === 0 &&
+      (options.projectServers?.length ?? 0) === 0 &&
+      !options.disableNativeComputerUse
+    ) {
       return null
     }
     try {

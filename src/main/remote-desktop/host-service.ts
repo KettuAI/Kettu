@@ -99,6 +99,8 @@ export interface RemoteDesktopHostServiceDeps {
   platform?: NodeJS.Platform
   /** Reads the live `settings.remoteDesktop` slice. */
   getSettings(): RemoteDesktopSettings
+  /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
+  getComputerUseEnabled?: () => boolean
   /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
   getAllowRemoteAgentAutomation?: () => boolean
   /** Display name of this host for clear cross-host setup/error guidance. */
@@ -519,20 +521,26 @@ export class RemoteDesktopHostService {
   }
 
   /**
-   * Notified by main when `settings.computerUse` changes: turning `allowRemoteAgentAutomation` off
-   * immediately terminates every active cross-host `caller.kind = 'agent'` vision session.
+   * Notified by main when `settings.computerUse` changes: turning `enabled` off immediately ends
+   * every active `caller.kind = 'agent'` vision session (local and cross-host); turning
+   * `allowRemoteAgentAutomation` off immediately terminates cross-host agent vision sessions.
    */
   onComputerUseSettingsChanged(next: ComputerUseSettings): void {
-    if (next.allowRemoteAgentAutomation) return
+    if (next.enabled && next.allowRemoteAgentAutomation) return
     for (const session of [...this.agentSessions.values()]) {
-      if (session.deviceId === 'local') continue
+      if (next.enabled && session.deviceId === 'local') continue
       this.stoppedAgentKeys.add(session.key)
       this.agentControls.turnEnded(session.key)
       const viewer = this.viewers.get(session.viewerId)
       if (viewer) {
         void this.closeViewer(viewer, 'disabled', false)
       } else {
-        this.cleanupAgentSession(session, 'Remote Agent automation was turned off.')
+        this.cleanupAgentSession(
+          session,
+          !next.enabled
+            ? 'Computer use was turned off.'
+            : 'Remote Agent automation was turned off.',
+        )
       }
     }
   }
@@ -561,6 +569,12 @@ export class RemoteDesktopHostService {
 
     if (this.stoppedAgentKeys.has(key)) {
       return agentStoppedFailure()
+    }
+    if (this.deps.getComputerUseEnabled?.() === false) {
+      return agentFailure(
+        'unavailable',
+        `Computer use is turned off on “${hostLabel}”. Turn on Computer use on “${hostLabel}” in Settings › Permissions › Computer use first.`,
+      )
     }
     if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
       return agentFailure(
@@ -684,6 +698,9 @@ export class RemoteDesktopHostService {
           { deadline: Date.now() + CONTROL_WAIT_MS },
         )
         if (this.stoppedAgentKeys.has(key)) return agentStoppedFailure()
+        if (this.deps.getComputerUseEnabled?.() === false) {
+          return agentFailure('unavailable', `Computer use was turned off on “${hostLabel}”.`)
+        }
         if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
           return agentFailure(
             'unavailable',
@@ -751,6 +768,9 @@ export class RemoteDesktopHostService {
 
     try {
       if (this.stoppedAgentKeys.has(key)) return agentStoppedFailure()
+      if (this.deps.getComputerUseEnabled?.() === false) {
+        return agentFailure('unavailable', `Computer use was turned off on “${hostLabel}”.`)
+      }
       if (isCrossHost && this.deps.getAllowRemoteAgentAutomation?.() !== true) {
         return agentFailure(
           'unavailable',

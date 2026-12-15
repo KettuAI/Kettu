@@ -6778,4 +6778,67 @@ describe('autonomous turns and dynamic MCP approvals', () => {
       'dismiss',
     ])
   })
+
+  it('disables Codex native computer_use feature, bundled plugins, and cua_repl across start/resume/fork when disableNativeComputerUse is set (#6145)', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          cua_repl: { command: '/opt/codex/cua-repl', enabled: true },
+        },
+        plugins: {
+          'unified-computer-use@openai-bundled': { enabled: true },
+          'custom-computer-use@org': { enabled: true },
+          'linear@openai-api-curated': { enabled: true },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'user' },
+          config: {
+            mcp_servers: {
+              cua_repl: { command: '/opt/codex/cua-repl', enabled: true },
+            },
+            plugins: {
+              'unified-computer-use@openai-bundled': { enabled: true },
+              'custom-computer-use@org': { enabled: true },
+              'linear@openai-api-curated': { enabled: true },
+            },
+          },
+        },
+      ],
+    }))
+
+    const opened = await connection.newSession('/project', { disableNativeComputerUse: true })
+    await connection.resumeSession('thread-7', '/project', { disableNativeComputerUse: true })
+    await connection.forkSession(opened.sessionId, '/project', { disableNativeComputerUse: true })
+
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      expect(server.sent(method)[0]).toMatchObject({
+        config: {
+          features: {
+            default_mode_request_user_input: true,
+            mcp_tool_list_changed: true,
+            computer_use: false,
+          },
+          plugins: {
+            'unified-computer-use@openai-bundled': { enabled: false },
+            'computer-use@openai-bundled': { enabled: false },
+            'custom-computer-use@org': { enabled: false },
+          },
+          mcp_servers: {
+            cua_repl: { command: '/opt/codex/cua-repl', enabled: false },
+          },
+        },
+      })
+      const sentConfig = (server.sent(method)[0] as { config: Record<string, unknown> }).config
+      expect(sentConfig.plugins).not.toHaveProperty('linear@openai-api-curated')
+    }
+
+    // Without disableNativeComputerUse, Codex computer_use feature and plugins are not overridden.
+    await connection.newSession('/project', {})
+    const unrestricted = server.sent('thread/start')[1] as { config: Record<string, unknown> }
+    expect(unrestricted.config.features).not.toHaveProperty('computer_use')
+    expect(unrestricted.config).not.toHaveProperty('plugins')
+  })
 })

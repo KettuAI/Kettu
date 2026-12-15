@@ -22,6 +22,8 @@ import { ComputerToolError, extractComputerHost } from './tools'
 
 export interface ComputerToolsRouterDeps {
   local: ComputerUse | null
+  /** Whether Computer use is currently enabled in host settings (defaults to local service state). */
+  enabled?(): boolean
   resolveHost(hostRef: string): Promise<HostBridgeTarget>
   bridge(call: HostBridgeCall): Promise<HostBridgeAnswer>
   localHostName(): string
@@ -87,6 +89,11 @@ export class ComputerToolsRouter {
 
   constructor(private readonly deps: ComputerToolsRouterDeps) {}
 
+  /** Whether Computer use is currently enabled on this host. */
+  enabled(): boolean {
+    return this.deps.enabled ? this.deps.enabled() : (this.deps.local?.isEnabled() ?? true)
+  }
+
   async call(sessionId: string, name: string, input: unknown): Promise<CallToolResult> {
     let hostRef: string | null
     let rest: Record<string, unknown>
@@ -101,6 +108,13 @@ export class ComputerToolsRouter {
 
     if (!isComputerToolName(name)) {
       return failure('invalid', `Unknown tool ${name}.`)
+    }
+
+    if (!this.enabled()) {
+      return failure(
+        'unavailable',
+        'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.',
+      )
     }
 
     if (!hostRef) {
