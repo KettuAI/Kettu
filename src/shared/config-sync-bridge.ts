@@ -4,7 +4,7 @@
 
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { AgentId, HarnessId } from './agents'
-import type { Bot, BotAvatar } from './bots'
+import type { Bot, BotAvatar, BotRelocationInfo, BotSyncMode } from './bots'
 import type { MemorySource } from './memory'
 import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
 import type { ProjectIcon } from './project-icon'
@@ -119,6 +119,15 @@ export interface HostSyncBotPersonaItem {
   notify?: Bot['notify']
   collab?: Bot['collab']
   showWorkInProjects?: Bot['showWorkInProjects']
+  syncMode?: BotSyncMode
+  homeHostId?: string | null
+  homeHostName?: string | null
+  homeDeviceId?: string | null
+  homeClaimedAt?: number
+  /** Internal directive set by explicit local takeover to instantiate or reactivate on this host. */
+  forceInstantiate?: boolean
+  /** Internal directive set when another host explicitly took over this single-host Bot. */
+  relocatedTo?: BotRelocationInfo | null
 }
 
 /** 经 provider 脱敏后的便携定时任务模板（远端模板恒为暂停态）。 */

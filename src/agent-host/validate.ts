@@ -58,6 +58,7 @@ import {
   isBotHandle,
   isBotHostProjectMode,
   isBotSessionRef,
+  isBotSyncMode,
   isBotTargetMode,
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
@@ -1714,6 +1715,13 @@ function botDraft(value: unknown): BotDraft {
     ...(o.showWorkInProjects === undefined
       ? {}
       : { showWorkInProjects: flag(o, 'showWorkInProjects') }),
+    ...(o.syncMode === undefined
+      ? {}
+      : isBotSyncMode(o.syncMode)
+        ? { syncMode: o.syncMode }
+        : (() => {
+            throw invalidParams('syncMode must be single_host or replica')
+          })()),
     ...(o.grants === undefined ? {} : { grants: botGrants(o.grants) }),
     ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
     ...(o.unassignedTargetPolicy === undefined
@@ -1755,6 +1763,7 @@ function botChanges(value: unknown): BotChanges {
     'notify',
     'collab',
     'showWorkInProjects',
+    'syncMode',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -1888,6 +1897,12 @@ function botChanges(value: unknown): BotChanges {
   }
   if (o.showWorkInProjects !== undefined) {
     changes.showWorkInProjects = flag(o, 'showWorkInProjects')
+  }
+  if (o.syncMode !== undefined) {
+    if (!isBotSyncMode(o.syncMode)) {
+      throw invalidParams('syncMode must be single_host or replica')
+    }
+    changes.syncMode = o.syncMode
   }
   return changes
 }

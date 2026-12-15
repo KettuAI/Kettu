@@ -1095,7 +1095,25 @@
     "pausedComposer": "{{name}} 暂停了，继续以后才能交代新活",
     "offlineTitle": "{{host}} 离线",
     "offlineBody": "{{name}} 住在那台上。连回来之前只能看最后同步的内容，交代不了新活；它手上的活在 {{host}} 上照常做。",
-    "offlineComposer": "{{host}} 离线，连上以后才能交代"
+    "offlineComposer": "{{host}} 离线，连上以后才能交代",
+    "takeoverHere": "在本机接管",
+    "takeoverTitle": "在本机接管 {{name}}？",
+    "takeoverBody": "将从云端加密备份（或最近缓存）在本机恢复 {{name}} 的人设、ROLE.md 与已同步记忆，并将本机设为新的主电脑。{{host}} 上的历史对话会保留在原设备，{{host}} 重新上线后会自动暂停旧副本以避免分叉；外部渠道需按需在本机重新连接。",
+    "takeoverConfirm": "在本机接管",
+    "takeoverDone": "{{name}} 已切换至本机运行。",
+    "relocatedTitle": "已由 {{host}} 接管",
+    "relocatedBody": "{{name}} 已在 {{host}} 接管运行，本机旧副本已自动暂停以避免对话分叉。",
+    "relocatedOpenNew": "前往 {{host}}",
+    "relocatedOtherComputer": "另一台电脑"
+  },
+  "syncMode": {
+    "title": "跨设备同步模式",
+    "singleHost": "单实例（绑定主电脑）",
+    "singleHostShort": "单实例",
+    "singleHostHint": "仅在主电脑运行，可通过授权统一管理多台已配对设备；云同步仅备份人设与记忆，不在其他设备克隆重复副本。",
+    "replica": "多机独立副本",
+    "replicaShort": "多机副本",
+    "replicaHint": "作为人设模板同步到每台开启云同步的电脑，各自生成独立对话与授权的本地 Bot 副本。"
   },
   "newChat": "新对话",
   "chats": {

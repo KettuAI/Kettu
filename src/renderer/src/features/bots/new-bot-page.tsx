@@ -18,6 +18,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   DEFAULT_BOT_LIMITS,
+  DEFAULT_BOT_SYNC_MODE,
   isBotPlaceGrant,
   slugifyBotHandle,
   type BotAvatar as BotAvatarSpec,
@@ -25,6 +26,7 @@ import {
   type BotGrant,
   type BotGrantLevel,
   type BotLimits,
+  type BotSyncMode,
 } from '@shared/bots'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -109,6 +111,7 @@ export default function NewBotPage({
     prefill?.limits ?? start?.limits ?? DEFAULT_BOT_LIMITS,
   )
   const [grants, setGrants] = useState<BotGrant[]>(prefill?.grants ?? [])
+  const [syncMode, setSyncMode] = useState<BotSyncMode>(DEFAULT_BOT_SYNC_MODE)
   const [newLevel, setNewLevel] = useState<BotGrantLevel>(() => exampleLevel(start?.id))
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -213,6 +216,7 @@ export default function NewBotPage({
           grants,
           limits,
           roleMarkdown: role,
+          ...(syncMode === 'replica' ? { syncMode } : {}),
           ...(prefill?.createdBy ? { createdBy: prefill.createdBy } : {}),
         },
         home,
@@ -349,6 +353,40 @@ export default function NewBotPage({
                     >
                       <Icon icon={home === null ? LaptopIcon : ComputerIcon} size={14} />
                       {t('create.livesOn', { host: homeName })}
+                      <Icon icon={ArrowDown01Icon} size={12} />
+                    </button>
+                  )}
+                />
+                <span className="kbn-ident__dot" aria-hidden>
+                  ·
+                </span>
+                <Dropdown
+                  items={[
+                    {
+                      label: t('syncMode.singleHost'),
+                      description: t('syncMode.singleHostHint'),
+                      checked: syncMode === 'single_host',
+                      onSelect: () => setSyncMode('single_host'),
+                    },
+                    {
+                      label: t('syncMode.replica'),
+                      description: t('syncMode.replicaHint'),
+                      checked: syncMode === 'replica',
+                      onSelect: () => setSyncMode('replica'),
+                    },
+                  ]}
+                  title={t('syncMode.title')}
+                  trigger={({ open, toggle }) => (
+                    <button
+                      type="button"
+                      className="kbn-ident__home"
+                      aria-haspopup="menu"
+                      aria-expanded={open}
+                      onClick={toggle}
+                    >
+                      {syncMode === 'replica'
+                        ? t('syncMode.replicaShort')
+                        : t('syncMode.singleHostShort')}
                       <Icon icon={ArrowDown01Icon} size={12} />
                     </button>
                   )}

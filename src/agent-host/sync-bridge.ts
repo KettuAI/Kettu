@@ -38,7 +38,8 @@ export interface AgentHostSyncBridgeDeps {
     MarketSkillsService,
     'exportCustomSkillsForSync' | 'syncUpsertCustomSkill' | 'syncDeleteCustomSkill' | 'sync'
   >
-  bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'>
+  bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'> &
+    Partial<Pick<BotManager, 'hasSyncableBot'>>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
   providers: Pick<ProviderLibrary, 'list' | 'syncUpsertStructure' | 'syncRemoveStructure'>
   /** 可选：工作流库（提供插件工作流过滤列表，并在同步写入/删除工作流后刷新广播）。 */
@@ -566,6 +567,16 @@ export class AgentHostSyncBridge {
     }
 
     // 6. 记忆条目（Global / Project / Bot）同步写入与删除
+    const botExistsCache = new Map<string, boolean>()
+    const hasLocalBotForMemory = async (botId: string): Promise<boolean> => {
+      if (!this.deps.bots.hasSyncableBot) return true
+      const cached = botExistsCache.get(botId)
+      if (cached !== undefined) return cached
+      const exists = await this.deps.bots.hasSyncableBot(botId)
+      botExistsCache.set(botId, exists)
+      return exists
+    }
+
     if (request.memoryUpserts && request.memoryUpserts.length > 0) {
       const memoryOutcomes: HostSyncApplyItemOutcome[] = []
       if (!this.deps.memory) {
@@ -580,6 +591,13 @@ export class AgentHostSyncBridge {
               memoryOutcomes.push({
                 status: 'deferred',
                 reason: entry.layer === 'project' ? 'unmapped_project' : 'unmapped_scope',
+              })
+              continue
+            }
+            if (scope.layer === 'bot' && !(await hasLocalBotForMemory(scope.botId))) {
+              memoryOutcomes.push({
+                status: 'deferred',
+                reason: 'unmapped_bot',
               })
               continue
             }
@@ -607,6 +625,7 @@ export class AgentHostSyncBridge {
         try {
           const scope = this.resolveMemoryScope(del, projectIdentities)
           if (!scope) continue
+          if (scope.layer === 'bot' && !(await hasLocalBotForMemory(scope.botId))) continue
           await this.deps.memory.syncDelete(scope, del.id)
         } catch (error) {
           const msg = `Failed to delete synced memory "${del.id}": ${errorMessage(error)}`

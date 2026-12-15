@@ -2,6 +2,8 @@
 // 新机可执行资产审批门禁、本地回滚快照、可插拔存储后端以及在线对端热推通知接口。
 
 import { sha256 } from '@noble/hashes/sha2.js'
+import type { HarnessId } from './agents'
+import type { BotAvatar, BotLimits, BotSyncMode } from './bots'
 
 /** 默认与可选配置同步域的稳定枚举顺序（与 cloud#299 及 relay#38 全 13 域严格对齐）。 */
 export const CONFIG_SYNC_DOMAINS = [
@@ -594,6 +596,49 @@ export interface ConfigSyncResolveConflictInput {
   strategy: ConfigSyncConflictStrategy
 }
 
+/**
+ * Summary of a Bot persona backed up in E2EE config sync that lives on another Home Host
+ * (not auto-instantiated locally). Used to show offline availability and explicit local takeover.
+ */
+export interface SyncedRemoteBotBackup {
+  id: string
+  name: string
+  handle: string
+  description: string
+  avatar: Exclude<BotAvatar, { kind: 'image' }>
+  agentId: HarnessId
+  model: string | null
+  effort: string | null
+  syncMode: BotSyncMode
+  homeHostId: string | null
+  homeHostName: string | null
+  homeDeviceId: string | null
+  homeClaimedAt?: number
+  updatedAt: number
+}
+
+/**
+ * Optional fallback persona snapshot passed by the renderer when taking over an offline
+ * single-host Bot whose Home Host is away and cloud sync has not yet cached its backup.
+ */
+export interface ConfigSyncBotTakeoverFallback {
+  name: string
+  handle: string
+  description: string
+  avatar: Exclude<BotAvatar, { kind: 'image' }>
+  agentId: HarnessId
+  model: string | null
+  effort: string | null
+  roleMarkdown: string
+  limits?: BotLimits
+}
+
+/** Result returned after explicitly taking over a Bot onto the current host. */
+export interface ConfigSyncTakeoverBotResult {
+  botId: string
+  state: ConfigSyncState
+}
+
 /** 面向渲染层的配置 E2EE 云同步完整状态快照。 */
 export interface ConfigSyncState {
   enabled: boolean
@@ -611,6 +656,13 @@ export interface ConfigSyncState {
   quotaBytes: number | null
   coreDomains: Record<ConfigSyncCoreDomain, boolean>
   optionalDomains: SyncOptionalDomains
+  /**
+   * When true, Bot personas from other devices are backed up in the vault only and never
+   * auto-instantiated locally (even for `replica` Bots) until explicitly taken over.
+   */
+  botPersonasBackupOnly?: boolean
+  /** Deferred Bot personas owned by other hosts cached in the local sync state. */
+  remoteBotBackups?: SyncedRemoteBotBackup[]
   backendId: string
   availableBackends: ConfigSyncBackendOption[]
   relayPushEnabled: boolean
@@ -639,6 +691,11 @@ export interface ConfigSyncApi {
   getRecoveryCode(): Promise<ConfigSyncRecoveryCodeResult>
   setEnabled(enabled: boolean): Promise<ConfigSyncState>
   setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
+  setBotPersonasBackupOnly(backupOnly: boolean): Promise<ConfigSyncState>
+  takeoverBot(
+    botId: string,
+    fallback?: ConfigSyncBotTakeoverFallback,
+  ): Promise<ConfigSyncTakeoverBotResult>
   setRelayPushEnabled(enabled: boolean): Promise<ConfigSyncState>
   setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState>
   setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState>

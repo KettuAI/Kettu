@@ -5363,8 +5363,20 @@
       "group": "Optional extensions",
       "description": "Additional workspace templates and structures synced alongside your core domains.",
       "botPersonas": {
-        "name": "Bot persona templates",
-        "description": "Syncs names, handles, persona prompts and reply modes; channel tokens sync only when the E2EE Credentials Vault is enabled."
+        "name": "Bot persona templates & backup",
+        "description": "Backs up single-host Bot personas without cloning duplicates onto other paired computers; Bots set to independent copies sync as local copies."
+      },
+      "botPersonasBackupOnly": {
+        "name": "Backup only on this computer (no auto-cloning)",
+        "description": "Keeps synced Bot personas from other devices as encrypted backups only and never auto-creates local copies here, even for independent-copy Bots."
+      },
+      "remoteBotBackups": {
+        "name_one": "{{count}} Bot backed up from other computers",
+        "name_other": "{{count}} Bots backed up from other computers",
+        "description": "Stored in your encrypted vault without creating duplicate local copies. Take over locally if its Home Host is offline or retired.",
+        "takeoverAction": "Take over {{name}} ({{host}})",
+        "otherHost": "other host",
+        "takenToast": "{{name}} now runs on this computer."
       },
       "routines": {
         "name": "Routine schedule templates",

@@ -702,6 +702,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       getRecoveryCode: () => unsupported('view the E2EE sync recovery code from the browser'),
       setEnabled: (enabled) => admin('sync.setEnabled', { enabled }),
       setDomainEnabled: (domain, enabled) => admin('sync.setDomain', { domain, enabled }),
+      setBotPersonasBackupOnly: (backupOnly) =>
+        admin('sync.setBotPersonasBackupOnly', { backupOnly }),
+      takeoverBot: (botId, fallback) =>
+        admin('sync.takeoverBot', fallback ? { botId, fallback } : { botId }),
       setRelayPushEnabled: () => unsupported('toggle E2EE sync relay push from the browser'),
       setAutoTrustKeyHandoff: (enabled) => admin('sync.setAutoTrustHandoff', { enabled }),
       setRequireExecutableGate: (enabled) => admin('sync.setRequireExecutableGate', { enabled }),

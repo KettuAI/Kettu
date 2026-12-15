@@ -133,12 +133,9 @@ import {
 } from '@renderer/stores/sessions'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
-import {
-  botsOn,
-  shownProjectBotIdsKey,
-  parseShownProjectBotIds,
-  useBotsStore,
-} from '@renderer/stores/bots'
+import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
   openAgentSettings,
   openBotEditor,
@@ -1083,7 +1080,12 @@ const HostSection = memo(function HostSection({
   const pinnedTaskRows = useTasksStore((s) =>
     pinnedTasks(s.summaries).some((task) => hostOfPath(task.projectPath) === hostId),
   )
-  const botCount = useBotsStore((s) => (s.loaded ? botsOn(s.byId, s.homes, hostId).length : 0))
+  const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
+  const botCount = useBotsStore((s) =>
+    s.loaded
+      ? visibleBotsForHost({ byId: s.byId, homes: s.homes, hostId, remoteBotBackups, away }).length
+      : 0,
+  )
   const key = hostGroup(hostId)
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const label = useHostLabel(hostId)

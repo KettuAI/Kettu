@@ -20,7 +20,9 @@ import {
   assertNoSensitiveLeak,
   exportPortableWorkspace,
   extractPortableSettings,
+  prepareBotPersonaForApply,
   prepareRoutineForApply,
+  sanitizeBotPersona,
   scanForSensitiveLeaks,
   type LocalSyncInput,
 } from './provider'
@@ -642,7 +644,32 @@ describe('sync provider whitelist & sanitization', () => {
       expect(exportedBot.avatar.kind).toBe('preset')
       expect(exportedBot.agentId).toBe('codex')
       expect(exportedBot.roleMarkdown).toBe('# Reviewer Persona')
+      expect(exportedBot.syncMode).toBe('single_host')
     }
+
+    const withOwner = sanitizeBotPersona(
+      { bot, roleMarkdown: '# Reviewer Persona' },
+      { hostId: 'host-mac-studio', hostName: 'Mac Studio', deviceId: 'dev-a' },
+    )
+    expect(withOwner.syncMode).toBe('single_host')
+    expect(withOwner.homeHostId).toBe('host-mac-studio')
+    expect(withOwner.homeHostName).toBe('Mac Studio')
+    expect(withOwner.homeDeviceId).toBe('dev-a')
+    expect(() => assertNoSensitiveLeak(withOwner)).not.toThrow()
+
+    const replica = sanitizeBotPersona(
+      { bot: { ...bot, syncMode: 'replica' }, roleMarkdown: '# Reviewer Persona' },
+      { hostId: 'host-mac-studio', hostName: 'Mac Studio', deviceId: 'dev-a' },
+    )
+    expect(replica.syncMode).toBe('replica')
+    expect(replica.homeHostId).toBeUndefined()
+
+    const legacyPrepared = prepareBotPersonaForApply(
+      { ...withOwner, syncMode: undefined, homeHostId: undefined, homeDeviceId: undefined },
+      { sourceDeviceId: 'dev-legacy' },
+    )
+    expect(legacyPrepared.syncMode).toBe('single_host')
+    expect(legacyPrepared.homeDeviceId).toBe('dev-legacy')
 
     const fullJson = JSON.stringify(optedIn)
     expect(fullJson).not.toContain('PRIVATE KEY')

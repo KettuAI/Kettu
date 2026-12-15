@@ -51,9 +51,12 @@ import { parseReportRequest, type ReportRequest, type ReportSubmitResult } from 
 import type { RemoteStatus } from '@shared/remote/status'
 import {
   isConfigSyncDomainKey,
+  type ConfigSyncBotTakeoverFallback,
   type ConfigSyncDomainKey,
   type ConfigSyncState,
+  type ConfigSyncTakeoverBotResult,
 } from '@shared/config-sync'
+import { parseBotTakeoverFallback, parseTakeoverBotId } from './sync/ipc'
 import {
   parseCleanableCategories,
   type CleanableStorageCategoryId,
@@ -406,6 +409,11 @@ export interface HostAdminDeps {
     syncNow(): Promise<ConfigSyncState>
     setEnabled(enabled: boolean): Promise<ConfigSyncState>
     setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
+    setBotPersonasBackupOnly?(backupOnly: boolean): Promise<ConfigSyncState>
+    takeoverBot?(
+      botId: string,
+      fallback?: ConfigSyncBotTakeoverFallback,
+    ): Promise<ConfigSyncTakeoverBotResult>
     setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState>
     setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState>
     setBackend(backendId: string): Promise<ConfigSyncState>
@@ -1687,6 +1695,29 @@ export class HostAdmin {
         if (!isConfigSyncDomainKey(raw?.domain)) throw invalid('domain is invalid')
         if (typeof raw?.enabled !== 'boolean') throw invalid('enabled must be a boolean')
         return this.deps.sync.setDomainEnabled(raw.domain, raw.enabled)
+      }
+      case 'sync.setBotPersonasBackupOnly': {
+        if (!this.deps.sync?.setBotPersonasBackupOnly) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const backupOnly = (params as { backupOnly?: unknown } | undefined)?.backupOnly
+        if (typeof backupOnly !== 'boolean') throw invalid('backupOnly must be a boolean')
+        return this.deps.sync.setBotPersonasBackupOnly(backupOnly)
+      }
+      case 'sync.takeoverBot': {
+        if (!this.deps.sync?.takeoverBot) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const raw = params as { botId?: unknown; fallback?: unknown } | undefined
+        let botId: string
+        let fallback: ConfigSyncBotTakeoverFallback | undefined
+        try {
+          botId = parseTakeoverBotId(raw?.botId)
+          fallback = parseBotTakeoverFallback(raw?.fallback)
+        } catch (error) {
+          throw invalid(error instanceof Error ? error.message : String(error))
+        }
+        return this.deps.sync.takeoverBot(botId, fallback)
       }
       case 'sync.setAutoTrustHandoff': {
         if (!this.deps.sync) {
