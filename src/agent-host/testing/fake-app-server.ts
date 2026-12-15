@@ -234,6 +234,10 @@ export class FakeAppServer {
       thread: threadResponse(params.threadId as string).thread,
     }))
     this.on('thread/unsubscribe', () => ({ status: 'unsubscribed' }))
+    this.on('thread/archive', () => ({}))
+    this.on('thread/unarchive', (params) => ({
+      thread: threadResponse(params.threadId as string).thread,
+    }))
     this.on('thread/delete', () => ({}))
     this.on('turn/start', () => ({ turn: turn(this.nextTurnId()) }))
     this.on('turn/steer', (params) => ({ turnId: params.expectedTurnId }))

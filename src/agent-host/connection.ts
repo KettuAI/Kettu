@@ -201,6 +201,8 @@ export interface AgentInit {
     resumeSession: boolean
     closeSession: boolean
     deleteSession: boolean
+    /** Syncs session archive/unarchive state with the upstream agent (e.g. Codex `thread/archive`). */
+    archiveSession?: boolean
     forkSession: boolean
     /** A fork up to a message, which only some adapters take, outside ACP. */
     forkAtMessage: boolean
@@ -802,6 +804,10 @@ export interface AgentConnection {
   ): Promise<OpenedSession>
   closeSession(sessionId: string): Promise<void>
   deleteSession(sessionId: string): Promise<void>
+  /** Marks a session archived upstream when `capabilities.archiveSession` is true. */
+  archiveSession?(sessionId: string): Promise<void>
+  /** Restores an archived session upstream when `capabilities.archiveSession` is true. */
+  unarchiveSession?(sessionId: string): Promise<void>
   listSessions(
     cwd: string | null,
     cursor: string | null,

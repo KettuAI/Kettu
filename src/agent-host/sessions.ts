@@ -505,6 +505,7 @@ import {
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
 import { MODE_ID as CODEX_MODE_ID, peerSpeedOptionId } from './codex/config'
+import { isReservedCodexTitle } from './codex/mapper'
 import { CONFIG as DSH_CONFIG } from './dsh/options'
 import {
   carryMode,
@@ -2482,6 +2483,11 @@ function sanitizedTitle(title: string | null): string | null {
   return cleaned === '' ? null : cleaned
 }
 
+/** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
+function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
+  return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
+}
+
 function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
   return kind === 'channel' || kind === 'routine' || kind === 'webhook'
 }
@@ -3403,7 +3409,19 @@ export class SessionManager {
   async load(): Promise<void> {
     const file = await this.deps.file.load()
     let hasListed = false
+    const repairedCodexRootIds: string[] = []
     for (const record of file.sessions) {
+      if (
+        harnessOf(record.agentId) === 'codex' &&
+        record.origin !== 'subagent' &&
+        record.customTitle === undefined &&
+        record.titleSource !== 'given' &&
+        isReservedCodexTitle(record.title)
+      ) {
+        record.title = null
+        delete record.titleSource
+        repairedCodexRootIds.push(record.id)
+      }
       this.records.set(record.id, record)
       if (record.scratch === true) {
         this.deps.scratch.remember?.(record.projectPath)
@@ -3412,6 +3430,7 @@ export class SessionManager {
       this.atLaunch.add(record.id)
       if (this.isListedOrigin(record.origin)) hasListed = true
     }
+    if (repairedCodexRootIds.length > 0) this.saveIndex(repairedCodexRootIds)
     if (hasListed) {
       if (this.listRev === 0) this.listRev = 1
       for (const record of file.sessions) {
@@ -13475,6 +13494,23 @@ export class SessionManager {
   /** The view of a session that is not live, with its stored page; empty without one. */
   private storedSnapshot(record: SessionRecord, page: ThreadPage | null): SessionSnapshot {
     const view = this.closedView(record)
+    // Recover a readable fallback title when opening a cached Codex session whose stale `root` title was cleared.
+    if (
+      page &&
+      record.origin !== 'subagent' &&
+      harnessOf(record.agentId) === 'codex' &&
+      record.customTitle === undefined &&
+      record.titleSource === undefined &&
+      view.title === null
+    ) {
+      const firstUser = page.entries.find((entry) => entry.kind === 'user')
+      const recovered = firstUser ? fallbackTitle(firstUser.content) : null
+      if (recovered && !isIgnoredCodexTitle(record.agentId, recovered)) {
+        view.title = recovered
+        record.title = recovered
+        if (this.records.has(record.id)) this.saveIndex(record.id)
+      }
+    }
     // 离线只读展示历史子代理时，还原已落盘的结束原因与描述，但禁用取消按钮。
     const subagent =
       record.origin === 'subagent' && page?.session.subagent
@@ -15991,6 +16027,7 @@ export class SessionManager {
     if (live.closing) return
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
+    const isCodex = harnessOf(live.record.agentId) === 'codex'
     const keepTitle =
       live.record.customTitle !== undefined ||
       live.record.titleSource === 'given' ||
@@ -15999,11 +16036,19 @@ export class SessionManager {
         !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' }))
     const hasPendingModel = live.pendingModelSwitch !== null
     const patches =
-      this.deps.toolSkills || keepTitle || hasPendingModel
+      this.deps.toolSkills || keepTitle || hasPendingModel || isCodex
         ? output.patches.flatMap((patch): Patch[] => {
             if (patch.op !== 'session.update') return [patch]
             let changes = patch.changes
-            if (keepTitle && 'title' in changes) {
+            const dropTitle =
+              'title' in changes &&
+              (keepTitle ||
+                isIgnoredCodexTitle(live.record.agentId, changes.title) ||
+                (isCodex &&
+                  live.record.origin !== 'subagent' &&
+                  changes.title === null &&
+                  live.thread.session.title !== null))
+            if (dropTitle) {
               const rest = { ...changes }
               delete rest.title
               if (Object.keys(rest).length === 0) return []
@@ -16203,7 +16248,12 @@ export class SessionManager {
         if (
           live.record.customTitle !== undefined ||
           live.record.titleSource === 'given' ||
-          live.record.titleSource === 'written'
+          live.record.titleSource === 'written' ||
+          isIgnoredCodexTitle(agentId, effect.title) ||
+          (harnessOf(agentId) === 'codex' &&
+            live.record.origin !== 'subagent' &&
+            effect.title === null &&
+            live.thread.session.title !== null)
         ) {
           break
         }
@@ -16455,6 +16505,7 @@ export class SessionManager {
     const now = this.now()
     let record = this.findByAcp(agentId, effect.sessionId)
     if (record && (record.id === parent.id || record.origin !== 'subagent')) return
+    const subagentTitle = isIgnoredCodexTitle(agentId, effect.title) ? undefined : effect.title
     if (!record) {
       record = {
         id: randomUUID(),
@@ -16464,7 +16515,7 @@ export class SessionManager {
         ...(parent.record.worktree
           ? { worktree: cloneWorktreeRecord(parent.record.worktree) }
           : {}),
-        title: effect.title ?? null,
+        title: subagentTitle ?? null,
         createdAt: now,
         updatedAt: now,
         lastViewedAt: null,
@@ -16540,7 +16591,7 @@ export class SessionManager {
       child.record.customTitle !== undefined ||
       child.record.titleSource === 'given' ||
       child.record.titleSource === 'written'
-    if (effect.title !== undefined && !keepChildTitle) changes.title = effect.title
+    if (subagentTitle !== undefined && !keepChildTitle) changes.title = subagentTitle
     if (effect.description !== undefined) {
       nextInfo.description = effect.description
       child.record.description = effect.description
@@ -20213,6 +20264,14 @@ export class SessionManager {
     // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
     const canRenewEmpty =
       !live.record.imported && live.thread.order.length === 0 && (live.setAside ?? []).length === 0
+    // Preserve any already-cached thread entries before prepareReplay resets the live thread so a
+    // detached OMP model-restore fallback can render them instead of leaving an empty replay.
+    const priorEntries: ThreadEntry[] =
+      isOmp && useLoad
+        ? live.thread.order
+            .map((id) => live.thread.byId[id])
+            .filter((entry): entry is ThreadEntry => entry !== undefined)
+        : []
     // Read before the replay empties the thread, which a write in flight may still be storing.
     const kept = useLoad && acpSessionId !== '' ? await this.keptOrigins(live.id) : []
     let config: ConfigOption[]
@@ -20254,6 +20313,12 @@ export class SessionManager {
             this.finishReplay(live, false, kept)
             throw loadError
           }
+          if (setup.modelFallback?.detached) {
+            // Detached OMP fallback did not complete a live agent replay; skip the live empty-cache
+            // warning so finishDetachedOmpModelFallback can restore any cached thread history.
+            this.finishReplay(live, false, kept)
+            return setup
+          }
           this.finishReplay(live, true, kept)
           return setup
         }
@@ -20290,11 +20355,20 @@ export class SessionManager {
             runtime,
             missingOmpModel,
           )
-          await this.finishDetachedOmpModelFallback(live, connection, attach, probed.config, {
-            missingModel: missingOmpModel,
-            fallbackModel: probed.fallbackModel,
-            detached: true,
-          })
+          await this.finishDetachedOmpModelFallback(
+            live,
+            connection,
+            attach,
+            probed.config,
+            {
+              missingModel: missingOmpModel,
+              fallbackModel: probed.fallbackModel,
+              detached: true,
+            },
+            undefined,
+            undefined,
+            priorEntries,
+          )
           return
         }
         const codexProviderErr =
@@ -20551,6 +20625,7 @@ export class SessionManager {
         modelFallback,
         modelLevels,
         modelSpeeds,
+        priorEntries,
       )
       return
     }
@@ -20626,13 +20701,23 @@ export class SessionManager {
     }
   }
 
-  private preferredOmpFallbackModel(live: Live, own: readonly ConfigOption[]): string | undefined {
-    const ownModel = modelOf(own)
+  private preferredOmpFallbackModel(
+    live: Live,
+    own: readonly ConfigOption[],
+    exclude?: string | null,
+  ): string | undefined {
+    const usable = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined
+      const trimmed = value.trim()
+      if (trimmed === '' || (exclude && trimmed === exclude)) return undefined
+      return trimmed
+    }
+    const ownModel = usable(modelOf(own))
     if (ownModel) return ownModel
-    const saved = live.record.config?.model
-    if (typeof saved === 'string' && saved.trim() !== '') return saved.trim()
-    const remembered = this.deps.options?.rememberedOf(live.record.agentId)?.model
-    if (typeof remembered === 'string' && remembered.trim() !== '') return remembered.trim()
+    const saved = usable(live.record.config?.model)
+    if (saved) return saved
+    const remembered = usable(this.deps.options?.rememberedOf(live.record.agentId)?.model)
+    if (remembered) return remembered
     return undefined
   }
 
@@ -20694,6 +20779,7 @@ export class SessionManager {
     modelFallback: NonNullable<SessionSetup['modelFallback']>,
     modelLevels?: Record<string, ConfigOption | null>,
     modelSpeeds?: Record<string, ConfigOption | null>,
+    priorEntries: readonly ThreadEntry[] = [],
   ): Promise<void> {
     attach.providerLaunch?.bridgeLease?.release()
     connection.unregister(live.record.acpSessionId, live.target)
@@ -20703,6 +20789,28 @@ export class SessionManager {
       this.syncIdleRelease()
     }
     if (live.closing || this.live.get(live.id) !== live) return
+    // If local OMP replay emitted nothing, preserve any cached entries from memory or SQLite so
+    // the detached session still renders its history instead of looking empty.
+    if (live.thread.order.length === 0) {
+      let restored: readonly ThreadEntry[] = priorEntries
+      if (restored.length === 0 && this.deps.threads && live.record.acpSessionId !== '') {
+        const stored = await this.readThread(live.record, true).catch(() => null)
+        if (stored && stored.entries.length > 0) {
+          const now = this.now()
+          restored = stored.entries.map(({ entry }) => settled(entry, now))
+        }
+      }
+      if (live.closing || this.live.get(live.id) !== live) return
+      if (restored.length > 0) {
+        for (const entry of restored) {
+          live.counter = Math.max(live.counter, idNumber(entry.id))
+        }
+        this.emit(
+          live,
+          restored.map((entry) => ({ op: 'entry.add' as const, entry })),
+        )
+      }
+    }
     const hadHistory = live.thread.order.length > 0
     live.partial = false
     live.emptyReplay = !hadHistory
@@ -20732,14 +20840,54 @@ export class SessionManager {
           )?.value ?? null
         )
       })()
-    this.opened(live, effectiveConfig, modelLevels, modelSpeeds)
-    this.emitModelFallbackNotice(live, { ...modelFallback, fallbackModel }, effectiveConfig)
+    const normalizedConfig =
+      fallbackModel !== null
+        ? effectiveConfig.map((option) =>
+            option.category === 'model' &&
+            option.type === 'select' &&
+            option.value === modelFallback.missingModel &&
+            isValueOf(option, fallbackModel)
+              ? { ...option, value: fallbackModel }
+              : option,
+          )
+        : effectiveConfig
+    const recordChanged = this.replaceMissingOmpModelInRecord(
+      live.record,
+      modelFallback.missingModel,
+      fallbackModel,
+    )
+    this.opened(live, normalizedConfig, modelLevels, modelSpeeds)
+    this.emitModelFallbackNotice(live, { ...modelFallback, fallbackModel }, normalizedConfig)
     live.failure = null
     this.update(live, { status: 'closed', error: null })
+    if (recordChanged && live.saved) this.persist(live)
     this.touch(live.id)
     if (hadHistory) {
       this.checkpoint(live)
     }
+  }
+
+  /** Replaces or clears a deleted OMP model reference persisted on `record`. */
+  private replaceMissingOmpModelInRecord(
+    record: SessionRecord,
+    missingModel: string,
+    fallbackModel: string | null,
+  ): boolean {
+    let changed = false
+    if (record.model === missingModel) {
+      if (fallbackModel !== null) record.model = fallbackModel
+      else delete record.model
+      changed = true
+    }
+    if (record.config) {
+      for (const [key, value] of Object.entries(record.config)) {
+        if (value !== missingModel) continue
+        if (fallbackModel !== null) record.config[key] = fallbackModel
+        else delete record.config[key]
+        changed = true
+      }
+    }
+    return changed
   }
 
   private emitModelFallbackNotice(
@@ -20767,6 +20915,18 @@ export class SessionManager {
       { subject: 'session' },
     )
     if (!notice) return
+    if (
+      live.thread.order.some((id) => {
+        const entry = live.thread.byId[id]
+        return (
+          entry?.kind === 'notice' &&
+          entry.title === notice.title &&
+          entry.description === notice.description
+        )
+      })
+    ) {
+      return
+    }
     this.emit(live, [
       {
         op: 'entry.add',
@@ -23096,6 +23256,21 @@ export class SessionManager {
       order,
       byId,
     }
+    // Recover a readable fallback title for a Codex session whose stale `root` title was cleared.
+    if (
+      !isSubagent &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      live.record.customTitle === undefined &&
+      live.record.titleSource === undefined &&
+      live.thread.session.title === null
+    ) {
+      const recovered = this.firstUserText(live)
+      if (recovered && !isIgnoredCodexTitle(live.record.agentId, recovered)) {
+        live.thread.session.title = recovered
+        live.record.title = recovered
+        if (live.saved) this.saveIndex(live.id)
+      }
+    }
     if (staleSubagent) live.sessionDirty = true
     live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
@@ -23266,7 +23441,7 @@ export class SessionManager {
     const { record } = live
     const expectedAgentId = record.agentId
     const expectedGeneration = live.handoffGeneration ?? 0
-    const own = live.thread.session.config
+    let own = live.thread.session.config
     await this.deps.agentProviders?.ensureAddedAgentConfig?.(record.agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
     const runtime = await this.deps.agents.ensureReady(record.agentId)
@@ -23331,11 +23506,12 @@ export class SessionManager {
         void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
       }
     } else if (caps.resumeSession) {
-      const ompFallbackModel =
-        harnessOf(record.agentId) === 'omp' ? this.preferredOmpFallbackModel(live, own) : undefined
+      const isOmp = harnessOf(record.agentId) === 'omp'
+      const ompFallbackModel = isOmp ? this.preferredOmpFallbackModel(live, own) : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
@@ -23344,26 +23520,47 @@ export class SessionManager {
           resolvedCwd ?? (await this.cwdOf(live)),
           attach,
         )
-        this.adoptBridgeLease(live, attach.providerLaunch)
-        await this.pinCodexProviderFromSetup(live, setup)
-        config = setup.config
-        modelLevels = setup.modelLevels
-        modelSpeeds = setup.modelSpeeds
-        modelFallback = setup.modelFallback
-        version = setup.harnessVersion
-        resumed = !takeover
-        if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
-          this.freezePromptPrefix(
-            record,
+        if (isOmp && setup.modelFallback?.detached) {
+          attach.providerLaunch?.bridgeLease?.release()
+          const recoveredOmp = await this.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
             attach,
-            record.acpSessionId,
-            Boolean(runtime.connection.systemPromptAppend),
-          )
-          this.save(live)
+            own,
+            missingModel: setup.modelFallback.missingModel,
+            resolvedCwd,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
+        } else {
+          this.adoptBridgeLease(live, attach.providerLaunch)
+          await this.pinCodexProviderFromSetup(live, setup)
+          config = setup.config
+          modelLevels = setup.modelLevels
+          modelSpeeds = setup.modelSpeeds
+          modelFallback = setup.modelFallback
+          version = setup.harnessVersion
+          resumed = !takeover
+          if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
+            this.freezePromptPrefix(
+              record,
+              attach,
+              record.acpSessionId,
+              Boolean(runtime.connection.systemPromptAppend),
+            )
+            this.save(live)
+          }
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
         if (options?.signal?.aborted) throw error
+        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
         if (carry) {
           // The session it had is gone, so it starts over with the whole conversation.
           carry.fromTurn = 1
@@ -23380,6 +23577,12 @@ export class SessionManager {
             config = renewedSetup.config
             modelLevels = renewedSetup.modelLevels
             modelSpeeds = renewedSetup.modelSpeeds
+            if (missingOmpModel) {
+              own = own.filter(
+                (option) => !(option.category === 'model' && option.value === missingOmpModel),
+              )
+              this.replaceMissingOmpModelInRecord(record, missingOmpModel, modelOf(config))
+            }
           } catch (renewErr) {
             freshAttach.providerLaunch?.bridgeLease?.release()
             throw renewErr
@@ -23396,6 +23599,24 @@ export class SessionManager {
               void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
             }
           }
+        } else if (missingOmpModel) {
+          const recoveredOmp = await this.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
+            attach,
+            own,
+            missingModel: missingOmpModel,
+            resolvedCwd,
+            error,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
         } else {
           const recovered = await this.recoverCodexAttachProviderError({
             live,
@@ -23498,57 +23719,103 @@ export class SessionManager {
         }
       }
     } else if (caps.loadSession) {
+      const isOmp = harnessOf(record.agentId) === 'omp'
+      const ompFallbackModel = isOmp ? this.preferredOmpFallbackModel(live, own) : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         const loaded = await this.loadQuietly(live, connection, attach)
-        this.adoptBridgeLease(live, attach.providerLaunch)
-        await this.pinCodexProviderFromSetup(live, loaded)
-        config = loaded.config
-        modelLevels = loaded.modelLevels
-        modelSpeeds = loaded.modelSpeeds
-        resumed = !takeover
-        if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
-          this.freezePromptPrefix(
-            record,
+        if (isOmp && loaded.modelFallback?.detached) {
+          attach.providerLaunch?.bridgeLease?.release()
+          const recoveredOmp = await this.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
             attach,
-            record.acpSessionId,
-            Boolean(runtime.connection.systemPromptAppend),
-          )
-          this.save(live)
-        }
-      } catch (error) {
-        attach.providerLaunch?.bridgeLease?.release()
-        const recovered = await this.recoverCodexAttachProviderError({
-          live,
-          runtime,
-          connection,
-          attach,
-          error,
-          resolvedCwd,
-          useLoad: true,
-        })
-        if (recovered) {
-          this.adoptBridgeLease(live, recovered.providerLaunch)
-          config = recovered.setup.config
-          modelLevels = recovered.setup.modelLevels
-          modelSpeeds = recovered.setup.modelSpeeds
-          modelFallback = recovered.setup.modelFallback
-          version = recovered.setup.harnessVersion
-          resumed = !recovered.renewed && !takeover
-          if (!recovered.renewed && !this.hasPromptPrefixFor(record, record.acpSessionId)) {
+            own,
+            missingModel: loaded.modelFallback.missingModel,
+            resolvedCwd,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
+        } else {
+          this.adoptBridgeLease(live, attach.providerLaunch)
+          await this.pinCodexProviderFromSetup(live, loaded)
+          config = loaded.config
+          modelLevels = loaded.modelLevels
+          modelSpeeds = loaded.modelSpeeds
+          modelFallback = loaded.modelFallback
+          resumed = !takeover
+          if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
             this.freezePromptPrefix(
               record,
-              recovered.attach,
+              attach,
               record.acpSessionId,
               Boolean(runtime.connection.systemPromptAppend),
             )
             this.save(live)
           }
+        }
+      } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
+        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        if (missingOmpModel) {
+          const recoveredOmp = await this.recoverOmpAttachModelRestore({
+            live,
+            runtime,
+            connection,
+            attach,
+            own,
+            missingModel: missingOmpModel,
+            resolvedCwd,
+            error,
+            recoverMissingHistory: options?.recoverMissingHistory,
+          })
+          this.adoptBridgeLease(live, recoveredOmp.providerLaunch)
+          config = recoveredOmp.setup.config
+          modelLevels = recoveredOmp.setup.modelLevels
+          modelSpeeds = recoveredOmp.setup.modelSpeeds
+          modelFallback = recoveredOmp.modelFallback
+          own = recoveredOmp.own
         } else {
-          throw this.otherConfig(live, error)
+          const recovered = await this.recoverCodexAttachProviderError({
+            live,
+            runtime,
+            connection,
+            attach,
+            error,
+            resolvedCwd,
+            useLoad: true,
+          })
+          if (recovered) {
+            this.adoptBridgeLease(live, recovered.providerLaunch)
+            config = recovered.setup.config
+            modelLevels = recovered.setup.modelLevels
+            modelSpeeds = recovered.setup.modelSpeeds
+            modelFallback = recovered.setup.modelFallback
+            version = recovered.setup.harnessVersion
+            resumed = !recovered.renewed && !takeover
+            if (!recovered.renewed && !this.hasPromptPrefixFor(record, record.acpSessionId)) {
+              this.freezePromptPrefix(
+                record,
+                recovered.attach,
+                record.acpSessionId,
+                Boolean(runtime.connection.systemPromptAppend),
+              )
+              this.save(live)
+            }
+          } else {
+            throw this.otherConfig(live, error)
+          }
         }
       }
     } else {
@@ -23588,7 +23855,11 @@ export class SessionManager {
     this.checkRewind(live, connection)
     this.opened(live, config, modelLevels, modelSpeeds)
     if (modelFallback && !modelFallback.detached) {
-      this.emitModelFallbackNotice(live, modelFallback, config)
+      this.emitModelFallbackNotice(
+        live,
+        { ...modelFallback, fallbackModel: modelOf(config) ?? modelFallback.fallbackModel },
+        config,
+      )
     }
     await this.takeOutside(live, connection)
     if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
@@ -24455,6 +24726,76 @@ export class SessionManager {
     } catch (renewError) {
       freshAttach.providerLaunch?.bridgeLease?.release()
       throw renewError
+    }
+  }
+
+  /**
+   * Recovers an OMP session during live attach when `omp acp` rejects the saved session because
+   * its custom model was deleted: opens a fresh OMP session on an active/selected model, drops
+   * stale deleted-model references, and marks cached history to be carried into the next turn.
+   */
+  private async recoverOmpAttachModelRestore(params: {
+    live: Live
+    runtime: AgentRuntime
+    connection: AgentConnection
+    attach: SessionOptions
+    own: readonly ConfigOption[]
+    missingModel: string
+    resolvedCwd?: string
+    error?: unknown
+    recoverMissingHistory?: boolean
+  }): Promise<{
+    setup: Awaited<ReturnType<SessionManager['renew']>>
+    providerLaunch?: SessionProviderLaunchSpec
+    modelFallback: NonNullable<SessionSetup['modelFallback']>
+    own: ConfigOption[]
+  }> {
+    const { live, runtime, connection, attach, own, missingModel, resolvedCwd, error } = params
+    const { record } = live
+    const unanswered = this.hasNeverAnswered(live)
+    if (!unanswered && params.recoverMissingHistory === false && error !== undefined) {
+      throw error
+    }
+    const freshBase = await this.freshAttachForRenew(live, runtime, attach)
+    const freshAttach: SessionOptions = { ...freshBase }
+    delete freshAttach.fallbackModel
+    delete freshAttach.allowDetachedModelFallback
+    let renewedSetup: Awaited<ReturnType<SessionManager['renew']>>
+    try {
+      renewedSetup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+    } catch (renewErr) {
+      freshAttach.providerLaunch?.bridgeLease?.release()
+      throw renewErr
+    }
+    const cleanedOwn = own.filter(
+      (option) => !(option.category === 'model' && option.value === missingModel),
+    )
+    const activeModelOption = renewedSetup.config.find((option) => option.category === 'model')
+    const chosenModel = modelOf(cleanedOwn)
+    const fallbackModel =
+      (chosenModel &&
+      chosenModel !== missingModel &&
+      activeModelOption &&
+      isValueOf(activeModelOption, chosenModel)
+        ? chosenModel
+        : null) ??
+      modelOf(renewedSetup.config) ??
+      null
+    this.replaceMissingOmpModelInRecord(record, missingModel, fallbackModel)
+    live.emptyReplay = false
+    if (!unanswered) {
+      record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+    }
+    this.save(live)
+    this.deps.diagnostics.log(
+      'warn',
+      `Session ${live.id} (${record.agentId}): could not restore deleted model ${missingModel} on attach; renewed${unanswered ? '' : ' with carried context'} on ${fallbackModel ?? 'default model'}`,
+    )
+    return {
+      setup: renewedSetup,
+      providerLaunch: freshAttach.providerLaunch,
+      modelFallback: { missingModel, fallbackModel },
+      own: cleanedOwn,
     }
   }
 
@@ -31678,10 +32019,11 @@ export class SessionManager {
     let title: string | null
     try {
       const listed = await connection.listSessions(projectPath, null)
-      title = listedTitle(
-        listed.sessions.find((item) => item.sessionId === acpSessionId)?.title ?? null,
-        firstUserMessage(live.thread),
-      )
+      const rawListed =
+        listed.sessions.find((item) => item.sessionId === acpSessionId)?.title ?? null
+      title = isIgnoredCodexTitle(agentId, rawListed)
+        ? null
+        : listedTitle(rawListed, firstUserMessage(live.thread))
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -37721,6 +38063,7 @@ export class SessionManager {
       await this.withdrawSessionDecisions(item.id)
     }
     await this.closeAll(all, true)
+    await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
     let clearedAnyInterrupted = false
     const clearedPrefixIds: string[] = []
     for (const item of all) {
@@ -41537,6 +41880,7 @@ export class SessionManager {
       if (!archived) return
       record = archived
     }
+    await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
@@ -41813,6 +42157,89 @@ export class SessionManager {
     else this.forget(sessionId)
   }
 
+  /** Non-subagent records belonging to `root`'s archive tree, skipping individually-archived subtrees. */
+  private activeArchiveTree(root: SessionRecord, staying?: ReadonlySet<string>): SessionRecord[] {
+    const out: SessionRecord[] = []
+    const walk = (parentId: string): void => {
+      for (const child of this.children(parentId)) {
+        if (staying?.has(child.id)) continue
+        if (child.archivedAt !== undefined) continue
+        walk(child.id)
+        if (child.origin !== 'subagent') out.push(child)
+      }
+    }
+    walk(root.id)
+    out.push(root)
+    return out
+  }
+
+  /** Syncs archive/unarchive state upstream for agents that declare `capabilities.archiveSession`. */
+  private async syncUpstreamArchive(
+    items: readonly SessionRecord[],
+    archive: boolean,
+  ): Promise<void> {
+    const targets: {
+      item: SessionRecord
+      agentId: AgentId
+      acpSessionId: string
+      runtime: AgentRuntime
+    }[] = []
+    for (const item of items) {
+      if (item.origin === 'subagent') continue
+      const owned = [
+        { agentId: item.agentId, acpSessionId: item.acpSessionId },
+        ...(item.earlier ?? []),
+      ].filter((owner) => owner.acpSessionId !== '')
+      for (const { agentId, acpSessionId } of owned) {
+        if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
+        let runtime = this.deps.agents.runtime(agentId)
+        if (
+          !runtime &&
+          harnessOf(agentId) === 'codex' &&
+          typeof this.deps.agents.ensureReady === 'function'
+        ) {
+          try {
+            runtime = await this.deps.agents.ensureReady(agentId)
+          } catch (error) {
+            this.deps.diagnostics.log(
+              'warn',
+              `session/${archive ? 'archive' : 'unarchive'} skipped for ${item.id}: ${(error as Error).message}`,
+            )
+            continue
+          }
+        }
+        if (!runtime?.init.capabilities.archiveSession) continue
+        const method = archive
+          ? runtime.connection.archiveSession
+          : runtime.connection.unarchiveSession
+        if (typeof method === 'function') {
+          targets.push({ item, agentId, acpSessionId, runtime })
+        }
+      }
+    }
+    const synced: typeof targets = []
+    for (const target of targets) {
+      try {
+        if (archive) await target.runtime.connection.archiveSession!(target.acpSessionId)
+        else await target.runtime.connection.unarchiveSession!(target.acpSessionId)
+        synced.push(target)
+      } catch (error) {
+        if (error instanceof AgentRequestError && unknownSession(error)) continue
+        this.deps.diagnostics.log(
+          'warn',
+          `session/${archive ? 'archive' : 'unarchive'} failed for ${target.item.id}: ${(error as Error).message}`,
+        )
+        for (const prev of [...synced].reverse()) {
+          const undo = archive
+            ? prev.runtime.connection.unarchiveSession
+            : prev.runtime.connection.archiveSession
+          await undo?.call(prev.runtime.connection, prev.acpSessionId).catch(() => {})
+        }
+        throw agentError(error)
+      }
+    }
+  }
+
   async delete(sessionId: string): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
@@ -41828,13 +42255,16 @@ export class SessionManager {
       this.autoSwitchingLimit.delete(item.id)
     }
     await this.closeAll(all, false)
-    this.deps.events.ended(all.map((item) => item.id))
-    const deleting: {
-      item: SessionRecord
-      agentId: AgentId
-      acpSessionId: string
-      runtime: AgentRuntime
-    }[] = []
+    const deletingByItem = new Map<
+      string,
+      {
+        item: SessionRecord
+        agentId: AgentId
+        acpSessionId: string
+        runtime: AgentRuntime
+      }[]
+    >()
+    const deletingAgents = new Set<AgentId>()
     for (const item of all) {
       if (item.origin === 'subagent') continue
       // Every agent that had the session keeps a session of its own for it.
@@ -41843,11 +42273,14 @@ export class SessionManager {
         ...(item.earlier ?? []),
       ].filter((owner) => owner.acpSessionId !== '')
       for (const { agentId, acpSessionId } of owned) {
-        if (!this.deps.agents.has(agentId)) continue
+        if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled?.(agentId)) continue
         try {
           const runtime = await this.deps.agents.ensureReady(agentId)
           if (runtime.init.capabilities.deleteSession) {
-            deleting.push({ item, agentId, acpSessionId, runtime })
+            const list = deletingByItem.get(item.id) ?? []
+            list.push({ item, agentId, acpSessionId, runtime })
+            deletingByItem.set(item.id, list)
+            deletingAgents.add(agentId)
           }
         } catch (error) {
           this.deleteFailed(item, error)
@@ -41855,21 +42288,60 @@ export class SessionManager {
       }
     }
     // The agent deletes the session's log too, so what it holds is counted first.
-    await this.deps.usage?.syncAgents([...new Set(deleting.map(({ agentId }) => agentId))])
-    for (const { item, acpSessionId, runtime } of deleting) {
-      try {
-        await runtime.connection.deleteSession(acpSessionId)
-      } catch (error) {
-        this.deleteFailed(item, error)
+    await this.deps.usage?.syncAgents([...deletingAgents])
+    const completedItems: SessionRecord[] = []
+    for (const item of all) {
+      const entries = deletingByItem.get(item.id) ?? []
+      let itemFailed: unknown = null
+      for (const { agentId, acpSessionId, runtime } of entries) {
+        try {
+          await runtime.connection.deleteSession(acpSessionId)
+        } catch (error) {
+          if (error instanceof AgentRequestError && unknownSession(error)) continue
+          this.deleteFailed(item, error)
+          if (harnessOf(agentId) === 'codex') {
+            itemFailed = error
+            break
+          }
+        }
       }
+      if (itemFailed !== null) {
+        // Keep `item` and its ancestors intact when Codex rejects deletion so Kettu never reports
+        // false success or leaves an orphaned upstream thread; still drop already-deleted leaves.
+        const removableIds = new Set(
+          completedItems.filter((done) => done.origin !== 'subagent').map((done) => done.id),
+        )
+        const removable = completedItems.filter(
+          (done) =>
+            removableIds.has(done.id) ||
+            (done.origin === 'subagent' &&
+              done.parentId !== null &&
+              removableIds.has(done.parentId)),
+        )
+        if (removable.length > 0) {
+          const removedIds = removable.map((done) => done.id)
+          this.deps.events.ended(removedIds)
+          void this.deps.attachments?.release(queuedAttachments(removable))
+          for (const done of removable) {
+            void this.deps.fileAccess?.removeSessionCopies(done.id)
+            this.forget(done.id)
+          }
+          this.saveIndex([])
+          this.deps.agentInbox?.removeForSessions(removedIds)
+          this.removeThreads(removedIds)
+        }
+        throw agentError(itemFailed)
+      }
+      completedItems.push(item)
     }
+    const deletedIds = all.map((item) => item.id)
+    this.deps.events.ended(deletedIds)
     void this.deps.attachments?.release(queuedAttachments(all))
     for (const item of all) {
       void this.deps.fileAccess?.removeSessionCopies(item.id)
       this.forget(item.id)
     }
     this.saveIndex([])
-    const deletedIds = all.map((item) => item.id)
     this.deps.agentInbox?.removeForSessions(deletedIds)
     this.removeThreads(deletedIds)
   }
@@ -42190,7 +42662,7 @@ export class SessionManager {
         const earlier = existing === undefined && this.takenEarlier(agentId, item.sessionId)
         return {
           acpSessionId: item.sessionId,
-          title: sanitizedTitle(item.title),
+          title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
           updatedAt: item.updatedAt,
           imported: existing !== undefined || earlier,
           ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -42246,7 +42718,7 @@ export class SessionManager {
     this.listed.delete(key)
     const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.deps.platform) : null
     this.listed.set(key, {
-      title: item.title,
+      title: isIgnoredCodexTitle(agentId, item.title) ? null : item.title,
       updatedAt: item.updatedAt,
       cwd,
     })
@@ -42295,6 +42767,7 @@ export class SessionManager {
         }
       }
       if (existing.archivedAt !== undefined && existing.parentId === null) {
+        await this.syncUpstreamArchive([existing], false)
         delete existing.archivedAt
         this.syncRecordWaitingDecision(existing)
         this.syncSessionBusy(existing.id)
@@ -42302,14 +42775,16 @@ export class SessionManager {
         changed = true
       }
       const listed = this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
-      if (existing.title === null && listed?.title) {
-        existing.title = listed.title
+      const listedImportTitle =
+        listed?.title && !isIgnoredCodexTitle(params.agentId, listed.title) ? listed.title : null
+      if (existing.title === null && listedImportTitle) {
+        existing.title = listedImportTitle
         existing.titleSource = 'agent'
         const stillLive = this.live.get(existing.id)
         if (stillLive) {
-          stillLive.record.title = listed.title
+          stillLive.record.title = listedImportTitle
           stillLive.record.titleSource = 'agent'
-          this.update(stillLive, { title: listed.title })
+          this.update(stillLive, { title: listedImportTitle })
         }
         changed = true
       }
@@ -42356,6 +42831,8 @@ export class SessionManager {
     await this.deps.projects.add(projectPath)
     const projectOwner = this.projectOwnerOf(projectPath)
     const listed = found ?? this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
+    const importedTitle =
+      listed?.title && !isIgnoredCodexTitle(params.agentId, listed.title) ? listed.title : null
     const now = this.now()
     const updatedAt = listed?.updatedAt ? Date.parse(listed.updatedAt) : NaN
     const outside = last ? outsideValuesOf(last) : null
@@ -42365,8 +42842,8 @@ export class SessionManager {
       acpSessionId,
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
-      title: listed?.title ?? null,
-      ...(listed?.title ? { titleSource: 'agent' as const } : {}),
+      title: importedTitle,
+      ...(importedTitle ? { titleSource: 'agent' as const } : {}),
       createdAt: now,
       updatedAt: Number.isFinite(updatedAt) ? updatedAt : now,
       lastViewedAt: now,

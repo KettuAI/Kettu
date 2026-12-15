@@ -1517,19 +1517,49 @@ describe('subagent titles', () => {
     expect(isReservedCodexTitle('root')).toBe(true)
     expect(isReservedCodexTitle('/root')).toBe(true)
     expect(isReservedCodexTitle('  /ROOT/  ')).toBe(true)
+    expect(
+      isReservedCodexTitle(
+        '<kettu-guide>internal</kettu-guide>\n<subagent_notification>\n/root\n</subagent_notification>',
+      ),
+    ).toBe(true)
+    expect(
+      isReservedCodexTitle(
+        '<subagent_notification>\n<kettu-guide>internal</kettu-guide>\nroot\n</subagent_notification>',
+      ),
+    ).toBe(true)
     expect(isReservedCodexTitle('Root cause analysis')).toBe(false)
     expect(normalizeSubagentTitle('root')).toBeNull()
     expect(normalizeSubagentTitle('/root')).toBeNull()
   })
 
-  it('ignores reserved Codex root titles on thread/name/updated and root/self subAgentActivity (#5710)', () => {
-    for (const threadName of ['root', '/root', '/root/', '  /ROOT  ']) {
+  it('ignores reserved Codex root titles on thread/name/updated and root/self subAgentActivity (#5710, #6238)', () => {
+    for (const threadName of [
+      'root',
+      '/root',
+      '/root/',
+      '  /ROOT  ',
+      '<subagent_notification>\nroot\n</subagent_notification>',
+      '<kettu-guide>internal</kettu-guide>\n<subagent_notification>\n/root\n</subagent_notification>',
+    ]) {
       const res = run([['thread/name/updated', { threadId: 't1', threadName }]], {
         title: 'Explicit Session Title',
       })
       expect(res.thread.session.title).toBe('Explicit Session Title')
       expect(res.effects).toEqual([])
     }
+
+    // Omitted or null threadName notifications must never wipe an already-titled parent session.
+    const omitted = run([['thread/name/updated', { threadId: 't1' }]], {
+      title: 'Existing Parent Title',
+    })
+    expect(omitted.thread.session.title).toBe('Existing Parent Title')
+    expect(omitted.effects).toEqual([])
+
+    const cleared = run([['thread/name/updated', { threadId: 't1', threadName: null }]], {
+      title: 'Existing Parent Title',
+    })
+    expect(cleared.thread.session.title).toBe('Existing Parent Title')
+    expect(cleared.effects).toEqual([])
 
     const legitimate = run(
       [['thread/name/updated', { threadId: 't1', threadName: 'Root cause analysis' }]],

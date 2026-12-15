@@ -455,6 +455,40 @@ describe('OMP session restore helpers (#5785)', () => {
       'anthropic/claude-sonnet-4',
     )
 
+    // 4. When live attach explicitly disables detached fallback (#6242), loadSession rejects so
+    //    SessionManager can renew on an active model with carried history instead of detaching.
+    await expect(
+      connection.loadSession('missing-file-session', cwd, { allowDetachedModelFallback: false }),
+    ).rejects.toThrow('Could not restore model anyrouter(gpt)/gpt-6.1-sol')
+
     await connection.close()
+  })
+
+  it('includes OMP fallback session roots and honors OMP_* directory env overrides (#6242)', () => {
+    const platform = process.platform as 'darwin' | 'linux' | 'win32'
+    const home = path.resolve('/tmp/kettu-omp-roots-home')
+    const defaultRoots = ompSessionRoots({}, home, platform)
+    expect(defaultRoots.sessionsDirs[0]).toBe(path.resolve(home, '.omp', 'agent', 'sessions'))
+    expect(defaultRoots.sessionsDirs).toContain(path.resolve(home, '.omp', 'sessions'))
+
+    const profileRoots = ompSessionRoots({ OMP_PROFILE: 'work' }, home, platform)
+    expect(profileRoots.sessionsDirs).toContain(
+      path.resolve(home, '.omp', 'profiles', 'work', 'sessions'),
+    )
+
+    const explicitAgentRoots = ompSessionRoots(
+      { OMP_AGENT_DIR: path.resolve('/tmp/custom-omp-agent') },
+      home,
+      platform,
+    )
+    expect(explicitAgentRoots.sessionsDirs).toEqual([
+      path.resolve('/tmp/custom-omp-agent', 'sessions'),
+    ])
+
+    const configDirRoots = ompSessionRoots({ OMP_CONFIG_DIR: '.omp-alt' }, home, platform)
+    expect(configDirRoots.sessionsDirs).toContain(
+      path.resolve(home, '.omp-alt', 'agent', 'sessions'),
+    )
+    expect(configDirRoots.sessionsDirs).toContain(path.resolve(home, '.omp-alt', 'sessions'))
   })
 })
