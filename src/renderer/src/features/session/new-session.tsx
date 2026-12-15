@@ -173,6 +173,8 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
+import { PromptStashTray } from './composer/prompt-stash-tray'
+import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
 import { useAgentNewestLimits } from './composer/use-agent-plan-limits'
 import { useBlockedEnter } from './composer/use-blocked-enter'
@@ -1004,8 +1006,6 @@ function DraftComposer({
     box,
     agentName: name ?? tc('attachments.theAgent'),
     commands,
-    onStash: stash.stashCurrent,
-    canStash: stash.canStash,
   })
 
   // The session the first message will use opens while it is written, so the menu shows what the
@@ -1657,13 +1657,26 @@ function DraftComposer({
         <ThemeRegionBackground region="composer" />
         <ChatComposer
           top={
-            workflowMode && taskPath && selection ? (
-              <WorkflowComposerCap
-                hostId={hostId}
-                projectPath={taskPath}
-                selection={selection}
-                onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-              />
+            (workflowMode && taskPath && selection) || stash.items.length > 0 ? (
+              <>
+                {workflowMode && taskPath && selection && (
+                  <WorkflowComposerCap
+                    hostId={hostId}
+                    projectPath={taskPath}
+                    selection={selection}
+                    onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+                  />
+                )}
+                <PromptStashTray
+                  scopeKey={draftKey}
+                  items={stash.items}
+                  hasDraft={stash.canStash}
+                  disabled={stash.disabled}
+                  onRestore={stash.restoreEntry}
+                  onRemove={stash.removeEntry}
+                  onClearAll={stash.clearAll}
+                />
+              </>
             ) : undefined
           }
           field={
@@ -1758,46 +1771,58 @@ function DraftComposer({
                       : t('newSession.workflow.autoApproveNotice')}
                   </span>
                 )}
+                <span className="kettu-send-group">
+                  <PromptStashTrigger
+                    visible={stash.canStash && !stash.disabled}
+                    onStash={stash.stashCurrent}
+                  />
+                  <Tooltip>
+                    <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                      <button
+                        type="button"
+                        disabled={!canSend}
+                        aria-busy={submitting || undefined}
+                        onClick={() => void send()}
+                        className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
+                      >
+                        {submitting ? (
+                          <TurnDots phase="working" />
+                        ) : (
+                          <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
+                        )}
+                        <span>
+                          {submitting
+                            ? aiGenerateMode
+                              ? t('newSession.workflow.aiPlanning')
+                              : t('agentStart.sending')
+                            : aiGenerateMode
+                              ? t('newSession.workflow.aiPlanButton')
+                              : t('newSession.workflow.startRun')}
+                        </span>
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>{blocked ?? t('newSession.send')}</TooltipContent>
+                  </Tooltip>
+                </span>
+              </div>
+            ) : (
+              <span className="kettu-send-group">
+                <PromptStashTrigger
+                  visible={stash.canStash && !stash.disabled}
+                  onStash={stash.stashCurrent}
+                />
                 <Tooltip>
                   <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                    <button
-                      type="button"
+                    <SendButton
                       disabled={!canSend}
-                      aria-busy={submitting || undefined}
+                      busy={submitting}
+                      label={t('newSession.send')}
                       onClick={() => void send()}
-                      className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
-                    >
-                      {submitting ? (
-                        <TurnDots phase="working" />
-                      ) : (
-                        <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
-                      )}
-                      <span>
-                        {submitting
-                          ? aiGenerateMode
-                            ? t('newSession.workflow.aiPlanning')
-                            : t('agentStart.sending')
-                          : aiGenerateMode
-                            ? t('newSession.workflow.aiPlanButton')
-                            : t('newSession.workflow.startRun')}
-                      </span>
-                    </button>
+                    />
                   </TooltipTrigger>
                   <TooltipContent>{blocked ?? t('newSession.send')}</TooltipContent>
                 </Tooltip>
-              </div>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                  <SendButton
-                    disabled={!canSend}
-                    busy={submitting}
-                    label={t('newSession.send')}
-                    onClick={() => void send()}
-                  />
-                </TooltipTrigger>
-                <TooltipContent>{blocked ?? t('newSession.send')}</TooltipContent>
-              </Tooltip>
+              </span>
             )
           }
           labels={{

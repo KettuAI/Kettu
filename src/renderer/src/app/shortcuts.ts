@@ -1,9 +1,6 @@
 import { useEffect } from 'react'
 import { canTriggerMarkdownPreviewFind } from '@shared/markdown-find'
-import {
-  canTriggerPromptStashPanelShortcut,
-  isPromptStashPanelShortcutEvent,
-} from '@shared/prompt-stash'
+import { canTriggerPromptStashShortcut, isPromptStashShortcutEvent } from '@shared/prompt-stash'
 import { stepZoom, type ZoomStep } from '@shared/settings'
 import {
   CUSTOMIZABLE_SHORTCUT_IDS,
@@ -25,7 +22,6 @@ import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
-import { isPromptStashDrawerOpen, togglePromptStashDrawer } from '@renderer/stores/prompt-stash'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
@@ -169,34 +165,10 @@ export function isPromptStashKey(
     'key' | 'code' | 'altKey' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'repeat'
   > & { keyCode?: number },
 ): boolean {
-  if (event.isComposing || event.keyCode === 229 || event.repeat) return false
-  return (
-    event.altKey &&
-    event.shiftKey &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    (event.code === 'KeyS' || event.key.toLowerCase() === 's')
-  )
+  return isPromptStashShortcutEvent(event, platform)
 }
 
-/** 判断当前上下文是否允许触发提示词暂存快捷键，严格隔离内置终端、代码编辑器与表单输入焦点。 */
-export function canTriggerPromptStashShortcut(context: {
-  inTerminal: boolean
-  inCodeEditor: boolean
-  inTextInput?: boolean
-  settingsOpen: boolean
-  layerOpen: boolean
-  composerVisible: boolean
-}): boolean {
-  return (
-    !context.inTerminal &&
-    !context.inCodeEditor &&
-    !context.inTextInput &&
-    !context.settingsOpen &&
-    !context.layerOpen &&
-    context.composerVisible
-  )
-}
+export { canTriggerPromptStashShortcut }
 
 interface CompiledShortcut {
   binding: string
@@ -525,27 +497,7 @@ export function useKeyboardShortcuts(): void {
         return run(event, () => emitAppEvent({ kind: 'toggle-outline' }))
       }
 
-      // 13.5 固定内置：开关右侧 Prompt Stash 抽屉（Cmd+Shift+S / Ctrl+Shift+S）与快速暂存（Alt+Shift+S）。
-      const stashDrawerOpen = isPromptStashDrawerOpen()
-      const inStashDrawer =
-        closestMatch(event.target, '[data-prompt-stash-drawer]') ||
-        closestMatch(document.activeElement, '[data-prompt-stash-drawer]')
-      if (
-        isPromptStashPanelShortcutEvent(event, platform) &&
-        canTriggerPromptStashPanelShortcut({
-          drawerOpen: stashDrawerOpen,
-          inTerminal: focus.inTerminal,
-          inCodeEditor: focus.inCodeEditor,
-          inTextInput: focus.inTextInput,
-          inStashDrawer,
-          settingsOpen: view.settings.open,
-          layerOpen: layerOpen(),
-          composerVisible: sessionsShown(view.main) || view.main.kind === 'bot',
-        })
-      ) {
-        return run(event, togglePromptStashDrawer)
-      }
-
+      // 13.5 固定内置：暂存草稿 / 展开收起当前输入框暂存托盘（Alt+Shift+S）。
       if (
         isPromptStashKey(event) &&
         canTriggerPromptStashShortcut({

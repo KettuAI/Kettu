@@ -1,63 +1,56 @@
 import { describe, expect, it } from 'vitest'
 import {
-  canSaveStashedPromptText,
-  canTriggerPromptStashPanelShortcut,
-  filterStashedPrompts,
-  formatPromptStashBadgeCount,
+  applyRestoreRemovedStashedPrompts,
+  applySwapStashedPrompt,
+  canTriggerPromptStashShortcut,
+  filterStashedPromptsForScope,
   isLongStashedPrompt,
-  isPromptStashPanelShortcutEvent,
-  matchesStashedPromptQuery,
-  PROMPT_STASH_PANEL_SHORTCUT,
+  isPromptStashShortcutEvent,
+  matchesPromptStashScope,
+  normalizePromptStashScopeKey,
+  partitionClearStashedPromptsForScope,
+  partitionRemoveStashedPromptsByScope,
   PROMPT_STASH_SHORTCUT,
   PROMPT_STASH_STORAGE_KEY,
   resolvePromptStashEscapeAction,
-  selectActivePromptStashTarget,
-  type PromptStashSearchable,
+  type ScopedStashedPrompt,
 } from './prompt-stash'
 import { builtinReservedShortcuts, findShortcutConflict } from './shortcuts'
 
+interface SampleStash extends ScopedStashedPrompt {
+  text: string
+}
+
 describe('prompt-stash shared logic', () => {
   describe('backward-compatible constants and shortcut registration', () => {
-    it('keeps the v1 storage key and reserves both drawer toggle and quick-stash shortcuts', () => {
+    it('keeps the v1 storage key, reserves only Alt+Shift+S, and frees Mod+Shift+S', () => {
       expect(PROMPT_STASH_STORAGE_KEY).toBe('kettu.prompt-stash.v1')
-      expect(PROMPT_STASH_PANEL_SHORTCUT).toBe('Mod+Shift+S')
       expect(PROMPT_STASH_SHORTCUT).toBe('Alt+Shift+S')
 
       for (const platform of ['darwin', 'win32', 'linux'] as const) {
         for (const desktop of [true, false]) {
           const reserved = builtinReservedShortcuts(platform, desktop)
           expect(reserved).toContainEqual({
-            id: 'togglePromptStash',
-            keys: PROMPT_STASH_PANEL_SHORTCUT,
-          })
-          expect(reserved).toContainEqual({
             id: 'stashPrompt',
             keys: PROMPT_STASH_SHORTCUT,
           })
+          expect(reserved.some((item) => item.keys === 'Mod+Shift+S')).toBe(false)
 
-          const panelConflict = findShortcutConflict(
+          const modShiftSConflict = findShortcutConflict(
             'searchSessions',
             'Mod+Shift+S',
             {},
             platform,
-            {
-              desktop,
-            },
+            { desktop },
           )
-          expect(panelConflict).toEqual({
-            kind: 'builtin',
-            builtinId: 'togglePromptStash',
-            binding: 'Mod+Shift+S',
-          })
+          expect(modShiftSConflict).toBeNull()
 
           const stashConflict = findShortcutConflict(
             'searchSessions',
             'Alt+Shift+S',
             {},
             platform,
-            {
-              desktop,
-            },
+            { desktop },
           )
           expect(stashConflict).toEqual({
             kind: 'builtin',
@@ -69,84 +62,195 @@ describe('prompt-stash shared logic', () => {
     })
   })
 
-  describe('filterStashedPrompts and matchesStashedPromptQuery', () => {
-    interface SampleEntry {
-      id: string
-      text: string
-      preview?: string
-      attachments?: string[]
-      artifacts?: string[]
-      browser?: string[]
-    }
-
-    const entries: SampleEntry[] = [
-      {
-        id: '1',
-        text: 'Refactor OAuth token refresh for café endpoint',
-        attachments: ['auth-trace.log'],
-      },
-      {
-        id: '2',
-        text: '梳理移动端底部导航栏间距并对齐高保真稿',
-        artifacts: ['Mobile Hi-Fi Spec'],
-      },
-      {
-        id: '3',
-        text: 'Check layout regression',
-        preview: 'Check layout regression “Header button clips on narrow pane”',
-        browser: ['button#submit-order'],
-      },
+  describe('session scope isolation and legacy unscoped compatibility', () => {
+    const entries: SampleStash[] = [
+      { id: 's1-a', createdAt: 400, scopeKey: 'session-1', text: 'Session 1 latest' },
+      { id: 's2-a', createdAt: 300, scopeKey: 'session-2', text: 'Session 2 draft' },
+      { id: 'legacy-null', createdAt: 200, scopeKey: null, text: 'Legacy v1 null scope' },
+      { id: 'legacy-missing', createdAt: 100, text: 'Legacy v1 omitted scope' },
+      { id: 'bot-a', createdAt: 50, scopeKey: 'bot:helper', text: 'Bot composer draft' },
     ]
 
-    const describeEntry = (entry: SampleEntry): PromptStashSearchable => ({
-      text: entry.text,
-      preview: entry.preview,
-      attachmentNames: entry.attachments,
-      artifactTitles: entry.artifacts,
-      browserLabels: entry.browser,
-    })
-
-    it('returns all entries when query is empty or whitespace', () => {
-      expect(filterStashedPrompts(entries, '', describeEntry).map((e) => e.id)).toEqual([
-        '1',
-        '2',
-        '3',
-      ])
-      expect(filterStashedPrompts(entries, '   \t\n ', describeEntry).map((e) => e.id)).toEqual([
-        '1',
-        '2',
-        '3',
-      ])
-      expect(matchesStashedPromptQuery(describeEntry(entries[0]!), [])).toBe(true)
-    })
-
-    it('matches case-insensitively, accent-insensitively, and across multiple terms', () => {
-      expect(filterStashedPrompts(entries, 'oauth cafe', describeEntry).map((e) => e.id)).toEqual([
-        '1',
-      ])
-      expect(
-        filterStashedPrompts(entries, '移动端 高保真', describeEntry).map((e) => e.id),
-      ).toEqual(['2'])
-    })
-
-    it('searches across attachment names, artifact titles, expanded quote previews, and browser labels', () => {
-      expect(
-        filterStashedPrompts(entries, 'auth-trace.log', describeEntry).map((e) => e.id),
-      ).toEqual(['1'])
-      expect(filterStashedPrompts(entries, 'hi-fi spec', describeEntry).map((e) => e.id)).toEqual([
-        '2',
-      ])
-      expect(filterStashedPrompts(entries, 'narrow pane', describeEntry).map((e) => e.id)).toEqual([
-        '3',
-      ])
-      expect(filterStashedPrompts(entries, 'submit-order', describeEntry).map((e) => e.id)).toEqual(
-        ['3'],
+    it('normalizes valid scope keys and maps empty or non-string keys to null', () => {
+      expect(normalizePromptStashScopeKey('session-1')).toBe('session-1')
+      expect(normalizePromptStashScopeKey('new:path:/Users/me/My App')).toBe(
+        'new:path:/Users/me/My App',
       )
-      expect(filterStashedPrompts(entries, 'nonexistent term', describeEntry)).toEqual([])
+      expect(normalizePromptStashScopeKey('')).toBeNull()
+      expect(normalizePromptStashScopeKey('   \t ')).toBeNull()
+      expect(normalizePromptStashScopeKey(null)).toBeNull()
+      expect(normalizePromptStashScopeKey(undefined)).toBeNull()
+      expect(normalizePromptStashScopeKey(42)).toBeNull()
+    })
+
+    it('filters by session scope while showing legacy unscoped items in every composer', () => {
+      expect(matchesPromptStashScope({ scopeKey: 'session-1' }, 'session-1')).toBe(true)
+      expect(matchesPromptStashScope({ scopeKey: 'session-1' }, 'session-2')).toBe(false)
+      expect(matchesPromptStashScope({ scopeKey: null }, 'session-2')).toBe(true)
+      expect(matchesPromptStashScope({}, 'bot:helper')).toBe(true)
+
+      expect(filterStashedPromptsForScope(entries, 'session-1').map((e) => e.id)).toEqual([
+        's1-a',
+        'legacy-null',
+        'legacy-missing',
+      ])
+      expect(filterStashedPromptsForScope(entries, 'session-2').map((e) => e.id)).toEqual([
+        's2-a',
+        'legacy-null',
+        'legacy-missing',
+      ])
+      expect(filterStashedPromptsForScope(entries, 'bot:helper').map((e) => e.id)).toEqual([
+        'legacy-null',
+        'legacy-missing',
+        'bot-a',
+      ])
+      expect(filterStashedPromptsForScope(entries, 'session-empty').map((e) => e.id)).toEqual([
+        'legacy-null',
+        'legacy-missing',
+      ])
+    })
+
+    it('atomically swaps within the active scope without touching other sessions', () => {
+      const replacement: SampleStash = {
+        id: 's1-swapped',
+        createdAt: 500,
+        scopeKey: 'session-1',
+        text: 'Current draft in session 1',
+      }
+
+      const swapped = applySwapStashedPrompt(entries, 's1-a', replacement, 'session-1')
+      expect(swapped.restored?.id).toBe('s1-a')
+      expect(swapped.stashed?.id).toBe('s1-swapped')
+      expect(swapped.stashed?.scopeKey).toBe('session-1')
+      expect(swapped.kept.map((e) => e.id)).toEqual([
+        's1-swapped',
+        's2-a',
+        'legacy-null',
+        'legacy-missing',
+        'bot-a',
+      ])
+      expect(swapped.overflow).toEqual([])
+
+      // Restoring a legacy unscoped entry removes it and binds the swapped-in draft to active scope.
+      const legacySwap = applySwapStashedPrompt(entries, 'legacy-null', replacement, 'session-1')
+      expect(legacySwap.restored?.id).toBe('legacy-null')
+      expect(legacySwap.kept.map((e) => e.id)).toEqual([
+        's1-swapped',
+        's1-a',
+        's2-a',
+        'legacy-missing',
+        'bot-a',
+      ])
+
+      // Cross-scope restore is rejected so session-1 cannot accidentally pull session-2's entry.
+      const blocked = applySwapStashedPrompt(entries, 's2-a', replacement, 'session-1')
+      expect(blocked.restored).toBeNull()
+      expect(blocked.stashed).toBeNull()
+      expect(blocked.kept.map((e) => e.id)).toEqual(entries.map((e) => e.id))
+    })
+
+    it('enforces max entry cap and reports overflow during swap', () => {
+      const replacement: SampleStash = {
+        id: 'new-top',
+        createdAt: 500,
+        scopeKey: 'session-1',
+        text: 'Replacement',
+      }
+      const res = applySwapStashedPrompt(entries, 's1-a', replacement, 'session-1', 3)
+      expect(res.kept.map((e) => e.id)).toEqual(['new-top', 's2-a', 'legacy-null'])
+      expect(res.overflow.map((e) => e.id)).toEqual(['legacy-missing', 'bot-a'])
+    })
+
+    it('clears a tray scope (own + visible legacy) without affecting other sessions', () => {
+      const { remaining, removed } = partitionClearStashedPromptsForScope(entries, 'session-1')
+      expect(removed.map((e) => e.id)).toEqual(['s1-a', 'legacy-null', 'legacy-missing'])
+      expect(remaining.map((e) => e.id)).toEqual(['s2-a', 'bot-a'])
+    })
+
+    it('removes strictly session-owned entries on session deletion while preserving legacy and other sessions', () => {
+      const { remaining, removed } = partitionRemoveStashedPromptsByScope(entries, 'session-1')
+      expect(removed.map((e) => e.id)).toEqual(['s1-a'])
+      expect(remaining.map((e) => e.id)).toEqual(['s2-a', 'legacy-null', 'legacy-missing', 'bot-a'])
+    })
+
+    it('restores removed entries for Undo in reverse chronological order without duplicating IDs', () => {
+      const { remaining, removed } = partitionClearStashedPromptsForScope(entries, 'session-1')
+      const restored = applyRestoreRemovedStashedPrompts(remaining, removed)
+      expect(restored.kept.map((e) => e.id)).toEqual([
+        's1-a',
+        's2-a',
+        'legacy-null',
+        'legacy-missing',
+        'bot-a',
+      ])
+
+      const deduped = applyRestoreRemovedStashedPrompts(restored.kept, removed)
+      expect(deduped.kept.map((e) => e.id)).toEqual(restored.kept.map((e) => e.id))
     })
   })
 
-  describe('preview length, badge formatting, and save validation', () => {
+  describe('Alt+Shift+S shortcut matching, focus isolation, and Escape layering', () => {
+    it('matches Alt+Shift+S across platforms and rejects Mod+Shift+S, Alt+S, repeat, and IME composing', () => {
+      const altShiftS = {
+        key: 'S',
+        code: 'KeyS',
+        altKey: true,
+        shiftKey: true,
+        metaKey: false,
+        ctrlKey: false,
+      }
+      for (const platform of ['darwin', 'win32', 'linux'] as const) {
+        expect(isPromptStashShortcutEvent(altShiftS, platform)).toBe(true)
+        // Reject Mod+Shift+S (old drawer shortcut, now removed).
+        expect(
+          isPromptStashShortcutEvent(
+            {
+              key: 'S',
+              code: 'KeyS',
+              altKey: false,
+              shiftKey: true,
+              metaKey: platform === 'darwin',
+              ctrlKey: platform !== 'darwin',
+            },
+            platform,
+          ),
+        ).toBe(false)
+        // Reject Alt+S (Swarm toggle), repeat, and IME composition.
+        expect(isPromptStashShortcutEvent({ ...altShiftS, shiftKey: false }, platform)).toBe(false)
+        expect(isPromptStashShortcutEvent({ ...altShiftS, repeat: true }, platform)).toBe(false)
+        expect(isPromptStashShortcutEvent({ ...altShiftS, isComposing: true }, platform)).toBe(
+          false,
+        )
+        expect(isPromptStashShortcutEvent({ ...altShiftS, keyCode: 229 }, platform)).toBe(false)
+      }
+    })
+
+    it('strictly isolates Alt+Shift+S from terminals, code editors, form inputs, Settings, and overlays', () => {
+      const base = {
+        inTerminal: false,
+        inCodeEditor: false,
+        inTextInput: false,
+        settingsOpen: false,
+        layerOpen: false,
+        composerVisible: true,
+      }
+      expect(canTriggerPromptStashShortcut(base)).toBe(true)
+      expect(canTriggerPromptStashShortcut({ ...base, composerVisible: false })).toBe(false)
+      expect(canTriggerPromptStashShortcut({ ...base, inTerminal: true })).toBe(false)
+      expect(canTriggerPromptStashShortcut({ ...base, inCodeEditor: true })).toBe(false)
+      expect(canTriggerPromptStashShortcut({ ...base, inTextInput: true })).toBe(false)
+      expect(canTriggerPromptStashShortcut({ ...base, settingsOpen: true })).toBe(false)
+      expect(canTriggerPromptStashShortcut({ ...base, layerOpen: true })).toBe(false)
+    })
+
+    it('steps Escape from clear-confirm to close inside the open tray', () => {
+      expect(resolvePromptStashEscapeAction({ open: false, confirmClear: true })).toBe('none')
+      expect(resolvePromptStashEscapeAction({ open: true, confirmClear: true })).toBe(
+        'clear-confirm',
+      )
+      expect(resolvePromptStashEscapeAction({ open: true, confirmClear: false })).toBe('close')
+    })
+
     it('flags long or multi-line prompts as expandable', () => {
       expect(isLongStashedPrompt('')).toBe(false)
       expect(isLongStashedPrompt('   \n  ')).toBe(false)
@@ -155,186 +259,6 @@ describe('prompt-stash shared logic', () => {
       expect(isLongStashedPrompt('Line 1\nLine 2\nLine 3')).toBe(true)
       expect(isLongStashedPrompt('a'.repeat(140))).toBe(false)
       expect(isLongStashedPrompt('a'.repeat(141))).toBe(true)
-    })
-
-    it('formats subtle ear count badges cleanly', () => {
-      expect(formatPromptStashBadgeCount(0)).toBeNull()
-      expect(formatPromptStashBadgeCount(-5)).toBeNull()
-      expect(formatPromptStashBadgeCount(Number.NaN)).toBeNull()
-      expect(formatPromptStashBadgeCount(Number.POSITIVE_INFINITY)).toBeNull()
-      expect(formatPromptStashBadgeCount(1)).toBe('1')
-      expect(formatPromptStashBadgeCount(99)).toBe('99')
-      expect(formatPromptStashBadgeCount(100)).toBe('99+')
-      expect(formatPromptStashBadgeCount(250)).toBe('99+')
-    })
-
-    it('validates saveable text with or without non-text references', () => {
-      expect(canSaveStashedPromptText('')).toBe(false)
-      expect(canSaveStashedPromptText('   \n\t  ')).toBe(false)
-      expect(canSaveStashedPromptText('Run tests')).toBe(true)
-      expect(canSaveStashedPromptText('  ', { attachmentCount: 1 })).toBe(true)
-      expect(canSaveStashedPromptText('', { artifactCount: 1 })).toBe(true)
-      expect(canSaveStashedPromptText('', { browserAnnotationCount: 1 })).toBe(true)
-    })
-  })
-
-  describe('Cmd+Shift+S / Ctrl+Shift+S shortcut matching and focus isolation', () => {
-    it('matches Cmd+Shift+S on macOS and Ctrl+Shift+S on Windows/Linux', () => {
-      const macEvent = {
-        key: 'S',
-        code: 'KeyS',
-        metaKey: true,
-        shiftKey: true,
-        ctrlKey: false,
-        altKey: false,
-      }
-      const winEvent = {
-        key: 'S',
-        code: 'KeyS',
-        metaKey: false,
-        shiftKey: true,
-        ctrlKey: true,
-        altKey: false,
-      }
-
-      expect(isPromptStashPanelShortcutEvent(macEvent, 'darwin')).toBe(true)
-      expect(isPromptStashPanelShortcutEvent(winEvent, 'darwin')).toBe(false)
-
-      expect(isPromptStashPanelShortcutEvent(winEvent, 'win32')).toBe(true)
-      expect(isPromptStashPanelShortcutEvent(winEvent, 'linux')).toBe(true)
-      expect(isPromptStashPanelShortcutEvent(macEvent, 'win32')).toBe(false)
-
-      // Reject plain Save (Mod+S), quick-stash (Alt+Shift+S), IME composing, and key repeats.
-      expect(isPromptStashPanelShortcutEvent({ ...macEvent, shiftKey: false }, 'darwin')).toBe(
-        false,
-      )
-      expect(
-        isPromptStashPanelShortcutEvent(
-          { key: 'S', code: 'KeyS', altKey: true, shiftKey: true, metaKey: false, ctrlKey: false },
-          'darwin',
-        ),
-      ).toBe(false)
-      expect(isPromptStashPanelShortcutEvent({ ...macEvent, repeat: true }, 'darwin')).toBe(false)
-      expect(isPromptStashPanelShortcutEvent({ ...macEvent, isComposing: true }, 'darwin')).toBe(
-        false,
-      )
-      expect(isPromptStashPanelShortcutEvent({ ...macEvent, keyCode: 229 }, 'darwin')).toBe(false)
-    })
-
-    it('gates panel toggle strictly across focus contexts while permitting close from inside drawer', () => {
-      const base = {
-        drawerOpen: false,
-        inTerminal: false,
-        inCodeEditor: false,
-        inTextInput: false,
-        inStashDrawer: false,
-        settingsOpen: false,
-        layerOpen: false,
-        composerVisible: true,
-      }
-
-      expect(canTriggerPromptStashPanelShortcut(base)).toBe(true)
-      expect(canTriggerPromptStashPanelShortcut({ ...base, composerVisible: false })).toBe(false)
-      expect(canTriggerPromptStashPanelShortcut({ ...base, inTerminal: true })).toBe(false)
-      expect(canTriggerPromptStashPanelShortcut({ ...base, inCodeEditor: true })).toBe(false)
-      expect(canTriggerPromptStashPanelShortcut({ ...base, settingsOpen: true })).toBe(false)
-      expect(canTriggerPromptStashPanelShortcut({ ...base, layerOpen: true })).toBe(false)
-      expect(canTriggerPromptStashPanelShortcut({ ...base, inTextInput: true })).toBe(false)
-
-      // While open, pressing Mod+Shift+S inside the drawer's search or edit textarea closes it.
-      expect(
-        canTriggerPromptStashPanelShortcut({
-          ...base,
-          drawerOpen: true,
-          inTextInput: true,
-          inStashDrawer: true,
-        }),
-      ).toBe(true)
-      // Unrelated text inputs outside the drawer remain protected even while the drawer is open.
-      expect(
-        canTriggerPromptStashPanelShortcut({
-          ...base,
-          drawerOpen: true,
-          inTextInput: true,
-          inStashDrawer: false,
-        }),
-      ).toBe(false)
-      // Open dialogs/menus over the drawer still take precedence.
-      expect(
-        canTriggerPromptStashPanelShortcut({
-          ...base,
-          drawerOpen: true,
-          inStashDrawer: true,
-          layerOpen: true,
-        }),
-      ).toBe(false)
-    })
-  })
-
-  describe('layered Escape resolution and active composer selection', () => {
-    it('steps down through create, edit, confirm-clear, and drawer close in order', () => {
-      expect(
-        resolvePromptStashEscapeAction({
-          open: false,
-          creating: true,
-          editingId: 's1',
-          confirmClear: true,
-        }),
-      ).toBe('none')
-      expect(
-        resolvePromptStashEscapeAction({
-          open: true,
-          creating: true,
-          editingId: 's1',
-          confirmClear: true,
-        }),
-      ).toBe('cancel-create')
-      expect(
-        resolvePromptStashEscapeAction({
-          open: true,
-          creating: false,
-          editingId: 's1',
-          confirmClear: true,
-        }),
-      ).toBe('cancel-edit')
-      expect(
-        resolvePromptStashEscapeAction({
-          open: true,
-          creating: false,
-          editingId: null,
-          confirmClear: true,
-        }),
-      ).toBe('clear-confirm')
-      expect(
-        resolvePromptStashEscapeAction({
-          open: true,
-          creating: false,
-          editingId: null,
-          confirmClear: false,
-        }),
-      ).toBe('close')
-    })
-
-    it('selects only the focused composer target and prefers the most recent registration on ties', () => {
-      expect(selectActivePromptStashTarget([])).toBeNull()
-      expect(
-        selectActivePromptStashTarget([
-          { target: { key: 'left' }, focused: false, order: 1 },
-          { target: { key: 'right' }, focused: false, order: 2 },
-        ]),
-      ).toBeNull()
-      expect(
-        selectActivePromptStashTarget([
-          { target: { key: 'left' }, focused: true, order: 1 },
-          { target: { key: 'right' }, focused: false, order: 2 },
-        ]),
-      ).toEqual({ key: 'left' })
-      expect(
-        selectActivePromptStashTarget([
-          { target: { key: 'old' }, focused: true, order: 3 },
-          { target: { key: 'new' }, focused: true, order: 4 },
-        ]),
-      ).toEqual({ key: 'new' })
     })
   })
 })

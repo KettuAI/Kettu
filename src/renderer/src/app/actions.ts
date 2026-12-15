@@ -18,6 +18,7 @@ import {
   clearSessionCancelRestore,
   trackNewSessionSend,
 } from '@renderer/features/session/composer/cancel-restore'
+import { removeStashedPromptsForDeletedSession } from '@renderer/features/session/composer/use-prompt-stash'
 import {
   clearDraft,
   draftedSessions,
@@ -1122,6 +1123,7 @@ export async function deleteSession(
     clearDraft(id)
     clearSessionCancelRestore(id)
     dropAttachments(id)
+    removeStashedPromptsForDeletedSession(id)
     closeSessionInSplit(id)
   }
 }
@@ -1137,6 +1139,7 @@ export function sessionRemoved(sessionId: string): void {
   clearDraft(sessionId)
   clearSessionCancelRestore(sessionId)
   dropAttachments(sessionId)
+  removeStashedPromptsForDeletedSession(sessionId)
   closeSessionInSplit(sessionId)
 }
 

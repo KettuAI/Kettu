@@ -29,11 +29,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { draftAttachments, type DraftAttachment } from '@renderer/stores/attachments'
-import {
-  setPromptStashDrawerOpen,
-  stashPrompt,
-  usePromptStashStore,
-} from '@renderer/stores/prompt-stash'
+import { stashPrompt } from '@renderer/stores/prompt-stash'
 import { commentsOf } from '@renderer/stores/reply-comments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -65,6 +61,7 @@ import {
 } from './drafts'
 import { contentMentions, setDraftMentions } from './plugin-mentions'
 import { setDraftSessionMentions } from './session-mentions'
+import { restoreStashedPromptInScope } from './use-prompt-stash'
 import type { Taken } from './use-prompt-box'
 
 export interface ComposerRestoreExtras {
@@ -424,6 +421,7 @@ function applyRestoreToComposer(
 }
 
 async function applyStashPreservingDraft(
+  sessionId: string,
   payload: RestorePayload,
   cloneHandle: ReturnType<typeof cloneSentAttachmentsForRestore> | null,
 ): Promise<void> {
@@ -434,6 +432,7 @@ async function applyStashPreservingDraft(
       ? serializeSessionMentionsPrompt(payload.text, extras.sessionMentions)
       : payload.text
   const { entry, evicted, persisted } = stashPrompt({
+    scopeKey: sessionId,
     text: stashText,
     attachments: cloned.restored,
     mentions: extras.mentions,
@@ -461,11 +460,7 @@ async function applyStashPreservingDraft(
     {
       label: i18n.t('composer:cancelRestore.restore'),
       icon: ArrowTurnBackwardIcon,
-      onClick: () => {
-        const target = usePromptStashStore.getState().activeTarget
-        if (target && !target.disabled) target.restoreEntry(entryId)
-        else setPromptStashDrawerOpen(true)
-      },
+      onClick: () => restoreStashedPromptInScope(sessionId, entryId),
     },
     skippedLine
       ? { description: skippedLine, tone: 'warning' }
@@ -601,7 +596,7 @@ export function cancelTurnWithRestore(params: {
       if (placement === 'restore_to_composer') {
         applyRestoreToComposer(sessionId, decision.payload, cloneHandle)
       } else {
-        void applyStashPreservingDraft(decision.payload, cloneHandle)
+        void applyStashPreservingDraft(sessionId, decision.payload, cloneHandle)
       }
     })
     .catch((error: unknown) => {
