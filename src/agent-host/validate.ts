@@ -1205,6 +1205,47 @@ function workflowSave(value: unknown): HostParams<'workflows.save'> {
   }
 }
 
+function workflowPlan(value: unknown, platform: Platform): HostParams<'workflows.plan'> {
+  const o = fields(value)
+  const prompt = string(o, 'prompt', TASK_TEXT_CHARS).trim()
+  if (!prompt) throw invalidParams('prompt must not be empty')
+  const currentYaml = optionalString(o, 'currentYaml', WORKFLOW_FILE_BYTES)
+  const language = optionalLanguageTag(o)
+  let history: HostParams<'workflows.plan'>['history']
+  if (o.history !== undefined) {
+    if (!Array.isArray(o.history)) throw invalidParams('history must be a list')
+    if (o.history.length > 16) throw invalidParams('history has too many items')
+    history = o.history.map((item) => {
+      const h = fields(item)
+      if (h.role !== 'user' && h.role !== 'assistant') {
+        throw invalidParams('history role must be user or assistant')
+      }
+      return { role: h.role, text: string(h, 'text', TASK_NOTE_CHARS) }
+    })
+  }
+  let prefs: HostParams<'workflows.plan'>['prefs']
+  if (o.prefs !== undefined) {
+    const p = fields(o.prefs)
+    const addReview = optionalFlag(p, 'addReview')
+    const allowParallel = optionalFlag(p, 'allowParallel')
+    prefs = {
+      ...(addReview === undefined ? {} : { addReview }),
+      ...(allowParallel === undefined ? {} : { allowParallel }),
+    }
+  }
+  return {
+    prompt,
+    ...(currentYaml === undefined ? {} : { currentYaml }),
+    ...(history === undefined ? {} : { history }),
+    ...(prefs === undefined ? {} : { prefs }),
+    ...(language === undefined ? {} : { language }),
+    ...(o.projectPath === undefined
+      ? {}
+      : { projectPath: absolutePath(o, 'projectPath', platform) }),
+    ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+  }
+}
+
 function workflowSettingsChange(value: unknown): HostParams<'workflows.setSettings'> {
   const o = fields(value)
   const suggest = optionalFlag(o, 'suggest')
@@ -5571,6 +5612,7 @@ export function createValidators(platform: Platform): Validators {
     'workflows.read': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.add': workflowAddSource,
     'workflows.save': workflowSave,
+    'workflows.plan': (params) => workflowPlan(params, platform),
     'workflows.update': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.approve': (params) => {
       const o = fields(params)

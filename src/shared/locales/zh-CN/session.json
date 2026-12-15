@@ -1584,7 +1584,31 @@
       "stepFixedOption": "手动固定",
       "stepAutoWithHint": "选模型提示（hint）：{{hint}}",
       "stepAutoNoHint": "运行时由交棒 Agent 结合你的需求复杂度与套餐余量自动选模型。",
-      "stepFixedAgentLabel": "固定 Agent 与模型："
+      "stepFixedAgentLabel": "固定 Agent 与模型：",
+      "executionSettings": "执行设置",
+      "executionSettingsTitle": "执行设置",
+      "executionSettingsHint": "本次运行的可选高级设置，默认配置即可直接执行。",
+      "autoTrayLabel": "Auto",
+      "autoTrayHint": "每步自动挑选最合适的模型，点击可调整执行策略。",
+      "autoApproveNotice": "点击开始将自动批准并执行",
+      "autoInstallNotice": "点击开始将自动安装并执行",
+      "aiPlanTitle": "原地规划你的工作流",
+      "aiPlanInputPlaceholder": "描述你想要的流程步骤（如：先收集需求输入、再协作设计、前后端并行开发、最后人工审阅）…",
+      "aiPlanButton": "生成流程图",
+      "aiPlanning": "正在规划流程图…",
+      "aiRefinePlaceholder": "继续让 AI 微调流程图（如：在第 2 步前加人工确认、把测试拆成并行）…",
+      "aiRefineButton": "微调",
+      "aiRegenerate": "重新规划",
+      "aiOpenInEditor": "在编排器打开",
+      "aiDraftReadyHint": "流程图已就绪 — 在下方输入具体需求，一键开始执行。",
+      "aiDraftCapMeta": "AI 规划 · {{count}} 步",
+      "startRun": "开始执行",
+      "mode": {
+        "auto": "自动",
+        "input": "输入",
+        "collab": "协作",
+        "review": "审阅"
+      }
     }
   },
   "signIn": {

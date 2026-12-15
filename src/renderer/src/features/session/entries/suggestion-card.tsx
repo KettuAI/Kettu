@@ -7,12 +7,12 @@ import {
   CancelCircleIcon,
   CheckmarkCircle02Icon,
   Clock01Icon,
-  DashboardSpeed01Icon,
   File01Icon,
   Folder01Icon,
   PinIcon,
   PlugSocketIcon,
   Shield01Icon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
@@ -941,30 +941,16 @@ function Facts({
   disabled: boolean
 }) {
   const { t } = useTranslation('session')
-  const steps = card.workflow.steps
-  const agents = steps.filter((s) => s.by === 'agent').length
-  const branches = steps.some((s) => s.outcomes.some((o) => o.to.length > 1))
   const { pastMs } = card.facts
+  const customCount =
+    (stepModel.touched || stepModel.poolOverride !== undefined ? 1 : 0) +
+    (permissionMode !== 'inherit' ? 1 : 0) +
+    (breaker.touched ? 1 : 0)
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-secondary">
-      <Fact icon={Clock01Icon}>
-        {pastMs === null
-          ? t('workflow.card.firstRun')
-          : t('workflow.card.about', { time: rough(pastMs) })}
-      </Fact>
-      <StepModelPicker
-        workflow={card.workflow}
-        sourceAgentId={sourceAgentId}
-        sourceConfig={sourceConfig}
-        sourceProvider={sourceProvider}
-        value={stepModel}
-        lockedPick={lockedPick}
-        onChange={onStepModelChange}
-        disabled={disabled}
-      />
-      <Fact icon={DashboardSpeed01Icon}>
-        {agents > 6 || branches ? t('workflow.card.usesMuchMore') : t('workflow.card.usesMore')}
-      </Fact>
+      {pastMs !== null && (
+        <Fact icon={Clock01Icon}>{t('workflow.card.about', { time: rough(pastMs) })}</Fact>
+      )}
       {canUseWorktree ? (
         <WorkspacePicker
           where={workspaceWhere}
@@ -983,14 +969,60 @@ function Facts({
           <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
         )
       )}
-      <PermissionPicker
-        sourceAgentId={sourceAgentId}
-        sourceConfig={sourceConfig}
-        value={permissionMode}
-        onChange={onPermissionModeChange}
-        disabled={disabled}
-      />
-      <CircuitBreakerPicker value={breaker} onChange={onBreakerChange} disabled={disabled} />
+      <Popover>
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              disabled={disabled}
+              className={cn(
+                'inline-flex h-6 items-center gap-1 rounded-[7px] px-2 text-small font-medium transition-colors disabled:opacity-50',
+                customCount > 0
+                  ? 'bg-(--control-on-tint) text-(--control-on) hover:opacity-90'
+                  : 'bg-subtle text-tertiary hover:bg-hover hover:text-primary',
+              )}
+            />
+          }
+        >
+          <Glyph icon={SlidersHorizontalIcon} size={11} className="shrink-0" />
+          <span>{t('newSession.workflow.executionSettings')}</span>
+          {customCount > 0 && (
+            <span className="inline-flex size-3.75 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--control-on)_18%,transparent)] text-[10px] tabular-nums">
+              {customCount}
+            </span>
+          )}
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={6}
+          className="flex w-80 max-w-[92vw] flex-col gap-2.5 p-3"
+        >
+          <div className="text-meta font-semibold text-primary">
+            {t('newSession.workflow.executionSettingsTitle')}
+          </div>
+          <div className="flex flex-col gap-2 text-meta text-secondary">
+            <StepModelPicker
+              workflow={card.workflow}
+              sourceAgentId={sourceAgentId}
+              sourceConfig={sourceConfig}
+              sourceProvider={sourceProvider}
+              value={stepModel}
+              lockedPick={lockedPick}
+              onChange={onStepModelChange}
+              disabled={disabled}
+            />
+            <PermissionPicker
+              sourceAgentId={sourceAgentId}
+              sourceConfig={sourceConfig}
+              value={permissionMode}
+              onChange={onPermissionModeChange}
+              disabled={disabled}
+            />
+            <CircuitBreakerPicker value={breaker} onChange={onBreakerChange} disabled={disabled} />
+          </div>
+        </PopoverContent>
+      </Popover>
     </div>
   )
 }

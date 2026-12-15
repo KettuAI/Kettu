@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
-  CheckmarkCircle02Icon,
   ComputerIcon,
-  Layers01Icon,
+  PencilEdit02Icon,
+  RefreshIcon,
   Search01Icon,
   SparklesIcon,
   Store01Icon,
@@ -12,11 +12,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { CommunityWorkflow } from '@shared/market-community'
+import type { AgentId } from '@shared/thread'
 import type { StepPick, Workflow } from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { TurnDots } from '../turn-dots'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
@@ -25,6 +27,7 @@ import { WorkflowBlueprint } from './workflow-blueprint'
 import {
   chooseWorkflowSelection,
   resolveWorkflowSelection,
+  setAiPlannedDraft,
   sortLibraryWorkflows,
   toggleWorkflowAiPref,
   useWorkflowChoice,
@@ -47,21 +50,29 @@ const CARD_TONES = [
 export function WorkflowLaunchCard({
   hostId,
   projectPath,
+  agentId,
   sessionPick,
   onSelectChange,
 }: {
   hostId: string | null
   projectPath: string
+  agentId?: AgentId | null
   /** 当前托盘 AgentPicker + 输入框 ModelMenu 选中的实时模型配置。 */
   sessionPick: StepPick | null
   onSelectChange?: () => void
 }) {
-  const { t } = useTranslation(['session', 'tasks', 'common'])
+  const { t, i18n } = useTranslation(['session', 'tasks', 'common'])
   const workflows = useHostWorkflows(hostId)
   const storedSelection = useWorkflowChoice((s) => s.selections[projectPath])
   const recentIds = useWorkflowChoice((s) => s.recentIds)
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
+  const aiDraft = useWorkflowChoice((s) => s.aiDraft)
+  const [planInput, setPlanInput] = useState('')
+  const [refineInput, setRefineInput] = useState('')
+  const [planning, setPlanning] = useState(false)
+  const [planError, setPlanError] = useState<string | null>(null)
+  const [openingEditor, setOpeningEditor] = useState(false)
 
   const selection = useMemo(
     () => resolveWorkflowSelection(storedSelection, workflows.entries),
@@ -71,8 +82,6 @@ export function WorkflowLaunchCard({
     () => sortLibraryWorkflows(workflows.entries, recentIds),
     [workflows.entries, recentIds],
   )
-
-  const [approving, setApproving] = useState(false)
 
   // 选中 Marketplace 模板时拉取其解析后的 Workflow Schema 用于蓝图展示。
   const marketListingId = selection?.kind === 'market' ? selection.listingId : null
@@ -117,24 +126,63 @@ export function WorkflowLaunchCard({
 
   const blocked = libraryEntry ? workflowBlocked(libraryEntry) : null
 
-  const approveLibraryEntry = async () => {
-    if (!libraryEntry) return
-    setApproving(true)
+  const runAiPlan = async (promptText: string, refine: boolean) => {
+    const clean = promptText.trim()
+    if (!clean || planning) return
+    setPlanning(true)
+    setPlanError(null)
     try {
-      await hostAt(hostId, 'workflows.approve', {
-        workflowId: libraryEntry.id,
-        hash: libraryEntry.hash,
+      const result = await hostAt(hostId, 'workflows.plan', {
+        prompt: clean,
+        ...(refine && aiDraft ? { currentYaml: aiDraft.yaml, history: aiDraft.history } : {}),
+        prefs: {
+          addReview: aiPrefs.addReview,
+          allowParallel: aiPrefs.allowParallel,
+        },
+        language: i18n.language || undefined,
+        projectPath,
+        ...(agentId ? { agentId } : {}),
+      })
+      if (!result.workflow || result.problems.length > 0) {
+        setPlanError(result.problems[0]?.message ?? t('newSession.workflow.unreadableHint'))
+        return
+      }
+      const nextHistory = [
+        ...(refine && aiDraft ? aiDraft.history : []),
+        { role: 'user' as const, text: clean },
+        ...(result.summary ? [{ role: 'assistant' as const, text: result.summary }] : []),
+      ].slice(-12)
+      setAiPlannedDraft({
+        yaml: result.yaml,
+        workflow: result.workflow,
+        summary: result.summary,
+        history: nextHistory,
+      })
+      if (refine) setRefineInput('')
+      else setPlanInput('')
+      onSelectChange?.()
+    } catch (error) {
+      setPlanError(errorMessage(error))
+    } finally {
+      setPlanning(false)
+    }
+  }
+
+  const openAiDraftInEditor = async () => {
+    if (!aiDraft || openingEditor) return
+    setOpeningEditor(true)
+    try {
+      const saved = await hostAt(hostId, 'workflows.save', {
+        text: aiDraft.yaml,
+        approve: true,
       })
       await useWorkflowsStore.getState().load(hostId)
-      toast(
-        t('newSession.workflow.approvedToast', { name: workflowName(libraryEntry) }),
-        undefined,
-        { tone: 'success' },
-      )
+      chooseWorkflowSelection(projectPath, { kind: 'library', workflowId: saved.entry.id })
+      openWorkflowEditor(saved.entry.id, hostId)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
-      setApproving(false)
+      setOpeningEditor(false)
     }
   }
 
@@ -311,53 +359,154 @@ export function WorkflowLaunchCard({
     )
   }
 
-  // ==================== 态② - AI 自动规划轻面板 ====================
+  // ==================== 态② - AI 原地规划 & 持续对话微调 ====================
   if (selection.kind === 'ai') {
     const prefItems = [
-      { key: 'preferMarket', icon: Store01Icon, labelKey: 'newSession.workflow.aiPrefMarket' },
       { key: 'addReview', icon: UserIcon, labelKey: 'newSession.workflow.aiPrefReview' },
       { key: 'allowParallel', icon: ComputerIcon, labelKey: 'newSession.workflow.aiPrefParallel' },
     ] as const
-    return (
-      <div className="kettu-wf-blueprint mt-3.5 flex w-full flex-col items-center gap-3 rounded-2xl px-4 py-4 text-center">
-        <div className="flex flex-wrap items-center justify-center gap-2 text-tertiary">
-          <span className="inline-flex items-center gap-1.5 rounded-xl bg-surface px-3 py-1.5 text-small font-medium text-primary shadow-(--thread-card-shadow)">
-            <Glyph icon={SparklesIcon} size={12} className="text-(--agent-violet)" />
-            {t('newSession.workflow.aiStep1')}
-          </span>
-          <Glyph icon={ArrowRight01Icon} size={12} />
-          <span className="inline-flex items-center gap-1.5 rounded-xl bg-surface px-3 py-1.5 text-small font-medium text-primary shadow-(--thread-card-shadow)">
-            <Glyph icon={Layers01Icon} size={12} className="text-(--control-on)" />
-            {t('newSession.workflow.aiStep2')}
-          </span>
-          <Glyph icon={ArrowRight01Icon} size={12} />
-          <span className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-(--border-strong) bg-surface px-3 py-1.5 text-small font-medium text-primary">
-            <Glyph icon={CheckmarkCircle02Icon} size={12} />
-            {t('newSession.workflow.aiStep3')}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
-          {prefItems.map(({ key, icon, labelKey }) => {
-            const on = aiPrefs[key]
-            return (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={on}
-                onClick={() => toggleWorkflowAiPref(key)}
-                className={cn(
-                  'inline-flex h-6.5 items-center gap-1.5 rounded-full px-2.5 text-small transition-colors',
-                  on
-                    ? 'bg-surface font-medium text-primary shadow-(--thread-card-shadow)'
-                    : 'bg-transparent text-tertiary hover:bg-hover hover:text-primary',
-                )}
+
+    if (aiDraft) {
+      return (
+        <div className="flex w-full flex-col items-center gap-2.5">
+          <div className="kettu-wf-blueprint mt-3.5 flex w-full flex-col gap-2.5 rounded-2xl p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-small text-secondary">
+                <Glyph icon={SparklesIcon} size={13} className="shrink-0 text-(--agent-violet)" />
+                <span className="truncate">
+                  {aiDraft.summary || t('newSession.workflow.aiDraftReadyHint')}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  disabled={openingEditor || planning}
+                  onClick={() => void openAiDraftInEditor()}
+                >
+                  <Glyph icon={PencilEdit02Icon} size={11} />
+                  <span>{t('newSession.workflow.aiOpenInEditor')}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  disabled={planning}
+                  onClick={() => {
+                    setAiPlannedDraft(null)
+                    setPlanError(null)
+                  }}
+                >
+                  <Glyph icon={RefreshIcon} size={11} />
+                  <span>{t('newSession.workflow.aiRegenerate')}</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={refineInput}
+                disabled={planning}
+                placeholder={t('newSession.workflow.aiRefinePlaceholder')}
+                onChange={(e) => setRefineInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void runAiPlan(refineInput, true)
+                  }
+                }}
+                className="h-8 min-w-0 flex-1 rounded-lg border border-(--border-subtle) bg-surface px-2.5 text-small text-primary outline-none placeholder:text-tertiary focus:border-(--focus)"
+              />
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={planning || !refineInput.trim()}
+                onClick={() => void runAiPlan(refineInput, true)}
               >
-                <Glyph icon={icon} size={11} />
-                <span>{t(labelKey)}</span>
-              </button>
-            )
-          })}
+                {planning ? <TurnDots phase="working" /> : <Glyph icon={SparklesIcon} size={11} />}
+                <span>{t('newSession.workflow.aiRefineButton')}</span>
+              </Button>
+            </div>
+            {planError && <p className="text-small text-danger">{planError}</p>}
+          </div>
+
+          <WorkflowBlueprint
+            workflow={aiDraft.workflow}
+            workflowId={null}
+            workflowLabel={aiDraft.workflow.name}
+            hostId={hostId}
+            sessionPick={sessionPick}
+            workflowPins={{}}
+            draftPins={draftStepPins}
+          />
         </div>
+      )
+    }
+
+    return (
+      <div className="kettu-wf-blueprint mt-3.5 flex w-full flex-col gap-3 rounded-2xl p-4">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-meta font-medium text-primary">
+            <Glyph icon={SparklesIcon} size={13} className="text-(--agent-violet)" />
+            <span>{t('newSession.workflow.aiPlanTitle')}</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            {prefItems.map(({ key, icon, labelKey }) => {
+              const on = aiPrefs[key]
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggleWorkflowAiPref(key)}
+                  className={cn(
+                    'inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] transition-colors',
+                    on
+                      ? 'bg-surface font-medium text-primary shadow-(--thread-card-shadow)'
+                      : 'bg-transparent text-tertiary hover:bg-hover hover:text-primary',
+                  )}
+                >
+                  <Glyph icon={icon} size={10.5} />
+                  <span>{t(labelKey)}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-end gap-2">
+          <textarea
+            rows={2}
+            value={planInput}
+            disabled={planning}
+            placeholder={t('newSession.workflow.aiPlanInputPlaceholder')}
+            onChange={(e) => setPlanInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                void runAiPlan(planInput, false)
+              }
+            }}
+            className="min-h-14 min-w-0 flex-1 resize-none rounded-xl border border-(--border-subtle) bg-surface px-3 py-2 text-meta text-primary outline-none placeholder:text-tertiary focus:border-(--focus)"
+          />
+          <Button
+            size="sm"
+            disabled={planning || !planInput.trim()}
+            onClick={() => void runAiPlan(planInput, false)}
+            className="shrink-0"
+          >
+            {planning ? <TurnDots phase="working" /> : <Glyph icon={SparklesIcon} size={13} />}
+            <span>
+              {planning
+                ? t('newSession.workflow.aiPlanning')
+                : t('newSession.workflow.aiPlanButton')}
+            </span>
+          </Button>
+        </div>
+
+        {planError && <p className="text-small text-danger">{planError}</p>}
       </div>
     )
   }
@@ -390,19 +539,13 @@ export function WorkflowLaunchCard({
 
   return (
     <div className="flex w-full flex-col items-center">
-      {/* 未审批或有本地修改的提醒横幅 */}
-      {blocked && libraryEntry && (
-        <div className="mt-3 flex w-full items-center justify-between gap-2 rounded-xl bg-(--warning-tint) px-3.5 py-2 text-small text-warning">
+      {/* Only show error banner when the workflow YAML itself cannot be parsed; unapproved/changed
+          workflows are approved seamlessly when clicking Start. */}
+      {blocked === 'unreadable' && libraryEntry && (
+        <div className="mt-3 flex w-full items-center justify-between gap-2 rounded-xl bg-(--danger-tint) px-3.5 py-2 text-small text-danger">
           <span className="min-w-0 truncate">
-            {blocked === 'unreadable'
-              ? (libraryEntry.problems[0]?.message ?? t('newSession.workflow.unreadableHint'))
-              : t('newSession.workflow.needsApprovalHint')}
+            {libraryEntry.problems[0]?.message ?? t('newSession.workflow.unreadableHint')}
           </span>
-          {blocked !== 'unreadable' && (
-            <Button size="xs" disabled={approving} onClick={() => void approveLibraryEntry()}>
-              {t('newSession.workflow.approveNow')}
-            </Button>
-          )}
         </div>
       )}
 

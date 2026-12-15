@@ -10,7 +10,11 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows } from '@renderer/stores/workflows'
-import { clearWorkflowSelection, type WorkflowSelection } from './workflow-choice'
+import {
+  clearWorkflowSelection,
+  useWorkflowChoice,
+  type WorkflowSelection,
+} from './workflow-choice'
 import { WORKFLOW_ICON, workflowName } from './workflow-picks'
 import { WorkflowSwitcher } from './workflow-switcher'
 
@@ -32,6 +36,7 @@ export function WorkflowComposerCap({
 }) {
   const { t } = useTranslation(['session', 'common'])
   const workflows = useHostWorkflows(hostId)
+  const aiDraft = useWorkflowChoice((s) => s.aiDraft)
   const libraryEntry =
     selection.kind === 'library'
       ? (workflows.entries.find((e) => e.id === selection.workflowId) ?? null)
@@ -39,7 +44,7 @@ export function WorkflowComposerCap({
 
   const label =
     selection.kind === 'ai'
-      ? t('newSession.workflow.aiGenerateLabel')
+      ? (aiDraft?.workflow.name ?? t('newSession.workflow.aiGenerateLabel'))
       : selection.kind === 'market'
         ? selection.name
         : libraryEntry
@@ -49,7 +54,9 @@ export function WorkflowComposerCap({
   const stepCount = libraryEntry?.workflow?.steps.length ?? 0
   const meta =
     selection.kind === 'ai'
-      ? t('newSession.workflow.aiCapMeta')
+      ? aiDraft
+        ? t('newSession.workflow.aiDraftCapMeta', { count: aiDraft.workflow.steps.length })
+        : t('newSession.workflow.aiCapMeta')
       : selection.kind === 'market'
         ? `@${selection.handle}`
         : stepCount > 0

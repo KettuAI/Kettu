@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next'
 import {
   isBackArrow,
   outcomeName,
+  stepModeOf,
   stepName,
   type StepPick,
   type TaskEnd,
@@ -46,35 +47,28 @@ import {
   laneMiddle,
   layoutFlow,
   pathOf,
-  sideways,
   type FlowEdge,
   type FlowMetrics,
 } from '@renderer/features/tasks/flow-layout'
-import { textWidth } from '@renderer/features/tasks/wrapped-lines'
 
 /**
- * On the task flowchart's layout turned to run from the left: `nodeH` is a step's width once
- * turned, `nodeW` its height, `rowGap` the room between columns and `colGap` between steps stacked
- * in one.
+ * Unified top-to-bottom vertical layout metrics matching the Stage 1 planning blueprint and Stage 2
+ * task flowchart.
  */
 const METRICS: FlowMetrics = {
-  nodeW: 52,
-  nodeH: 168,
+  nodeW: 248,
+  nodeH: 56,
   endSize: 24,
-  colGap: 14,
+  colGap: 18,
   rowGap: 30,
-  laneStart: 22,
-  laneGap: 16,
-  labelRoom: 0,
-  slot: 12,
+  laneStart: 26,
+  laneGap: 18,
+  labelRoom: 80,
+  slot: 14,
   inset: 16,
-  bend: 14,
-  pad: 14,
+  bend: 12,
+  pad: 16,
 }
-// A step's width: its padding, who does it and the gaps, around its widest line, within bounds.
-const NODE_X = 10 + 28 + 10 + 10
-const NODE_MIN_W = 108
-const NODE_MAX_W = 248
 /** The tallest the canvas grows; a longer flow is shrunk to fit, then panned. */
 const MAX_HEIGHT = 640
 /** A flow is shrunk no further than this to fit, so its names stay readable. */
@@ -82,7 +76,13 @@ const MIN_FIT = 0.6
 /** Under a flow that needs its zoom controls at rest, room for them, so they cover none of it. */
 const CONTROLS_ROOM = 36
 
-type StepData = { step: WorkflowStep; name: string; line: string; pick: StepPick | null }
+type StepData = {
+  step: WorkflowStep
+  index: number
+  name: string
+  line: string
+  pick: StepPick | null
+}
 type EndData = { end: TaskEnd }
 type ArrowData = { edge: FlowEdge; label: string | null; dashed: boolean }
 
@@ -113,38 +113,25 @@ function Canvas({ workflow, pins }: { workflow: Workflow; pins?: Record<string, 
     () => ({ ...workflow, steps: workflow.steps.map((step) => ({ ...step, youReview: false })) }),
     [workflow],
   )
-  // Each step as wide as its words need, a column as its widest; longer words are cut, and whole
-  // in its title.
-  const lengths = useMemo(() => {
-    const badge = textWidth(t('workflow.youReview'), 10.5, 500) + 10 + 10
-    return new Map(
-      workflow.steps.map((step) => {
-        const words = Math.max(
-          textWidth(stepName(workflow, step.id, locale), 13, 500),
-          textWidth(stepLine(step, workflow, locale, t), 11.5, 400),
-        )
-        const extra = step.by === 'agent' && step.youReview ? badge : 0
-        const width = Math.ceil(words + extra) + NODE_X
-        return [step.id, Math.min(NODE_MAX_W, Math.max(NODE_MIN_W, width))]
-      }),
-    )
-  }, [workflow, locale, t])
-  const layout = useMemo(
-    () => sideways(layoutFlow(drawn, METRICS, (id) => lengths.get(id) ?? METRICS.nodeH)),
-    [drawn, lengths],
+  const layout = useMemo(() => layoutFlow(drawn, METRICS), [drawn])
+  const stepIndexById = useMemo(
+    () => new Map(workflow.steps.map((s, i) => [s.id, i])),
+    [workflow.steps],
   )
   const nodes = useMemo<Node[]>(
     () => [
       ...layout.nodes.map((n) => {
-        const step = workflow.steps.find((s) => s.id === n.id)!
+        const index = stepIndexById.get(n.id) ?? 0
+        const step = workflow.steps[index]!
         return {
           id: n.id,
           type: 'step',
           position: { x: n.x, y: n.y },
-          width: n.length,
-          height: METRICS.nodeW,
+          width: METRICS.nodeW,
+          height: n.length,
           data: {
             step,
+            index,
             name: stepName(workflow, step.id, locale),
             line: stepLine(step, workflow, locale, t),
             pick: pins?.[step.id] ?? null,
@@ -160,7 +147,7 @@ function Canvas({ workflow, pins }: { workflow: Workflow; pins?: Record<string, 
         data: { end: e.end } satisfies EndData,
       })),
     ],
-    [layout, workflow, pins, locale, t],
+    [layout, workflow, stepIndexById, pins, locale, t],
   )
   const edges = useMemo<Edge[]>(
     () =>
@@ -317,7 +304,7 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
   const { t } = useTranslation('marketplace')
   return (
     <div className="k-flow__end" data-end={end}>
-      <Handle type="target" position={Position.Left} isConnectable={false} className="invisible!" />
+      <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
       <span>{end === 'done' ? <Icon icon={Tick02Icon} size={12} /> : <i />}</span>
       <small>{t(`workflow.end.${end}`)}</small>
     </div>
@@ -356,28 +343,32 @@ function stepLine(
 }
 
 const StepNode = memo(function StepNode({ data }: NodeProps) {
-  const { step, name, line, pick } = data as StepData
-  const { t } = useTranslation('marketplace')
+  const { step, index, name, line, pick } = data as StepData
+  const { t } = useTranslation(['marketplace', 'session'])
+  const mode = stepModeOf(step)
+  const stepNum = String(index + 1).padStart(2, '0')
   return (
     <div
       className="k-flow__step pointer-events-auto"
       data-you={step.by === 'you' ? '' : undefined}
-      title={`${name}\n${line}`}
+      title={`${stepNum} ${name}\n${line}`}
     >
-      <Handle type="target" position={Position.Left} isConnectable={false} className="invisible!" />
+      <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
       <Handle
         type="source"
-        position={Position.Right}
+        position={Position.Bottom}
         isConnectable={false}
         className="invisible!"
       />
       <Who step={step} pick={pick} />
       <span className="k-flow__text">
-        <b>{name}</b>
+        <b>
+          {stepNum} {name}
+        </b>
         <small>{line}</small>
       </span>
-      {step.by === 'agent' && step.youReview && (
-        <span className="k-workflow-you">{t('workflow.youReview')}</span>
+      {mode !== 'auto' && (
+        <span className="k-workflow-you">{t(`session:newSession.workflow.mode.${mode}`)}</span>
       )}
     </div>
   )
