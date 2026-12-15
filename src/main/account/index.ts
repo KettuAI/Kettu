@@ -637,6 +637,7 @@ export class Account {
     this.avatarFailed = null
     this.lastCheckFailed = false
     this.refreshProblem = null
+    this.relayGroupsCache = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     this.emit()

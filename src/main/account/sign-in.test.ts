@@ -7,7 +7,7 @@ import type { IdentityCipher } from '../remote-identity'
 import { Account } from './index'
 import { encodeRelayBytes } from '@shared/remote/relay'
 import { AccountApi, type AccountFetch } from './service'
-import { accountFile } from './store'
+import { accountFile, writeAccount } from './store'
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -245,5 +245,18 @@ describe('Account.signIn', () => {
     await restarted.relayToken()
     expect(restarted.knownRelayGroups()).toEqual(['official', 'community'])
     expect(restarted.relayGroups()).toEqual(['official', 'community'])
+
+    // Reloading a different account from disk clears relayGroupsCache so entitlements do not leak.
+    await writeAccount(file, {
+      profile: { id: 'acct-2', email: 'free@example.com', name: 'Free', avatarUrl: null },
+      subscription: 'free',
+      token: 'refresh-2',
+      encrypted: false,
+      plainText: true,
+    })
+    await restarted.reload()
+    expect(restarted.signedIn()?.id).toBe('acct-2')
+    expect(restarted.knownRelayGroups()).toBeNull()
+    expect(restarted.relayGroups()).toEqual(['community'])
   })
 })
