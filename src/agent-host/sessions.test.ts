@@ -8730,7 +8730,7 @@ describe('SessionManager.usages', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 20))
       await run1.sessions.shutdown()
-      await store.flush()
+      await run1.file.flush()
 
       const childSummary = run1.sessions
         .list()
