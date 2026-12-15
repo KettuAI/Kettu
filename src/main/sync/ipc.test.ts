@@ -1103,4 +1103,139 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     serviceUnsupported.stop()
     serviceRestarted.stop()
   })
+
+  it('ignores peer notifications and detaches peer listener when sync is disabled, and resumes on re-enable', async () => {
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const backend = new FakeCloudVaultBackend()
+    const adapterA = new MemoryLocalAdapter()
+    const adapterB = new MemoryLocalAdapter()
+    adapterA.commandsRoles.set('sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v1 synced',
+    })
+
+    let backendCallsFromB = 0
+    const countingBackendB: SyncStorageBackend = {
+      id: backend.id,
+      status: () => {
+        backendCallsFromB += 1
+        return backend.status()
+      },
+      list: (params) => {
+        backendCallsFromB += 1
+        return backend.list(params)
+      },
+      get: (domain, itemId) => {
+        backendCallsFromB += 1
+        return backend.get(domain, itemId)
+      },
+      put: (params) => {
+        backendCallsFromB += 1
+        return backend.put(params)
+      },
+      delete: (params) => {
+        backendCallsFromB += 1
+        return backend.delete(params)
+      },
+      reset: () => {
+        backendCallsFromB += 1
+        return backend.reset()
+      },
+    }
+
+    const outgoingFromA: Array<Parameters<ConfigSyncService['handleIncomingPeerNotification']>[0]> =
+      []
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a',
+      getDeviceName: () => 'Office Mac',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => backend,
+      sendPeerNotification: (wire) => {
+        outgoingFromA.push(wire)
+        return true
+      },
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b',
+      getDeviceName: () => 'Home Mac',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      createBackend: () => countingBackendB,
+    })
+
+    try {
+      await serviceA.start()
+      const { recovery } = await serviceA.enableFresh()
+      await serviceB.start()
+      await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(adapterB.commandsRoles.get('sample')?.content).toBe('v1 synced')
+
+      // Disable sync on B and verify state reports disabled.
+      const disabledState = await serviceB.setEnabled(false)
+      expect(disabledState.enabled).toBe(false)
+      expect(disabledState.status).toBe('disabled')
+
+      // Toggling relayPushEnabled back on while master sync is disabled must not re-attach listener.
+      await serviceB.setRelayPushEnabled(false)
+      await serviceB.setRelayPushEnabled(true)
+
+      backendCallsFromB = 0
+      outgoingFromA.length = 0
+
+      // Device A updates sample and broadcasts a normal same-account peer notification.
+      adapterA.commandsRoles.set('sample', {
+        id: 'sample',
+        kind: 'command',
+        name: 'sample',
+        content: 'v2 while disabled',
+      })
+      await serviceA.syncNow()
+      expect(outgoingFromA.length).toBeGreaterThanOrEqual(1)
+
+      serviceB.handleIncomingPeerNotification(outgoingFromA[outgoingFromA.length - 1]!)
+      await new Promise((resolve) => setTimeout(resolve, 40))
+
+      // Manual syncNow while disabled must also be a no-op.
+      const stateAfterSyncNow = await serviceB.syncNow()
+      expect(stateAfterSyncNow.status).toBe('disabled')
+      expect(adapterB.commandsRoles.get('sample')?.content).toBe('v1 synced')
+      expect(backendCallsFromB).toBe(0)
+      expect((await serviceB.getState()).status).toBe('disabled')
+
+      // Re-enabling sync on B pulls v2 and re-attaches peer listener for subsequent notifications.
+      const reenabledState = await serviceB.setEnabled(true)
+      expect(reenabledState.enabled).toBe(true)
+      expect(adapterB.commandsRoles.get('sample')?.content).toBe('v2 while disabled')
+
+      outgoingFromA.length = 0
+      adapterA.commandsRoles.set('sample', {
+        id: 'sample',
+        kind: 'command',
+        name: 'sample',
+        content: 'v3 after re-enable',
+      })
+      await serviceA.syncNow()
+      expect(outgoingFromA.length).toBeGreaterThanOrEqual(1)
+
+      serviceB.handleIncomingPeerNotification(outgoingFromA[outgoingFromA.length - 1]!)
+      await vi.waitFor(() => {
+        expect(adapterB.commandsRoles.get('sample')?.content).toBe('v3 after re-enable')
+      })
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
 })

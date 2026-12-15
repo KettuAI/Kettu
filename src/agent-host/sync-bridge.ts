@@ -3,16 +3,21 @@
 // optional.routines、optional.providers），保证内存态、磁盘落盘与渲染层广播实时一致，
 // 且任一子模块异常时优雅降级，绝不拖垮其他已就绪域。
 
-import { createHash } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
+import path from 'node:path'
 import type { Project, ProjectGroup } from '@shared/agent-host'
-import type {
-  HostSyncAppliedCustomSkill,
-  HostSyncApplyRequest,
-  HostSyncApplyResult,
-  HostSyncMemoryEntry,
-  HostSyncProjectMetaItem,
-  HostSyncSnapshot,
-  SyncUnavailableScope,
+import {
+  disambiguatedPortableProjectKey,
+  normalizePortableProjectLabel,
+  normalizePortableRepoId,
+  portableProjectKeyForLabel,
+  type HostSyncAppliedCustomSkill,
+  type HostSyncApplyRequest,
+  type HostSyncApplyResult,
+  type HostSyncMemoryEntry,
+  type HostSyncProjectMetaItem,
+  type HostSyncSnapshot,
+  type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import type { ProjectIcon } from '@shared/project-icon'
 import type { ProjectScript } from '@shared/project-scripts'
@@ -56,6 +61,8 @@ export interface AgentHostSyncBridgeDeps {
       groupName?: string | null
     },
   ) => Promise<void> | void
+  /** Optional resolver returning a project's portable Git remote identity (defaults to reading `.git/config`). */
+  resolveProjectRepoId?: (projectPath: string) => Promise<string | null> | string | null
   /** 自建 Skill 变更后触发终端软链同步、事件广播与会话技能库刷新。 */
   onCustomSkillsChanged?: () => Promise<void> | void
   /** 插件变更后等待脚本宿主就绪，确保界面状态实时一致。 */
@@ -63,63 +70,107 @@ export interface AgentHostSyncBridgeDeps {
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
-const LEGACY_SAFE_ASCII_PROJECT_KEY_RE = /^[a-z0-9._-]+$/
-const HAS_ASCII_ALNUM_RE = /[a-z0-9]/
-// `project:<key>:<memoryId>` 经 `encodeSyncItemId` 编码后需保持 ≤128 字符可逆 `_e1_`：
-// `_e1_`(4) + `project_3a`(10) + encoded(key) + `_3a`(3) + maxMemoryId(64) <= 128 => encoded(key) <= 47
-const MAX_LEGACY_PROJECT_KEY_ENCODED_LEN = 47
-const MAX_HASHED_PROJECT_PREFIX_LEN = 24
-const PROJECT_KEY_HASH_HEX_LEN = 12
-
-/** 将项目目录名或项目名规范化为跨平台一致的比较键（NFC + trim + lower）。 */
-export function normalizePortableProjectLabel(raw: string): string {
-  return raw.normalize('NFC').trim().toLowerCase()
+export {
+  disambiguatedPortableProjectKey,
+  normalizePortableProjectLabel,
+  normalizePortableRepoId,
+  portableProjectKeyForLabel,
 }
 
-function encodedSyncSegmentLength(asciiSafe: string): number {
-  let len = asciiSafe.length
-  for (let i = 0; i < asciiSafe.length; i++) {
-    if (asciiSafe.charCodeAt(i) === 0x5f) len += 1
+const WINDOWS_PATH_RE = /^[A-Za-z]:[\\/]|^\\\\/
+const MAX_CANDIDATE_PARENT_DEPTH = 4
+
+type SyncProjectInput = Pick<
+  Project,
+  'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt' | 'groupId'
+>
+
+interface ProjectIdentity {
+  project: SyncProjectInput
+  rawFolder: string
+  rawName: string
+  normalizedFolder: string
+  normalizedName: string
+  baseLabel: string
+  baseKey: string
+  repoId: string | null
+  parentSuffixes: string[]
+  activeKey: string
+  disambiguatedKeys: Set<string>
+}
+
+function parseOriginUrlFromGitConfig(text: string): string | null {
+  let inOrigin = false
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue
+    if (line.startsWith('[')) {
+      inOrigin = /^\[\s*remote\s+"origin"\s*\](?:\s*[#;].*)?$/i.test(line)
+      continue
+    }
+    if (!inOrigin) continue
+    const match = /^url\s*=\s*(.+)$/i.exec(line)
+    if (!match) continue
+    let value = match[1]!.trim()
+    if (value.startsWith('"')) {
+      const closing = value.indexOf('"', 1)
+      if (closing > 1) value = value.slice(1, closing).trim()
+    } else {
+      value = value.replace(/\s+[#;].*$/, '').trim()
+    }
+    if (value) return value
   }
-  return len
+  return null
 }
 
-function isLegacySafeAsciiProjectKey(normalized: string): boolean {
-  return (
-    normalized.length > 0 &&
-    LEGACY_SAFE_ASCII_PROJECT_KEY_RE.test(normalized) &&
-    HAS_ASCII_ALNUM_RE.test(normalized) &&
-    normalized !== '.' &&
-    normalized !== '..' &&
-    !normalized.includes('..') &&
-    encodedSyncSegmentLength(normalized) <= MAX_LEGACY_PROJECT_KEY_ENCODED_LEN
-  )
-}
+async function readGitOriginRepoId(projectPath: string): Promise<string | null> {
+  const gitPath = path.join(projectPath, '.git')
+  try {
+    const info = await stat(gitPath)
+    let gitDir = gitPath
+    if (info.isFile()) {
+      const pointer = await readFile(gitPath, 'utf8')
+      const match = /^gitdir:\s*(.+)$/im.exec(pointer)
+      if (!match) return null
+      gitDir = path.resolve(projectPath, match[1]!.trim())
+    } else if (!info.isDirectory()) {
+      return null
+    }
 
-/**
- * 基于规范化原始目录名/项目名（NFC + trim + lower）生成跨设备稳定、无碰撞、
- * 且严格契合 `isValidSyncItemId` 与可逆 `_e1_` 边界规范的 `projectKey`：
- * - 既有纯安全 ASCII 短键（如 `kettu`、`my-app`、`.github`）原样保留，兼容历史同步对象；
- * - 含非 ASCII/Unicode、空格、符号、`..` 或超长的名称生成 `<可读 ASCII 前缀>-<12 位 SHA-256>`
- *   （无可读 ASCII 字符时回落为 `p-<12 位 SHA-256>`）。
- */
-export function portableProjectKeyForLabel(rawLabel: string): string {
-  const normalized = normalizePortableProjectLabel(rawLabel)
-  if (!normalized) return ''
-  if (isLegacySafeAsciiProjectKey(normalized)) {
-    return normalized
+    const directConfig = await readFile(path.join(gitDir, 'config'), 'utf8').catch(() => null)
+    const directUrl = directConfig ? parseOriginUrlFromGitConfig(directConfig) : null
+    if (directUrl) {
+      return normalizePortableRepoId(directUrl, { allowNormalized: false })
+    }
+
+    const commonDirRaw = await readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => null)
+    if (!commonDirRaw) return null
+    const commonDir = path.resolve(gitDir, commonDirRaw.trim())
+    const commonConfig = await readFile(path.join(commonDir, 'config'), 'utf8').catch(() => null)
+    const commonUrl = commonConfig ? parseOriginUrlFromGitConfig(commonConfig) : null
+    return commonUrl ? normalizePortableRepoId(commonUrl, { allowNormalized: false }) : null
+  } catch {
+    return null
   }
-  const hash = createHash('sha256')
-    .update(normalized, 'utf8')
-    .digest('hex')
-    .slice(0, PROJECT_KEY_HASH_HEX_LEN)
-  const prefix = normalized
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_HASHED_PROJECT_PREFIX_LEN)
-    .replace(/-+$/g, '')
-  return `${prefix || 'p'}-${hash}`
+}
+
+function extractParentSuffixes(projectPath: string): string[] {
+  const useWin = process.platform === 'win32' || WINDOWS_PATH_RE.test(projectPath)
+  const api = useWin ? path.win32 : path.posix
+  const normalized = api.normalize(projectPath)
+  const parsed = api.parse(normalized)
+  const parentDir = parsed.dir
+  if (!parentDir || parentDir === parsed.root) return []
+  const relativeParents = parentDir.slice(parsed.root.length)
+  const parts = relativeParents
+    .split(/[\\/]+/)
+    .map((seg) => normalizePortableProjectLabel(seg))
+    .filter(Boolean)
+  const suffixes: string[] = []
+  for (let i = parts.length - 1; i >= 0; i--) {
+    suffixes.push(parts.slice(i).join('/'))
+  }
+  return suffixes
 }
 
 function errorMessage(error: unknown): string {
@@ -177,6 +228,14 @@ export class AgentHostSyncBridge {
         }),
     ])
 
+    let projectIdentities: ProjectIdentity[] | null = null
+    const getProjectIdentities = async (): Promise<ProjectIdentity[]> => {
+      if (projectIdentities === null) {
+        projectIdentities = await this.buildProjectIdentities()
+      }
+      return projectIdentities
+    }
+
     // 6. 读取三层记忆（Global / Project / Bot）
     const memories: HostSyncMemoryEntry[] = []
     if (this.deps.memory) {
@@ -194,17 +253,13 @@ export class AgentHostSyncBridge {
             updatedAt: entry.updatedAt,
           })
         }
-        const openProjects = this.deps.listProjects().filter((p) => p.archivedAt == null)
-        for (const project of openProjects) {
-          const projectKey = this.portableProjectKey(project)
+        const identities = await getProjectIdentities()
+        for (const identity of identities) {
+          const projectKey = identity.activeKey
           if (!projectKey) continue
-          const originalFolderName = folderName(project.path, process.platform)
-            .normalize('NFC')
-            .trim()
-          const originalProjectName = project.name.normalize('NFC').trim()
           const projEntries = await this.deps.memory.list({
             layer: 'project',
-            project: project.path,
+            project: identity.project.path,
           })
           for (const entry of projEntries) {
             memories.push({
@@ -212,8 +267,9 @@ export class AgentHostSyncBridge {
               layer: 'project',
               id: entry.id,
               projectKey,
-              ...(originalProjectName ? { projectName: originalProjectName } : {}),
-              ...(originalFolderName ? { folderName: originalFolderName } : {}),
+              ...(identity.rawName ? { projectName: identity.rawName } : {}),
+              ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
+              ...(identity.repoId ? { repoId: identity.repoId } : {}),
               title: entry.title,
               description: entry.description,
               body: entry.body,
@@ -257,26 +313,31 @@ export class AgentHostSyncBridge {
       for (const group of this.deps.listProjectGroups?.() ?? []) {
         groupNameById.set(group.id, group.name)
       }
-      for (const project of this.deps.listProjects()) {
-        if (project.archivedAt != null) continue
-        const key = this.portableProjectKey(project)
+      const identities = await getProjectIdentities()
+      for (const identity of identities) {
+        const { project } = identity
+        const key = identity.activeKey
         if (!key || seenKeys.has(key)) continue
         seenKeys.add(key)
-        const originalFolderName = folderName(project.path, process.platform)
-          .normalize('NFC')
-          .trim()
         const syncIcon =
           project.icon?.kind === 'image' && !project.icon.dataUrl ? undefined : project.icon
-        const groupName = project.groupId ? groupNameById.get(project.groupId) : undefined
+        // Emit explicit `null` when ungrouped so removals propagate; omit only when groupId cannot be resolved.
+        const resolvedGroupName = project.groupId
+          ? this.deps.listProjectGroups
+            ? (groupNameById.get(project.groupId) ?? null)
+            : undefined
+          : null
+        const scripts = project.scripts ? project.scripts.map((script) => ({ ...script })) : []
         projectMetas.push({
           kind: 'project_meta',
           key,
           name: project.name,
-          ...(originalFolderName ? { folderName: originalFolderName } : {}),
+          ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
+          ...(identity.repoId ? { repoId: identity.repoId } : {}),
           ...(syncIcon !== undefined ? { icon: syncIcon } : {}),
-          ...(project.scripts && project.scripts.length > 0 ? { scripts: project.scripts } : {}),
+          scripts,
           ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
-          ...(groupName ? { groupName } : {}),
+          ...(resolvedGroupName !== undefined ? { groupName: resolvedGroupName } : {}),
         })
       }
     } catch (error: unknown) {
@@ -401,9 +462,16 @@ export class AgentHostSyncBridge {
       }
     }
 
+    const needsProjectIdentities =
+      (request.routineUpserts?.length ?? 0) > 0 ||
+      (request.memoryUpserts?.length ?? 0) > 0 ||
+      (request.memoryDeletes?.length ?? 0) > 0 ||
+      (request.projectMetaUpserts?.length ?? 0) > 0
+    const projectIdentities = needsProjectIdentities ? await this.buildProjectIdentities() : []
+
     // 4. Routines 定时任务模板更新、新建与删除
     const resolveProjectByName = (projectName: string): string | null =>
-      this.matchLocalProjectByName(projectName)
+      this.matchLocalProjectByName(projectName, projectIdentities)
 
     for (const routine of request.routineUpserts ?? []) {
       try {
@@ -452,7 +520,7 @@ export class AgentHostSyncBridge {
     if (this.deps.memory) {
       for (const entry of request.memoryUpserts ?? []) {
         try {
-          const scope = this.resolveMemoryScope(entry)
+          const scope = this.resolveMemoryScope(entry, projectIdentities)
           if (!scope) continue
           await this.deps.memory.syncUpsert(scope, {
             id: entry.id,
@@ -470,7 +538,7 @@ export class AgentHostSyncBridge {
       }
       for (const del of request.memoryDeletes ?? []) {
         try {
-          const scope = this.resolveMemoryScope(del)
+          const scope = this.resolveMemoryScope(del, projectIdentities)
           if (!scope) continue
           await this.deps.memory.syncDelete(scope, del.id)
         } catch (error) {
@@ -484,11 +552,15 @@ export class AgentHostSyncBridge {
     // 7. 跨机项目元数据（名称/图标/脚本/置顶）应用到本机同名项目
     if (this.deps.applyProjectMeta) {
       for (const meta of request.projectMetaUpserts ?? []) {
-        const matchedPath = this.matchLocalProject({
-          folderName: meta.folderName,
-          projectName: meta.name,
-          projectKey: meta.key,
-        })
+        const matchedPath = this.matchLocalProject(
+          {
+            folderName: meta.folderName,
+            projectName: meta.name,
+            projectKey: meta.key,
+            repoId: meta.repoId,
+          },
+          projectIdentities,
+        )
         if (!matchedPath) continue
         try {
           await this.deps.applyProjectMeta(matchedPath, {
@@ -524,20 +596,135 @@ export class AgentHostSyncBridge {
     return { appliedCustomSkills, warnings }
   }
 
-  private portableProjectKey(project: Pick<Project, 'path' | 'name'>): string {
-    const base =
-      folderName(project.path, process.platform).normalize('NFC').trim() ||
-      project.name.normalize('NFC').trim()
-    return portableProjectKeyForLabel(base)
+  private async resolveRepoId(projectPath: string): Promise<string | null> {
+    if (this.deps.resolveProjectRepoId) {
+      try {
+        const raw = await this.deps.resolveProjectRepoId(projectPath)
+        return raw ? normalizePortableRepoId(raw) : null
+      } catch {
+        return null
+      }
+    }
+    return readGitOriginRepoId(projectPath)
   }
 
-  private resolveMemoryScope(ref: {
-    layer: 'global' | 'project' | 'bot'
-    projectKey?: string | null
-    projectName?: string | null
-    folderName?: string | null
-    botId?: string | null
-  }):
+  /**
+   * Computes portable identities for all open projects. Projects with a unique folder basename
+   * keep their legacy `baseKey`; colliding basenames are deterministically disambiguated by
+   * Git origin identity, distinct display name, or shortest unique parent folder suffix.
+   */
+  private async buildProjectIdentities(): Promise<ProjectIdentity[]> {
+    const openProjects = this.deps.listProjects().filter((project) => project.archivedAt == null)
+    if (openProjects.length === 0) return []
+
+    const identities = await Promise.all(
+      openProjects.map(async (project): Promise<ProjectIdentity> => {
+        const rawFolder = folderName(project.path, process.platform).normalize('NFC').trim()
+        const rawName = project.name.normalize('NFC').trim()
+        const normalizedFolder = normalizePortableProjectLabel(rawFolder)
+        const normalizedName = normalizePortableProjectLabel(rawName)
+        const baseLabel = rawFolder || rawName
+        const baseKey = portableProjectKeyForLabel(baseLabel)
+        const repoId = await this.resolveRepoId(project.path)
+        const parentSuffixes = extractParentSuffixes(project.path)
+        const disambiguatedKeys = new Set<string>()
+        if (baseKey) {
+          if (repoId) {
+            disambiguatedKeys.add(disambiguatedPortableProjectKey(baseLabel, `repo:${repoId}`))
+          }
+          if (normalizedName) {
+            disambiguatedKeys.add(
+              disambiguatedPortableProjectKey(baseLabel, `name:${normalizedName}`),
+            )
+          }
+          for (const suffix of parentSuffixes.slice(0, MAX_CANDIDATE_PARENT_DEPTH)) {
+            disambiguatedKeys.add(disambiguatedPortableProjectKey(baseLabel, `parent:${suffix}`))
+          }
+        }
+        return {
+          project,
+          rawFolder,
+          rawName,
+          normalizedFolder,
+          normalizedName,
+          baseLabel,
+          baseKey,
+          repoId,
+          parentSuffixes,
+          activeKey: baseKey,
+          disambiguatedKeys,
+        }
+      }),
+    )
+
+    const groupsByBaseKey = new Map<string, ProjectIdentity[]>()
+    for (const identity of identities) {
+      if (!identity.baseKey) continue
+      const group = groupsByBaseKey.get(identity.baseKey)
+      if (group) group.push(identity)
+      else groupsByBaseKey.set(identity.baseKey, [identity])
+    }
+
+    for (const group of groupsByBaseKey.values()) {
+      if (group.length <= 1) continue
+      const repoCounts = new Map<string, number>()
+      const nameCounts = new Map<string, number>()
+      let maxDepth = 0
+      for (const item of group) {
+        if (item.repoId) repoCounts.set(item.repoId, (repoCounts.get(item.repoId) ?? 0) + 1)
+        if (item.normalizedName) {
+          nameCounts.set(item.normalizedName, (nameCounts.get(item.normalizedName) ?? 0) + 1)
+        }
+        if (item.parentSuffixes.length > maxDepth) maxDepth = item.parentSuffixes.length
+      }
+
+      const parentCountsByDepth: Array<Map<string, number>> = []
+      for (let depth = 0; depth < maxDepth; depth++) {
+        const counts = new Map<string, number>()
+        for (const item of group) {
+          const suffix = item.parentSuffixes[depth]
+          if (suffix) counts.set(suffix, (counts.get(suffix) ?? 0) + 1)
+        }
+        parentCountsByDepth.push(counts)
+      }
+
+      for (const item of group) {
+        let discriminator: string | null = null
+        if (item.repoId && repoCounts.get(item.repoId) === 1) {
+          discriminator = `repo:${item.repoId}`
+        } else if (item.normalizedName && nameCounts.get(item.normalizedName) === 1) {
+          discriminator = `name:${item.normalizedName}`
+        } else {
+          for (let depth = 0; depth < item.parentSuffixes.length; depth++) {
+            const suffix = item.parentSuffixes[depth]!
+            if (parentCountsByDepth[depth]?.get(suffix) === 1) {
+              discriminator = `parent:${suffix}`
+              break
+            }
+          }
+        }
+        if (!discriminator) {
+          discriminator = `path:${item.project.path.normalize('NFC')}`
+        }
+        item.activeKey = disambiguatedPortableProjectKey(item.baseLabel, discriminator)
+        item.disambiguatedKeys.add(item.activeKey)
+      }
+    }
+
+    return identities
+  }
+
+  private resolveMemoryScope(
+    ref: {
+      layer: 'global' | 'project' | 'bot'
+      projectKey?: string | null
+      projectName?: string | null
+      folderName?: string | null
+      repoId?: string | null
+      botId?: string | null
+    },
+    identities: readonly ProjectIdentity[],
+  ):
     | { layer: 'global' }
     | { layer: 'project'; project: string }
     | { layer: 'bot'; botId: string }
@@ -546,97 +733,170 @@ export class AgentHostSyncBridge {
     if (ref.layer === 'bot') {
       return ref.botId ? { layer: 'bot', botId: ref.botId } : null
     }
-    const matchedPath = this.matchLocalProject({
-      folderName: ref.folderName,
-      projectName: ref.projectName,
-      projectKey: ref.projectKey,
-    })
+    const matchedPath = this.matchLocalProject(
+      {
+        folderName: ref.folderName,
+        projectName: ref.projectName,
+        projectKey: ref.projectKey,
+        repoId: ref.repoId,
+      },
+      identities,
+    )
     return matchedPath ? { layer: 'project', project: matchedPath } : null
   }
 
   /**
-   * 解析跨机项目引用：优先按原始目录基名与原始项目名（NFC + trim + lower）精确比对，
-   * 未命中时再按同一 `portableProjectKey()` 规则兜底匹配（兼容仅含 Key 的删除墓碑与历史载荷）。
+   * Resolves a portable project reference to a unique local unarchived project path.
+   * Disambiguates shared folder basenames via Git repo identity, disambiguated projectKey, and
+   * display name; returns `null` (deferring safely) whenever multiple candidates remain ambiguous.
    */
-  private matchLocalProject(ref: {
-    folderName?: string | null
-    projectName?: string | null
-    projectKey?: string | null
-  }): string | null {
-    const openProjects = this.deps.listProjects().filter((project) => project.archivedAt == null)
-    if (openProjects.length === 0) return null
+  private matchLocalProject(
+    ref: {
+      folderName?: string | null
+      projectName?: string | null
+      projectKey?: string | null
+      repoId?: string | null
+    },
+    identities: readonly ProjectIdentity[],
+  ): string | null {
+    if (identities.length === 0) return null
 
+    const normalizedRepo = ref.repoId ? normalizePortableRepoId(ref.repoId) : null
     const normalizedFolder = ref.folderName ? normalizePortableProjectLabel(ref.folderName) : ''
     const normalizedName = ref.projectName ? normalizePortableProjectLabel(ref.projectName) : ''
     const normalizedKey = ref.projectKey ? normalizePortableProjectLabel(ref.projectKey) : ''
+    const refFolderBaseKey = normalizedFolder ? portableProjectKeyForLabel(normalizedFolder) : ''
 
-    if (normalizedFolder) {
-      const byFolder = openProjects.find(
-        (project) =>
-          normalizePortableProjectLabel(folderName(project.path, process.platform)) ===
-          normalizedFolder,
-      )
-      if (byFolder) return byFolder.path
+    const compatible = normalizedRepo
+      ? identities.filter((item) => !item.repoId || item.repoId === normalizedRepo)
+      : identities
+    if (compatible.length === 0) return null
+
+    const pickUnique = (initial: readonly ProjectIdentity[]): string | null => {
+      let candidates = initial
+      if (candidates.length === 1) return candidates[0]!.project.path
+      if (candidates.length === 0) return null
+      if (normalizedRepo) {
+        const byRepo = candidates.filter((item) => item.repoId === normalizedRepo)
+        if (byRepo.length === 1) return byRepo[0]!.project.path
+        if (byRepo.length > 1) candidates = byRepo
+      }
+      if (normalizedKey) {
+        const byDisambig = candidates.filter((item) => item.disambiguatedKeys.has(normalizedKey))
+        if (byDisambig.length === 1) return byDisambig[0]!.project.path
+        if (byDisambig.length > 1) candidates = byDisambig
+      }
+      if (normalizedName) {
+        const byName = candidates.filter((item) => item.normalizedName === normalizedName)
+        if (byName.length === 1) return byName[0]!.project.path
+      }
+      return null
+    }
+
+    if (normalizedRepo) {
+      const byRepo = compatible.filter((item) => item.repoId === normalizedRepo)
+      if (byRepo.length > 0) {
+        return pickUnique(byRepo)
+      }
     }
 
     if (normalizedKey) {
-      const byKey = openProjects.find(
-        (project) =>
-          normalizePortableProjectLabel(folderName(project.path, process.platform)) ===
-            normalizedKey || this.portableProjectKey(project) === normalizedKey,
+      const byDisambiguated = compatible.filter((item) => item.disambiguatedKeys.has(normalizedKey))
+      if (byDisambiguated.length > 0) {
+        return pickUnique(byDisambiguated)
+      }
+    }
+
+    const isDisambiguatedKey = Boolean(
+      normalizedKey && refFolderBaseKey && normalizedKey !== refFolderBaseKey,
+    )
+    if (isDisambiguatedKey) {
+      if (normalizedFolder && normalizedName && normalizedName !== normalizedFolder) {
+        const byFolderAndName = compatible.filter(
+          (item) =>
+            item.normalizedFolder === normalizedFolder && item.normalizedName === normalizedName,
+        )
+        if (byFolderAndName.length === 1) return byFolderAndName[0]!.project.path
+      }
+      return null
+    }
+
+    if (normalizedFolder) {
+      const byFolder = compatible.filter((item) => item.normalizedFolder === normalizedFolder)
+      if (byFolder.length > 0) {
+        return pickUnique(byFolder)
+      }
+    }
+
+    if (normalizedKey) {
+      const byKey = compatible.filter(
+        (item) =>
+          item.normalizedFolder === normalizedKey ||
+          item.baseKey === normalizedKey ||
+          item.activeKey === normalizedKey,
       )
-      if (byKey) return byKey.path
+      if (byKey.length > 0) {
+        return pickUnique(byKey)
+      }
     }
 
     if (normalizedName) {
-      const byName = openProjects.find(
-        (project) => normalizePortableProjectLabel(project.name) === normalizedName,
-      )
-      if (byName) return byName.path
+      const byName = compatible.filter((item) => item.normalizedName === normalizedName)
+      if (byName.length > 0) {
+        return pickUnique(byName)
+      }
     }
 
     for (const candidate of [normalizedFolder, normalizedName, normalizedKey]) {
       if (!candidate) continue
-      const cross = openProjects.find(
-        (project) =>
-          normalizePortableProjectLabel(project.name) === candidate ||
-          normalizePortableProjectLabel(folderName(project.path, process.platform)) === candidate,
+      const cross = compatible.filter(
+        (item) => item.normalizedName === candidate || item.normalizedFolder === candidate,
       )
-      if (cross) return cross.path
+      if (cross.length > 0) {
+        return pickUnique(cross)
+      }
     }
 
     for (const candidate of [normalizedKey, normalizedFolder, normalizedName]) {
       if (!candidate) continue
-      const matched = this.matchLocalProjectByName(candidate)
+      const matched = this.matchLocalProjectByName(candidate, compatible)
       if (matched) return matched
     }
 
     return null
   }
 
-  /** 根据跨机项目名或 portableProjectKey 匹配本机已打开的同名未归档项目路径；若未命中则返回 null 留空待本机绑定。 */
-  private matchLocalProjectByName(projectName: string): string | null {
+  /** Matches a portable project name or key to a unique local unarchived project, returning `null` if missing or ambiguous. */
+  private matchLocalProjectByName(
+    projectName: string,
+    identities: readonly ProjectIdentity[],
+  ): string | null {
     const target = normalizePortableProjectLabel(projectName)
     if (!target) return null
-    const openProjects = this.deps.listProjects().filter((project) => project.archivedAt == null)
-    const exact = openProjects.find(
-      (project) =>
-        normalizePortableProjectLabel(project.name) === target ||
-        normalizePortableProjectLabel(folderName(project.path, process.platform)) === target,
-    )
-    if (exact) return exact.path
+
+    const byName = identities.filter((item) => item.normalizedName === target)
+    if (byName.length === 1) return byName[0]!.project.path
+    if (byName.length > 1) return null
+
+    const byFolder = identities.filter((item) => item.normalizedFolder === target)
+    if (byFolder.length === 1) return byFolder[0]!.project.path
+    if (byFolder.length > 1) return null
 
     const targetKey = portableProjectKeyForLabel(target)
-    const byKey = openProjects.find((project) => {
-      const key = this.portableProjectKey(project)
-      return key.length > 0 && (key === target || key === targetKey)
-    })
-    if (byKey) return byKey.path
+    const byKey = identities.filter(
+      (item) =>
+        (item.activeKey.length > 0 &&
+          (item.activeKey === target || item.activeKey === targetKey)) ||
+        (item.baseKey.length > 0 && (item.baseKey === target || item.baseKey === targetKey)) ||
+        item.disambiguatedKeys.has(target),
+    )
+    if (byKey.length === 1) return byKey[0]!.project.path
+    if (byKey.length > 1) return null
 
-    const byNameKey = openProjects.find((project) => {
-      const nameKey = portableProjectKeyForLabel(project.name)
+    const byNameKey = identities.filter((item) => {
+      const nameKey = portableProjectKeyForLabel(item.rawName)
       return nameKey.length > 0 && (nameKey === target || nameKey === targetKey)
     })
-    return byNameKey?.path ?? null
+    return byNameKey.length === 1 ? byNameKey[0]!.project.path : null
   }
 }

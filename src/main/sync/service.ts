@@ -441,7 +441,7 @@ export class ConfigSyncService {
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
   handleIncomingPeerNotification(wire: RemoteSyncPeerNotificationWire): void {
-    if (this.stopped || !this.config.relayPushEnabled) return
+    if (this.stopped || !this.config.enabled || !this.config.relayPushEnabled) return
     const notification: SyncPeerChangeNotification = {
       accountId: wire.accountId,
       sourceDeviceId: wire.sourceDeviceId,
@@ -616,6 +616,7 @@ export class ConfigSyncService {
     this.config.enabled = true
     this.config.lastKeyVerifiedAt = verifiedAt
     this.lastError = null
+    this.reconcilePeerListening(manager)
     await this.saveConfig()
 
     await this.runSyncInternal(manager)
@@ -640,6 +641,7 @@ export class ConfigSyncService {
     this.config.enabled = true
     this.config.lastKeyVerifiedAt = this.now()
     this.lastError = null
+    this.reconcilePeerListening(manager)
     await this.saveConfig()
 
     await this.runSyncInternal(manager)
@@ -729,6 +731,7 @@ export class ConfigSyncService {
         this.config.enabled = true
         this.config.lastKeyVerifiedAt = this.now()
         this.lastError = null
+        this.reconcilePeerListening(manager)
         await this.saveConfig()
         this.activeHandoff = { ...this.activeHandoff, status: 'completed' }
         await this.runSyncInternal(manager)
@@ -792,7 +795,10 @@ export class ConfigSyncService {
   async setEnabled(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
     this.config.enabled = enabled
-    if (!enabled) this.lastError = null
+    if (!enabled) {
+      this.lastError = null
+      this.manager?.stopPeerListening()
+    }
     await this.saveConfig()
     const manager = await this.reconcileManager()
     if (enabled && manager) {
@@ -845,13 +851,7 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     this.config.relayPushEnabled = enabled
     await this.saveConfig()
-    if (enabled) {
-      this.manager?.startPeerListening((error) => {
-        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
-      })
-    } else {
-      this.manager?.stopPeerListening()
-    }
+    this.reconcilePeerListening(this.manager)
     return this.emitChanged()
   }
 
@@ -888,6 +888,7 @@ export class ConfigSyncService {
   /** 立即触发一轮端到端加密双向同步。 */
   async syncNow(): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    if (!this.config.enabled) return this.buildState()
     const manager = await this.requireManager()
     await this.runSyncInternal(manager)
     return this.emitChanged()
@@ -1076,10 +1077,32 @@ export class ConfigSyncService {
     return out
   }
 
+  private shouldListenForPeerNotifications(): boolean {
+    return !this.stopped && this.config.enabled && this.config.relayPushEnabled
+  }
+
+  private reconcilePeerListening(manager: ConfigSyncManager | null): void {
+    if (!manager) return
+    if (this.shouldListenForPeerNotifications()) {
+      manager.startPeerListening((error) => {
+        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
+      })
+    } else {
+      manager.stopPeerListening()
+    }
+  }
+
   private createPeerNotifier(): SyncPeerNotifier {
     return {
       notify: async (notification) => {
-        if (!this.config.relayPushEnabled || !this.deps.sendPeerNotification) return
+        if (
+          this.stopped ||
+          !this.config.enabled ||
+          !this.config.relayPushEnabled ||
+          !this.deps.sendPeerNotification
+        ) {
+          return
+        }
         const wire: RemoteSyncPeerNotificationWire = {
           accountId: notification.accountId,
           sourceDeviceId: notification.sourceDeviceId,
@@ -1134,6 +1157,7 @@ export class ConfigSyncService {
         enabledDomainsFromConfig(this.config),
         this.config.optionalDomains,
       )
+      this.reconcilePeerListening(this.manager)
       return this.manager
     }
 
@@ -1181,15 +1205,12 @@ export class ConfigSyncService {
       enabledDomains: enabledDomainsFromConfig(this.config),
       optionalDomains: this.config.optionalDomains,
       requireExecutableGate: this.config.requireExecutableGate,
+      isSyncEnabled: () => !this.stopped && this.config.enabled,
       maxBackups: SYNC_MAX_BACKUPS,
       now: this.now,
     })
 
-    if (this.config.relayPushEnabled) {
-      nextManager.startPeerListening((error) => {
-        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
-      })
-    }
+    this.reconcilePeerListening(nextManager)
 
     this.manager = nextManager
     this.managerKey = key
@@ -1203,7 +1224,7 @@ export class ConfigSyncService {
   }
 
   private async runSyncInternal(manager: ConfigSyncManager): Promise<void> {
-    if (this.syncing) return
+    if (this.stopped || !this.config.enabled || this.syncing) return
     this.syncing = true
     await this.emitChanged()
     try {
