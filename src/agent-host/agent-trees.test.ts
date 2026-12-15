@@ -39,7 +39,7 @@ function makeHarness(options: {
 
 describe('AgentTrees Windows process-tree listing backoff', () => {
   beforeEach(() => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   })
 
   afterEach(() => {
