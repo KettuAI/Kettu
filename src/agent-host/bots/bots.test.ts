@@ -5218,6 +5218,11 @@ describe('Work in the Bot own folder reaches granted projects (#3711)', () => {
 
     await manager.onLocalSessionUpdate({
       sessionId: folder.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: folder.sessionId!,
       status: 'ready',
       permissionCount: 0,
     })
@@ -8229,6 +8234,11 @@ describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)'
     expect(sessions.handoffs.find((h) => h.entryId === handoff.entryId)?.status).toBe('sent')
 
     sessions.repliesBySession.set(jobSessionId, 'Updated the relay pairing guide.')
+    await manager.onLocalSessionUpdate({
+      sessionId: jobSessionId,
+      status: 'running',
+      permissionCount: 0,
+    })
     await manager.onLocalSessionUpdate({
       sessionId: jobSessionId,
       status: 'ready',

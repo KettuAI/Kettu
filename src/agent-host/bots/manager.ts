@@ -516,6 +516,11 @@ export interface BotSessionBridge {
   ): Promise<void>
   /** Archives a local session. */
   archiveSession(sessionId: string): Promise<void>
+  /** Resolves open auto-generated `report`/`failed` inbox cards owned by local `bot_work` sessions. */
+  resolveWorkAutoInbox?(
+    sessionIds: readonly string[],
+    options?: { label: string; outcome: string },
+  ): void
   /** Permanently deletes a local session (only when deleting a Bot without keeping sessions). */
   deleteSession(sessionId: string): Promise<void>
   /** Cancels a currently running turn on a local session if supported. */
@@ -2842,6 +2847,66 @@ export class BotManager {
       if (BOT_WORKING_STATUSES.has(req.status) && ofChat(req)) return true
     }
     return false
+  }
+
+  /**
+   * Returns local `bot_work` session IDs whose requests belonged to `sessionId` (either as a Bot
+   * chat or as the source of a handoff) and have already reached a terminal state with no report
+   * still pending delivery, so continuing or archiving `sessionId` can resolve residual auto
+   * `report`/`failed` inbox cards.
+   */
+  settledWorkSessionsForSession(sessionId: string): string[] {
+    const botId = this.botIdOfChat(sessionId)
+    const bot = botId ? this.bots.get(botId) : undefined
+    const pendingByBot = new Map<string, Set<string>>()
+    const pendingForBot = (targetBotId: string): Set<string> => {
+      let set = pendingByBot.get(targetBotId)
+      if (!set) {
+        set = new Set((this.pendingReports.get(targetBotId) ?? []).map((item) => item.id))
+        pendingByBot.set(targetBotId, set)
+      }
+      return set
+    }
+    const rootRequestOf = (request: BotRequest): BotRequest => {
+      let current = request
+      const seen = new Set<string>([current.id])
+      while (current.parentRequestId && !seen.has(current.parentRequestId)) {
+        const parent = this.requests.get(current.parentRequestId)
+        if (!parent) break
+        seen.add(parent.id)
+        current = parent
+      }
+      return current
+    }
+    const out = new Set<string>()
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== null || !req.sessionId) continue
+      if (!BOT_TERMINAL_STATUSES.has(req.status)) continue
+      if (this.readingWorkReply.has(req.id)) continue
+      const root = rootRequestOf(req)
+      if (root.source.kind === 'handoff') {
+        if (root.source.sessionId !== sessionId || root.source.hostId != null) continue
+        if (root.source.handoffId && this.handoffs.has(root.source.handoffId)) continue
+        if (!BOT_TERMINAL_STATUSES.has(root.status)) continue
+        const rootPending = pendingForBot(root.botId)
+        if (rootPending.has(req.id) || rootPending.has(root.id)) continue
+        out.add(req.sessionId)
+        continue
+      }
+      if (!bot || req.botId !== bot.id) continue
+      if (this.chatSessionOfRequest(bot, root) !== sessionId) continue
+      const botPending = pendingForBot(bot.id)
+      if (botPending.has(req.id) || botPending.has(root.id)) continue
+      if (
+        root !== req &&
+        !BOT_TERMINAL_STATUSES.has(root.status) &&
+        !this.folderReported.has(req.id)
+      ) {
+        continue
+      }
+      out.add(req.sessionId)
+    }
+    return [...out]
   }
 
   /**
@@ -11578,6 +11643,15 @@ export class BotManager {
       this.refreshReleaseForRequest(this.bots.get(req.botId), req)
     }
     if (updated.length > 0) {
+      const dismissedWorkSessions = updated
+        .filter((req) => req.targetHostId === null && req.sessionId !== null)
+        .map((req) => req.sessionId!)
+      if (dismissedWorkSessions.length > 0) {
+        this.deps.sessions.resolveWorkAutoInbox?.(dismissedWorkSessions, {
+          label: 'Archived',
+          outcome: 'Session archived',
+        })
+      }
       await this.persistRequests()
       for (const req of updated) {
         await this.reconcileHandoffsForRequest(req, { allowSettle: true })
@@ -11614,6 +11688,12 @@ export class BotManager {
         if (req.archivedAt !== null) continue
         req.archivedAt = now
         req.updatedAt = now
+        if (req.targetHostId === null && req.sessionId) {
+          this.deps.sessions.resolveWorkAutoInbox?.([req.sessionId], {
+            label: 'Archived',
+            outcome: 'Session archived',
+          })
+        }
         updated.push(req)
         affectedBots.add(req.botId)
         this.emitRequest(req)
@@ -15312,16 +15392,36 @@ export class BotManager {
         update.status === 'awaiting_permission' ||
         update.permissionCount > 0 ||
         update.workPending === true
+      const enteredWakeTurn =
+        update.status === 'running' ||
+        update.status === 'starting' ||
+        update.status === 'awaiting_permission' ||
+        update.permissionCount > 0
       const wake = this.wakeBoundaries.get(request.id)
-      if (
-        wake &&
-        (enteredActiveTurn ||
+      if (wake) {
+        if (
+          enteredWakeTurn ||
           this.isCompletedAfterBoundary(
             { rearmedAt: wake.wokeAt, priorTurnEndedAt: wake.priorTurnEndedAt },
             update.lastTurnEndedAt,
-          ))
-      ) {
-        this.wakeBoundaries.delete(request.id)
+          )
+        ) {
+          this.wakeBoundaries.delete(request.id)
+        } else {
+          // Ignore stale pre-wake idle/cancelled/failed summaries arriving before the woken
+          // session enters its next turn.
+          if (
+            request.branch !== prevBranch ||
+            request.archivedAt !== prevArchivedAt ||
+            request.cutAt !== cutBefore
+          ) {
+            request.updatedAt = this.now()
+            await this.persistRequests()
+            this.syncMainDispatchCard(bot, request)
+            this.emitRequest(request)
+          }
+          return
+        }
       }
       const rework = this.pendingRework.get(request.id)
       if (rework) {
