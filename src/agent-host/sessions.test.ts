@@ -80,7 +80,12 @@ import {
   type SessionRecord,
   type SessionsFile,
 } from './storage'
-import { FakeAppServer, threadResponse, turn as codexTurn } from './testing/fake-app-server'
+import {
+  FakeAppServer,
+  FakeRpcError,
+  threadResponse,
+  turn as codexTurn,
+} from './testing/fake-app-server'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
 import { formatHistoryTurn, historyPage } from './carried-context'
@@ -35212,6 +35217,607 @@ describe('SessionView.role and mid-conversation role switching', () => {
       expect(h.createdSessions).toHaveLength(1)
     } finally {
       await h.sessions.shutdown()
+    }
+  })
+})
+
+describe('Codex lifecycle sync, root title protection, and OMP model fallback (#6238, #6240, #6242)', () => {
+  function makeThreadStore(db: ThreadDb): Partial<ThreadStore> {
+    return {
+      load: async (id) => db.load(id),
+      window: async (id, linkless) => {
+        const encoded = db.windowEncoded(id, linkless ?? false)
+        if (!encoded) return null
+        const read =
+          encoded.kind === 'parsed'
+            ? encoded.thread
+            : await decodeThreadLoad(encoded.payload, () => {})
+        return read as StoredWindow | null
+      },
+      page: async (id, before, from, images, digest) =>
+        db.page(id, before ?? null, from ?? null, images, digest),
+      tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+      entry: async (id, entryId, images) => db.entry(id, entryId, images),
+      write: async (id, change) => db.write(id, change),
+      remove: async (ids) => db.remove(ids),
+      origins: async (id) => db.origins(id),
+      putOrigin: async (id, origin) => db.putOrigin(id, origin),
+    }
+  }
+
+  it('never overwrites an existing Codex parent title with root or null when subagents are active and repairs stale root records (#6238)', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const db = ThreadDb.open(path.join(dir, 'threads-6238.db'), log)
+    try {
+      const store = sessionsFile(dir, log)
+      const baseRecord = {
+        agentId: 'codex' as const,
+        projectPath: '/repo',
+        createdAt: 1,
+        updatedAt: 1,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user' as const,
+        description: null,
+        branch: null,
+      }
+      store.save({
+        version: 1,
+        sessions: [
+          {
+            ...baseRecord,
+            id: 'stale-agent-root',
+            acpSessionId: 'thread-stale-agent',
+            title: 'root',
+            titleSource: 'agent',
+          },
+          {
+            ...baseRecord,
+            id: 'stale-written-root',
+            acpSessionId: 'thread-stale-written',
+            title: '/root',
+            titleSource: 'written',
+          },
+          {
+            ...baseRecord,
+            id: 'user-custom-root',
+            acpSessionId: 'thread-custom-root',
+            title: 'root',
+            customTitle: 'root',
+          },
+        ],
+      })
+      await store.flush()
+      db.write('stale-agent-root', {
+        head: { acpSessionId: 'thread-stale-agent', agentId: 'codex' },
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'user',
+              id: 'u:1',
+              content: [{ type: 'text', text: 'Investigate Codex subagent lifecycle' }],
+            },
+          },
+        ],
+        session: EMPTY_SESSION,
+      })
+
+      const runtime = { agentId: 'codex' as const, init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          threads: makeThreadStore(db),
+          agents: {
+            has: () => true,
+            name: () => 'Codex',
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+
+      // Stale non-custom root titles are cleared at load time while explicit customTitle stays intact.
+      expect(sessions.summary('stale-agent-root').title).toBeNull()
+      expect(sessions.summary('stale-written-root').title).toBeNull()
+      expect(sessions.summary('user-custom-root').title).toBe('root')
+
+      // Opening a repaired session recovers the first user message as its fallback title.
+      server.history.set('thread-stale-agent', [
+        {
+          turnId: 'turn-1',
+          item: {
+            type: 'userMessage',
+            id: 'u1',
+            content: [
+              { type: 'text', text: 'Investigate Codex subagent lifecycle', text_elements: [] },
+            ],
+          },
+        },
+      ])
+      const repairedSnap = await sessions.open('stale-agent-root')
+      expect(repairedSnap.session.title).toBe('Investigate Codex subagent lifecycle')
+
+      // A live top-level user Codex session with an active child subagent never loses its title
+      // to root, /root, wrapped root, or null thread/name/updated notifications.
+      const created = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Audit session title guards' }],
+      })
+      const snap = await sessions.open(created.id)
+      const parentThreadId = snap.session.acpSessionId
+      expect(sessions.summary(created.id).title).toBe('Audit session title guards')
+
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      server.notify('turn/started', { threadId: parentThreadId, turn: codexTurn('turn-1') })
+      server.notify('thread/started', {
+        thread: {
+          ...threadResponse('child-worker-1').thread,
+          parentThreadId,
+          agentNickname: 'Worker',
+        },
+      })
+      server.notify('item/started', {
+        threadId: parentThreadId,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'sa-1',
+          kind: 'started',
+          agentThreadId: 'child-worker-1',
+          agentPath: '/root/worker',
+        },
+      })
+      server.notify('thread/name/updated', { threadId: parentThreadId, threadName: 'root' })
+      server.notify('thread/name/updated', { threadId: parentThreadId, threadName: '/root' })
+      server.notify('thread/name/updated', {
+        threadId: parentThreadId,
+        threadName: '<subagent_notification>\n/root\n</subagent_notification>',
+      })
+      server.notify('thread/name/updated', { threadId: parentThreadId, threadName: null })
+      server.notify('turn/completed', {
+        threadId: parentThreadId,
+        turn: codexTurn('turn-1', 'completed'),
+      })
+
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect(sessions.summary(created.id).title).toBe('Audit session title guards')
+
+      // listImportable and importSession also ignore reserved Codex root titles.
+      server.on('thread/list', () => ({
+        data: [
+          {
+            ...threadResponse('thread-root-import').thread,
+            cwd: '/repo',
+            name: 'root',
+            preview: '/root',
+          },
+        ],
+        nextCursor: null,
+      }))
+      const listed = await sessions.listImportable('codex', '/repo', null)
+      expect(listed.sessions).toEqual([
+        expect.objectContaining({ acpSessionId: 'thread-root-import', title: null }),
+      ])
+      const imported = await sessions.importSession({
+        agentId: 'codex',
+        acpSessionId: 'thread-root-import',
+        projectPath: '/repo',
+      })
+      expect(imported.title).toBeNull()
+    } finally {
+      connection.close()
+      db.close()
+    }
+  })
+
+  it('propagates Codex thread/delete failures without dropping local state and syncs thread/archive & thread/unarchive (#6240)', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const db = ThreadDb.open(path.join(dir, 'threads-6240.db'), log)
+    const endedBatches: string[][] = []
+    try {
+      const runtime = { agentId: 'codex' as const, init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          threads: makeThreadStore(db),
+          events: {
+            ended: (ids) => endedBatches.push(ids),
+          },
+          agents: {
+            has: () => true,
+            name: () => 'Codex',
+            isDisabled: () => false,
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+
+      const created = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Lifecycle sync check' }],
+      })
+      const opened = await sessions.open(created.id)
+      const threadId = opened.session.acpSessionId!
+      expect(threadId).toBeTruthy()
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      server.notify('turn/started', { threadId, turn: codexTurn('turn-1') })
+      server.notify('turn/completed', { threadId, turn: codexTurn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 1. Archive and unarchive sync upstream thread/archive and thread/unarchive.
+      await sessions.archive(created.id)
+      expect(server.sent('thread/archive')).toEqual([{ threadId }])
+      expect(sessions.summary(created.id).archivedAt).not.toBeNull()
+
+      await sessions.unarchive(created.id)
+      expect(server.sent('thread/unarchive')).toEqual([{ threadId }])
+      expect(sessions.summary(created.id).archivedAt).toBeNull()
+
+      // 2. Re-importing an archived Codex session also syncs thread/unarchive upstream.
+      await sessions.archive(created.id)
+      expect(server.sent('thread/archive')).toHaveLength(2)
+      const reimported = await sessions.importSession({
+        agentId: 'codex',
+        acpSessionId: threadId,
+        projectPath: '/repo',
+      })
+      expect(reimported.id).toBe(created.id)
+      expect(reimported.archivedAt).toBeNull()
+      expect(server.sent('thread/unarchive')).toHaveLength(2)
+
+      // 3. Failed thread/archive rejects and leaves local archivedAt untouched.
+      server.on('thread/archive', () => {
+        throw new FakeRpcError(-32600, `thread ${threadId} already has an active writer`)
+      })
+      await expect(sessions.archive(created.id)).rejects.toBeInstanceOf(HostError)
+      expect(sessions.summary(created.id).archivedAt).toBeNull()
+
+      // Restore archive handler and verify failed thread/unarchive keeps session archived.
+      server.on('thread/archive', () => ({}))
+      await sessions.archive(created.id)
+      expect(sessions.summary(created.id).archivedAt).not.toBeNull()
+      server.on('thread/unarchive', () => {
+        throw new FakeRpcError(-32600, `thread ${threadId} already has an active writer`)
+      })
+      await expect(sessions.unarchive(created.id)).rejects.toBeInstanceOf(HostError)
+      expect(sessions.summary(created.id).archivedAt).not.toBeNull()
+      server.on('thread/unarchive', () => threadResponse(threadId))
+      await sessions.unarchive(created.id)
+
+      // 4. Failed thread/delete propagates HostError, preserves local record & thread, and skips ended().
+      endedBatches.length = 0
+      server.on('thread/delete', () => {
+        throw new FakeRpcError(-32600, `thread ${threadId} already has an active writer`)
+      })
+      await expect(sessions.delete(created.id)).rejects.toBeInstanceOf(HostError)
+      expect(sessions.has(created.id)).toBe(true)
+      expect(endedBatches).toEqual([])
+      expect(db.load(created.id)).not.toBeNull()
+
+      // 5. Missing rollout on thread/delete succeeds idempotently and removes local state.
+      server.on('thread/delete', () => {
+        throw new FakeRpcError(-32600, `no rollout found for thread id ${threadId}`)
+      })
+      await expect(sessions.delete(created.id)).resolves.toBeUndefined()
+      expect(sessions.has(created.id)).toBe(false)
+      expect(endedBatches).toEqual([[created.id]])
+      expect(db.load(created.id)).toBeNull()
+    } finally {
+      connection.close()
+      db.close()
+    }
+  })
+
+  it('preserves cached OMP history on detached deleted-model fallback and renews cleanly on follow-up prompt (#6242)', async () => {
+    for (const mode of ['resume', 'load'] as const) {
+      const db = ThreadDb.open(path.join(dir, `threads-6242-${mode}.db`), log)
+      const diagLogs: string[] = []
+      const renewedSessions: string[] = []
+      const prompted: Array<{ acpSessionId: string; text: string; model: string }> = []
+      const sessionModels = new Map<string, string>()
+      const targets = new Map<string, SessionTarget>()
+      let renewSeq = 0
+
+      try {
+        const repo = path.join(dir, `omp-fallback-${mode}`)
+        await mkdir(repo, { recursive: true })
+        const sessionId = `omp-detached-${mode}`
+        const oldAcpId = `omp-acp-old-${mode}`
+        const missingModel = 'custom-router/gpt-deleted-1'
+        const defaultModel = 'anthropic/claude-sonnet-4'
+        const altModel = 'openai/gpt-5'
+
+        const modelOption = (value: string): ConfigOption => ({
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value,
+          choices: [
+            { value: defaultModel, name: 'Claude Sonnet 4' },
+            { value: altModel, name: 'GPT-5' },
+          ],
+        })
+
+        const store = sessionsFile(dir, log)
+        store.save({
+          version: 1,
+          sessions: [
+            {
+              id: sessionId,
+              agentId: 'omp',
+              acpSessionId: oldAcpId,
+              projectPath: repo,
+              title: 'Detached OMP session',
+              model: missingModel,
+              config: { model: missingModel },
+              createdAt: 1,
+              updatedAt: 1,
+              lastViewedAt: null,
+              parentId: null,
+              origin: 'user',
+              description: null,
+              branch: null,
+            },
+          ],
+        })
+        await store.flush()
+
+        db.write(sessionId, {
+          head: { acpSessionId: oldAcpId, agentId: 'omp' },
+          entries: [
+            {
+              pos: 0,
+              entry: {
+                kind: 'user',
+                id: 'e:1',
+                content: [{ type: 'text', text: 'First question on old custom model' }],
+              },
+            },
+            {
+              pos: 1,
+              entry: {
+                kind: 'agent',
+                id: 'e:2',
+                markdown: 'Cached answer from deleted custom model.',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          session: { ...EMPTY_SESSION, config: [modelOption(missingModel)] },
+        })
+
+        const diagnostics = new Diagnostics()
+        vi.spyOn(diagnostics, 'log').mockImplementation((_level, message) => {
+          diagLogs.push(message)
+        })
+        const connection = {
+          isClosed: false,
+          register: (id: string, target: SessionTarget) => targets.set(id, target),
+          unregister: (id: string) => targets.delete(id),
+          reopen: () => {},
+          close: () => {},
+          closeSession: async () => {},
+          newSession: async () => {
+            const nextId = `omp-renewed-${mode}-${++renewSeq}`
+            renewedSessions.push(nextId)
+            sessionModels.set(nextId, defaultModel)
+            return { sessionId: nextId, config: [modelOption(defaultModel)] }
+          },
+          loadSession: async (acpId: string, _cwd: string, options?: SessionOptions) => {
+            if (acpId === oldAcpId) {
+              if (options?.allowDetachedModelFallback === false) {
+                throw new AgentRequestError(
+                  'agent_error',
+                  `Could not restore model ${missingModel}`,
+                )
+              }
+              return {
+                config: [modelOption(defaultModel)],
+                modelFallback: {
+                  missingModel,
+                  fallbackModel: defaultModel,
+                  detached: true,
+                },
+              }
+            }
+            return { config: [modelOption(sessionModels.get(acpId) ?? defaultModel)] }
+          },
+          resumeSession: async (acpId: string) => {
+            if (acpId === oldAcpId) {
+              throw new AgentRequestError('agent_error', `Could not restore model ${missingModel}`)
+            }
+            return { config: [modelOption(sessionModels.get(acpId) ?? defaultModel)] }
+          },
+          setConfigOption: async (acpId: string, optionId: string, value: string | boolean) => {
+            if (optionId === 'model' && typeof value === 'string') {
+              sessionModels.set(acpId, value)
+            }
+            return [modelOption(sessionModels.get(acpId) ?? defaultModel)]
+          },
+          prompt: async (acpId: string, blocks: PromptBlock[]) => {
+            const text = blocks
+              .filter((b): b is Extract<PromptBlock, { type: 'text' }> => b.type === 'text')
+              .map((b) => b.text)
+              .join('\n')
+            const activeModel = sessionModels.get(acpId) ?? defaultModel
+            prompted.push({ acpSessionId: acpId, text, model: activeModel })
+            targets.get(acpId)?.apply({
+              patches: [
+                {
+                  op: 'entry.add',
+                  entry: {
+                    kind: 'agent',
+                    id: `m:reply-${prompted.length}`,
+                    markdown: `Continued on ${activeModel}`,
+                    attachments: [],
+                    streaming: false,
+                  },
+                },
+              ],
+              effects: [],
+            })
+            return { stopReason: 'end_turn' as StopReason, tokens: null }
+          },
+          cancel: async () => {},
+        }
+        const runtime = {
+          agentId: 'omp' as const,
+          init: {
+            capabilities: {
+              loadSession: true,
+              resumeSession: mode === 'resume',
+              closeSession: true,
+            },
+          },
+          connection,
+        }
+        const { sessions } = manager(
+          {},
+          {
+            threads: makeThreadStore(db),
+            diagnostics,
+            agents: {
+              has: () => true,
+              name: () => 'OMP',
+              isDisabled: () => false,
+              signedIn: () => {},
+              status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+              runtime: () => runtime,
+              ensureReady: async () => runtime,
+            },
+          },
+        )
+        await sessions.load()
+
+        // 1. Opening renders cached SQLite history without logging the empty-replay warning.
+        const opened = await sessions.open(sessionId)
+        expect(opened.session.status).toBe('closed')
+        expect(opened.session.error).toBeNull()
+        expect(
+          opened.entries.some(
+            (e) => e.kind === 'agent' && e.markdown === 'Cached answer from deleted custom model.',
+          ),
+        ).toBe(true)
+        expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
+
+        // 2. Picking another active model while detached or sending directly renews on an active model
+        //    with carried history instead of failing with "Could not restore model".
+        if (mode === 'load') {
+          await sessions.setConfigOption(sessionId, 'model', altModel)
+        }
+        await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
+        await vi.waitFor(() => expect(prompted).toHaveLength(1))
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+
+        const expectedModel = mode === 'load' ? altModel : defaultModel
+        expect(prompted[0]!.acpSessionId).toBe(renewedSessions[0])
+        expect(prompted[0]!.model).toBe(expectedModel)
+        expect(prompted[0]!.text).toContain('First question on old custom model')
+        expect(prompted[0]!.text).toContain('Cached answer from deleted custom model.')
+        expect(prompted[0]!.text).toContain('Follow-up after model deletion')
+
+        const after = await sessions.open(sessionId)
+        expect(after.session.status).toBe('ready')
+        expect(after.session.error).toBeNull()
+        expect(after.session.config.find((o) => o.category === 'model')?.value).toBe(expectedModel)
+        expect(
+          after.entries.some(
+            (e) => e.kind === 'agent' && e.markdown === `Continued on ${expectedModel}`,
+          ),
+        ).toBe(true)
+
+        // 3. Cold open of an uncached OMP session whose replay returns detached with 0 entries
+        //    skips the empty-replay warning, switches off the deleted model, and accepts a prompt.
+        if (mode === 'resume') {
+          const coldId = 'omp-cold-detached'
+          const coldAcpId = oldAcpId
+          store.save({
+            version: 1,
+            sessions: [
+              {
+                id: coldId,
+                agentId: 'omp',
+                acpSessionId: coldAcpId,
+                projectPath: repo,
+                title: 'Cold detached OMP session',
+                model: missingModel,
+                config: { model: missingModel },
+                createdAt: 2,
+                updatedAt: 2,
+                lastViewedAt: null,
+                parentId: null,
+                origin: 'user',
+                description: null,
+                branch: null,
+              },
+            ],
+          })
+          await store.flush()
+          const coldMgr = manager(
+            {},
+            {
+              threads: makeThreadStore(db),
+              diagnostics,
+              agents: {
+                has: () => true,
+                name: () => 'OMP',
+                isDisabled: () => false,
+                signedIn: () => {},
+                status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+                runtime: () => runtime,
+                ensureReady: async () => runtime,
+              },
+            },
+          )
+          await coldMgr.sessions.load()
+          const coldSnap = await coldMgr.sessions.open(coldId)
+          expect(coldSnap.session.status).toBe('closed')
+          expect(coldSnap.session.error).toBeNull()
+          expect(coldSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
+            defaultModel,
+          )
+          expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
+
+          await coldMgr.sessions.queue(coldId, [
+            { type: 'text', text: 'First turn after cold open' },
+          ])
+          await vi.waitFor(() => expect(prompted).toHaveLength(2))
+          await vi.waitFor(() => expect(coldMgr.sessions.summary(coldId).status).toBe('ready'))
+          expect(prompted[1]!.model).toBe(defaultModel)
+          expect(prompted[1]!.text).toContain('First turn after cold open')
+          await coldMgr.sessions.shutdown()
+        }
+
+        await sessions.shutdown()
+      } finally {
+        db.close()
+      }
     }
   })
 })

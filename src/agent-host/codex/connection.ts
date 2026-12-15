@@ -50,7 +50,6 @@ import { planMarkdown } from '../plan-revision'
 import {
   findToolEntryId,
   mergeConfig,
-  titleWithoutAhead,
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
@@ -123,6 +122,7 @@ import { readCodexGeneratedImage } from './generated-image'
 import {
   childThreads,
   childTurnEffect,
+  cleanCodexTitle,
   isReservedCodexTitle,
   normalizeSubagentTitle,
   subagentPathTitle,
@@ -253,6 +253,8 @@ const CLOSING = /is closing; retry/i
 const CLOSING_WAIT_MS = 10_000
 // `thread/closed` can come before the refusal, so it is not waited for alone.
 const CLOSING_RETRY_MS = 200
+const ALREADY_ARCHIVED = /already archived/i
+const NOT_ARCHIVED = /not archived|already unarchived/i
 const UNSUPPORTED_RPC_METHOD =
   /\bmethod not found\b|\bunknown method\b|\bunhandled method\b|\bnot supported(?:\s+yet)?\b|\bunsupported\b|\bnot implemented\b/i
 const INVALID_TURN_REF =
@@ -887,6 +889,10 @@ export class CodexConnection implements AgentConnection {
   private threadListModelProviders = true
   /** Set once this Codex process refuses `thread/sample` (< 0.164), skipping further prediction samples. */
   private threadSampleUnsupported = false
+  /** Set once this Codex process refuses `thread/archive`, skipping further archive sync calls. */
+  private threadArchiveUnsupported = false
+  /** Set once this Codex process refuses `thread/unarchive`, skipping further unarchive sync calls. */
+  private threadUnarchiveUnsupported = false
   private initialized = false
   /** The Codex home folder `initialize` reported, for recognizing user-level config files. */
   private codexHome: string | null = null
@@ -1044,6 +1050,7 @@ export class CodexConnection implements AgentConnection {
         resumeSession: true,
         closeSession: true,
         deleteSession: true,
+        archiveSession: true,
         forkSession: true,
         forkAtMessage: true,
         // app-server names no thread by itself; Codex's own clients write the titles.
@@ -2385,12 +2392,77 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /** Runs a thread lifecycle RPC (`thread/archive`, `thread/unarchive`, `thread/delete`), retrying while Codex finishes closing the thread. */
+  private async callThreadLifecycle<T>(method: string, threadId: string): Promise<T> {
+    const until = Date.now() + CLOSING_WAIT_MS
+    for (;;) {
+      try {
+        return await this.call<T>(method, { threadId })
+      } catch (error) {
+        const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
+        if (!closing || this.isClosed || Date.now() >= until) throw error
+        await this.closedOrAfter(threadId, CLOSING_RETRY_MS)
+      }
+    }
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     await this.call('thread/unsubscribe', { threadId: sessionId })
   }
 
+  async archiveSession(sessionId: string): Promise<void> {
+    if (this.threadArchiveUnsupported) return
+    try {
+      await this.callThreadLifecycle('thread/archive', sessionId)
+    } catch (error) {
+      if (isUnsupportedRpcError(error)) {
+        this.threadArchiveUnsupported = true
+        this.hooks.log('warn', `Codex does not support thread/archive: ${(error as Error).message}`)
+        return
+      }
+      if (
+        error instanceof AgentRequestError &&
+        (error.code === RESOURCE_NOT_FOUND || ALREADY_ARCHIVED.test(error.message))
+      ) {
+        return
+      }
+      throw error
+    }
+  }
+
+  async unarchiveSession(sessionId: string): Promise<void> {
+    if (this.threadUnarchiveUnsupported) return
+    try {
+      await this.callThreadLifecycle('thread/unarchive', sessionId)
+    } catch (error) {
+      if (isUnsupportedRpcError(error)) {
+        this.threadUnarchiveUnsupported = true
+        this.hooks.log(
+          'warn',
+          `Codex does not support thread/unarchive: ${(error as Error).message}`,
+        )
+        return
+      }
+      if (
+        error instanceof AgentRequestError &&
+        (error.code === RESOURCE_NOT_FOUND || NOT_ARCHIVED.test(error.message))
+      ) {
+        return
+      }
+      throw error
+    }
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
-    await this.call('thread/delete', { threadId: sessionId })
+    try {
+      await this.callThreadLifecycle('thread/delete', sessionId)
+    } catch (error) {
+      if (error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND) {
+        this.threads.delete(sessionId)
+        return
+      }
+      throw error
+    }
     this.threads.delete(sessionId)
   }
 
@@ -2818,6 +2890,8 @@ export class CodexConnection implements AgentConnection {
         for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
         break
       case 'thread/name/updated': {
+        if (p.threadName === undefined) return
+        if (typeof p.threadName === 'string' && isReservedCodexTitle(p.threadName)) return
         const renamed = normalizeSubagentTitle(
           typeof p.threadName === 'string' ? p.threadName : null,
         )
@@ -4105,9 +4179,7 @@ function firstUserItemText(content: readonly UserInput[]): string | null {
 function listedTitle(thread: Thread): string | null {
   for (const title of [thread.name, thread.preview]) {
     if (!title) continue
-    const collapsed = titleWithoutAhead(unwrapSubagentNotification(title))
-      .replace(/\s+/g, ' ')
-      .trim()
+    const collapsed = cleanCodexTitle(title).replace(/\s+/g, ' ').trim()
     if (collapsed !== '' && !isReservedCodexTitle(collapsed)) return collapsed
   }
   return null

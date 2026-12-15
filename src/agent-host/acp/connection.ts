@@ -5433,7 +5433,10 @@ export class AcpConnection implements AgentConnection {
       }
     }
 
-    if (mode !== 'load' && options.allowDetachedModelFallback !== true) {
+    if (
+      options.allowDetachedModelFallback === false ||
+      (mode !== 'load' && options.allowDetachedModelFallback !== true)
+    ) {
       return null
     }
 

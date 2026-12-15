@@ -567,7 +567,9 @@ export class ThreadMapper {
         this.usage(ctx, out, p.tokenUsage as ThreadTokenUsage)
         break
       case 'thread/name/updated':
-        this.title(ctx, out, (p.threadName as string | null | undefined) ?? null)
+        if (p.threadName !== undefined) {
+          this.title(ctx, out, p.threadName as string | null)
+        }
         break
       case 'model/rerouted':
         addEntry(ctx, out, {
@@ -1253,8 +1255,10 @@ export class ThreadMapper {
   }
 
   private title(ctx: MapperContext, out: MapperOutput, title: string | null): void {
-    const cleaned = title === null ? null : titleWithoutAhead(unwrapSubagentNotification(title))
+    const cleaned = title === null ? null : cleanCodexTitle(title)
     if (cleaned === '') return
+    // Never clear an already-titled session on null thread-name notifications from Codex.
+    if (cleaned === null && ctx.thread.session.title !== null) return
     // Ignore Codex internal multi-agent root node names so they never overwrite session titles.
     if (cleaned !== null && isReservedCodexTitle(cleaned)) return
     // A repeat of the first message is no title: the cut first line stays until a real one comes.
@@ -1267,21 +1271,24 @@ export class ThreadMapper {
 const SUBAGENT_TITLE_LIMIT = 80
 const CODEX_RESERVED_ROOT_TITLE = /^[/\\]*root[/\\]*$/i
 
+/** Strips Kettu preambles and `<subagent_notification>` envelopes from raw Codex title text. */
+export function cleanCodexTitle(raw: string): string {
+  return titleWithoutAhead(
+    unwrapSubagentNotification(titleWithoutAhead(unwrapSubagentNotification(raw))),
+  ).trim()
+}
+
 /** Whether a raw Codex title or agent path names only its internal `/root` multi-agent node. */
 export function isReservedCodexTitle(raw: string | null | undefined): boolean {
   if (typeof raw !== 'string') return false
-  const trimmed = raw.trim()
-  return trimmed !== '' && CODEX_RESERVED_ROOT_TITLE.test(trimmed)
+  const cleaned = cleanCodexTitle(raw)
+  return cleaned !== '' && CODEX_RESERVED_ROOT_TITLE.test(cleaned)
 }
 
 /** Collapses a raw subagent label or prompt snippet into a concise single-line title. */
 export function normalizeSubagentTitle(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null
-  const cleaned = titleWithoutAhead(
-    unwrapSubagentNotification(titleWithoutAhead(unwrapSubagentNotification(raw))),
-  )
-    .replace(/\s+/g, ' ')
-    .trim()
+  const cleaned = cleanCodexTitle(raw).replace(/\s+/g, ' ').trim()
   if (cleaned === '' || isReservedCodexTitle(cleaned)) return null
   const chars = [...cleaned]
   return chars.length > SUBAGENT_TITLE_LIMIT
