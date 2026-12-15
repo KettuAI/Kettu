@@ -107,7 +107,7 @@ export function AccountChip({ active, onPrefetch }: { active: boolean; onPrefetc
         {hideAccount ? (
           <Icon icon={UserCircleIcon} size={14} />
         ) : avatar ? (
-          <img src={avatar} alt="" draggable={false} />
+          <img src={avatar} alt="" loading="lazy" decoding="async" draggable={false} />
         ) : (
           initial
         )}
