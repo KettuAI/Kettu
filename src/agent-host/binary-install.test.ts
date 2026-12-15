@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX } from './agents/codex'
+import { GROK } from './agents/grok'
 import { PI } from './agents/pi'
 import {
   installMethodOf,
@@ -516,5 +517,46 @@ describe('CLAUDE_CODE update channel URLs and version-pinned selfUpdate (#6044)'
       command: 'claude update',
       run: { program: '/home/alice/.local/bin/claude', args: ['update'] },
     })
+  })
+})
+
+describe('GROK installer and script update URLs (#6133)', () => {
+  it('uses https://x.ai/cli/install.ps1 on Windows and https://x.ai/cli/install.sh on Unix', async () => {
+    const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+    const winCtx = planContext({ platform: 'win32', agentId: 'grok', executables: [pwsh] })
+
+    const winInstall = await installPlans(GROK.installs!, winCtx)
+    expect(winInstall).toHaveLength(1)
+    expect(winInstall[0]).toMatchObject({
+      id: 'script',
+      label: 'irm https://x.ai/cli/install.ps1 | iex',
+      command: 'irm https://x.ai/cli/install.ps1 | iex',
+      available: true,
+      tool: pwsh,
+    })
+    expect(winInstall[0]?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+
+    const winUpdate = await updatePlan(GROK.installs!, 'script', {
+      ...winCtx,
+      program: 'C:\\Users\\alice\\.grok\\bin\\grok.exe',
+    })
+    expect(winUpdate?.command).toBe('irm https://x.ai/cli/install.ps1 | iex')
+    expect(winUpdate?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const unixCtx = planContext({
+        platform,
+        agentId: 'grok',
+        executables: ['/bin/bash', '/usr/bin/curl'],
+      })
+      const unixInstall = await installPlans(GROK.installs!, unixCtx)
+      expect(unixInstall[0]?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+
+      const unixUpdate = await updatePlan(GROK.installs!, 'script', {
+        ...unixCtx,
+        program: '/Users/alice/.grok/bin/grok',
+      })
+      expect(unixUpdate?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+    }
   })
 })

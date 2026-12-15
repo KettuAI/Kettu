@@ -24,7 +24,7 @@ export const GROK: AgentDefinition = {
   // Windows. Each installs `grok` into `~/.grok/bin`.
   installs: {
     script: 'https://x.ai/cli/install.sh',
-    scriptWin: 'https://grok.com/product/build/install.ps1',
+    scriptWin: 'https://x.ai/cli/install.ps1',
     scriptBin: ['.grok', 'bin'],
     scriptHome: ['.grok'],
     // The same stable version endpoints the official installers probe.
