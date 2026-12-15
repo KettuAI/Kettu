@@ -155,6 +155,7 @@ import {
   githubReferenceOf,
   isProjectNewSessionWorkspace,
   isRepositoryName,
+  isValidStashOid,
   isValidStashRef,
   isValidTagName,
   MAX_PUSH_TAGS,
@@ -803,6 +804,15 @@ function stashRef(o: Fields, key: string): string {
     throw invalidParams(`${key} must be a valid stash ref such as stash@{0}`)
   }
   return value
+}
+
+function optionalStashOid(o: Fields, key: string): string | undefined {
+  if (o[key] === undefined) return undefined
+  const value = string(o, key, 64)
+  if (!isValidStashOid(value)) {
+    throw invalidParams(`${key} must be a full commit id`)
+  }
+  return value.toLowerCase()
 }
 
 function optionalTagNames(o: Fields, key: string): string[] | undefined {
@@ -5586,23 +5596,29 @@ export function createValidators(platform: Platform): Validators {
     },
     'git.stashApply': (params) => {
       const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
       }
     },
     'git.stashPop': (params) => {
       const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
       }
     },
     'git.stashDrop': (params) => {
       const o = fields(params)
+      const oid = optionalStashOid(o, 'oid')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
+        ...(oid === undefined ? {} : { oid }),
       }
     },
     'git.pullRequest': (params) => {

@@ -117,6 +117,14 @@ export type LinkedWorktreeResolution =
       bareMain: boolean
     }
 
+/** Optional project context for recreating a multi-repo task-folder worktree. */
+export interface RecreateWorktreeOptions {
+  /** Primary folder of the owning project when `projectPath` is a secondary folder or sub-repo. */
+  projectRoot?: string
+  /** All Git repository roots belonging to the project so non-repo entries exclude unselected repos. */
+  projectRepositories?: string[]
+}
+
 export interface WorktreeGit {
   /** Where worktrees go for a project: `root`, or beside it, or `~/.kettu/worktrees`. */
   rootFor(projectPath: string, root: string | null): Promise<string>
@@ -152,7 +160,11 @@ export interface WorktreeGit {
   /** Adds another source repository to an existing task-folder worktree on the same branch. */
   addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord>
   /** Puts the worktree back at its path from its branch, after pruning git's stale entry. */
-  recreate(projectPath: string, record: WorktreeRecord): Promise<void>
+  recreate(
+    projectPath: string,
+    record: WorktreeRecord,
+    options?: RecreateWorktreeOptions,
+  ): Promise<void>
   /** Drops git's entries for worktrees whose folders are gone. */
   prune(projectPath: string, record?: WorktreeRecord): Promise<void>
 }

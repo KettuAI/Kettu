@@ -28,6 +28,7 @@ import type {
   AddRepositoryRequest,
   BranchRename,
   LinkedWorktreeResolution,
+  RecreateWorktreeOptions,
   RemoveWorktreeResult,
   WorktreeBranchRemoval,
   WorktreeGit,
@@ -46,8 +47,10 @@ import {
 import { runSetup } from './setup'
 import {
   computeTaskFolderLayout,
+  countContainerExtraFiles,
   formatTooManyReposMessage,
   groupByNestingLayers,
+  inferTaskFolderProjectRoot,
   removeContainerSafely,
   resolveAddedRepositoryPath,
   resolveRequestedRepositories,
@@ -1168,14 +1171,57 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         }
       },
     )
-    const exists = containerThere || repoStates.some((r) => r.exists)
+    let extraFiles = 0
+    if (containerThere) {
+      const canonicalContainer = await canonical(record.path).catch(() => record.path)
+      const canonicalProjectPath = await canonical(projectPath).catch(() => projectPath)
+      const canonicalRepoPaths = await Promise.all(
+        record.repositories.map((entry) => canonical(entry.path).catch(() => entry.path)),
+      )
+      const ownerIsRepo =
+        record.repositories.some(
+          (entry) =>
+            samePath(canonicalProjectPath, entry.repo, platform) ||
+            isInside(canonicalProjectPath, entry.repo, platform),
+        ) || (await exists(p.join(canonicalProjectPath, '.git')))
+      const sharedRoot = ownerIsRepo
+        ? undefined
+        : {
+            sourceDir: canonicalProjectPath,
+            targetDir: inferTaskFolderProjectRoot({
+              containerRoot: canonicalContainer,
+              projectRoot: canonicalProjectPath,
+              sessionCwd: canonicalProjectPath,
+              existingCwd: record.cwd
+                ? await canonical(record.cwd).catch(() => record.cwd!)
+                : canonicalContainer,
+              repositories: record.repositories,
+              platform,
+            }),
+          }
+      extraFiles = await countContainerExtraFiles({
+        containerRoot: canonicalContainer,
+        repositoryPaths: canonicalRepoPaths,
+        platform,
+        ...(sharedRoot === undefined ? {} : { sharedRoot }),
+      })
+    }
+    const existsOnDisk = containerThere || repoStates.some((r) => r.exists)
     const branchExists = repoStates.some((r) => r.branchExists)
     const head = repoStates.find((r) => r.head !== null)?.head ?? null
-    const uncommitted = repoStates.reduce((sum, r) => sum + r.uncommitted, 0)
+    const uncommitted = repoStates.reduce((sum, r) => sum + r.uncommitted, 0) + extraFiles
     const unpushed = repoStates.reduce((sum, r) => sum + r.unpushed, 0)
     const withBranch = repoStates.filter((r) => r.branchExists)
     const merged = withBranch.length > 0 && withBranch.every((r) => r.merged)
-    return { exists, branchExists, head, uncommitted, unpushed, merged, repositories: repoStates }
+    return {
+      exists: existsOnDisk,
+      branchExists,
+      head,
+      uncommitted,
+      unpushed,
+      merged,
+      repositories: repoStates,
+    }
   }
 
   async function deleteBranchSafely(
@@ -1406,7 +1452,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
   }
 
-  async function recreate(projectPath: string, record: WorktreeRecord): Promise<void> {
+  async function recreate(
+    projectPath: string,
+    record: WorktreeRecord,
+    options?: RecreateWorktreeOptions,
+  ): Promise<void> {
     checkWorktreeBranch(record.branch)
     if (!record.repositories || record.repositories.length === 0) {
       await prune(projectPath)
@@ -1439,6 +1489,51 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         if (!ok(result)) throw gitError('git worktree add', result)
       })
     }
+
+    // Restore plain-folder root entries identically to initial creation; existing entries in the
+    // container are skipped by sharePlainProjectEntries so recreation stays idempotent.
+    const canonicalContainer = await canonical(record.path).catch(() => record.path)
+    const canonicalProjectPath = await canonical(projectPath).catch(() => projectPath)
+    const ownerRoot = await canonical(options?.projectRoot ?? projectPath).catch(
+      () => options?.projectRoot ?? projectPath,
+    )
+    const allProjectRepos: string[] = []
+    const seenRepos = new Set<string>()
+    for (const repo of [
+      ...(options?.projectRepositories ?? []),
+      ...record.repositories.map((entry) => entry.repo),
+    ]) {
+      const candidate = p.isAbsolute(repo) ? repo : p.resolve(ownerRoot, repo)
+      const resolved = await canonical(candidate).catch(() => candidate)
+      const key = pathKey(resolved, platform)
+      if (seenRepos.has(key)) continue
+      seenRepos.add(key)
+      allProjectRepos.push(resolved)
+    }
+    const ownerIsRepo =
+      allProjectRepos.some(
+        (repo) => samePath(ownerRoot, repo, platform) || isInside(ownerRoot, repo, platform),
+      ) || (await exists(p.join(ownerRoot, '.git')))
+    if (!ownerIsRepo) {
+      const targetProjectRoot = inferTaskFolderProjectRoot({
+        containerRoot: canonicalContainer,
+        projectRoot: ownerRoot,
+        sessionCwd: canonicalProjectPath,
+        existingCwd: record.cwd
+          ? await canonical(record.cwd).catch(() => record.cwd!)
+          : canonicalContainer,
+        repositories: record.repositories,
+        platform,
+      })
+      await sharePlainProjectEntries({
+        sourceDir: ownerRoot,
+        targetDir: targetProjectRoot,
+        repositoryRoots: allProjectRepos,
+        platform,
+        log: deps.log ? (level, message) => deps.log!(level, message) : undefined,
+      })
+    }
+
     if (record.cwd) await mkdir(record.cwd, { recursive: true })
   }
 

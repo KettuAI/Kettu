@@ -2638,6 +2638,21 @@ describe('computer use requests', () => {
         projectPath: '/p',
         ref: 'stash@{12}',
       })
+      expect(posix[method]({ projectPath: '/p', ref: 'stash@{0}', oid: 'A'.repeat(40) })).toEqual({
+        projectPath: '/p',
+        ref: 'stash@{0}',
+        oid: 'a'.repeat(40),
+      })
+      expect(posix[method]({ projectPath: '/p', ref: 'stash@{0}', oid: 'f'.repeat(64) })).toEqual({
+        projectPath: '/p',
+        ref: 'stash@{0}',
+        oid: 'f'.repeat(64),
+      })
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}', oid: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}', oid: 'abc1234' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}', oid: 'z'.repeat(40) }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}', oid: '--index' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}', oid: 123 }))
       rejects(() => posix[method]({ projectPath: '/p' }))
       rejects(() => posix[method]({ projectPath: '/p', ref: '' }))
       rejects(() => posix[method]({ projectPath: '/p', ref: '--index' }))

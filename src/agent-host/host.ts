@@ -10316,12 +10316,12 @@ export class AgentHost {
       'git.stashes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.stashes(p)),
       'git.stashPush': ({ projectPath, message, includeUntracked }) =>
         this.gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
-      'git.stashApply': ({ projectPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref)),
-      'git.stashPop': ({ projectPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref)),
-      'git.stashDrop': ({ projectPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref)),
+      'git.stashApply': ({ projectPath, ref, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref, oid)),
+      'git.stashPop': ({ projectPath, ref, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref, oid)),
+      'git.stashDrop': ({ projectPath, ref, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref, oid)),
       'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
       'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
       'git.stack': ({ url, fresh }) => this.gitCall((g) => g.stack(url, fresh)),

@@ -6,6 +6,7 @@ import {
   copyFile,
   lstat,
   mkdir,
+  open,
   readdir,
   realpath,
   rm,
@@ -22,6 +23,8 @@ import { folderNameFor, insideRoot } from './names'
 export const TASK_FOLDER_CONCURRENCY = 4
 const MAX_PROJECT_PREFIX = 24
 const MAX_SHARE_DEPTH = 2
+const MAX_CONTAINER_EXTRA_FILES = 10_000
+const COMPARE_CHUNK_BYTES = 64 * 1024
 
 const api = (platform: Platform): path.PlatformPath =>
   platform === 'win32' ? path.win32 : path.posix
@@ -269,6 +272,106 @@ function inferCommonRoot(
   }
   const prefix = srcSplit.segments.slice(0, offset)
   return prefix.length === 0 ? srcSplit.root : p.join(srcSplit.root, ...prefix)
+}
+
+function stripTrailingRelative(
+  target: string,
+  relPath: string,
+  containerRoot: string,
+  platform: Platform,
+): string | null {
+  const p = api(platform)
+  const relParts = relPath.split(/[\\/]/).filter(Boolean)
+  if (relParts.length === 0) {
+    return samePath(target, containerRoot, platform) || insideRoot(containerRoot, target, platform)
+      ? target
+      : null
+  }
+  const targetSplit = splitPath(target, platform)
+  if (relParts.length > targetSplit.segments.length) return null
+  const offset = targetSplit.segments.length - relParts.length
+  for (let i = 0; i < relParts.length; i++) {
+    if (
+      foldSegment(targetSplit.segments[offset + i]!, platform) !==
+      foldSegment(relParts[i]!, platform)
+    ) {
+      return null
+    }
+  }
+  const prefix = targetSplit.segments.slice(0, offset)
+  const candidate = prefix.length === 0 ? targetSplit.root : p.join(targetSplit.root, ...prefix)
+  return samePath(candidate, containerRoot, platform) ||
+    insideRoot(containerRoot, candidate, platform)
+    ? candidate
+    : null
+}
+
+/**
+ * Infers where `projectRoot` maps inside an existing multi-repo task container using the recorded
+ * cwd and repository mappings, falling back to `computeTaskFolderLayout`.
+ */
+export function inferTaskFolderProjectRoot(input: {
+  containerRoot: string
+  projectRoot: string
+  sessionCwd: string
+  existingCwd: string
+  repositories: readonly { repo: string; path: string }[]
+  platform: Platform
+}): string {
+  const { platform } = input
+  const p = api(platform)
+  const containerRoot = p.resolve(input.containerRoot)
+  const projectRoot = p.resolve(input.projectRoot)
+  const sessionCwd = p.resolve(input.sessionCwd)
+  const existingCwd = p.resolve(input.existingCwd)
+
+  if (samePath(projectRoot, sessionCwd, platform)) {
+    if (
+      samePath(existingCwd, containerRoot, platform) ||
+      insideRoot(containerRoot, existingCwd, platform)
+    ) {
+      return existingCwd
+    }
+  } else if (isInside(sessionCwd, projectRoot, platform)) {
+    const inferred = stripTrailingRelative(
+      existingCwd,
+      p.relative(projectRoot, sessionCwd),
+      containerRoot,
+      platform,
+    )
+    if (inferred !== null) return inferred
+  }
+
+  for (const entry of input.repositories) {
+    const repo = p.resolve(entry.repo)
+    const target = p.resolve(entry.path)
+    if (samePath(repo, projectRoot, platform)) {
+      if (
+        samePath(target, containerRoot, platform) ||
+        insideRoot(containerRoot, target, platform)
+      ) {
+        return target
+      }
+      continue
+    }
+    if (isInside(repo, projectRoot, platform)) {
+      const inferred = stripTrailingRelative(
+        target,
+        p.relative(projectRoot, repo),
+        containerRoot,
+        platform,
+      )
+      if (inferred !== null) return inferred
+    }
+  }
+
+  return computeTaskFolderLayout({
+    containerRoot,
+    projectRoot,
+    sessionCwd,
+    repositories: input.repositories.map((entry) => entry.repo),
+    platform,
+  }).projectRoot
 }
 
 /**
@@ -663,9 +766,13 @@ async function shareDirEntries(
     const src = p.join(sourceDir, entry.name)
     const dst = p.join(targetDir, entry.name)
 
-    // Never link any project Git repository itself or anything inside one.
+    // Never link any project Git repository itself or anything inside one, including unselected
+    // or unborn nested repositories when recreating without a full project repository scan.
     if (
-      repositoryRoots.some((repo) => samePath(src, repo, platform) || isInside(src, repo, platform))
+      repositoryRoots.some(
+        (repo) => samePath(src, repo, platform) || isInside(src, repo, platform),
+      ) ||
+      (!entry.isSymbolicLink() && entry.isDirectory() && (await pathExists(p.join(src, '.git'))))
     ) {
       continue
     }
@@ -1045,6 +1152,137 @@ export async function removeContainerSafely(
       await sleep(retryDelays[attempt]!)
     }
   }
+}
+
+async function sameFileContent(fileA: string, fileB: string): Promise<boolean> {
+  let infoA
+  let infoB
+  try {
+    ;[infoA, infoB] = await Promise.all([lstat(fileA), stat(fileB)])
+  } catch {
+    return false
+  }
+  if (!infoA.isFile() || !infoB.isFile() || infoA.size !== infoB.size) return false
+  if (infoA.size === 0) return true
+  const [fhA, fhB] = await Promise.all([open(fileA, 'r'), open(fileB, 'r')])
+  try {
+    const bufA = Buffer.allocUnsafe(Math.min(COMPARE_CHUNK_BYTES, infoA.size))
+    const bufB = Buffer.allocUnsafe(Math.min(COMPARE_CHUNK_BYTES, infoA.size))
+    let remaining = infoA.size
+    let offset = 0
+    while (remaining > 0) {
+      const length = Math.min(bufA.length, remaining)
+      const [readA, readB] = await Promise.all([
+        fhA.read(bufA, 0, length, offset),
+        fhB.read(bufB, 0, length, offset),
+      ])
+      if (readA.bytesRead !== readB.bytesRead || readA.bytesRead === 0) return false
+      if (!bufA.subarray(0, readA.bytesRead).equals(bufB.subarray(0, readB.bytesRead))) {
+        return false
+      }
+      offset += readA.bytesRead
+      remaining -= readA.bytesRead
+    }
+    return true
+  } finally {
+    await Promise.all([fhA.close().catch(() => {}), fhB.close().catch(() => {})])
+  }
+}
+
+async function isUnmodifiedWindowsSharedCopy(
+  filePath: string,
+  sharedRoot: { sourceDir: string; targetDir: string },
+  repositoryPaths: readonly string[],
+  platform: Platform,
+): Promise<boolean> {
+  const p = api(platform)
+  const targetDir = p.resolve(sharedRoot.targetDir)
+  if (!isInside(filePath, targetDir, platform)) return false
+  const rel = p.relative(targetDir, filePath)
+  const parts = rel.split(/[\\/]/).filter(Boolean)
+  if (parts.length === 0) return false
+
+  let eligible = false
+  let cur = targetDir
+  for (let depth = 0; depth < parts.length; depth++) {
+    const seg = parts[depth]!
+    if (depth === parts.length - 1 || isLightweightAgentConfigDir(seg)) {
+      eligible = true
+      break
+    }
+    const next = p.join(cur, seg)
+    const isWrapper =
+      depth < MAX_SHARE_DEPTH &&
+      repositoryPaths.some((repoPath) => isInside(repoPath, next, platform))
+    if (!isWrapper) break
+    cur = next
+  }
+  if (!eligible) return false
+
+  return sameFileContent(filePath, p.join(p.resolve(sharedRoot.sourceDir), ...parts))
+}
+
+/**
+ * Counts real, non-symlink files living inside a multi-repo task container outside its registered
+ * child repositories so removal risk detection does not silently discard container-only files.
+ * Symlinks and Windows directory junctions are skipped without traversal, and unmodified Windows
+ * copies of shared plain-folder root files are excluded to prevent clean-container false positives.
+ */
+export async function countContainerExtraFiles(input: {
+  containerRoot: string
+  repositoryPaths: readonly string[]
+  platform: Platform
+  sharedRoot?: { sourceDir: string; targetDir: string }
+  shareMode?: 'posix' | 'win32'
+}): Promise<number> {
+  const { platform, sharedRoot } = input
+  const p = api(platform)
+  const shareMode = input.shareMode ?? (platform === 'win32' ? 'win32' : 'posix')
+  const containerRoot = p.resolve(input.containerRoot)
+  const resolvedRepos = input.repositoryPaths.map((repoPath) => p.resolve(repoPath))
+  if (resolvedRepos.some((repoPath) => samePath(repoPath, containerRoot, platform))) return 0
+  const repoKeys = new Set(resolvedRepos.map((repoPath) => pathKey(repoPath, platform)))
+
+  let count = 0
+
+  async function walk(dir: string): Promise<void> {
+    if (count >= MAX_CONTAINER_EXTRA_FILES) return
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (count >= MAX_CONTAINER_EXTRA_FILES) return
+      const target = p.join(dir, entry.name)
+      if (repoKeys.has(pathKey(target, platform))) continue
+      if (entry.isSymbolicLink()) continue
+      let info
+      try {
+        info = await lstat(target)
+      } catch {
+        continue
+      }
+      if (info.isSymbolicLink()) continue
+      if (info.isDirectory()) {
+        await walk(target)
+        continue
+      }
+      if (!info.isFile()) continue
+      if (
+        shareMode === 'win32' &&
+        sharedRoot !== undefined &&
+        (await isUnmodifiedWindowsSharedCopy(target, sharedRoot, resolvedRepos, platform))
+      ) {
+        continue
+      }
+      count += 1
+    }
+  }
+
+  await walk(containerRoot)
+  return count
 }
 
 async function pathExists(target: string): Promise<boolean> {
