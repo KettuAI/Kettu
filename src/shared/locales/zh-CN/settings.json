@@ -4172,12 +4172,47 @@
     },
     "providers": {
       "keywords": "记忆 后端 存储 路由 插件 内置 memory backend provider routing",
+      "rowName": "记忆提供方",
+      "noPluginsDesc": "当前使用 Kettu 内置（Markdown 文件）。安装插件可接入外部记忆服务。",
+      "browsePlugins": "浏览记忆插件",
       "builtin": "内置（本地 Markdown）",
+      "builtinOption": "Kettu 内置（Markdown）",
       "inherit": "跟随默认后端",
+      "followDefault": "跟随默认（{{name}}）",
+      "configurePlugin": "配置插件",
+      "morePlugins": "更多插件",
+      "supportsLayers": "支持 {{layers}}",
+      "routedPartialToast": "{{name}} 仅支持{{layers}}，已自动设为按层覆盖；其余层继续使用 {{defaultName}}。",
+      "syncBoundaryNote": "由 {{provider}} 托管。该记忆层不参与 Kettu 端到端加密云同步。",
+      "syncBoundaryShort": "由 {{provider}} 托管，不参与 Kettu 端到端加密云同步。",
       "warning": "切换记忆后端会改变记忆数据的读写去向。",
+      "states": {
+        "needsSetup": "需要设置",
+        "disabled": "已停用",
+        "error": "错误",
+        "missing": "未安装"
+      },
+      "layerShort": {
+        "global": "全局记忆",
+        "project": "项目记忆",
+        "bot": "Bot 记忆"
+      },
       "default": {
         "name": "默认记忆后端",
-        "description": "未单独覆盖时各记忆层默认使用的存储后端。"
+        "description": "未单独覆盖时各记忆层默认使用的存储后端。",
+        "label": "默认提供方",
+        "hint": "未单独覆盖时，所有记忆层默认使用该提供方。"
+      },
+      "perLayer": {
+        "label": "按层指定提供方",
+        "hint": "分别为全局、项目和 Bot 记忆指定不同后端。",
+        "overrideCount_other": "已覆盖 {{count}} 层",
+        "globalName": "全局记忆",
+        "globalHint": "跨所有会话通用的个人偏好与约定。",
+        "projectName": "项目记忆",
+        "projectHint": "每个仓库专属的规范、踩坑与架构记录。",
+        "botName": "Bot 记忆",
+        "botHint": "单个 Bot 跨会话共享的长期记忆。"
       },
       "global": {
         "name": "全局记忆后端",
@@ -4191,6 +4226,19 @@
         "name": "Bot 记忆后端",
         "description": "单独覆盖 Bot 记忆的存储后端；设为 null 跟随默认。"
       }
+    },
+    "degraded": {
+      "needsSetupTitle": "{{provider}} 需要先完成设置",
+      "needsSetupBody": "请先完成该插件的必填配置，Kettu 才能读写这一层记忆。你的本地 Markdown 文件保持完好。",
+      "disabledTitle": "{{provider}} 已停用",
+      "disabledBody": "请在市场中重新启用该插件，或将这一层切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。",
+      "missingTitle": "{{provider}} 尚未安装",
+      "missingBody": "安装该插件即可恢复访问这一层记忆，或将其切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。",
+      "errorTitle": "{{provider}} 暂时不可用",
+      "errorBody": "请检查该插件的运行状态与配置，或将这一层切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。",
+      "openPluginSettings": "前往插件设置",
+      "switchToBuiltin": "切回 Kettu 内置",
+      "switchedBuiltinToast": "已将{{layer}}切回 Kettu 内置"
     },
     "global": {
       "group": "全局"
@@ -4238,10 +4286,15 @@
       "nothing": "没有要导入的了。",
       "scanFailed": "没能读取智能体的记忆：{{error}}",
       "imported_other": "导入了 {{count}} 条",
-      "importedSkipped_other": "导入了 {{count}} 条，跳过了 {{skipped}} 条重复的"
+      "importedSkipped_other": "导入了 {{count}} 条，跳过了 {{skipped}} 条重复的",
+      "targetProviders": "写入目标",
+      "targetReadOnly": "{{provider}} 为只读提供方，无法写入导入的记忆。",
+      "targetUnavailable": "{{provider}} 当前不可用（{{state}}），请先完成配置或切回内置存储。"
     },
     "entry": {
       "edit": "编辑",
+      "readOnly": "只读",
+      "openExternally": "在外部打开",
       "noBody": "只有标题和摘要。",
       "gone": "这条记忆已经不在了。",
       "move": {
@@ -4279,12 +4332,16 @@
       "changed": "这次写入之后记忆又被改过，所以保持原样。",
       "gone": "这次写入已经不能撤销了。",
       "off": "记忆已关上。",
-      "notFound": "这条记忆已经不在了。"
+      "notFound": "这条记忆已经不在了。",
+      "readOnly": "当前记忆层或条目为只读，无法修改。"
     },
     "search": {
       "placeholder": "搜索记忆",
+      "semanticPlaceholder": "语义搜索记忆…",
+      "semanticBadge": "语义检索",
       "none": "没有和“{{query}}”匹配的记忆"
     },
+    "loadMore": "加载更多",
     "showMore": "再显示 {{count}} 条"
   },
   "devices": {

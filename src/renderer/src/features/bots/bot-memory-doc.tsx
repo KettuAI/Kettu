@@ -1,7 +1,8 @@
-// Bot v3 720px 宽屏文档化记忆阅读与编辑器：彻底取代旧版窄侧栏灰块拼接表单。
+// Wide 720px document reader & editor for Bot memory entries.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Alert02Icon,
   AlertCircleIcon,
   ArrowLeft01Icon,
   ArrowUpRight01Icon,
@@ -9,11 +10,13 @@ import {
   Clock01Icon,
   Copy01Icon,
   Delete02Icon,
+  PlugSocketIcon,
   RoboticIcon,
   Tick02Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { defaultBotMemoryDocMode, type BotMemoryDocViewMode } from '@shared/bot-open-targets'
 import { botChatOfSession, botChats, botRequestChatSession, type BotView } from '@shared/bots'
 import {
@@ -23,6 +26,11 @@ import {
   type MemoryEntry,
   type MemoryScope,
 } from '@shared/memory'
+import {
+  BUILTIN_MEMORY_BACKEND_ID,
+  BUILTIN_MEMORY_CAPABILITIES,
+  isValidExternalMemoryUrl,
+} from '@shared/plugin-memory'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   AlertDialog,
@@ -37,20 +45,30 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
+import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
+import {
+  backendDisplayName,
+  backendDotTone,
+  buildResetLayerProviders,
+  openExternalMemoryUrl,
+  openMemoryBackendPlugin,
+  openMemoryPluginsInMarketplace,
+  resolveLayerStatus,
+} from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { host } from '@renderer/lib/host'
+import { host, hostAt } from '@renderer/lib/host'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { modLabel } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { closeBotMemoryDoc, type BotMemoryDocTarget } from '@renderer/stores/bot-panel'
-import { useShallow } from 'zustand/react/shallow'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useMemoryChanges } from '@renderer/stores/memory'
-import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openBotManage, openSession } from '@renderer/stores/view'
+import { refreshBotMemoryOverview, useBotMemoryStore } from './bot-memory-store'
 import { openBotChat } from './open-bot-chat'
 
 function formatMemoryMarkdown(entry: { title: string; description: string; body: string }): string {
@@ -58,17 +76,35 @@ function formatMemoryMarkdown(entry: { title: string; description: string; body:
 }
 
 /**
- * 在主区居中展示的 720px 纯白文档化记忆编辑器：支持新建、编辑、Markdown 实时预览、复制与删除。
+ * Centered 720px document memory reader/editor for creating, viewing, editing, copying, and
+ * deleting Bot memory entries across built-in and pluggable external backends.
  */
 export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMemoryDocTarget }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'settings'])
   const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const memoryChanges = useMemoryChanges(home)
   const botRequests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const hostOverview = useBotMemoryStore((s) => s.overviewByHost[home ?? ''])
   const now = useNow()
 
+  const botStatus = hostOverview?.botLayer ?? resolveLayerStatus(null, 'bot')
+  const backends = hostOverview?.backends ?? []
+  const providers = hostOverview?.providers ?? { defaultBackend: BUILTIN_MEMORY_BACKEND_ID }
+  const isExternal = botStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID
+  const isReady = botStatus.state === 'ready'
+  const caps = botStatus.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
+  const providerName = backendDisplayName(
+    botStatus.backendId,
+    backends,
+    t('settings:memory.providers.builtinOption'),
+  )
+
   const scope = useMemo<MemoryScope>(() => ({ layer: 'bot', botId: bot.id }), [bot.id])
-  const [entries, setEntries] = useState<MemoryEntry[] | null>(null)
+  const targetEntryId = target.mode === 'edit' ? target.entryId : null
+  const [entryState, setEntryState] = useState<{
+    key: string
+    entry: MemoryEntry | null
+  } | null>(null)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [body, setBody] = useState('')
@@ -82,6 +118,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     setMode(defaultMode)
   }
   const [busy, setBusy] = useState(false)
+  const [resetting, setResetting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -93,37 +130,43 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     }
   }, [])
 
-  const targetEntryId = target.mode === 'edit' ? target.entryId : null
-
   useEffect(() => {
+    void refreshBotMemoryOverview(home).catch(() => {})
+  }, [home, memoryChanges])
+
+  const entryKey = targetEntryId ? `${bot.id}:${targetEntryId}` : null
+  useEffect(() => {
+    if (!targetEntryId || !entryKey || (isExternal && !isReady)) return
     let stale = false
-    host('memory.list', { scope })
-      .then((list) => {
+    host('memory.get', { scope, id: targetEntryId })
+      .then((found) => {
         if (stale) return
-        setEntries(list)
-        // 编辑模式下首次加载到目标条目时回填草稿，避免覆盖用户已输入的改动。
-        if (targetEntryId && hydratedRef.current !== targetEntryId) {
-          const found = list.find((item) => item.id === targetEntryId)
-          if (found) {
-            hydratedRef.current = found.id
-            setTitle(found.title)
-            setDescription(found.description)
-            setBody(found.body)
-          }
+        setEntryState({ key: entryKey, entry: found })
+        // Hydrate draft once per entry so in-progress user edits are preserved across reloads.
+        if (found && hydratedRef.current !== found.id) {
+          hydratedRef.current = found.id
+          setTitle(found.title)
+          setDescription(found.description)
+          setBody(found.body)
         }
       })
       .catch(() => {
-        if (!stale) setEntries([])
+        if (!stale) setEntryState({ key: entryKey, entry: null })
       })
     return () => {
       stale = true
     }
-  }, [scope, home, memoryChanges, targetEntryId])
+  }, [scope, home, memoryChanges, targetEntryId, entryKey, isExternal, isReady])
 
-  const entry = useMemo(() => {
-    if (!targetEntryId) return null
-    return entries?.find((item) => item.id === targetEntryId) ?? null
-  }, [entries, targetEntryId])
+  const loadedEntry = entryKey !== null && entryState?.key === entryKey
+  const entry = loadedEntry ? entryState.entry : null
+
+  const canWrite = isReady && caps.write
+  const canUpdate = isReady && caps.update
+  const canDelete = Boolean(entry && isReady && caps.delete && !entry.readOnly)
+  const isReadOnly = target.mode === 'edit' ? Boolean(entry?.readOnly) || !canUpdate : !canWrite
+  const hasExternalUrl = isValidExternalMemoryUrl(entry?.externalUrl)
+  const degraded = isExternal && !isReady
 
   const goBack = () => {
     closeBotMemoryDoc()
@@ -138,7 +181,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     title !== entry.title ||
     description !== entry.description ||
     body !== entry.body
-  const ready = title.trim().length > 0 && changed
+  const ready = !isReadOnly && !degraded && title.trim().length > 0 && changed
   const bodyCount = Array.from(body).length
   const bodyNearLimit = bodyCount >= Math.floor(MEMORY_BODY_CHARS * 0.9)
 
@@ -187,7 +230,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
   }
 
   const confirmDelete = async () => {
-    if (!entry || busy) return
+    if (!entry || !canDelete || busy) return
     setBusy(true)
     try {
       await host('memory.remove', { scope, id: entry.id })
@@ -204,7 +247,27 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     }
   }
 
-  // 解析来源对话名称与直达链接，仅细粒度订阅该单条来源会话，避免无关会话心跳引发宽屏文档编辑器整树重渲染。
+  const switchBotLayerToBuiltin = async () => {
+    if (resetting) return
+    setResetting(true)
+    try {
+      const next = buildResetLayerProviders(providers, 'bot', backends)
+      await hostAt(home, 'memory.setProviders', next)
+      await refreshBotMemoryOverview(home)
+      toast(
+        t('settings:memory.degraded.switchedBuiltinToast', {
+          layer: t('settings:memory.providers.layerShort.bot'),
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    } catch (caught) {
+      toast(memoryErrorText(caught), undefined, { tone: 'warning' })
+    } finally {
+      setResetting(false)
+    }
+  }
+
   const sourceSessionId = entry?.source.sessionId ?? null
   const sourceSummary = useSessionsStore((s) =>
     sourceSessionId ? s.byId[sourceSessionId] : undefined,
@@ -242,12 +305,39 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     }
   }
 
-  const missing = target.mode === 'edit' && entries !== null && !entry
+  const openProviderSource = () => {
+    if (botStatus.state === 'missing') {
+      openHostSettingsRow(home, 'memory', null, 'providers')
+    } else {
+      openMemoryBackendPlugin(botStatus.backendId, home, {
+        setup: botStatus.state === 'needs_setup',
+      })
+    }
+  }
+
+  const missing = !degraded && target.mode === 'edit' && loadedEntry && !entry
   const byUser = !entry || (entry.source.agentId === null && entry.source.sessionId === null)
   const writer =
     entry && entry.source.agentId !== null
       ? agentName(entry.source.agentId, home)
       : t('memory.byYou')
+
+  const degradedTitleKey =
+    botStatus.state === 'needs_setup'
+      ? 'settings:memory.degraded.needsSetupTitle'
+      : botStatus.state === 'disabled'
+        ? 'settings:memory.degraded.disabledTitle'
+        : botStatus.state === 'missing'
+          ? 'settings:memory.degraded.missingTitle'
+          : 'settings:memory.degraded.errorTitle'
+  const degradedBodyKey =
+    botStatus.state === 'needs_setup'
+      ? 'settings:memory.degraded.needsSetupBody'
+      : botStatus.state === 'disabled'
+        ? 'settings:memory.degraded.disabledBody'
+        : botStatus.state === 'missing'
+          ? 'settings:memory.degraded.missingBody'
+          : 'settings:memory.degraded.errorBody'
 
   return (
     <div
@@ -259,6 +349,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
           goBack()
         }
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+          if (isReadOnly || degraded) return
           event.preventDefault()
           void submit()
         }
@@ -273,6 +364,17 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
             </span>
           </button>
           <div className="kbmd-topbar__acts">
+            {hasExternalUrl && (
+              <button
+                type="button"
+                className="kbp-btn"
+                data-variant="ghost"
+                onClick={() => openExternalMemoryUrl(entry?.externalUrl)}
+              >
+                <span>{t('settings:memory.entry.openExternally')}</span>
+                <Glyph icon={ArrowUpRight01Icon} size={12} />
+              </button>
+            )}
             {entry && (
               <>
                 <Tooltip>
@@ -290,43 +392,91 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
                   </TooltipTrigger>
                   <TooltipContent>{copied ? t('memory.copied') : t('memory.copy')}</TooltipContent>
                 </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        className="kbm-tool-btn kbm-tool-btn--icon kbm-tool-btn--danger"
-                        aria-label={t('memory.delete')}
-                        onClick={() => setRemoving(true)}
-                      />
-                    }
-                  >
-                    <Glyph icon={Delete02Icon} size={14} />
-                  </TooltipTrigger>
-                  <TooltipContent>{t('memory.delete')}</TooltipContent>
-                </Tooltip>
-                <span aria-hidden className="kbmd-topbar__sep" />
+                {canDelete && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="kbm-tool-btn kbm-tool-btn--icon kbm-tool-btn--danger"
+                          aria-label={t('memory.delete')}
+                          onClick={() => setRemoving(true)}
+                        />
+                      }
+                    >
+                      <Glyph icon={Delete02Icon} size={14} />
+                    </TooltipTrigger>
+                    <TooltipContent>{t('memory.delete')}</TooltipContent>
+                  </Tooltip>
+                )}
+                {!isReadOnly && <span aria-hidden className="kbmd-topbar__sep" />}
               </>
             )}
-            <button type="button" className="kbp-btn" data-variant="ghost" onClick={goBack}>
-              {t('work.cancel')}
-            </button>
-            <button
-              type="button"
-              className="kbp-btn"
-              data-variant="primary"
-              data-size="md"
-              disabled={!ready || busy || missing}
-              onClick={() => void submit()}
-            >
-              <span>{target.mode === 'edit' ? t('memory.save') : t('memory.remember')}</span>
-              <span className="kbmd-keyhint">{modLabel}↵</span>
-            </button>
+            {!isReadOnly && !degraded && (
+              <>
+                <button type="button" className="kbp-btn" data-variant="ghost" onClick={goBack}>
+                  {t('work.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="kbp-btn"
+                  data-variant="primary"
+                  data-size="md"
+                  disabled={!ready || busy || missing}
+                  onClick={() => void submit()}
+                >
+                  <span>{target.mode === 'edit' ? t('memory.save') : t('memory.remember')}</span>
+                  <span className="kbmd-keyhint">{modLabel}↵</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {missing ? (
+        {degraded ? (
+          <div className="kbp-empty-card" role="status">
+            <Glyph
+              icon={botStatus.state === 'missing' ? PlugSocketIcon : Alert02Icon}
+              size={18}
+              className="kbp-empty-card__muted"
+            />
+            <b>{t(degradedTitleKey, { provider: providerName })}</b>
+            <span>{t(degradedBodyKey, { provider: providerName })}</span>
+            {botStatus.state === 'error' && botStatus.error && (
+              <span className="kbp-empty-card__detail">{botStatus.error}</span>
+            )}
+            <div className="kbp-empty-card__acts">
+              <button
+                type="button"
+                className="kbp-btn"
+                data-variant="primary"
+                onClick={() =>
+                  botStatus.state === 'missing'
+                    ? openMemoryPluginsInMarketplace(home)
+                    : openMemoryBackendPlugin(botStatus.backendId, home, {
+                        setup: botStatus.state === 'needs_setup',
+                      })
+                }
+              >
+                {botStatus.state === 'missing'
+                  ? t('settings:memory.providers.browsePlugins')
+                  : t('settings:memory.degraded.openPluginSettings')}
+              </button>
+              <button
+                type="button"
+                className="kbp-btn"
+                data-variant="ghost"
+                disabled={resetting}
+                onClick={() => void switchBotLayerToBuiltin()}
+              >
+                {t('settings:memory.degraded.switchToBuiltin')}
+              </button>
+            </div>
+          </div>
+        ) : missing ? (
           <div className="kbp-none">{t('memory.gone')}</div>
+        ) : target.mode === 'create' && !canWrite ? (
+          <div className="kbp-none">{t('settings:memory.errors.readOnly')}</div>
         ) : (
           <article className="kbmd-sheet">
             <div className="kbmd-layer-row">
@@ -334,35 +484,62 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
                 <Glyph icon={RoboticIcon} size={12} />
                 <span>{t('memory.docLayerBadge', { name: bot.name })}</span>
               </span>
-              <span className="kbmd-layer-hint">{t('memory.docLayerHint')}</span>
+              {isExternal && (
+                <button type="button" className="kbmd-source-pill" onClick={openProviderSource}>
+                  <span
+                    className="ks-dot"
+                    data-tone={backendDotTone(botStatus.state)}
+                    aria-hidden
+                  />
+                  <span>{providerName}</span>
+                  <Glyph icon={ArrowUpRight01Icon} size={11} />
+                </button>
+              )}
+              {isReadOnly && (
+                <span className="kbmd-ro-pill">{t('settings:memory.entry.readOnly')}</span>
+              )}
+              <span className="kbmd-layer-hint">
+                {t('memory.docLayerHint', { name: bot.name })}
+              </span>
             </div>
 
-            <input
-              autoFocus={target.mode === 'create'}
-              autoComplete="off"
-              maxLength={MEMORY_TITLE_CHARS}
-              aria-label={t('memory.fieldTitle')}
-              placeholder={t('memory.fieldTitlePlaceholder')}
-              className="kbmd-title"
-              value={title}
-              onChange={(event) => {
-                setTitle(event.target.value)
-                if (error) setError(null)
-              }}
-            />
+            {isReadOnly ? (
+              <>
+                <h1 className="kbmd-ro-title">{entry?.title ?? title}</h1>
+                {(entry?.description || description) && (
+                  <p className="kbmd-ro-summary">{entry?.description ?? description}</p>
+                )}
+              </>
+            ) : (
+              <>
+                <input
+                  autoFocus={target.mode === 'create'}
+                  autoComplete="off"
+                  maxLength={MEMORY_TITLE_CHARS}
+                  aria-label={t('memory.fieldTitle')}
+                  placeholder={t('memory.fieldTitlePlaceholder')}
+                  className="kbmd-title"
+                  value={title}
+                  onChange={(event) => {
+                    setTitle(event.target.value)
+                    if (error) setError(null)
+                  }}
+                />
 
-            <input
-              autoComplete="off"
-              maxLength={MEMORY_DESCRIPTION_CHARS}
-              aria-label={t('memory.fieldDescription')}
-              placeholder={t('memory.fieldDescriptionPlaceholder')}
-              className="kbmd-summary"
-              value={description}
-              onChange={(event) => {
-                setDescription(event.target.value.replace(/\s*\n\s*/g, ' '))
-                if (error) setError(null)
-              }}
-            />
+                <input
+                  autoComplete="off"
+                  maxLength={MEMORY_DESCRIPTION_CHARS}
+                  aria-label={t('memory.fieldDescription')}
+                  placeholder={t('memory.fieldDescriptionPlaceholder')}
+                  className="kbmd-summary"
+                  value={description}
+                  onChange={(event) => {
+                    setDescription(event.target.value.replace(/\s*\n\s*/g, ' '))
+                    if (error) setError(null)
+                  }}
+                />
+              </>
+            )}
 
             <div className="kbmd-meta">
               <span className="kbmd-meta__item">
@@ -396,36 +573,40 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
                   </button>
                 </>
               )}
-              <span className="kbmd-meta__count" data-warn={bodyNearLimit ? '' : undefined}>
-                {bodyCount.toLocaleString()} / {MEMORY_BODY_CHARS.toLocaleString()}
-              </span>
+              {!isReadOnly && (
+                <span className="kbmd-meta__count" data-warn={bodyNearLimit ? '' : undefined}>
+                  {bodyCount.toLocaleString()} / {MEMORY_BODY_CHARS.toLocaleString()}
+                </span>
+              )}
             </div>
 
-            <div className="kbmd-editor-head">
-              <span>{t('memory.bodyLabel')}</span>
-              <div className="kbmd-mode-seg" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'edit'}
-                  data-active={mode === 'edit' ? '' : undefined}
-                  onClick={() => setMode('edit')}
-                >
-                  {t('memory.docModeEdit')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'preview'}
-                  data-active={mode === 'preview' ? '' : undefined}
-                  onClick={() => setMode('preview')}
-                >
-                  {t('memory.docModePreview')}
-                </button>
+            {!isReadOnly && (
+              <div className="kbmd-editor-head">
+                <span>{t('memory.bodyLabel')}</span>
+                <div className="kbmd-mode-seg" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'edit'}
+                    data-active={mode === 'edit' ? '' : undefined}
+                    onClick={() => setMode('edit')}
+                  >
+                    {t('memory.docModeEdit')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'preview'}
+                    data-active={mode === 'preview' ? '' : undefined}
+                    onClick={() => setMode('preview')}
+                  >
+                    {t('memory.docModePreview')}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
-            {mode === 'edit' ? (
+            {!isReadOnly && mode === 'edit' ? (
               <div className="kbmd-body-box" data-error={error ? '' : undefined}>
                 <textarea
                   maxLength={MEMORY_BODY_CHARS}
@@ -462,28 +643,30 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
         )}
       </div>
 
-      <AlertDialog open={removing} onOpenChange={setRemoving}>
-        <AlertDialogContent className="data-[size=default]:sm:max-w-105">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {entry ? t('memory.deleteConfirmTitle', { title: entry.title }) : ''}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('memory.deleteConfirmBody', { name: bot.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('work.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={busy}
-              onClick={() => void confirmDelete()}
-            >
-              {t('memory.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {canDelete && (
+        <AlertDialog open={removing} onOpenChange={setRemoving}>
+          <AlertDialogContent className="data-[size=default]:sm:max-w-105">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {entry ? t('memory.deleteConfirmTitle', { title: entry.title }) : ''}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {t('memory.deleteConfirmBody', { name: bot.name })}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('work.cancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                disabled={busy}
+                onClick={() => void confirmDelete()}
+              >
+                {t('memory.delete')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </div>
   )
 }

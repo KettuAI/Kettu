@@ -331,6 +331,8 @@
     "removed": "Memory deleted",
     "save": "Save",
     "searchPlaceholder": "Search {{name}}’s memory",
+    "semanticSearchPlaceholder": "Search {{name}}’s memory semantically…",
+    "providerSettings": "Settings",
     "clearSearch": "Clear search",
     "addOne": "Remember something",
     "pendingGroup": "Waiting for your OK",

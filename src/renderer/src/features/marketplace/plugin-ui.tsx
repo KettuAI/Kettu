@@ -22,6 +22,7 @@ import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
+import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -278,18 +279,60 @@ export function PluginControls({
           </button>
         )}
       />
-      <ConfirmDialog
+      <PluginUninstallDialog
+        plugin={plugin}
         open={removing}
         onOpenChange={setRemoving}
-        title={t('plugin.remove.title', { name: title })}
-        body={t('plugin.remove.body')}
-        confirm={t('plugin.remove.confirm')}
-        action={async () => {
-          await uninstallPlugin(scope, plugin)
-          onRemoved()
-        }}
+        onRemoved={onRemoved}
       />
     </>
+  )
+}
+
+/** Uninstall confirmation dialog for an installed plugin, warning when active memory layers rely on it. */
+export function PluginUninstallDialog({
+  plugin,
+  open,
+  onOpenChange,
+  onRemoved,
+}: {
+  plugin: InstalledKettuPlugin
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onRemoved: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const locale = currentLocale()
+  const title = pluginTitle(plugin.contents, locale)
+  const activeLayers = plugin.activeMemoryLayers ?? []
+  const layersText =
+    activeLayers.length > 0
+      ? formatMemoryLayerNames(activeLayers, (layer) => t(`plugin.memoryLayer.${layer}`), locale)
+      : ''
+  const body =
+    activeLayers.length > 0 ? (
+      <>
+        <span className="block">{t('plugin.remove.body')}</span>
+        <span className="mt-2 block text-primary">
+          {t('plugin.remove.memoryGuard', { layers: layersText })}
+        </span>
+      </>
+    ) : (
+      t('plugin.remove.body')
+    )
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('plugin.remove.title', { name: title })}
+      body={body}
+      confirm={t('plugin.remove.confirm')}
+      action={async () => {
+        await uninstallPlugin(scope, plugin)
+        onRemoved()
+      }}
+    />
   )
 }
 

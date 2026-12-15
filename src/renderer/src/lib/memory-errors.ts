@@ -9,6 +9,7 @@ const REASONS = {
   memory_gone: 'gone',
   memory_off: 'off',
   memory_not_found: 'notFound',
+  memory_read_only: 'readOnly',
 } as const
 
 /** Why the host refused a memory request, in the user's language; null for another error. */
