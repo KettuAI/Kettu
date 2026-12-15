@@ -75,6 +75,23 @@ export interface SyncApplyBatch {
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
 
+/** Per-item apply status returned by a local sync adapter after applying remote changes. */
+export type SyncApplyItemStatus = 'applied' | 'deferred' | 'failed'
+
+/** Per-item outcome for an upsert or delete inside `SyncApplyBatch`. */
+export interface SyncApplyItemOutcome {
+  domain: Exclude<ConfigSyncDomain, 'settings'>
+  itemId: string
+  status: SyncApplyItemStatus
+  reason?: string
+}
+
+/** Optional per-item result returned by `LocalSyncAdapter.applyRemoteChanges`. */
+export interface SyncApplyResult {
+  upserts?: SyncApplyItemOutcome[]
+  deletes?: SyncApplyItemOutcome[]
+}
+
 /** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
 export interface SyncRestoreContext {
   domains?: readonly ConfigSyncDomain[]
@@ -88,7 +105,7 @@ export interface LocalSyncAdapter {
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
-  applyRemoteChanges(batch: SyncApplyBatch): Promise<void>
+  applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** 回滚时将快照中的完整导出状态写回本机。 */
   restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
 }
@@ -134,6 +151,12 @@ interface PersistedItemState {
   remoteItemId?: string
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
+  /**
+   * Set when a remote item could not be applied locally yet (`'deferred'` e.g. unmapped project,
+   * `'failed'` for transient write failure). Never tombstoned as a local deletion; retried on
+   * subsequent syncs until applied.
+   */
+  pendingApply?: 'deferred' | 'failed'
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   record: CollectionItemRecord
@@ -513,6 +536,7 @@ export class ConfigSyncManager {
       if (
         !entry.record.deleted &&
         !entry.gated &&
+        !entry.pendingApply &&
         this.isItemEnabled(entry.record.domain, entry.record.itemId, entry.record.value)
       ) {
         objectCount += 1
@@ -580,7 +604,7 @@ export class ConfigSyncManager {
         state: snapshotBefore,
         now: this.now(),
       })
-      await this.options.adapter.applyRemoteChanges(batch)
+      const applyResult = await this.options.adapter.applyRemoteChanges(batch)
 
       for (const staged of stagedList) {
         const key = itemKey(staged.domain, staged.itemId)
@@ -597,6 +621,7 @@ export class ConfigSyncManager {
         }
         delete this.state.stagedExecutables[staged.approvalId]
       }
+      this.recordApplyOutcomes(batch.upserts, applyResult)
       await this.saveState()
     }
 
@@ -691,7 +716,8 @@ export class ConfigSyncManager {
           }),
         }
       }
-      await this.options.adapter.applyRemoteChanges(batch)
+      const applyResult = await this.options.adapter.applyRemoteChanges(batch)
+      this.recordApplyOutcomes(batch.upserts, applyResult)
     }
 
     conflict.resolved = true
@@ -758,7 +784,7 @@ export class ConfigSyncManager {
       item.revision = 0
       item.remoteItemId = undefined
       item.record.baseChecksum = null
-      if (!item.record.deleted && !item.gated) item.pendingUpload = true
+      if (!item.record.deleted && !item.gated && !item.pendingApply) item.pendingUpload = true
       else delete item.pendingUpload
     }
   }
@@ -1110,6 +1136,7 @@ export class ConfigSyncManager {
           const contentChanged =
             !existingState ||
             existingState.gated === true ||
+            existingState.pendingApply !== undefined ||
             existingState.record.deleted ||
             existingState.record.checksum !== mergeRes.record.checksum
 
@@ -1170,6 +1197,9 @@ export class ConfigSyncManager {
             etag: fetched.etag,
             revision: fetched.revision,
             remoteItemId: meta.itemId,
+            ...(existingState?.pendingApply && !needsPush
+              ? { pendingApply: existingState.pendingApply }
+              : {}),
             ...(needsPush ? { pendingUpload: true } : {}),
             record: mergeRes.record,
           }
@@ -1187,14 +1217,42 @@ export class ConfigSyncManager {
         this.state.cursor = Math.max(this.state.cursor, listRes.nextCursor)
       }
 
-      // 4. 若有远端变更需应用到本机：先留本地增量备份快照再落盘
+      // 4. Snapshot before applying pulled remote changes and retry any previously deferred/failed items.
       let backupCreated: SyncBackupSnapshot | null = null
-      const changeCount =
+      const pendingRetryUpserts: SyncApplyBatch['upserts'] = []
+      const batchUpsertKeys = new Set(applyBatch.upserts.map((u) => itemKey(u.domain, u.itemId)))
+      const batchDeleteKeys = new Set(applyBatch.deletes.map((d) => itemKey(d.domain, d.itemId)))
+      for (const [key, entry] of Object.entries(this.state.items)) {
+        if (!entry.pendingApply) continue
+        if (entry.record.deleted || entry.gated || entry.record.value === null) {
+          delete entry.pendingApply
+          continue
+        }
+        const domain = entry.record.domain
+        if (domain === 'settings') {
+          delete entry.pendingApply
+          continue
+        }
+        if (batchUpsertKeys.has(key) || batchDeleteKeys.has(key)) continue
+        if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
+        if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
+        if (this.hasUnresolvedConflict(domain, entry.record.itemId)) continue
+        pendingRetryUpserts.push({
+          domain,
+          itemId: entry.record.itemId,
+          value: structuredClone(entry.record.value),
+        })
+      }
+
+      const pulledChangeCount =
         Object.keys(applyBatch.settings).length +
         applyBatch.upserts.length +
         applyBatch.deletes.length
 
-      if (changeCount > 0) {
+      if (pulledChangeCount > 0) {
+        for (const retryUpsert of pendingRetryUpserts) {
+          applyBatch.upserts.push(retryUpsert)
+        }
         const affectedDomains: ConfigSyncDomain[] = []
         if (Object.keys(applyBatch.settings).length > 0) affectedDomains.push('settings')
         for (const u of applyBatch.upserts) affectedDomains.push(u.domain)
@@ -1204,11 +1262,35 @@ export class ConfigSyncManager {
           reason: 'pre-sync-apply',
           domains: affectedDomains,
           optionalDomains: { ...this.optionalDomains },
-          itemCount: changeCount,
+          itemCount:
+            Object.keys(applyBatch.settings).length +
+            applyBatch.upserts.length +
+            applyBatch.deletes.length,
           state: exportedLocal,
           now,
         })
-        await this.options.adapter.applyRemoteChanges(applyBatch)
+        const applyResult = await this.options.adapter.applyRemoteChanges(applyBatch)
+        this.recordApplyOutcomes(applyBatch.upserts, applyResult)
+      } else if (pendingRetryUpserts.length > 0) {
+        const applyResult = await this.options.adapter.applyRemoteChanges({
+          settings: {},
+          upserts: pendingRetryUpserts,
+          deletes: [],
+        })
+        const appliedKeys = this.recordApplyOutcomes(pendingRetryUpserts, applyResult)
+        if (appliedKeys.size > 0) {
+          const appliedDomains = pendingRetryUpserts
+            .filter((u) => appliedKeys.has(itemKey(u.domain, u.itemId)))
+            .map((u) => u.domain)
+          backupCreated = await this.backupStore.createBackup({
+            reason: 'pre-sync-apply',
+            domains: appliedDomains,
+            optionalDomains: { ...this.optionalDomains },
+            itemCount: appliedKeys.size,
+            state: exportedLocal,
+            now,
+          })
+        }
       }
 
       // 首次接入设备在拉取并应用云端基线后，再对本机独有（云端尚不存在）的设置与集合项建基线并待推送
@@ -1590,6 +1672,13 @@ export class ConfigSyncManager {
           continue
         }
 
+        if (existing.pendingApply) {
+          if (!existing.record.deleted && existing.record.checksum === checksum) {
+            delete existing.pendingApply
+          }
+          continue
+        }
+
         if (existing.record.deleted || existing.record.checksum !== checksum) {
           this.state.lamport += 1
           existing.record = createActiveRecord({
@@ -1606,6 +1695,7 @@ export class ConfigSyncManager {
         } else {
           const hasUnconfirmedLocal =
             !existing.gated &&
+            !existing.pendingApply &&
             existing.record.baseChecksum !== existing.record.checksum &&
             !this.hasUnresolvedConflict(domain, itemId)
           if (existing.etag === null || existing.pendingUpload === true || hasUnconfirmedLocal) {
@@ -1623,7 +1713,11 @@ export class ConfigSyncManager {
         if (domain === 'themes' && failedThemeIds.has(entry.record.itemId)) continue
         if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
         if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
-        if (entry.gated || this.state.stagedExecutables[`${domain}:${entry.record.itemId}`]) {
+        if (
+          entry.gated ||
+          entry.pendingApply ||
+          this.state.stagedExecutables[`${domain}:${entry.record.itemId}`]
+        ) {
           continue
         }
         if (!entry.record.deleted) {
@@ -1928,11 +2022,15 @@ export class ConfigSyncManager {
         }
         if (merged.winner === 'remote') {
           delete entry.pendingUpload
-          await this.options.adapter.applyRemoteChanges({
+          const remoteUpserts: SyncApplyBatch['upserts'] = [
+            { domain, itemId, value: structuredClone(remoteRecord.value) },
+          ]
+          const applyResult = await this.options.adapter.applyRemoteChanges({
             settings: {},
-            upserts: [{ domain, itemId, value: structuredClone(remoteRecord.value) }],
+            upserts: remoteUpserts,
             deletes: [],
           })
+          this.recordApplyOutcomes(remoteUpserts, applyResult)
           return { status: 'skipped' }
         }
         entry.pendingUpload = true
@@ -1941,5 +2039,36 @@ export class ConfigSyncManager {
       return { status: 'skipped' }
     }
     return { status: 'skipped' }
+  }
+
+  /**
+   * Updates `pendingApply` on tracked items based on adapter apply outcomes and returns
+   * the set of item keys that were confirmed applied.
+   */
+  private recordApplyOutcomes(
+    upserts: SyncApplyBatch['upserts'],
+    result: SyncApplyResult | void,
+  ): Set<string> {
+    const outcomeByKey = new Map<string, SyncApplyItemOutcome>()
+    for (const outcome of result?.upserts ?? []) {
+      outcomeByKey.set(itemKey(outcome.domain, outcome.itemId), outcome)
+    }
+    const appliedKeys = new Set<string>()
+    for (const upsert of upserts) {
+      const key = itemKey(upsert.domain, upsert.itemId)
+      const entry = this.state.items[key]
+      const outcome = outcomeByKey.get(key)
+      if (outcome && (outcome.status === 'deferred' || outcome.status === 'failed')) {
+        if (entry && !entry.record.deleted && !entry.gated) {
+          entry.pendingApply = outcome.status
+        }
+      } else {
+        appliedKeys.add(key)
+        if (entry?.pendingApply) {
+          delete entry.pendingApply
+        }
+      }
+    }
+    return appliedKeys
   }
 }

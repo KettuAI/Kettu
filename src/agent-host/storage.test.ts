@@ -312,6 +312,113 @@ describe('JsonFile', () => {
     }
   })
 
+  it('discards a failed older write when a newer snapshot succeeds so stale retry never rolls back disk (#5950)', async () => {
+    const file = path.join(dir, 'first-failed-second-ok.json')
+    let unblockFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      unblockFirst = resolve
+    })
+    let markFirstStarted!: () => void
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve
+    })
+
+    let attempts = 0
+    const attemptedValues: number[] = []
+    const store = new JsonFile<Doc>({
+      file,
+      version: 1,
+      migrations: {},
+      parse: (data) => ({ version: 1, value: Number(data.value) }),
+      empty: () => ({ version: 1, value: 0 }),
+      log,
+      debounceMs: 60_000,
+      retryMs: 20,
+      writeFile: async (target, contents) => {
+        attempts += 1
+        attemptedValues.push((JSON.parse(contents) as Doc).value)
+        if (attempts === 1) {
+          markFirstStarted()
+          await firstGate
+          throw Object.assign(new Error('transient EBUSY'), { code: 'EBUSY' })
+        }
+        await writeFileAtomic(target, contents)
+      },
+    })
+
+    store.save({ version: 1, value: 1 })
+    const first = store.flushWritten()
+    await firstStarted
+
+    store.save({ version: 1, value: 2 })
+    const second = store.flushWritten()
+
+    unblockFirst()
+    expect(await first).toBe(false)
+    expect(await second).toBe(true)
+    expect((JSON.parse(await readFile(file, 'utf8')) as Doc).value).toBe(2)
+
+    // Subsequent flush and retry timer window must not overwrite snapshot 2 with stale snapshot 1.
+    expect(await store.flushWritten()).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(attemptedValues).toEqual([1, 2])
+    expect((JSON.parse(await readFile(file, 'utf8')) as Doc).value).toBe(2)
+  })
+
+  it('retries only the latest snapshot when two consecutive queued writes fail (#5950)', async () => {
+    const file = path.join(dir, 'both-failed.json')
+    let unblockFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      unblockFirst = resolve
+    })
+    let markFirstStarted!: () => void
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve
+    })
+
+    let attempts = 0
+    const attemptedValues: number[] = []
+    const store = new JsonFile<Doc>({
+      file,
+      version: 1,
+      migrations: {},
+      parse: (data) => ({ version: 1, value: Number(data.value) }),
+      empty: () => ({ version: 1, value: 0 }),
+      log,
+      debounceMs: 60_000,
+      retryMs: 60_000,
+      writeFile: async (target, contents) => {
+        attempts += 1
+        attemptedValues.push((JSON.parse(contents) as Doc).value)
+        if (attempts === 1) {
+          markFirstStarted()
+          await firstGate
+          throw Object.assign(new Error('first transient failure'), { code: 'EBUSY' })
+        }
+        if (attempts === 2) {
+          throw Object.assign(new Error('second transient failure'), { code: 'EBUSY' })
+        }
+        await writeFileAtomic(target, contents)
+      },
+    })
+
+    store.save({ version: 1, value: 1 })
+    const first = store.flushWritten()
+    await firstStarted
+
+    store.save({ version: 1, value: 2 })
+    const second = store.flushWritten()
+
+    unblockFirst()
+    expect(await first).toBe(false)
+    expect(await second).toBe(false)
+
+    // Recovery flush must write the newer snapshot 2 rather than obsolete snapshot 1.
+    expect(await store.flushWritten()).toBe(true)
+    expect(attemptedValues).toEqual([1, 2, 2])
+    expect((JSON.parse(await readFile(file, 'utf8')) as Doc).value).toBe(2)
+  })
+
   it('supports serializeRaw to bypass JSON.stringify while preserving trailing newline and atomic writes', async () => {
     const file = path.join(dir, 'raw.json')
     const serializeSpy = vi.fn((doc: Doc) => doc)

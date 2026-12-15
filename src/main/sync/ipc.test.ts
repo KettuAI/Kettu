@@ -3,7 +3,7 @@
 // 本地快照回滚、重置加密库、Free/SignedOut 降级、非法 IPC 参数拦截与远程主机只读安全边界。
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,7 @@ import { readOnlyHostKeys } from '@shared/remote/host-admin'
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
 import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
-import type { LocalSyncAdapter, SyncApplyBatch } from './manager'
+import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import {
   applyPortableSettings,
   type ExportedSyncItems,
@@ -1236,6 +1236,217 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     } finally {
       serviceA.stop()
       serviceB.stop()
+    }
+  })
+
+  it('isolates sync cursor per own-relay endpoint URL when keeping the same relay ID (#5959)', async () => {
+    const dirOne = await makeTempDir()
+    const dirTwo = await makeTempDir()
+    const dirFollower = await makeTempDir()
+    const keyStore = new InMemorySyncKeyStore()
+    const proStatus = makeProAccount()
+    if (proStatus.state !== 'signed-in') throw new Error('expected signed-in account')
+    const accountId = proStatus.account.id
+    await keyStore.saveKey(accountId, new Uint8Array(32).fill(23))
+
+    const backendOne = new FakeCloudVaultBackend()
+    const backendTwo = new FakeCloudVaultBackend()
+    const sourceOne = new MemoryLocalAdapter()
+    const sourceTwo = new MemoryLocalAdapter()
+    const local = new MemoryLocalAdapter()
+    sourceOne.commandsRoles.clear()
+    sourceTwo.commandsRoles.clear()
+    local.commandsRoles.clear()
+
+    sourceOne.commandsRoles.set('sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'Endpoint one value',
+    })
+    sourceTwo.commandsRoles.set('sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'Endpoint two value',
+    })
+
+    const pubOne = new ConfigSyncManager({
+      accountId,
+      deviceId: 'pub-one',
+      dataDir: dirOne,
+      keyStore,
+      backend: backendOne,
+      adapter: sourceOne,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+    })
+    const pubTwo = new ConfigSyncManager({
+      accountId,
+      deviceId: 'pub-two',
+      dataDir: dirTwo,
+      keyStore,
+      backend: backendTwo,
+      adapter: sourceTwo,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+    })
+    expect((await pubOne.sync()).pushed).toBe(1)
+    expect((await pubTwo.sync()).pushed).toBe(1)
+
+    let activeBackend: SyncStorageBackend = backendOne
+    let relayUrl = 'https://relay-one.invalid'
+    const backendOneListCalls: Array<number | undefined> = []
+    const backendTwoListCalls: Array<number | undefined> = []
+
+    const origListOne = backendOne.list.bind(backendOne)
+    backendOne.list = async (params) => {
+      backendOneListCalls.push(params?.since)
+      return origListOne(params)
+    }
+    const origListTwo = backendTwo.list.bind(backendTwo)
+    backendTwo.list = async (params) => {
+      backendTwoListCalls.push(params?.since)
+      return origListTwo(params)
+    }
+
+    const svc = new ConfigSyncService({
+      userDataPath: dirFollower,
+      getDeviceId: () => 'follower',
+      getDeviceName: () => 'Follower',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => null,
+      keyStore,
+      adapter: local,
+      createBackend: () => activeBackend,
+      listOwnRelaySyncConfigs: () => [
+        {
+          id: 'fixture',
+          url: relayUrl,
+          pin: null,
+          supportsSync: true,
+          getAccessKey: async () => null,
+        },
+      ],
+    })
+
+    try {
+      await svc.start()
+      await svc.setBackend('own-relay:fixture')
+      await svc.setEnabled(true)
+      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint one value')
+      expect(backendOneListCalls).toEqual([0])
+
+      // Normalization-equivalent URL change keeps the same cursor instead of re-fetching from 0.
+      relayUrl = 'HTTPS://RELAY-ONE.invalid:443/'
+      await svc.getState()
+      await svc.syncNow()
+      expect(backendOneListCalls.at(-1)).toBeGreaterThan(0)
+
+      // Changing to a different endpoint URL under the same relay ID starts from cursor 0.
+      activeBackend = backendTwo
+      relayUrl = 'https://relay-two.invalid'
+      await svc.getState()
+      await svc.syncNow()
+      expect(backendTwoListCalls[0]).toBe(0)
+      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint two value')
+
+      // Switching back to the first endpoint preserves its own cursor without resetting to 0.
+      activeBackend = backendOne
+      relayUrl = 'https://relay-one.invalid'
+      await svc.getState()
+      await svc.syncNow()
+      expect(backendOneListCalls.at(-1)).toBeGreaterThan(0)
+    } finally {
+      svc.stop()
+    }
+  })
+
+  it('migrates legacy ID-only own-relay sync state once when URL is unchanged and isolates future URL edits (#5959)', async () => {
+    const dirFollower = await makeTempDir()
+    const keyStore = new InMemorySyncKeyStore()
+    const proStatus = makeProAccount()
+    if (proStatus.state !== 'signed-in') throw new Error('expected signed-in account')
+    const accountId = proStatus.account.id
+    await keyStore.saveKey(accountId, new Uint8Array(32).fill(29))
+
+    const backendOne = new FakeCloudVaultBackend()
+    const backendTwo = new FakeCloudVaultBackend()
+    const local = new MemoryLocalAdapter()
+
+    // Seed legacy ID-only backendDir (`backends/<sha256('own-relay:fixture')>`) with cursor=7.
+    const legacyHash = createHash('sha256').update('own-relay:fixture').digest('hex').slice(0, 16)
+    const legacyDir = join(dirFollower, 'sync', accountId, 'backends', legacyHash)
+    await mkdir(legacyDir, { recursive: true })
+    await writeFile(
+      join(legacyDir, 'state.json'),
+      JSON.stringify({
+        version: 1,
+        vaultGeneration: 1,
+        cursor: 7,
+        lamport: 7,
+        lastSyncAt: 1_700_000_000_000,
+        usedBytes: 0,
+        quotaBytes: null,
+        settingsGroups: {},
+        items: {},
+        conflicts: [],
+        stagedExecutables: {},
+      }),
+    )
+
+    let activeBackend: SyncStorageBackend = backendOne
+    let relayUrl = 'https://relay-legacy.invalid'
+    const callsOne: Array<number | undefined> = []
+    const callsTwo: Array<number | undefined> = []
+    const origOne = backendOne.list.bind(backendOne)
+    backendOne.list = async (params) => {
+      callsOne.push(params?.since)
+      return origOne(params)
+    }
+    const origTwo = backendTwo.list.bind(backendTwo)
+    backendTwo.list = async (params) => {
+      callsTwo.push(params?.since)
+      return origTwo(params)
+    }
+
+    const svc = new ConfigSyncService({
+      userDataPath: dirFollower,
+      getDeviceId: () => 'migrated-follower',
+      getDeviceName: () => 'Migrated',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => null,
+      keyStore,
+      adapter: local,
+      createBackend: () => activeBackend,
+      listOwnRelaySyncConfigs: () => [
+        {
+          id: 'fixture',
+          url: relayUrl,
+          pin: null,
+          supportsSync: true,
+          getAccessKey: async () => null,
+        },
+      ],
+    })
+
+    try {
+      await svc.start()
+      await svc.setBackend('own-relay:fixture')
+      await svc.setEnabled(true)
+      // Unchanged URL preserves legacy cursor=7.
+      expect(callsOne[0]).toBe(7)
+
+      // Subsequent URL edit does not re-migrate legacy state; starts fresh at cursor=0.
+      activeBackend = backendTwo
+      relayUrl = 'https://relay-next.invalid'
+      await svc.getState()
+      await svc.syncNow()
+      expect(callsTwo[0]).toBe(0)
+    } finally {
+      svc.stop()
     }
   })
 })

@@ -12,6 +12,8 @@ import {
   normalizePortableRepoId,
   portableProjectKeyForLabel,
   type HostSyncAppliedCustomSkill,
+  type HostSyncApplyItemOutcome,
+  type HostSyncApplyOutcomes,
   type HostSyncApplyRequest,
   type HostSyncApplyResult,
   type HostSyncMemoryEntry,
@@ -369,20 +371,27 @@ export class AgentHostSyncBridge {
   async applyChanges(request: HostSyncApplyRequest): Promise<HostSyncApplyResult> {
     const appliedCustomSkills: HostSyncAppliedCustomSkill[] = []
     const warnings: string[] = []
+    const outcomes: HostSyncApplyOutcomes = {}
     let customSkillsTouched = false
     let pluginsTouched = false
 
     // 1. 自建纯文本 Skill 落盘与清理
-    for (const skill of request.customSkillUpserts ?? []) {
-      try {
-        const applied = await this.deps.marketSkills.syncUpsertCustomSkill(skill)
-        appliedCustomSkills.push(applied)
-        customSkillsTouched = true
-      } catch (error) {
-        const msg = `Failed to apply custom skill "${skill.id}": ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', msg)
+    if (request.customSkillUpserts && request.customSkillUpserts.length > 0) {
+      const skillOutcomes: HostSyncApplyItemOutcome[] = []
+      for (const skill of request.customSkillUpserts) {
+        try {
+          const applied = await this.deps.marketSkills.syncUpsertCustomSkill(skill)
+          appliedCustomSkills.push(applied)
+          customSkillsTouched = true
+          skillOutcomes.push({ status: 'applied' })
+        } catch (error) {
+          const msg = `Failed to apply custom skill "${skill.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+          skillOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+        }
       }
+      outcomes.customSkillUpserts = skillOutcomes
     }
 
     for (const rawId of request.customSkillDeletes ?? []) {
@@ -408,16 +417,26 @@ export class AgentHostSyncBridge {
     }
 
     // 2. 插件更新、安装与卸载
-    for (const plugin of request.pluginUpserts ?? []) {
-      try {
-        const res = await this.deps.plugins.syncUpsert(plugin)
-        if (res.warning) warnings.push(res.warning)
-        if (res.status !== 'skipped') pluginsTouched = true
-      } catch (error) {
-        const msg = `Failed to apply synced plugin "${plugin.id}": ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', msg)
+    if (request.pluginUpserts && request.pluginUpserts.length > 0) {
+      const pluginOutcomes: HostSyncApplyItemOutcome[] = []
+      for (const plugin of request.pluginUpserts) {
+        try {
+          const res = await this.deps.plugins.syncUpsert(plugin)
+          if (res.warning) warnings.push(res.warning)
+          if (res.status !== 'skipped') {
+            pluginsTouched = true
+            pluginOutcomes.push({ status: 'applied' })
+          } else {
+            pluginOutcomes.push({ status: 'failed', reason: res.warning ?? 'skipped' })
+          }
+        } catch (error) {
+          const msg = `Failed to apply synced plugin "${plugin.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+          pluginOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+        }
       }
+      outcomes.pluginUpserts = pluginOutcomes
     }
 
     for (const stableId of request.pluginDeletes ?? []) {
@@ -441,15 +460,25 @@ export class AgentHostSyncBridge {
     }
 
     // 3. Bot 人设模板更新、新建与删除
-    for (const persona of request.botUpserts ?? []) {
-      try {
-        const res = await this.deps.bots.syncUpsertPersona(persona)
-        if (res.warning) warnings.push(res.warning)
-      } catch (error) {
-        const msg = `Failed to apply synced Bot persona "${persona.id}": ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', msg)
+    if (request.botUpserts && request.botUpserts.length > 0) {
+      const botOutcomes: HostSyncApplyItemOutcome[] = []
+      for (const persona of request.botUpserts) {
+        try {
+          const res = await this.deps.bots.syncUpsertPersona(persona)
+          if (res.warning) warnings.push(res.warning)
+          if (res.status === 'skipped') {
+            botOutcomes.push({ status: 'failed', reason: res.warning ?? 'skipped' })
+          } else {
+            botOutcomes.push({ status: 'applied' })
+          }
+        } catch (error) {
+          const msg = `Failed to apply synced Bot persona "${persona.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+          botOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+        }
       }
+      outcomes.botUpserts = botOutcomes
     }
 
     for (const botId of request.botDeletes ?? []) {
@@ -473,15 +502,25 @@ export class AgentHostSyncBridge {
     const resolveProjectByName = (projectName: string): string | null =>
       this.matchLocalProjectByName(projectName, projectIdentities)
 
-    for (const routine of request.routineUpserts ?? []) {
-      try {
-        const res = await this.deps.routines.syncUpsertTemplate(routine, { resolveProjectByName })
-        if (res.warning) warnings.push(res.warning)
-      } catch (error) {
-        const msg = `Failed to apply synced routine "${routine.id}": ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', msg)
+    if (request.routineUpserts && request.routineUpserts.length > 0) {
+      const routineOutcomes: HostSyncApplyItemOutcome[] = []
+      for (const routine of request.routineUpserts) {
+        try {
+          const res = await this.deps.routines.syncUpsertTemplate(routine, { resolveProjectByName })
+          if (res.warning) warnings.push(res.warning)
+          if (res.status === 'skipped') {
+            routineOutcomes.push({ status: 'failed', reason: res.warning ?? 'skipped' })
+          } else {
+            routineOutcomes.push({ status: 'applied' })
+          }
+        } catch (error) {
+          const msg = `Failed to apply synced routine "${routine.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+          routineOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+        }
       }
+      outcomes.routineUpserts = routineOutcomes
     }
 
     for (const routineId of request.routineDeletes ?? []) {
@@ -495,15 +534,25 @@ export class AgentHostSyncBridge {
     }
 
     // 5. 模型服务商无 Key 结构更新、新建与删除
-    for (const provider of request.providerUpserts ?? []) {
-      try {
-        const res = await this.deps.providers.syncUpsertStructure(provider)
-        if (res.warning) warnings.push(res.warning)
-      } catch (error) {
-        const msg = `Failed to apply synced model provider "${provider.id}": ${errorMessage(error)}`
-        warnings.push(msg)
-        this.deps.log?.('warn', msg)
+    if (request.providerUpserts && request.providerUpserts.length > 0) {
+      const providerOutcomes: HostSyncApplyItemOutcome[] = []
+      for (const provider of request.providerUpserts) {
+        try {
+          const res = await this.deps.providers.syncUpsertStructure(provider)
+          if (res.warning) warnings.push(res.warning)
+          if (res.status === 'skipped') {
+            providerOutcomes.push({ status: 'failed', reason: res.warning ?? 'skipped' })
+          } else {
+            providerOutcomes.push({ status: 'applied' })
+          }
+        } catch (error) {
+          const msg = `Failed to apply synced model provider "${provider.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+          providerOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+        }
       }
+      outcomes.providerUpserts = providerOutcomes
     }
 
     for (const providerId of request.providerDeletes ?? []) {
@@ -517,25 +566,43 @@ export class AgentHostSyncBridge {
     }
 
     // 6. 记忆条目（Global / Project / Bot）同步写入与删除
-    if (this.deps.memory) {
-      for (const entry of request.memoryUpserts ?? []) {
-        try {
-          const scope = this.resolveMemoryScope(entry, projectIdentities)
-          if (!scope) continue
-          await this.deps.memory.syncUpsert(scope, {
-            id: entry.id,
-            title: entry.title,
-            description: entry.description,
-            body: entry.body,
-            source: entry.source,
-            updatedAt: entry.updatedAt,
-          })
-        } catch (error) {
-          const msg = `Failed to apply synced memory "${entry.id}": ${errorMessage(error)}`
-          warnings.push(msg)
-          this.deps.log?.('warn', msg)
+    if (request.memoryUpserts && request.memoryUpserts.length > 0) {
+      const memoryOutcomes: HostSyncApplyItemOutcome[] = []
+      if (!this.deps.memory) {
+        for (let i = 0; i < request.memoryUpserts.length; i++) {
+          memoryOutcomes.push({ status: 'failed', reason: 'memory_unavailable' })
+        }
+      } else {
+        for (const entry of request.memoryUpserts) {
+          try {
+            const scope = this.resolveMemoryScope(entry, projectIdentities)
+            if (!scope) {
+              memoryOutcomes.push({
+                status: 'deferred',
+                reason: entry.layer === 'project' ? 'unmapped_project' : 'unmapped_scope',
+              })
+              continue
+            }
+            await this.deps.memory.syncUpsert(scope, {
+              id: entry.id,
+              title: entry.title,
+              description: entry.description,
+              body: entry.body,
+              source: entry.source,
+              updatedAt: entry.updatedAt,
+            })
+            memoryOutcomes.push({ status: 'applied' })
+          } catch (error) {
+            const msg = `Failed to apply synced memory "${entry.id}": ${errorMessage(error)}`
+            warnings.push(msg)
+            this.deps.log?.('warn', msg)
+            memoryOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+          }
         }
       }
+      outcomes.memoryUpserts = memoryOutcomes
+    }
+    if (this.deps.memory) {
       for (const del of request.memoryDeletes ?? []) {
         try {
           const scope = this.resolveMemoryScope(del, projectIdentities)
@@ -550,32 +617,45 @@ export class AgentHostSyncBridge {
     }
 
     // 7. 跨机项目元数据（名称/图标/脚本/置顶）应用到本机同名项目
-    if (this.deps.applyProjectMeta) {
-      for (const meta of request.projectMetaUpserts ?? []) {
-        const matchedPath = this.matchLocalProject(
-          {
-            folderName: meta.folderName,
-            projectName: meta.name,
-            projectKey: meta.key,
-            repoId: meta.repoId,
-          },
-          projectIdentities,
-        )
-        if (!matchedPath) continue
-        try {
-          await this.deps.applyProjectMeta(matchedPath, {
-            name: meta.name,
-            ...(meta.icon !== undefined ? { icon: meta.icon } : {}),
-            ...(meta.scripts !== undefined ? { scripts: meta.scripts } : {}),
-            ...(meta.pinnedAt !== undefined ? { pinnedAt: meta.pinnedAt } : {}),
-            ...(meta.groupName !== undefined ? { groupName: meta.groupName } : {}),
-          })
-        } catch (error) {
-          const msg = `Failed to apply synced project metadata "${meta.key}": ${errorMessage(error)}`
-          warnings.push(msg)
-          this.deps.log?.('warn', msg)
+    if (request.projectMetaUpserts && request.projectMetaUpserts.length > 0) {
+      const projectMetaOutcomes: HostSyncApplyItemOutcome[] = []
+      if (!this.deps.applyProjectMeta) {
+        for (let i = 0; i < request.projectMetaUpserts.length; i++) {
+          projectMetaOutcomes.push({ status: 'deferred', reason: 'project_meta_unavailable' })
+        }
+      } else {
+        for (const meta of request.projectMetaUpserts) {
+          const matchedPath = this.matchLocalProject(
+            {
+              folderName: meta.folderName,
+              projectName: meta.name,
+              projectKey: meta.key,
+              repoId: meta.repoId,
+            },
+            projectIdentities,
+          )
+          if (!matchedPath) {
+            projectMetaOutcomes.push({ status: 'deferred', reason: 'unmapped_project' })
+            continue
+          }
+          try {
+            await this.deps.applyProjectMeta(matchedPath, {
+              name: meta.name,
+              ...(meta.icon !== undefined ? { icon: meta.icon } : {}),
+              ...(meta.scripts !== undefined ? { scripts: meta.scripts } : {}),
+              ...(meta.pinnedAt !== undefined ? { pinnedAt: meta.pinnedAt } : {}),
+              ...(meta.groupName !== undefined ? { groupName: meta.groupName } : {}),
+            })
+            projectMetaOutcomes.push({ status: 'applied' })
+          } catch (error) {
+            const msg = `Failed to apply synced project metadata "${meta.key}": ${errorMessage(error)}`
+            warnings.push(msg)
+            this.deps.log?.('warn', msg)
+            projectMetaOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+          }
         }
       }
+      outcomes.projectMetaUpserts = projectMetaOutcomes
     }
 
     // 8. 同步写入或删除用户工作流后清理元数据并广播刷新 WorkflowLibrary
@@ -593,7 +673,7 @@ export class AgentHostSyncBridge {
       }
     }
 
-    return { appliedCustomSkills, warnings }
+    return { appliedCustomSkills, warnings, outcomes }
   }
 
   private async resolveRepoId(projectPath: string): Promise<string | null> {

@@ -41,7 +41,13 @@ import type { SettingsStore } from '../settings'
 import type { SshSecretsStore } from '../ssh-secrets'
 import type { SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
-import type { LocalSyncAdapter, SyncApplyBatch, SyncRestoreContext } from './manager'
+import type {
+  LocalSyncAdapter,
+  SyncApplyBatch,
+  SyncApplyItemOutcome,
+  SyncApplyResult,
+  SyncRestoreContext,
+} from './manager'
 import {
   applyPortableSettings,
   exportPortableWorkspace,
@@ -538,7 +544,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  async applyRemoteChanges(batch: SyncApplyBatch): Promise<void> {
+  async applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult> {
+    const upsertOutcomes: SyncApplyItemOutcome[] = []
     const current = this.deps.settings.get()
     const settingsPatch: Record<string, unknown> = buildPortableSettingsPatch(
       current as unknown as Record<string, unknown>,
@@ -550,8 +557,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let nextDisabledBuiltinSkills: string[] | null = null
     let nextKettuMcp: SettingsPatch['mcp'] | null = null
     let workflowsTouched = false
-    const themeUpserts: Exclude<PortableThemeItem, { kind: 'tweak' }>[] = []
-    const themeTweakUpserts: Extract<PortableThemeItem, { kind: 'tweak' }>[] = []
+    const themeUpserts: Array<{
+      itemId: string
+      item: Exclude<PortableThemeItem, { kind: 'tweak' }>
+    }> = []
+    const themeTweakUpserts: Array<{
+      itemId: string
+      item: Extract<PortableThemeItem, { kind: 'tweak' }>
+    }> = []
     const themeDeletes: string[] = []
     const themeTweakDeletes: string[] = []
     const workflowDeletes: string[] = []
@@ -569,16 +582,22 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       : new Set<string>()
 
     const customSkillUpserts: HostSyncCustomSkillItem[] = []
+    const customSkillUpsertIds: string[] = []
     const customSkillDeletes: string[] = []
     const pluginUpserts: HostSyncPluginItem[] = []
+    const pluginUpsertIds: string[] = []
     const pluginDeletes: string[] = []
     const botPersonaUpserts: HostSyncBotPersonaItem[] = []
+    const botPersonaUpsertIds: string[] = []
     const botPersonaDeletes: string[] = []
     const routineUpserts: HostSyncRoutineItem[] = []
+    const routineUpsertIds: string[] = []
     const routineDeletes: string[] = []
     const modelProviderUpserts: HostSyncModelProviderItem[] = []
+    const modelProviderUpsertIds: string[] = []
     const modelProviderDeletes: string[] = []
     const memoryUpserts: HostSyncMemoryEntry[] = []
+    const memoryUpsertIds: string[] = []
     const memoryDeletes: Array<{
       layer: 'global' | 'project' | 'bot'
       id: string
@@ -586,6 +605,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       botId?: string | null
     }> = []
     const projectMetaUpserts: HostSyncProjectMetaItem[] = []
+    const projectMetaUpsertIds: string[] = []
     const sshBookmarkDeletes: string[] = []
     const marketSecretsPatch: {
       providerKeys: Record<string, string | null>
@@ -631,9 +651,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       if (upsert.domain === 'themes') {
         const themeItem = upsert.value as PortableThemeItem
         if (themeItem && themeItem.kind === 'tweak' && THEME_ID.test(themeItem.themeId)) {
-          themeTweakUpserts.push(themeItem)
+          themeTweakUpserts.push({ itemId: upsert.itemId, item: themeItem })
         } else if (themeItem && themeItem.kind !== 'tweak' && THEME_ID.test(themeItem.id)) {
-          themeUpserts.push(themeItem)
+          themeUpserts.push({ itemId: upsert.itemId, item: themeItem })
+        } else {
+          upsertOutcomes.push({
+            domain: 'themes',
+            itemId: upsert.itemId,
+            status: 'failed',
+            reason: 'invalid_payload',
+          })
         }
         continue
       }
@@ -657,6 +684,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           this.deps.log?.warn(
             `Skipped synced workflow "${stem}" because it is owned by an installed plugin`,
           )
+          upsertOutcomes.push({
+            domain: 'workflows',
+            itemId: upsert.itemId,
+            status: 'deferred',
+            reason: 'owned_by_plugin',
+          })
           continue
         }
         await mkdir(this.workflowsDir, { recursive: true })
@@ -740,6 +773,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               content: file.content,
             })),
           })
+          customSkillUpsertIds.push(upsert.itemId)
         }
         continue
       }
@@ -748,6 +782,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const pluginItem = upsert.value as PortablePluginItem
         if (pluginItem && pluginItem.source) {
           pluginUpserts.push(toHostPluginItem(pluginItem))
+          pluginUpsertIds.push(upsert.itemId)
+        } else {
+          upsertOutcomes.push({
+            domain: 'plugins',
+            itemId: upsert.itemId,
+            status: 'failed',
+            reason: 'invalid_payload',
+          })
         }
         continue
       }
@@ -756,28 +798,51 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const opt = upsert.value as PortableOptionalItem
         if (opt.kind === 'ssh_bookmark') {
           if (this.deps.sshVault) {
-            await this.deps.sshVault.upsertServer(
-              {
-                id: opt.id,
-                alias: opt.alias,
-                host: opt.host,
-                port: opt.port,
-                username: opt.username,
-                groups: opt.groups,
-                tier: opt.tier,
-                note: opt.note,
-                ...(opt.jumpServerId ? { jumpServerId: opt.jumpServerId } : {}),
-              },
-              { preserveId: true, ...(opt.hostKey ? { hostKey: opt.hostKey } : {}) },
-            )
+            try {
+              await this.deps.sshVault.upsertServer(
+                {
+                  id: opt.id,
+                  alias: opt.alias,
+                  host: opt.host,
+                  port: opt.port,
+                  username: opt.username,
+                  groups: opt.groups,
+                  tier: opt.tier,
+                  note: opt.note,
+                  ...(opt.jumpServerId ? { jumpServerId: opt.jumpServerId } : {}),
+                },
+                { preserveId: true, ...(opt.hostKey ? { hostKey: opt.hostKey } : {}) },
+              )
+              upsertOutcomes.push({ domain: 'optional', itemId: upsert.itemId, status: 'applied' })
+            } catch (error: unknown) {
+              this.deps.log?.warn(
+                `Failed to apply synced SSH bookmark "${opt.id}": ${errorMessage(error)}`,
+              )
+              upsertOutcomes.push({
+                domain: 'optional',
+                itemId: upsert.itemId,
+                status: 'failed',
+                reason: errorMessage(error),
+              })
+            }
+          } else {
+            upsertOutcomes.push({
+              domain: 'optional',
+              itemId: upsert.itemId,
+              status: 'failed',
+              reason: 'ssh_vault_unavailable',
+            })
           }
         } else if (opt.kind === 'bot_persona') {
           botPersonaUpserts.push(structuredClone(opt))
+          botPersonaUpsertIds.push(upsert.itemId)
         } else if (opt.kind === 'routine') {
           // 无论上游载荷如何，适配器写入前再次兜底：本机新建恒为暂停态（不自动激活）。
           routineUpserts.push({ ...structuredClone(opt), enabled: false })
+          routineUpsertIds.push(upsert.itemId)
         } else if (opt.kind === 'model_provider') {
           modelProviderUpserts.push(structuredClone(opt))
+          modelProviderUpsertIds.push(upsert.itemId)
         }
         continue
       }
@@ -786,6 +851,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const mem = upsert.value as PortableMemoryItem
         if (mem && mem.kind === 'memory') {
           memoryUpserts.push(structuredClone(mem))
+          memoryUpsertIds.push(upsert.itemId)
+        } else {
+          upsertOutcomes.push({
+            domain: 'memory',
+            itemId: upsert.itemId,
+            status: 'failed',
+            reason: 'invalid_payload',
+          })
         }
         continue
       }
@@ -840,20 +913,44 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const item = upsert.value as PortableHostsNetworkItem
         if (item.kind === 'ssh_bookmark') {
           if (this.deps.sshVault) {
-            await this.deps.sshVault.upsertServer(
-              {
-                id: item.id,
-                alias: item.alias,
-                host: item.host,
-                port: item.port,
-                username: item.username,
-                groups: item.groups,
-                tier: item.tier,
-                note: item.note,
-                ...(item.jumpServerId ? { jumpServerId: item.jumpServerId } : {}),
-              },
-              { preserveId: true, ...(item.hostKey ? { hostKey: item.hostKey } : {}) },
-            )
+            try {
+              await this.deps.sshVault.upsertServer(
+                {
+                  id: item.id,
+                  alias: item.alias,
+                  host: item.host,
+                  port: item.port,
+                  username: item.username,
+                  groups: item.groups,
+                  tier: item.tier,
+                  note: item.note,
+                  ...(item.jumpServerId ? { jumpServerId: item.jumpServerId } : {}),
+                },
+                { preserveId: true, ...(item.hostKey ? { hostKey: item.hostKey } : {}) },
+              )
+              upsertOutcomes.push({
+                domain: 'hosts-network',
+                itemId: upsert.itemId,
+                status: 'applied',
+              })
+            } catch (error: unknown) {
+              this.deps.log?.warn(
+                `Failed to apply synced SSH bookmark "${item.id}": ${errorMessage(error)}`,
+              )
+              upsertOutcomes.push({
+                domain: 'hosts-network',
+                itemId: upsert.itemId,
+                status: 'failed',
+                reason: errorMessage(error),
+              })
+            }
+          } else {
+            upsertOutcomes.push({
+              domain: 'hosts-network',
+              itemId: upsert.itemId,
+              status: 'failed',
+              reason: 'ssh_vault_unavailable',
+            })
           }
         } else if (item.kind === 'relay_prefs') {
           const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)
@@ -929,6 +1026,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const meta = upsert.value as PortableTasksBoardItem
         if (meta && meta.kind === 'project_meta') {
           projectMetaUpserts.push(structuredClone(meta))
+          projectMetaUpsertIds.push(upsert.itemId)
+        } else {
+          upsertOutcomes.push({
+            domain: 'tasks-board',
+            itemId: upsert.itemId,
+            status: 'failed',
+            reason: 'invalid_payload',
+          })
         }
         continue
       }
@@ -1089,6 +1194,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         this.deps.log?.warn(
           `Skipped ${customSkillUpserts.length} synced custom skill(s) because agent-host bridge is unavailable`,
         )
+        for (const itemId of customSkillUpsertIds) {
+          upsertOutcomes.push({
+            domain: 'skills',
+            itemId,
+            status: 'failed',
+            reason: 'agent_host_unavailable',
+          })
+        }
       } else {
         const stage1 = await this.deps.agentHost
           .applyChanges({ customSkillUpserts })
@@ -1100,8 +1213,26 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           this.deps.log?.warn(
             'agent-host unavailable while writing custom skills; skipped metadata update',
           )
+          for (const itemId of customSkillUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'skills',
+              itemId,
+              status: 'failed',
+              reason: 'agent_host_unavailable',
+            })
+          }
         } else {
           for (const warning of stage1.warnings) this.deps.log?.warn(warning)
+          const stage1Outcomes = stage1.outcomes?.customSkillUpserts
+          for (let i = 0; i < customSkillUpsertIds.length; i++) {
+            const outcome = stage1Outcomes?.[i]
+            upsertOutcomes.push({
+              domain: 'skills',
+              itemId: customSkillUpsertIds[i]!,
+              status: outcome?.status ?? 'applied',
+              ...(outcome?.reason ? { reason: outcome.reason } : {}),
+            })
+          }
           if (stage1.appliedCustomSkills.length > 0) {
             const list = ensureSkillRefs()
             for (const applied of stage1.appliedCustomSkills) {
@@ -1221,15 +1352,39 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         this.deps.log?.warn(
           `Skipped ${themeUpserts.length} synced theme(s) because ThemeStore is unavailable`,
         )
+        for (const { itemId } of themeUpserts) {
+          upsertOutcomes.push({
+            domain: 'themes',
+            itemId,
+            status: 'failed',
+            reason: 'theme_store_unavailable',
+          })
+        }
       } else {
-        for (const item of themeUpserts) {
+        for (const { itemId, item } of themeUpserts) {
           try {
             const result = await this.deps.themes.applySyncedTheme(item)
-            if (!result.applied && result.reason) {
-              this.deps.log?.warn(`Skipped synced theme "${item.id}" (${result.reason})`)
+            if (!result.applied) {
+              if (result.reason) {
+                this.deps.log?.warn(`Skipped synced theme "${item.id}" (${result.reason})`)
+              }
+              upsertOutcomes.push({
+                domain: 'themes',
+                itemId,
+                status: 'failed',
+                ...(result.reason ? { reason: result.reason } : {}),
+              })
+            } else {
+              upsertOutcomes.push({ domain: 'themes', itemId, status: 'applied' })
             }
           } catch (error: unknown) {
             this.deps.log?.warn(`Failed to apply synced theme "${item.id}": ${errorMessage(error)}`)
+            upsertOutcomes.push({
+              domain: 'themes',
+              itemId,
+              status: 'failed',
+              reason: errorMessage(error),
+            })
           }
         }
       }
@@ -1240,17 +1395,43 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         this.deps.log?.warn(
           `Skipped ${themeTweakUpserts.length} synced theme tweak(s) because ThemeStore is unavailable`,
         )
+        for (const { itemId } of themeTweakUpserts) {
+          upsertOutcomes.push({
+            domain: 'themes',
+            itemId,
+            status: 'failed',
+            reason: 'theme_store_unavailable',
+          })
+        }
       } else {
-        for (const item of themeTweakUpserts) {
+        for (const { itemId, item } of themeTweakUpserts) {
           try {
             const result = await this.deps.themes.applySyncedThemeTweak(item)
-            if (!result.applied && result.reason) {
-              this.deps.log?.warn(`Skipped synced theme tweak "${item.themeId}" (${result.reason})`)
+            if (!result.applied) {
+              if (result.reason) {
+                this.deps.log?.warn(
+                  `Skipped synced theme tweak "${item.themeId}" (${result.reason})`,
+                )
+              }
+              upsertOutcomes.push({
+                domain: 'themes',
+                itemId,
+                status: 'failed',
+                ...(result.reason ? { reason: result.reason } : {}),
+              })
+            } else {
+              upsertOutcomes.push({ domain: 'themes', itemId, status: 'applied' })
             }
           } catch (error: unknown) {
             this.deps.log?.warn(
               `Failed to apply synced theme tweak "${item.themeId}": ${errorMessage(error)}`,
             )
+            upsertOutcomes.push({
+              domain: 'themes',
+              itemId,
+              status: 'failed',
+              reason: errorMessage(error),
+            })
           }
         }
       }
@@ -1386,10 +1567,32 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     if (Object.keys(stage2Request).length > 0) {
+      const recordStage2Failure = (reason: string): void => {
+        for (const itemId of pluginUpsertIds) {
+          upsertOutcomes.push({ domain: 'plugins', itemId, status: 'failed', reason })
+        }
+        for (const itemId of botPersonaUpsertIds) {
+          upsertOutcomes.push({ domain: 'optional', itemId, status: 'failed', reason })
+        }
+        for (const itemId of routineUpsertIds) {
+          upsertOutcomes.push({ domain: 'optional', itemId, status: 'failed', reason })
+        }
+        for (const itemId of modelProviderUpsertIds) {
+          upsertOutcomes.push({ domain: 'optional', itemId, status: 'failed', reason })
+        }
+        for (const itemId of memoryUpsertIds) {
+          upsertOutcomes.push({ domain: 'memory', itemId, status: 'failed', reason })
+        }
+        for (const itemId of projectMetaUpsertIds) {
+          upsertOutcomes.push({ domain: 'tasks-board', itemId, status: 'failed', reason })
+        }
+      }
+
       if (!this.deps.agentHost) {
         this.deps.log?.warn(
           'agent-host bridge unavailable; skipped applying host-managed sync changes',
         )
+        recordStage2Failure('agent_host_unavailable')
       } else {
         const stage2 = await this.deps.agentHost
           .applyChanges(stage2Request)
@@ -1401,11 +1604,36 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           this.deps.log?.warn(
             'agent-host did not confirm host-managed sync changes; remaining domains stay applied',
           )
+          recordStage2Failure('agent_host_unavailable')
         } else {
           for (const warning of stage2.warnings) this.deps.log?.warn(warning)
+          const mapOutcomes = (
+            domain: Exclude<ConfigSyncDomain, 'settings'>,
+            ids: readonly string[],
+            list:
+              readonly { status: 'applied' | 'deferred' | 'failed'; reason?: string }[] | undefined,
+          ): void => {
+            for (let i = 0; i < ids.length; i++) {
+              const outcome = list?.[i]
+              upsertOutcomes.push({
+                domain,
+                itemId: ids[i]!,
+                status: outcome?.status ?? 'applied',
+                ...(outcome?.reason ? { reason: outcome.reason } : {}),
+              })
+            }
+          }
+          mapOutcomes('plugins', pluginUpsertIds, stage2.outcomes?.pluginUpserts)
+          mapOutcomes('optional', botPersonaUpsertIds, stage2.outcomes?.botUpserts)
+          mapOutcomes('optional', routineUpsertIds, stage2.outcomes?.routineUpserts)
+          mapOutcomes('optional', modelProviderUpsertIds, stage2.outcomes?.providerUpserts)
+          mapOutcomes('memory', memoryUpsertIds, stage2.outcomes?.memoryUpserts)
+          mapOutcomes('tasks-board', projectMetaUpsertIds, stage2.outcomes?.projectMetaUpserts)
         }
       }
     }
+
+    return { upserts: upsertOutcomes }
   }
 
   /**

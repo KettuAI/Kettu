@@ -1,7 +1,9 @@
 import { BrowserWindow, MessageChannelMain, utilityProcess } from 'electron'
 import { hostInspectEnv, hostInspector } from './debug-mode'
 import {
+  queryUtilityHostBusy,
   UtilityHostCore,
+  type BusyQueryResult,
   type UtilityHostConfig,
   type UtilityHostEvent,
   type UtilityHostExitReason,
@@ -9,7 +11,9 @@ import {
   type UtilityHostState,
 } from './utility-host-core'
 
+export { queryUtilityHostBusy }
 export type {
+  BusyQueryResult,
   UtilityHostConfig,
   UtilityHostEvent,
   UtilityHostExitReason,

@@ -4,8 +4,8 @@
 // 并发冲突处理、本地回滚快照及状态实时广播。
 
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, mkdir, rename } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
 import { ACCOUNT_URL } from '@shared/account-api'
 import {
@@ -186,6 +186,18 @@ export function resolveOwnRelaySyncConfig(input: {
     supportsSync: true,
     getAccessKey: async () => input.accessKey,
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  }
+}
+
+function normalizeSyncEndpointUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    const pathname = parsed.pathname.replace(/\/+$/, '')
+    return `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}`
+  } catch {
+    return trimmed.replace(/\/+$/, '')
   }
 }
 
@@ -1147,9 +1159,11 @@ export class ConfigSyncService {
       this.managerKey = null
       return null
     }
+    const normalizedOwnRelayUrl =
+      targetsOwnRelay && ownRelay ? normalizeSyncEndpointUrl(ownRelay.url) : ''
     const ownRelaySuffix =
       targetsOwnRelay && ownRelay
-        ? `\0${ownRelay.id ?? 'default'}\0${ownRelay.url}\0${ownRelay.pin ?? ''}`
+        ? `\0${ownRelay.id ?? 'default'}\0${normalizedOwnRelayUrl}\0${ownRelay.pin ?? ''}`
         : ''
     const key = `${accountId}\0${backendId}${ownRelaySuffix}`
     if (!forceRebuild && this.manager && this.managerKey === key) {
@@ -1185,15 +1199,28 @@ export class ConfigSyncService {
       this.syncDir,
       accountId === LOCAL_ACCOUNT_FALLBACK ? 'local' : accountId,
     )
-    // 为非官方第三方插件后端隔离游标、ETag 与快照目录，避免切换存储后端时产生游标或代次串扰。
+    // Isolate cursor, ETag, and backup state per storage endpoint so editing a self-hosted relay's
+    // URL under the same relay ID never reuses a stale cursor against a different vault.
+    const backendIdentity =
+      targetsOwnRelay && normalizedOwnRelayUrl
+        ? `${backendId}\0${normalizedOwnRelayUrl}`
+        : backendId
     const backendDir =
       backendId === OFFICIAL_BACKEND_ID
         ? accountDir
         : join(
             accountDir,
             'backends',
-            createHash('sha256').update(backendId).digest('hex').slice(0, 16),
+            createHash('sha256').update(backendIdentity).digest('hex').slice(0, 16),
           )
+    if (backendId !== OFFICIAL_BACKEND_ID && backendIdentity !== backendId) {
+      const legacyDir = join(
+        accountDir,
+        'backends',
+        createHash('sha256').update(backendId).digest('hex').slice(0, 16),
+      )
+      await this.migrateLegacyBackendDirIfNeeded(legacyDir, backendDir)
+    }
     const nextManager = new ConfigSyncManager({
       accountId,
       deviceId: this.deps.getDeviceId(),
@@ -1215,6 +1242,32 @@ export class ConfigSyncService {
     this.manager = nextManager
     this.managerKey = key
     return nextManager
+  }
+
+  private async migrateLegacyBackendDirIfNeeded(
+    legacyDir: string,
+    targetDir: string,
+  ): Promise<void> {
+    if (legacyDir === targetDir) return
+    try {
+      await access(targetDir)
+      return
+    } catch {
+      // Target endpoint directory does not exist yet; check for legacy ID-only state to migrate.
+    }
+    try {
+      await access(legacyDir)
+    } catch {
+      return
+    }
+    try {
+      await mkdir(dirname(targetDir), { recursive: true, mode: 0o700 })
+      await rename(legacyDir, targetDir)
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'EEXIST' || code === 'ENOTEMPTY') return
+      this.deps.log?.warn(`Failed to migrate legacy sync backend directory: ${String(error)}`)
+    }
   }
 
   private async requireManager(): Promise<ConfigSyncManager> {
