@@ -2310,6 +2310,7 @@ export class AgentHost {
         await this.pluginSettingEvent(pluginId, key, false)
         void this.bots.syncChannels()
       },
+      autoUpdateSafeExtensions: () => this.settings.autoUpdateSafeExtensions !== false,
       changed: () => {
         this.syncPluginsChanged()
         void this.pluginThemes.sync()

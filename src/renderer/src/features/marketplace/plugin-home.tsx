@@ -10,6 +10,7 @@ import {
   ArrowDown01Icon,
   AtIcon,
   CommandLineIcon,
+  Download01Icon,
   FlashIcon,
   Link01Icon,
   Message01Icon,
@@ -57,9 +58,9 @@ import {
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { ConfirmDialog, PluginToolAgentsDialog } from './dialogs'
-import { useAgentName } from './hooks'
+import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
-import { uninstallPlugin } from './plugin-actions'
+import { applyAvailablePluginUpdate, pluginBusy, uninstallPlugin } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
@@ -716,7 +717,8 @@ export function PluginHome({
   backLabel?: string
 }) {
   const { t } = useTranslation('marketplace')
-  const { hostId, useMarketplaceStore } = useHostScope()
+  const scope = useHostScope()
+  const { hostId, useMarketplaceStore } = scope
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const plugins = useInstalledPlugins()
@@ -724,6 +726,7 @@ export function PluginHome({
   const publisher = usePluginPublisher()
   const [updating, setUpdating] = useState(false)
   const plugin = plugins?.find((item) => item.id === id) ?? null
+  const pluginUpdating = useBusy(plugin ? pluginBusy(plugin.id) : '')
   const { focus, flash } = useLanding(plugin, hostId)
   if (!plugin) {
     return (
@@ -783,6 +786,27 @@ export function PluginHome({
             {t('plugin.row.viewUpdate')}
           </Button>
           <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
+        </div>
+      )}
+      {!plugin.held && plugin.availableUpdate && (
+        <div className="k-plug-banner" role="status">
+          <Icon icon={Download01Icon} size={16} />
+          <span>
+            <b>
+              {plugin.availableUpdate.version
+                ? t('updates.availableVersionTitle', { version: plugin.availableUpdate.version })
+                : t('updates.availableGenericTitle')}
+            </b>
+            <small>{t('updates.availableSafeNote')}</small>
+          </span>
+          <Button
+            size="md"
+            variant="primary"
+            loading={pluginUpdating}
+            onClick={() => void applyAvailablePluginUpdate(scope, plugin, () => setUpdating(true))}
+          >
+            {t('workflow.update.button')}
+          </Button>
         </div>
       )}
       {plugin.updateError && !plugin.held && (

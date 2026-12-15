@@ -387,6 +387,8 @@ interface ViewStore {
   newSessionDraft: Extract<PaneView, { kind: 'new' }> | null
   /** 最近一次停留的市场视图状态；从其他页面或会话切回市场时用于恢复原位（非持久化）。 */
   lastMarketplaceView: MarketplaceView | null
+  /** Incremented when opening Marketplace from Settings › Updates to softly pulse the updates strip. */
+  marketplaceUpdatesPulse: number
   /** 最近一次停留的产出品板块视图状态；从其他页面或会话切回产出品时用于恢复原位（非持久化）。 */
   lastArtifactsView: ArtifactsSectionView | null
   /** 最近一次停留的例程板块视图状态；从其他页面或会话切回例程时用于恢复原位（非持久化）。 */
@@ -571,6 +573,7 @@ export const lastSessionId = saved.lastSessionId ?? null
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
   lastMarketplaceView: null,
+  marketplaceUpdatesPulse: 0,
   lastArtifactsView: null,
   lastRoutinesView: null,
   sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
@@ -2396,6 +2399,8 @@ export function openMarketplace(options?: {
   from?: SessionView
   /** 返回目录页时是否恢复离开前的滚动位置。 */
   restoreScroll?: boolean
+  /** 跳转到 Installed 时轻柔高亮顶部的更新条。 */
+  focusUpdates?: boolean
 }): void {
   const hasExplicitTarget =
     options !== undefined &&
@@ -2403,7 +2408,8 @@ export function openMarketplace(options?: {
       options.tab !== undefined ||
       options.subtab !== undefined ||
       options.hostId !== undefined ||
-      options.from !== undefined)
+      options.from !== undefined ||
+      options.focusUpdates === true)
 
   let scrollRestoreView: MarketplaceView | null = null
 
@@ -2435,7 +2441,7 @@ export function openMarketplace(options?: {
       }
     }
 
-    const { item, tab, subtab, hostId, from, restoreScroll } = options
+    const { item, tab, subtab, hostId, from, restoreScroll, focusUpdates } = options
     const keptHost =
       hostId !== undefined
         ? hostId
@@ -2461,6 +2467,7 @@ export function openMarketplace(options?: {
       main: next,
       lastMarketplaceView: next,
       settings: { ...s.settings, open: false },
+      ...(focusUpdates ? { marketplaceUpdatesPulse: s.marketplaceUpdatesPulse + 1 } : {}),
     }
   })
 

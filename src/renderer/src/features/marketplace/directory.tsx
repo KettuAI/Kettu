@@ -68,7 +68,7 @@ import { useAgentName } from './hooks'
 import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { DiscoverCard, MarketCardSkeleton } from './market-card'
 import { MarketShellHeader, type MarketSpace } from './market-shell'
-import { useNativePlugins } from './native-plugin-hooks'
+import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { MarketAway } from './parts'
 import { usePluginInstall } from './plugin-hooks'
 import { QuietNote, SkeletonSection } from './rows'
@@ -438,6 +438,28 @@ export function Directory({
     },
   ]
 
+  const checkingUpdates = useMarketplaceStore((s) => s.checkingUpdates)
+  const lastCheckedAt = useMarketplaceStore((s) => s.lastCheckedAt)
+  const nativePlugins = useNativePluginsStore((s) => s.plugins)
+  const localDesktop = scope.hostId === null && !isWeb
+  const latestCheckedAt = useMemo(() => {
+    let latest = lastCheckedAt ?? 0
+    if (localDesktop) {
+      for (const np of nativePlugins) {
+        if (np.lastCheckedAt && np.lastCheckedAt > latest) latest = np.lastCheckedAt
+      }
+    }
+    return latest > 0 ? latest : null
+  }, [lastCheckedAt, localDesktop, nativePlugins])
+
+  const handleCheckAllUpdates = () => {
+    const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
+    void useMarketplaceStore.getState().checkAllUpdates({
+      hasSkills,
+      checkNative: localDesktop ? () => useNativePluginsStore.getState().checkUpdates() : undefined,
+    })
+  }
+
   const barEnd: ReactNode =
     space === 'discover' ? (
       <SearchField
@@ -451,6 +473,27 @@ export function Directory({
     ) : space === 'installed' ? (
       <>
         <HostSwitcherPill />
+        <span className="mx-check-meta">
+          {latestCheckedAt && !checkingUpdates && (
+            <span className="mx-check-meta__ago">
+              {t('updates.checkedAgo', { time: mediumAgo(latestCheckedAt) })}
+            </span>
+          )}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={checkingUpdates}
+            className="mx-check-btn"
+            icon={
+              <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
+                <Icon icon={RefreshIcon} size={14} />
+              </span>
+            }
+            onClick={handleCheckAllUpdates}
+          >
+            {checkingUpdates ? t('updates.checking') : t('updates.checkUpdates')}
+          </Button>
+        </span>
         <Dropdown
           align="end"
           className="k-mkt-add"

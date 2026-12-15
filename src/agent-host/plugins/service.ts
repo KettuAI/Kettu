@@ -202,6 +202,8 @@ export interface PluginsDeps {
   removed?(pluginId: string): void
   /** A setting of a plugin was set, which its script is told of when it is loaded. */
   settingChanged?(pluginId: string, key: string): void | Promise<void>
+  /** Whether low-risk unchanged-permission updates should auto-install; defaults to true. */
+  autoUpdateSafeExtensions?(): boolean
   fetch?: typeof fetch
   now?: () => number
   platform?: Platform
@@ -1076,11 +1078,12 @@ export class PluginsService {
     })
   }
 
-  /** Installs the update that waits, once the user agreed to what it adds. */
+  /** Installs the update that waits (either permission-held or manual-available), once confirmed. */
   applyUpdate(id: string): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
-      if (!record.held) throw new HostError('conflict', t('plugins.noUpdate'))
+      if (!record.held && !record.availableUpdate)
+        throw new HostError('conflict', t('plugins.noUpdate'))
       await this.update(record, true)
       record.updateError = null
       this.save()
@@ -1092,9 +1095,11 @@ export class PluginsService {
   declineUpdate(id: string): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
-      if (!record.held) throw new HostError('conflict', t('plugins.noUpdate'))
-      record.declined = record.held.revision
+      const pending = record.held ?? record.availableUpdate
+      if (!pending) throw new HostError('conflict', t('plugins.noUpdate'))
+      record.declined = pending.revision
       record.held = null
+      record.availableUpdate = null
       this.save()
       return this.installed(record)
     })
@@ -1114,6 +1119,7 @@ export class PluginsService {
       record.previous = null
       record.declined = left.revision
       record.held = null
+      record.availableUpdate = null
       this.touch(record)
       this.save()
       await rm(this.packageDir({ id, dir: left.dir }), RM_DIR)
@@ -1130,17 +1136,18 @@ export class PluginsService {
     const fetched = await this.fetch(record.source)
     if (fetched.revision === record.revision) {
       record.held = null
+      record.availableUpdate = null
       return
     }
     if (!agreed && fetched.revision === record.declined) return
     const added = addedAccess(record.contents, fetched.pkg.contents)
     const shown = record.held
     const waits = added.script || added.permissions.length > 0
-    const grew =
-      shown !== null &&
-      ((added.script && !shown.script) ||
-        added.permissions.some((item) => !shown.permissions.includes(item)))
-    if (waits && (!agreed || grew)) {
+    const unapproved =
+      shown === null ||
+      (added.script && !shown.script) ||
+      added.permissions.some((item) => !shown.permissions.includes(item))
+    if (waits && (!agreed || unapproved)) {
       record.held = {
         version: fetched.pkg.contents.version,
         revision: fetched.revision ?? '',
@@ -1148,8 +1155,20 @@ export class PluginsService {
         declared: [...fetched.pkg.contents.permissions],
         foundAt: shown?.revision === fetched.revision ? shown.foundAt : this.now(),
       }
+      record.availableUpdate = null
       this.save()
       if (agreed) throw new HostError('conflict', t('plugins.updateChanged'))
+      return
+    }
+    if (!agreed && this.deps.autoUpdateSafeExtensions?.() === false) {
+      const prevAvail = record.availableUpdate ?? null
+      record.availableUpdate = {
+        version: fetched.pkg.contents.version,
+        revision: fetched.revision ?? '',
+        foundAt: prevAvail?.revision === fetched.revision ? prevAvail.foundAt : this.now(),
+      }
+      record.held = null
+      this.save()
       return
     }
     await this.put(record.id, record.source, fetched, record, true)
@@ -1210,6 +1229,7 @@ export class PluginsService {
       wasOn: [],
       previous: null,
       held: null,
+      availableUpdate: null,
       declined: null,
       updateError: null,
       values: {},
@@ -1232,6 +1252,7 @@ export class PluginsService {
     record.revision = fetched.revision
     record.origin = fetched.origin
     record.held = null
+    record.availableUpdate = null
     record.declined = null
     if (before) this.touch(record)
     else record.updatedAt = this.now()
@@ -1515,6 +1536,7 @@ export class PluginsService {
         ? { version: record.previous.version, revision: record.previous.revision }
         : null,
       held: record.held,
+      availableUpdate: record.availableUpdate ?? null,
       updateError: record.updateError,
       skipped: record.skipped.map((item) => ({ ...item })),
       values: Object.fromEntries(

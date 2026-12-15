@@ -754,6 +754,7 @@ const SECTION_FIELDS = {
   updates: {
     automatic: oneOf('download', 'restart', 'notify', 'off'),
     source: oneOf('auto', 'github'),
+    autoUpdateSafeExtensions: isBoolean,
   },
   privacy: { hideAccount: isBoolean },
   diagnostics: { verboseUntil: isVerboseUntil },
@@ -3676,6 +3677,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
+    autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
   }
 }
 

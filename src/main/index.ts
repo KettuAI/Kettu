@@ -1244,15 +1244,23 @@ async function start(): Promise<void> {
   const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
     nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
-  // 启动后延迟静默检查独立频道原生插件更新，避免拖慢冷启动。
-  const nativePluginsUpdateTimer = setTimeout(() => {
+  // 启动后延迟静默检查独立频道原生插件更新，之后每 6 小时周期复查，避免拖慢冷启动。
+  const NATIVE_PLUGINS_UPDATE_INTERVAL_MS = 6 * 60 * 60_000
+  const checkNativePluginUpdates = (): void => {
     void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
-  }, 30_000)
+  }
+  const nativePluginsUpdateTimer = setTimeout(checkNativePluginUpdates, 30_000)
   nativePluginsUpdateTimer.unref?.()
+  const nativePluginsUpdateInterval = setInterval(
+    checkNativePluginUpdates,
+    NATIVE_PLUGINS_UPDATE_INTERVAL_MS,
+  )
+  nativePluginsUpdateInterval.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
   app.on('will-quit', () => {
     clearTimeout(nativePluginsUpdateTimer)
+    clearInterval(nativePluginsUpdateInterval)
     island.quit()
     void nativePlugins.dispose()
   })

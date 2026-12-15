@@ -3612,6 +3612,21 @@ const ENTRIES = {
       choices(['auto', 'github'], (source) => `about.source.${source}`),
     ),
   },
+  'about.auto-update-safe-extensions': {
+    section: 'updates',
+    row: 'auto-update-safe-extensions',
+    group: 'about.groups.preferences',
+    name: 'about.autoUpdateSafeExtensions.name',
+    description: 'about.autoUpdateSafeExtensions.description',
+    keywords: 'about.autoUpdateSafeExtensions.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag(
+      'updates',
+      'autoUpdateSafeExtensions',
+      (file) => file.updates.autoUpdateSafeExtensions !== false,
+    ),
+  },
   'about.issues': {
     section: 'about',
     row: 'issues',

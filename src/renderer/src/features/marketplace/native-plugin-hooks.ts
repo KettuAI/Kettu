@@ -1,10 +1,11 @@
-// Tier 3 客户端原生插件的渲染层 Hooks 与路由键辅助函数：
-// 与 `native-plugin-home.tsx` 分离以遵循 react-refresh/only-export-components 规范，
-// 供 Marketplace 列表页与 Settings 状态行零冲突复用。
+// Tier 3 客户端原生插件的渲染层 Hooks 与共享实时状态：
+// 单例 Zustand Store 复用同一条 IPC 订阅，供侧边栏、Marketplace 与 Settings › Updates 零重复订阅共享。
 
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect } from 'react'
+import { create } from 'zustand'
 import type { NativePluginId, NativePluginRecord } from '@shared/native-plugins'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 
 /** Marketplace 视图 item 键前缀，用于标识客户端原生插件页面。 */
 export const NATIVE_PLUGIN_ITEM_PREFIX = 'native:'
@@ -21,6 +22,58 @@ export function parseNativePluginItemKey(item: string): NativePluginId | null {
   return id.length > 0 ? id : null
 }
 
+interface NativePluginsState {
+  plugins: NativePluginRecord[]
+  loading: boolean
+  error: string | null
+  refresh(): Promise<void>
+  checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
+}
+
+let subscribed = false
+
+function ensureNativePluginsSubscribed(): void {
+  if (subscribed || isWeb || typeof window === 'undefined' || !window.kettu?.nativePlugins) {
+    if (!subscribed && (isWeb || typeof window === 'undefined' || !window.kettu?.nativePlugins)) {
+      useNativePluginsStore.setState({ loading: false })
+    }
+    return
+  }
+  subscribed = true
+  window.kettu.nativePlugins.onChanged((snapshot) => {
+    useNativePluginsStore.setState({
+      plugins: snapshot.plugins,
+      loading: false,
+      error: null,
+    })
+  })
+  void useNativePluginsStore.getState().refresh()
+}
+
+export const useNativePluginsStore = create<NativePluginsState>()((set) => ({
+  plugins: [],
+  loading: !isWeb,
+  error: null,
+  async refresh() {
+    if (isWeb || typeof window === 'undefined' || !window.kettu?.nativePlugins) {
+      set({ plugins: [], loading: false, error: null })
+      return
+    }
+    try {
+      const next = await window.kettu.nativePlugins.list()
+      set({ plugins: next, error: null, loading: false })
+    } catch (err) {
+      set({ error: errorMessage(err), loading: false })
+    }
+  },
+  async checkUpdates(id) {
+    if (isWeb || typeof window === 'undefined' || !window.kettu?.nativePlugins) return []
+    const next = await window.kettu.nativePlugins.checkUpdates(id ?? null)
+    set({ plugins: next, error: null, loading: false })
+    return next
+  },
+}))
+
 /** 订阅本机全部兼容的 Tier 3 客户端原生插件列表与实时状态。 */
 export function useNativePlugins(): {
   plugins: NativePluginRecord[]
@@ -28,49 +81,13 @@ export function useNativePlugins(): {
   error: string | null
   refresh: () => Promise<void>
 } {
-  const [plugins, setPlugins] = useState<NativePluginRecord[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  const refresh = useCallback(async () => {
-    try {
-      const next = await window.kettu.nativePlugins.list()
-      setPlugins(next)
-      setError(null)
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
   useEffect(() => {
-    let live = true
-    const stop = window.kettu.nativePlugins.onChanged((snapshot) => {
-      if (!live) return
-      setPlugins(snapshot.plugins)
-      setLoading(false)
-      setError(null)
-    })
-    void window.kettu.nativePlugins
-      .list()
-      .then((next) => {
-        if (!live) return
-        setPlugins(next)
-        setError(null)
-        setLoading(false)
-      })
-      .catch((err: unknown) => {
-        if (!live) return
-        setError(errorMessage(err))
-        setLoading(false)
-      })
-    return () => {
-      live = false
-      stop()
-    }
+    ensureNativePluginsSubscribed()
   }, [])
-
+  const plugins = useNativePluginsStore((s) => s.plugins)
+  const loading = useNativePluginsStore((s) => s.loading)
+  const error = useNativePluginsStore((s) => s.error)
+  const refresh = useNativePluginsStore((s) => s.refresh)
   return { plugins, loading, error, refresh }
 }
 
