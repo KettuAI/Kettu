@@ -4745,3 +4745,224 @@ describe('Pi PLUG-7 permission plugin enforcement on auto-allow paths (#6227)', 
     ).toHaveLength(0)
   })
 })
+
+describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
+  it('pre-reports per-model modelLevels on newSession, resumeSession, and loadSession', async () => {
+    const catalog = [
+      {
+        provider: 'relay',
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        reasoning: false,
+      },
+      {
+        provider: 'relay',
+        id: 'default-reasoner',
+        name: 'Default Reasoner',
+        reasoning: true,
+      },
+      {
+        provider: 'relay',
+        id: 'mapped-reasoner',
+        name: 'Mapped Reasoner',
+        reasoning: true,
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          medium: null,
+          xhigh: 'xhigh',
+          max: 'max',
+        },
+      },
+      {
+        provider: 'relay',
+        id: 'unknown-flag',
+        name: 'Unknown Flag',
+      },
+      {
+        provider: 'kettu_managed',
+        id: 'managed-model',
+        name: 'Managed Model',
+        reasoning: true,
+      },
+    ]
+
+    const { connection, cwd } = await connect({
+      script: (pi) => {
+        pi.models = catalog
+        pi.state = {
+          ...pi.state,
+          model: catalog[0],
+          thinkingLevel: 'off',
+        }
+        pi.handlers.get_available_thinking_levels = () => ({ levels: ['off'] })
+      },
+    })
+
+    const assertModelLevels = (levels: Record<string, unknown> | undefined) => {
+      expect(levels).toBeDefined()
+      expect(levels?.['relay/plain-chat']).toBeNull()
+      expect(levels?.['relay/default-reasoner']).toMatchObject({
+        id: 'thought_level',
+        category: 'thought_level',
+        type: 'select',
+        value: 'medium',
+        choices: [
+          { value: 'off', name: 'Thinking: off' },
+          { value: 'minimal', name: 'Thinking: minimal' },
+          { value: 'low', name: 'Thinking: low' },
+          { value: 'medium', name: 'Thinking: medium' },
+          { value: 'high', name: 'Thinking: high' },
+        ],
+      })
+      expect(levels?.['relay/mapped-reasoner']).toMatchObject({
+        id: 'thought_level',
+        category: 'thought_level',
+        type: 'select',
+        value: 'low',
+        choices: [
+          { value: 'low', name: 'Thinking: low' },
+          { value: 'high', name: 'Thinking: high' },
+          { value: 'xhigh', name: 'Thinking: xhigh' },
+          { value: 'max', name: 'Thinking: max' },
+        ],
+      })
+      expect('relay/unknown-flag' in (levels ?? {})).toBe(false)
+      expect('kettu_managed/managed-model' in (levels ?? {})).toBe(false)
+    }
+
+    const opened = await connection.newSession(cwd)
+    assertModelLevels(opened.modelLevels)
+    await connection.closeSession(opened.sessionId)
+
+    const resumed = await connection.resumeSession(opened.sessionId, cwd)
+    assertModelLevels(resumed.modelLevels)
+    await connection.closeSession(opened.sessionId)
+
+    const loaded = await connection.loadSession(opened.sessionId, cwd)
+    assertModelLevels(loaded.modelLevels)
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('falls back to model-derived thinking levels when get_available_thinking_levels fails on a reasoning model', async () => {
+    const plain = {
+      provider: 'relay',
+      id: 'plain-chat',
+      name: 'Plain Chat',
+      reasoning: false,
+    }
+    const reasoner = {
+      provider: 'relay',
+      id: 'default-reasoner',
+      name: 'Default Reasoner',
+      reasoning: true,
+    }
+    const mapped = {
+      provider: 'relay',
+      id: 'mapped-reasoner',
+      name: 'Mapped Reasoner',
+      reasoning: true,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        medium: null,
+        max: 'max',
+      },
+    }
+    const catalog = [reasoner, plain, mapped]
+
+    const { connection, cwd } = await connect({
+      script: (pi) => {
+        pi.models = catalog
+        pi.state = {
+          ...pi.state,
+          model: reasoner,
+          thinkingLevel: 'medium',
+        }
+        pi.handlers.get_available_thinking_levels = () => {
+          throw new Error('get_available_thinking_levels timed out')
+        }
+        pi.handlers.set_model = (command) => {
+          const found = catalog.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = {
+            ...pi.state,
+            model: found,
+            thinkingLevel: found.reasoning ? 'high' : 'off',
+          }
+          return found
+        }
+      },
+    })
+
+    // Initial open on a reasoning: true model with failed RPC still exposes off..high.
+    const opened = await connection.newSession(cwd)
+    const initialLevel = opened.config.find((o) => o.id === 'thought_level')
+    expect(initialLevel?.value).toBe('medium')
+    expect(initialLevel?.choices?.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    // Switching to a mapped reasoning model with failed RPC falls back to its thinkingLevelMap levels.
+    const switched = await connection.setConfigOption(
+      opened.sessionId,
+      'model',
+      'relay/mapped-reasoner',
+    )
+    const switchedLevel = switched.find((o) => o.id === 'thought_level')
+    expect(switchedLevel?.value).toBe('high')
+    expect(switchedLevel?.choices?.map((c) => c.value)).toEqual(['low', 'high', 'max'])
+
+    await connection.closeSession(opened.sessionId)
+
+    // Switching away from a non-reasoning model (whose previous RPC returned ['off']) to a
+    // reasoning model when the follow-up get_available_thinking_levels fails must clear stale ['off'].
+    let failLevels = false
+    const second = await connect({
+      script: (pi) => {
+        pi.models = catalog
+        pi.state = {
+          ...pi.state,
+          model: plain,
+          thinkingLevel: 'off',
+        }
+        pi.handlers.get_available_thinking_levels = () => {
+          if (failLevels) throw new Error('get_available_thinking_levels timed out')
+          return { levels: ['off'] }
+        }
+        pi.handlers.set_model = (command) => {
+          const found = catalog.find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = {
+            ...pi.state,
+            model: found,
+            thinkingLevel: found.reasoning ? 'high' : 'off',
+          }
+          return found
+        }
+      },
+    })
+    const openedPlain = await second.connection.newSession(second.cwd)
+    expect(
+      openedPlain.config.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value),
+    ).toEqual(['off'])
+    failLevels = true
+    const afterSwitch = await second.connection.setConfigOption(
+      openedPlain.sessionId,
+      'model',
+      'relay/mapped-reasoner',
+    )
+    expect(afterSwitch.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual(
+      ['low', 'high', 'max'],
+    )
+    await second.connection.closeSession(openedPlain.sessionId)
+  })
+})

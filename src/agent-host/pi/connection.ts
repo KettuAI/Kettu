@@ -122,6 +122,7 @@ import {
   DEFAULT_PI_MODE,
   hasModel,
   isPiMode,
+  modelLevels,
   modelProviders,
   parseModelValue,
   parseScope,
@@ -839,7 +840,7 @@ export class PiConnection implements AgentConnection {
     this.assertOpen()
     const session = this.blank(cwd, options)
     await this.open(session, { kind: 'new' }, options.signal)
-    return { sessionId: session.id, config: this.config(session), ...this.harness() }
+    return { sessionId: session.id, ...this.setup(session) }
   }
 
   async resumeSession(
@@ -853,7 +854,7 @@ export class PiConnection implements AgentConnection {
     if (typeof preferred === 'string' && preferred !== '') {
       await this.syncPreferredLeaf(session, session.proc!, preferred)
     }
-    return { config: this.config(session), ...this.harness() }
+    return this.setup(session)
   }
 
   async loadSession(
@@ -868,7 +869,7 @@ export class PiConnection implements AgentConnection {
     const history = await this.syncPreferredLeaf(session, proc, preferred)
     this.replayEntries(session, history.entries, history.leafId)
     await this.readStats(session, proc)
-    return { config: this.config(session), ...this.harness() }
+    return this.setup(session)
   }
 
   /** The session with a process of its own on its file, started anew with `options`. */
@@ -986,7 +987,7 @@ export class PiConnection implements AgentConnection {
       this.replayEntries(session, entries, leafId)
       await this.readStats(session, proc)
       return {
-        setup: { config: this.config(session), ...this.harness() },
+        setup: this.setup(session),
         branches: buildPiBranches(entries, leafId),
       }
     } finally {
@@ -1167,7 +1168,7 @@ export class PiConnection implements AgentConnection {
           : commandError(error)
       }
     }
-    return { sessionId: session.id, config: this.config(session), ...this.harness() }
+    return { sessionId: session.id, ...this.setup(session) }
   }
 
   /**
@@ -1787,6 +1788,15 @@ export class PiConnection implements AgentConnection {
     return this.version ? { harnessVersion: this.version } : {}
   }
 
+  private setup(session: Session): SessionSetup {
+    const levels = modelLevels(session.models, session.scope)
+    return {
+      config: this.config(session),
+      ...this.harness(),
+      ...(Object.keys(levels).length > 0 ? { modelLevels: levels } : {}),
+    }
+  }
+
   private config(session: Session): ConfigOption[] {
     const piProvider = session.options.providerLaunch?.piProvider
     const wantedModelId = piProvider?.model || piProvider?.models[0]?.id
@@ -2200,13 +2210,22 @@ export class PiConnection implements AgentConnection {
 
   /** Reads the model, the level pi settled on and the levels the model takes. */
   private async refresh(session: Session, proc: Proc): Promise<void> {
+    const previousModel = session.model
     const [state, levels] = await Promise.all([
       proc.rpc.request<PiState>({ type: 'get_state' }),
       proc.rpc
         .request<{ levels?: string[] }>({ type: 'get_available_thinking_levels' })
         .catch(() => null),
     ])
-    if (levels && Array.isArray(levels.levels)) session.levels = levels.levels
+    const nextModel = hasModel(state.model) ? state.model : null
+    if (levels && Array.isArray(levels.levels)) {
+      session.levels = levels.levels
+    } else if (
+      previousModel?.provider !== nextModel?.provider ||
+      previousModel?.id !== nextModel?.id
+    ) {
+      session.levels = []
+    }
     this.took(session, state)
   }
 

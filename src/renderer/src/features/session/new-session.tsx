@@ -194,6 +194,7 @@ import { HostMenu } from './new-session/host-menu'
 import { ProjectMenu } from './new-session/project-menu'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
 import {
+  clearOptionRefused,
   enterNewSession,
   leaveNewSession,
   noteActivity,
@@ -1143,8 +1144,13 @@ function DraftComposer({
     sending.current = true
     setSubmitting(true)
     try {
+      const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
       try {
-        await settleOptions(hostId, activeAgentId)
+        await settleOptions(
+          hostId,
+          activeAgentId,
+          providerEffortId ? { ignoreOptionIds: [providerEffortId] } : undefined,
+        )
       } catch (error) {
         box.setError(errorMessage(error))
         return
@@ -1164,7 +1170,6 @@ function DraftComposer({
               prepared: preparedList,
             })
           : null
-      const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
       const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
       const options =
         providerEffortId && typeof providerEffortPick === 'string'
@@ -1498,9 +1503,24 @@ function DraftComposer({
     )
   }
 
+  const isProviderEffortOption = (targetAgentId: AgentId, optionId: string): boolean => {
+    const effortId = providerEffortOptionId(harnessOf(targetAgentId))
+    if (effortId !== null && optionId === effortId) return true
+    const targetConfig =
+      targetAgentId === agentId
+        ? config
+        : optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]?.config
+    return targetConfig?.some((o) => o.id === optionId && o.category === 'thought_level') ?? false
+  }
+
   // New session's picks only change what the session starts with, which the send reads.
   const pick = (optionId: string, value: string | boolean) => {
-    if (agentId) setOption(hostId, agentId, optionId, value)
+    if (agentId) {
+      const sendToPrepared = !(
+        displayProvider !== null && isProviderEffortOption(agentId, optionId)
+      )
+      setOption(hostId, agentId, optionId, value, { sendToPrepared })
+    }
     return Promise.resolve(true)
   }
   const mode: SelectOption | undefined = useMemo(() => {
@@ -1599,8 +1619,14 @@ function DraftComposer({
     selection: ProviderModelSelection,
     pendingOptions: Record<string, string | boolean>,
   ): void => {
+    const selectingProvider = Boolean(selection.provider && selection.protocol)
+    if (selectingProvider) {
+      const effortId = providerEffortOptionId(harnessOf(targetAgentId))
+      if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)
+    }
     for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      setOption(hostId, targetAgentId, optId, optVal)
+      const sendToPrepared = !(selectingProvider && isProviderEffortOption(targetAgentId, optId))
+      setOption(hostId, targetAgentId, optId, optVal, { sendToPrepared })
     }
     const targetKey = `${hostId ?? ''}:${targetAgentId}`
     if (selection.provider && selection.protocol) {

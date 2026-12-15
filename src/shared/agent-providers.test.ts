@@ -578,9 +578,45 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
 
     expect(
       providerModelEffortLevels('pi', {
+        id: 'relay-unspecified',
+      }),
+    ).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+
+    expect(providerModelEffortLevels('pi', null)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    expect(providerModelEffortLevels('pi', undefined)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'relay-explicit-without-flag',
+        reasoningLevels: ['low', 'xhigh', 'max'],
+      }),
+    ).toEqual(['low', 'xhigh', 'max'])
+
+    expect(
+      providerModelEffortLevels('pi', {
         id: 'deepseek-chat',
         reasoning: false,
         reasoningLevels: ['low', 'high', 'max'],
+      }),
+    ).toEqual([])
+
+    expect(
+      providerModelEffortLevels('pi', {
+        id: 'plain-non-reasoning',
+        reasoning: false,
       }),
     ).toEqual([])
 
@@ -841,6 +877,36 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       'medium',
       'high',
     ])
+
+    // Pi custom model without an explicit reasoning flag defaults to standard Pi thinking levels.
+    const piUnspecified = resolveProviderEffortOption({
+      harnessId: 'pi',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: { 'gpt-6.3-astra': makeEffortOption('thought_level', 'off', ['off']) },
+      fallbackOption: makeEffortOption('thought_level', 'off', ['off']),
+      pickedValue: 'high',
+    })
+    expect(piUnspecified?.id).toBe('thought_level')
+    expect(piUnspecified?.value).toBe('high')
+    expect(piUnspecified?.choices.map((c) => c.value)).toEqual([
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
+
+    // Pi custom model with explicit reasoning: false still disables thinking.
+    const piDisabled = resolveProviderEffortOption({
+      harnessId: 'pi',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-non-reasoning' },
+      providerRecord: customProvider,
+      knownLevels: undefined,
+      fallbackOption: makeEffortOption('thought_level', 'high', ['off', 'low', 'medium', 'high']),
+      pickedValue: 'high',
+    })
+    expect(piDisabled).toBeUndefined()
   })
 
   it('routes Bot mode (isBotMode: true) through resolveProviderEffortOption for custom provider models', () => {
