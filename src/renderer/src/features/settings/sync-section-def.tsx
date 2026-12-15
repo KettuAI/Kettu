@@ -27,6 +27,7 @@ import {
   SyncPendingGateRow,
   SyncQuotaRow,
   SyncRelayPushRow,
+  SyncRemoteBotBackupsRow,
   SyncResetVaultRow,
   SyncSnapshotsRow,
 } from './sync-section'
@@ -109,6 +110,7 @@ export function useSyncSection(): SectionDef {
   const busy = useConfigSyncStore((s) => s.busy)
   const refresh = useConfigSyncStore((s) => s.refresh)
   const setDomainEnabled = useConfigSyncStore((s) => s.setDomainEnabled)
+  const setBotPersonasBackupOnly = useConfigSyncStore((s) => s.setBotPersonasBackupOnly)
 
   useEffect(() => {
     void refresh()
@@ -319,19 +321,50 @@ export function useSyncSection(): SectionDef {
         />
       ),
     })),
-    ...OPTIONAL_DOMAIN_LIST.map((item): RowDef => ({
-      id: item.rowId,
-      setting: item.setting,
-      group: optionalGroup,
-      render: () => (
-        <SettingSwitch
-          label={t(`sync.optional.${item.i18nKey}.name`)}
-          checked={state?.optionalDomains[item.key] ?? false}
-          disabled={busy === `domain:${item.key}`}
-          onChange={(next) => void setDomainEnabled(item.key, next)}
-        />
-      ),
-    })),
+    ...OPTIONAL_DOMAIN_LIST.flatMap((item): RowDef[] => {
+      const mainRow: RowDef = {
+        id: item.rowId,
+        setting: item.setting,
+        group: optionalGroup,
+        render: () => (
+          <SettingSwitch
+            label={t(`sync.optional.${item.i18nKey}.name`)}
+            checked={state?.optionalDomains[item.key] ?? false}
+            disabled={busy === `domain:${item.key}`}
+            onChange={(next) => void setDomainEnabled(item.key, next)}
+          />
+        ),
+      }
+      if (item.key !== 'botPersonas' || !(state?.optionalDomains.botPersonas ?? false)) {
+        return [mainRow]
+      }
+      const rowsForBots: RowDef[] = [
+        mainRow,
+        {
+          id: 'bot-personas-backup-only',
+          setting: 'sync.bot-personas-backup-only',
+          group: optionalGroup,
+          render: () => (
+            <SettingSwitch
+              label={t('sync.optional.botPersonasBackupOnly.name')}
+              checked={state?.botPersonasBackupOnly ?? false}
+              disabled={busy === 'bot-personas-backup-only'}
+              onChange={(next) => void setBotPersonasBackupOnly(next)}
+            />
+          ),
+        },
+      ]
+      if ((state?.remoteBotBackups?.length ?? 0) > 0) {
+        rowsForBots.push({
+          id: 'remote-bot-backups',
+          setting: 'sync.opt-bot-personas',
+          group: optionalGroup,
+          layout: 'custom',
+          render: () => <SyncRemoteBotBackupsRow />,
+        })
+      }
+      return rowsForBots
+    }),
     ...(!isWeb
       ? [
           {

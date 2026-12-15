@@ -2393,6 +2393,11 @@ async function start(): Promise<void> {
     userDataPath,
     getDeviceId: () => resolvedAccountDeviceId,
     getDeviceName: hostName,
+    getHostId: async () => {
+      const pub = remoteHost.publicKey
+      const bytes = pub ? Buffer.from(pub, 'base64') : null
+      return bytes && bytes.length === 32 ? deviceId(bytes) : null
+    },
     getAccountStatus: () => account.status(),
     isCloudEnabled: cloudOn,
     getAccessToken: configSyncAccessToken,

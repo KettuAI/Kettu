@@ -5281,8 +5281,19 @@
       "group": "可选扩展项",
       "description": "与核心域协同工作的额外工作区模板与结构定义。",
       "botPersonas": {
-        "name": "Bot 人设模板",
-        "description": "同步名称、Handle、人设提示词与回复模式；渠道凭据仅在开启「E2EE 凭据库」时同步。"
+        "name": "Bot 人设备份与模板",
+        "description": "单实例 Bot 仅做加密备份、不会在其他已配对设备上克隆重复副本；设为「多机独立副本」的 Bot 才会在各设备实例化。"
+      },
+      "botPersonasBackupOnly": {
+        "name": "仅备份，不在本机自动实例化",
+        "description": "开启后，即使是多机独立副本模式的远端 Bot 也仅保留云端加密备份，不自动在本机创建本地副本，需要时可手动接管。"
+      },
+      "remoteBotBackups": {
+        "name": "来自其他电脑的 {{count}} 个 Bot 云端备份",
+        "description": "已加密备份且未在本机重复创建副本；当原主电脑离线或退役时，可随时一键接管到本机。",
+        "takeoverAction": "接管 {{name}}（{{host}}）",
+        "otherHost": "其他电脑",
+        "takenToast": "{{name}} 已切换至本机运行。"
       },
       "routines": {
         "name": "Routines 定时任务模板",

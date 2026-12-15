@@ -72,6 +72,7 @@ import {
   isBotGrant,
   isBotHandle,
   isBotPlaceGrant,
+  isBotSyncMode,
   isBotWorkVisibility,
   isHomeRelativeBotFolderPath,
   listUnassignedHosts,
@@ -79,6 +80,7 @@ import {
   normalizeBotCreatedBy,
   normalizeBotLimits,
   normalizeBotNotify,
+  normalizeBotRelocation,
   normalizeBotCollab,
   isDefaultBotCollab,
   isBotPrivate,
@@ -4179,6 +4181,7 @@ export class BotManager {
         ? { chatLevel: draft.chatLevel }
         : {}),
       ...(draft.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+      ...(draft.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy,
       createdAt: now,
@@ -4322,6 +4325,10 @@ export class BotManager {
       if (changes.showWorkInProjects === true) next.showWorkInProjects = true
       else delete next.showWorkInProjects
     }
+    if (changes.syncMode !== undefined) {
+      if (changes.syncMode === 'replica') next.syncMode = 'replica'
+      else delete next.syncMode
+    }
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
     next.updatedAt = this.now()
@@ -4454,10 +4461,19 @@ export class BotManager {
     await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
   }
 
-  /** 导出当前全部 Bot 元数据与 ROLE.md 内容，供配置 E2EE 云同步按白名单脱敏。 */
+  /** Whether `botId` is an active (non-relocated) Bot owned by this host for config sync. */
+  async hasSyncableBot(botId: string): Promise<boolean> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    return Boolean(bot && !bot.relocatedTo)
+  }
+
+  /** Exports active (non-relocated) Bots and ROLE.md content for E2EE config sync. */
   async exportPersonasForSync(): Promise<HostSyncBotPersonaSnapshot[]> {
     await this.load()
-    const sorted = [...this.bots.values()].sort((a, b) => a.createdAt - b.createdAt)
+    const sorted = [...this.bots.values()]
+      .filter((bot) => !bot.relocatedTo)
+      .sort((a, b) => a.createdAt - b.createdAt)
     return Promise.all(
       sorted.map(async (bot) => {
         const roleSnapshot = await this.refreshRole(bot.id)
@@ -4513,15 +4529,37 @@ export class BotManager {
     const resolvedHandle = this.resolveUniqueSyncHandle(item.handle, name, item.id)
     const now = this.now()
     const current = this.bots.get(item.id)
+    const incomingRelocation =
+      item.relocatedTo !== undefined && item.relocatedTo !== null
+        ? normalizeBotRelocation(item.relocatedTo)
+        : undefined
+
+    if (incomingRelocation) {
+      if (!current) return { status: 'skipped' }
+      const next: Bot = {
+        ...current,
+        paused: true,
+        unread: false,
+        relocatedTo: incomingRelocation,
+        updatedAt: now,
+      }
+      await this.writeBot(current.id, async () => {
+        await this.storage.saveBotConfig(next)
+        this.bots.set(current.id, next)
+      })
+      await this.channels.syncAll()
+      await this.emitBotChanged(this.bots.get(current.id) ?? next)
+      return { status: 'updated' }
+    }
 
     if (current) {
-      // 安全红线：完整保留 current.channels、current.webhooks、current.grants（hostId）、chats 与会话
+      // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
       const next: Bot = {
         ...current,
         name,
         handle: resolvedHandle,
         description,
-        // 若远端头像为合法非本地图片则更新；若本机原本是自定义本地图片头像也保护不破坏本地文件
+        // Preserve local custom image avatars when incoming payload carries only a fallback preset.
         avatar:
           rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar ? safeAvatar : current.avatar,
         agentId: item.agentId,
@@ -4529,6 +4567,28 @@ export class BotManager {
         effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
         limits,
         updatedAt: now,
+      }
+      if (isBotSyncMode(item.syncMode)) {
+        if (item.syncMode === 'replica') next.syncMode = 'replica'
+        else delete next.syncMode
+      }
+      if (
+        typeof item.homeClaimedAt === 'number' &&
+        Number.isFinite(item.homeClaimedAt) &&
+        item.homeClaimedAt > (current.homeClaimedAt ?? 0)
+      ) {
+        next.homeClaimedAt = item.homeClaimedAt
+      }
+      if (item.forceInstantiate) {
+        delete next.relocatedTo
+        next.paused = false
+        next.homeClaimedAt = Math.max(
+          now,
+          typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
+            ? item.homeClaimedAt
+            : 0,
+          (current.homeClaimedAt ?? 0) + 1,
+        )
       }
       if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
         next.chatLevel = item.chatLevel
@@ -4654,6 +4714,12 @@ export class BotManager {
       ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
       ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
       ...(item.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+      ...(item.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
+      ...(typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
+        ? { homeClaimedAt: item.homeClaimedAt }
+        : item.forceInstantiate
+          ? { homeClaimedAt: now }
+          : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy: { kind: 'user', at: now },
       createdAt: now,
@@ -5029,8 +5095,10 @@ export class BotManager {
       mainSessionId: null,
       chats: mainChatOnly(parsed),
       unread: false,
+      homeClaimedAt: this.now(),
       updatedAt: this.now(),
     }
+    delete bot.relocatedTo
     // Their secrets stay in the old computer's key store, so entries are made again here.
     delete bot.webhooks
     const requests = bundle.requests

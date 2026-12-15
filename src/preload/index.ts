@@ -422,6 +422,9 @@ const api: KettuApi = {
     setEnabled: (enabled) => invoke('config-sync:set-enabled', enabled),
     setDomainEnabled: (domain, enabled) =>
       invoke('config-sync:set-domain-enabled', domain, enabled),
+    setBotPersonasBackupOnly: (backupOnly) =>
+      invoke('config-sync:set-bot-personas-backup-only', backupOnly),
+    takeoverBot: (botId, fallback) => invoke('config-sync:takeover-bot', botId, fallback ?? null),
     setRelayPushEnabled: (enabled) => invoke('config-sync:set-relay-push-enabled', enabled),
     setAutoTrustKeyHandoff: (enabled) => invoke('config-sync:set-auto-trust-handoff', enabled),
     setRequireExecutableGate: (enabled) =>

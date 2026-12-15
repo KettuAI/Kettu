@@ -1751,6 +1751,17 @@ const ENTRIES = {
     kind: 'action',
     on: (ctx) => ctx.desktop,
   },
+  'sync.bot-personas-backup-only': {
+    section: 'sync',
+    row: 'bot-personas-backup-only',
+    group: 'sync.optional.group',
+    name: 'sync.optional.botPersonasBackupOnly.name',
+    description: 'sync.optional.botPersonasBackupOnly.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
   'sync.opt-routines': {
     section: 'sync',
     row: 'opt-routines',

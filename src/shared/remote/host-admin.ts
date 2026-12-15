@@ -75,7 +75,12 @@ import type {
 } from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
-import type { ConfigSyncDomainKey, ConfigSyncState } from '../config-sync'
+import type {
+  ConfigSyncBotTakeoverFallback,
+  ConfigSyncDomainKey,
+  ConfigSyncState,
+  ConfigSyncTakeoverBotResult,
+} from '../config-sync'
 import type {
   CleanableStorageCategoryId,
   StorageCleanResult,
@@ -1227,6 +1232,11 @@ export interface HostAdminContract {
     params: { domain: ConfigSyncDomainKey; enabled: boolean }
     result: ConfigSyncState
   }
+  'sync.setBotPersonasBackupOnly': { params: { backupOnly: boolean }; result: ConfigSyncState }
+  'sync.takeoverBot': {
+    params: { botId: string; fallback?: ConfigSyncBotTakeoverFallback }
+    result: ConfigSyncTakeoverBotResult
+  }
   'sync.setAutoTrustHandoff': { params: { enabled: boolean }; result: ConfigSyncState }
   'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
   'sync.setBackend': { params: { backendId: string }; result: ConfigSyncState }
@@ -1349,6 +1359,8 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sync.now': true,
   'sync.setEnabled': true,
   'sync.setDomain': true,
+  'sync.setBotPersonasBackupOnly': true,
+  'sync.takeoverBot': true,
   'sync.setAutoTrustHandoff': true,
   'sync.setRequireExecutableGate': true,
   'sync.setBackend': true,

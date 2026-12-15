@@ -32,11 +32,13 @@ import type {
 } from './browser'
 import type {
   ConfigSyncApi,
+  ConfigSyncBotTakeoverFallback,
   ConfigSyncDomainKey,
   ConfigSyncRecoveryCodeResult,
   ConfigSyncResolveConflictInput,
   ConfigSyncResolveGateInput,
   ConfigSyncState,
+  ConfigSyncTakeoverBotResult,
 } from './config-sync'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
@@ -783,6 +785,14 @@ export interface IpcInvokeContract {
   'config-sync:set-domain-enabled': {
     args: [domain: ConfigSyncDomainKey, enabled: boolean]
     result: ConfigSyncState
+  }
+  'config-sync:set-bot-personas-backup-only': {
+    args: [backupOnly: boolean]
+    result: ConfigSyncState
+  }
+  'config-sync:takeover-bot': {
+    args: [botId: string, fallback: ConfigSyncBotTakeoverFallback | null]
+    result: ConfigSyncTakeoverBotResult
   }
   'config-sync:set-relay-push-enabled': { args: [enabled: boolean]; result: ConfigSyncState }
   'config-sync:set-auto-trust-handoff': { args: [enabled: boolean]; result: ConfigSyncState }

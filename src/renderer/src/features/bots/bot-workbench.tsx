@@ -133,7 +133,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { botHost, errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage, hostOfBotKey } from '@renderer/lib/host'
 import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod, isWeb } from '@renderer/lib/platform'
@@ -164,6 +164,8 @@ import {
   type BotSheetMeasurement,
 } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sidebar-dedupe'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
   botEmptyStartKey,
   isDefaultBotEmptyStart,
@@ -244,7 +246,21 @@ const TerminalBottomDock = lazy(() =>
  */
 export default function BotWorkbench({ botId }: { botId: string }) {
   const { t } = useTranslation('bots')
-  const bot = useBotsStore((s) => s.byId[botId])
+  const liveBot = useBotsStore((s) => s.byId[botId])
+  const backupHostId = hostOfBotKey(botId)
+  const backupBot = useConfigSyncStore((s) => {
+    if (liveBot || !backupHostId) return undefined
+    const rawId = rawBotIdFromKey(botId)
+    return s.state?.remoteBotBackups?.find((b) => b.id === rawId && b.homeHostId === backupHostId)
+  })
+  const bot = useMemo(
+    () =>
+      liveBot ??
+      (backupBot && backupHostId
+        ? synthesizeOfflineBackupBotView(backupBot, backupHostId)
+        : undefined),
+    [liveBot, backupBot, backupHostId],
+  )
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const loadMemoryProposals = useBotsStore((s) => s.loadMemoryProposals)
@@ -271,13 +287,13 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     return status !== 'running' && status !== 'awaiting_permission'
   })
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
-  const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId)
+  const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId) ?? backupHostId
   const home = useOtherHost(homeHostId)
-  const offline = !!home && isAway(home.connection)
+  const offline = Boolean(home && isAway(home.connection)) || Boolean(!liveBot && backupBot)
   const localName = useLocalHostLabel(t('thisComputer'))
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
-  const hostName = home?.name ?? selfName ?? webHostName ?? localName
+  const hostName = home?.name ?? backupBot?.homeHostName ?? selfName ?? webHostName ?? localName
   const settingsPage = useViewStore((s) => (s.botManage?.botId === botId ? s.botManage.page : null))
   const memoryDoc = useBotPanelStore((s) => (s.memoryDoc?.botId === botId ? s.memoryDoc : null))
   const recordShown =
@@ -484,9 +500,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   // Fetch pending memory proposals even when the column is collapsed so the top bar waiting count stays accurate.
   useEffect(() => {
-    if (!hasBot) return
+    if (!hasBot || offline) return
     void loadMemoryProposals(botId).catch(() => {})
-  }, [botId, hasBot, loadMemoryProposals])
+  }, [botId, hasBot, offline, loadMemoryProposals])
 
   // Refresh session list if the active chat session is not yet cached locally.
   const missingChatKey =
@@ -517,15 +533,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }, [homeHostId, chatSessionId, missingChatKey, needsChatSync])
 
   useEffect(() => {
+    if (offline) return
     void refreshTargets(homeHostId)
-  }, [homeHostId, refreshTargets])
+  }, [homeHostId, offline, refreshTargets])
 
   const panel = chatSessionId ?? bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
     setBotPagePanel(botId, panel)
   }, [botId, panel])
 
-  const needsFolder = !!bot && !hasPlaceSummary
+  const needsFolder = !!bot && !hasPlaceSummary && !offline
   useEffect(() => {
     if (!needsFolder) return
     let stale = false
@@ -685,7 +702,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     />
   )
   const strip = <ChatStrip bot={bot} chats={openChats} shown={chat} />
-  const banner = <BotStateBanner bot={bot} home={home} hostName={hostName} />
+  const banner = <BotStateBanner bot={bot} home={home} hostName={hostName} offline={offline} />
   const awayBar = offline ? (
     <BotLockedComposer placeholder={t('state.offlineComposer', { host: hostName })} />
   ) : undefined

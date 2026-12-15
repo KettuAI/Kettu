@@ -428,6 +428,7 @@ const PRO_ACCOUNT: AccountStatus = {
 async function createDesktopDevice(params: {
   deviceId: string
   deviceName: string
+  hostId?: string
   vault: FakeSyncVaultServer
   marketPackages: Record<string, MarketPackageSpec>
   projects?: Project[]
@@ -724,6 +725,7 @@ async function createDesktopDevice(params: {
     userDataPath,
     getDeviceId: () => params.deviceId,
     getDeviceName: () => params.deviceName,
+    ...(params.hostId ? { getHostId: () => params.hostId! } : {}),
     getAccountStatus: () => PRO_ACCOUNT,
     isCloudEnabled: () => true,
     getAccessToken: async () => 'fake-access-token',
@@ -929,13 +931,14 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
         },
       })
 
-      // 3) A 机创建带渠道绑定与主机归属的 Bot
+      // 3) Device A creates a replica Bot with channel bindings and host grants for template sync verification
       const botA = await devA.bots.create({
         name: '架构师 Bot',
         handle: 'architect',
         agentId: 'claude-code',
         description: '负责方案评审',
         roleMarkdown: '# 架构师\n严审边界与性能。',
+        syncMode: 'replica',
       })
       await devA.bots.update(botA.id, {
         channels: {
@@ -1316,6 +1319,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
         handle: 'rb-bot',
         agentId: 'claude-code',
         roleMarkdown: '# V1',
+        syncMode: 'replica',
       })
       const routineA = await devA.routines.create({
         name: 'Routine V1',
@@ -1372,6 +1376,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
         handle: 'added-bot',
         agentId: 'claude-code',
         roleMarkdown: '# Added',
+        syncMode: 'replica',
       })
       const addedRoutineA = await devA.routines.create({
         name: 'Added Routine',
@@ -1560,6 +1565,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
         handle: 'wait-bot',
         agentId: 'claude-code',
         roleMarkdown: '# Wait',
+        syncMode: 'replica',
       })
 
       const { recovery } = await devA.service.enableFresh()
@@ -2946,5 +2952,167 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     expect(finalSyncA.deleted).toBe(0)
     expect(memoriesA.get(projectA.path)?.get('m-one')?.body).toBe('Saved project detail')
     expect(projectA.scripts).toEqual([{ id: 'test', name: 'Test', command: 'pnpm test' }])
+  })
+})
+
+describe('Single-host cross-device Bot sync (#6194)', () => {
+  it('backs up single-host Bots and memory without cloning duplicates onto paired devices, supports offline takeover, and prevents split-brain on reconnect', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'sh-dev-a',
+      deviceName: 'Mac Studio',
+      hostId: 'host-mac-studio',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'sh-dev-b',
+      deviceName: 'MacBook Pro',
+      hostId: 'host-macbook-pro',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+
+    try {
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setDomainEnabled('botPersonas', true)
+
+      // 1. Device A creates a default single-host Bot managing both computers and saves a Bot memory.
+      const botA = await devA.bots.create({
+        name: 'Ops Coordinator',
+        handle: 'ops',
+        agentId: 'claude-code',
+        description: 'Manages both Macs',
+        roleMarkdown: '# Ops Coordinator\nCoordinate tasks across both Macs.',
+      })
+      await devA.bots.update(botA.id, {
+        grants: [
+          { kind: 'computer', hostId: null, hostName: 'Mac Studio', level: 'commands' },
+          {
+            kind: 'computer',
+            hostId: 'host-macbook-pro',
+            hostName: 'MacBook Pro',
+            level: 'commands',
+          },
+        ],
+      })
+      await devA.memory!.syncUpsert(
+        { layer: 'bot', botId: botA.id },
+        {
+          id: 'deploy-rule',
+          title: 'Deploy rule',
+          description: 'Always run tests before deploy',
+          body: 'Run remote CI checks before deploying.',
+          source: { agentId: null, sessionId: null },
+          updatedAt: Date.now(),
+        },
+      )
+
+      const { recovery } = await devA.service.enableFresh()
+
+      // 2. Device B restores from the same vault: must NOT clone a duplicate local Bot or write orphan Bot memory.
+      const stateB1 = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(await getBotOrNull(devB.bots, botA.id)).toBeNull()
+      expect(await devB.memory!.list({ layer: 'bot', botId: botA.id })).toHaveLength(0)
+      expect(stateB1.remoteBotBackups?.map((b) => b.id)).toEqual([botA.id])
+      expect(stateB1.remoteBotBackups?.[0]?.homeHostId).toBe('host-mac-studio')
+      expect(stateB1.remoteBotBackups?.[0]?.homeHostName).toBe('Mac Studio')
+
+      // 3. Subsequent sync on Device B must NOT emit delete tombstones for Device A's Bot or memory.
+      await devB.service.syncNow()
+      expect(await getBotOrNull(devB.bots, botA.id)).toBeNull()
+      const botWireKey = `optional\0${encodeSyncItemId(`bot-persona:${botA.id}`)}`
+      expect(vault.store.get(botWireKey)?.deleted).toBe(false)
+      const botMemKeys = [...vault.store.keys()].filter(
+        (k) => k.startsWith('memory\0') && k.includes('bot'),
+      )
+      expect(botMemKeys.length).toBeGreaterThan(0)
+      expect(botMemKeys.every((k) => vault.store.get(k)?.deleted === false)).toBe(true)
+
+      // 4. Device A goes offline; Device B explicitly takes over the Bot locally.
+      const takeoverRes = await devB.service.takeoverBot(botA.id)
+      expect(takeoverRes.botId).toBe(botA.id)
+      const takenBotB = await getBotOrNull(devB.bots, botA.id)
+      expect(takenBotB?.name).toBe('Ops Coordinator')
+      expect(takenBotB?.roleMarkdown).toBe('# Ops Coordinator\nCoordinate tasks across both Macs.')
+      expect(takenBotB?.paused).toBe(false)
+      expect(takenBotB?.relocatedTo).toBeUndefined()
+      expect(takenBotB?.homeClaimedAt).toBeGreaterThan(0)
+      // All deferred Bot memory entries are restored immediately upon takeover.
+      const restoredMemB = await devB.memory!.list({ layer: 'bot', botId: botA.id })
+      expect(restoredMemB).toHaveLength(1)
+      expect(restoredMemB[0]?.title).toBe('Deploy rule')
+      expect(takeoverRes.state.remoteBotBackups?.some((b) => b.id === botA.id)).toBe(false)
+
+      // 5. Device A reconnects and syncs: its former copy is automatically paused & marked relocated,
+      //    and further syncs from Device A never overwrite or tombstone Device B's taken-over Bot.
+      await devA.service.syncNow()
+      const formerBotA = await getBotOrNull(devA.bots, botA.id)
+      expect(formerBotA?.paused).toBe(true)
+      expect(formerBotA?.relocatedTo?.hostId).toBe('host-macbook-pro')
+      expect(formerBotA?.relocatedTo?.hostName).toBe('MacBook Pro')
+
+      await devA.service.syncNow()
+      expect(vault.store.get(botWireKey)?.deleted).toBe(false)
+      await devB.service.syncNow()
+      const activeBotB = await getBotOrNull(devB.bots, botA.id)
+      expect(activeBotB?.paused).toBe(false)
+      expect(activeBotB?.relocatedTo).toBeUndefined()
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('respects botPersonasBackupOnly for replica Bots until turned off', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'bo-dev-a',
+      deviceName: 'Mac A',
+      hostId: 'host-bo-a',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'bo-dev-b',
+      deviceName: 'Mac B',
+      hostId: 'host-bo-b',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setBotPersonasBackupOnly(true)
+
+      const replicaBot = await devA.bots.create({
+        name: 'Template Bot',
+        handle: 'tpl-bot',
+        agentId: 'claude-code',
+        roleMarkdown: '# Template',
+        syncMode: 'replica',
+      })
+      const { recovery } = await devA.service.enableFresh()
+
+      // Backup-only mode defers even replica Bots without cloning locally.
+      const stateB = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(await getBotOrNull(devB.bots, replicaBot.id)).toBeNull()
+      expect(stateB.botPersonasBackupOnly).toBe(true)
+      expect(stateB.remoteBotBackups?.map((b) => b.id)).toEqual([replicaBot.id])
+
+      // Turning backup-only off instantiates the replica Bot on the next sync.
+      const afterOff = await devB.service.setBotPersonasBackupOnly(false)
+      expect(afterOff.botPersonasBackupOnly).toBe(false)
+      expect((await getBotOrNull(devB.bots, replicaBot.id))?.name).toBe('Template Bot')
+      expect(afterOff.remoteBotBackups?.some((b) => b.id === replicaBot.id)).toBe(false)
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
   })
 })

@@ -7,6 +7,7 @@
 
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isBlankBotClone } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -20,6 +21,7 @@ import {
   type HostConfigSyncBridge,
   type HostSyncApplyRequest,
   type HostSyncBotPersonaItem,
+  type HostSyncBotPersonaSnapshot,
   type HostSyncCustomSkillItem,
   type HostSyncMemoryEntry,
   type HostSyncModelProviderItem,
@@ -54,6 +56,7 @@ import {
   PORTABLE_SETTINGS_KEYS,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
+  type LocalBotOwnerIdentity,
   type LocalCommandRoleInput,
   type LocalHostsNetworkInput,
   type LocalSecretsVaultInput,
@@ -61,6 +64,7 @@ import {
   type LocalThemeInput,
   type LocalThemeTweakInput,
   type LocalWorkflowInput,
+  type PortableBotPersonaItem,
   type PortableClientPrefsItem,
   type PortableCommandRoleItem,
   type PortableHostsNetworkItem,
@@ -135,9 +139,35 @@ export interface DesktopLocalSyncAdapterDeps {
     }): Promise<void> | void
     remove?(hostId: string): Promise<void> | void
   }
+  /** Optional local host identity for attributing single-host Bots during config sync. */
+  hostIdentity?: {
+    getSelf(): Promise<LocalBotOwnerIdentity> | LocalBotOwnerIdentity
+  }
+  /** Optional policy flag disabling auto-instantiation of synced Bots (backup-only mode). */
+  isBotPersonasBackupOnly?: () => boolean
   /** 可选：通往 agent-host 的同步读写桥接；未注入或未就绪时优雅降级。 */
   agentHost?: HostConfigSyncBridge
   log?: DesktopLocalSyncLogger
+}
+
+/** Optional runtime sync context injected by `ConfigSyncService` when adapter deps omit it. */
+export interface DesktopBotSyncContext {
+  getSelf: () => Promise<LocalBotOwnerIdentity> | LocalBotOwnerIdentity
+  isBackupOnly: () => boolean
+}
+
+function isBotPersonaOwnedBySelf(
+  persona: PortableBotPersonaItem,
+  self: LocalBotOwnerIdentity | null,
+): boolean {
+  if (!self) return false
+  if (persona.homeHostId && self.hostId) {
+    return persona.homeHostId === self.hostId
+  }
+  if (persona.homeDeviceId && self.deviceId) {
+    return persona.homeDeviceId === self.deviceId
+  }
+  return false
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -366,12 +396,33 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private readonly rolesDir: string
   private readonly workflowsDir: string
   private readonly workflowsStateFile: string
+  private botSyncContext: DesktopBotSyncContext | null = null
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
     this.rolesDir = join(deps.userDataPath, USER_ROLES_DIR)
     this.workflowsDir = join(deps.userDataPath, 'workflows')
     this.workflowsStateFile = join(deps.userDataPath, 'state', 'workflows.json')
+  }
+
+  /** Supplies host identity and backup-only policy from ConfigSyncService when not wired directly. */
+  setBotSyncContext(context: DesktopBotSyncContext): void {
+    this.botSyncContext = context
+  }
+
+  private async resolveHostIdentity(): Promise<LocalBotOwnerIdentity | null> {
+    if (this.deps.hostIdentity) {
+      return await this.deps.hostIdentity.getSelf()
+    }
+    if (this.botSyncContext) {
+      return await this.botSyncContext.getSelf()
+    }
+    return null
+  }
+
+  private isBackupOnly(): boolean {
+    if (this.deps.isBotPersonasBackupOnly) return this.deps.isBotPersonasBackupOnly()
+    return this.botSyncContext?.isBackupOnly() ?? false
   }
 
   async readLocalInput(): Promise<LocalSyncInput> {
@@ -505,6 +556,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(hostAliases ? { hostAliases } : {}),
     }
 
+    const botOwner = await this.resolveHostIdentity()
+
     return {
       settings: file,
       themes,
@@ -528,6 +581,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(hostSnapshot ? { plugins: hostSnapshot.plugins } : {}),
       optional: {
         sshBookmarks,
+        ...(botOwner ? { botOwner } : {}),
         ...(hostSnapshot
           ? {
               botPersonas: hostSnapshot.botPersonas,
@@ -589,7 +643,20 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const pluginDeletes: string[] = []
     const botPersonaUpserts: HostSyncBotPersonaItem[] = []
     const botPersonaUpsertIds: string[] = []
+    const relocatedBotUpsertIndices = new Set<number>()
     const botPersonaDeletes: string[] = []
+    const hasIncomingBotPersona = batch.upserts.some(
+      (u) => u.domain === 'optional' && isRecord(u.value) && u.value.kind === 'bot_persona',
+    )
+    const selfIdentity = hasIncomingBotPersona ? await this.resolveHostIdentity() : null
+    const backupOnly = hasIncomingBotPersona ? this.isBackupOnly() : false
+    let localBotMap: Map<string, HostSyncBotPersonaSnapshot> | null = null
+    if (hasIncomingBotPersona && this.deps.agentHost) {
+      const snap = await this.deps.agentHost.readSnapshot().catch(() => null)
+      if (snap && !snap.unavailableScopes.includes('optional.botPersonas')) {
+        localBotMap = new Map(snap.botPersonas.map((entry) => [entry.bot.id, entry]))
+      }
+    }
     const routineUpserts: HostSyncRoutineItem[] = []
     const routineUpsertIds: string[] = []
     const routineDeletes: string[] = []
@@ -834,8 +901,62 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             })
           }
         } else if (opt.kind === 'bot_persona') {
-          botPersonaUpserts.push(structuredClone(opt))
-          botPersonaUpsertIds.push(upsert.itemId)
+          const item = structuredClone(opt) as HostSyncBotPersonaItem
+          const localMatch = localBotMap?.get(item.id)
+          if (item.forceInstantiate) {
+            botPersonaUpserts.push(item)
+            botPersonaUpsertIds.push(upsert.itemId)
+          } else if (item.syncMode === 'replica') {
+            if (backupOnly && !localMatch) {
+              upsertOutcomes.push({
+                domain: 'optional',
+                itemId: upsert.itemId,
+                status: 'deferred',
+                reason: 'backup_only',
+              })
+            } else {
+              botPersonaUpserts.push(item)
+              botPersonaUpsertIds.push(upsert.itemId)
+            }
+          } else if (isBotPersonaOwnedBySelf(opt, selfIdentity)) {
+            botPersonaUpserts.push(item)
+            botPersonaUpsertIds.push(upsert.itemId)
+          } else if (!localMatch) {
+            // Single-host Bot owned by another computer: keep encrypted backup without cloning locally.
+            upsertOutcomes.push({
+              domain: 'optional',
+              itemId: upsert.itemId,
+              status: 'deferred',
+              reason: 'single_host_remote_owner',
+            })
+          } else {
+            const remoteClaimedAt =
+              typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
+                ? item.homeClaimedAt
+                : 0
+            const localClaimedAt = localMatch.bot.homeClaimedAt ?? 0
+            const takenOverByRemote = remoteClaimedAt > localClaimedAt
+            const legacyBlankClone = isBlankBotClone(localMatch.bot)
+            if (takenOverByRemote || legacyBlankClone) {
+              relocatedBotUpsertIndices.add(botPersonaUpserts.length)
+              botPersonaUpserts.push({
+                ...item,
+                relocatedTo: {
+                  hostId: item.homeHostId ?? null,
+                  hostName: item.homeHostName ?? null,
+                  at: remoteClaimedAt || Date.now(),
+                },
+              })
+              botPersonaUpsertIds.push(upsert.itemId)
+            } else {
+              upsertOutcomes.push({
+                domain: 'optional',
+                itemId: upsert.itemId,
+                status: 'deferred',
+                reason: 'single_host_remote_owner',
+              })
+            }
+          }
         } else if (opt.kind === 'routine') {
           // 无论上游载荷如何，适配器写入前再次兜底：本机新建恒为暂停态（不自动激活）。
           routineUpserts.push({ ...structuredClone(opt), enabled: false })
@@ -1624,7 +1745,25 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             }
           }
           mapOutcomes('plugins', pluginUpsertIds, stage2.outcomes?.pluginUpserts)
-          mapOutcomes('optional', botPersonaUpsertIds, stage2.outcomes?.botUpserts)
+          for (let i = 0; i < botPersonaUpsertIds.length; i++) {
+            const outcome = stage2.outcomes?.botUpserts?.[i]
+            if (relocatedBotUpsertIndices.has(i) && (outcome?.status ?? 'applied') === 'applied') {
+              // Keep relocated single-host Bots deferred so this former host never emits a delete tombstone.
+              upsertOutcomes.push({
+                domain: 'optional',
+                itemId: botPersonaUpsertIds[i]!,
+                status: 'deferred',
+                reason: 'relocated_to_other_host',
+              })
+            } else {
+              upsertOutcomes.push({
+                domain: 'optional',
+                itemId: botPersonaUpsertIds[i]!,
+                status: outcome?.status ?? 'applied',
+                ...(outcome?.reason ? { reason: outcome.reason } : {}),
+              })
+            }
+          }
           mapOutcomes('optional', routineUpsertIds, stage2.outcomes?.routineUpserts)
           mapOutcomes('optional', modelProviderUpsertIds, stage2.outcomes?.providerUpserts)
           mapOutcomes('memory', memoryUpsertIds, stage2.outcomes?.memoryUpserts)

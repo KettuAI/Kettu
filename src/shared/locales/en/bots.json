@@ -1095,7 +1095,25 @@
     "pausedComposer": "{{name}} is paused; resume it to give it new work",
     "offlineTitle": "{{host}} is offline",
     "offlineBody": "{{name}} lives there. Until it is back you can only see what last synced and can’t give it new work; the work in hand goes on there.",
-    "offlineComposer": "{{host}} is offline; you can give it work once it connects"
+    "offlineComposer": "{{host}} is offline; you can give it work once it connects",
+    "takeoverHere": "Take over here",
+    "takeoverTitle": "Take over {{name}} on this computer?",
+    "takeoverBody": "Restores {{name}}’s persona, ROLE.md and synced memory on this computer and makes it the new Home Host. Past conversations stay on {{host}}, and the old copy pauses automatically once {{host}} reconnects so the two never fork. Reconnect external channels here if needed.",
+    "takeoverConfirm": "Take over here",
+    "takeoverDone": "{{name}} now runs on this computer.",
+    "relocatedTitle": "Moved to {{host}}",
+    "relocatedBody": "{{name}} was taken over on {{host}}, so this older copy is paused to avoid forked conversations.",
+    "relocatedOpenNew": "Open on {{host}}",
+    "relocatedOtherComputer": "another computer"
+  },
+  "syncMode": {
+    "title": "Cross-device sync",
+    "singleHost": "Single instance (Home Host)",
+    "singleHostShort": "Single instance",
+    "singleHostHint": "Runs on one Home Host and manages multiple paired computers via grants. Cloud sync backs up persona and memory without cloning a second copy on other devices.",
+    "replica": "Independent copies per device",
+    "replicaShort": "Independent copies",
+    "replicaHint": "Syncs this Bot as a persona template and creates an independent local copy on each synced computer."
   },
   "newChat": "New chat",
   "chats": {

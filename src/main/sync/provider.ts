@@ -9,7 +9,13 @@ import {
   type AgentId,
   type HarnessId,
 } from '@shared/agents'
-import type { Bot, BotAvatar } from '@shared/bots'
+import {
+  botSyncMode,
+  isBotSyncMode,
+  type Bot,
+  type BotAvatar,
+  type BotSyncMode,
+} from '@shared/bots'
 import {
   disambiguatedPortableProjectKey,
   normalizePortableProjectLabel,
@@ -469,6 +475,12 @@ export interface PortablePluginItem {
   needsCredentials: boolean
 }
 
+export interface LocalBotOwnerIdentity {
+  hostId: string | null
+  hostName: string | null
+  deviceId: string | null
+}
+
 export interface LocalBotPersonaInput {
   bot: Bot
   roleMarkdown: string
@@ -490,6 +502,11 @@ export interface PortableBotPersonaItem {
   notify?: Bot['notify']
   collab?: Bot['collab']
   showWorkInProjects?: Bot['showWorkInProjects']
+  syncMode?: BotSyncMode
+  homeHostId?: string | null
+  homeHostName?: string | null
+  homeDeviceId?: string | null
+  homeClaimedAt?: number
 }
 
 export interface PortableRoutineItem {
@@ -692,6 +709,7 @@ export interface LocalSyncInput {
   plugins?: ReadonlyArray<InstalledKettuPlugin | HostSyncInstalledPlugin>
   optional?: {
     botPersonas?: LocalBotPersonaInput[]
+    botOwner?: LocalBotOwnerIdentity
     routines?: Routine[]
     sshBookmarks?: ManagedSshServer[]
     modelProviders?: ModelProvider[]
@@ -1443,13 +1461,29 @@ export function sanitizePluginItem(
   }
 }
 
-/** 导出 Bot 人设模板（剥离所有渠道凭据、Webhook、授权主机路径与运行态会话）。 */
-export function sanitizeBotPersona(input: LocalBotPersonaInput): PortableBotPersonaItem {
+/** Exports a Bot persona for E2EE sync, stripping credentials, webhooks, grants and sessions. */
+export function sanitizeBotPersona(
+  input: LocalBotPersonaInput,
+  owner?: LocalBotOwnerIdentity,
+): PortableBotPersonaItem {
   const { bot, roleMarkdown } = input
   const safeAvatar: Exclude<BotAvatar, { kind: 'image' }> =
     bot.avatar.kind === 'image'
       ? { kind: 'preset', preset: 'fox', palette: 'fox' }
       : cloneJson(bot.avatar)
+  const syncMode = botSyncMode(bot)
+  const cleanHostId =
+    owner && typeof owner.hostId === 'string' && owner.hostId.trim().length > 0
+      ? owner.hostId.trim()
+      : null
+  const cleanHostName =
+    owner && typeof owner.hostName === 'string' && owner.hostName.trim().length > 0
+      ? owner.hostName.trim()
+      : null
+  const cleanDeviceId =
+    owner && typeof owner.deviceId === 'string' && owner.deviceId.trim().length > 0
+      ? owner.deviceId.trim()
+      : null
   return {
     kind: 'bot_persona',
     id: bot.id,
@@ -1466,7 +1500,39 @@ export function sanitizeBotPersona(input: LocalBotPersonaInput): PortableBotPers
     ...(bot.notify !== undefined ? { notify: cloneJson(bot.notify) } : {}),
     ...(bot.collab !== undefined ? { collab: cloneJson(bot.collab) } : {}),
     ...(bot.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+    syncMode,
+    ...(syncMode === 'single_host' && cleanHostId !== null ? { homeHostId: cleanHostId } : {}),
+    ...(syncMode === 'single_host' && cleanHostName !== null
+      ? { homeHostName: cleanHostName }
+      : {}),
+    ...(syncMode === 'single_host' && cleanDeviceId !== null
+      ? { homeDeviceId: cleanDeviceId }
+      : {}),
+    ...(syncMode === 'single_host' &&
+    typeof bot.homeClaimedAt === 'number' &&
+    Number.isFinite(bot.homeClaimedAt)
+      ? { homeClaimedAt: bot.homeClaimedAt }
+      : {}),
   }
+}
+
+/**
+ * Normalizes an incoming synced Bot persona before merge/apply, ensuring legacy payloads without
+ * `syncMode` or `homeDeviceId` default to `'single_host'` attributed to `sourceDeviceId`.
+ */
+export function prepareBotPersonaForApply(
+  item: PortableBotPersonaItem,
+  context: { sourceDeviceId: string | null },
+): PortableBotPersonaItem {
+  const syncMode: BotSyncMode = isBotSyncMode(item.syncMode) ? item.syncMode : 'single_host'
+  const copy = cloneJson(item)
+  copy.syncMode = syncMode
+  if (syncMode === 'single_host') {
+    if (!copy.homeDeviceId && context.sourceDeviceId) {
+      copy.homeDeviceId = context.sourceDeviceId
+    }
+  }
+  return copy
 }
 
 /** 导出 Routine 模板：剥离本机绝对路径与执行历史，并强制置 `enabled: false` 防跨机重复触发。 */
@@ -1818,7 +1884,8 @@ export function exportPortableWorkspace(
   const optional: Record<string, PortableOptionalItem> = {}
   if (optionalFlags.botPersonas) {
     for (const botInput of input.optional?.botPersonas ?? []) {
-      const clean = sanitizeBotPersona(botInput)
+      if (botInput.bot.relocatedTo) continue
+      const clean = sanitizeBotPersona(botInput, input.optional?.botOwner)
       optional[`bot-persona:${clean.id}`] = clean
     }
   }

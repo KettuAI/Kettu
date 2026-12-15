@@ -2022,4 +2022,82 @@ describe('AgentHostSyncBridge', () => {
       await matchedReceiver.memory.list({ layer: 'project', project: '/device-b/alpha' }),
     ).toHaveLength(1)
   })
+
+  it('defers Bot-layer memory entries when the target Bot is not hosted locally', async () => {
+    const localBots = new Set<string>()
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-bot-mem-'))
+    const memory = new MemoryService({
+      root: path.join(dir, 'memory'),
+      log: () => {},
+      projects: () => [],
+      claudeAgents: () => [],
+    })
+    await memory.load()
+    const bridge = new AgentHostSyncBridge({
+      plugins: {
+        listForSync: async () => [],
+        syncUpsert: async () => ({ status: 'skipped' }),
+        syncRemove: async () => ({ removed: false }),
+      },
+      marketSkills: {
+        exportCustomSkillsForSync: async () => [],
+        syncUpsertCustomSkill: async (skill) => ({
+          id: skill.id,
+          originalId: skill.id,
+          name: skill.name,
+          description: skill.description,
+          managedDir: dir,
+          agents: skill.agents,
+          on: skill.on,
+        }),
+        syncDeleteCustomSkill: async () => false,
+        sync: async () => {},
+      },
+      bots: {
+        exportPersonasForSync: async () => [],
+        syncUpsertPersona: async () => ({ status: 'skipped' }),
+        syncDeletePersona: async () => false,
+        hasSyncableBot: async (botId) => localBots.has(botId),
+      },
+      routines: {
+        listRawForSync: async () => [],
+        syncUpsertTemplate: async () => ({ status: 'skipped' }),
+        syncDeleteTemplate: async () => false,
+      },
+      providers: {
+        list: () => [],
+        syncUpsertStructure: async () => ({ status: 'skipped' }),
+        syncRemoveStructure: async () => false,
+      },
+      memory,
+      listProjects: () => [],
+    })
+
+    const botMemory = {
+      kind: 'memory' as const,
+      layer: 'bot' as const,
+      id: 'mem-1',
+      botId: 'bot-remote1',
+      title: 'Release cadence',
+      description: 'Weekly dev to main promotion',
+      body: 'Always promote from dev after full CI.',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 10_000,
+    }
+
+    try {
+      const deferred = await bridge.applyChanges({ memoryUpserts: [botMemory] })
+      expect(deferred.outcomes?.memoryUpserts).toEqual([
+        { status: 'deferred', reason: 'unmapped_bot' },
+      ])
+      expect(await memory.list({ layer: 'bot', botId: 'bot-remote1' })).toHaveLength(0)
+
+      localBots.add('bot-remote1')
+      const applied = await bridge.applyChanges({ memoryUpserts: [botMemory] })
+      expect(applied.outcomes?.memoryUpserts).toEqual([{ status: 'applied' }])
+      expect(await memory.list({ layer: 'bot', botId: 'bot-remote1' })).toHaveLength(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

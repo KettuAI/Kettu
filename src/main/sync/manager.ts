@@ -2,6 +2,7 @@
 // 细粒度合并与本地备份、可执行资产确认门禁、可插拔存储后端以及在线主机热推通知。
 
 import { join } from 'node:path'
+import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
 import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
@@ -13,10 +14,12 @@ import {
   encodeSyncItemId,
   SYNC_HASHED_ITEM_ID_PREFIX,
   SYNC_MAX_BACKUPS,
+  type ConfigSyncBotTakeoverFallback,
   type ConfigSyncDomain,
   type PendingExecutableApproval,
   type SyncBackupSnapshot,
   type SyncConflictCopy,
+  type SyncedRemoteBotBackup,
   type SyncOptionalDomains,
   type SyncPeerChangeEntry,
   type SyncPeerChangeNotification,
@@ -54,11 +57,14 @@ import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
   exportPortableWorkspace,
+  prepareBotPersonaForApply,
   prepareRoutineForApply,
   sanitizeThemeItem,
   sanitizeThemeTweakItem,
   type ExportedSyncItems,
+  type LocalBotOwnerIdentity,
   type LocalSyncInput,
+  type PortableBotPersonaItem,
   type PortableRoutineItem,
   type PortableThemeItem,
   type SyncProviderOptions,
@@ -157,6 +163,8 @@ interface PersistedItemState {
    * subsequent syncs until applied.
    */
   pendingApply?: 'deferred' | 'failed'
+  /** Machine-readable reason recorded alongside `pendingApply` (e.g. `single_host_remote_owner`). */
+  pendingApplyReason?: string
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   record: CollectionItemRecord
@@ -1226,6 +1234,16 @@ export class ConfigSyncManager {
         if (!entry.pendingApply) continue
         if (entry.record.deleted || entry.gated || entry.record.value === null) {
           delete entry.pendingApply
+          delete entry.pendingApplyReason
+          continue
+        }
+        if (
+          entry.pendingApply === 'deferred' &&
+          (entry.pendingApplyReason === 'single_host_remote_owner' ||
+            entry.pendingApplyReason === 'relocated_to_other_host' ||
+            entry.pendingApplyReason === 'backup_only' ||
+            entry.pendingApplyReason === 'unmapped_bot')
+        ) {
           continue
         }
         const domain = entry.record.domain
@@ -1783,6 +1801,13 @@ export class ConfigSyncManager {
 
     if (domain === 'optional') {
       const opt = value as { kind?: string }
+      if (opt.kind === 'bot_persona') {
+        const prepared = prepareBotPersonaForApply(opt as PortableBotPersonaItem, {
+          sourceDeviceId,
+        })
+        assertNoSensitiveLeak(prepared, `incoming sync item ${domain}`)
+        return prepared
+      }
       if (opt.kind === 'routine') {
         return prepareRoutineForApply(
           opt as Omit<PortableRoutineItem, 'enabled'> & { enabled?: boolean },
@@ -2042,6 +2067,170 @@ export class ConfigSyncManager {
   }
 
   /**
+   * Lists Bot personas cached in the local sync state that belong to another Home Host
+   * (or were deferred in backup-only mode) and have not been instantiated on this computer.
+   */
+  async listRemoteBotBackups(): Promise<SyncedRemoteBotBackup[]> {
+    await this.ensureLoaded()
+    const out: SyncedRemoteBotBackup[] = []
+    for (const entry of Object.values(this.state.items)) {
+      if (entry.record.domain !== 'optional' || entry.record.deleted) continue
+      if (entry.pendingApply !== 'deferred') continue
+      const val = entry.record.value as Partial<PortableBotPersonaItem> | null
+      if (!val || val.kind !== 'bot_persona' || typeof val.id !== 'string') continue
+      if (typeof val.name !== 'string' || typeof val.handle !== 'string') continue
+      if (!val.avatar || (val.avatar as { kind?: unknown }).kind === 'image') continue
+      out.push({
+        id: val.id,
+        name: val.name,
+        handle: val.handle,
+        description: typeof val.description === 'string' ? val.description : '',
+        avatar: structuredClone(val.avatar),
+        agentId: val.agentId!,
+        model: typeof val.model === 'string' ? val.model : null,
+        effort: typeof val.effort === 'string' ? val.effort : null,
+        syncMode: isBotSyncMode(val.syncMode) ? val.syncMode : 'single_host',
+        homeHostId: typeof val.homeHostId === 'string' ? val.homeHostId : null,
+        homeHostName: typeof val.homeHostName === 'string' ? val.homeHostName : null,
+        homeDeviceId: typeof val.homeDeviceId === 'string' ? val.homeDeviceId : null,
+        ...(typeof val.homeClaimedAt === 'number' && Number.isFinite(val.homeClaimedAt)
+          ? { homeClaimedAt: val.homeClaimedAt }
+          : {}),
+        updatedAt: entry.record.updatedAt,
+      })
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** Re-enables auto-apply retry for Bots previously deferred solely by backup-only mode. */
+  async retryBackupOnlyBots(): Promise<void> {
+    await this.ensureLoaded()
+    let changed = false
+    for (const entry of Object.values(this.state.items)) {
+      if (entry.pendingApply === 'deferred' && entry.pendingApplyReason === 'backup_only') {
+        delete entry.pendingApplyReason
+        changed = true
+      }
+    }
+    if (changed) await this.saveState()
+  }
+
+  /**
+   * Explicitly takes over a single-host (or backup-only) Bot onto the current host:
+   * instantiates the Bot locally from the synced backup (or offline fallback), replays all
+   * deferred Bot memory entries, and claims ownership (`homeHostId` + monotonic `homeClaimedAt`)
+   * so the next sync updates the cloud vault and pauses any old copy once the former host returns.
+   */
+  async takeoverBotPersona(
+    botId: string,
+    owner: LocalBotOwnerIdentity,
+    fallback?: ConfigSyncBotTakeoverFallback,
+  ): Promise<{ botId: string }> {
+    await this.ensureLoaded()
+    const itemId = `bot-persona:${botId}`
+    const key = itemKey('optional', itemId)
+    const existing = this.state.items[key]
+    const existingVal =
+      existing && !existing.record.deleted
+        ? (existing.record.value as Partial<PortableBotPersonaItem> | null)
+        : null
+
+    let basePersona: PortableBotPersonaItem | null = null
+    if (existingVal && existingVal.kind === 'bot_persona' && existingVal.id === botId) {
+      basePersona = structuredClone(existingVal as PortableBotPersonaItem)
+    } else if (fallback) {
+      basePersona = {
+        kind: 'bot_persona',
+        id: botId,
+        name: fallback.name,
+        handle: fallback.handle,
+        description: fallback.description,
+        avatar: structuredClone(fallback.avatar),
+        agentId: fallback.agentId,
+        model: fallback.model,
+        effort: fallback.effort,
+        roleMarkdown: fallback.roleMarkdown,
+        limits: structuredClone(fallback.limits ?? DEFAULT_BOT_LIMITS),
+        syncMode: 'single_host',
+      }
+    }
+    if (!basePersona) {
+      throw new Error(`No synced backup found for Bot "${botId}"`)
+    }
+
+    const now = this.now()
+    const prevClaimed =
+      typeof basePersona.homeClaimedAt === 'number' && Number.isFinite(basePersona.homeClaimedAt)
+        ? basePersona.homeClaimedAt
+        : 0
+    const claimedAt = Math.max(now, prevClaimed + 1)
+    const claimedPersona: PortableBotPersonaItem = {
+      ...basePersona,
+      syncMode: 'single_host',
+      homeHostId: owner.hostId,
+      homeHostName: owner.hostName,
+      homeDeviceId: owner.deviceId,
+      homeClaimedAt: claimedAt,
+    }
+
+    const memoryPrefix = `bot:${botId}:`
+    const memoryUpserts: SyncApplyBatch['upserts'] = []
+    for (const entry of Object.values(this.state.items)) {
+      if (entry.record.domain !== 'memory' || entry.record.deleted || entry.record.value === null) {
+        continue
+      }
+      if (!entry.record.itemId.startsWith(memoryPrefix)) continue
+      memoryUpserts.push({
+        domain: 'memory',
+        itemId: entry.record.itemId,
+        value: structuredClone(entry.record.value),
+      })
+    }
+
+    const batchUpserts: SyncApplyBatch['upserts'] = [
+      {
+        domain: 'optional',
+        itemId,
+        value: { ...structuredClone(claimedPersona), forceInstantiate: true },
+      },
+      ...memoryUpserts,
+    ]
+    const applyResult = await this.options.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: batchUpserts,
+      deletes: [],
+    })
+    const personaOutcome = applyResult?.upserts?.find(
+      (u) => u.domain === 'optional' && u.itemId === itemId,
+    )
+    if (personaOutcome && personaOutcome.status === 'failed') {
+      throw new Error(personaOutcome.reason || `Failed to take over Bot "${botId}"`)
+    }
+
+    this.state.lamport += 1
+    this.state.items[key] = {
+      etag: existing?.etag ?? null,
+      revision: existing?.revision ?? 0,
+      ...(existing?.remoteItemId ? { remoteItemId: existing.remoteItemId } : {}),
+      pendingUpload: true,
+      record: createActiveRecord({
+        domain: 'optional',
+        itemId,
+        value: claimedPersona,
+        lamport: this.state.lamport,
+        updatedAt: now,
+        deviceId: this.options.deviceId,
+        baseChecksum: existing?.record.baseChecksum ?? null,
+      }),
+    }
+    if (memoryUpserts.length > 0) {
+      this.recordApplyOutcomes(memoryUpserts, applyResult)
+    }
+    await this.saveState()
+    return { botId }
+  }
+
+  /**
    * Updates `pendingApply` on tracked items based on adapter apply outcomes and returns
    * the set of item keys that were confirmed applied.
    */
@@ -2061,11 +2250,16 @@ export class ConfigSyncManager {
       if (outcome && (outcome.status === 'deferred' || outcome.status === 'failed')) {
         if (entry && !entry.record.deleted && !entry.gated) {
           entry.pendingApply = outcome.status
+          if (outcome.reason) entry.pendingApplyReason = outcome.reason
+          else delete entry.pendingApplyReason
         }
       } else {
         appliedKeys.add(key)
         if (entry?.pendingApply) {
           delete entry.pendingApply
+        }
+        if (entry?.pendingApplyReason) {
+          delete entry.pendingApplyReason
         }
       }
     }
