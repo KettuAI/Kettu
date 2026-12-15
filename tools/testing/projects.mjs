@@ -28,6 +28,9 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/ssh/ssh.test.ts',
   'src/daemon/plugin-host.test.ts',
   'src/daemon/service.test.ts',
+  // Runs a real Vite build of vite.viewers.config.mts and evaluates the emitted ESM viewer bundles
+  // in fresh Node subprocesses to catch circular chunk back-refs and missing-host-bridge crashes.
+  'src/main/artifacts/viewers.test.ts',
   // Exercises electron-updater's GenericDifferentialDownloader, which closes its file descriptor
   // on error while an attached WriteStream may still flush a buffered chunk; isolate its OS FD
   // table in a forked worker so recycled FDs cannot corrupt concurrent unit-thread filesystem tests.

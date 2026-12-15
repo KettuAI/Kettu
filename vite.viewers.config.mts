@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { viewerParts } from './tools/build/viewer-parts'
+import { noCircularChunks } from './tools/build/no-circular-chunks.ts'
+import { viewerParts } from './tools/build/viewer-parts.ts'
 
 const source = (file: string): string => fileURLToPath(new URL(file, import.meta.url))
 
@@ -20,7 +21,7 @@ export default defineConfig({
       { find: /^cn$/, replacement: source('src/renderer/src/lib/utils.ts') },
     ],
   },
-  plugins: [react(), tailwindcss(), viewerParts()],
+  plugins: [react(), tailwindcss(), noCircularChunks(), viewerParts()],
   build: {
     outDir: source('out/viewers'),
     emptyOutDir: true,
@@ -39,6 +40,18 @@ export default defineConfig({
           asset.names.some((name) => name.endsWith('.css'))
             ? '[name][extname]'
             : 'assets/[name]-[hash][extname]',
+        codeSplitting: {
+          groups: [
+            // Shared with Mermaid's lazy MathML path; keep out of `document.js` so chunks never
+            // import back into the entry file.
+            {
+              name: 'vendor-katex',
+              test: /node_modules[\\/]katex[\\/].*\.(?:m?js|cjs)$/,
+              includeDependenciesRecursively: false,
+              priority: 30,
+            },
+          ],
+        },
       },
     },
   },
