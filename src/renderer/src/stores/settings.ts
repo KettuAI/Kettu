@@ -11,7 +11,12 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { invalidateThemeNoMotion, themeNoMotion } from '@renderer/lib/theme-no-motion'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { applyUserFonts } from '@renderer/lib/user-fonts'
-import { useSettingsStore, type SettingsStore } from './settings-store'
+import {
+  applySettings,
+  mergeStructural,
+  useSettingsStore,
+  type SettingsStore,
+} from './settings-store'
 import { setThreadWidth } from './thread-width'
 
 export { useSettingsStore, type SettingsStore }
@@ -74,6 +79,22 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   applyUserFonts(root, fonts)
 }
 
+function sameAppliedAppearance(
+  a: SettingsFile['appearance'],
+  b: SettingsFile['appearance'],
+): boolean {
+  if (a === b) return true
+  return (
+    a.theme === b.theme &&
+    a.textSize === b.textSize &&
+    a.codeSize === b.codeSize &&
+    a.conversationWidth === b.conversationWidth &&
+    a.reduceMotion === b.reduceMotion &&
+    a.zoom === b.zoom &&
+    mergeStructural(a.fonts, b.fonts) === a.fonts
+  )
+}
+
 /**
  * Loads the settings, applies appearance as attributes on <html> and the language, and follows
  * every change.
@@ -86,7 +107,7 @@ export async function initSettings(): Promise<void> {
   })
   useSettingsStore.subscribe((state, previous) => {
     // The settings read at launch replace the defaults at once; later changes fade.
-    if (state.settings.appearance !== previous.settings.appearance) {
+    if (!sameAppliedAppearance(state.settings.appearance, previous.settings.appearance)) {
       applyAppearance(state.settings, previous.loaded)
     }
     // Switching the preset after launch clears any prior drag override so it takes effect at once.
@@ -100,9 +121,9 @@ export async function initSettings(): Promise<void> {
       applyLanguage(state.settings.general.language)
     }
   })
-  window.kettu.settings.onChanged((settings) => useSettingsStore.setState({ settings }))
+  window.kettu.settings.onChanged((settings) => applySettings(settings))
   const settings = await window.kettu.settings.get()
-  useSettingsStore.setState({ settings, loaded: true })
+  applySettings(settings, { loaded: true })
   applyAppearance(settings)
   applyLanguage(settings.general.language)
 }

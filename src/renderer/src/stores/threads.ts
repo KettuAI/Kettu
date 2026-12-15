@@ -33,7 +33,12 @@ import { forgetOutline, invalidateOutlines } from '@renderer/features/session/ou
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
-import { flushFrame, registerThreadFrameFlush, scheduleFrameFlush } from './frame-batch'
+import {
+  flushFrame,
+  registerThreadFrameFlush,
+  scheduleFrameFlush,
+  type ThreadFlushMode,
+} from './frame-batch'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -96,6 +101,9 @@ const keepWatchedLimit = (): number => (isWebClient() ? KEEP_WATCHED_WEB : KEEP_
 const watched: string[] = [] // most recent last
 // The sessions the split shows, folded panes included; they stay watched however many there are.
 let pinned: string[] = []
+let pinnedSet = new Set<string>()
+// Sessions whose queued patches must flush on the next animation frame (urgent transitions or newly focused).
+const urgentSessions = new Set<string>()
 // Until the layout reports its sessions, every replica counts as shown.
 let layoutKnown = false
 /**
@@ -396,14 +404,64 @@ function clearBackgroundTimer(): void {
   }
 }
 
-function flush(): void {
-  clearBackgroundTimer()
-  if (queue.length === 0 && resync.size === 0) return
-  const batches = queue
-  queue = []
-  queuedLast.clear()
-  const resynced = [...resync]
-  resync.clear()
+function ensureBackgroundTimer(): void {
+  if (backgroundTimer !== null || isPageHidden() || typeof requestAnimationFrame !== 'function') {
+    return
+  }
+  backgroundTimer = setTimeout(() => {
+    backgroundTimer = null
+    flushFrame('all')
+  }, BACKGROUND_FLUSH_MS)
+}
+
+function isFrameEligibleSession(sessionId: string): boolean {
+  return !layoutKnown || pinnedSet.has(sessionId) || urgentSessions.has(sessionId)
+}
+
+function flush(mode: ThreadFlushMode = 'all'): void {
+  if (mode === 'all') clearBackgroundTimer()
+  if (queue.length === 0 && resync.size === 0) {
+    clearBackgroundTimer()
+    return
+  }
+
+  let batches: PatchBatch[]
+  let resynced: string[]
+  if (mode === 'all') {
+    batches = queue
+    queue = []
+    queuedLast.clear()
+    resynced = [...resync]
+    resync.clear()
+    urgentSessions.clear()
+  } else {
+    batches = []
+    const remainingQueue: PatchBatch[] = []
+    for (const batch of queue) {
+      if (isFrameEligibleSession(batch.sessionId)) {
+        batches.push(batch)
+        queuedLast.delete(batch.sessionId)
+        urgentSessions.delete(batch.sessionId)
+      } else {
+        remainingQueue.push(batch)
+      }
+    }
+    queue = remainingQueue
+
+    resynced = []
+    for (const sessionId of resync) {
+      if (isFrameEligibleSession(sessionId)) {
+        resynced.push(sessionId)
+        resync.delete(sessionId)
+        urgentSessions.delete(sessionId)
+      }
+    }
+
+    if (queue.length === 0 && resync.size === 0) clearBackgroundTimer()
+    else ensureBackgroundTimer()
+
+    if (batches.length === 0 && resynced.length === 0) return
+  }
   const { replicas } = useThreadsStore.getState()
   const now = performance.now()
   let next: Record<string, Replica> | null = null
@@ -569,29 +627,26 @@ function isUrgentBackgroundBatch(batch: PatchBatch): boolean {
 }
 
 function scheduleFlushFor(sessionId: string, urgent = false): void {
-  // 隐藏窗口保持帧通道（浏览器暂停 rAF），待窗口恢复可见时由 visibility 监听统一冲刷。
+  if (urgent) urgentSessions.add(sessionId)
+  // Hidden windows stay on the frame channel (browser pauses rAF) until visibility restores.
   if (
     !layoutKnown ||
-    pinned.includes(sessionId) ||
+    pinnedSet.has(sessionId) ||
     urgent ||
     isPageHidden() ||
     typeof requestAnimationFrame !== 'function'
   ) {
-    clearBackgroundTimer()
     scheduleFrameFlush()
     return
   }
-  if (backgroundTimer !== null) return
-  backgroundTimer = setTimeout(() => {
-    backgroundTimer = null
-    flushFrame()
-  }, BACKGROUND_FLUSH_MS)
+  ensureBackgroundTimer()
 }
 
 function dropQueuedFor(sessionId: string): void {
   if (queuedLast.delete(sessionId)) {
     queue = queue.filter((queued) => queued.sessionId !== sessionId)
   }
+  if (queue.length === 0 && resync.size === 0) clearBackgroundTimer()
 }
 
 function markFresh(batch: PatchBatch, echoes: ReadonlySet<UserEntry>): void {
@@ -614,12 +669,16 @@ function markFresh(batch: PatchBatch, echoes: ReadonlySet<UserEntry>): void {
  */
 export function receiveBatch(batch: PatchBatch): void {
   const { sessionId } = batch
-  scheduleFlushFor(sessionId, isUrgentBackgroundBatch(batch))
+  const urgent = isUrgentBackgroundBatch(batch)
   // The snapshot read at the next frame holds what this batch changes.
-  if (resync.has(sessionId)) return
+  if (resync.has(sessionId)) {
+    if (urgent) scheduleFlushFor(sessionId, true)
+    return
+  }
   const last = queuedLast.get(sessionId)
   if (last) {
     if (batch.seq <= last.seq) return
+    const keepUrgent = urgent || urgentSessions.has(sessionId)
     if (firstSeq(batch) === last.seq + 1) {
       const end = last.patches.pop()
       last.patches.push(...coalescePatches(end ? [end, ...batch.patches] : batch.patches))
@@ -628,15 +687,18 @@ export function receiveBatch(batch: PatchBatch): void {
         dropQueuedFor(sessionId)
         resync.add(sessionId)
       }
+      scheduleFlushFor(sessionId, keepUrgent)
       return
     }
     // A sequence gap already requires a snapshot on flush; drop stale queued patches now.
     dropQueuedFor(sessionId)
     resync.add(sessionId)
+    scheduleFlushFor(sessionId, keepUrgent)
     return
   }
   if (batch.patches.length > MAX_QUEUED_PATCHES || queue.length >= MAX_QUEUED_BATCHES) {
     resync.add(sessionId)
+    scheduleFlushFor(sessionId, urgent)
     return
   }
   const own: PatchBatch = {
@@ -647,6 +709,7 @@ export function receiveBatch(batch: PatchBatch): void {
   }
   queue.push(own)
   queuedLast.set(sessionId, own)
+  scheduleFlushFor(sessionId, urgent)
 }
 
 /**
@@ -742,8 +805,9 @@ export function keepWatched(sessionIds: readonly string[]): void {
   layoutKnown = true
   const next = [...sessionIds]
   if (next.length === pinned.length && next.every((id, i) => id === pinned[i])) return
-  const prevPinned = new Set(pinned)
+  const prevPinned = pinnedSet
   pinned = next
+  pinnedSet = new Set(next)
   let hasQueuedShown = false
   for (const sessionId of next) {
     if (!prevPinned.has(sessionId) && (queuedLast.has(sessionId) || resync.has(sessionId))) {
@@ -752,7 +816,6 @@ export function keepWatched(sessionIds: readonly string[]): void {
     if (!watched.includes(sessionId)) void focusSession(sessionId)
   }
   if (hasQueuedShown) {
-    clearBackgroundTimer()
     scheduleFrameFlush()
   }
   dropUnwatched()
@@ -764,6 +827,7 @@ function clearSessionBuffers(sessionId: string): void {
   fresh.delete(sessionId)
   sending.delete(sessionId)
   resync.delete(sessionId)
+  urgentSessions.delete(sessionId)
   dropQueuedFor(sessionId)
   if (writingActivities.delete(sessionId)) scheduleWritingStallCheck()
 }
@@ -895,7 +959,7 @@ export function focusSession(sessionId: string): Promise<void> {
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (wasWatched && replica?.status === 'ready') {
     if (queuedLast.has(sessionId) || resync.has(sessionId)) {
-      clearBackgroundTimer()
+      urgentSessions.add(sessionId)
       scheduleFrameFlush()
     }
     void host('sessions.watch', { sessionId }).catch(() => {})

@@ -15,6 +15,7 @@ import {
 import { dissolveProjectGroup, normalizeReorderedGroups } from '@shared/project-groups'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { mergeStructural } from './settings-store'
 
 export interface ProjectUpdatePatch {
   name?: string | null
@@ -47,15 +48,39 @@ export function isFolderMissing(
   return project.missingFolders?.includes(folderPath) ?? false
 }
 
+interface ProjectPathIndex {
+  byPrimary: Map<string, Project>
+  byFolder: Map<string, Project>
+}
+
+const projectPathIndexes = new WeakMap<readonly Project[], ProjectPathIndex>()
+
+function projectPathIndexOf(projects: readonly Project[]): ProjectPathIndex {
+  let index = projectPathIndexes.get(projects)
+  if (index) return index
+  const byPrimary = new Map<string, Project>()
+  const byFolder = new Map<string, Project>()
+  for (const p of projects) {
+    if (!byPrimary.has(p.path)) byPrimary.set(p.path, p)
+    if (p.folders) {
+      for (const folder of p.folders) {
+        if (!byFolder.has(folder)) byFolder.set(folder, p)
+      }
+    }
+  }
+  index = { byPrimary, byFolder }
+  projectPathIndexes.set(projects, index)
+  return index
+}
+
 /** Finds the project that directly owns `folderPath` (primary path preferred, then additional). */
 export function findProjectForPath(
   projects: readonly Project[],
   folderPath: string,
 ): Project | undefined {
-  return (
-    projects.find((p) => p.path === folderPath) ??
-    projects.find((p) => p.folders?.includes(folderPath))
-  )
+  if (projects.length === 0) return undefined
+  const { byPrimary, byFolder } = projectPathIndexOf(projects)
+  return byPrimary.get(folderPath) ?? byFolder.get(folderPath)
 }
 
 /** Finds the project a session belongs to, preserving association after secondary folder removal. */
@@ -63,9 +88,12 @@ export function findProjectForSession(
   projects: readonly Project[],
   session: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
 ): Project | undefined {
+  if (projects.length === 0) return undefined
+  const { byPrimary, byFolder } = projectPathIndexOf(projects)
   return (
-    findProjectForPath(projects, session.projectPath) ??
-    (session.projectOwner ? projects.find((p) => p.path === session.projectOwner) : undefined)
+    byPrimary.get(session.projectPath) ??
+    byFolder.get(session.projectPath) ??
+    (session.projectOwner ? byPrimary.get(session.projectOwner) : undefined)
   )
 }
 
@@ -167,14 +195,33 @@ interface ProjectsStore {
   setPinnedSessionSort(sort: PinnedSessionSortMode, order?: readonly string[]): Promise<void>
 }
 
-/** `projects` with one host's replaced, this computer's first. */
+/** `projects` with one host's replaced, this computer's first, reusing unchanged entries. */
 export function withHostProjects(
   projects: readonly Project[],
   hostId: string | null,
   replacing: readonly Project[],
 ): Project[] {
+  const prevHostProjects: Project[] = []
+  const prevByPath = new Map<string, Project>()
+  for (const p of projects) {
+    if (hostOfPath(p.path) === hostId) {
+      prevHostProjects.push(p)
+      prevByPath.set(p.path, p)
+    }
+  }
+  const mergedReplacing = replacing.map((next) => {
+    const prev = prevByPath.get(next.path)
+    return prev ? mergeStructural(prev, next) : next
+  })
+  if (
+    prevHostProjects.length === mergedReplacing.length &&
+    prevHostProjects.every((p, index) => p === mergedReplacing[index]) &&
+    (hostId !== null || prevHostProjects.every((p, index) => projects[index] === p))
+  ) {
+    return projects as Project[]
+  }
   const others = projects.filter((p) => hostOfPath(p.path) !== hostId)
-  return hostId === null ? [...replacing, ...others] : [...others, ...replacing]
+  return hostId === null ? [...mergedReplacing, ...others] : [...others, ...mergedReplacing]
 }
 
 /**
@@ -412,26 +459,44 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
   loaded: false,
   error: null,
   setAll(projects, hostId = null) {
-    set((state) => ({
-      projects: withHostProjects(state.projects, hostId, projects),
-      ...(hostId === null ? { loaded: true, error: null } : {}),
-    }))
+    set((state) => {
+      const nextProjects = withHostProjects(state.projects, hostId, projects)
+      const localUpdate = hostId === null && (!state.loaded || state.error !== null)
+      if (nextProjects === state.projects && !localUpdate) return state
+      return {
+        projects: nextProjects,
+        ...(hostId === null ? { loaded: true, error: null } : {}),
+      }
+    })
   },
   setNoProject(hostId, noProject) {
     set((state) => {
-      const noProjects = { ...state.noProjects }
-      if (noProject) noProjects[noProjectKey(hostId)] = noProject
-      else delete noProjects[noProjectKey(hostId)]
-      return { noProjects }
+      const key = noProjectKey(hostId)
+      const prev = state.noProjects[key]
+      if (!noProject) {
+        if (!(key in state.noProjects)) return state
+        const noProjects = { ...state.noProjects }
+        delete noProjects[key]
+        return { noProjects }
+      }
+      const merged = prev ? mergeStructural(prev, noProject) : noProject
+      if (merged === prev) return state
+      return { noProjects: { ...state.noProjects, [key]: merged } }
     })
   },
   setProjectGroups(hostId, groups) {
     set((state) => {
-      const projectGroups = { ...state.projectGroups }
       const key = noProjectKey(hostId)
-      if (groups) projectGroups[key] = groups
-      else delete projectGroups[key]
-      return { projectGroups }
+      const prev = state.projectGroups[key]
+      if (!groups) {
+        if (!(key in state.projectGroups)) return state
+        const projectGroups = { ...state.projectGroups }
+        delete projectGroups[key]
+        return { projectGroups }
+      }
+      const merged = prev ? mergeStructural(prev, groups) : groups
+      if (merged === prev) return state
+      return { projectGroups: { ...state.projectGroups, [key]: merged } }
     })
   },
   async refresh() {
