@@ -35,6 +35,7 @@ import {
   parseChannels,
   parseLinks,
   parseLocales,
+  parseMemoryBackend,
   parseMentions,
   parseSyncBackend,
   parseTags,
@@ -213,6 +214,16 @@ function syncBackendOf(value: unknown): PluginContents['syncBackend'] {
   }
 }
 
+/** Deserializes a stored memory backend declaration; falls back to null on invalid data. */
+function memoryBackendOf(value: unknown): PluginContents['memoryBackend'] {
+  if (value === undefined || value === null) return null
+  try {
+    return parseMemoryBackend(value, 'memoryBackend', [])
+  } catch {
+    return null
+  }
+}
+
 function tagsOf(value: unknown): string[] {
   try {
     return parseTags(value ?? undefined, 'tags')
@@ -315,6 +326,7 @@ function contentsOf(value: unknown): PluginContents | null {
     channels: channelsOf(value.channels),
     botChannels: botChannelsOf(value.botChannels, permissions),
     syncBackend: syncBackendOf(value.syncBackend),
+    memoryBackend: memoryBackendOf(value.memoryBackend),
     hooks: value.hooks === true,
     warnings: Array.isArray(value.warnings)
       ? value.warnings.filter((item): item is string => text(item)).slice(0, MAX_ITEMS)

@@ -35,6 +35,7 @@ import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
 import type { InstalledKettuPlugin, PluginSettingValue } from '@shared/plugins'
+import { normalizeMemoryProvidersConfig, type MemoryProvidersConfig } from '@shared/plugin-memory'
 import {
   PROVIDER_PROTOCOLS,
   type ModelPrice,
@@ -203,6 +204,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'updates.automatic',
   'updates.source',
   'updates.autoUpdateSafeExtensions',
+  'memory.providers',
 ] as const
 
 export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]
@@ -717,6 +719,8 @@ export interface LocalSyncInput {
   }
   /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
   memories?: HostSyncMemoryEntry[]
+  /** Memory backend routing config (`defaultBackend` + `layerOverrides`), exported under `settings`. */
+  memoryProviders?: MemoryProvidersConfig
   /** 结构化 E2EE 凭据库输入，仅导出至独立 HKDF 子密钥加密的 `secrets` 域。 */
   secretsVault?: LocalSecretsVaultInput
   /** 结构化主机/SSH/中继偏好输入，导出至 `hosts-network` 域。 */
@@ -881,6 +885,12 @@ export function extractPortableSettings(
         if (isHarnessId(agentKey)) filtered[compoundKey] = cloneJson(val)
       }
       out[key] = filtered
+      continue
+    }
+
+    if (key === 'memory.providers') {
+      if (!isRecord(raw)) continue
+      out[key] = normalizeMemoryProvidersConfig(raw)
       continue
     }
 
@@ -1749,6 +1759,9 @@ export function exportPortableWorkspace(
 
   // 1. settings 域
   const settings = extractPortableSettings(input.settings)
+  if (input.memoryProviders) {
+    settings['memory.providers'] = normalizeMemoryProvidersConfig(input.memoryProviders)
+  }
 
   // 2. themes 域
   const themes: Record<string, PortableThemeItem> = {}

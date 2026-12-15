@@ -4167,6 +4167,28 @@
       "off": "已关上：各智能体回到自己原来的记忆，由各自的 Harness 保存。",
       "keywords": "记忆 打开 关闭 自动记忆 memory auto memory"
     },
+    "providers": {
+      "keywords": "记忆 后端 存储 路由 插件 内置 memory backend provider routing",
+      "builtin": "内置（本地 Markdown）",
+      "inherit": "跟随默认后端",
+      "warning": "切换记忆后端会改变记忆数据的读写去向。",
+      "default": {
+        "name": "默认记忆后端",
+        "description": "未单独覆盖时各记忆层默认使用的存储后端。"
+      },
+      "global": {
+        "name": "全局记忆后端",
+        "description": "单独覆盖全局用户记忆的存储后端；设为 null 跟随默认。"
+      },
+      "project": {
+        "name": "项目记忆后端",
+        "description": "单独覆盖项目记忆的存储后端；设为 null 跟随默认。"
+      },
+      "bot": {
+        "name": "Bot 记忆后端",
+        "description": "单独覆盖 Bot 记忆的存储后端；设为 null 跟随默认。"
+      }
+    },
     "global": {
       "group": "全局"
     },

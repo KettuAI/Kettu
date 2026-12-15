@@ -8,6 +8,8 @@ import type { McpSpec } from './marketplace'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
 import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
+import type { MemoryLayer } from './memory'
+import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginSyncBackendDecl } from './plugin-sync'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
 
@@ -516,6 +518,8 @@ export interface PluginContents {
   botChannels?: PluginBotChannelDecl[]
   /** Pluggable E2EE cloud sync storage backend declaration; omitted or null when undeclared. */
   syncBackend?: PluginSyncBackendDecl | null
+  /** Pluggable memory storage backend declaration; omitted or null when undeclared. */
+  memoryBackend?: PluginMemoryBackendDecl | null
   /** Portable hooks in the package, which never run in Kettu. */
   hooks: boolean
   /** What was reported and left out: unknown manifest fields, items that do not read. */
@@ -605,6 +609,8 @@ export interface InstalledKettuPlugin {
   status?: string | null
   /** The agents its tools go to; absent from older hosts, which give them to every agent. */
   toolAgents?: 'all' | AgentId[]
+  /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */
+  activeMemoryLayers?: MemoryLayer[]
 }
 
 /**

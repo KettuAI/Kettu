@@ -32,6 +32,7 @@ import {
 } from '@shared/config-sync-bridge'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { isRelayRoutingMode } from '@shared/remote/relay'
+import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { OwnRelayConfig, SettingsPatch } from '@shared/settings'
 import { THEME_ID } from '@shared/themes'
@@ -345,7 +346,7 @@ function buildPortableSettingsPatch(
   const portableSet = new Set<string>(PORTABLE_SETTINGS_KEYS)
 
   for (const key of Object.keys(portable)) {
-    if (!portableSet.has(key)) continue
+    if (!portableSet.has(key) || key === 'memory.providers') continue
     const dot = key.indexOf('.')
     if (dot < 0) {
       patch[key] = next[key]
@@ -591,6 +592,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           : {}),
       },
       ...(hostSnapshot?.memories ? { memories: hostSnapshot.memories } : {}),
+      ...(hostSnapshot?.memoryProviders ? { memoryProviders: hostSnapshot.memoryProviders } : {}),
       ...(secretsVault ? { secretsVault } : {}),
       hostsNetwork,
       ...(hostSnapshot?.projectMetas ? { tasksBoard: hostSnapshot.projectMetas } : {}),
@@ -1669,6 +1671,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       nextSkillRefs !== null ||
       nextDisabledBuiltinSkills !== null
 
+    const syncedMemoryProviders = isRecord(batch.settings['memory.providers'])
+      ? normalizeMemoryProvidersConfig(batch.settings['memory.providers'])
+      : undefined
     const stage2Request: HostSyncApplyRequest = {
       ...(customSkillDeletes.length > 0 ? { customSkillDeletes } : {}),
       ...(pluginUpserts.length > 0 ? { pluginUpserts } : {}),
@@ -1681,6 +1686,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(modelProviderDeletes.length > 0 ? { providerDeletes: modelProviderDeletes } : {}),
       ...(memoryUpserts.length > 0 ? { memoryUpserts } : {}),
       ...(memoryDeletes.length > 0 ? { memoryDeletes } : {}),
+      ...(syncedMemoryProviders ? { memoryProviders: syncedMemoryProviders } : {}),
       ...(projectMetaUpserts.length > 0 ? { projectMetaUpserts } : {}),
       ...(shouldSyncSkills ? { syncSkills: true } : {}),
       ...(workflowsTouched ? { refreshWorkflows: true } : {}),

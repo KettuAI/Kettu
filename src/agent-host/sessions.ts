@@ -1160,8 +1160,12 @@ export interface SessionMemoryDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
-  ): Promise<{ entry: MemoryEntry; undo: string }>
-  remove(scope: MemoryScope, id: string, by: MemorySource): Promise<{ undo: string; title: string }>
+  ): Promise<{ entry: MemoryEntry; undo: string | null }>
+  remove(
+    scope: MemoryScope,
+    id: string,
+    by: MemorySource,
+  ): Promise<{ undo: string | null; title: string }>
   undo(undoId: string): Promise<'undone' | 'changed' | 'gone'>
 }
 
@@ -1171,7 +1175,7 @@ export interface MemoryWritten {
   action: MemoryAction
   memoryId: string
   title: string
-  undo: string
+  undo: string | null
 }
 
 /** A global or external bot memory write an agent proposed, waiting in its thread for the user. */
