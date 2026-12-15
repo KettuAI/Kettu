@@ -1,10 +1,12 @@
 import { EditorState } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Project, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type {
+  AgentId,
   Attachment,
+  HarnessId,
   SessionSnapshot,
   ThreadEntry,
   ThreadState,
@@ -24,7 +26,9 @@ vi.mock('@renderer/lib/host', () => ({
       ? String((error as { code?: unknown }).code)
       : undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  isWindowRevokedError: () => false,
   sessionHost: () => null,
+  learnSessionHosts: () => {},
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -1816,6 +1820,306 @@ describe('renderer store async synchronization races', () => {
       const used4 = usedIn('sess-mention', state4, '/project', known)
       expect(used4).toEqual(['src/b.ts', 'src/a.ts', 'src/c.ts'])
       expect(threadUsedRevision('sess-mention', state4)).not.toBe(rev3)
+    })
+  })
+
+  describe('harness update cancellation and CLI settlement (#6223)', () => {
+    function makeAgentStatus(id: AgentId, overrides: Partial<AgentStatus> = {}): AgentStatus {
+      const harnessId = (overrides.harnessId ?? id.split('~')[0]) as HarnessId
+      return {
+        id,
+        harnessId,
+        harnessName: overrides.harnessName ?? id,
+        name: overrides.name ?? id,
+        isDefault: overrides.isDefault ?? !id.includes('~'),
+        registered: overrides.registered ?? true,
+        disabled: false,
+        hidden: false,
+        uninstalled: false,
+        state: 'ready',
+        version: '0.30.0',
+        package: null,
+        release: null,
+        cli: null,
+        update: null,
+        updateCheckedAt: 1_700_000_000_000,
+        updateSkipped: false,
+        task: null,
+        ...overrides,
+      } as unknown as AgentStatus
+    }
+
+    it('coalesces concurrent cancelTask RPCs per harness in createAgentsStore and allows retries after settling', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const claudeFirst = deferred<void>()
+      const claudeSecond = deferred<void>()
+      const codexFirst = deferred<void>()
+      let claudeCalls = 0
+      const calls: { method: string; agentId: AgentId }[] = []
+
+      const request = vi.fn((method: string, params: unknown) => {
+        const { agentId } = params as { agentId: AgentId }
+        calls.push({ method, agentId })
+        if (agentId.startsWith('claude-code')) {
+          claudeCalls += 1
+          if (claudeCalls === 1) return claudeFirst.promise
+          if (claudeCalls === 2) return claudeSecond.promise
+          return Promise.resolve()
+        }
+        return codexFirst.promise
+      })
+
+      const store = createAgentsStore(request as never)
+      store.setState({
+        taskErrors: {
+          'claude-code': { kind: 'update', message: 'stale' },
+          'claude-code~work': { kind: 'update', message: 'stale' },
+        },
+      })
+
+      const p1 = store.getState().cancelTask('claude-code')
+      const p2 = store.getState().cancelTask('claude-code')
+      const p3 = store.getState().cancelTask('claude-code~work' as AgentId)
+      const pCodex = store.getState().cancelTask('codex')
+
+      expect(calls).toEqual([
+        { method: 'agents.cancelTask', agentId: 'claude-code' },
+        { method: 'agents.cancelTask', agentId: 'codex' },
+      ])
+      expect(store.getState().taskErrors).toEqual({})
+
+      claudeFirst.resolve()
+      codexFirst.resolve()
+      await Promise.all([p1, p2, p3, pCodex])
+
+      // Once settled, a subsequent cancellation issues a fresh RPC.
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const p4 = store.getState().cancelTask('claude-code')
+        expect(calls).toHaveLength(3)
+        claudeSecond.reject(new Error('transient'))
+        await p4
+      } finally {
+        warnSpy.mockRestore()
+      }
+      // Rejection cleans up the in-flight slot so later calls can proceed too.
+      const p5 = store.getState().cancelTask('claude-code')
+      expect(calls).toHaveLength(4)
+      await p5
+    })
+
+    it('does not mark cancelled local updateCli as updated, and marks it updated once cli.update clears', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const cliOffer = { version: '0.31.0', command: 'npm install -g @openai/codex@latest' }
+      const makeCodex = (hasUpdate: boolean) =>
+        makeAgentStatus('codex', {
+          cli: {
+            command: 'codex',
+            installed: {
+              path: '/usr/bin/codex',
+              version: hasUpdate ? '0.30.0' : '0.31.0',
+              variable: null,
+              problem: null,
+            },
+            method: 'npm',
+            update: hasUpdate ? cliOffer : null,
+            checkable: true,
+            newerVersion: hasUpdate ? '0.31.0' : null,
+          },
+          task: null,
+        })
+
+      let mode: 'cancel' | 'complete' = 'cancel'
+      const store = createAgentsStore(
+        vi.fn(async (method: string) => {
+          if (method === 'agents.updateCli') {
+            // Simulate agent-host clearing h.task while keeping cli.update on abort, or clearing
+            // cli.update on real completion.
+            store.getState().setOne(makeCodex(mode === 'cancel'))
+          }
+        }) as never,
+      )
+      store.getState().setAll([makeCodex(true)])
+
+      await store.getState().updateCli('codex')
+      expect(store.getState().updated.codex).toBeUndefined()
+
+      mode = 'complete'
+      await store.getState().updateCli('codex')
+      expect(store.getState().updated.codex).toBe(true)
+    })
+
+    it('cancels untracked running updates across local and online remote hosts, coalesces remote cancels, and resets on host close', async () => {
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const updatesMod = await import('./updates')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+
+      const runningUpdate = {
+        kind: 'update' as const,
+        state: 'running' as const,
+        command: 'npm install -g codex',
+        method: 'npm' as const,
+        progress: [],
+        error: null,
+      }
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-a',
+              name: 'Linux A',
+              platform: 'linux',
+              connection: { state: 'online', relay: 'self' },
+            },
+            {
+              id: 'host-offline',
+              name: 'Offline Box',
+              platform: 'linux',
+              connection: { state: 'offline' },
+            },
+          ],
+        } as never,
+      })
+
+      agentsMod.useAgentsStore.getState().setAll([
+        makeAgentStatus('claude-code~work' as AgentId, {
+          harnessId: 'claude-code',
+          isDefault: false,
+          task: runningUpdate,
+        }),
+        makeAgentStatus('claude-code', {
+          harnessId: 'claude-code',
+          isDefault: true,
+          task: runningUpdate,
+        }),
+      ])
+      agentsMod.setHostAgents('host-a', [makeAgentStatus('codex', { task: runningUpdate })])
+      agentsMod.setHostAgents('host-offline', [makeAgentStatus('pi', { task: runningUpdate })])
+      updatesMod.useUpdatesStore.setState({
+        fleetHarnessWaiting: [],
+        fleetHarnessQueued: [],
+        fleetHarnessInstalling: [],
+        fleetHarnessBatch: [],
+      })
+
+      const localCancel = deferred<void>()
+      const remoteCancel1 = deferred<void>()
+      const remoteCancel2 = deferred<void>()
+      let remoteCancelCalls = 0
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'agents.cancelTask') return localCancel.promise
+        return Promise.resolve()
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'agents.cancelTask') {
+          remoteCancelCalls += 1
+          return remoteCancelCalls === 1 ? remoteCancel1.promise : remoteCancel2.promise
+        }
+        return Promise.resolve()
+      })
+
+      // Even with empty fleetHarnessInstalling, stopFleetHarnessBatch cancels untracked running
+      // tasks on local (deduped to default agent) and online remote host-a, skipping host-offline.
+      harnessMod.stopFleetHarnessBatch()
+      // Immediate second click while in-flight coalesces and sends no duplicate RPCs.
+      harnessMod.stopFleetHarnessBatch()
+
+      expect(hostMock).toHaveBeenCalledTimes(1)
+      expect(hostMock).toHaveBeenCalledWith('agents.cancelTask', { agentId: 'claude-code' })
+      expect(hostAtMock).toHaveBeenCalledTimes(1)
+      expect(hostAtMock).toHaveBeenCalledWith('host-a', 'agents.cancelTask', { agentId: 'codex' })
+
+      // Host disconnects while remoteCancel1 is still hung, then reconnects and user cancels again.
+      harnessMod.fleetHarnessHostClosed('host-a')
+      harnessMod.stopFleetHarnessUpdate('host-a', 'codex')
+      expect(hostAtMock).toHaveBeenCalledTimes(2)
+
+      // Old hung promise finally resolves: must NOT clear remoteCancel2's in-flight map entry.
+      remoteCancel1.resolve()
+      await flushMicrotasks()
+      harnessMod.stopFleetHarnessUpdate('host-a', 'codex')
+      expect(hostAtMock).toHaveBeenCalledTimes(2)
+
+      // Once remoteCancel2 settles, another cancel call issues a fresh RPC.
+      remoteCancel2.resolve()
+      localCancel.resolve()
+      await flushMicrotasks()
+      harnessMod.stopFleetHarnessUpdate('host-a', 'codex')
+      expect(hostAtMock).toHaveBeenCalledTimes(3)
+    })
+
+    it('does not mark cancelled remote updateCli as updated in runRemoteAgentUpdate', async () => {
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const updatesMod = await import('./updates')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+
+      const cliOffer = { version: '0.31.0', command: 'npm install -g @openai/codex@latest' }
+      const makeRemoteCodex = (hasUpdate: boolean) =>
+        makeAgentStatus('codex', {
+          cli: {
+            command: 'codex',
+            installed: {
+              path: '/usr/bin/codex',
+              version: hasUpdate ? '0.30.0' : '0.31.0',
+              variable: null,
+              problem: null,
+            },
+            method: 'npm',
+            update: hasUpdate ? cliOffer : null,
+            checkable: true,
+            newerVersion: hasUpdate ? '0.31.0' : null,
+          },
+          task: null,
+        })
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-a',
+              name: 'Linux A',
+              platform: 'linux',
+              features: [],
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+        } as never,
+      })
+      agentsMod.setHostAgents('host-a', [makeRemoteCodex(true)])
+
+      let remoteMode: 'cancel' | 'complete' = 'cancel'
+      hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+        if (hostId === 'host-a' && method === 'sessions.list') return []
+        if (hostId === 'host-a' && method === 'agents.updateCli') {
+          agentsMod.hostAgentChanged('host-a', makeRemoteCodex(remoteMode === 'cancel'))
+        }
+        return undefined
+      })
+
+      // Cancelled remote CLI update resolves with task=null and cli.update still present: must NOT
+      // mark hostsUpdated and must drop the cancelled entry from the batch.
+      harnessMod.updateFleetHarnesses([{ hostId: 'host-a', agentId: 'codex' }])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toHaveLength(1)
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(agentsMod.useAgentsStore.getState().hostsUpdated['host-a']?.codex).toBeUndefined()
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+
+      // Completed remote CLI update clears cli.update: marks hostsUpdated and settles batch as updated.
+      remoteMode = 'complete'
+      harnessMod.updateFleetHarnesses([{ hostId: 'host-a', agentId: 'codex' }])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(agentsMod.useAgentsStore.getState().hostsUpdated['host-a']?.codex).toBe(true)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toMatchObject([
+        { hostId: 'host-a', agentId: 'codex', ended: 'updated' },
+      ])
     })
   })
 })

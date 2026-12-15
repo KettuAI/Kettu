@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import {
+  collectCancellableHarnessTargets,
   collectFleetProgramCommands,
   deriveFleetCardGroups,
   deriveFleetCombinedView,
@@ -1229,5 +1230,199 @@ describe('deriveFleetCardGroups, popover sections, navigation target, and surfac
         dismissed: false,
       }),
     ).toBe(false)
+  })
+})
+
+describe('collectCancellableHarnessTargets', () => {
+  const runningUpdate = {
+    kind: 'update' as const,
+    state: 'running' as const,
+    command: 'npm install -g codex',
+    method: 'npm' as const,
+    progress: ['updating...'],
+    error: null,
+  }
+
+  const failedUpdate = {
+    kind: 'update' as const,
+    state: 'failed' as const,
+    command: 'npm install -g codex',
+    method: 'npm' as const,
+    progress: [],
+    error: 'failed',
+  }
+
+  const runningInstall = {
+    kind: 'install' as const,
+    state: 'running' as const,
+    command: 'npm install',
+    method: 'npm' as const,
+    progress: [],
+    error: null,
+  }
+
+  it('combines tracked installing keys with untracked running local and online remote updates while excluding offline hosts and non-running/non-update tasks', () => {
+    const targets = collectCancellableHarnessTargets({
+      installing: [
+        fleetHarnessKey(null, 'pi'),
+        fleetHarnessKey('host-a', 'gemini'),
+        fleetHarnessKey('host-offline', 'opencode'),
+        'malformed-key',
+      ],
+      hosts: [
+        {
+          hostId: null,
+          // Local host is always eligible even if online is passed as false.
+          online: false,
+          statuses: [
+            makeAgent('claude-code', { task: runningUpdate }),
+            makeAgent('codex', { task: failedUpdate }),
+            makeAgent('opencode', { task: runningInstall }),
+            makeAgent('gemini', { task: null }),
+          ],
+        },
+        {
+          hostId: 'host-a',
+          online: true,
+          statuses: [
+            makeAgent('codex', { task: runningUpdate }),
+            makeAgent('claude-code', { task: failedUpdate }),
+            makeAgent('pi', { task: runningInstall }),
+          ],
+        },
+        {
+          hostId: 'host-offline',
+          online: false,
+          statuses: [
+            makeAgent('claude-code', { task: runningUpdate }),
+            makeAgent('opencode', { task: runningUpdate }),
+          ],
+        },
+      ],
+    })
+
+    expect(targets).toEqual([
+      { hostId: null, agentId: 'pi' },
+      { hostId: 'host-a', agentId: 'gemini' },
+      { hostId: null, agentId: 'claude-code' },
+      { hostId: 'host-a', agentId: 'codex' },
+    ])
+  })
+
+  it('filters targets by hostId for undefined (all), null (local only), and specific remote host', () => {
+    const base = {
+      installing: [fleetHarnessKey(null, 'pi'), fleetHarnessKey('host-a', 'gemini')],
+      hosts: [
+        {
+          hostId: null,
+          online: true,
+          statuses: [makeAgent('claude-code', { task: runningUpdate })],
+        },
+        {
+          hostId: 'host-a',
+          online: true,
+          statuses: [makeAgent('codex', { task: runningUpdate })],
+        },
+        {
+          hostId: 'host-b',
+          online: true,
+          statuses: [makeAgent('opencode', { task: runningUpdate })],
+        },
+        {
+          hostId: 'host-offline',
+          online: false,
+          statuses: [makeAgent('claude-code', { task: runningUpdate })],
+        },
+      ],
+    }
+
+    expect(collectCancellableHarnessTargets(base)).toEqual([
+      { hostId: null, agentId: 'pi' },
+      { hostId: 'host-a', agentId: 'gemini' },
+      { hostId: null, agentId: 'claude-code' },
+      { hostId: 'host-a', agentId: 'codex' },
+      { hostId: 'host-b', agentId: 'opencode' },
+    ])
+
+    expect(collectCancellableHarnessTargets({ ...base, hostId: null })).toEqual([
+      { hostId: null, agentId: 'pi' },
+      { hostId: null, agentId: 'claude-code' },
+    ])
+
+    expect(collectCancellableHarnessTargets({ ...base, hostId: 'host-a' })).toEqual([
+      { hostId: 'host-a', agentId: 'gemini' },
+      { hostId: 'host-a', agentId: 'codex' },
+    ])
+
+    expect(collectCancellableHarnessTargets({ ...base, hostId: 'host-offline' })).toEqual([])
+  })
+
+  it('deduplicates per (hostId, harnessId), prefers default agents over added profiles, and keeps different hosts distinct', () => {
+    const targets = collectCancellableHarnessTargets({
+      installing: [
+        fleetHarnessKey(null, 'claude-code~work' as AgentId),
+        fleetHarnessKey('host-a', 'codex'),
+      ],
+      hosts: [
+        {
+          hostId: null,
+          online: true,
+          statuses: [
+            makeAgent('claude-code~personal' as AgentId, {
+              harnessId: 'claude-code',
+              isDefault: false,
+              task: runningUpdate,
+            }),
+            makeAgent('claude-code', {
+              harnessId: 'claude-code',
+              isDefault: true,
+              task: runningUpdate,
+            }),
+            makeAgent('codex~team' as AgentId, {
+              harnessId: 'codex',
+              isDefault: false,
+              task: runningUpdate,
+            }),
+            makeAgent('codex~lab' as AgentId, {
+              harnessId: 'codex',
+              isDefault: false,
+              task: runningUpdate,
+            }),
+          ],
+        },
+        {
+          hostId: 'host-a',
+          online: true,
+          statuses: [
+            makeAgent('codex~work' as AgentId, {
+              harnessId: 'codex',
+              isDefault: false,
+              task: runningUpdate,
+            }),
+            makeAgent('claude-code~work' as AgentId, {
+              harnessId: 'claude-code',
+              isDefault: false,
+              task: runningUpdate,
+            }),
+            makeAgent('claude-code', {
+              harnessId: 'claude-code',
+              isDefault: true,
+              task: runningUpdate,
+            }),
+          ],
+        },
+      ],
+    })
+
+    expect(targets).toEqual([
+      // Default agent replaces earlier non-default profile from installing.
+      { hostId: null, agentId: 'claude-code' },
+      // Default agent from installing stays preferred over later non-default profile.
+      { hostId: 'host-a', agentId: 'codex' },
+      // When no default agent is present, keeps first matching profile.
+      { hostId: null, agentId: 'codex~team' },
+      // Same harness on a different host stays separate and prefers its default agent.
+      { hostId: 'host-a', agentId: 'claude-code' },
+    ])
   })
 })
