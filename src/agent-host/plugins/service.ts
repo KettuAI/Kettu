@@ -31,6 +31,14 @@ import {
   type PluginSource,
   type PluginTool,
 } from '@shared/plugins'
+import type { MemoryLayer } from '@shared/memory'
+import {
+  memoryBackendTrigger,
+  pluginMemoryBackendId,
+  type PluginMemoryBackendDecl,
+  type PluginMemoryBackendInfo,
+  type PluginMemoryBackendState,
+} from '@shared/plugin-memory'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import {
   pluginSyncBackendId,
@@ -198,8 +206,10 @@ export interface PluginsDeps {
   scriptState?(pluginId: string): 'idle' | 'active' | 'disabled'
   /** The keys of a plugin's secrets that are set, from the key store; never their values. */
   secretsSet?(pluginId: string): string[]
-  /** A plugin was removed, so what it kept elsewhere goes: its secrets and its storage. */
-  removed?(pluginId: string): void
+  /** A plugin was removed, so what it kept elsewhere goes: its secrets, storage, and active memory routing. */
+  removed?(pluginId: string): unknown
+  /** Returns memory layers currently routed to this plugin (for uninstall impact previews). */
+  activeMemoryLayers?(pluginId: string): MemoryLayer[]
   /** A setting of a plugin was set, which its script is told of when it is loaded. */
   settingChanged?(pluginId: string, key: string): void | Promise<void>
   /** Whether low-risk unchanged-permission updates should auto-install; defaults to true. */
@@ -228,6 +238,14 @@ export interface InstalledBotChannel {
   channel: PluginBotChannelDecl
   permissions: readonly string[]
   missingRequiredSettings: string[]
+}
+
+/** Installed memory backend declaration paired with its live host-evaluated readiness state. */
+export interface InstalledMemoryBackend {
+  pluginId: string
+  decl: PluginMemoryBackendDecl
+  state: PluginMemoryBackendState
+  statusText: string | null
 }
 
 /** A tool of a plugin that is on, with the plugin it belongs to. */
@@ -458,6 +476,9 @@ export class PluginsService {
                 ...(record.contents.syncBackend
                   ? [syncBackendTrigger(record.contents.syncBackend.id)]
                   : []),
+                ...(record.contents.memoryBackend
+                  ? [memoryBackendTrigger(record.contents.memoryBackend.id)]
+                  : []),
                 ...(record.contents.permissions.includes('remote.stream')
                   ? [PLUGIN_REMOTE_MESSAGE_EVENT]
                   : []),
@@ -587,6 +608,61 @@ export class PluginsService {
     const record = this.data?.plugins[id]
     if (!record?.enabled || !record.contents.script) return null
     return record.contents.syncBackend ?? null
+  }
+
+  /** Evaluates the live readiness state of an installed memory backend plugin. */
+  private memoryBackendState(record: PluginRecord): PluginMemoryBackendState {
+    if (!record.enabled) return 'disabled'
+    if ((this.deps.scriptState?.(record.id) ?? 'idle') === 'disabled') return 'error'
+    const secrets = new Set(this.deps.secretsSet?.(record.id) ?? [])
+    const missingRequired = record.contents.settings.some((setting) => {
+      if (!setting.required) return false
+      if (setting.type === 'secret') return !secrets.has(setting.key)
+      if (setting.type !== 'string' && setting.type !== 'url') return false
+      const value = effectiveSetting(setting, record.values[setting.key])
+      return typeof value !== 'string' || value.trim() === ''
+    })
+    return missingRequired ? 'needs_setup' : 'ready'
+  }
+
+  /** Lists all installed script plugins declaring `memoryBackend` with live health state (ordered stably). */
+  memoryBackends(locale: string): PluginMemoryBackendInfo[] {
+    return Object.values(this.data?.plugins ?? {})
+      .filter(
+        (record) =>
+          record.contents.script !== null &&
+          record.contents.memoryBackend !== null &&
+          record.contents.memoryBackend !== undefined,
+      )
+      .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
+      .map((record) => {
+        const decl = record.contents.memoryBackend!
+        const name = pluginText(decl.title, record.contents.title, locale)
+        const description = decl.description ? pluginText(decl.description, '', locale).trim() : ''
+        return {
+          id: pluginMemoryBackendId(record.id, decl.id),
+          pluginId: record.id,
+          backendId: decl.id,
+          name,
+          ...(description ? { description } : {}),
+          layers: [...decl.layers],
+          capabilities: { ...decl.capabilities },
+          state: this.memoryBackendState(record),
+          statusText: record.status,
+        }
+      })
+  }
+
+  /** Returns the declared memory backend and live readiness state for an installed plugin; null if absent. */
+  memoryBackendOf(id: string): InstalledMemoryBackend | null {
+    const record = this.data?.plugins[id]
+    if (!record?.contents.script || !record.contents.memoryBackend) return null
+    return {
+      pluginId: record.id,
+      decl: record.contents.memoryBackend,
+      state: this.memoryBackendState(record),
+      statusText: record.status,
+    }
   }
 
   /**
@@ -814,7 +890,7 @@ export class PluginsService {
     const file = await this.load()
     delete file.plugins[id]
     this.save()
-    this.deps.removed?.(id)
+    await this.deps.removed?.(id)
   }
 
   /**
@@ -1557,6 +1633,9 @@ export class PluginsService {
       secretsSet: (this.deps.secretsSet?.(record.id) ?? []).filter((key) =>
         record.contents.settings.some((item) => item.key === key && item.type === 'secret'),
       ),
+      ...(record.contents.memoryBackend
+        ? { activeMemoryLayers: this.deps.activeMemoryLayers?.(record.id) ?? [] }
+        : {}),
     }
   }
 

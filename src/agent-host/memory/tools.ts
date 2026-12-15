@@ -1,15 +1,16 @@
 // The memory tools of the artifacts service: an agent reads and writes Kettu's memory, which the
-// thread shows with Undo. Global memory writes save directly in interactive user sessions (outside
-// read-only/plan mode) and propose a confirmation card in read-only/plan, delegated, background,
-// or external sessions; external Bot sessions also propose Bot memory writes for confirmation.
+// thread shows with Undo when the backing layer supports reverse operations. Global memory writes
+// save directly in interactive user sessions (outside read-only/plan mode) and propose a
+// confirmation card in read-only/plan, delegated, background, or external sessions; external Bot
+// sessions also propose Bot memory writes for confirmation.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentId } from '@shared/agents'
 import {
+  isMemoryEntryId,
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
   MEMORY_ENTRIES_PER_LAYER,
-  MEMORY_ID,
   MEMORY_PROPOSALS_WAITING,
   MEMORY_TITLE_CHARS,
   type MemoryAction,
@@ -18,7 +19,9 @@ import {
   type MemoryLayer,
   type MemoryScope,
 } from '@shared/memory'
+import { PLUGIN_MEMORY_ENTRY_ID } from '@shared/plugin-memory'
 import type { Caller } from '../artifacts/tools'
+import type { MemoryListPage } from './driver'
 import { MemoryError } from './errors'
 import type { MemoryService } from './service'
 
@@ -38,8 +41,8 @@ export const MEMORY_TOOL_NAMES = [
 ] as const
 
 /**
- * 只作用于已有条目的工具：会话开始时索引一条也没有，就不必让预先加载工具的 agent 每次请求都
- * 带上它们的 schema，改为按需加载；remember 仍预先加载。
+ * Tools that only operate on existing entries: omitted from eager loading when the session starts
+ * with an empty builtin index and loaded lazily on demand; `remember` stays eagerly loaded.
  */
 export const ENTRY_MEMORY_TOOLS: ReadonlySet<string> = new Set([
   READ_MEMORY_TOOL,
@@ -47,9 +50,9 @@ export const ENTRY_MEMORY_TOOLS: ReadonlySet<string> = new Set([
   FORGET_MEMORY_TOOL,
 ])
 
-/** Entries per layer in one list_memories call: a page fits any harness's tool output. */
+/** Entries per layer in one `list_memories` call: a page fits any harness's tool output. */
 export const LIST_PAGE = 100
-/** The longest query list_memories takes. */
+/** The longest query `list_memories` takes. */
 const QUERY_CHARS = 200
 
 export function isMemoryToolName(name: string): boolean {
@@ -64,8 +67,8 @@ const LAYER = {
 }
 const ID = {
   type: 'string',
-  pattern: MEMORY_ID.source,
-  maxLength: 64,
+  pattern: PLUGIN_MEMORY_ENTRY_ID.source,
+  maxLength: 128,
   description: 'The entry id, as the index or list_memories shows it in brackets.',
 }
 const TITLE = {
@@ -89,28 +92,25 @@ const BODY = {
 // so an agent calls them without their schema unless they are marked alwaysLoad from the start.
 const LISTED = { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true }
 
-// 以下四个工具在 Claude Code 中每次请求都完整发送，而何时读、存什么、如何维护等规则已由会话
-// 开头的记忆索引给出，所以描述只写工具做什么与参数要点，另留下没有索引的子 agent 也需要的底线。
-
 export const MEMORY_TOOLS: Tool[] = [
   {
     name: LIST_MEMORIES_TOOL,
     title: 'List memories',
     description:
-      "Lists the entries of Kettu's memory with their ids and when each was last updated, " +
-      `${LIST_PAGE} per layer at a time, newest first: to find entries by words with query, when ` +
-      'the index the session started with says some were left out or may be out of date, and to ' +
-      'go through a whole layer when remember says it is full.',
+      "Lists or searches entries of Kettu's memory with their ids and when each was last updated, " +
+      `${LIST_PAGE} per layer at a time: pass query for keyword matching or semantic recall ` +
+      '(when supported by the layer backend), inspect entries omitted from the session index, or ' +
+      'page through a full layer.',
     inputSchema: {
       type: 'object',
       properties: {
-        layer: { ...LAYER, description: 'One layer; both when left out.' },
+        layer: { ...LAYER, description: 'One layer; active layers when left out.' },
         query: {
           type: 'string',
           maxLength: QUERY_CHARS,
           description:
-            'Keeps the entries whose id, title, description or body holds every word of it, ' +
-            'ignoring case and accents; every entry when left out.',
+            'Keyword filter or semantic search query (depending on the layer backend); lists all ' +
+            'entries when left out.',
         },
         offset: {
           type: 'integer',
@@ -142,8 +142,8 @@ export const MEMORY_TOOLS: Tool[] = [
     title: 'Remember',
     description:
       "Saves one fact that will help a later session, by the rules with Kettu's memory index; " +
-      'never secrets or work logs. Saved at once with Undo in interactive sessions, or proposed ' +
-      'when approval is required.',
+      'never secrets or work logs. Saved at once with Undo in interactive sessions (when ' +
+      'supported by the backend), or proposed when approval is required.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -163,7 +163,7 @@ export const MEMORY_TOOLS: Tool[] = [
     title: 'Update a memory',
     description:
       "Changes an entry of Kettu's memory about the same fact: give only changed fields. Saved " +
-      'with Undo, or proposed when approval is required.',
+      'with Undo (when supported by the backend), or proposed when approval is required.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID, title: TITLE, description: DESCRIPTION, body: BODY },
@@ -177,8 +177,8 @@ export const MEMORY_TOOLS: Tool[] = [
     name: FORGET_MEMORY_TOOL,
     title: 'Forget a memory',
     description:
-      "Removes a stale or duplicate entry of Kettu's memory. Removed with Undo, or proposed when " +
-      'approval is required.',
+      "Removes a stale or duplicate entry of Kettu's memory. Removed with Undo (when supported " +
+      'by the backend), or proposed when approval is required.',
     inputSchema: {
       type: 'object',
       properties: { layer: LAYER, id: ID },
@@ -203,7 +203,7 @@ export interface MemoryToolsDeps {
    * apply immediately with inline Undo instead of proposing a confirmation card.
    */
   directGlobal?(caller: Caller): boolean
-  /** A direct memory write happened: the host adds the thread row with Undo. */
+  /** A direct memory write happened: the host adds the thread row (with Undo when non-null). */
   written(
     sessionId: string,
     write: {
@@ -211,7 +211,7 @@ export interface MemoryToolsDeps {
       action: MemoryAction
       memoryId: string
       title: string
-      undo: string
+      undo: string | null
     },
   ): void
   /**
@@ -264,7 +264,7 @@ function layerOf(o: Args, fallback: MemoryLayer | null): MemoryLayer | null {
 }
 
 function idOf(o: Args): string {
-  if (typeof o.id !== 'string' || !MEMORY_ID.test(o.id)) {
+  if (!isMemoryEntryId(o.id)) {
     throw invalid(`id must be an entry id as ${LIST_MEMORIES_TOOL} shows it, such as run-tests.`)
   }
   return o.id
@@ -289,62 +289,58 @@ function offsetOf(o: Args): number {
   return o.offset
 }
 
-/** The query's words, folded; null when there is no query. */
-function queryOf(o: Args): string[] | null {
-  if (o.query === undefined || o.query === null) return null
+/** Trimmed query string; undefined when absent or blank. */
+function queryOf(o: Args): string | undefined {
+  if (o.query === undefined || o.query === null) return undefined
   if (typeof o.query !== 'string') throw invalid('query must be a string.')
   if (o.query.length > QUERY_CHARS) {
     throw invalid(`query must be at most ${QUERY_CHARS} characters.`)
   }
-  const words = fold(o.query)
-    .split(/\s+/)
-    .filter((word) => word !== '')
-  return words.length === 0 ? null : words
+  const trimmed = o.query.trim()
+  return trimmed === '' ? undefined : trimmed
 }
 
-/** Lower case without accents, so a query matches whatever case and accents an entry uses. */
-function fold(text: string): string {
-  return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
-}
-
-function matches(entry: MemoryEntry, words: string[]): boolean {
-  const text = fold([entry.id, entry.title, entry.description, entry.body].join('\n'))
-  return words.every((word) => text.includes(word))
-}
-
-function listed(
+function formatPage(
   heading: string,
   layer: MemoryLayer,
-  all: MemoryEntry[],
+  page: MemoryListPage,
   offset: number,
-  words: string[] | null,
+  rawQuery: string | undefined,
 ): string[] {
-  if (all.length === 0) return [heading, '(none yet)']
-  const query = words === null ? null : JSON.stringify(words.join(' '))
-  const entries = words === null ? all : all.filter((entry) => matches(entry, words))
-  if (entries.length === 0) {
-    return [heading, `(none of its ${all.length} entries matches ${query})`]
+  const queryLabel = rawQuery === undefined ? null : JSON.stringify(rawQuery)
+  const modeTag = page.mode === 'semantic' ? ' (semantic search)' : ''
+  if (page.items.length === 0) {
+    if (offset === 0) {
+      if (queryLabel === null) return [heading, '(none yet)']
+      return [heading, `(no entries matching ${queryLabel}${modeTag})`]
+    }
+    const what = queryLabel === null ? 'entries' : `entries matching ${queryLabel}`
+    if (page.total !== undefined) {
+      return [heading, `(it holds ${page.total} ${what}, all before offset ${offset})`]
+    }
+    return [heading, `(no ${what} at offset ${offset})`]
   }
-  const page = entries.slice(offset, offset + LIST_PAGE)
-  if (page.length === 0) {
-    const what = query === null ? 'entries' : `entries matching ${query}`
-    return [heading, `(it holds ${entries.length} ${what}, all before offset ${offset})`]
-  }
+
+  const totalText = page.total !== undefined ? ` of ${page.total}` : ''
   const range =
-    `entries ${offset + 1} to ${offset + page.length} of ${entries.length}` +
-    (query === null ? '' : ` matching ${query}`)
+    `entries ${offset + 1} to ${offset + page.items.length}${totalText}` +
+    (queryLabel === null ? '' : ` matching ${queryLabel}`) +
+    modeTag
   const lines = [
     `${heading.replace(/:$/, '')}, ${range}:`,
-    ...page.map((entry) => {
+    ...page.items.map((entry) => {
       const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`
-      return `- [${entry.id}] ${text} (updated ${day(entry.updatedAt)})`
+      const ro = entry.readOnly ? ' [read-only]' : ''
+      return `- [${entry.id}] ${text}${ro} (updated ${day(entry.updatedAt)})`
     }),
   ]
-  const next = offset + page.length
-  if (next < entries.length) {
+  const next = offset + page.items.length
+  if (page.hasMore) {
+    const moreLabel =
+      page.total !== undefined && page.total > next ? `${page.total - next} more` : 'more'
     lines.push(
-      `(${entries.length - next} more; ${LIST_MEMORIES_TOOL} with layer ${layer}` +
-        (query === null ? '' : `, query ${query}`) +
+      `(${moreLabel}; ${LIST_MEMORIES_TOOL} with layer ${layer}` +
+        (queryLabel === null ? '' : `, query ${queryLabel}`) +
         ` and offset ${next} shows the next page)`,
     )
   }
@@ -433,7 +429,11 @@ export class MemoryTools {
       if (!(error instanceof MemoryError)) throw error
       return {
         content: [{ type: 'text', text: error.english }],
-        structuredContent: { code: error.code, message: error.english },
+        structuredContent: {
+          code: error.code,
+          ...(error.pluginCode ? { pluginCode: error.pluginCode } : {}),
+          message: error.english,
+        },
         isError: true,
       }
     }
@@ -445,8 +445,9 @@ export class MemoryTools {
     if (layer === 'global') return { layer: 'global' }
     if (layer === 'bot') {
       const botId = this.deps.botOf?.(caller) ?? null
-      if (botId === null)
+      if (botId === null) {
         throw invalid('This session does not belong to a Bot, so it has no bot memory.')
+      }
       return { layer: 'bot', botId }
     }
     const project = this.deps.projectOf(caller)
@@ -454,10 +455,32 @@ export class MemoryTools {
     return { layer: 'project', project }
   }
 
+  private async listLayer(
+    heading: string,
+    scope: MemoryScope,
+    query: string | undefined,
+    offset: number,
+    explicitLayer: boolean,
+  ): Promise<string[]> {
+    try {
+      const page = await this.deps.service.listPage(scope, {
+        ...(query !== undefined ? { query } : {}),
+        offset,
+        limit: LIST_PAGE,
+      })
+      return formatPage(heading, scope.layer, page, offset, query)
+    } catch (error) {
+      if (!explicitLayer && error instanceof MemoryError && error.code === 'unavailable') {
+        return [heading, `(unavailable: ${error.english})`]
+      }
+      throw error
+    }
+  }
+
   private async list(
     caller: Caller,
     layer: MemoryLayer | null,
-    words: string[] | null,
+    query: string | undefined,
     offset: number,
   ): Promise<CallToolResult> {
     const project = this.deps.projectOf(caller)
@@ -466,18 +489,34 @@ export class MemoryTools {
     if (layer === 'bot' && botId === null) {
       throw invalid('This session does not belong to a Bot, so it has no bot memory.')
     }
+    const explicit = layer !== null
     const lines: string[] = []
     if ((layer === null || layer === 'project') && project !== null) {
-      const entries = await this.deps.service.list({ layer: 'project', project })
-      lines.push(...listed('Project memory:', 'project', entries, offset, words))
+      lines.push(
+        ...(await this.listLayer(
+          'Project memory:',
+          { layer: 'project', project },
+          query,
+          offset,
+          explicit,
+        )),
+      )
     }
     if ((layer === null || layer === 'bot') && botId !== null) {
-      const entries = await this.deps.service.list({ layer: 'bot', botId })
-      lines.push(...listed('Bot memory:', 'bot', entries, offset, words))
+      lines.push(
+        ...(await this.listLayer('Bot memory:', { layer: 'bot', botId }, query, offset, explicit)),
+      )
     }
     if (layer === null || layer === 'global') {
-      const entries = await this.deps.service.list({ layer: 'global' })
-      lines.push(...listed('Global memory (about the user):', 'global', entries, offset, words))
+      lines.push(
+        ...(await this.listLayer(
+          'Global memory (about the user):',
+          { layer: 'global' },
+          query,
+          offset,
+          explicit,
+        )),
+      )
     }
     return done(lines.join('\n'))
   }
@@ -500,7 +539,10 @@ export class MemoryTools {
     const by = entry.source.agentId ?? 'the user'
     const lines = [entry.title]
     if (entry.description !== '') lines.push(entry.description)
-    lines.push(`Updated ${day(entry.updatedAt)} by ${by}.`, '', entry.body)
+    const ro = entry.readOnly ? ' (read-only)' : ''
+    lines.push(`Updated ${day(entry.updatedAt)} by ${by}.${ro}`)
+    if (entry.externalUrl) lines.push(`External URL: ${entry.externalUrl}`)
+    lines.push('', entry.body)
     return done(lines.join('\n'))
   }
 
@@ -578,7 +620,9 @@ export class MemoryTools {
       undo,
     })
     return done(
-      `Saved to ${scope.layer} memory as ${entry.id}. The user can undo it from the thread.`,
+      undo !== null
+        ? `Saved to ${scope.layer} memory as ${entry.id}. The user can undo it from the thread.`
+        : `Saved to ${scope.layer} memory as ${entry.id}.`,
     )
   }
 
@@ -623,7 +667,11 @@ export class MemoryTools {
       title: saved.entry.title,
       undo: saved.undo,
     })
-    return done(`Updated ${id} in ${scope.layer} memory. The user can undo it from the thread.`)
+    return done(
+      saved.undo !== null
+        ? `Updated ${id} in ${scope.layer} memory. The user can undo it from the thread.`
+        : `Updated ${id} in ${scope.layer} memory.`,
+    )
   }
 
   private async forget(
@@ -636,7 +684,7 @@ export class MemoryTools {
       this.mustPropose(caller, scope.layer) &&
       (scope.layer === 'global' || scope.layer === 'bot')
     ) {
-      const entry = await this.existing(scope, id)
+      const entry = await this.deps.service.checkDelete(scope, id)
       return this.propose(caller, {
         ...(scope.layer === 'bot' ? { layer: 'bot' } : {}),
         action: 'forget',
@@ -653,6 +701,10 @@ export class MemoryTools {
       title,
       undo,
     })
-    return done(`Removed ${id} from ${scope.layer} memory. The user can undo it from the thread.`)
+    return done(
+      undo !== null
+        ? `Removed ${id} from ${scope.layer} memory. The user can undo it from the thread.`
+        : `Removed ${id} from ${scope.layer} memory.`,
+    )
   }
 }

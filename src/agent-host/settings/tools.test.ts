@@ -261,11 +261,13 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       }
       return { file: structuredClone(file), facts: {}, desktop: true }
     })
+    const setMemorySpy = vi.fn(async () => {})
     const deps: SettingsToolsDeps = {
       platform: 'darwin',
       read: async () => ({ file: structuredClone(file), facts: {}, desktop: true }),
       apply: applySpy,
       setPluginSetting: vi.fn(async () => {}),
+      setMemorySetting: setMemorySpy,
       local: async () => ({
         agents: [
           { id: 'codex', name: 'Codex', harnessId: 'codex' },
@@ -282,7 +284,19 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
           ],
         },
         plugins: [],
-        facts: {},
+        memoryBackends: [
+          {
+            id: 'plugin:p0123456789ab:mem0',
+            name: 'Mem0',
+            layers: ['global', 'project', 'bot'],
+          },
+        ],
+        facts: {
+          'memory.defaultBackend': 'builtin',
+          'memory.layerOverrides.global': null,
+          'memory.layerOverrides.project': null,
+          'memory.layerOverrides.bot': null,
+        },
       }),
       directAccess: () => options.directAccess,
       isBotWork: options.isBotWork !== undefined ? () => options.isBotWork! : undefined,
@@ -293,7 +307,14 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       words: (key) => key,
       english: (key) => key,
     }
-    return { tools: new SettingsTools(deps), askSpy, recordedSpy, applySpy, readFile: () => file }
+    return {
+      tools: new SettingsTools(deps),
+      askSpy,
+      recordedSpy,
+      applySpy,
+      setMemorySpy,
+      readFile: () => file,
+    }
   }
 
   it('applies ordinary settings directly with inline Undo when directAccess is true', async () => {
@@ -339,14 +360,31 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       { id: 'remote.relay', value: false },
       { id: 'remote.own-relay', value: true },
       { id: 'about.source', value: 'github' },
+      { id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' },
+      { id: 'memory.layerOverrides.global', value: 'plugin:p0123456789ab:mem0' },
+      { id: 'memory.layerOverrides.project', value: 'plugin:p0123456789ab:mem0' },
+      { id: 'memory.layerOverrides.bot', value: 'plugin:p0123456789ab:mem0' },
     ]
     for (const item of highRiskCases) {
       const h = makeBotSettingsTools({ directAccess: true, askDecision: 'keep' })
       const res = await h.tools.call(caller, CHANGE_SETTINGS, { changes: [item] })
       expect(h.askSpy, item.id).toHaveBeenCalledTimes(1)
       expect(h.applySpy, item.id).not.toHaveBeenCalled()
+      expect(h.setMemorySpy, item.id).not.toHaveBeenCalled()
       expect(res.structuredContent, item.id).toMatchObject({ changed: false })
     }
+
+    // Once user confirms on the card, setMemorySetting is called cleanly.
+    const approved = makeBotSettingsTools({ directAccess: true, askDecision: 'change' })
+    const okRes = await approved.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [{ id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' }],
+    })
+    expect(approved.askSpy).toHaveBeenCalledTimes(1)
+    expect(approved.setMemorySpy).toHaveBeenCalledWith(
+      'memory.defaultBackend',
+      'plugin:p0123456789ab:mem0',
+    )
+    expect(okRes.structuredContent).toMatchObject({ changed: true })
   })
 
   it('requires confirmation card for ordinary settings when directAccess is false', async () => {

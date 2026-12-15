@@ -7,6 +7,7 @@ import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import { IDLE_RELEASE_MODES } from './idle-release'
 import { LOCALE_NAMES, LOCALES } from './locale'
+import type { MemoryLayer } from './memory'
 import {
   NOTIFICATION_SOUND_PRESETS,
   NOTIFICATION_SOUND_TIMINGS,
@@ -194,6 +195,13 @@ export interface CatalogPlugin {
   settings: readonly CatalogPluginSetting[]
 }
 
+export interface CatalogMemoryBackend {
+  id: string
+  /** Localized display name. */
+  name: string
+  layers: readonly MemoryLayer[]
+}
+
 /** What the host knows when it lists its entries: its system, whether it draws a window. */
 export interface CatalogContext {
   platform: Platform
@@ -209,6 +217,8 @@ export interface CatalogContext {
   modes: Readonly<Partial<Record<AgentId, readonly { value: string; name: string }[]>>>
   /** The plugins that are installed, with the settings each declares. */
   plugins: readonly CatalogPlugin[]
+  /** Installed pluggable memory backend plugins available for routing selection. */
+  memoryBackends?: readonly CatalogMemoryBackend[]
 }
 
 export interface CatalogEntry {
@@ -239,8 +249,8 @@ export interface CatalogEntry {
   literal?(ctx: CatalogContext, item: string | null): { name: string; description?: string }
   /** Where the page shows the row, when it is not `row` on the section's page. */
   target?(item: string | null): { item: string | null; row: string }
-  /** The value lives in the plugin's own record, which the host sets, not in the settings file. */
-  store?: 'plugin'
+  /** The value lives in a plugin's own record or in MemoryService's settings, not in the settings file. */
+  store?: 'plugin' | 'memory'
   /** Whether the host has the row; always when absent. */
   on?(ctx: CatalogContext, item: string | null): boolean
   options?:
@@ -2814,6 +2824,82 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  'memory.defaultBackend': {
+    section: 'memory',
+    row: 'providers',
+    name: 'memory.providers.default.name',
+    description: 'memory.providers.default.description',
+    keywords: ['memory.keywords', 'memory.providers.keywords'],
+    part: 'host',
+    kind: 'choice',
+    access: 'ask',
+    warning: 'memory.providers.warning',
+    store: 'memory',
+    options: (ctx) => [
+      { value: 'builtin', label: { key: 'memory.providers.builtin' } },
+      ...(ctx.memoryBackends ?? []).map((backend) => ({
+        value: backend.id,
+        label: { text: backend.name },
+      })),
+    ],
+  },
+  'memory.layerOverrides.global': {
+    section: 'memory',
+    row: 'providers',
+    name: 'memory.providers.global.name',
+    description: 'memory.providers.global.description',
+    keywords: ['memory.keywords', 'memory.providers.keywords'],
+    part: 'host',
+    kind: 'choice',
+    access: 'ask',
+    warning: 'memory.providers.warning',
+    store: 'memory',
+    options: (ctx) => [
+      { value: null, label: { key: 'memory.providers.inherit' } },
+      { value: 'builtin', label: { key: 'memory.providers.builtin' } },
+      ...(ctx.memoryBackends ?? [])
+        .filter((backend) => backend.layers.includes('global'))
+        .map((backend) => ({ value: backend.id, label: { text: backend.name } })),
+    ],
+  },
+  'memory.layerOverrides.project': {
+    section: 'memory',
+    row: 'providers',
+    name: 'memory.providers.project.name',
+    description: 'memory.providers.project.description',
+    keywords: ['memory.keywords', 'memory.providers.keywords'],
+    part: 'host',
+    kind: 'choice',
+    access: 'ask',
+    warning: 'memory.providers.warning',
+    store: 'memory',
+    options: (ctx) => [
+      { value: null, label: { key: 'memory.providers.inherit' } },
+      { value: 'builtin', label: { key: 'memory.providers.builtin' } },
+      ...(ctx.memoryBackends ?? [])
+        .filter((backend) => backend.layers.includes('project'))
+        .map((backend) => ({ value: backend.id, label: { text: backend.name } })),
+    ],
+  },
+  'memory.layerOverrides.bot': {
+    section: 'memory',
+    row: 'providers',
+    name: 'memory.providers.bot.name',
+    description: 'memory.providers.bot.description',
+    keywords: ['memory.keywords', 'memory.providers.keywords'],
+    part: 'host',
+    kind: 'choice',
+    access: 'ask',
+    warning: 'memory.providers.warning',
+    store: 'memory',
+    options: (ctx) => [
+      { value: null, label: { key: 'memory.providers.inherit' } },
+      { value: 'builtin', label: { key: 'memory.providers.builtin' } },
+      ...(ctx.memoryBackends ?? [])
+        .filter((backend) => backend.layers.includes('bot'))
+        .map((backend) => ({ value: backend.id, label: { text: backend.name } })),
+    ],
+  },
   'memory.entries': {
     section: 'memory',
     row: 'search',
@@ -3760,7 +3846,7 @@ export function isSettingId(value: unknown): value is SettingId {
 export function changeable(entry: CatalogEntry): boolean {
   return (
     (entry.access === 'change' || entry.access === 'ask' || entry.access === 'raise') &&
-    (entry.patch !== undefined || entry.store === 'plugin') &&
+    (entry.patch !== undefined || entry.store === 'plugin' || entry.store === 'memory') &&
     (entry.kind === 'switch' ||
       entry.kind === 'choice' ||
       entry.kind === 'number' ||

@@ -4220,6 +4220,28 @@
       "off": "Off: each agent goes back to its own memory, as its harness keeps it.",
       "keywords": "memory on off auto memory"
     },
+    "providers": {
+      "keywords": "memory backend provider storage routing plugin builtin markdown",
+      "builtin": "Built-in (Local Markdown)",
+      "inherit": "Follow default backend",
+      "warning": "Changing the memory backend redirects where new and existing memory reads and writes go.",
+      "default": {
+        "name": "Default memory backend",
+        "description": "The storage backend used by default across memory layers without an explicit override."
+      },
+      "global": {
+        "name": "Global memory backend",
+        "description": "Overrides the storage backend for global user memory; set to null to inherit the default."
+      },
+      "project": {
+        "name": "Project memory backend",
+        "description": "Overrides the storage backend for project memory; set to null to inherit the default."
+      },
+      "bot": {
+        "name": "Bot memory backend",
+        "description": "Overrides the storage backend for Bot memory; set to null to inherit the default."
+      }
+    },
     "global": {
       "group": "Global"
     },

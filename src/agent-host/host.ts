@@ -132,7 +132,7 @@ import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
-import type { MemorySource } from '@shared/memory'
+import type { MemoryBackendId, MemorySource } from '@shared/memory'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
   runOf,
@@ -368,6 +368,7 @@ import {
   type HttpTransport,
 } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
+import { PluginMemoryBackendDispatcher } from './plugin-runtime/memory-backend'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
 import { PluginTools } from './plugin-runtime/tools'
@@ -580,6 +581,8 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
   not_found: 'not_found',
   conflict: 'conflict',
   off: 'unavailable',
+  unavailable: 'unavailable',
+  read_only: 'forbidden',
 }
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
@@ -1308,6 +1311,12 @@ export class AgentHost {
     syncBackendOf: (pluginId) => this.plugins.syncBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+  /** Dispatcher for pluggable `memoryBackend` plugins. */
+  private readonly pluginMemoryBackends = new PluginMemoryBackendDispatcher({
+    client: this.readyPluginHost,
+    memoryBackendOf: (pluginId) => this.plugins.memoryBackendOf(pluginId),
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
   private lastProcesses = '[]'
   private sentFolders: string | null = null
   private activityTimer: NodeJS.Timeout | null = null
@@ -1515,6 +1524,27 @@ export class AgentHost {
       apply: (patch) => this.settingsCall({ kind: 'change', patch }),
       setPluginSetting: async (pluginId, key, value) => {
         await this.plugins.setSetting(pluginId, key, value)
+      },
+      setMemorySetting: async (id, value) => {
+        const current = this.memory.providersConfig()
+        const overrides = { ...(current.layerOverrides ?? {}) }
+        if (id === 'memory.defaultBackend') {
+          if (typeof value !== 'string') throw new Error('defaultBackend must be a string')
+          await this.memory.setProviders({
+            defaultBackend: value as MemoryBackendId,
+            layerOverrides: overrides,
+          })
+        } else if (id === 'memory.layerOverrides.global') {
+          overrides.global = value === null ? null : (String(value) as MemoryBackendId)
+          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+        } else if (id === 'memory.layerOverrides.project') {
+          overrides.project = value === null ? null : (String(value) as MemoryBackendId)
+          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+        } else if (id === 'memory.layerOverrides.bot') {
+          overrides.bot = value === null ? null : (String(value) as MemoryBackendId)
+          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+        }
+        this.hub.broadcast({ type: 'plugins.changed' })
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
@@ -2248,6 +2278,13 @@ export class AgentHost {
       log,
       projects: () => this.projects.list().map(({ path, name }) => ({ path, name })),
       claudeAgents: () => this.claudeAgents(),
+      botName: (botId) => this.bots.nameOf(botId),
+      locale: () => this.settings.locale,
+      plugins: {
+        memoryBackends: (locale) => this.plugins.memoryBackends(locale),
+        memoryBackendOf: (pluginId) => this.plugins.memoryBackendOf(pluginId),
+      },
+      dispatcher: this.pluginMemoryBackends,
     })
     this.memory.onChange(() => this.hub.broadcast({ type: 'memory.changed' }))
     this.workflowLibrary = new WorkflowLibrary({
@@ -2306,6 +2343,7 @@ export class AgentHost {
         this.pluginHost.status().find((plugin) => plugin.id === pluginId)?.state ?? 'idle',
       secretsSet: (pluginId) => Object.keys(this.pluginSecrets[pluginId] ?? {}),
       removed: (pluginId) => this.pluginRemoved(pluginId),
+      activeMemoryLayers: (pluginId) => this.memory.activeLayersForPlugin(pluginId),
       settingChanged: async (pluginId, key) => {
         await this.pluginSettingEvent(pluginId, key, false)
         void this.bots.syncChannels()
@@ -3961,7 +3999,8 @@ export class AgentHost {
       remote: (call) => this.botRemoteCall(call),
       onRemoteEventsNeeded: (needed) =>
         this.options.send({ type: 'host:bot-remote-events', needed }),
-      memoryCount: async (botId) => (await this.memory.list({ layer: 'bot', botId })).length,
+      memoryCount: async (botId) =>
+        (await this.memory.list({ layer: 'bot', botId }).catch(() => [])).length,
       memoryIndex: (botId) => this.memory.botIndex(botId),
       fetchProject: async (projectPath) => {
         await this.git?.fetch(projectPath)
@@ -6039,6 +6078,11 @@ export class AgentHost {
     facts['harnesses.installed'] = harnesses.size
     facts['archived.sessions'] = this.sessions.archivedSessionCount()
     facts['memory.enabled'] = this.memory.enabled
+    const memoryProviders = this.memory.providersConfig()
+    facts['memory.defaultBackend'] = memoryProviders.defaultBackend
+    facts['memory.layerOverrides.global'] = memoryProviders.layerOverrides?.global ?? null
+    facts['memory.layerOverrides.project'] = memoryProviders.layerOverrides?.project ?? null
+    facts['memory.layerOverrides.bot'] = memoryProviders.layerOverrides?.bot ?? null
     facts['agents.workflow-suggest'] = this.workflowLibrary.suggest
     try {
       facts['artifacts.page-permissions'] = (await this.consents.list()).length
@@ -6082,6 +6126,9 @@ export class AgentHost {
         }
       }
     }
+    const memoryBackends = this.plugins
+      .memoryBackends(this.settings.locale)
+      .map(({ id, name, layers }) => ({ id, name, layers }))
     return {
       agents: statuses.map((status) => ({
         id: status.id,
@@ -6091,6 +6138,7 @@ export class AgentHost {
       harnesses: [...harnesses].map(([id, name]) => ({ id, name })),
       modes,
       plugins,
+      memoryBackends,
       facts,
     }
   }
@@ -7223,6 +7271,7 @@ export class AgentHost {
     this.enabledPluginIds = currentEnabled
 
     const seq = ++this.pluginSyncSeq
+    this.memory.invalidateOverviewCache()
     void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
       this.pushPluginState()
@@ -7286,13 +7335,22 @@ export class AgentHost {
     ]
   }
 
-  /** A removed plugin takes what it kept: its secrets and its storage. */
-  private pluginRemoved(pluginId: string): void {
+  /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
+  private async pluginRemoved(pluginId: string): Promise<void> {
     this.pluginStorage.forget(pluginId)
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
     this.pluginFiles.clear(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
+    await this.memory
+      .onPluginUninstalled(pluginId)
+      .catch((error: unknown) =>
+        writeLog(
+          'warn',
+          'memory',
+          `Could not reset memory routing after removing ${pluginId}: ${(error as Error).message}`,
+        ),
+      )
     if (this.pluginSecrets[pluginId] === undefined) return
     this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
       writeLog(
@@ -10904,7 +10962,11 @@ export class AgentHost {
         return results
       },
       'memory.overview': () => memoryCall(() => memory.overview()),
-      'memory.list': ({ scope }) => memoryCall(() => memory.list(scope)),
+      'memory.list': ({ scope, query, offset, limit }) =>
+        memoryCall(() => memory.list(scope, { query, offset, limit })),
+      'memory.query': ({ scope, query, offset, limit }) =>
+        memoryCall(() => memory.listPage(scope, { query, offset, limit })),
+      'memory.get': ({ scope, id }) => memoryCall(() => memory.get(scope, id)),
       'memory.save': ({ scope, id, draft }) =>
         memoryCall(async () => (await memory.save(scope, id, draft, BY_USER)).entry),
       'memory.remove': ({ scope, id }) =>
@@ -10919,6 +10981,13 @@ export class AgentHost {
           await memory.setEnabled(enabled)
           if (memory.enabled !== was) sessions.memorySwitched()
         }),
+      'memory.setProviders': (providers) =>
+        memoryCall(async () => {
+          const updated = await memory.setProviders(providers)
+          this.hub.broadcast({ type: 'plugins.changed' })
+          return updated
+        }),
+      'memory.backendStatus': ({ backendId }) => memoryCall(() => memory.backendStatus(backendId)),
       'memory.importScan': () => memoryCall(() => memory.importScan()),
       'memory.import': ({ sources, global }) => memoryCall(() => memory.import(sources, global)),
       'computer.stop': ({ sessionId }) => {

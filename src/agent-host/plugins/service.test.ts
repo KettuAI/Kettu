@@ -1348,4 +1348,65 @@ describe("a plugin's tools, settings and storage", () => {
       }
     },
   )
+
+  it('registers memoryBackend trigger, tracks live health state, and exposes activeMemoryLayers', async () => {
+    const h = await host()
+    const memFiles = {
+      'plugin.json': JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+        name: 'memory-mem0',
+        displayName: 'Mem0 Memory',
+        version: '1.0.0',
+        description: 'Pluggable Mem0 memory backend',
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            settings: [{ key: 'apiKey', type: 'secret', title: 'API key', required: true }],
+            memoryBackend: {
+              id: 'mem0',
+              title: { en: 'Mem0', 'zh-CN': 'Mem0 记忆' },
+              description: { en: 'Cloud semantic memory' },
+              layers: ['global', 'project', 'bot'],
+              capabilities: {
+                semanticSearch: true,
+                write: true,
+                update: true,
+                delete: true,
+                sessionContext: true,
+              },
+            },
+          },
+        },
+      }),
+      'sh.kettu/main.js': 'kettu.on("memory.getStatus", () => ({ healthy: true }))',
+    }
+    const { plugin } = await installFolder(h, memFiles)
+
+    // Activation trigger registered in scripts().
+    const scripts = h.plugins.scripts()
+    expect(scripts.find((s) => s.id === plugin.id)?.activation).toContain('memoryBackend:mem0')
+
+    // Missing required secret -> needs_setup.
+    expect(h.plugins.memoryBackendOf(plugin.id)?.state).toBe('needs_setup')
+    expect(h.plugins.memoryBackends('zh-CN')[0]).toMatchObject({
+      id: `plugin:${plugin.id}:mem0`,
+      name: 'Mem0 记忆',
+      state: 'needs_setup',
+      layers: ['global', 'project', 'bot'],
+    })
+
+    // Once secret is set -> ready.
+    h.told.secrets.push('apiKey')
+    expect(h.plugins.memoryBackendOf(plugin.id)?.state).toBe('ready')
+
+    // Disabling plugin -> disabled (still visible in memoryBackends for UI status!).
+    await h.plugins.setEnabled(plugin.id, false)
+    expect(h.plugins.memoryBackendOf(plugin.id)?.state).toBe('disabled')
+    expect(h.plugins.memoryBackends('en')[0]?.state).toBe('disabled')
+
+    // activeMemoryLayers defaults to [] on installed plugin view when memoryBackend declared.
+    expect((await h.plugins.view(plugin.id)).activeMemoryLayers).toEqual([])
+  })
 })

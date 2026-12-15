@@ -1,0 +1,392 @@
+// Built-in local Markdown driver for Kettu's memory: stores one Markdown file per entry under
+// `<memoryRoot>/{global,projects/<dir>,bots/<botId>}` with a generated `MEMORY.md` index per layer.
+
+import { createHash } from 'node:crypto'
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import path from 'node:path'
+import {
+  MEMORY_ENTRIES_PER_LAYER,
+  MEMORY_ID,
+  type MemoryDraft,
+  type MemoryEntry,
+  type MemorySource,
+} from '@shared/memory'
+import type { Platform } from '@shared/platform'
+import {
+  BUILTIN_MEMORY_BACKEND_ID,
+  BUILTIN_MEMORY_CAPABILITIES,
+  type PluginMemoryStatusResult,
+} from '@shared/plugin-memory'
+import { pathKey } from '../paths'
+import { writeFileAtomic, type LogFn } from '../storage'
+import {
+  matchesMemoryWords,
+  splitMemoryQueryWords,
+  type MemoryBackendDriver,
+  type MemoryDriverScope,
+  type MemoryListOptions,
+  type MemoryListPage,
+  type MemorySessionContext,
+} from './driver'
+import { formatEntry, newId, oneLine, parseEntry } from './entry-file'
+import { MemoryError } from './errors'
+
+const INDEX_FILE = 'MEMORY.md'
+const PLATFORM = process.platform as Platform
+
+/** A local Markdown layer's folder and index heading. */
+export interface BuiltinLayer {
+  dir: string
+  heading: string
+  /** The project as Kettu lists it; null for global or bot memory. */
+  project: { path: string; name: string } | null
+  /** Owning Bot ID when this entry belongs to Layer 3 Bot memory. */
+  botId?: string | null
+}
+
+export function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+export function contentKey(entry: { title: string; body: string }): string {
+  return `${entry.title}\u0000${entry.body}`
+}
+
+export async function readText(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+export function newestFirst(a: MemoryEntry, b: MemoryEntry): number {
+  return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
+}
+
+/** `<basename>-<12 hex of the path's SHA-256>`, readable and unique per project. */
+export function projectDirName(project: string): string {
+  const key = pathKey(project, PLATFORM)
+  const base = path
+    .basename(project)
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^[.-]+/, '')
+    .slice(0, 40)
+  return `${base || 'project'}-${sha256(key).slice(0, 12)}`
+}
+
+export interface BuiltinMarkdownDriverDeps {
+  root: string
+  log: LogFn
+  projects(): { path: string; name: string }[]
+  now(): number
+}
+
+export class BuiltinMarkdownDriver implements MemoryBackendDriver {
+  readonly id = BUILTIN_MEMORY_BACKEND_ID
+  readonly isBuiltin = true
+  readonly capabilities = BUILTIN_MEMORY_CAPABILITIES
+  /** Files already logged as unreadable, so a read of the layer logs each once. */
+  private readonly warned = new Set<string>()
+
+  constructor(private readonly deps: BuiltinMarkdownDriverDeps) {}
+
+  globalLayer(): BuiltinLayer {
+    return { dir: path.join(this.deps.root, 'global'), heading: 'Global memory', project: null }
+  }
+
+  projectLayer(known: { path: string; name: string }): BuiltinLayer {
+    return {
+      dir: path.join(this.deps.root, 'projects', projectDirName(known.path)),
+      heading: `Project memory: ${oneLine(known.name)}`,
+      project: known,
+    }
+  }
+
+  botLayer(botId: string): BuiltinLayer {
+    if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) {
+      throw new MemoryError('invalid', `Invalid botId ${botId}.`)
+    }
+    return {
+      dir: path.join(this.deps.root, 'bots', botId),
+      heading: `Bot memory: ${oneLine(botId)}`,
+      project: null,
+      botId,
+    }
+  }
+
+  layerFor(scope: MemoryDriverScope): BuiltinLayer {
+    if (scope.layer === 'global') return this.globalLayer()
+    if (scope.layer === 'bot') {
+      if (!scope.bot) throw new MemoryError('invalid', 'Missing bot scope.')
+      return this.botLayer(scope.bot.id)
+    }
+    if (!scope.project) throw new MemoryError('invalid', 'Missing project scope.')
+    return this.projectLayer({ path: scope.project.path, name: scope.project.name })
+  }
+
+  /** The ids of the layer's entry files, without reading them. */
+  async ids(layer: BuiltinLayer): Promise<string[]> {
+    let names: string[]
+    try {
+      names = await readdir(layer.dir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+    const ids: string[] = []
+    for (const name of names) {
+      if (name === INDEX_FILE || !name.endsWith('.md')) continue
+      const id = name.slice(0, -3)
+      if (MEMORY_ID.test(id)) ids.push(id)
+      else this.warnOnce(path.join(layer.dir, name), 'its name is no memory id')
+    }
+    return ids
+  }
+
+  private warnOnce(file: string, reason: string): void {
+    if (this.warned.has(file)) return
+    this.warned.add(file)
+    this.deps.log('warn', `Memory passes over ${file}: ${reason}`)
+  }
+
+  async readEntry(layer: BuiltinLayer, id: string): Promise<MemoryEntry | null> {
+    if (!MEMORY_ID.test(id)) return null
+    const file = path.join(layer.dir, `${id}.md`)
+    const text = await readText(file)
+    if (text === null) return null
+    const parsed = parseEntry(id, text)
+    let { created, updated } = parsed
+    if (created === null || updated === null) {
+      const modified = (await stat(file)).mtimeMs
+      created ??= modified
+      updated ??= modified
+    }
+    return { ...parsed.entry, createdAt: created, updatedAt: updated }
+  }
+
+  /** The layer's entries, newest updated first; a file that cannot be read is logged and left out. */
+  async readLayer(layer: BuiltinLayer): Promise<MemoryEntry[]> {
+    const entries: MemoryEntry[] = []
+    for (const id of await this.ids(layer)) {
+      try {
+        const entry = await this.readEntry(layer, id)
+        if (entry) entries.push(entry)
+      } catch (error) {
+        this.warnOnce(path.join(layer.dir, `${id}.md`), (error as Error).message)
+      }
+    }
+    return entries.sort(newestFirst)
+  }
+
+  async writeIndex(layer: BuiltinLayer, entries: MemoryEntry[]): Promise<void> {
+    const lines = [
+      `# ${layer.heading}`,
+      '',
+      'Kettu writes this list from the entry files beside it; change those, not this file.',
+      '',
+      ...[...entries].sort(newestFirst).map((entry) => {
+        const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`
+        return `- [${oneLine(text)}](${entry.id}.md)`
+      }),
+    ]
+    await writeFileAtomic(path.join(layer.dir, INDEX_FILE), `${lines.join('\n')}\n`)
+  }
+
+  async prepare(layer: BuiltinLayer): Promise<void> {
+    await mkdir(layer.dir, { recursive: true })
+    if (!layer.project) return
+    const file = path.join(layer.dir, 'project.json')
+    if ((await readText(file)) !== null) return
+    const record = { version: 1, path: layer.project.path }
+    await writeFileAtomic(file, `${JSON.stringify(record, null, 2)}\n`)
+  }
+
+  /** Checks layer capacity, target existence, and duplicate title constraint. */
+  async checkWrite(
+    layer: BuiltinLayer,
+    id: string | null,
+    draft: MemoryDraft,
+  ): Promise<{ entries: MemoryEntry[]; existing: MemoryEntry | null }> {
+    const entries = await this.readLayer(layer)
+    let existing: MemoryEntry | null = null
+    if (id === null) {
+      if (entries.length >= MEMORY_ENTRIES_PER_LAYER) {
+        throw new MemoryError(
+          'full',
+          `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Update or forget an entry instead.`,
+        )
+      }
+    } else {
+      existing = await this.readEntry(layer, id)
+      if (!existing) throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
+    }
+    const twin = entries.find(
+      (entry) => entry.id !== id && entry.title.toLowerCase() === draft.title.toLowerCase(),
+    )
+    if (twin) {
+      throw new MemoryError('conflict', {
+        key: 'memory.sameTitle',
+        params: { id: twin.id },
+      })
+    }
+    return { entries, existing }
+  }
+
+  /** Saves a new or existing entry and returns the raw before/after Markdown text for v1 undo. */
+  async saveWithRaw(
+    layer: BuiltinLayer,
+    id: string | null,
+    draft: MemoryDraft,
+    source: MemorySource,
+  ): Promise<{ entry: MemoryEntry; existing: boolean; before: string | null; after: string }> {
+    const { entries, existing } = await this.checkWrite(layer, id, draft)
+    const now = this.deps.now()
+    const entry: MemoryEntry = {
+      id: existing?.id ?? newId(draft.title, new Set(entries.map((other) => other.id))),
+      ...draft,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      source: { agentId: source.agentId, sessionId: source.sessionId },
+    }
+    const file = path.join(layer.dir, `${entry.id}.md`)
+    const before = existing ? await readText(file) : null
+    const text = formatEntry(entry)
+    await this.prepare(layer)
+    await writeFileAtomic(file, text)
+    await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
+    return { entry, existing: existing !== null, before, after: text }
+  }
+
+  /** Removes an entry and returns its raw pre-delete Markdown text for v1 undo. */
+  async removeWithRaw(layer: BuiltinLayer, id: string): Promise<{ title: string; before: string }> {
+    const file = path.join(layer.dir, `${id}.md`)
+    const entry = await this.readEntry(layer, id)
+    const before = entry ? await readText(file) : null
+    if (!entry || before === null) {
+      throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
+    }
+    await rm(file, { force: true })
+    const entries = await this.readLayer(layer)
+    await this.writeIndex(layer, entries)
+    return { title: entry.title, before }
+  }
+
+  async createPreservingId(
+    layer: BuiltinLayer,
+    draft: MemoryDraft,
+    source: MemorySource,
+    preferredId?: string,
+    timestamps?: { createdAt: number; updatedAt: number },
+  ): Promise<MemoryEntry> {
+    const entries = await this.readLayer(layer)
+    if (entries.length >= MEMORY_ENTRIES_PER_LAYER) {
+      throw new MemoryError(
+        'full',
+        `${layer.heading} holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
+      )
+    }
+    const taken = new Set(entries.map((other) => other.id))
+    const id =
+      preferredId && MEMORY_ID.test(preferredId) && !taken.has(preferredId)
+        ? preferredId
+        : newId(draft.title, taken)
+    const now = this.deps.now()
+    const entry: MemoryEntry = {
+      id,
+      ...draft,
+      createdAt: timestamps?.createdAt ?? now,
+      updatedAt: timestamps?.updatedAt ?? now,
+      source: { agentId: source.agentId, sessionId: source.sessionId },
+    }
+    await this.prepare(layer)
+    await writeFileAtomic(path.join(layer.dir, `${entry.id}.md`), formatEntry(entry))
+    await this.writeIndex(layer, [...entries, entry])
+    return entry
+  }
+
+  // `MemoryBackendDriver` implementation.
+
+  async list(scope: MemoryDriverScope, options?: MemoryListOptions): Promise<MemoryListPage> {
+    const all = await this.readLayer(this.layerFor(scope))
+    const words = splitMemoryQueryWords(options?.query)
+    const filtered = words ? all.filter((entry) => matchesMemoryWords(entry, words)) : all
+    const offset = options?.offset ?? 0
+    const limit = options?.limit
+    if (limit === undefined) {
+      const items = offset > 0 ? filtered.slice(offset) : filtered
+      return { items, hasMore: false, total: filtered.length, mode: 'keyword' }
+    }
+    const items = filtered.slice(offset, offset + limit)
+    return {
+      items,
+      hasMore: offset + items.length < filtered.length,
+      total: filtered.length,
+      mode: 'keyword',
+    }
+  }
+
+  async get(scope: MemoryDriverScope, id: string): Promise<MemoryEntry | null> {
+    return this.readEntry(this.layerFor(scope), id)
+  }
+
+  async create(
+    scope: MemoryDriverScope,
+    draft: MemoryDraft,
+    source: MemorySource,
+  ): Promise<MemoryEntry> {
+    return (await this.saveWithRaw(this.layerFor(scope), null, draft, source)).entry
+  }
+
+  async update(
+    scope: MemoryDriverScope,
+    id: string,
+    draft: MemoryDraft,
+    source: MemorySource,
+  ): Promise<MemoryEntry> {
+    return (await this.saveWithRaw(this.layerFor(scope), id, draft, source)).entry
+  }
+
+  async delete(scope: MemoryDriverScope, id: string): Promise<boolean> {
+    const layer = this.layerFor(scope)
+    const entry = await this.readEntry(layer, id)
+    if (!entry) return false
+    await rm(path.join(layer.dir, `${id}.md`), { force: true })
+    await this.writeIndex(layer, await this.readLayer(layer))
+    return true
+  }
+
+  async getSessionContext(scope: MemoryDriverScope): Promise<MemorySessionContext> {
+    const entries = await this.readLayer(this.layerFor(scope))
+    return {
+      kind: 'entries',
+      entries: entries.map(({ id, title, description, updatedAt }) => ({
+        id,
+        title,
+        description,
+        updatedAt,
+      })),
+      total: entries.length,
+    }
+  }
+
+  async getStatus(): Promise<PluginMemoryStatusResult> {
+    const globalCount = (await this.ids(this.globalLayer())).length
+    const projectCounts = await Promise.all(
+      this.deps.projects().map((project) => this.ids(this.projectLayer(project))),
+    )
+    const projectTotal = projectCounts.reduce((sum, list) => sum + list.length, 0)
+    const botsDir = path.join(this.deps.root, 'bots')
+    let botTotal = 0
+    const botNames = await readdir(botsDir).catch(() => [] as string[])
+    for (const botId of botNames) {
+      if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) continue
+      botTotal += (await this.ids(this.botLayer(botId))).length
+    }
+    return {
+      healthy: true,
+      counts: { global: globalCount, project: projectTotal, bot: botTotal },
+    }
+  }
+}

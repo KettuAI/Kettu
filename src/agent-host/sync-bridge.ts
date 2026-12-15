@@ -3,8 +3,6 @@
 // optional.routines、optional.providers），保证内存态、磁盘落盘与渲染层广播实时一致，
 // 且任一子模块异常时优雅降级，绝不拖垮其他已就绪域。
 
-import { readFile, stat } from 'node:fs/promises'
-import path from 'node:path'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import {
   disambiguatedPortableProjectKey,
@@ -21,12 +19,17 @@ import {
   type HostSyncSnapshot,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
+import type { MemoryLayer } from '@shared/memory'
 import type { ProjectIcon } from '@shared/project-icon'
 import type { ProjectScript } from '@shared/project-scripts'
 import type { BotManager } from './bots/manager'
 import type { MarketSkillsService } from './marketplace/skills'
 import type { MemoryService } from './memory/service'
-import { folderName } from './paths'
+import {
+  buildPortableProjectIdentities,
+  readGitOriginRepoId,
+  type PortableProjectIdentity,
+} from './portable-project-key'
 import type { PluginsService } from './plugins/service'
 import type { ProviderLibrary } from './providers/library'
 import type { RoutinesManager } from './routines/manager'
@@ -44,8 +47,9 @@ export interface AgentHostSyncBridgeDeps {
   providers: Pick<ProviderLibrary, 'list' | 'syncUpsertStructure' | 'syncRemoveStructure'>
   /** 可选：工作流库（提供插件工作流过滤列表，并在同步写入/删除工作流后刷新广播）。 */
   workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
-  /** 可选：记忆服务（Layer 1 Global / Layer 2 Project / Layer 3 Bot 三层全量同步）。 */
-  memory?: Pick<MemoryService, 'list' | 'syncUpsert' | 'syncDelete'>
+  /** Optional memory service: builtin layers sync under `memory`; routing config syncs under `settings`. */
+  memory?: Pick<MemoryService, 'list' | 'syncUpsert' | 'syncDelete'> &
+    Partial<Pick<MemoryService, 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders'>>
   /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
   listProjects: () => readonly Pick<
     Project,
@@ -80,101 +84,12 @@ export {
   portableProjectKeyForLabel,
 }
 
-const WINDOWS_PATH_RE = /^[A-Za-z]:[\\/]|^\\\\/
-const MAX_CANDIDATE_PARENT_DEPTH = 4
-
 type SyncProjectInput = Pick<
   Project,
   'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt' | 'groupId'
 >
 
-interface ProjectIdentity {
-  project: SyncProjectInput
-  rawFolder: string
-  rawName: string
-  normalizedFolder: string
-  normalizedName: string
-  baseLabel: string
-  baseKey: string
-  repoId: string | null
-  parentSuffixes: string[]
-  activeKey: string
-  disambiguatedKeys: Set<string>
-}
-
-function parseOriginUrlFromGitConfig(text: string): string | null {
-  let inOrigin = false
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue
-    if (line.startsWith('[')) {
-      inOrigin = /^\[\s*remote\s+"origin"\s*\](?:\s*[#;].*)?$/i.test(line)
-      continue
-    }
-    if (!inOrigin) continue
-    const match = /^url\s*=\s*(.+)$/i.exec(line)
-    if (!match) continue
-    let value = match[1]!.trim()
-    if (value.startsWith('"')) {
-      const closing = value.indexOf('"', 1)
-      if (closing > 1) value = value.slice(1, closing).trim()
-    } else {
-      value = value.replace(/\s+[#;].*$/, '').trim()
-    }
-    if (value) return value
-  }
-  return null
-}
-
-async function readGitOriginRepoId(projectPath: string): Promise<string | null> {
-  const gitPath = path.join(projectPath, '.git')
-  try {
-    const info = await stat(gitPath)
-    let gitDir = gitPath
-    if (info.isFile()) {
-      const pointer = await readFile(gitPath, 'utf8')
-      const match = /^gitdir:\s*(.+)$/im.exec(pointer)
-      if (!match) return null
-      gitDir = path.resolve(projectPath, match[1]!.trim())
-    } else if (!info.isDirectory()) {
-      return null
-    }
-
-    const directConfig = await readFile(path.join(gitDir, 'config'), 'utf8').catch(() => null)
-    const directUrl = directConfig ? parseOriginUrlFromGitConfig(directConfig) : null
-    if (directUrl) {
-      return normalizePortableRepoId(directUrl, { allowNormalized: false })
-    }
-
-    const commonDirRaw = await readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => null)
-    if (!commonDirRaw) return null
-    const commonDir = path.resolve(gitDir, commonDirRaw.trim())
-    const commonConfig = await readFile(path.join(commonDir, 'config'), 'utf8').catch(() => null)
-    const commonUrl = commonConfig ? parseOriginUrlFromGitConfig(commonConfig) : null
-    return commonUrl ? normalizePortableRepoId(commonUrl, { allowNormalized: false }) : null
-  } catch {
-    return null
-  }
-}
-
-function extractParentSuffixes(projectPath: string): string[] {
-  const useWin = process.platform === 'win32' || WINDOWS_PATH_RE.test(projectPath)
-  const api = useWin ? path.win32 : path.posix
-  const normalized = api.normalize(projectPath)
-  const parsed = api.parse(normalized)
-  const parentDir = parsed.dir
-  if (!parentDir || parentDir === parsed.root) return []
-  const relativeParents = parentDir.slice(parsed.root.length)
-  const parts = relativeParents
-    .split(/[\\/]+/)
-    .map((seg) => normalizePortableProjectLabel(seg))
-    .filter(Boolean)
-  const suffixes: string[] = []
-  for (let i = parts.length - 1; i >= 0; i--) {
-    suffixes.push(parts.slice(i).join('/'))
-  }
-  return suffixes
-}
+type ProjectIdentity = PortableProjectIdentity<SyncProjectInput>
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -239,40 +154,20 @@ export class AgentHostSyncBridge {
       return projectIdentities
     }
 
-    // 6. 读取三层记忆（Global / Project / Bot）
+    // 6. Export builtin-routed memory layers only (Global / Project / Bot); external plugins sync themselves.
     const memories: HostSyncMemoryEntry[] = []
+    const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
+      this.deps.memory?.isBuiltinLayer ? this.deps.memory.isBuiltinLayer(layer) : true
+    const memoryProviders = this.deps.memory?.providersConfig?.()
     if (this.deps.memory) {
       try {
-        const globalEntries = await this.deps.memory.list({ layer: 'global' })
-        for (const entry of globalEntries) {
-          memories.push({
-            kind: 'memory',
-            layer: 'global',
-            id: entry.id,
-            title: entry.title,
-            description: entry.description,
-            body: entry.body,
-            source: entry.source,
-            updatedAt: entry.updatedAt,
-          })
-        }
-        const identities = await getProjectIdentities()
-        for (const identity of identities) {
-          const projectKey = identity.activeKey
-          if (!projectKey) continue
-          const projEntries = await this.deps.memory.list({
-            layer: 'project',
-            project: identity.project.path,
-          })
-          for (const entry of projEntries) {
+        if (isBuiltinMemoryLayer('global')) {
+          const globalEntries = await this.deps.memory.list({ layer: 'global' })
+          for (const entry of globalEntries) {
             memories.push({
               kind: 'memory',
-              layer: 'project',
+              layer: 'global',
               id: entry.id,
-              projectKey,
-              ...(identity.rawName ? { projectName: identity.rawName } : {}),
-              ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
-              ...(identity.repoId ? { repoId: identity.repoId } : {}),
               title: entry.title,
               description: entry.description,
               body: entry.body,
@@ -281,23 +176,52 @@ export class AgentHostSyncBridge {
             })
           }
         }
-        for (const persona of botPersonas) {
-          const botEntries = await this.deps.memory.list({
-            layer: 'bot',
-            botId: persona.bot.id,
-          })
-          for (const entry of botEntries) {
-            memories.push({
-              kind: 'memory',
-              layer: 'bot',
-              id: entry.id,
-              botId: persona.bot.id,
-              title: entry.title,
-              description: entry.description,
-              body: entry.body,
-              source: entry.source,
-              updatedAt: entry.updatedAt,
+        if (isBuiltinMemoryLayer('project')) {
+          const identities = await getProjectIdentities()
+          for (const identity of identities) {
+            const projectKey = identity.activeKey
+            if (!projectKey) continue
+            const projEntries = await this.deps.memory.list({
+              layer: 'project',
+              project: identity.project.path,
             })
+            for (const entry of projEntries) {
+              memories.push({
+                kind: 'memory',
+                layer: 'project',
+                id: entry.id,
+                projectKey,
+                ...(identity.rawName ? { projectName: identity.rawName } : {}),
+                ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
+                ...(identity.repoId ? { repoId: identity.repoId } : {}),
+                title: entry.title,
+                description: entry.description,
+                body: entry.body,
+                source: entry.source,
+                updatedAt: entry.updatedAt,
+              })
+            }
+          }
+        }
+        if (isBuiltinMemoryLayer('bot')) {
+          for (const persona of botPersonas) {
+            const botEntries = await this.deps.memory.list({
+              layer: 'bot',
+              botId: persona.bot.id,
+            })
+            for (const entry of botEntries) {
+              memories.push({
+                kind: 'memory',
+                layer: 'bot',
+                id: entry.id,
+                botId: persona.bot.id,
+                title: entry.title,
+                description: entry.description,
+                body: entry.body,
+                source: entry.source,
+                updatedAt: entry.updatedAt,
+              })
+            }
           }
         }
       } catch (error: unknown) {
@@ -361,6 +285,7 @@ export class AgentHostSyncBridge {
       routines,
       modelProviders,
       memories,
+      ...(memoryProviders ? { memoryProviders } : {}),
       projectMetas,
       ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
       unavailableScopes,
@@ -566,7 +491,20 @@ export class AgentHostSyncBridge {
       }
     }
 
-    // 6. 记忆条目（Global / Project / Bot）同步写入与删除
+    // 6. Sync memory backend routing config (`settings` domain), then apply builtin memory upserts/deletes.
+    if (request.memoryProviders && this.deps.memory?.syncApplyProviders) {
+      try {
+        await this.deps.memory.syncApplyProviders(request.memoryProviders)
+      } catch (error) {
+        const msg = `Failed to apply synced memory provider routing: ${errorMessage(error)}`
+        warnings.push(msg)
+        this.deps.log?.('warn', msg)
+      }
+    }
+
+    const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
+      this.deps.memory?.isBuiltinLayer ? this.deps.memory.isBuiltinLayer(layer) : true
+
     const botExistsCache = new Map<string, boolean>()
     const hasLocalBotForMemory = async (botId: string): Promise<boolean> => {
       if (!this.deps.bots.hasSyncableBot) return true
@@ -591,6 +529,13 @@ export class AgentHostSyncBridge {
               memoryOutcomes.push({
                 status: 'deferred',
                 reason: entry.layer === 'project' ? 'unmapped_project' : 'unmapped_scope',
+              })
+              continue
+            }
+            if (!isBuiltinMemoryLayer(scope.layer)) {
+              memoryOutcomes.push({
+                status: 'deferred',
+                reason: 'external_memory_backend',
               })
               continue
             }
@@ -625,6 +570,7 @@ export class AgentHostSyncBridge {
         try {
           const scope = this.resolveMemoryScope(del, projectIdentities)
           if (!scope) continue
+          if (!isBuiltinMemoryLayer(scope.layer)) continue
           if (scope.layer === 'bot' && !(await hasLocalBotForMemory(scope.botId))) continue
           await this.deps.memory.syncDelete(scope, del.id)
         } catch (error) {
@@ -707,110 +653,11 @@ export class AgentHostSyncBridge {
     return readGitOriginRepoId(projectPath)
   }
 
-  /**
-   * Computes portable identities for all open projects. Projects with a unique folder basename
-   * keep their legacy `baseKey`; colliding basenames are deterministically disambiguated by
-   * Git origin identity, distinct display name, or shortest unique parent folder suffix.
-   */
-  private async buildProjectIdentities(): Promise<ProjectIdentity[]> {
+  private buildProjectIdentities(): Promise<ProjectIdentity[]> {
     const openProjects = this.deps.listProjects().filter((project) => project.archivedAt == null)
-    if (openProjects.length === 0) return []
-
-    const identities = await Promise.all(
-      openProjects.map(async (project): Promise<ProjectIdentity> => {
-        const rawFolder = folderName(project.path, process.platform).normalize('NFC').trim()
-        const rawName = project.name.normalize('NFC').trim()
-        const normalizedFolder = normalizePortableProjectLabel(rawFolder)
-        const normalizedName = normalizePortableProjectLabel(rawName)
-        const baseLabel = rawFolder || rawName
-        const baseKey = portableProjectKeyForLabel(baseLabel)
-        const repoId = await this.resolveRepoId(project.path)
-        const parentSuffixes = extractParentSuffixes(project.path)
-        const disambiguatedKeys = new Set<string>()
-        if (baseKey) {
-          if (repoId) {
-            disambiguatedKeys.add(disambiguatedPortableProjectKey(baseLabel, `repo:${repoId}`))
-          }
-          if (normalizedName) {
-            disambiguatedKeys.add(
-              disambiguatedPortableProjectKey(baseLabel, `name:${normalizedName}`),
-            )
-          }
-          for (const suffix of parentSuffixes.slice(0, MAX_CANDIDATE_PARENT_DEPTH)) {
-            disambiguatedKeys.add(disambiguatedPortableProjectKey(baseLabel, `parent:${suffix}`))
-          }
-        }
-        return {
-          project,
-          rawFolder,
-          rawName,
-          normalizedFolder,
-          normalizedName,
-          baseLabel,
-          baseKey,
-          repoId,
-          parentSuffixes,
-          activeKey: baseKey,
-          disambiguatedKeys,
-        }
-      }),
+    return buildPortableProjectIdentities(openProjects, (projectPath) =>
+      this.resolveRepoId(projectPath),
     )
-
-    const groupsByBaseKey = new Map<string, ProjectIdentity[]>()
-    for (const identity of identities) {
-      if (!identity.baseKey) continue
-      const group = groupsByBaseKey.get(identity.baseKey)
-      if (group) group.push(identity)
-      else groupsByBaseKey.set(identity.baseKey, [identity])
-    }
-
-    for (const group of groupsByBaseKey.values()) {
-      if (group.length <= 1) continue
-      const repoCounts = new Map<string, number>()
-      const nameCounts = new Map<string, number>()
-      let maxDepth = 0
-      for (const item of group) {
-        if (item.repoId) repoCounts.set(item.repoId, (repoCounts.get(item.repoId) ?? 0) + 1)
-        if (item.normalizedName) {
-          nameCounts.set(item.normalizedName, (nameCounts.get(item.normalizedName) ?? 0) + 1)
-        }
-        if (item.parentSuffixes.length > maxDepth) maxDepth = item.parentSuffixes.length
-      }
-
-      const parentCountsByDepth: Array<Map<string, number>> = []
-      for (let depth = 0; depth < maxDepth; depth++) {
-        const counts = new Map<string, number>()
-        for (const item of group) {
-          const suffix = item.parentSuffixes[depth]
-          if (suffix) counts.set(suffix, (counts.get(suffix) ?? 0) + 1)
-        }
-        parentCountsByDepth.push(counts)
-      }
-
-      for (const item of group) {
-        let discriminator: string | null = null
-        if (item.repoId && repoCounts.get(item.repoId) === 1) {
-          discriminator = `repo:${item.repoId}`
-        } else if (item.normalizedName && nameCounts.get(item.normalizedName) === 1) {
-          discriminator = `name:${item.normalizedName}`
-        } else {
-          for (let depth = 0; depth < item.parentSuffixes.length; depth++) {
-            const suffix = item.parentSuffixes[depth]!
-            if (parentCountsByDepth[depth]?.get(suffix) === 1) {
-              discriminator = `parent:${suffix}`
-              break
-            }
-          }
-        }
-        if (!discriminator) {
-          discriminator = `path:${item.project.path.normalize('NFC')}`
-        }
-        item.activeKey = disambiguatedPortableProjectKey(item.baseLabel, discriminator)
-        item.disambiguatedKeys.add(item.activeKey)
-      }
-    }
-
-    return identities
   }
 
   private resolveMemoryScope(

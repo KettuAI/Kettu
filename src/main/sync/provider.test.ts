@@ -1111,4 +1111,19 @@ describe('sync provider whitelist & sanitization', () => {
     expect(exported['tasks-board'][`project:${keyA}`]?.name).toBe('Customer A')
     expect(exported['tasks-board'][`project:${keyB}`]?.name).toBe('Customer B')
   })
+
+  it('exports memory.providers routing config under the settings domain without triggering memory leak checks', () => {
+    const pluginBackend = 'plugin:p0123456789ab:mem0' as const
+    const exported = exportPortableWorkspace({
+      settings: {},
+      memoryProviders: {
+        defaultBackend: 'builtin',
+        layerOverrides: { global: pluginBackend, project: null },
+      },
+    })
+    expect(exported.settings['memory.providers']).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: pluginBackend },
+    })
+  })
 })

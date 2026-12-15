@@ -254,11 +254,15 @@ import type {
 import type { ModelRequestRaw, ModelRequestsOverview, ModelRequestsPage } from './model-requests'
 import type {
   MemoryDecision,
+  MemoryBackendId,
+  MemoryBackendStatusResponse,
   MemoryDraft,
   MemoryEntry,
   MemoryImportResult,
   MemoryImportScan,
+  MemoryListResult,
   MemoryOverview,
+  MemoryProvidersConfig,
   MemoryScope,
 } from './memory'
 import type {
@@ -4080,7 +4084,17 @@ export interface HostContract {
   // Settings › Memory: the switch, global memory, the projects with their counts, and how many
   // entries the agents' own memories hold that could be imported.
   'memory.overview': { params: void; result: MemoryOverview }
-  'memory.list': { params: { scope: MemoryScope }; result: MemoryEntry[] }
+  'memory.list': {
+    params: { scope: MemoryScope; query?: string; offset?: number; limit?: number }
+    result: MemoryEntry[]
+  }
+  // Paged / semantic memory listing with `hasMore`, `total`, and search `mode` metadata.
+  'memory.query': {
+    params: { scope: MemoryScope; query?: string; offset?: number; limit?: number }
+    result: MemoryListResult
+  }
+  // Reads one entry by scope and ID (builtin or external backend ID); null when absent.
+  'memory.get': { params: { scope: MemoryScope; id: string }; result: MemoryEntry | null }
   // Writes the user's entry: a new one when `id` is null, else that entry changed.
   'memory.save': {
     params: { scope: MemoryScope; id: string | null; draft: MemoryDraft }
@@ -4091,6 +4105,13 @@ export interface HostContract {
   'memory.moveToGlobal': { params: { project: string; id: string }; result: MemoryEntry }
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   'memory.setEnabled': { params: { enabled: boolean }; result: void }
+  // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`).
+  'memory.setProviders': { params: MemoryProvidersConfig; result: MemoryProvidersConfig }
+  // Probes live health, counts, and quota for `'builtin'` or an installed memory backend plugin.
+  'memory.backendStatus': {
+    params: { backendId: MemoryBackendId }
+    result: MemoryBackendStatusResponse
+  }
   // What the agents' own memories hold for projects Kettu knows, not yet imported.
   'memory.importScan': { params: void; result: MemoryImportScan }
   // Copies those sources into their projects' memory; `global` names the entries the user ticked
@@ -4881,10 +4902,14 @@ export const HOST_METHODS = [
   'sessions.undoMemory',
   'memory.overview',
   'memory.list',
+  'memory.query',
+  'memory.get',
   'memory.save',
   'memory.remove',
   'memory.moveToGlobal',
   'memory.setEnabled',
+  'memory.setProviders',
+  'memory.backendStatus',
   'memory.importScan',
   'memory.import',
   'computer.stop',

@@ -862,6 +862,106 @@ describe('syncBackend and remote.* permissions validation', () => {
   })
 })
 
+describe('memoryBackend manifest validation', () => {
+  const validCapabilities = {
+    semanticSearch: true,
+    write: true,
+    update: true,
+    delete: true,
+    sessionContext: true,
+  }
+
+  it('parses valid memoryBackend with localized title/description, layers, and capabilities', () => {
+    const parsed = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+        permissions: ['network.custom'],
+        memoryBackend: {
+          id: 'mem0',
+          title: { en: 'Mem0 Memory', 'zh-CN': 'Mem0 记忆' },
+          description: { en: 'Semantic memory cloud', 'zh-CN': '语义记忆云服务' },
+          layers: ['global', 'project', 'bot'],
+          capabilities: validCapabilities,
+        },
+      }),
+    )
+    expect(parsed.kettu?.memoryBackend).toEqual({
+      id: 'mem0',
+      title: { en: 'Mem0 Memory', 'zh-CN': 'Mem0 记忆' },
+      description: { en: 'Semantic memory cloud', 'zh-CN': '语义记忆云服务' },
+      layers: ['global', 'project', 'bot'],
+      capabilities: validCapabilities,
+    })
+    expect(parsed.warnings).toEqual([])
+  })
+
+  it('warns on unknown extension fields in memoryBackend', () => {
+    const parsed = read(
+      kettu({
+        script: './main.js',
+        api: 1,
+        memoryBackend: {
+          id: 'kb-read',
+          title: 'Knowledge Base',
+          layers: ['project'],
+          capabilities: { ...validCapabilities, write: false, futureCap: true },
+          extraField: 123,
+        },
+      }),
+    )
+    expect(parsed.kettu?.memoryBackend?.layers).toEqual(['project'])
+    expect(parsed.kettu?.memoryBackend?.capabilities.write).toBe(false)
+    expect(parsed.warnings.length).toBe(2)
+  })
+
+  it('rejects memoryBackend when script is missing', () => {
+    expect(() =>
+      read(
+        kettu({
+          memoryBackend: {
+            id: 'mem0',
+            title: 'Mem0',
+            layers: ['global'],
+            capabilities: validCapabilities,
+          },
+        }),
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
+  })
+
+  it.each([
+    ['empty layers', { layers: [], capabilities: validCapabilities }],
+    ['duplicate layers', { layers: ['global', 'global'], capabilities: validCapabilities }],
+    ['unknown layer', { layers: ['workspace'], capabilities: validCapabilities }],
+    ['missing capabilities', { layers: ['global'] }],
+    [
+      'missing capability flag',
+      { layers: ['global'], capabilities: { semanticSearch: true, write: true } },
+    ],
+    [
+      'non-boolean capability flag',
+      { layers: ['global'], capabilities: { ...validCapabilities, write: 'yes' } },
+    ],
+    ['invalid id', { id: 'Bad_Id', layers: ['global'], capabilities: validCapabilities }],
+    ['blank title', { title: '   ', layers: ['global'], capabilities: validCapabilities }],
+  ])('rejects invalid memoryBackend: %s', (_, patch) => {
+    expect(() =>
+      read(
+        kettu({
+          script: './main.js',
+          api: 1,
+          memoryBackend: {
+            id: 'mem0',
+            title: 'Mem0',
+            ...patch,
+          },
+        }),
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'invalid_params' }))
+  })
+})
+
 describe('sh.kettu.category allowlist and optional non-empty string validation', () => {
   it('parses omitted category as null with no warnings', () => {
     const parsed = read(kettu({}))

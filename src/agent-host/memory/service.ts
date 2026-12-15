@@ -1,37 +1,83 @@
-// Kettu's memory on the host: global memory about the user and each project's memory, kept as one
-// Markdown file per entry under the host's data folder, with a MEMORY.md index per layer, the undo
-// records of writes, and the text a session starts with.
+// Kettu's memory governance and routing service:
+// - Routes global, project, and bot memory layers to either the built-in local Markdown driver or
+//   installed `memoryBackend` plugins configured in `<memoryRoot>/settings.json` (v1 -> v2).
+// - Enforces all host-owned invariants across every backend: input bounds, secret detection,
+//   capability checks, non-silent degradation (never falls back to builtin on degraded plugins),
+//   portable `projectKey` derivation (never sends local filesystem paths), `<kettu-memory>`
+//   defanging + `INDEX_BYTES` bounding, fail-open session startup, cross-backend `moveToGlobal`,
+//   reverse Undo operations, and atomic reset to `'builtin'` on plugin uninstall.
 
-import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { readdir, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { longer } from '@shared/artifacts'
 import type { AgentId } from '@shared/agents'
 import {
+  isMemoryEntryId,
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
   MEMORY_ENTRIES_PER_LAYER,
   MEMORY_ID,
   MEMORY_TITLE_CHARS,
+  type MemoryBackendId,
+  type MemoryBackendStatusResponse,
   type MemoryDraft,
   type MemoryEntry,
   type MemoryImportResult,
   type MemoryImportScan,
   type MemoryImportSource,
+  type MemoryLayer,
+  type MemoryLayerBackendStatus,
+  type MemoryLayerOverrides,
   type MemoryOverview,
+  type MemoryProject,
+  type MemoryProvidersConfig,
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
 import type { Platform } from '@shared/platform'
+import {
+  BUILTIN_MEMORY_BACKEND_ID,
+  BUILTIN_MEMORY_CAPABILITIES,
+  isValidMemoryBackendId,
+  MEMORY_LAYERS,
+  normalizeMemoryProvidersConfig,
+  parsePluginMemoryBackendId,
+  type PluginMemoryBackendInfo,
+  type PluginMemoryCapabilities,
+} from '@shared/plugin-memory'
 import { pathKey } from '../paths'
+import { resolvePortableProjectKey } from '../portable-project-key'
+import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
+import type { InstalledMemoryBackend } from '../plugins/service'
 import { writeFileAtomic, type LogFn } from '../storage'
+import {
+  BuiltinMarkdownDriver,
+  contentKey,
+  readText,
+  sha256,
+  type BuiltinLayer,
+} from './builtin-driver'
 import { claudeMemoryDir, readClaudeMemory, type ClaudeMemory } from './claude-import'
-import { formatEntry, newId, normalizeBody, oneLine, parseEntry } from './entry-file'
+import type {
+  MemoryBackendDriver,
+  MemoryDriverScope,
+  MemoryListOptions,
+  MemoryListPage,
+} from './driver'
+import { formatEntry, newId, normalizeBody, oneLine } from './entry-file'
 import { MemoryError } from './errors'
-import { indexText } from './index-text'
+import { defangMemoryText, INDEX_BYTES, indexText, type LayerContextInput } from './index-text'
+import { PluginMemoryDriver } from './plugin-driver'
 import { secretKind } from './secrets'
 
+export { projectDirName } from './builtin-driver'
 export { MemoryError, type MemoryErrorCode } from './errors'
+
+export interface MemoryServicePluginRegistry {
+  memoryBackends(locale: string): PluginMemoryBackendInfo[]
+  memoryBackendOf(pluginId: string): InstalledMemoryBackend | null
+}
 
 export interface MemoryServiceDeps {
   /** `<host data folder>/memory` */
@@ -41,98 +87,137 @@ export interface MemoryServiceDeps {
   projects(): { path: string; name: string }[]
   /** Claude Code agents of this host and their config dirs, for import. */
   claudeAgents(): { agentId: AgentId; name: string; configDir: string }[]
+  /** Optional Bot display name resolver for portable plugin scopes. */
+  botName?(botId: string): Promise<string | null> | string | null
+  /** Optional UI locale for localized plugin backend titles in `overview()`. */
+  locale?(): string
+  /** Optional plugin registry supplying installed `memoryBackend` declarations & live states. */
+  plugins?: MemoryServicePluginRegistry
+  /** Optional plugin runtime dispatcher for invoking `memory.*` hooks. */
+  dispatcher?: Pick<
+    PluginMemoryBackendDispatcher,
+    'getStatus' | 'getSessionContext' | 'list' | 'get' | 'create' | 'update' | 'delete'
+  >
+  /** Optional Git origin repo resolver for portable `projectKey` derivation (defaults to `.git/config`). */
+  resolveProjectRepoId?(projectPath: string): Promise<string | null>
   now?(): number
 }
 
-const INDEX_FILE = 'MEMORY.md'
-const SETTINGS_VERSION = 1
-const UNDO_VERSION = 1
+const SETTINGS_VERSION = 2
+const UNDO_BUILTIN_VERSION = 1
+const UNDO_PLUGIN_VERSION = 2
 const UNDO_KEPT = 500
 const UNDO_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
-/** overview() 全盘扫描（含 Claude 导入扫描）的短期缓存有效期（毫秒），写入后立即失效。 */
+/** Short-lived cache TTL for `overview()` (invalidated immediately on any write or provider change). */
 const OVERVIEW_CACHE_MS = 15_000
-/** `<time in base 36>-<8 hex>`, so names sort by when they were made. */
+/** `<time in base 36>-<8 hex>`, so undo record filenames sort chronologically. */
 const UNDO_ID = /^[0-9a-z]{9}-[0-9a-f]{8}$/
 const PLATFORM = process.platform as Platform
 
-/** What a write replaced, to put it back while the entry is as the write left it. */
-interface UndoRecord {
-  version: number
-  layer: 'global' | 'project' | 'bot'
+/** v1 undo record for built-in local Markdown files (raw before text + SHA-256 of after text). */
+interface BuiltinUndoRecord {
+  version: 1
+  layer: MemoryLayer
   project: string | null
   botId?: string | null
   memoryId: string
-  /** The file's text before the write; null when the write made it. */
+  /** File text before the write; null when the write created it. */
   before: string | null
-  /** The SHA-256 of the text the write left; null when it removed the file. */
+  /** SHA-256 of the file text the write left; null when it deleted the file. */
   after: string | null
 }
 
-/** What an import adds to a layer, beside what the layer holds. */
+/** v2 undo record for external memory backend plugins (semantic reverse operations). */
+interface PluginUndoRecord {
+  version: 2
+  backend: MemoryBackendId
+  layer: MemoryLayer
+  project: string | null
+  botId?: string | null
+  memoryId: string
+  /** Original write action (`create` -> undo deletes; `update` -> undo updates; `delete` -> undo creates). */
+  op: 'create' | 'update' | 'delete'
+  beforeEntry: {
+    title: string
+    description: string
+    body: string
+    source: MemorySource
+  } | null
+  /** Fingerprint of the entry as the write left it, or null when deleted. */
+  afterHash: string | null
+}
+
+type UndoRecord = BuiltinUndoRecord | PluginUndoRecord
+
+/** What an import adds to a builtin layer, beside what the layer holds. */
 interface ImportPlan {
-  layer: Layer
+  layer: BuiltinLayer
   entries: MemoryEntry[]
   /** The title and body of every entry held or added, to skip copies. */
   held: Set<string>
   adds: Omit<MemoryEntry, 'id'>[]
 }
 
-/** A layer's folder and what its MEMORY.md is headed with. */
-interface Layer {
-  dir: string
-  heading: string
-  /** The project as Kettu lists it; null for global or bot memory. */
-  project: { path: string; name: string } | null
-  /** Owning Bot ID when this entry belongs to Layer 3 Bot memory. */
-  botId?: string | null
+interface ResolvedRoute {
+  backendId: MemoryBackendId
+  overridden: boolean
+  state: MemoryLayerBackendStatus['state']
+  capabilities: PluginMemoryCapabilities | null
+  driver: MemoryBackendDriver | null
+  error: string | null
+  statusText: string | null
 }
 
-function sha256(text: string): string {
-  return createHash('sha256').update(text).digest('hex')
+function entryFingerprint(entry: Pick<MemoryEntry, 'title' | 'description' | 'body'>): string {
+  return sha256(`${entry.title}\u0000${entry.description}\u0000${entry.body}`)
 }
 
-function contentKey(entry: { title: string; body: string }): string {
-  return `${entry.title}\u0000${entry.body}`
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function readText(file: string): Promise<string | null> {
-  try {
-    return await readFile(file, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
+function cloneProvidersConfig(config: MemoryProvidersConfig): MemoryProvidersConfig {
+  const overrides: MemoryLayerOverrides = {}
+  if (config.layerOverrides) {
+    for (const layer of MEMORY_LAYERS) {
+      const value = config.layerOverrides[layer]
+      if (value) overrides[layer] = value
+    }
   }
+  return Object.keys(overrides).length > 0
+    ? { defaultBackend: config.defaultBackend, layerOverrides: overrides }
+    : { defaultBackend: config.defaultBackend }
 }
 
-function newestFirst(a: MemoryEntry, b: MemoryEntry): number {
-  return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
-}
-
-/** `<basename>-<12 hex of the path's SHA-256>`, readable and unique per project. */
-export function projectDirName(project: string): string {
-  const key = pathKey(project, PLATFORM)
-  const base = path
-    .basename(project)
-    .replace(/[^A-Za-z0-9._-]+/g, '-')
-    .replace(/^[.-]+/, '')
-    .slice(0, 40)
-  return `${base || 'project'}-${sha256(key).slice(0, 12)}`
+function providersEqual(a: MemoryProvidersConfig, b: MemoryProvidersConfig): boolean {
+  if (a.defaultBackend !== b.defaultBackend) return false
+  for (const layer of MEMORY_LAYERS) {
+    if ((a.layerOverrides?.[layer] ?? null) !== (b.layerOverrides?.[layer] ?? null)) return false
+  }
+  return true
 }
 
 export class MemoryService {
   private on = true
+  private providers: MemoryProvidersConfig = { defaultBackend: BUILTIN_MEMORY_BACKEND_ID }
+  private readonly builtin: BuiltinMarkdownDriver
   private readonly listeners = new Set<(scope?: MemoryScope) => void>()
-  /** Writes in turn, so counts, ids and undo checks see each other's results. */
+  /** Serializes writes so counts, IDs, undo checks, and settings mutations see consistent state. */
   private tail: Promise<unknown> = Promise.resolve()
-  /** Files already logged as unreadable, so a read of the layer logs each once. */
-  private readonly warned = new Set<string>()
-  /** 缓存最近一次 overview() 扫描结果，避免打开或切换设置页反复扫描全部项目目录。 */
+  /** Short-lived cache of `overview()` to avoid rescanning all project folders repeatedly. */
   private overviewCache: { at: number; key: string; value: MemoryOverview } | null = null
   private overviewInFlight: { key: string; promise: Promise<MemoryOverview> } | null = null
   private overviewVersion = 0
 
-  constructor(private readonly deps: MemoryServiceDeps) {}
+  constructor(private readonly deps: MemoryServiceDeps) {
+    this.builtin = new BuiltinMarkdownDriver({
+      root: deps.root,
+      log: deps.log,
+      projects: () => deps.projects(),
+      now: () => this.now(),
+    })
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
@@ -161,13 +246,30 @@ export class MemoryService {
     return () => this.listeners.delete(listener)
   }
 
-  // The switch.
+  /** Invalidates the overview cache when plugin enablement, settings, or script state changes. */
+  invalidateOverviewCache(): void {
+    this.overviewVersion++
+    this.overviewCache = null
+  }
+
+  // Settings (v1 -> v2 migration) & per-layer routing.
 
   private get settingsFile(): string {
     return path.join(this.deps.root, 'settings.json')
   }
 
-  /** Reads settings.json; memory is on unless the file turns it off. */
+  private async persistSettings(): Promise<void> {
+    const cleanProviders = cloneProvidersConfig(this.providers)
+    const payload = {
+      version: SETTINGS_VERSION,
+      enabled: this.on,
+      defaultBackend: cleanProviders.defaultBackend,
+      ...(cleanProviders.layerOverrides ? { layerOverrides: cleanProviders.layerOverrides } : {}),
+    }
+    await writeFileAtomic(this.settingsFile, `${JSON.stringify(payload, null, 2)}\n`)
+  }
+
+  /** Reads `settings.json`, smoothly upgrading v1 `{ version: 1, enabled }` to v2 in memory. */
   async load(): Promise<void> {
     const text = await readText(this.settingsFile).catch((error: Error) => {
       this.deps.log('warn', `Could not read memory settings: ${error.message}`)
@@ -175,9 +277,49 @@ export class MemoryService {
     })
     if (text === null) return
     try {
-      const data = JSON.parse(text) as { enabled?: unknown }
-      if (typeof data.enabled !== 'boolean') throw new Error('enabled is not a boolean')
+      const data = JSON.parse(text) as Record<string, unknown>
+      if (!isRecord(data) || typeof data.enabled !== 'boolean') {
+        throw new Error('enabled is not a boolean')
+      }
       this.on = data.enabled
+      if (
+        data.version === 2 ||
+        data.defaultBackend !== undefined ||
+        data.layerOverrides !== undefined
+      ) {
+        let defaultBackend: MemoryBackendId = BUILTIN_MEMORY_BACKEND_ID
+        if (data.defaultBackend !== undefined) {
+          if (isValidMemoryBackendId(data.defaultBackend)) {
+            defaultBackend = data.defaultBackend
+          } else {
+            this.deps.log(
+              'warn',
+              `Invalid memory defaultBackend "${String(data.defaultBackend)}", defaulting to builtin`,
+            )
+          }
+        }
+        const layerOverrides: MemoryLayerOverrides = {}
+        if (isRecord(data.layerOverrides)) {
+          for (const layer of MEMORY_LAYERS) {
+            const raw = data.layerOverrides[layer]
+            if (raw === undefined || raw === null) continue
+            if (isValidMemoryBackendId(raw)) {
+              layerOverrides[layer] = raw
+            } else {
+              this.deps.log(
+                'warn',
+                `Invalid memory layer override for ${layer} ("${String(raw)}"), ignoring`,
+              )
+            }
+          }
+        }
+        this.providers =
+          Object.keys(layerOverrides).length > 0
+            ? { defaultBackend, layerOverrides }
+            : { defaultBackend }
+      } else {
+        this.providers = { defaultBackend: BUILTIN_MEMORY_BACKEND_ID }
+      }
     } catch (error) {
       this.deps.log(
         'warn',
@@ -192,137 +334,384 @@ export class MemoryService {
 
   setEnabled(on: boolean): Promise<void> {
     return this.exclusive(async () => {
-      const settings = { version: SETTINGS_VERSION, enabled: on }
-      await writeFileAtomic(this.settingsFile, `${JSON.stringify(settings, null, 2)}\n`)
       this.on = on
+      await this.persistSettings()
       this.changed()
     })
   }
 
-  // Layers.
+  /** Returns a defensive copy of the current backend routing configuration. */
+  providersConfig(): MemoryProvidersConfig {
+    return cloneProvidersConfig(this.providers)
+  }
+
+  /** Updates backend routing configuration (`defaultBackend` + `layerOverrides`) atomically without deleting local MD files. */
+  setProviders(input: MemoryProvidersConfig): Promise<MemoryProvidersConfig> {
+    return this.exclusive(async () => {
+      if (!isRecord(input) || !isValidMemoryBackendId(input.defaultBackend)) {
+        throw new MemoryError(
+          'invalid',
+          'defaultBackend must be "builtin" or a valid plugin backend id.',
+        )
+      }
+      this.assertKnownBackendForConfig(input.defaultBackend, null)
+
+      const overrides: MemoryLayerOverrides = {}
+      if (input.layerOverrides !== undefined) {
+        if (!isRecord(input.layerOverrides)) {
+          throw new MemoryError('invalid', 'layerOverrides must be an object.')
+        }
+        for (const [key, value] of Object.entries(input.layerOverrides)) {
+          if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
+            throw new MemoryError('invalid', `Unknown memory layer "${key}".`)
+          }
+          const layer = key as MemoryLayer
+          if (value === null || value === undefined) continue
+          if (!isValidMemoryBackendId(value)) {
+            throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
+          }
+          this.assertKnownBackendForConfig(value, layer)
+          overrides[layer] = value
+        }
+      }
+
+      const next: MemoryProvidersConfig =
+        Object.keys(overrides).length > 0
+          ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
+          : { defaultBackend: input.defaultBackend }
+      this.providers = next
+      await this.persistSettings()
+      this.deps.log('info', `Memory routing updated: default=${next.defaultBackend}`)
+      this.changed()
+      return cloneProvidersConfig(this.providers)
+    })
+  }
+
+  /** Applies synced provider routing from E2EE `settings` sync without requiring plugins to be installed yet. */
+  syncApplyProviders(input: MemoryProvidersConfig): Promise<void> {
+    return this.exclusive(async () => {
+      const normalized = normalizeMemoryProvidersConfig(input)
+      if (providersEqual(this.providers, normalized)) return
+      this.providers = normalized
+      await this.persistSettings()
+      this.changed()
+    })
+  }
+
+  /** Atomically resets any `defaultBackend` / `layerOverrides` referencing an uninstalled plugin back to `'builtin'`. */
+  onPluginUninstalled(pluginId: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      let modified = false
+      let nextDefault: MemoryBackendId = this.providers.defaultBackend
+      if (parsePluginMemoryBackendId(nextDefault)?.pluginId === pluginId) {
+        nextDefault = BUILTIN_MEMORY_BACKEND_ID
+        modified = true
+      }
+
+      const nextOverrides: MemoryLayerOverrides = {}
+      for (const layer of MEMORY_LAYERS) {
+        const current = this.providers.layerOverrides?.[layer]
+        if (!current) continue
+        if (parsePluginMemoryBackendId(current)?.pluginId === pluginId) {
+          modified = true
+          // If the default is a different external plugin, explicitly pin this layer to builtin
+          // rather than silently redirecting it to another third-party plugin.
+          if (nextDefault !== BUILTIN_MEMORY_BACKEND_ID) {
+            nextOverrides[layer] = BUILTIN_MEMORY_BACKEND_ID
+          }
+        } else {
+          nextOverrides[layer] = current
+        }
+      }
+
+      if (!modified) return false
+      this.providers =
+        Object.keys(nextOverrides).length > 0
+          ? { defaultBackend: nextDefault, layerOverrides: nextOverrides }
+          : { defaultBackend: nextDefault }
+      await this.persistSettings()
+      this.deps.log(
+        'info',
+        `Memory routing reset layers from uninstalled plugin ${pluginId} back to builtin`,
+      )
+      this.changed()
+      return true
+    })
+  }
+
+  /** Returns the memory layers currently routed to `pluginId` (for uninstall impact previews). */
+  activeLayersForPlugin(pluginId: string): MemoryLayer[] {
+    const layers: MemoryLayer[] = []
+    for (const layer of MEMORY_LAYERS) {
+      const route = this.resolveLayerRoute(layer)
+      if (parsePluginMemoryBackendId(route.backendId)?.pluginId === pluginId) {
+        layers.push(layer)
+      }
+    }
+    return layers
+  }
+
+  /** Whether `layer` is currently routed to Kettu's built-in local Markdown backend. */
+  isBuiltinLayer(layer: MemoryLayer): boolean {
+    return this.resolveLayerRoute(layer).backendId === BUILTIN_MEMORY_BACKEND_ID
+  }
+
+  /** Returns the effective backend ID and health state for `layer`. */
+  layerStatus(layer: MemoryLayer): MemoryLayerBackendStatus {
+    const route = this.resolveLayerRoute(layer)
+    return {
+      backendId: route.backendId,
+      overridden: route.overridden,
+      state: route.state,
+      capabilities: route.capabilities ? { ...route.capabilities } : null,
+      ...(route.error !== null ? { error: route.error } : {}),
+      ...(route.statusText !== null ? { statusText: route.statusText } : {}),
+    }
+  }
+
+  /** Probes live status of `'builtin'` or an installed plugin memory backend (5,000 ms deadline). */
+  async backendStatus(backendId: MemoryBackendId): Promise<MemoryBackendStatusResponse> {
+    if (backendId === BUILTIN_MEMORY_BACKEND_ID) {
+      const status = await this.builtin.getStatus()
+      return {
+        backendId: BUILTIN_MEMORY_BACKEND_ID,
+        state: 'ready',
+        healthy: status.healthy,
+        ...(status.summary !== undefined ? { summary: status.summary } : {}),
+        ...(status.counts !== undefined ? { counts: status.counts } : {}),
+        ...(status.quota !== undefined ? { quota: status.quota } : {}),
+      }
+    }
+    const parsed = parsePluginMemoryBackendId(backendId)
+    if (!parsed) {
+      throw new MemoryError('invalid', `Invalid memory backend id "${String(backendId)}".`)
+    }
+    const installed = this.deps.plugins?.memoryBackendOf(parsed.pluginId) ?? null
+    if (!installed || installed.decl.id !== parsed.backendId) {
+      return {
+        backendId,
+        state: 'missing',
+        healthy: false,
+        error: `Memory backend "${backendId}" is not installed.`,
+      }
+    }
+    if (installed.state !== 'ready') {
+      return {
+        backendId,
+        state: installed.state,
+        healthy: false,
+        error: this.degradedMessage(installed),
+      }
+    }
+    if (!this.deps.dispatcher) {
+      return {
+        backendId,
+        state: 'error',
+        healthy: false,
+        error: 'Plugin memory runtime is not available.',
+      }
+    }
+    const answer = await this.deps.dispatcher.getStatus(backendId)
+    if (!answer.ok) {
+      return {
+        backendId,
+        state: answer.code === 'needs_setup' ? 'needs_setup' : 'error',
+        healthy: false,
+        error: answer.message,
+      }
+    }
+    return {
+      backendId,
+      state: answer.result.healthy ? 'ready' : 'error',
+      healthy: answer.result.healthy,
+      ...(answer.result.summary !== undefined ? { summary: answer.result.summary } : {}),
+      ...(answer.result.counts !== undefined ? { counts: answer.result.counts } : {}),
+      ...(answer.result.quota !== undefined ? { quota: answer.result.quota } : {}),
+    }
+  }
+
+  private assertKnownBackendForConfig(backendId: MemoryBackendId, layer: MemoryLayer | null): void {
+    if (backendId === BUILTIN_MEMORY_BACKEND_ID) return
+    const parsed = parsePluginMemoryBackendId(backendId)!
+    const installed = this.deps.plugins?.memoryBackendOf(parsed.pluginId) ?? null
+    if (!installed || installed.decl.id !== parsed.backendId) {
+      throw new MemoryError('not_found', `Memory backend "${backendId}" is not installed.`)
+    }
+    if (layer !== null && !installed.decl.layers.includes(layer)) {
+      throw new MemoryError(
+        'invalid',
+        `Memory backend "${installed.decl.id}" does not support the "${layer}" layer.`,
+      )
+    }
+  }
+
+  private degradedMessage(installed: InstalledMemoryBackend): string {
+    if (installed.state === 'needs_setup') {
+      return `Memory backend "${installed.decl.id}" requires setup before it can be used.`
+    }
+    if (installed.state === 'disabled') {
+      return `Memory backend plugin "${installed.decl.id}" is disabled.`
+    }
+    return `Memory backend plugin "${installed.decl.id}" is stopped after repeated errors.`
+  }
+
+  private resolveLayerRoute(layer: MemoryLayer): ResolvedRoute {
+    const override = this.providers.layerOverrides?.[layer] ?? null
+    const overridden = override !== null
+    const configuredId: MemoryBackendId = override ?? this.providers.defaultBackend
+    if (configuredId === BUILTIN_MEMORY_BACKEND_ID) {
+      return {
+        backendId: BUILTIN_MEMORY_BACKEND_ID,
+        overridden,
+        state: 'ready',
+        capabilities: BUILTIN_MEMORY_CAPABILITIES,
+        driver: this.builtin,
+        error: null,
+        statusText: null,
+      }
+    }
+
+    const parsed = parsePluginMemoryBackendId(configuredId)
+    if (!parsed) {
+      return {
+        backendId: configuredId,
+        overridden,
+        state: 'error',
+        capabilities: null,
+        driver: null,
+        error: `Invalid memory backend id "${configuredId}".`,
+        statusText: null,
+      }
+    }
+
+    const installed = this.deps.plugins?.memoryBackendOf(parsed.pluginId) ?? null
+    if (!installed || installed.decl.id !== parsed.backendId) {
+      return {
+        backendId: configuredId,
+        overridden,
+        state: 'missing',
+        capabilities: null,
+        driver: null,
+        error: `Memory backend "${configuredId}" is not installed.`,
+        statusText: null,
+      }
+    }
+
+    if (!installed.decl.layers.includes(layer)) {
+      if (!overridden) {
+        // The inherited default backend intentionally excludes this layer -> use builtin for it.
+        return {
+          backendId: BUILTIN_MEMORY_BACKEND_ID,
+          overridden: false,
+          state: 'ready',
+          capabilities: BUILTIN_MEMORY_CAPABILITIES,
+          driver: this.builtin,
+          error: null,
+          statusText: null,
+        }
+      }
+      return {
+        backendId: configuredId,
+        overridden: true,
+        state: 'error',
+        capabilities: installed.decl.capabilities,
+        driver: null,
+        error: `Memory backend "${installed.decl.id}" does not support the "${layer}" layer.`,
+        statusText: installed.statusText,
+      }
+    }
+
+    if (installed.state !== 'ready') {
+      return {
+        backendId: configuredId,
+        overridden,
+        state: installed.state,
+        capabilities: installed.decl.capabilities,
+        driver: null,
+        error: this.degradedMessage(installed),
+        statusText: installed.statusText,
+      }
+    }
+
+    if (!this.deps.dispatcher) {
+      return {
+        backendId: configuredId,
+        overridden,
+        state: 'error',
+        capabilities: installed.decl.capabilities,
+        driver: null,
+        error: 'Plugin memory runtime is not available.',
+        statusText: installed.statusText,
+      }
+    }
+
+    return {
+      backendId: configuredId,
+      overridden,
+      state: 'ready',
+      capabilities: installed.decl.capabilities,
+      driver: new PluginMemoryDriver(configuredId, installed.decl, this.deps.dispatcher),
+      error: null,
+      statusText: installed.statusText,
+    }
+  }
+
+  /**
+   * Resolves the active driver for `layer`. A degraded or missing external backend NEVER silently
+   * falls back to `builtin`; instead it throws a structured `MemoryError('unavailable', ...)`.
+   */
+  private requireDriver(layer: MemoryLayer): { route: ResolvedRoute; driver: MemoryBackendDriver } {
+    const route = this.resolveLayerRoute(layer)
+    if (route.driver !== null) return { route, driver: route.driver }
+    const pluginCode = route.state === 'needs_setup' ? 'needs_setup' : 'failed'
+    throw new MemoryError(
+      'unavailable',
+      route.error ?? `Memory backend "${route.backendId}" is unavailable for ${layer} memory.`,
+      pluginCode,
+    )
+  }
+
+  // Scope resolution.
 
   private knownProject(project: string): { path: string; name: string } | null {
     const key = pathKey(project, PLATFORM)
     return this.deps.projects().find((known) => pathKey(known.path, PLATFORM) === key) ?? null
   }
 
-  private projectLayer(known: { path: string; name: string }): Layer {
-    return {
-      dir: path.join(this.deps.root, 'projects', projectDirName(known.path)),
-      heading: `Project memory: ${oneLine(known.name)}`,
-      project: known,
-    }
-  }
-
-  private globalLayer(): Layer {
-    return { dir: path.join(this.deps.root, 'global'), heading: 'Global memory', project: null }
-  }
-
-  /** The folder of a Bot's own memory layer. */
+  /** The local Markdown folder of a Bot's own memory layer. */
   botFolder(botId: string): string {
-    return this.botLayer(botId).dir
+    return this.builtin.botLayer(botId).dir
   }
 
-  private botLayer(botId: string): Layer {
-    if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) {
-      throw new MemoryError('invalid', `Invalid botId ${botId}.`)
+  private async toDriverScope(
+    scope: MemoryScope,
+    needPortableKey: boolean,
+  ): Promise<MemoryDriverScope> {
+    if (scope.layer === 'global') return { layer: 'global' }
+    if (scope.layer === 'bot') {
+      // Reuse botId format validation from builtin driver.
+      this.builtin.botLayer(scope.botId)
+      const resolvedName =
+        needPortableKey && this.deps.botName ? await this.deps.botName(scope.botId) : null
+      const name = resolvedName?.trim() || scope.botId
+      return { layer: 'bot', bot: { id: scope.botId, name } }
     }
-    return {
-      dir: path.join(this.deps.root, 'bots', botId),
-      heading: `Bot memory: ${oneLine(botId)}`,
-      project: null,
-      botId,
-    }
-  }
-
-  /** The scope's layer; a project Kettu does not list has none. */
-  private layer(scope: MemoryScope): Layer {
-    if (scope.layer === 'global') return this.globalLayer()
-    if (scope.layer === 'bot') return this.botLayer(scope.botId)
     const known = this.knownProject(scope.project)
     if (!known) throw new MemoryError('not_found', `Kettu has no project at ${scope.project}.`)
-    return this.projectLayer(known)
+    const key = needPortableKey
+      ? await resolvePortableProjectKey(
+          known,
+          this.deps.projects(),
+          this.deps.resolveProjectRepoId,
+          PLATFORM,
+        )
+      : ''
+    return { layer: 'project', project: { path: known.path, name: known.name, key } }
   }
 
-  /** The ids of the layer's entry files, without reading them. */
-  private async ids(layer: Layer): Promise<string[]> {
-    let names: string[]
-    try {
-      names = await readdir(layer.dir)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-      throw error
-    }
-    const ids: string[] = []
-    for (const name of names) {
-      if (name === INDEX_FILE || !name.endsWith('.md')) continue
-      const id = name.slice(0, -3)
-      if (MEMORY_ID.test(id)) ids.push(id)
-      else this.warnOnce(path.join(layer.dir, name), 'its name is no memory id')
-    }
-    return ids
-  }
+  // Host-owned validation & secret scanning.
 
-  private warnOnce(file: string, reason: string): void {
-    if (this.warned.has(file)) return
-    this.warned.add(file)
-    this.deps.log('warn', `Memory passes over ${file}: ${reason}`)
-  }
-
-  private async readEntry(layer: Layer, id: string): Promise<MemoryEntry | null> {
-    const file = path.join(layer.dir, `${id}.md`)
-    const text = await readText(file)
-    if (text === null) return null
-    const parsed = parseEntry(id, text)
-    let { created, updated } = parsed
-    if (created === null || updated === null) {
-      const modified = (await stat(file)).mtimeMs
-      created ??= modified
-      updated ??= modified
-    }
-    return { ...parsed.entry, createdAt: created, updatedAt: updated }
-  }
-
-  /** The layer's entries, newest updated first; a file that cannot be read is logged and left out. */
-  private async readLayer(layer: Layer): Promise<MemoryEntry[]> {
-    const entries: MemoryEntry[] = []
-    for (const id of await this.ids(layer)) {
-      try {
-        const entry = await this.readEntry(layer, id)
-        if (entry) entries.push(entry)
-      } catch (error) {
-        this.warnOnce(path.join(layer.dir, `${id}.md`), (error as Error).message)
-      }
-    }
-    return entries.sort(newestFirst)
-  }
-
-  private async writeIndex(layer: Layer, entries: MemoryEntry[]): Promise<void> {
-    const lines = [
-      `# ${layer.heading}`,
-      '',
-      'Kettu writes this list from the entry files beside it; change those, not this file.',
-      '',
-      ...[...entries].sort(newestFirst).map((entry) => {
-        const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`
-        return `- [${oneLine(text)}](${entry.id}.md)`
-      }),
-    ]
-    await writeFileAtomic(path.join(layer.dir, INDEX_FILE), `${lines.join('\n')}\n`)
-  }
-
-  private async prepare(layer: Layer): Promise<void> {
-    await mkdir(layer.dir, { recursive: true })
-    if (!layer.project) return
-    const file = path.join(layer.dir, 'project.json')
-    if ((await readText(file)) !== null) return
-    const record = { version: 1, path: layer.project.path }
-    await writeFileAtomic(file, `${JSON.stringify(record, null, 2)}\n`)
-  }
-
-  // Checks.
-
-  /** The draft as it is written: trimmed, on one line where it must be, within the limits. */
+  /** The draft as it is written: trimmed, single-line title/description, within bounds, secret-free. */
   private clean(draft: MemoryDraft): MemoryDraft {
     if (
       typeof draft !== 'object' ||
@@ -365,45 +754,59 @@ export class MemoryService {
     return { title, description, body }
   }
 
-  /** Checks a write as `save` would and gives the draft as it would be written, writing nothing. */
+  /** Checks a write as `save` would and gives the cleaned draft without writing anything. */
   async check(scope: MemoryScope, id: string | null, draft: MemoryDraft): Promise<MemoryDraft> {
-    const layer = this.layer(scope)
     const clean = this.clean(draft)
+    const { driver } = this.requireDriver(scope.layer)
+    if (id === null && !driver.capabilities.write) {
+      throw new MemoryError(
+        'read_only',
+        `${scope.layer} memory is read-only and does not allow creating entries.`,
+        'read_only',
+      )
+    }
+    if (id !== null && !driver.capabilities.update) {
+      throw new MemoryError(
+        'read_only',
+        `${scope.layer} memory does not allow updating entries.`,
+        'read_only',
+      )
+    }
+    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
     return this.exclusive(async () => {
-      await this.checked(layer, id, clean)
+      if (driver.isBuiltin) {
+        await this.builtin.checkWrite(this.builtin.layerFor(driverScope), id, clean)
+        return clean
+      }
+      if (id !== null) {
+        if (!isMemoryEntryId(id)) throw this.missing(id)
+        const existing = await driver.get(driverScope, id)
+        if (!existing) throw this.missing(id)
+        if (existing.readOnly) {
+          throw new MemoryError('read_only', `Memory entry ${id} is read-only.`, 'read_only')
+        }
+      }
       return clean
     })
   }
 
-  /** The layer's entries and the one `id` names, once the write is known to be allowed. */
-  private async checked(
-    layer: Layer,
-    id: string | null,
-    draft: MemoryDraft,
-  ): Promise<{ entries: MemoryEntry[]; existing: MemoryEntry | null }> {
-    const entries = await this.readLayer(layer)
-    let existing: MemoryEntry | null = null
-    if (id === null) {
-      if (entries.length >= MEMORY_ENTRIES_PER_LAYER) {
-        throw new MemoryError(
-          'full',
-          `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Update or forget an entry instead.`,
-        )
-      }
-    } else {
-      existing = MEMORY_ID.test(id) ? await this.readEntry(layer, id) : null
-      if (!existing) throw this.missing(id)
+  /** Checks whether deleting `id` in `scope` is permitted (used before proposing a delete card). */
+  async checkDelete(scope: MemoryScope, id: string): Promise<MemoryEntry> {
+    const { driver } = this.requireDriver(scope.layer)
+    if (!driver.capabilities.delete) {
+      throw new MemoryError(
+        'read_only',
+        `${scope.layer} memory does not allow deleting entries.`,
+        'read_only',
+      )
     }
-    const twin = entries.find(
-      (entry) => entry.id !== id && entry.title.toLowerCase() === draft.title.toLowerCase(),
-    )
-    if (twin) {
-      throw new MemoryError('conflict', {
-        key: 'memory.sameTitle',
-        params: { id: twin.id },
-      })
+    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
+    const entry = await driver.get(driverScope, id)
+    if (!entry) throw this.missing(id)
+    if (entry.readOnly) {
+      throw new MemoryError('read_only', `Memory entry ${id} is read-only.`, 'read_only')
     }
-    return { entries, existing }
+    return entry
   }
 
   private missing(id: string): MemoryError {
@@ -421,7 +824,9 @@ export class MemoryService {
       .claudeAgents()
       .map((a) => `${a.agentId}\0${a.configDir}`)
       .join('\n')
-    return `${this.on ? '1' : '0'}\u0001${projects}\u0001${agents}`
+    const locale = this.deps.locale?.() ?? 'en'
+    const backends = JSON.stringify(this.deps.plugins?.memoryBackends(locale) ?? [])
+    return `${this.on ? '1' : '0'}\u0001${JSON.stringify(this.providers)}\u0001${backends}\u0001${projects}\u0001${agents}`
   }
 
   async overview(): Promise<MemoryOverview> {
@@ -439,16 +844,60 @@ export class MemoryService {
     }
     const startVersion = this.overviewVersion
     const promise = (async (): Promise<MemoryOverview> => {
-      const projects = await Promise.all(
-        this.deps.projects().map(async (project) => ({
-          path: project.path,
-          name: project.name,
-          count: (await this.ids(this.projectLayer(project))).length,
-        })),
+      const locale = this.deps.locale?.() ?? 'en'
+      const availableBackends = this.deps.plugins?.memoryBackends(locale) ?? []
+      const layers: Record<MemoryLayer, MemoryLayerBackendStatus> = {
+        global: this.layerStatus('global'),
+        project: this.layerStatus('project'),
+        bot: this.layerStatus('bot'),
+      }
+
+      const projectRoute = this.resolveLayerRoute('project')
+      const projects: MemoryProject[] = await Promise.all(
+        this.deps.projects().map(async (project): Promise<MemoryProject> => {
+          if (projectRoute.backendId === BUILTIN_MEMORY_BACKEND_ID) {
+            return {
+              path: project.path,
+              name: project.name,
+              count: (await this.builtin.ids(this.builtin.projectLayer(project))).length,
+            }
+          }
+          // Avoid N fan-out HTTP calls to external backends when rendering overview.
+          return { path: project.path, name: project.name, count: 0, countUnknown: true }
+        }),
       )
-      const [global, scan] = await Promise.all([this.list({ layer: 'global' }), this.importScan()])
+
+      const globalRoute = this.resolveLayerRoute('global')
+      const readGlobal = async (): Promise<MemoryEntry[]> => {
+        if (!globalRoute.driver) return []
+        try {
+          const page = await globalRoute.driver.list({ layer: 'global' })
+          return page.items
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          layers.global = {
+            ...layers.global,
+            state:
+              error instanceof MemoryError && error.pluginCode === 'needs_setup'
+                ? 'needs_setup'
+                : 'error',
+            error: message,
+          }
+          return []
+        }
+      }
+
+      const [global, scan] = await Promise.all([readGlobal(), this.importScan()])
       const importable = scan.sources.reduce((sum, source) => sum + source.entries.length, 0)
-      const value: MemoryOverview = { enabled: this.on, global, projects, importable }
+      const value: MemoryOverview = {
+        enabled: this.on,
+        global,
+        projects,
+        importable,
+        providers: cloneProvidersConfig(this.providers),
+        availableBackends,
+        layers,
+      }
       if (this.overviewVersion === startVersion) {
         this.overviewCache = { at: this.now(), key, value }
       }
@@ -460,48 +909,114 @@ export class MemoryService {
     return promise
   }
 
-  /** The scope's entries, newest updated first. */
-  async list(scope: MemoryScope): Promise<MemoryEntry[]> {
-    return this.readLayer(this.layer(scope))
+  /** Lists entries for `scope` with optional query and pagination metadata. */
+  async listPage(scope: MemoryScope, options?: MemoryListOptions): Promise<MemoryListPage> {
+    const { driver } = this.requireDriver(scope.layer)
+    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
+    return driver.list(driverScope, options)
+  }
+
+  /** The scope's entries, newest updated first (or matching `options` when supplied). */
+  async list(scope: MemoryScope, options?: MemoryListOptions): Promise<MemoryEntry[]> {
+    return (await this.listPage(scope, options)).items
   }
 
   async get(scope: MemoryScope, id: string): Promise<MemoryEntry | null> {
-    const layer = this.layer(scope)
-    if (!MEMORY_ID.test(id)) return null
-    return this.readEntry(layer, id)
+    const { driver } = this.requireDriver(scope.layer)
+    if (!isMemoryEntryId(id)) return null
+    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
+    return driver.get(driverScope, id)
   }
 
   // Writing.
 
-  /** New entry when id is null. Validates limits, refuses secrets. Returns the undo record id. */
+  /** New entry when `id` is null. Validates limits, refuses secrets. Returns undo id (or null if unsupported). */
   async save(
     scope: MemoryScope,
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
-  ): Promise<{ entry: MemoryEntry; undo: string }> {
-    const layer = this.layer(scope)
+  ): Promise<{ entry: MemoryEntry; undo: string | null }> {
     const clean = this.clean(draft)
+    const { route, driver } = this.requireDriver(scope.layer)
+    if (id === null && !driver.capabilities.write) {
+      throw new MemoryError(
+        'read_only',
+        `${scope.layer} memory is read-only and does not allow creating entries.`,
+        'read_only',
+      )
+    }
+    if (id !== null && !driver.capabilities.update) {
+      throw new MemoryError(
+        'read_only',
+        `${scope.layer} memory does not allow updating entries.`,
+        'read_only',
+      )
+    }
+    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
     return this.exclusive(async () => {
-      const { entries, existing } = await this.checked(layer, id, clean)
-      const now = this.now()
-      const entry: MemoryEntry = {
-        id: existing?.id ?? newId(clean.title, new Set(entries.map((other) => other.id))),
-        ...clean,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        source: { agentId: by.agentId, sessionId: by.sessionId },
+      if (driver.isBuiltin) {
+        const layer = this.builtin.layerFor(driverScope)
+        const { entry, existing, before, after } = await this.builtin.saveWithRaw(
+          layer,
+          id,
+          clean,
+          by,
+        )
+        const undo = await this.recordBuiltinUndo(layer, entry.id, before, after)
+        this.deps.log(
+          'info',
+          `Memory ${existing ? 'updated' : 'added'} ${scope.layer} entry ${entry.id}${by.agentId ? ` for ${by.agentId}` : ''}`,
+        )
+        this.changed(scope)
+        return { entry, undo }
       }
-      const file = path.join(layer.dir, `${entry.id}.md`)
-      const before = existing ? await readText(file) : null
-      const text = formatEntry(entry)
-      await this.prepare(layer)
-      await writeFileAtomic(file, text)
-      await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
-      const undo = await this.recordUndo(layer, entry.id, before, text)
+
+      if (id === null) {
+        const entry = await driver.create(driverScope, clean, by)
+        const undo = driver.capabilities.delete
+          ? await this.recordPluginUndo({
+              backend: route.backendId,
+              scope,
+              memoryId: entry.id,
+              op: 'create',
+              beforeEntry: null,
+              afterHash: entryFingerprint(entry),
+            })
+          : null
+        this.deps.log(
+          'info',
+          `Memory added ${scope.layer} entry ${entry.id} via ${route.backendId}${by.agentId ? ` for ${by.agentId}` : ''}`,
+        )
+        this.changed(scope)
+        return { entry, undo }
+      }
+
+      if (!isMemoryEntryId(id)) throw this.missing(id)
+      const existing = await driver.get(driverScope, id)
+      if (!existing) throw this.missing(id)
+      if (existing.readOnly) {
+        throw new MemoryError('read_only', `Memory entry ${id} is read-only.`, 'read_only')
+      }
+      const entry = await driver.update(driverScope, id, clean, by)
+      const undo = driver.capabilities.update
+        ? await this.recordPluginUndo({
+            backend: route.backendId,
+            scope,
+            memoryId: entry.id,
+            op: 'update',
+            beforeEntry: {
+              title: existing.title,
+              description: existing.description,
+              body: existing.body,
+              source: { ...existing.source },
+            },
+            afterHash: entryFingerprint(entry),
+          })
+        : null
       this.deps.log(
         'info',
-        `Memory ${existing ? 'updated' : 'added'} ${layer.project ? 'project' : layer.botId ? 'bot' : 'global'} entry ${entry.id}${by.agentId ? ` for ${by.agentId}` : ''}`,
+        `Memory updated ${scope.layer} entry ${entry.id} via ${route.backendId}${by.agentId ? ` for ${by.agentId}` : ''}`,
       )
       this.changed(scope)
       return { entry, undo }
@@ -512,27 +1027,62 @@ export class MemoryService {
     scope: MemoryScope,
     id: string,
     by: MemorySource,
-  ): Promise<{ undo: string; title: string }> {
-    const layer = this.layer(scope)
+  ): Promise<{ undo: string | null; title: string }> {
+    const { route, driver } = this.requireDriver(scope.layer)
+    if (!driver.capabilities.delete) {
+      throw new MemoryError(
+        'read_only',
+        `${scope.layer} memory does not allow deleting entries.`,
+        'read_only',
+      )
+    }
+    const driverScope = await this.toDriverScope(scope, !driver.isBuiltin)
     return this.exclusive(async () => {
-      const file = path.join(layer.dir, `${id}.md`)
-      const entry = MEMORY_ID.test(id) ? await this.readEntry(layer, id) : null
-      const before = entry ? await readText(file) : null
-      if (!entry || before === null) throw this.missing(id)
-      await rm(file, { force: true })
-      const entries = await this.readLayer(layer)
-      await this.writeIndex(layer, entries)
-      const undo = await this.recordUndo(layer, id, before, null)
+      if (driver.isBuiltin) {
+        const layer = this.builtin.layerFor(driverScope)
+        const { title, before } = await this.builtin.removeWithRaw(layer, id)
+        const undo = await this.recordBuiltinUndo(layer, id, before, null)
+        this.deps.log(
+          'info',
+          `Memory removed ${scope.layer} entry ${id}${by.agentId ? ` for ${by.agentId}` : ''}`,
+        )
+        this.changed(scope)
+        return { undo, title }
+      }
+
+      if (!isMemoryEntryId(id)) throw this.missing(id)
+      const existing = await driver.get(driverScope, id)
+      if (!existing) throw this.missing(id)
+      if (existing.readOnly) {
+        throw new MemoryError('read_only', `Memory entry ${id} is read-only.`, 'read_only')
+      }
+      const deleted = await driver.delete(driverScope, id)
+      if (!deleted) throw this.missing(id)
+      const undo = driver.capabilities.write
+        ? await this.recordPluginUndo({
+            backend: route.backendId,
+            scope,
+            memoryId: id,
+            op: 'delete',
+            beforeEntry: {
+              title: existing.title,
+              description: existing.description,
+              body: existing.body,
+              source: { ...existing.source },
+            },
+            afterHash: null,
+          })
+        : null
       this.deps.log(
         'info',
-        `Memory removed ${layer.project ? 'project' : layer.botId ? 'bot' : 'global'} entry ${id}${by.agentId ? ` for ${by.agentId}` : ''}`,
+        `Memory removed ${scope.layer} entry ${id} via ${route.backendId}${by.agentId ? ` for ${by.agentId}` : ''}`,
       )
       this.changed(scope)
-      return { undo, title: entry.title }
+      return { undo, title: existing.title }
     })
   }
 
-  /** Upserts an E2EE synced memory entry preserving its stable ID and timestamp. */
+  /** Upserts an E2EE synced memory entry into builtin Markdown storage preserving stable ID and timestamp. */
   async syncUpsert(
     scope: MemoryScope,
     input: {
@@ -545,14 +1095,15 @@ export class MemoryService {
     },
   ): Promise<void> {
     if (!MEMORY_ID.test(input.id)) return
-    const layer = this.layer(scope)
+    const driverScope = await this.toDriverScope(scope, false)
+    const layer = this.builtin.layerFor(driverScope)
     const clean = this.clean({
       title: input.title,
       description: input.description,
       body: input.body,
     })
     await this.exclusive(async () => {
-      const entries = await this.readLayer(layer)
+      const entries = await this.builtin.readLayer(layer)
       const existing = entries.find((other) => other.id === input.id)
       if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return
       const entry: MemoryEntry = {
@@ -566,49 +1117,120 @@ export class MemoryService {
         },
       }
       const file = path.join(layer.dir, `${entry.id}.md`)
-      await this.prepare(layer)
+      await this.builtin.prepare(layer)
       await writeFileAtomic(file, formatEntry(entry))
-      await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
+      await this.builtin.writeIndex(layer, [
+        ...entries.filter((other) => other.id !== entry.id),
+        entry,
+      ])
       this.changed(scope)
     })
   }
 
-  /** Removes a synced memory entry if it exists (idempotent on missing files). */
+  /** Removes a synced memory entry from builtin Markdown storage (idempotent on missing files). */
   async syncDelete(scope: MemoryScope, id: string): Promise<void> {
     if (!MEMORY_ID.test(id)) return
-    const layer = this.layer(scope)
+    const driverScope = await this.toDriverScope(scope, false)
+    const layer = this.builtin.layerFor(driverScope)
     await this.exclusive(async () => {
       const file = path.join(layer.dir, `${id}.md`)
-      const existing = await this.readEntry(layer, id)
+      const existing = await this.builtin.readEntry(layer, id)
       if (!existing) return
       await rm(file, { force: true })
-      const entries = await this.readLayer(layer)
-      await this.writeIndex(layer, entries)
+      const entries = await this.builtin.readLayer(layer)
+      await this.builtin.writeIndex(layer, entries)
       this.changed(scope)
     })
   }
 
-  /** Moves a project's entry to global memory, under its id there if that is free. */
+  /**
+   * Moves a project's entry to global memory. Works across homogeneous builtin storage and
+   * heterogeneous backends (`target create` -> `source delete`) when capabilities allow.
+   */
   async moveToGlobal(project: string, id: string): Promise<MemoryEntry> {
-    const from = this.layer({ layer: 'project', project })
-    const to = this.globalLayer()
+    const fromRoute = this.requireDriver('project')
+    const toRoute = this.requireDriver('global')
+    if (!toRoute.driver.capabilities.write) {
+      throw new MemoryError(
+        'read_only',
+        'Global memory is read-only and cannot accept moved entries.',
+        'read_only',
+      )
+    }
+    if (!fromRoute.driver.capabilities.delete) {
+      throw new MemoryError(
+        'read_only',
+        'Project memory does not allow deleting entries, so entries cannot be moved out of it.',
+        'read_only',
+      )
+    }
+    const fromScope = await this.toDriverScope(
+      { layer: 'project', project },
+      !fromRoute.driver.isBuiltin,
+    )
+    const toScope: MemoryDriverScope = { layer: 'global' }
+
     return this.exclusive(async () => {
-      const entry = MEMORY_ID.test(id) ? await this.readEntry(from, id) : null
-      if (!entry) throw this.missing(id)
-      const global = await this.readLayer(to)
-      if (global.length >= MEMORY_ENTRIES_PER_LAYER) {
-        throw new MemoryError(
-          'full',
-          `Global memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
-        )
+      if (fromRoute.driver.isBuiltin && toRoute.driver.isBuiltin) {
+        const from = this.builtin.layerFor(fromScope)
+        const to = this.builtin.globalLayer()
+        const entry = await this.builtin.readEntry(from, id)
+        if (!entry) throw this.missing(id)
+        const global = await this.builtin.readLayer(to)
+        if (global.length >= MEMORY_ENTRIES_PER_LAYER) {
+          throw new MemoryError(
+            'full',
+            `Global memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
+          )
+        }
+        const taken = new Set(global.map((other) => other.id))
+        const moved = { ...entry, id: taken.has(id) ? newId(entry.title, taken) : id }
+        await this.builtin.prepare(to)
+        await writeFileAtomic(path.join(to.dir, `${moved.id}.md`), formatEntry(moved))
+        await rm(path.join(from.dir, `${id}.md`), { force: true })
+        await this.builtin.writeIndex(to, [...global, moved])
+        await this.builtin.writeIndex(from, await this.builtin.readLayer(from))
+        this.changed()
+        return moved
       }
-      const taken = new Set(global.map((other) => other.id))
-      const moved = { ...entry, id: taken.has(id) ? newId(entry.title, taken) : id }
-      await this.prepare(to)
-      await writeFileAtomic(path.join(to.dir, `${moved.id}.md`), formatEntry(moved))
-      await rm(path.join(from.dir, `${id}.md`), { force: true })
-      await this.writeIndex(to, [...global, moved])
-      await this.writeIndex(from, await this.readLayer(from))
+
+      if (!isMemoryEntryId(id)) throw this.missing(id)
+      const entry = await fromRoute.driver.get(fromScope, id)
+      if (!entry) throw this.missing(id)
+      if (entry.readOnly) {
+        throw new MemoryError('read_only', `Memory entry ${id} is read-only.`, 'read_only')
+      }
+      // Enforce host bounds and secret checks before creating in the target backend.
+      const clean = this.clean({
+        title: entry.title,
+        description: entry.description,
+        body: entry.body,
+      })
+
+      const moved = toRoute.driver.isBuiltin
+        ? await this.builtin.createPreservingId(
+            this.builtin.globalLayer(),
+            clean,
+            entry.source,
+            id,
+            { createdAt: entry.createdAt, updatedAt: entry.updatedAt },
+          )
+        : await toRoute.driver.create(toScope, clean, entry.source)
+
+      try {
+        await fromRoute.driver.delete(fromScope, id)
+      } catch (error) {
+        // Best-effort rollback of the newly created target entry if deleting the source fails.
+        if (toRoute.driver.capabilities.delete) {
+          await toRoute.driver.delete(toScope, moved.id).catch((rollbackErr: unknown) => {
+            this.deps.log(
+              'warn',
+              `Failed to roll back moved memory entry ${moved.id}: ${(rollbackErr as Error).message}`,
+            )
+          })
+        }
+        throw error
+      }
       this.changed()
       return moved
     })
@@ -620,22 +1242,48 @@ export class MemoryService {
     return path.join(this.deps.root, 'undo')
   }
 
-  private async recordUndo(
-    layer: Layer,
+  private async recordBuiltinUndo(
+    layer: BuiltinLayer,
     memoryId: string,
     before: string | null,
     after: string | null,
   ): Promise<string> {
     const now = this.now()
     const id = `${now.toString(36).padStart(9, '0')}-${randomBytes(4).toString('hex')}`
-    const record: UndoRecord = {
-      version: UNDO_VERSION,
+    const record: BuiltinUndoRecord = {
+      version: UNDO_BUILTIN_VERSION,
       layer: layer.project ? 'project' : layer.botId ? 'bot' : 'global',
       project: layer.project?.path ?? null,
       ...(layer.botId ? { botId: layer.botId } : {}),
       memoryId,
       before,
       after: after === null ? null : sha256(after),
+    }
+    await writeFileAtomic(path.join(this.undoDir, `${id}.json`), `${JSON.stringify(record)}\n`)
+    await this.pruneUndo(now)
+    return id
+  }
+
+  private async recordPluginUndo(input: {
+    backend: MemoryBackendId
+    scope: MemoryScope
+    memoryId: string
+    op: 'create' | 'update' | 'delete'
+    beforeEntry: PluginUndoRecord['beforeEntry']
+    afterHash: string | null
+  }): Promise<string> {
+    const now = this.now()
+    const id = `${now.toString(36).padStart(9, '0')}-${randomBytes(4).toString('hex')}`
+    const record: PluginUndoRecord = {
+      version: UNDO_PLUGIN_VERSION,
+      backend: input.backend,
+      layer: input.scope.layer,
+      project: input.scope.layer === 'project' ? input.scope.project : null,
+      ...(input.scope.layer === 'bot' ? { botId: input.scope.botId } : {}),
+      memoryId: input.memoryId,
+      op: input.op,
+      beforeEntry: input.beforeEntry,
+      afterHash: input.afterHash,
     }
     await writeFileAtomic(path.join(this.undoDir, `${id}.json`), `${JSON.stringify(record)}\n`)
     await this.pruneUndo(now)
@@ -659,35 +1307,70 @@ export class MemoryService {
     const text = await readText(path.join(this.undoDir, `${undoId}.json`))
     if (text === null) return null
     try {
-      const record = JSON.parse(text) as UndoRecord
-      const valid =
-        (record.layer === 'global' || record.layer === 'project' || record.layer === 'bot') &&
-        (record.layer !== 'project' || typeof record.project === 'string') &&
-        (record.layer !== 'bot' || typeof record.botId === 'string') &&
-        typeof record.memoryId === 'string' &&
-        MEMORY_ID.test(record.memoryId) &&
-        (record.before === null || typeof record.before === 'string') &&
-        (record.after === null || typeof record.after === 'string')
-      return valid ? record : null
+      const raw = JSON.parse(text) as Record<string, unknown>
+      if (!isRecord(raw)) return null
+      const layer = raw.layer
+      if (layer !== 'global' && layer !== 'project' && layer !== 'bot') return null
+      if (layer === 'project' && typeof raw.project !== 'string') return null
+      if (layer === 'bot' && typeof raw.botId !== 'string') return null
+
+      if (raw.version === UNDO_PLUGIN_VERSION) {
+        if (!isValidMemoryBackendId(raw.backend) || raw.backend === BUILTIN_MEMORY_BACKEND_ID) {
+          return null
+        }
+        if (!isMemoryEntryId(raw.memoryId)) return null
+        if (raw.op !== 'create' && raw.op !== 'update' && raw.op !== 'delete') return null
+        if (raw.afterHash !== null && typeof raw.afterHash !== 'string') return null
+        if (raw.beforeEntry !== null) {
+          if (
+            !isRecord(raw.beforeEntry) ||
+            typeof raw.beforeEntry.title !== 'string' ||
+            typeof raw.beforeEntry.description !== 'string' ||
+            typeof raw.beforeEntry.body !== 'string' ||
+            !isRecord(raw.beforeEntry.source)
+          ) {
+            return null
+          }
+        }
+        return raw as unknown as PluginUndoRecord
+      }
+
+      const validV1 =
+        typeof raw.memoryId === 'string' &&
+        MEMORY_ID.test(raw.memoryId) &&
+        (raw.before === null || typeof raw.before === 'string') &&
+        (raw.after === null || typeof raw.after === 'string')
+      return validV1 ? (raw as unknown as BuiltinUndoRecord) : null
     } catch {
       return null
     }
   }
 
   /** Restores what the write with this undo record replaced, while the entry is as it left it. */
-  undo(undoId: string): Promise<'undone' | 'changed' | 'gone'> {
+  undo(undoId: string | null): Promise<'undone' | 'changed' | 'gone'> {
     return this.exclusive(async () => {
-      if (!UNDO_ID.test(undoId)) return 'gone'
+      if (undoId === null || !UNDO_ID.test(undoId)) return 'gone'
       const record = await this.readUndo(undoId)
       if (!record) return 'gone'
       const known = record.project === null ? null : this.knownProject(record.project)
       if (record.layer === 'project' && !known) return 'gone'
+      const scope: MemoryScope =
+        record.layer === 'bot' && record.botId
+          ? { layer: 'bot', botId: record.botId }
+          : known
+            ? { layer: 'project', project: known.path }
+            : { layer: 'global' }
+
+      if (record.version === UNDO_PLUGIN_VERSION) {
+        return this.undoPluginRecord(undoId, record, scope)
+      }
+
       const layer =
         record.layer === 'bot' && record.botId
-          ? this.botLayer(record.botId)
+          ? this.builtin.botLayer(record.botId)
           : known
-            ? this.projectLayer(known)
-            : this.globalLayer()
+            ? this.builtin.projectLayer(known)
+            : this.builtin.globalLayer()
       const file = path.join(layer.dir, `${record.memoryId}.md`)
       const current = await readText(file)
       const asLeft =
@@ -697,65 +1380,183 @@ export class MemoryService {
       if (!asLeft) return 'changed'
       if (record.before === null) await rm(file, { force: true })
       else {
-        await this.prepare(layer)
+        await this.builtin.prepare(layer)
         await writeFileAtomic(file, record.before)
       }
-      await this.writeIndex(layer, await this.readLayer(layer))
+      await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
       await rm(path.join(this.undoDir, `${undoId}.json`), { force: true })
       this.deps.log('info', `Memory undid a write to entry ${record.memoryId}`)
-      const scope: MemoryScope =
-        record.layer === 'bot' && record.botId
-          ? { layer: 'bot', botId: record.botId }
-          : known
-            ? { layer: 'project', project: known.path }
-            : { layer: 'global' }
       this.changed(scope)
       return 'undone'
     })
   }
 
-  // What sessions start with.
+  private async undoPluginRecord(
+    undoId: string,
+    record: PluginUndoRecord,
+    scope: MemoryScope,
+  ): Promise<'undone' | 'changed' | 'gone'> {
+    const route = this.resolveLayerRoute(record.layer)
+    if (route.backendId !== record.backend || !route.driver || route.driver.isBuiltin) {
+      return 'gone'
+    }
+    const driver = route.driver
+    const driverScope = await this.toDriverScope(scope, true)
+    const current = await driver.get(driverScope, record.memoryId)
+
+    if (record.op === 'create') {
+      if (!driver.capabilities.delete) return 'gone'
+      if (!current || entryFingerprint(current) !== record.afterHash) return 'changed'
+      await driver.delete(driverScope, record.memoryId)
+    } else if (record.op === 'update') {
+      if (!driver.capabilities.update || !record.beforeEntry) return 'gone'
+      if (!current || entryFingerprint(current) !== record.afterHash) return 'changed'
+      const clean = this.clean({
+        title: record.beforeEntry.title,
+        description: record.beforeEntry.description,
+        body: record.beforeEntry.body,
+      })
+      await driver.update(driverScope, record.memoryId, clean, record.beforeEntry.source)
+    } else {
+      if (!driver.capabilities.write || !record.beforeEntry) return 'gone'
+      if (current !== null) return 'changed'
+      const clean = this.clean({
+        title: record.beforeEntry.title,
+        description: record.beforeEntry.description,
+        body: record.beforeEntry.body,
+      })
+      await driver.create(driverScope, clean, record.beforeEntry.source)
+    }
+
+    await rm(path.join(this.undoDir, `${undoId}.json`), { force: true })
+    this.deps.log('info', `Memory undid ${record.op} on ${record.memoryId} via ${record.backend}`)
+    this.changed(scope)
+    return 'undone'
+  }
+
+  // Session-start context (fail-open on external timeout/errors).
+
+  private async fetchLayerContext(
+    scope: MemoryScope,
+    maxBytes: number,
+  ): Promise<LayerContextInput> {
+    const route = this.resolveLayerRoute(scope.layer)
+    const capabilities = route.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
+    if (!route.driver) {
+      this.deps.log(
+        'warn',
+        `Skipping ${scope.layer} memory for session start (${route.backendId}): ${route.error ?? route.state}`,
+      )
+      return { unavailable: true, capabilities }
+    }
+    try {
+      const driverScope = await this.toDriverScope(scope, !route.driver.isBuiltin)
+      const ctx = await route.driver.getSessionContext(driverScope, maxBytes)
+      if (ctx.kind === 'text') {
+        return {
+          text: ctx.text,
+          ...(ctx.total !== undefined ? { total: ctx.total } : {}),
+          capabilities,
+        }
+      }
+      return {
+        entries: ctx.entries,
+        ...(ctx.total !== undefined ? { total: ctx.total } : {}),
+        capabilities,
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Failed to fetch ${scope.layer} memory context (${route.backendId}); failing open: ${(error as Error).message}`,
+      )
+      return { unavailable: true, capabilities }
+    }
+  }
 
   /**
-   * The text a session starts with; project null for a session without one. tools=false when the
-   * agent has no Kettu MCP service, so the text does not point at tools it lacks. It does not look
-   * at the switch: a session of memory that is off is given none.
-   * botMemory：会话在本文本之外还能看到 Bot 的记忆，此时即使索引为空也保留读取与维护说明。
+   * The text a session starts with; `project` is null for a session without one.
+   * Never throws on external backend timeout or error (fails open per layer so session startup is
+   * never blocked).
    */
   async index(project: string | null, tools: boolean, botMemory = false): Promise<string> {
-    const global = await this.list({ layer: 'global' })
-    if (project === null) return indexText({ project: null, global, tools, botMemory })
+    const globalPromise = this.fetchLayerContext({ layer: 'global' }, INDEX_BYTES)
+    if (project === null) {
+      const global = await globalPromise
+      return indexText({ project: null, global, tools, botMemory })
+    }
     const known = this.knownProject(project)
     if (!known) {
       this.deps.log('warn', `Memory has no project at ${project}; the session gets global memory`)
+      const global = await globalPromise
       return indexText({ project: null, global, tools, botMemory })
     }
-    const entries = await this.readLayer(this.projectLayer(known))
-    return indexText({ project: { name: known.name, entries }, global, tools, botMemory })
+    const [global, projectCtx] = await Promise.all([
+      globalPromise,
+      this.fetchLayerContext({ layer: 'project', project: known.path }, INDEX_BYTES),
+    ])
+    return indexText({
+      project: { name: known.name, ...projectCtx },
+      global,
+      tools,
+      botMemory,
+    })
   }
 
   /**
-   * index 会列出的项目层（已知项目时）与全局层是否都没有条目；读取的层与 index 一致，
-   * 供服务端决定空索引时哪些记忆工具无需预先加载。
+   * Whether both the project layer (when known) and global layer hold zero entries.
+   * Returns `false` whenever an active layer is routed to an external backend so memory tools stay
+   * eagerly available without blocking on network checks.
    */
   async listsNothing(project: string | null): Promise<boolean> {
-    if ((await this.list({ layer: 'global' })).length > 0) return false
+    if (!this.isBuiltinLayer('global')) return false
+    if ((await this.builtin.readLayer(this.builtin.globalLayer())).length > 0) return false
     const known = project === null ? null : this.knownProject(project)
     if (!known) return true
-    return (await this.readLayer(this.projectLayer(known))).length === 0
+    if (!this.isBuiltinLayer('project')) return false
+    return (await this.builtin.readLayer(this.builtin.projectLayer(known))).length === 0
   }
 
-  /** Builds the Layer 3 Bot memory index injected into the Bot's main conversation. */
+  /** Builds the Layer 3 Bot memory index injected into the Bot's conversation; fails open on error. */
   async botIndex(botId: string): Promise<string> {
-    const entries = await this.readLayer(this.botLayer(botId))
-    if (entries.length === 0) return '(none yet)'
-    return entries
-      .slice(0, 60)
-      .map((entry) => {
-        const desc = entry.description ? `: ${entry.description}` : ''
-        return `- [${entry.id}] ${entry.title}${desc}`
-      })
-      .join('\n')
+    const route = this.resolveLayerRoute('bot')
+    if (!route.driver) {
+      this.deps.log(
+        'warn',
+        `Skipping bot memory for ${botId} (${route.backendId}): ${route.error ?? route.state}`,
+      )
+      return '(temporarily unavailable)'
+    }
+    try {
+      const driverScope = await this.toDriverScope({ layer: 'bot', botId }, !route.driver.isBuiltin)
+      const ctx = await route.driver.getSessionContext(driverScope, INDEX_BYTES)
+      if (ctx.kind === 'text') {
+        const cleaned = defangMemoryText(ctx.text.replace(/\r\n?/g, '\n').trim())
+        if (cleaned === '') return '(none yet)'
+        let out = ''
+        let used = 0
+        for (const ch of cleaned) {
+          const size = Buffer.byteLength(ch, 'utf8')
+          if (used + size > INDEX_BYTES) break
+          out += ch
+          used += size
+        }
+        return out
+      }
+      if (ctx.entries.length === 0) return '(none yet)'
+      return ctx.entries
+        .slice(0, 60)
+        .map((entry) => {
+          const desc = entry.description ? `: ${entry.description}` : ''
+          return defangMemoryText(`- [${entry.id}] ${entry.title}${desc}`)
+        })
+        .join('\n')
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Failed to fetch bot memory context for ${botId} (${route.backendId}); failing open: ${(error as Error).message}`,
+      )
+      return '(temporarily unavailable)'
+    }
   }
 
   // Import from Claude Code's own memory.
@@ -765,11 +1566,11 @@ export class MemoryService {
     return sha256(`${agentId}\u0000${pathKey(project, PLATFORM)}\u0000${file}`).slice(0, 32)
   }
 
-  /** The title and body of what the project's and global memory hold, to skip copies of them. */
+  /** The title and body of what the project's and global builtin memory hold, to skip copies. */
   private async heldContent(project: { path: string; name: string }): Promise<Set<string>> {
     const [own, global] = await Promise.all([
-      this.readLayer(this.projectLayer(project)),
-      this.readLayer(this.globalLayer()),
+      this.builtin.readLayer(this.builtin.projectLayer(project)),
+      this.builtin.readLayer(this.builtin.globalLayer()),
     ])
     return new Set([...own, ...global].map(contentKey))
   }
@@ -788,7 +1589,6 @@ export class MemoryService {
     const projects = this.deps.projects()
     const sources: MemoryImportSource[] = []
     const held = new Map<string, Set<string>>()
-    // Two agents may share a config folder, whose entries are listed once, under the first.
     const read = new Set<string>()
     for (const agent of this.deps.claudeAgents()) {
       for (const project of projects) {
@@ -825,8 +1625,8 @@ export class MemoryService {
     return { sources }
   }
 
-  private async importPlan(layer: Layer): Promise<ImportPlan> {
-    const entries = await this.readLayer(layer)
+  private async importPlan(layer: BuiltinLayer): Promise<ImportPlan> {
+    const entries = await this.builtin.readLayer(layer)
     return { layer, entries, held: new Set(entries.map(contentKey)), adds: [] }
   }
 
@@ -841,7 +1641,7 @@ export class MemoryService {
     return this.exclusive(async () => {
       const toGlobal = new Set(global)
       const agents = this.deps.claudeAgents()
-      const globalPlan = await this.importPlan(this.globalLayer())
+      const globalPlan = await this.importPlan(this.builtin.globalLayer())
       const plans = new Map<string, ImportPlan>([[globalPlan.layer.dir, globalPlan]])
       const done = new Set<string>()
       const result: MemoryImportResult = { imported: 0, skipped: 0, global: 0 }
@@ -851,7 +1651,7 @@ export class MemoryService {
         if (!agent || !known) {
           throw new MemoryError('not_found', 'An import source names an unknown agent or project.')
         }
-        const layer = this.projectLayer(known)
+        const layer = this.builtin.projectLayer(known)
         if (done.has(`${agent.agentId}\u0000${layer.dir}`)) continue
         done.add(`${agent.agentId}\u0000${layer.dir}`)
         let own = plans.get(layer.dir)
@@ -898,14 +1698,14 @@ export class MemoryService {
         if (adds.length === 0) continue
         const taken = new Set(entries.map((entry) => entry.id))
         const written: MemoryEntry[] = []
-        await this.prepare(layer)
+        await this.builtin.prepare(layer)
         for (const add of adds) {
           const entry = { id: newId(add.title, taken), ...add }
           taken.add(entry.id)
           await writeFileAtomic(path.join(layer.dir, `${entry.id}.md`), formatEntry(entry))
           written.push(entry)
         }
-        await this.writeIndex(layer, [...entries, ...written])
+        await this.builtin.writeIndex(layer, [...entries, ...written])
       }
       this.deps.log('info', `Memory imported ${result.imported} entries, skipped ${result.skipped}`)
       if (result.imported > 0) this.changed()

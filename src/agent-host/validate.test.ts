@@ -2901,8 +2901,64 @@ describe('memory requests', () => {
       }),
     )
     rejects(() => posix['memory.save']({ scope: project, id: null, draft: { title: 'x' } }))
-    rejects(() => posix['memory.remove']({ scope: project, id: 'A' }))
+    expect(posix['memory.remove']({ scope: project, id: 'Mem0:item_1/v2' })).toEqual({
+      scope: project,
+      id: 'Mem0:item_1/v2',
+    })
+    rejects(() => posix['memory.remove']({ scope: project, id: 'bad id' }))
+    rejects(() => posix['memory.remove']({ scope: project, id: 'bad[id]' }))
     rejects(() => posix['memory.moveToGlobal']({ project: 'repo', id: 'runs-tests' }))
+  })
+
+  it('validates memory.list pagination/query, memory.query, memory.get, memory.setProviders, and memory.backendStatus', () => {
+    expect(posix['memory.list']({ scope: project, query: 'pnpm', offset: 10, limit: 50 })).toEqual({
+      scope: project,
+      query: 'pnpm',
+      offset: 10,
+      limit: 50,
+    })
+    expect(
+      posix['memory.query']({ scope: { layer: 'global' }, query: 'style', offset: 0, limit: 25 }),
+    ).toEqual({
+      scope: { layer: 'global' },
+      query: 'style',
+      offset: 0,
+      limit: 25,
+    })
+    rejects(() => posix['memory.list']({ scope: project, limit: 101 }))
+    rejects(() => posix['memory.list']({ scope: project, offset: -1 }))
+
+    expect(posix['memory.get']({ scope: project, id: 'Mem0:abc_1' })).toEqual({
+      scope: project,
+      id: 'Mem0:abc_1',
+    })
+    rejects(() => posix['memory.get']({ scope: project, id: '../etc' }))
+
+    const pluginBackend = 'plugin:p0123456789ab:mem0'
+    expect(
+      posix['memory.setProviders']({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: pluginBackend, project: null },
+      }),
+    ).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: pluginBackend, project: null },
+    })
+    rejects(() => posix['memory.setProviders']({ defaultBackend: 'unknown-backend' }))
+    rejects(() =>
+      posix['memory.setProviders']({
+        defaultBackend: 'builtin',
+        layerOverrides: { workspace: 'builtin' },
+      }),
+    )
+
+    expect(posix['memory.backendStatus']({ backendId: 'builtin' })).toEqual({
+      backendId: 'builtin',
+    })
+    expect(posix['memory.backendStatus']({ backendId: pluginBackend })).toEqual({
+      backendId: pluginBackend,
+    })
+    rejects(() => posix['memory.backendStatus']({ backendId: 'plugin:bad' }))
   })
 
   it('takes an answer to a proposed global write and an Undo', () => {

@@ -3115,4 +3115,60 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
       await devB.dispose()
     }
   })
+
+  it('syncs memory.providers under settings while syncing memory entries only for builtin-routed layers', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'mp-dev-a',
+      deviceName: 'Mac A',
+      hostId: 'host-mp-a',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'mp-dev-b',
+      deviceName: 'Mac B',
+      hostId: 'host-mp-b',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+
+    try {
+      const extBackend = 'plugin:p0123456789ab:mem0' as const
+      await devA.memory!.save(
+        { layer: 'global' },
+        null,
+        {
+          title: 'Local Global',
+          description: 'hidden when external',
+          body: 'Should not sync when global is external.',
+        },
+        { agentId: null, sessionId: null },
+      )
+      await devA.memory!.syncApplyProviders({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: extBackend },
+      })
+
+      const { recovery } = await devA.service.enableFresh()
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      // Device B receives the synced memory.providers routing config under `settings`.
+      expect(devB.memory!.providersConfig()).toEqual({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: extBackend },
+      })
+      // Global memories were NOT pushed into the `memory` E2EE vault while global was externally routed.
+      const globalVaultKeys = [...vault.store.keys()].filter(
+        (k) => k.startsWith('memory\0') && k.includes('global'),
+      )
+      expect(globalVaultKeys).toEqual([])
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
 })
