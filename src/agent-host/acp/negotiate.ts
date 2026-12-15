@@ -195,6 +195,9 @@ export class DualAcpConnection implements AgentConnection {
   readonly closed: Promise<void>
   private abortProbe: AbortController | null = null
 
+  readLiveLimits?: (
+    existingLimits?: readonly import('@shared/agent-host').PlanLimit[],
+  ) => Promise<import('@shared/agent-host').PlanLimit[] | null>
   readContext?: (
     sessionId: string,
     cwd: string,
@@ -240,6 +243,8 @@ export class DualAcpConnection implements AgentConnection {
       this.attachDelegate(AcpV2Connection.connect(this.raw, this.hooks), 2)
     } else if (hooks.agentId !== undefined && harnessOf(hooks.agentId) === 'antigravity') {
       // Preserve eager capability checks for Antigravity before `initialize` settles.
+      this.readLiveLimits = (existingLimits) =>
+        this.requireDelegate().readLiveLimits?.(existingLimits) ?? Promise.resolve(null)
       this.readContext = (sessionId, cwd, options) =>
         this.requireDelegate().readContext?.(sessionId, cwd, options) ?? Promise.resolve(null)
       this.readContextEstimates = (sessionId, cwd) => {
@@ -313,6 +318,9 @@ export class DualAcpConnection implements AgentConnection {
   }
 
   private syncOptionalMethods(delegate: AgentConnection): void {
+    this.readLiveLimits = delegate.readLiveLimits
+      ? (existingLimits) => delegate.readLiveLimits!(existingLimits)
+      : undefined
     this.readContext = delegate.readContext
       ? (sessionId, cwd, options) => delegate.readContext!(sessionId, cwd, options)
       : undefined

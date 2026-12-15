@@ -12,6 +12,7 @@ import {
   parseAgyAccountVerification,
   readAntigravityUsage,
 } from './antigravity-usage'
+import { parseAntigravityAcpResetTime, parseAntigravityAcpUsage } from './vendor-usage/antigravity'
 import { AgentRequestError } from './connection'
 import { TextRing } from './ring'
 import { tempFolder } from './testing/temp'
@@ -285,5 +286,100 @@ describe('readAntigravityUsage account verification classification', () => {
 
     expect(caught).toBeInstanceOf(Error)
     expect(antigravityLimitsErrorAction(caught)).toBeNull()
+  })
+})
+
+describe('parseAntigravityAcpUsage', () => {
+  it('parses agy 1.5.31 ACP /usage markdown with session context, tokens, and quota groups', () => {
+    const now = Date.UTC(2026, 11, 15, 16, 40, 0)
+    const markdown = [
+      '### Session',
+      '- Context: 9,676 / 1,048,576 tokens (1%)',
+      '- Total tokens: 9,676 (input: 9,646, output: 30, incl. 28 thinking)',
+      '',
+      '### Quota',
+      '- **Gemini Models**',
+      '  - Weekly Limit Remaining: 99% (resets 2026-12-22 08:22 PST)',
+      '  - Five Hour Limit Remaining: 96% (resets 2026-12-15 13:22 PST)',
+      '- **Claude and GPT models**',
+      '  - Weekly Limit Remaining: 100%',
+      '  - Five Hour Limit Remaining: Quota exhausted (resets 2026-12-15 21:00 UTC)',
+    ].join('\n')
+
+    const existing = [
+      {
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 1,
+        resetsAt: Date.UTC(2026, 11, 22, 16, 22, 4),
+        state: 'ok' as const,
+        observedAt: now - 60_000,
+        models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+      },
+    ]
+
+    const parsed = parseAntigravityAcpUsage(markdown, now, existing)
+    expect(parsed).not.toBeNull()
+    expect(parsed?.context).toEqual({ used: 9676, size: 1048576 })
+    expect(parsed?.totalTokens).toBe(9676)
+    expect(parsed?.usage.limits).toEqual([
+      {
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 1,
+        // Preserves cached second precision when minute matches.
+        resetsAt: Date.UTC(2026, 11, 22, 16, 22, 4),
+        state: 'ok',
+        observedAt: now,
+        models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+      },
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 4,
+        resetsAt: Date.UTC(2026, 11, 15, 21, 22, 0),
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'five_hour_claude_and_gpt_models',
+        label: '5-hour · Claude and GPT models',
+        usedPercent: 100,
+        resetsAt: Date.UTC(2026, 11, 15, 21, 0, 0),
+        state: 'reached',
+        observedAt: now,
+      },
+    ])
+  })
+
+  it('skips unavailable quota rows and ignores non-usage markdown replies', () => {
+    const now = Date.UTC(2026, 11, 15, 16, 40, 0)
+    const unavailable = [
+      '### Quota',
+      '- **Gemini Models**',
+      '  - Weekly Limit Remaining: Quota info unavailable',
+      '  - Five Hour Limit Remaining: 80% (resets 2026-12-15 22:00 GMT+8)',
+    ].join('\n')
+
+    const parsed = parseAntigravityAcpUsage(unavailable, now)
+    expect(parsed?.usage.limits).toHaveLength(1)
+    expect(parsed?.usage.limits[0]).toMatchObject({
+      window: 'five_hour_gemini_models',
+      usedPercent: 20,
+      resetsAt: Date.UTC(2026, 11, 15, 14, 0, 0),
+    })
+
+    expect(parseAntigravityAcpUsage('Here is a normal answer.', now)).toBeNull()
+    expect(parseAntigravityAcpResetTime('2026-12-22T16:22:04Z')).toBe(
+      Date.UTC(2026, 11, 22, 16, 22, 4),
+    )
   })
 })

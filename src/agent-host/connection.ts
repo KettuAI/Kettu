@@ -159,6 +159,8 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
+  /** Plan limits observed passively from an in-session report (e.g. `agy acp` `/usage`). */
+  limitsObserved?(limits: PlanLimit[], now: number): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
@@ -973,6 +975,12 @@ export interface AgentConnection {
    * runs the agent's report command in a hidden session.
    */
   readLimits?(): Promise<PlanLimit[]>
+  /**
+   * Reads refreshed account plan limits in-process over an already-running session connection
+   * (e.g. `agy acp` 1.5.31+ `/usage`) without spawning a second CLI subprocess.
+   * Returns `null` when unavailable or unsupported.
+   */
+  readLiveLimits?(existingLimits?: readonly PlanLimit[]): Promise<PlanLimit[] | null>
   /** A request of the agent's own protocol outside any session, for what only its harness has. */
   request?<T>(method: string, params?: unknown): Promise<T>
   /**

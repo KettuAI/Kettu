@@ -497,6 +497,20 @@ export class AgentOptionsStore {
     if (REMEMBERED_CATEGORIES.has(option.category)) {
       const peer = peerSpeedOptionId(option.id)
       if (peer !== null) delete remembered[peer]
+      // agy 1.5.31+ assigns each model family its own server-configured default reasoning effort
+      // (and persists per-family user picks). Drop stale cross-model `thought_level` memory when
+      // switching Antigravity models so the next session respects the new family's default unless
+      // the user explicitly picks an effort afterwards.
+      if (
+        harnessOf(agentId) === 'antigravity' &&
+        option.category === 'model' &&
+        current.remembered[option.id] !== value
+      ) {
+        for (const candidate of [...current.config, ...config, ...Object.values(current.levels)]) {
+          if (candidate.category === 'thought_level') delete remembered[candidate.id]
+        }
+        delete remembered.thought_level
+      }
     }
     const hadSpeed = Boolean(findSpeedOption(current.config))
     const next = withModelSpeeds(
