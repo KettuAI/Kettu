@@ -94,17 +94,26 @@ export class LiveCanvases {
   }
 
   /** The live document, read from the latest version when there is none or it is behind. */
-  private async load(id: string): Promise<Live | null> {
+  private async load(id: string, options: { writable?: boolean } = {}): Promise<Live | null> {
     const found = await this.store.get(id)
+    if (options.writable) this.store.refuseDeleted(found)
     const current = this.live.get(id)
     if (current && current.version === found.artifact.head) return current
+    return this.loadFrom(id, found, current)
+  }
+
+  private async loadFrom(
+    id: string,
+    found: FoundVersion,
+    current: Live | undefined,
+  ): Promise<Live | null> {
     const doc = await this.docOf(found)
     if (!doc) {
       if (current) this.drop(id)
       return null
     }
     // A version came from elsewhere: the user's pending operations go on top of it again.
-    let pending: CanvasOp[] = []
+    const pending: CanvasOp[] = []
     let next = doc
     if (current && current.pending.length > 0) {
       for (const op of current.pending) {
@@ -115,7 +124,7 @@ export class LiveCanvases {
           // An operation the new version made impossible is dropped.
         }
       }
-    } else pending = []
+    }
     const live: Live = {
       version: found.artifact.head,
       base: doc,
@@ -202,7 +211,7 @@ export class LiveCanvases {
     clientSeq: number,
   ): Promise<{ seq: number }> {
     return this.serial(id, async () => {
-      const live = (await this.load(id)) ?? (await this.split(id))
+      const live = (await this.load(id, { writable: true })) ?? (await this.split(id))
       const pages = touchedPages(live.doc, ops)
       this.store.refuseHeld(
         id,
@@ -233,40 +242,90 @@ export class LiveCanvases {
 
   /** Writes the user's pending operations as a version now. */
   flush(id: string): Promise<void> {
-    return this.serial(id, () => this.flushNow(id))
+    return this.serial(id, async () => {
+      await this.flushNow(id)
+    })
   }
 
-  private async flushNow(id: string): Promise<void> {
-    const live = this.live.get(id)
+  private async savePending(id: string, prefetched?: FoundVersion): Promise<void> {
+    let live = this.live.get(id)
     if (!live || live.pending.length === 0) return
     if (live.timer) clearTimeout(live.timer)
     live.timer = null
+    const found = prefetched ?? (await this.store.get(id))
+    if (live.version !== found.artifact.head) {
+      const reloaded = await this.loadFrom(id, found, live)
+      if (!reloaded || reloaded.pending.length === 0) return
+      live = reloaded
+    }
+    // A page the user drew has no file yet: it starts as an empty page, for an agent to fill.
+    const has = new Set(found.files.map((f) => f.path))
+    const blank = [...new Set(live.doc.pages.map((p) => p.file))].filter((file) => !has.has(file))
+    const { version } = await this.store.write({
+      id,
+      baseVersion: live.version,
+      changes: [
+        { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(live.doc), 'utf8') },
+        ...blank.map((path) => ({ path, data: Buffer.from(BLANK_PAGE, 'utf8') })),
+      ],
+      unchecked: [CANVAS_FILE, ...blank],
+      pages: live.doc.pages.length,
+      author: null,
+      note: null,
+    })
+    live.version = version
+    live.base = live.doc
+    live.pending = []
+  }
+
+  private async flushNow(id: string): Promise<boolean> {
+    const live = this.live.get(id)
+    if (!live || live.pending.length === 0) return true
     try {
-      // A page the user drew has no file yet: it starts as an empty page, for an agent to fill.
-      const found = await this.store.get(id)
-      const has = new Set(found.files.map((f) => f.path))
-      const blank = [...new Set(live.doc.pages.map((p) => p.file))].filter((file) => !has.has(file))
-      const { version } = await this.store.write({
-        id,
-        baseVersion: live.version,
-        changes: [
-          { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(live.doc), 'utf8') },
-          ...blank.map((path) => ({ path, data: Buffer.from(BLANK_PAGE, 'utf8') })),
-        ],
-        unchecked: [CANVAS_FILE, ...blank],
-        pages: live.doc.pages.length,
-        author: null,
-        note: null,
-      })
-      live.version = version
-      live.base = live.doc
-      live.pending = []
+      await this.savePending(id)
+      return true
     } catch (error) {
       this.deps.log(
         'warn',
         `The canvas changes of ${id} were not saved: ${(error as Error).message}`,
       )
+      return false
     }
+  }
+
+  /**
+   * Runs a soft delete inside the artifact's serial queue after flushing any pending canvas
+   * operations, so client edits cannot interleave with or be lost by tombstoning.
+   */
+  beforeDelete<T>(id: string, project: string | undefined, work: () => Promise<T>): Promise<T> {
+    return this.serial(id, async () => {
+      const live = this.live.get(id)
+      if (live && live.pending.length > 0) {
+        const found = await this.store.get(id, project !== undefined ? { project } : {})
+        if (found.artifact.deletedAt === null) {
+          try {
+            await this.savePending(id, found)
+          } catch (error) {
+            this.deps.log(
+              'warn',
+              `The canvas changes of ${id} were not saved before delete: ${(error as Error).message}`,
+            )
+            throw error
+          }
+        }
+      }
+      const result = await work()
+      const after = this.live.get(id)
+      if (after && after.pending.length === 0) this.drop(id)
+      return result
+    })
+  }
+
+  /** Drops any in-memory live canvas state for an erased artifact without writing. */
+  discard(id: string): Promise<void> {
+    return this.serial(id, async () => {
+      this.drop(id)
+    })
   }
 
   /**
@@ -311,6 +370,7 @@ export class LiveCanvases {
     if (!this.live.has(id)) return
     void this.serial(id, async () => {
       const before = this.live.get(id)?.version
+      if (before === undefined) return
       const live = await this.load(id).catch(() => null)
       if (!live || live.version === before) return
       this.deps.send(this.deps.ports(id), {
@@ -325,8 +385,7 @@ export class LiveCanvases {
   /** The last client stopped showing the artifact: its pending operations are saved. */
   closed(id: string): void {
     void this.serial(id, async () => {
-      await this.flushNow(id)
-      this.drop(id)
+      if (await this.flushNow(id)) this.drop(id)
     })
   }
 

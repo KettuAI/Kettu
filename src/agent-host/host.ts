@@ -2168,8 +2168,10 @@ export class AgentHost {
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
       office: async (found, format) =>
         (await exportVersion(this.artifacts, found, format))[0]!.bytes,
-      write: (project, relative, bytes, replace) =>
-        this.filesCall(project, (root) => this.files.save(root, relative, bytes, replace)),
+      write: (project, relative, bytes, replace, expectedStamp) =>
+        this.filesCall(project, (root) =>
+          this.files.save(root, relative, bytes, replace, expectedStamp),
+        ),
       stamp: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
       scratch: (project) => this.scratch.contains(project),

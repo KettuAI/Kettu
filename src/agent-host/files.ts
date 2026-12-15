@@ -1053,16 +1053,36 @@ export class FilesService {
   /**
    * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
    * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
+   * When `expectedStamp` is given, replacement proceeds only if the existing file still matches
+   * that modified time and size immediately before renaming over it; otherwise it throws
+   * `conflict` and leaves the existing file untouched.
    */
   async save(
     root: string,
     relativePath: string,
     bytes: Uint8Array,
     replace: boolean,
+    expectedStamp?: { mtime: number; size: number },
   ): Promise<void> {
     const relative = this.editable(relativePath)
     const parent = await this.makeFolders(root, folderOf(relative))
-    return this.putFile(parent, nameOf(relative), relative, replace, (at) => writeNew(at, bytes))
+    return this.putFile(
+      parent,
+      nameOf(relative),
+      relative,
+      replace,
+      (at) => writeNew(at, bytes),
+      expectedStamp
+        ? async () => {
+            const current = await this.fileStamp(root, relative)
+            return (
+              current !== null &&
+              current.size === expectedStamp.size &&
+              current.mtime === expectedStamp.mtime
+            )
+          }
+        : undefined,
+    )
   }
 
   /**
@@ -1076,19 +1096,30 @@ export class FilesService {
     relative: string,
     replace: boolean,
     make: MakeAt,
+    checkExpected?: () => Promise<boolean>,
   ): Promise<void> {
     const target = this.paths.join(parent, name)
-    try {
-      return await make(target)
-    } catch (error) {
-      if (!isTaken(error)) throw error
-      if (!replace) throw this.taken(error, relative)
+    if (!checkExpected) {
+      try {
+        return await make(target)
+      } catch (error) {
+        if (!isTaken(error)) throw error
+        if (!replace) throw this.taken(error, relative)
+      }
+    } else if (!replace) {
+      throw new HostError('conflict', t('files.alreadyExists', { path: relative }))
     }
     const there = await lstat(target).catch(() => null)
     if (there?.isDirectory()) throw invalidParams(t('files.folderInTheWay', { path: relative }))
+    if (checkExpected && !(await checkExpected())) {
+      throw new HostError('conflict', `${relative} changed outside Kettu since it was opened`)
+    }
     const temp = this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
     await make(temp)
     try {
+      if (checkExpected && !(await checkExpected())) {
+        throw new HostError('conflict', `${relative} changed outside Kettu since it was opened`)
+      }
       await rename(temp, target)
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {})
