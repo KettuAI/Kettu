@@ -2,7 +2,22 @@
 // every permission refused, downloads stopped, and requests to Kettu's own surfaces cancelled.
 
 import type { Session, WebContents } from 'electron'
+import { isLoopbackOrUnspecifiedHost, normalizeHostName } from '@shared/network-host'
 import { refuseRequests } from '../request-filter'
+
+function effectivePort(url: URL): string {
+  if (url.port !== '') return url.port
+  switch (url.protocol) {
+    case 'http:':
+    case 'ws:':
+      return '80'
+    case 'https:':
+    case 'wss:':
+      return '443'
+    default:
+      return ''
+  }
+}
 
 /** A request that never leaves the partition: a local file or one of Kettu's own schemes. */
 export function isForbiddenRequest(
@@ -10,7 +25,8 @@ export function isForbiddenRequest(
   servicePort: number | null,
   extraPorts?: readonly number[],
 ): boolean {
-  if (url.startsWith('file:') || url.startsWith('kettu-')) return true
+  const lower = url.trimStart().toLowerCase()
+  if (lower.startsWith('file:') || lower.startsWith('kettu-')) return true
   const hasExtra = extraPorts !== undefined && extraPorts.length > 0
   if (servicePort === null && !hasExtra) return false
   let parsed: URL
@@ -19,9 +35,11 @@ export function isForbiddenRequest(
   } catch {
     return false
   }
-  if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false
-  if (servicePort !== null && parsed.port === String(servicePort)) return true
-  return hasExtra && extraPorts.some((port) => parsed.port === String(port))
+  if (!isLocalHost(parsed.hostname)) return false
+  const port = effectivePort(parsed)
+  if (port === '') return false
+  if (servicePort !== null && port === String(servicePort)) return true
+  return hasExtra && extraPorts.some((extra) => port === String(extra))
 }
 
 /** Whether a top-level navigation may happen: http(s), and an empty document. */
@@ -41,14 +59,9 @@ export function isHttp(url: string): boolean {
 
 /** Hosts an agent opens without asking: a dev server on this machine. */
 export function isLocalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.test')
-  )
+  if (isLoopbackOrUnspecifiedHost(hostname)) return true
+  const host = normalizeHostName(hostname)
+  return host.length > 5 && host.endsWith('.test')
 }
 
 /** Whether a parsed address is an http(s) page on a local dev host, or the empty document. */
