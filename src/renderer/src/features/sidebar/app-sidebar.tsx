@@ -1716,10 +1716,13 @@ const ProjectGroup = memo(function ProjectGroup({
     if (!statusText) return t('folderStatus.draft', { count: hiddenDraftCount })
     return `${statusText}${t('folderStatus.separator')}${t('folderStatus.short.draft', { count: hiddenDraftCount })}`
   }, [folderSummary, hasHiddenDraft, hiddenDraftCount, t])
+  const { limited, collapsible } = useMemo(() => {
+    const keepRow = (row: SidebarRow) => rowInSight(row, shownRowIdInTail, projectDraftedIds)
+    const next = limitRows(rows, allShown, keepRow)
+    const canCollapse = allShown ? limitRows(rows, false, keepRow).hidden > 0 : next.hidden > 0
+    return { limited: next, collapsible: canCollapse }
+  }, [rows, allShown, shownRowIdInTail, projectDraftedIds])
   if (!project && tree.length === 0) return null
-  const keepRow = (row: SidebarRow) => rowInSight(row, shownRowIdInTail, projectDraftedIds)
-  const limited = limitRows(rows, allShown, keepRow)
-  const collapsible = allShown ? limitRows(rows, false, keepRow).hidden > 0 : limited.hidden > 0
   const toggle = () => toggleGroup(key)
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
   const canStart = !project?.missing && !away
