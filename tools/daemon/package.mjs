@@ -73,7 +73,7 @@ export function listedSha256(sums, name) {
  * @param {string} arch
  * @param {string} into
  */
-async function downloadNode(platform, arch, into) {
+export async function downloadNode(platform, arch, into) {
   const dist = `https://nodejs.org/dist/v${NODE_VERSION}`
   const name = `node-v${NODE_VERSION}-${platform}-${arch}`
   const sums = await fetch(`${dist}/SHASUMS256.txt`)
