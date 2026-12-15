@@ -122,6 +122,8 @@ interface PersistedSettingsGroupState {
   revision: number
   /** 远端实际存储使用的传输层键名（兼容编码键与历史未编码键）。 */
   remoteItemId?: string
+  /** True while local field changes have not yet been confirmed by a successful remote PUT. */
+  pendingUpload?: boolean
   fields: ScalarFieldMap
 }
 
@@ -132,6 +134,8 @@ interface PersistedItemState {
   remoteItemId?: string
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
+  /** True while local record changes or deletions have not yet been confirmed by the backend. */
+  pendingUpload?: boolean
   record: CollectionItemRecord
 }
 
@@ -161,6 +165,8 @@ export interface ConfigSyncManagerOptions {
   optionalDomains?: Partial<SyncOptionalDomains>
   /** 是否对来自其他设备的可执行资产启用 S6 逐项确认门禁（引擎默认 true 兼容旧单测；主服务默认 false 高信任）。 */
   requireExecutableGate?: boolean
+  /** Optional guard invoked at unified sync entrypoints; when false, sync and peer notifications are no-ops. */
+  isSyncEnabled?: () => boolean
   providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
   maxConflictRetries?: number
   maxBackups?: number
@@ -173,7 +179,7 @@ export interface SyncRunOptions {
 }
 
 export interface SyncRunResult {
-  status: 'ok' | 'locked' | 'pro_required' | 'generation_mismatch' | 'error'
+  status: 'ok' | 'disabled' | 'locked' | 'pro_required' | 'generation_mismatch' | 'error'
   vaultGeneration: number
   serverGeneration?: number
   pulled: number
@@ -429,9 +435,16 @@ export class ConfigSyncManager {
   async handlePeerNotification(
     notification: SyncPeerChangeNotification,
   ): Promise<SyncRunResult | null> {
+    if (this.options.isSyncEnabled && !this.options.isSyncEnabled()) return null
     if (notification.accountId !== this.options.accountId) return null
     if (notification.sourceDeviceId === this.options.deviceId) return null
     return this.sync()
+  }
+
+  private hasUnresolvedConflict(domain: ConfigSyncDomain, itemId: string): boolean {
+    return this.state.conflicts.some(
+      (conflict) => !conflict.resolved && conflict.domain === domain && conflict.itemId === itemId,
+    )
   }
 
   /** 判断指定同步域及可选子域条目当前是否处于开启状态。 */
@@ -637,22 +650,25 @@ export class ConfigSyncManager {
       this.state.lamport += 1
       if (chosenValue === null || chosenValue === undefined) {
         const prev = this.state.items[key]
+        const needsUpload = choice !== 'remote' && Boolean(prev?.etag)
         batch.deletes.push({ domain: conflict.domain, itemId: conflict.itemId })
         this.state.items[key] = {
           etag: prev?.etag ?? null,
           revision: prev?.revision ?? 0,
           ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+          ...(needsUpload ? { pendingUpload: true } : {}),
           record: createTombstoneRecord({
             domain: conflict.domain,
             itemId: conflict.itemId,
             lamport: this.state.lamport,
             deletedAt: now,
             deviceId: this.options.deviceId,
-            baseChecksum: prev?.record.checksum ?? null,
+            baseChecksum: choice === 'remote' ? null : (prev?.record.checksum ?? null),
           }),
         }
       } else {
         const prev = this.state.items[key]
+        const chosenChecksum = computeSyncChecksum(chosenValue)
         batch.upserts.push({
           domain: conflict.domain,
           itemId: conflict.itemId,
@@ -662,6 +678,7 @@ export class ConfigSyncManager {
           etag: prev?.etag ?? null,
           revision: prev?.revision ?? 0,
           ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+          ...(choice !== 'remote' ? { pendingUpload: true } : {}),
           record: createActiveRecord({
             domain: conflict.domain,
             itemId: conflict.itemId,
@@ -669,7 +686,8 @@ export class ConfigSyncManager {
             lamport: this.state.lamport,
             updatedAt: now,
             deviceId: this.options.deviceId,
-            baseChecksum: prev?.record.baseChecksum ?? null,
+            baseChecksum:
+              choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
           }),
         }
       }
@@ -732,17 +750,33 @@ export class ConfigSyncManager {
       group.etag = null
       group.revision = 0
       group.remoteItemId = undefined
+      if (Object.keys(group.fields).length > 0) group.pendingUpload = true
+      else delete group.pendingUpload
     }
     for (const item of Object.values(this.state.items)) {
       item.etag = null
       item.revision = 0
       item.remoteItemId = undefined
       item.record.baseChecksum = null
+      if (!item.record.deleted && !item.gated) item.pendingUpload = true
+      else delete item.pendingUpload
     }
   }
 
   /** 执行一轮完整双向同步：状态检查 -> 拉取解密合并 -> 门禁与备份落盘 -> 乐观锁推送与在线热推。 */
   async sync(options: SyncRunOptions = {}): Promise<SyncRunResult> {
+    if (this.options.isSyncEnabled && !this.options.isSyncEnabled()) {
+      return {
+        status: 'disabled',
+        vaultGeneration: this.state.vaultGeneration,
+        pulled: 0,
+        pushed: 0,
+        deleted: 0,
+        conflicts: [],
+        pendingApprovals: this.loaded ? this.gate.listPending() : [],
+        backupCreated: null,
+      }
+    }
     await this.ensureLoaded()
     if (this.pendingCursorReset) {
       this.state.cursor = 0
@@ -767,6 +801,7 @@ export class ConfigSyncManager {
     const masterKey = keyEntry.masterKey
     this.runState = 'syncing'
     this.lastError = null
+    let reachedPushPhase = false
 
     try {
       // 1. 检查远端库状态、Pro 门禁与 vaultGeneration 代次
@@ -925,10 +960,13 @@ export class ConfigSyncManager {
           }
           const mergeRes = mergeScalarFields(localGroup.fields, payload.fields, this.state.lamport)
           this.state.lamport = Math.max(this.state.lamport, mergeRes.nextLamport)
+          const needsPush =
+            computeSyncChecksum(mergeRes.merged) !== computeSyncChecksum(payload.fields)
           this.state.settingsGroups[groupId] = {
             etag: fetched.etag,
             revision: fetched.revision,
             remoteItemId: meta.itemId,
+            ...(needsPush ? { pendingUpload: true } : {}),
             fields: mergeRes.merged,
           }
           for (const key of mergeRes.changedKeys) {
@@ -938,7 +976,7 @@ export class ConfigSyncManager {
             }
           }
           // 若本地仍有较新字段胜过远端，保留该组为脏以便推送
-          if (computeSyncChecksum(mergeRes.merged) !== computeSyncChecksum(payload.fields)) {
+          if (needsPush) {
             dirtyGroups.add(groupId)
           } else {
             dirtyGroups.delete(groupId)
@@ -974,10 +1012,12 @@ export class ConfigSyncManager {
             baseChecksum: existingState?.record.baseChecksum ?? null,
           })
           const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteTomb, { now })
+          const localLiveWon = mergeRes.winner === 'local' && !mergeRes.record.deleted
           this.state.items[key] = {
             etag: fetched.etag ?? meta.etag ?? null,
             revision: fetched.revision,
             remoteItemId: meta.itemId,
+            ...(localLiveWon ? { pendingUpload: true } : {}),
             record: mergeRes.record,
           }
           if (mergeRes.winner === 'remote') {
@@ -988,6 +1028,10 @@ export class ConfigSyncManager {
           } else if (mergeRes.conflict) {
             this.state.conflicts.push(mergeRes.conflict)
             newConflicts.push(mergeRes.conflict)
+            dirtyItemKeys.delete(key)
+          } else if (localLiveWon) {
+            dirtyItemKeys.add(key)
+          } else {
             dirtyItemKeys.delete(key)
           }
           pulledCount += 1
@@ -1121,13 +1165,15 @@ export class ConfigSyncManager {
           }
           dirtyItemKeys.delete(key)
         } else {
+          const needsPush = mergeRes.record.checksum !== remoteRecord.checksum
           this.state.items[key] = {
             etag: fetched.etag,
             revision: fetched.revision,
             remoteItemId: meta.itemId,
+            ...(needsPush ? { pendingUpload: true } : {}),
             record: mergeRes.record,
           }
-          if (mergeRes.record.checksum !== remoteRecord.checksum) {
+          if (needsPush) {
             dirtyItemKeys.add(key)
           } else {
             dirtyItemKeys.delete(key)
@@ -1181,6 +1227,7 @@ export class ConfigSyncManager {
       }
 
       // 5. 推送阶段（支持 412 乐观锁冲突自动拉取合并重试、409 代次冲突与 403 Pro 门禁）
+      reachedPushPhase = true
       let pushedCount = 0
       let deletedCount = 0
       const peerChanges: SyncPeerChangeEntry[] = []
@@ -1338,11 +1385,13 @@ export class ConfigSyncManager {
             if (!delRes.ok && delRes.reason === 'not_found') {
               entry.etag = null
               entry.remoteItemId = undefined
+              delete entry.pendingUpload
             }
             continue
           }
           entry.etag = null
           entry.remoteItemId = undefined
+          delete entry.pendingUpload
           entry.revision = okRes.revision
           if (okRes.usedBytes !== undefined) this.state.usedBytes = okRes.usedBytes
           deletedCount += 1
@@ -1421,6 +1470,9 @@ export class ConfigSyncManager {
         backupCreated,
       }
     } catch (error) {
+      if (reachedPushPhase) {
+        await this.saveState().catch(() => {})
+      }
       if (error instanceof SyncBackendError && error.code === 'pro_required') {
         this.runState = 'pro_required'
         this.lastError = error.message
@@ -1484,7 +1536,15 @@ export class ConfigSyncManager {
           changed = true
         }
       }
-      if (changed || (stateGroup.etag === null && Object.keys(stateGroup.fields).length > 0)) {
+      if (changed) {
+        stateGroup.pendingUpload = true
+        this.state.settingsGroups[groupId] = stateGroup
+        dirtyGroups.add(groupId)
+      } else if (
+        (stateGroup.etag === null && Object.keys(stateGroup.fields).length > 0) ||
+        stateGroup.pendingUpload === true
+      ) {
+        stateGroup.pendingUpload = true
         this.state.settingsGroups[groupId] = stateGroup
         dirtyGroups.add(groupId)
       }
@@ -1515,6 +1575,7 @@ export class ConfigSyncManager {
           this.state.items[key] = {
             etag: null,
             revision: 0,
+            pendingUpload: true,
             record: createActiveRecord({
               domain,
               itemId,
@@ -1540,9 +1601,17 @@ export class ConfigSyncManager {
             deviceId: this.options.deviceId,
             baseChecksum: existing.record.baseChecksum,
           })
+          existing.pendingUpload = true
           dirtyKeys.add(key)
-        } else if (existing.etag === null) {
-          dirtyKeys.add(key)
+        } else {
+          const hasUnconfirmedLocal =
+            !existing.gated &&
+            existing.record.baseChecksum !== existing.record.checksum &&
+            !this.hasUnresolvedConflict(domain, itemId)
+          if (existing.etag === null || existing.pendingUpload === true || hasUnconfirmedLocal) {
+            existing.pendingUpload = true
+            dirtyKeys.add(key)
+          }
         }
       }
 
@@ -1567,8 +1636,9 @@ export class ConfigSyncManager {
             deviceId: this.options.deviceId,
             baseChecksum: entry.record.baseChecksum,
           })
+          if (entry.etag !== null) entry.pendingUpload = true
           dirtyKeys.add(key)
-        } else if (entry.etag !== null) {
+        } else if (entry.etag !== null || entry.pendingUpload === true) {
           dirtyKeys.add(key)
         }
       }
@@ -1687,6 +1757,7 @@ export class ConfigSyncManager {
         group.etag = putRes.etag
         group.revision = putRes.revision
         group.remoteItemId = wireGroupId
+        delete group.pendingUpload
         if (putRes.usedBytes !== undefined) this.state.usedBytes = putRes.usedBytes
         return {
           status: 'pushed',
@@ -1799,6 +1870,7 @@ export class ConfigSyncManager {
         entry.revision = putRes.revision
         entry.remoteItemId = wireItemId
         entry.record.baseChecksum = entry.record.checksum
+        delete entry.pendingUpload
         if (putRes.usedBytes !== undefined) this.state.usedBytes = putRes.usedBytes
         return {
           status: 'pushed',
@@ -1850,10 +1922,12 @@ export class ConfigSyncManager {
         entry.remoteItemId = wireItemId
         entry.record = merged.record
         if (merged.conflict) {
+          delete entry.pendingUpload
           this.state.conflicts.push(merged.conflict)
           return { status: 'conflict', conflict: merged.conflict }
         }
         if (merged.winner === 'remote') {
+          delete entry.pendingUpload
           await this.options.adapter.applyRemoteChanges({
             settings: {},
             upserts: [{ domain, itemId, value: structuredClone(remoteRecord.value) }],
@@ -1861,6 +1935,7 @@ export class ConfigSyncManager {
           })
           return { status: 'skipped' }
         }
+        entry.pendingUpload = true
         continue
       }
       return { status: 'skipped' }
