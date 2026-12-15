@@ -94,6 +94,7 @@ import {
   APP_USER_MODEL_ID,
   applyAppIcon,
   applyThemeAppIcon,
+  flushAppIconSync,
   initAppIcon,
   syncAppIconShortcuts,
 } from './app-icon'
@@ -2724,6 +2725,7 @@ async function start(): Promise<void> {
         browserOrigins.flush(),
         signIns.store.flush(),
         siteIcons.flush(),
+        flushAppIconSync(),
       ])
     },
     onBeforeHideWindows: () => windowState.captureAll(),
