@@ -1,8 +1,19 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { MarketSkill } from '@shared/marketplace'
+import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
+import { tarball } from '../testing/tarball'
 import { MarketSkillsService, isIgnoredSkillEntry, skillsCatalogFile } from './skills'
 
 const SKILL_MD = (name = 'demo-skill', description = 'Demo skill for local import tests.') =>
@@ -21,7 +32,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-function makeService(kept: MarketSkill[] = []): MarketSkillsService {
+function makeService(kept: MarketSkill[] = [], fetcher?: typeof fetch): MarketSkillsService {
   const log = () => {}
   return new MarketSkillsService({
     userDataPath,
@@ -34,6 +45,7 @@ function makeService(kept: MarketSkill[] = []): MarketSkillsService {
     configFolder: () => null,
     codexSkills: () => Promise.resolve(null),
     kettu: () => Promise.reject(new Error('not used')),
+    ...(fetcher ? { fetch: fetcher } : {}),
   })
 }
 
@@ -316,5 +328,296 @@ describe('MarketSkillsService local skill import boundaries', () => {
     await expect(service.add({ kind: 'local', path: hugeManyDir })).rejects.toThrow(
       /55\.0 MB\+.*50 MB.*00-huge\.bin \(55\.0 MB\)/,
     )
+  })
+})
+
+describe('MarketSkillsService renamed local skill reload (#6001)', () => {
+  it('keeps the chosen import alias when reloading both with and without the conflicting skill', async () => {
+    const originDir = path.join(root, 'external-alpha')
+    await putFiles(originDir, {
+      'SKILL.md': SKILL_MD('alpha', 'Initial external description.'),
+    })
+
+    const existing: MarketSkill = {
+      id: 'local:existing-alpha',
+      name: 'alpha',
+      description: 'Existing alpha skill.',
+      source: 'local',
+      origin: path.join(root, 'existing-alpha'),
+      version: null,
+      agents: 'all',
+      on: true,
+    }
+    const kept: MarketSkill[] = [existing]
+    const service = makeService(kept)
+
+    const imported = await service.importExternalSkill({ path: originDir, conflict: 'rename' })
+    expect(imported.status).toBe('imported')
+    if (imported.status !== 'imported') throw new Error('Expected imported result')
+    expect(imported.skill.name).toBe('alpha-2')
+    kept.push(imported.skill)
+
+    // Update the external source (still declaring `name: alpha`) while the original `alpha` stays installed.
+    await putFiles(originDir, {
+      'SKILL.md': SKILL_MD('alpha', 'Refreshed description v2.'),
+      'notes.md': 'Extra helper notes.\n',
+    })
+
+    const reloadedWithConflict = await service.reloadSkill(imported.skill.id)
+    expect(reloadedWithConflict.name).toBe('alpha-2')
+    expect(reloadedWithConflict.description).toBe('Refreshed description v2.')
+    kept[1] = reloadedWithConflict
+
+    const managedMdWithConflict = await readFile(
+      path.join(service.managedSkillDir(reloadedWithConflict), 'SKILL.md'),
+      'utf8',
+    )
+    expect(managedMdWithConflict).toContain('name: alpha-2')
+    expect(managedMdWithConflict).toContain('description: Refreshed description v2.')
+    expect(await listRelativeFiles(service.managedSkillDir(reloadedWithConflict))).toEqual([
+      'SKILL.md',
+      'notes.md',
+    ])
+
+    // Remove the original `alpha` skill and reload again: alias must stay `alpha-2`, not revert to `alpha`.
+    kept.splice(0, 1)
+    await writeFile(
+      path.join(originDir, 'SKILL.md'),
+      SKILL_MD('alpha', 'Refreshed description v3.'),
+      'utf8',
+    )
+
+    const reloadedWithoutConflict = await service.reloadSkill(imported.skill.id)
+    expect(reloadedWithoutConflict.name).toBe('alpha-2')
+    expect(reloadedWithoutConflict.description).toBe('Refreshed description v3.')
+    const managedMdWithoutConflict = await readFile(
+      path.join(service.managedSkillDir(reloadedWithoutConflict), 'SKILL.md'),
+      'utf8',
+    )
+    expect(managedMdWithoutConflict).toContain('name: alpha-2')
+    expect(managedMdWithoutConflict).toContain('description: Refreshed description v3.')
+  })
+
+  it('keeps an explicit custom alias chosen during rename import across reloads', async () => {
+    const originDir = path.join(root, 'external-custom')
+    await putFiles(originDir, {
+      'SKILL.md': SKILL_MD('alpha', 'Original custom source.'),
+    })
+    const kept: MarketSkill[] = []
+    const service = makeService(kept)
+
+    const imported = await service.importExternalSkill({
+      path: originDir,
+      conflict: 'rename',
+      newName: 'alpha-custom',
+    })
+    expect(imported.status).toBe('imported')
+    if (imported.status !== 'imported') throw new Error('Expected imported result')
+    expect(imported.skill.name).toBe('alpha-custom')
+    kept.push(imported.skill)
+
+    await writeFile(
+      path.join(originDir, 'SKILL.md'),
+      SKILL_MD('alpha', 'Updated custom source.'),
+      'utf8',
+    )
+    const reloaded = await service.reloadSkill(imported.skill.id)
+    expect(reloaded.name).toBe('alpha-custom')
+    expect(reloaded.description).toBe('Updated custom source.')
+    const managedMd = await readFile(
+      path.join(service.managedSkillDir(reloaded), 'SKILL.md'),
+      'utf8',
+    )
+    expect(managedMd).toContain('name: alpha-custom')
+  })
+})
+
+describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6004)', () => {
+  const COMMIT_A = 'a'.repeat(40)
+  const COMMIT_B = 'b'.repeat(40)
+  const COMMIT_HEAD = 'c'.repeat(40)
+
+  function gzTar(entries: { name: string; data: string }[], commit: string): Uint8Array {
+    return gzipSync(tarball(entries, commit))
+  }
+
+  it('persists ref and subfolder on GitHub installs so multi-skill and non-default branch updates stay pinned', async () => {
+    const fetches: string[] = []
+    let releaseCommit = COMMIT_A
+    let alphaDesc = 'Alpha v1.'
+    const kept: MarketSkill[] = []
+
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input)
+      fetches.push(url)
+      if (url === 'https://codeload.github.com/example/kit/tar.gz/release') {
+        return new Response(
+          gzTar(
+            [
+              { name: 'kit-release/skills/alpha/SKILL.md', data: SKILL_MD('alpha', alphaDesc) },
+              { name: 'kit-release/skills/beta/SKILL.md', data: SKILL_MD('beta', 'Beta.') },
+            ],
+            releaseCommit,
+          ),
+        )
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    }
+
+    const service = makeService(kept, fetcher)
+    const requested = 'https://github.com/example/kit/tree/release/skills/alpha'
+    const installed = await service.add({ kind: 'github', url: requested })
+    expect(installed.id).toBe('github:example/kit/skills/alpha')
+    expect(installed.name).toBe('alpha')
+    expect(installed.origin).toBe(requested)
+    expect(installed.version).toBe(COMMIT_A)
+    kept.push(installed)
+
+    // Advance the release branch and update using the persisted origin (and update helper).
+    releaseCommit = COMMIT_B
+    alphaDesc = 'Alpha v2.'
+    const updated = await service.add({ kind: 'github', url: githubSkillUpdateUrl(installed) })
+    expect(updated.id).toBe(installed.id)
+    expect(updated.origin).toBe(requested)
+    expect(updated.version).toBe(COMMIT_B)
+    expect(updated.description).toBe('Alpha v2.')
+    expect(fetches).toEqual([
+      'https://codeload.github.com/example/kit/tar.gz/release',
+      'https://codeload.github.com/example/kit/tar.gz/release',
+    ])
+
+    // Single-skill non-default branch install must not switch to HEAD on update or update-check.
+    const branchFetches: string[] = []
+    let branchCommit = COMMIT_A
+    const keptBranch: MarketSkill[] = []
+    const branchService = makeService(keptBranch, async (input) => {
+      const url = String(input)
+      branchFetches.push(url)
+      if (url === 'https://codeload.github.com/example/solo/tar.gz/release') {
+        return new Response(
+          gzTar(
+            [{ name: 'solo-release/SKILL.md', data: SKILL_MD('solo', 'Release.') }],
+            branchCommit,
+          ),
+        )
+      }
+      if (url === 'https://codeload.github.com/example/solo/tar.gz/HEAD') {
+        return new Response(
+          gzTar([{ name: 'solo-head/SKILL.md', data: SKILL_MD('solo', 'Head.') }], COMMIT_HEAD),
+        )
+      }
+      if (url === 'https://api.github.com/repos/example/solo/commits/release') {
+        return new Response(COMMIT_B)
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+
+    const released = await branchService.add({
+      kind: 'github',
+      url: 'https://github.com/example/solo/tree/release',
+    })
+    expect(released.origin).toBe('https://github.com/example/solo/tree/release')
+    expect(released.version).toBe(COMMIT_A)
+    keptBranch.push(released)
+
+    const checked = await branchService.checkSkillUpdates()
+    expect(checked.updates[released.id]).toEqual({
+      id: released.id,
+      current: COMMIT_A,
+      latest: COMMIT_B,
+      hasUpdate: true,
+    })
+
+    branchCommit = COMMIT_B
+    const updatedBranch = await branchService.add({
+      kind: 'github',
+      url: githubSkillUpdateUrl(released),
+    })
+    expect(updatedBranch.origin).toBe('https://github.com/example/solo/tree/release')
+    expect(updatedBranch.version).toBe(COMMIT_B)
+    expect(branchFetches).toEqual([
+      'https://codeload.github.com/example/solo/tar.gz/release',
+      'https://api.github.com/repos/example/solo/commits/release',
+      'https://codeload.github.com/example/solo/tar.gz/release',
+    ])
+  })
+
+  it('reconstructs subfolder when updating a legacy root-only GitHub skill record', async () => {
+    const legacy: MarketSkill = {
+      id: 'github:example/kit/skills/alpha',
+      name: 'alpha',
+      description: 'Legacy alpha.',
+      source: 'github',
+      origin: 'https://github.com/example/kit',
+      version: COMMIT_A,
+      agents: 'all',
+      on: true,
+    }
+    const kept: MarketSkill[] = [legacy]
+    const service = makeService(kept, async (input) => {
+      const url = String(input)
+      if (url === 'https://codeload.github.com/example/kit/tar.gz/HEAD') {
+        return new Response(
+          gzTar(
+            [
+              { name: 'kit-head/skills/alpha/SKILL.md', data: SKILL_MD('alpha', 'Updated alpha.') },
+              { name: 'kit-head/skills/beta/SKILL.md', data: SKILL_MD('beta', 'Beta.') },
+            ],
+            COMMIT_B,
+          ),
+        )
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+
+    const updated = await service.add({ kind: 'github', url: githubSkillUpdateUrl(legacy) })
+    expect(updated.id).toBe(legacy.id)
+    expect(updated.version).toBe(COMMIT_B)
+    expect(updated.description).toBe('Updated alpha.')
+    expect(updated.origin).toBe('https://github.com/example/kit/tree/HEAD/skills/alpha')
+  })
+
+  it('queries HEAD rather than hardcoded main when checking updates for default-branch GitHub skills', async () => {
+    for (const kind of ['non-main-default', 'stale-main-branch'] as const) {
+      const kept: MarketSkill[] = []
+      const calls: string[] = []
+      const service = makeService(kept, async (input) => {
+        const url = String(input)
+        calls.push(url)
+        if (url === 'https://codeload.github.com/example/kit/tar.gz/HEAD') {
+          return new Response(
+            gzTar(
+              [{ name: 'kit-head/SKILL.md', data: SKILL_MD('alpha', 'Root skill.') }],
+              COMMIT_A,
+            ),
+          )
+        }
+        if (url === 'https://api.github.com/repos/example/kit/commits/main') {
+          if (kind === 'non-main-default') return new Response('', { status: 404 })
+          return new Response(COMMIT_A)
+        }
+        if (url === 'https://api.github.com/repos/example/kit/commits/HEAD') {
+          return new Response(COMMIT_B)
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`)
+      })
+
+      const installed = await service.add({ kind: 'github', url: 'https://github.com/example/kit' })
+      expect(installed.origin).toBe('https://github.com/example/kit')
+      expect(installed.version).toBe(COMMIT_A)
+      kept.push(installed)
+
+      const result = (await service.checkSkillUpdates()).updates[installed.id]
+      expect(result).toEqual({
+        id: installed.id,
+        current: COMMIT_A,
+        latest: COMMIT_B,
+        hasUpdate: true,
+      })
+      expect(calls).toEqual([
+        'https://codeload.github.com/example/kit/tar.gz/HEAD',
+        'https://api.github.com/repos/example/kit/commits/HEAD',
+      ])
+    }
   })
 })

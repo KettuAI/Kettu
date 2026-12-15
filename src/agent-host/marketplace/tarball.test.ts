@@ -1,10 +1,12 @@
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
+import { githubSkillUpdateUrl } from '@shared/marketplace'
 import { COMMIT, tarball } from '../testing/tarball'
 import {
   checkedEntries,
   entryPath,
   folderFiles,
+  githubOriginUrl,
   githubSource,
   readTarball,
   tarballUrl,
@@ -55,6 +57,82 @@ describe('githubSource', () => {
     expect(tarballUrl({ owner: 'a', repo: 'b', ref: 'v1.0', path: 'x' })).toBe(
       'https://codeload.github.com/a/b/tar.gz/v1.0',
     )
+  })
+
+  it('builds canonical origin URLs that preserve explicit ref and subfolder and round-trip through githubSource', () => {
+    expect(githubOriginUrl({ owner: 'example', repo: 'kit', ref: null, path: '' }, '')).toBe(
+      'https://github.com/example/kit',
+    )
+    expect(githubOriginUrl({ owner: 'example', repo: 'kit', ref: 'release', path: '' }, '')).toBe(
+      'https://github.com/example/kit/tree/release',
+    )
+    const nested = githubOriginUrl(
+      { owner: 'example', repo: 'kit', ref: 'release', path: 'skills/alpha' },
+      'skills/alpha',
+    )
+    expect(nested).toBe('https://github.com/example/kit/tree/release/skills/alpha')
+    expect(githubSource(nested)).toEqual({
+      owner: 'example',
+      repo: 'kit',
+      ref: 'release',
+      path: 'skills/alpha',
+    })
+
+    const headSubfolder = githubOriginUrl(
+      { owner: 'example', repo: 'kit', ref: null, path: '' },
+      'skills/alpha',
+    )
+    expect(headSubfolder).toBe('https://github.com/example/kit/tree/HEAD/skills/alpha')
+    expect(githubSource(headSubfolder)).toEqual({
+      owner: 'example',
+      repo: 'kit',
+      ref: 'HEAD',
+      path: 'skills/alpha',
+    })
+
+    const slashRef = githubOriginUrl(
+      { owner: 'example', repo: 'kit', ref: 'release/v1', path: 'skills/alpha' },
+      'skills/alpha',
+    )
+    expect(githubSource(slashRef)).toEqual({
+      owner: 'example',
+      repo: 'kit',
+      ref: 'release/v1',
+      path: 'skills/alpha',
+    })
+  })
+
+  it('reconstructs legacy subfolder GitHub update URLs from id while keeping explicit ref/path origins intact', () => {
+    expect(
+      githubSkillUpdateUrl({
+        id: 'github:example/kit/skills/alpha',
+        origin: 'https://github.com/example/kit/tree/release/skills/alpha',
+      }),
+    ).toBe('https://github.com/example/kit/tree/release/skills/alpha')
+    expect(
+      githubSkillUpdateUrl({
+        id: 'github:example/kit',
+        origin: 'https://github.com/example/kit/tree/release',
+      }),
+    ).toBe('https://github.com/example/kit/tree/release')
+    expect(
+      githubSkillUpdateUrl({
+        id: 'github:example/kit/skills/alpha',
+        origin: 'https://github.com/example/kit',
+      }),
+    ).toBe('https://github.com/example/kit/tree/HEAD/skills/alpha')
+    expect(
+      githubSkillUpdateUrl({
+        id: 'github:example/kit',
+        origin: 'https://github.com/example/kit',
+      }),
+    ).toBe('https://github.com/example/kit')
+    expect(
+      githubSkillUpdateUrl({
+        id: 'github:other/repo/skills/alpha',
+        origin: 'https://github.com/example/kit',
+      }),
+    ).toBe('https://github.com/example/kit')
   })
 })
 
