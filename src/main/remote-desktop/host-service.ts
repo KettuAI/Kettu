@@ -310,6 +310,8 @@ export class RemoteDesktopHostService {
   private readonly stoppedAgentKeys = new Set<string>()
   private readonly agentControls: SurfaceControls
   private readonly runStateListeners = new Set<(state: NativePluginRunState) => void>()
+  private readonly sessionCountListeners = new Set<(count: number) => void>()
+  private lastNotifiedViewerCount = 0
 
   private activeControllerId: string | null = null
   private pluginState: RemoteDesktopPluginState
@@ -418,6 +420,18 @@ export class RemoteDesktopHostService {
         this.hasProbedState = this.bridge.state.version !== null
         this.deps.disableRemoteDesktopSetting?.()
         this.broadcastStatus()
+      },
+      getActiveSession: () => {
+        const count = this.viewers.size
+        if (count === 0) return { count: 0, label: null }
+        const indicator = this.getIndicatorState()
+        return { count, label: indicator?.deviceName ?? null }
+      },
+      onActiveSessionsChanged: (listener) => {
+        this.sessionCountListeners.add(listener)
+        return () => {
+          this.sessionCountListeners.delete(listener)
+        }
       },
     }
   }
@@ -2917,6 +2931,17 @@ export class RemoteDesktopHostService {
   }
 
   private broadcastStatus(): void {
+    const viewerCount = this.viewers.size
+    if (viewerCount !== this.lastNotifiedViewerCount) {
+      this.lastNotifiedViewerCount = viewerCount
+      for (const listener of this.sessionCountListeners) {
+        try {
+          listener(viewerCount)
+        } catch {
+          // Ignore listener failures so status broadcast completes.
+        }
+      }
+    }
     const event: RemoteDesktopEvent = {
       type: 'remoteDesktop.status',
       status: this.getStatus(),

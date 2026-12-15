@@ -742,6 +742,26 @@
   background: var(--status-dot-waiting);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
+/* Marketplace sidebar update dot: single quiet 7px blue dot when routine updates are ready. */
+.ui-as .kettu-market-signal__dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  margin-left: 0;
+  border-radius: var(--status-dot-radius);
+  box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
+}
 /* 侧边栏「定时任务」和「Bot」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
 .kettu-nav-running {
   display: inline-flex;

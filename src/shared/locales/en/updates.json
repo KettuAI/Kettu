@@ -426,5 +426,22 @@
     "cardSingleLinkOnlyTitle": "Install manually on {{host}}",
     "cardSingleCommandsTitle": "Confirm commands on {{host}}",
     "cardSingleActionResolve": "Resolve"
+  },
+  "extensions": {
+    "groupTitle": "Marketplace extensions",
+    "viewInMarketplace": "View in Marketplace",
+    "allUpToDate": "All extensions up to date",
+    "managedInMarketplace": "Plugins, skills, servers, workflows, and themes are managed in Marketplace.",
+    "updatesOnly_one": "1 update available",
+    "updatesOnly_other": "{{count}} updates available",
+    "reviewOnly_one": "1 extension needs review",
+    "reviewOnly_other": "{{count}} extensions need review",
+    "reviewCount_one": "1 needs review",
+    "reviewCount_other": "{{count}} need review",
+    "updateCount_one": "1 update available",
+    "updateCount_other": "{{count}} updates available",
+    "reviewAndUpdates": "{{review}} · {{updates}}",
+    "deferredOnly_one": "1 update queued after disconnect",
+    "deferredOnly_other": "{{count}} updates queued after disconnect"
   }
 }

@@ -545,6 +545,10 @@ export interface IpcInvokeContract {
     result: NativePluginRecord[]
   }
   'native-plugins:update': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:defer-update': {
+    args: [id: NativePluginId, defer: boolean]
+    result: NativePluginRecord
+  }
   'native-plugins:rollback': { args: [id: NativePluginId]; result: NativePluginRecord }
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
@@ -1758,6 +1762,7 @@ export interface KettuApi {
     restart(id: NativePluginId): Promise<NativePluginRecord>
     checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
     update(id: NativePluginId): Promise<NativePluginRecord>
+    deferUpdate(id: NativePluginId, defer?: boolean): Promise<NativePluginRecord>
     rollback(id: NativePluginId): Promise<NativePluginRecord>
     onChanged(listener: (snapshot: NativePluginsSnapshot) => void): () => void
   }

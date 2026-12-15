@@ -911,6 +911,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       restart: () => unsupported('restart a native desktop plugin'),
       checkUpdates: async () => [],
       update: () => unsupported('update a native desktop plugin'),
+      deferUpdate: () => unsupported('defer a native desktop plugin update'),
       rollback: () => unsupported('roll back a native desktop plugin'),
       onChanged: never,
     },

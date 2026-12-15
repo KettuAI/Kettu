@@ -202,6 +202,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'usage.indicators',
   'updates.automatic',
   'updates.source',
+  'updates.autoUpdateSafeExtensions',
 ] as const
 
 export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]

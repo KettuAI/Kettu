@@ -633,6 +633,7 @@ const api: KettuApi = {
     restart: (id) => invoke('native-plugins:restart', id),
     checkUpdates: (id) => invoke('native-plugins:check-updates', id ?? null),
     update: (id) => invoke('native-plugins:update', id),
+    deferUpdate: (id, defer = true) => invoke('native-plugins:defer-update', id, defer),
     rollback: (id) => invoke('native-plugins:rollback', id),
     onChanged: onNativePluginsChanged,
   },

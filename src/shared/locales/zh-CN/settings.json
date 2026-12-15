@@ -2448,6 +2448,11 @@
       "githubDetail": "只从 GitHub 检查和下载，不连 Kettu 的下载服务。连不上 GitHub 时收不到更新。",
       "local": "本地模式下只从 GitHub 检查和下载更新，不连 Kettu 的服务。"
     },
+    "autoUpdateSafeExtensions": {
+      "name": "自动更新安全扩展",
+      "description": "在后台自动更新技能、主题与权限未变化的插件，并保留回退版本。桌面插件与新增权限的更新始终由你确认。",
+      "keywords": "市场 插件 技能 主题 扩展 自动更新 后台 marketplace plugins extensions"
+    },
     "github": {
       "name": "GitHub",
       "keywords": "源代码 仓库 许可证 反馈 问题 source code repository license issue bug"

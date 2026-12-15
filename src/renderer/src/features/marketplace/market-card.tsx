@@ -37,14 +37,19 @@ import {
 } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
 import { requestQuickAgents } from './quick-agents'
-import { asksFirst, itemKey, keptItemKey, oauthFlow } from './model'
+import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
 import { NativePluginIcon } from './native-plugin-icon'
 import { nativePluginItemKey } from './native-plugin-hooks'
+import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
 import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
+import { PluginUpdateDialog } from './plugin-install'
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ThemeDiscoverCard, type ThemeCardVariant } from './theme-cards'
 import { ItemTile } from './tiles'
-import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
+import { NativePluginSessionGuardDialog } from './update-dialogs'
+import { updateCommunitySkill, updateManagedSkill } from './actions'
+import { addCommunityWorkflow, useListingWorkflow, useWorkflowStanding } from './workflow-actions'
+import { WorkflowUpdateButton } from './workflows'
 import {
   communityWorkflowDescription,
   communityWorkflowName,
@@ -293,6 +298,12 @@ export function SkillDiscoverCard({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const kept = useKeptSkill(skill.id)
+  const keptRecord = scope.useSettingsStore((s) =>
+    s.settings.marketplace.skills.find((x) => x.id === skill.id),
+  )
+  const hasSkillUpdate = scope.useMarketplaceStore((s) =>
+    Boolean(s.skillUpdates[skill.id]?.hasUpdate),
+  )
   const busy = useBusy(busyKey('skill', skill.id))
   const sameName = scope.useSettingsStore((s) =>
     s.settings.marketplace.skills.some((x) => x.name === skill.name && x.id !== skill.id),
@@ -324,7 +335,19 @@ export function SkillDiscoverCard({
       onOpen={open}
       action={
         kept ? (
-          <CardInstalled />
+          hasSkillUpdate && keptRecord ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={busy}
+              aria-label={t('row.action', { action: t('workflow.update.button'), name: title })}
+              onClick={() => void updateManagedSkill(scope, keptRecord)}
+            >
+              {t('workflow.update.button')}
+            </Button>
+          ) : (
+            <CardInstalled />
+          )
         ) : (
           <Button
             size="sm"
@@ -359,6 +382,7 @@ function WorkflowDiscoverCard({
       ? formatPublisherLabel(entry.origin.handle, false)
       : t('workflow.by.you')
   const open = () => openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
+  const { update } = useWorkflowStanding(entry)
 
   return (
     <MarketCardFrame
@@ -378,7 +402,13 @@ function WorkflowDiscoverCard({
         i18n.language,
       )}
       onOpen={open}
-      action={<CardInstalled />}
+      action={
+        update ? (
+          <WorkflowUpdateButton entry={entry} name={name} tab={tab} size="sm" />
+        ) : (
+          <CardInstalled />
+        )
+      }
     />
   )
 }
@@ -484,8 +514,28 @@ function CommunitySkillAction({ item, name }: { item: CommunityItem; name: strin
   const scope = useHostScope()
   const id = kettuId(item.id)
   const kept = useKeptSkill(id)
+  const keptRecord = scope.useSettingsStore((s) =>
+    s.settings.marketplace.skills.find((x) => x.id === id),
+  )
+  const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
+  const nextVer = keptRecord ? updateFor(standing, keptRecord.version) : null
   const busy = useBusy(busyKey('skill', id))
-  if (kept) return <CardInstalled />
+  if (kept) {
+    if (nextVer && keptRecord) {
+      return (
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={busy}
+          aria-label={t('row.action', { action: t('workflow.update.button'), name })}
+          onClick={() => void updateCommunitySkill(scope, keptRecord)}
+        >
+          {t('workflow.update.button')}
+        </Button>
+      )
+    }
+    return <CardInstalled />
+  }
   return (
     <Button
       size="sm"
@@ -516,8 +566,16 @@ function CommunityWorkflowAction({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const added = useListingWorkflow(item.id)
+  const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const busy = useBusy(busyKey('community', item.id))
-  if (added) return <CardInstalled />
+  if (added) {
+    const installedVer = added.origin?.kind === 'community' ? added.origin.version : null
+    const nextVer = updateFor(standing, installedVer)
+    if (nextVer) {
+      return <WorkflowUpdateButton entry={added} name={name} tab={tab} size="sm" />
+    }
+    return <CardInstalled />
+  }
   return (
     <Button
       size="sm"
@@ -533,11 +591,53 @@ function CommunityWorkflowAction({
 
 function CommunityPluginAction({ item, name }: { item: CommunityItem; name: string }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
+  const [reviewOpen, setReviewOpen] = useState(false)
   const source = { kind: 'kettu', id: item.id } as const
   const reading = useSourceReading(source)
-  if (plugin) return <CardInstalled />
+  const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
+  if (plugin) {
+    if (plugin.held) {
+      return (
+        <>
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-label={t('row.action', { action: t('mcp.review'), name })}
+            onClick={() => setReviewOpen(true)}
+          >
+            {t('mcp.review')}
+          </Button>
+          {reviewOpen && (
+            <PluginUpdateDialog plugin={plugin} open={reviewOpen} onOpenChange={setReviewOpen} />
+          )}
+        </>
+      )
+    }
+    if (plugin.availableUpdate) {
+      return (
+        <>
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={updating}
+            aria-label={t('row.action', { action: t('workflow.update.button'), name })}
+            onClick={() =>
+              void applyAvailablePluginUpdate(scope, plugin, () => setReviewOpen(true))
+            }
+          >
+            {t('workflow.update.button')}
+          </Button>
+          {reviewOpen && (
+            <PluginUpdateDialog plugin={plugin} open={reviewOpen} onOpenChange={setReviewOpen} />
+          )}
+        </>
+      )
+    }
+    return <CardInstalled />
+  }
   return (
     <>
       <Button
@@ -566,10 +666,31 @@ function CommunityServerAction({
   onOpen: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
   const id = kettuId(item.id)
   const kept = useKept(id)
+  const keptServer = scope.useSettingsStore((s) =>
+    s.settings.marketplace.mcp.find((x) => x.id === id),
+  )
+  const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
+  const nextVer = keptServer ? updateFor(standing, keptServer.version) : null
   const busy = useBusy(busyKey('mcp', id))
-  if (kept) return <CardInstalled />
+  if (kept) {
+    if (nextVer) {
+      return (
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={busy}
+          aria-label={t('row.action', { action: t('workflow.update.button'), name })}
+          onClick={onOpen}
+        >
+          {t('workflow.update.button')}
+        </Button>
+      )
+    }
+    return <CardInstalled />
+  }
   return (
     <Button
       size="sm"
@@ -595,11 +716,13 @@ function NativePluginDiscoverCard({
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
   const [busy, setBusy] = useState(false)
+  const [guardOpen, setGuardOpen] = useState(false)
   const text = nativePluginLocaleText(plugin.manifest, locale)
   const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })
   const installed = plugin.installState === 'installed'
   const installing =
     busy || plugin.installState === 'downloading' || plugin.installState === 'verifying'
+  const hasUpdate = installed && Boolean(plugin.updateAvailable)
 
   const install = async () => {
     setBusy(true)
@@ -617,30 +740,90 @@ function NativePluginDiscoverCard({
     }
   }
 
+  const update = async () => {
+    if ((plugin.activeSessionCount ?? 0) > 0) {
+      setGuardOpen(true)
+      return
+    }
+    setBusy(true)
+    try {
+      const next = await window.kettu.nativePlugins.update(plugin.id)
+      toast(
+        t('nativePlugins.toast.updated', {
+          name: text.title,
+          version: next.installedVersion ?? next.manifest.version,
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
-    <MarketCardFrame
-      tile={<NativePluginIcon id={plugin.id} size="row" />}
-      name={text.title}
-      verified={plugin.manifest.official}
-      publisher={plugin.manifest.official ? 'Kettu' : plugin.manifest.publisher}
-      kindLabel={hideKind ? null : t('kind.plugin')}
-      description={text.summary ?? text.description ?? null}
-      onOpen={open}
-      action={
-        installed ? (
-          <CardInstalled />
-        ) : (
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={installing}
-            aria-label={t('row.action', { action: t('row.install'), name: text.title })}
-            onClick={() => void install()}
-          >
-            {t('row.install')}
-          </Button>
-        )
-      }
-    />
+    <>
+      <MarketCardFrame
+        tile={<NativePluginIcon id={plugin.id} size="row" />}
+        name={text.title}
+        verified={plugin.manifest.official}
+        publisher={plugin.manifest.official ? 'Kettu' : plugin.manifest.publisher}
+        kindLabel={hideKind ? null : t('kind.plugin')}
+        description={text.summary ?? text.description ?? null}
+        onOpen={open}
+        action={
+          installed ? (
+            hasUpdate ? (
+              plugin.updateDeferred ? (
+                <span className="mx-deferred-pill">{t('updates.afterDisconnectShort')}</span>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={installing}
+                  title={
+                    plugin.installedVersion && plugin.latestVersion
+                      ? `v${plugin.installedVersion} → v${plugin.latestVersion}`
+                      : undefined
+                  }
+                  aria-label={t('row.action', {
+                    action: t('workflow.update.button'),
+                    name: text.title,
+                  })}
+                  onClick={() => void update()}
+                >
+                  {(plugin.activeSessionCount ?? 0) > 0
+                    ? t('updates.updateEllipsis')
+                    : t('workflow.update.button')}
+                </Button>
+              )
+            ) : (
+              <CardInstalled />
+            )
+          ) : (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={installing}
+              aria-label={t('row.action', { action: t('row.install'), name: text.title })}
+              onClick={() => void install()}
+            >
+              {t('row.install')}
+            </Button>
+          )
+        }
+      />
+      {guardOpen && (
+        <NativePluginSessionGuardDialog
+          plugin={plugin}
+          open={guardOpen}
+          onOpenChange={setGuardOpen}
+        />
+      )}
+    </>
   )
 }

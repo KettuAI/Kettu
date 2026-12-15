@@ -1,0 +1,360 @@
+import { describe, expect, it } from 'vitest'
+import {
+  classifyWorkflowUpdateRisk,
+  communityUpdateVersion,
+  deriveMarketplaceUpdateSummary,
+  deriveSidebarMarketplaceSignal,
+} from './marketplace-updates'
+import type { NativePluginRecord } from './native-plugins'
+import type { InstalledKettuPlugin } from './plugins'
+import type { WireWorkflowEntry, Workflow } from './workflow'
+import { diffWorkflows } from './workflow-diff'
+
+function makeWorkflow(overrides: Partial<Workflow> = {}): Workflow {
+  return {
+    format: 1,
+    name: 'Review PR',
+    description: 'Reviews pull requests',
+    locales: {},
+    sendBackLimit: 2,
+    steps: [
+      {
+        id: 'review',
+        name: 'Review',
+        by: 'agent',
+        prompt: 'Inspect the diff and leave comments.',
+        handIn: 'document',
+        youReview: true,
+        hint: null,
+        outcomes: [{ name: 'done', to: [], end: 'done', limit: null }],
+        tools: { mcp: ['github'], skills: ['code-review'] },
+        reviewOf: [],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function makeNativePlugin(overrides: Partial<NativePluginRecord> = {}): NativePluginRecord {
+  return {
+    id: 'sh.kettu.remote-desktop',
+    manifest: {
+      id: 'sh.kettu.remote-desktop',
+      name: 'Remote Desktop',
+      version: '1.5.0',
+      publisher: '@kettu-labs',
+      official: true,
+      runtimeTier: 3,
+      category: 'desktop',
+      platforms: ['darwin'],
+      arches: ['arm64'],
+      binaryName: 'kettu-remote-desktop',
+      sizeBytes: 2_000_000,
+      sha256: 'a'.repeat(64),
+      urls: { mirror: 'https://example.com/a', github: 'https://example.com/b' },
+      minProtocolVersion: 1,
+      maxProtocolVersion: 1,
+    },
+    compatible: true,
+    platformLabel: 'macOS',
+    installState: 'installed',
+    installProgress: null,
+    installError: null,
+    installedVersion: '1.4.0',
+    previousVersion: null,
+    latestVersion: '1.5.0',
+    updateAvailable: true,
+    updateNotes: null,
+    checkingUpdate: false,
+    updateDeferred: false,
+    activeSessionCount: 0,
+    activeSessionLabel: null,
+    lastCheckedAt: null,
+    installedPath: '/tmp/kettu-remote-desktop',
+    diskBytes: 2_000_000,
+    enabled: true,
+    runState: { state: 'running' },
+    runDetail: null,
+    permissions: {
+      transport: 'stdio-json',
+      tccPermissions: [],
+      notarized: true,
+      sha256Verified: true,
+      signingIdentity: null,
+      summary: 'Local helper',
+    },
+    where: [],
+    settings: [],
+    ...overrides,
+  }
+}
+
+function makePlugin(overrides: Partial<InstalledKettuPlugin> = {}): InstalledKettuPlugin {
+  return {
+    id: 'p1234567890ab',
+    source: { kind: 'kettu', id: 'listing-plugin' },
+    development: false,
+    enabled: true,
+    installedAt: 1,
+    updatedAt: 1,
+    revision: '1.0.0',
+    origin: '@kettu-labs/linear',
+    contents: {
+      name: 'linear',
+      title: 'Linear',
+      description: 'Linear plugin',
+      version: '1.0.0',
+      author: 'Kettu',
+      homepage: null,
+      repository: null,
+      license: null,
+      titles: {},
+      descriptions: {},
+      kettu: null,
+      icon: null,
+      skills: [],
+      servers: [],
+      commands: [],
+      roles: [],
+      workflows: [],
+      themes: [],
+      templates: [],
+      script: null,
+      permissions: [],
+      events: [],
+      settings: [],
+      tools: [],
+      views: [],
+      mentions: [],
+      links: [],
+      hooks: false,
+      warnings: [],
+    },
+    kept: { skills: [], servers: [], workflows: [] },
+    previous: null,
+    held: null,
+    availableUpdate: null,
+    updateError: null,
+    ...overrides,
+  }
+}
+
+function makeWorkflowEntry(overrides: Partial<WireWorkflowEntry> = {}): WireWorkflowEntry {
+  const wf = makeWorkflow()
+  return {
+    id: 'review-pr',
+    name: wf.name,
+    source: 'user',
+    approval: 'approved',
+    hash: 'h1',
+    workflow: wf,
+    file: '/tmp/review-pr.yaml',
+    addedAt: 1,
+    approvedAt: 1,
+    changedAt: null,
+    problems: [],
+    pins: {},
+    enabled: true,
+    origin: {
+      kind: 'community',
+      listingId: 'wf-listing-1',
+      handle: 'kettu-labs',
+      slug: 'review-pr',
+      version: '1.2.0',
+      official: true,
+    },
+    ...overrides,
+  }
+}
+
+describe('communityUpdateVersion', () => {
+  it('returns newer version, moves withdrawn installs to current, and ignores taken-down listings', () => {
+    expect(
+      communityUpdateVersion(
+        { state: 'listed', current: '1.3.0', versions: ['1.2.0', '1.3.0'] },
+        '1.2.0',
+      ),
+    ).toBe('1.3.0')
+    expect(
+      communityUpdateVersion({ state: 'listed', current: '1.2.0', versions: ['1.2.0'] }, '1.2.0'),
+    ).toBeNull()
+    expect(
+      communityUpdateVersion({ state: 'listed', current: '1.1.0', versions: ['1.1.0'] }, '1.2.0'),
+    ).toBe('1.1.0')
+    expect(communityUpdateVersion({ state: 'taken-down' }, '1.2.0')).toBeNull()
+  })
+})
+
+describe('classifyWorkflowUpdateRisk', () => {
+  it('treats prompt and description changes without privilege changes as low risk', () => {
+    const prev = makeWorkflow()
+    const next = makeWorkflow({
+      description: 'Updated description',
+      steps: [{ ...prev.steps[0]!, prompt: 'Inspect diff with tighter checklist.' }],
+    })
+    expect(classifyWorkflowUpdateRisk(diffWorkflows(prev, next))).toBe('low')
+  })
+
+  it('requires review when MCP tools, skills, review gates, remote hosts, or baseline change', () => {
+    const prev = makeWorkflow()
+
+    const withNewMcp = makeWorkflow({
+      steps: [{ ...prev.steps[0]!, tools: { mcp: ['github', 'linear'], skills: ['code-review'] } }],
+    })
+    expect(classifyWorkflowUpdateRisk(diffWorkflows(prev, withNewMcp))).toBe('review')
+
+    const withNewSkill = makeWorkflow({
+      steps: [{ ...prev.steps[0]!, tools: { mcp: ['github'], skills: ['code-review', 'deploy'] } }],
+    })
+    expect(classifyWorkflowUpdateRisk(diffWorkflows(prev, withNewSkill))).toBe('review')
+
+    const gateRemoved = makeWorkflow({
+      steps: [{ ...prev.steps[0]!, youReview: false }],
+    })
+    expect(classifyWorkflowUpdateRisk(diffWorkflows(prev, gateRemoved))).toBe('review')
+
+    const hostChanged = makeWorkflow({
+      steps: [{ ...prev.steps[0]!, host: 'build-server' }],
+    })
+    expect(classifyWorkflowUpdateRisk(diffWorkflows(prev, hostChanged))).toBe('review')
+
+    expect(classifyWorkflowUpdateRisk(diffWorkflows(null, prev))).toBe('review')
+  })
+})
+
+describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () => {
+  it('returns blank signal when everything is up to date', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      includeLocalNative: true,
+      nativePlugins: [makeNativePlugin({ updateAvailable: false })],
+      plugins: [makePlugin()],
+      workflows: [makeWorkflowEntry()],
+    })
+    expect(summary.attentionCount).toBe(0)
+    expect(summary.updateCount).toBe(0)
+    expect(deriveSidebarMarketplaceSignal(summary)).toBeNull()
+  })
+
+  it('emits quiet blue updates signal across all 6 kinds and excludes deferred native updates', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      includeLocalNative: true,
+      includeLocalThemes: true,
+      nativePlugins: [
+        makeNativePlugin({
+          id: 'sh.kettu.remote-desktop',
+          updateAvailable: true,
+          updateDeferred: true,
+        }),
+        makeNativePlugin({
+          id: 'sh.kettu.dynamic-island',
+          manifest: {
+            ...makeNativePlugin().manifest,
+            id: 'sh.kettu.dynamic-island',
+            name: 'Dynamic Island',
+          },
+          updateAvailable: true,
+          updateDeferred: false,
+        }),
+      ],
+      plugins: [
+        makePlugin({
+          availableUpdate: { version: '1.1.0', revision: '1.1.0', foundAt: 10 },
+        }),
+      ],
+      keptSkills: [
+        {
+          id: 'skill-pdf',
+          name: 'pdf-slides',
+          description: 'PDF skill',
+          source: 'catalog',
+          origin: 'official',
+          version: '1.0.0',
+          agents: 'all',
+          on: true,
+        },
+      ],
+      skillUpdates: {
+        'skill-pdf': { id: 'skill-pdf', current: '1.0.0', latest: '1.1.0', hasUpdate: true },
+      },
+      servers: [
+        {
+          id: 'kettu:abcdef2345',
+          name: 'linear',
+          title: 'Linear MCP',
+          source: 'kettu',
+          version: '1.0.0',
+          spec: {
+            type: 'http',
+            url: 'https://example.com',
+            transport: 'streamable-http',
+            headers: [],
+          },
+          agents: 'all',
+          on: true,
+        },
+      ],
+      workflows: [makeWorkflowEntry()],
+      installedThemes: [
+        {
+          id: 'theme-1',
+          name: 'Nord',
+          marketplace: { listingId: 'theme-listing-1', version: '1.0.0' },
+        },
+      ],
+      standings: {
+        abcdef2345: { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+        'wf-listing-1': { state: 'listed', current: '1.3.0', versions: ['1.2.0', '1.3.0'] },
+        'theme-listing-1': { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+      },
+    })
+
+    expect(summary.attentionCount).toBe(0)
+    expect(summary.deferredUpdateCount).toBe(1)
+    expect(summary.updateCount).toBe(6)
+    expect(summary.byKind).toEqual({
+      plugins: { attention: 0, updates: 2 },
+      skills: { attention: 0, updates: 1 },
+      mcp: { attention: 0, updates: 1 },
+      workflows: { attention: 0, updates: 1 },
+      themes: { attention: 0, updates: 1 },
+    })
+    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'updates', count: 6 })
+  })
+
+  it('prioritizes fox-orange attention count over routine updates when blocking items exist', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      includeLocalNative: true,
+      nativePlugins: [
+        makeNativePlugin({
+          updateAvailable: true,
+          runState: { state: 'failed', reason: 'crashed', detail: 'Exited' },
+        }),
+      ],
+      plugins: [
+        makePlugin({
+          held: {
+            version: '2.0.0',
+            revision: '2.0.0',
+            script: true,
+            permissions: ['tools'],
+            foundAt: 2,
+          },
+        }),
+      ],
+      workflows: [
+        makeWorkflowEntry({ id: 'wf-high', approval: 'approved' }),
+        makeWorkflowEntry({ id: 'wf-changed', approval: 'changed' }),
+      ],
+      workflowUpdateRisks: { 'wf-high': 'review' },
+      standings: {
+        'wf-listing-1': { state: 'listed', current: '2.0.0', versions: ['1.2.0', '2.0.0'] },
+      },
+    })
+
+    expect(summary.attentionCount).toBe(4)
+    expect(summary.updateCount).toBe(1)
+    expect(summary.byKind.plugins).toEqual({ attention: 2, updates: 1 })
+    expect(summary.byKind.workflows).toEqual({ attention: 2, updates: 0 })
+    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 4 })
+  })
+})

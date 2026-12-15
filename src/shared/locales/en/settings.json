@@ -2465,6 +2465,11 @@
       "githubDetail": "Checks and downloads from GitHub only, without Kettu’s download service. Updates stop if GitHub can’t be reached.",
       "local": "In Local mode, updates come only from GitHub and Kettu’s services are never contacted."
     },
+    "autoUpdateSafeExtensions": {
+      "name": "Auto-update safe extensions",
+      "description": "Automatically update skills, themes, and unchanged-permission plugins in the background. Desktop plugins and permission expansions always wait for you.",
+      "keywords": "marketplace plugins skills themes extensions auto update background"
+    },
     "github": {
       "name": "GitHub",
       "keywords": "source code repository license issue bug report"

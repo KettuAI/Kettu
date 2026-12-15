@@ -71,6 +71,7 @@ import {
   AboutHero,
   AboutUpdatesSummaryRow,
   AutomaticUpdates,
+  AutoUpdateSafeExtensions,
   ContactEmailText,
   CopyContactEmail,
   DownloadSource,
@@ -1648,6 +1649,12 @@ export function useUpdatesSection(): SectionDef {
                 render: () => <DownloadSource />,
               },
             ] satisfies RowDef[])),
+        {
+          id: 'auto-update-safe-extensions',
+          setting: 'about.auto-update-safe-extensions',
+          group: preferences,
+          render: () => <AutoUpdateSafeExtensions />,
+        },
       ],
     }
   }, [attentionCount, availableCount, updatable, statusKind, cloudOffHere, githubOnly, onHost, t])

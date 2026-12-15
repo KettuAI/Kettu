@@ -40,6 +40,7 @@ import {
   LoadingDots,
   SetButton,
   SettingSelect,
+  SettingSwitch,
   Skel,
 } from './controls'
 import { FlashMark, PageHeader, RowText } from './rows'
@@ -484,6 +485,27 @@ export function DownloadSource() {
         disabled={cloudOff}
         onChange={(v) => apply({ updates: { source: v } })}
         className="k-select--wide"
+      />
+    </>
+  )
+}
+
+/**
+ * Governs background auto-updates for low-risk Marketplace extensions (content plugins,
+ * unchanged-permission sandbox plugins, skills, and themes) with rollback preserved.
+ * Desktop native plugins and permission expansions always wait for explicit confirmation.
+ */
+export function AutoUpdateSafeExtensions() {
+  const { t } = useTranslation('settings')
+  const checked = useSettingsStore((s) => s.settings.updates.autoUpdateSafeExtensions !== false)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={t('about.autoUpdateSafeExtensions.name')}
+        checked={checked}
+        onChange={(next) => apply({ updates: { autoUpdateSafeExtensions: next } })}
       />
     </>
   )
