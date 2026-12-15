@@ -178,24 +178,49 @@ export async function findClaudeTranscript(
   return found.find((file) => file !== null) ?? null
 }
 
+/** Bounded LRU cache of resolved Claude Code transcript file paths, verified on hit. */
+export interface ClaudeTranscriptPathCache {
+  resolve(
+    root: () => Promise<string>,
+    projectPath: string,
+    acpSessionId: string,
+    configDir: string | null,
+  ): Promise<string | null>
+}
+
+export function createClaudeTranscriptPathCache(): ClaudeTranscriptPathCache {
+  const found = new Map<string, string>()
+  return {
+    async resolve(root, projectPath, acpSessionId, configDir) {
+      const key = configDir ? `${configDir}\0${acpSessionId}` : acpSessionId
+      let file = found.get(key)
+      if (!file || !(await isFile(file))) {
+        if (file) found.delete(key)
+        file = (await findClaudeTranscript(await root(), projectPath, acpSessionId)) ?? undefined
+        if (!file) return null
+        found.delete(key)
+        found.set(key, file)
+        if (found.size > REMEMBERED) found.delete(found.keys().next().value!)
+      }
+      return file
+    },
+  }
+}
+
 export function claudeCacheTtl(deps: {
   platform: Platform
   home: string
   env(): Promise<Record<string, string | undefined>>
+  transcriptCache?: ClaudeTranscriptPathCache
   log(level: 'info' | 'warn' | 'error', message: string): void
 }): CacheTtlReader {
-  const found = new Map<string, string>()
+  const cache = deps.transcriptCache ?? createClaudeTranscriptPathCache()
+  const root = async (configDir: string | null): Promise<string> =>
+    projectsFolder(await deps.env(), deps.home, deps.platform, configDir)
   return async (agentId, projectPath, acpSessionId, configDir) => {
     if (harnessOf(agentId) !== 'claude-code') return null
-    let file = found.get(acpSessionId)
-    if (!file || !(await isFile(file))) {
-      const root = projectsFolder(await deps.env(), deps.home, deps.platform, configDir)
-      file = (await findClaudeTranscript(root, projectPath, acpSessionId)) ?? undefined
-      if (!file) return null
-      found.delete(acpSessionId)
-      found.set(acpSessionId, file)
-      if (found.size > REMEMBERED) found.delete(found.keys().next().value!)
-    }
+    const file = await cache.resolve(() => root(configDir), projectPath, acpSessionId, configDir)
+    if (!file) return null
     try {
       return await readCacheTtl(file)
     } catch (error) {

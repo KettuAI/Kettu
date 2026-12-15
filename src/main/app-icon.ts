@@ -278,6 +278,9 @@ interface LoadedAppIcon {
 export class AppIconController {
   private selected: AppIcon = DEFAULT_SETTINGS.appearance.appIcon
   private themeIconPath: string | null = null
+  private themeIconCache: { path: string; image: NativeImage } | null = null
+  private appliedState: { icon: AppIcon; themeIconPath: string | null } | null = null
+  private lastSyncedShortcut: { icon: AppIcon; icoPath: string | null } | null = null
   private dockCustomized = false
   private pinnedAppId: string | null = null
   private readonly cache = new Map<string, NativeImage>()
@@ -293,6 +296,7 @@ export class AppIconController {
   setThemeIcon(filePath: string | null): void {
     if (filePath === this.themeIconPath) return
     this.themeIconPath = filePath
+    this.themeIconCache = null
     this.apply(this.selected)
   }
 
@@ -318,9 +322,25 @@ export class AppIconController {
   }
 
   /** Updates the Dock icon on macOS, or every open app window's icon on Windows and Linux. */
-  apply(raw: AppIcon | string): void {
+  apply(raw: AppIcon | string, options?: { deferShortcutSync?: boolean }): void {
     const icon = normalizeAppIcon(raw) ?? DEFAULT_SETTINGS.appearance.appIcon
     this.selected = icon
+    const deferShortcutSync = options?.deferShortcutSync === true
+    const shortcutSyncPending =
+      !deferShortcutSync &&
+      this.deps.platform === 'win32' &&
+      this.deps.isPackaged &&
+      Boolean(this.deps.syncWindowsShortcuts) &&
+      this.lastSyncedShortcut === null
+    if (
+      this.appliedState !== null &&
+      this.appliedState.icon === icon &&
+      this.appliedState.themeIconPath === this.themeIconPath &&
+      !shortcutSyncPending
+    ) {
+      return
+    }
+    this.appliedState = { icon, themeIconPath: this.themeIconPath }
     const themeImage = this.loadThemeIcon()
 
     if (this.deps.platform === 'darwin') {
@@ -350,9 +370,13 @@ export class AppIconController {
     const icoPath =
       this.deps.platform === 'win32' ? this.resolveWindowsIcoPath(effectiveIcon) : null
 
-    if (this.deps.platform === 'win32' && this.deps.isPackaged && this.deps.syncWindowsShortcuts) {
-      const result = this.deps.syncWindowsShortcuts(effectiveIcon, icoPath)
-      this.pinnedAppId = result.pinnedAppId
+    if (
+      !deferShortcutSync &&
+      this.deps.platform === 'win32' &&
+      this.deps.isPackaged &&
+      this.deps.syncWindowsShortcuts
+    ) {
+      this.syncWindowsShortcutsIfNeeded(effectiveIcon, icoPath)
     }
 
     for (const window of this.deps.getWindows()) {
@@ -372,6 +396,46 @@ export class AppIconController {
         if (updated) this.deps.onWindowTaskbarChanged?.(window)
       }
     }
+  }
+
+  /** Runs deferred Windows shortcut sync after first paint, refreshing AppDetails if pinned id changed. */
+  syncShortcuts(): void {
+    if (
+      this.deps.platform !== 'win32' ||
+      !this.deps.isPackaged ||
+      !this.deps.syncWindowsShortcuts
+    ) {
+      return
+    }
+    const loaded = this.loadThemeIcon()
+      ? { icon: this.selected }
+      : this.loadWithFallback(this.selected)
+    const effectiveIcon = loaded?.icon ?? this.selected
+    const icoPath = this.resolveWindowsIcoPath(effectiveIcon)
+    const prevPinnedAppId = this.pinnedAppId
+    if (!this.syncWindowsShortcutsIfNeeded(effectiveIcon, icoPath)) return
+    if (this.pinnedAppId === prevPinnedAppId) return
+    for (const window of this.deps.getWindows()) {
+      if (window.isDestroyed()) continue
+      if (this.applyWindowsAppDetails(window, effectiveIcon, icoPath)) {
+        this.deps.onWindowTaskbarChanged?.(window)
+      }
+    }
+  }
+
+  private syncWindowsShortcutsIfNeeded(effectiveIcon: AppIcon, icoPath: string | null): boolean {
+    if (!this.deps.syncWindowsShortcuts) return false
+    if (
+      this.lastSyncedShortcut !== null &&
+      this.lastSyncedShortcut.icon === effectiveIcon &&
+      this.lastSyncedShortcut.icoPath === icoPath
+    ) {
+      return false
+    }
+    const result = this.deps.syncWindowsShortcuts(effectiveIcon, icoPath)
+    this.lastSyncedShortcut = { icon: effectiveIcon, icoPath }
+    this.pinnedAppId = result.pinnedAppId
+    return true
   }
 
   private applyWindowsAppDetails(
@@ -449,8 +513,14 @@ export class AppIconController {
 
   private loadThemeIcon(): NativeImage | null {
     if (!this.themeIconPath) return null
+    if (this.themeIconCache && this.themeIconCache.path === this.themeIconPath) {
+      return this.themeIconCache.image
+    }
     const image = this.deps.loadImage(this.themeIconPath)
-    if (!image.isEmpty()) return image
+    if (!image.isEmpty()) {
+      this.themeIconCache = { path: this.themeIconPath, image }
+      return image
+    }
     this.deps.warn(`Theme app icon image is unreadable or unsupported: ${this.themeIconPath}`)
     return null
   }
@@ -536,8 +606,12 @@ export function initAppIcon<T extends WindowIconTarget>(
   return controller
 }
 
-export function applyAppIcon(icon: AppIcon): void {
-  controller?.apply(icon)
+export function applyAppIcon(icon: AppIcon, options?: { deferShortcutSync?: boolean }): void {
+  controller?.apply(icon, options)
+}
+
+export function syncAppIconShortcuts(): void {
+  controller?.syncShortcuts()
 }
 
 export function applyThemeAppIcon(filePath: string | null): void {

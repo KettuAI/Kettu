@@ -1886,8 +1886,8 @@ interface Live {
   background: boolean
   /** The agent sent its full list of background work, background subagents among it. */
   backgroundListed: boolean
-  /** What runs on after its turn as its last summary said, in JSON. */
-  stillShown: string
+  /** What runs on after its turn as its last summary said. */
+  stillShown: StillRunning | null
   /** 计划进度缓存是否已失效，仅在计划条目变更、重放或截断时置脏。 */
   planProgressDirty: boolean
   /** 缓存的最近一次计划进度，避免每次组装 summary 倒扫整条会话线程。 */
@@ -3126,7 +3126,7 @@ export class SessionManager {
     string,
     { naming: BranchNaming; values: { type?: string; issue?: string } }
   >()
-  private readonly lastSummaries = new Map<string, string>()
+  private readonly lastSummaries = new Map<string, SessionSummary>()
   /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
@@ -3209,8 +3209,15 @@ export class SessionManager {
   private readonly configQueues = new Map<string, Promise<void>>()
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
   private previousRunning: RunningSessionsFile | null = null
-  /** Last serialized running-session snapshot key to avoid redundant disk writes. */
-  private lastRunningSnapshotKey: string | null = null
+  /** Last running-session snapshot state to avoid redundant disk writes without JSON stringify. */
+  private lastRunningSnapshot: {
+    gracefulShutdown: boolean
+    entries: readonly {
+      sessionId: string
+      waitingForUser: boolean
+      waitingBackground: boolean
+    }[]
+  } | null = null
   /** Heartbeat timer refreshing `running-sessions.json` while any user turn is active. */
   private runningHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
@@ -3250,6 +3257,14 @@ export class SessionManager {
   private badgeCount = 0
   private waitingIds = '{}'
   private busyCounts: BusyCounts = { running: 0, waiting: 0 }
+  /** Non-archived persisted records with waitingDecisions, avoiding full `records` scans. */
+  private readonly waitingDecisionRecords = new Set<string>()
+  /** Incremental live running session ids counted in `busyCounts.running`. */
+  private readonly runningSessionIds = new Set<string>()
+  /** Incremental live + cold-decision waiting session ids counted in `busyCounts.waiting`. */
+  private readonly waitingSessionIds = new Set<string>()
+  /** Live sessions with time-bounded `bot-target:` origin waits that may expire with `now()`. */
+  private readonly botTargetWaitIds = new Set<string>()
   /** Set once the host shuts down: the last checkpoints are written and no more follow. */
   private stopped = false
   /** The sessions in the index at launch: the only ones `removeEmpty` may remove. */
@@ -3529,8 +3544,62 @@ export class SessionManager {
     return record?.projectOwner ?? record?.projectPath ?? null
   }
 
+  /** Keeps the cold waiting-decisions index synced for a record. */
+  private syncRecordWaitingDecision(record: SessionRecord): void {
+    if (
+      this.records.has(record.id) &&
+      record.archivedAt === undefined &&
+      (record.waitingDecisions?.length ?? 0) > 0
+    ) {
+      this.waitingDecisionRecords.add(record.id)
+    } else {
+      this.waitingDecisionRecords.delete(record.id)
+    }
+  }
+
+  /** Incrementally updates `runningSessionIds` / `waitingSessionIds` for a single session. */
+  private syncSessionBusy(sessionId: string, now?: number): void {
+    const live = this.live.get(sessionId)
+    if (live) {
+      const { status, waitingBackground } = live.thread.session
+      const isRunning =
+        status === 'awaiting_permission' || (status === 'running' && !waitingBackground)
+      if (isRunning) this.runningSessionIds.add(sessionId)
+      else this.runningSessionIds.delete(sessionId)
+      let hasBotTargetOrigin = false
+      if (live.origins.size > 0) {
+        for (const requestId of live.origins.keys()) {
+          if (requestId.startsWith('bot-target:')) {
+            hasBotTargetOrigin = true
+            break
+          }
+        }
+      }
+      if (hasBotTargetOrigin) this.botTargetWaitIds.add(sessionId)
+      else this.botTargetWaitIds.delete(sessionId)
+      const ts = hasBotTargetOrigin ? (now ?? this.now()) : 0
+      const liveWaiting =
+        live.record.origin === 'bot_work'
+          ? this.directWaitingCountOf(live, ts)
+          : this.waitingCountOf(live, ts)
+      if (liveWaiting > 0) this.waitingSessionIds.add(sessionId)
+      else this.waitingSessionIds.delete(sessionId)
+      return
+    }
+    this.runningSessionIds.delete(sessionId)
+    this.botTargetWaitIds.delete(sessionId)
+    const record = this.records.get(sessionId)
+    if (record && record.archivedAt === undefined && (record.waitingDecisions?.length ?? 0) > 0) {
+      this.waitingSessionIds.add(sessionId)
+    } else {
+      this.waitingSessionIds.delete(sessionId)
+    }
+  }
+
   /** 同步维护某条会话记录在 parentId/startedBy 反向索引中的边。 */
   private indexRecordLinks(record: SessionRecord): void {
+    this.syncRecordWaitingDecision(record)
+    this.syncSessionBusy(record.id)
     const nextParent = record.parentId ?? null
     const nextStarter = record.startedBy ?? null
     const prev = this.indexedLinks.get(record.id)
@@ -3581,6 +3650,10 @@ export class SessionManager {
       this.indexRecordLinks(remaining)
       return
     }
+    this.waitingDecisionRecords.delete(sessionId)
+    this.runningSessionIds.delete(sessionId)
+    this.waitingSessionIds.delete(sessionId)
+    this.botTargetWaitIds.delete(sessionId)
     const prev = this.indexedLinks.get(sessionId)
     if (!prev) return
     this.indexedLinks.delete(sessionId)
@@ -4966,12 +5039,12 @@ export class SessionManager {
     if (this.records.has(sessionId)) this.dirtySerializedIds.add(sessionId)
     const summary = this.summary(sessionId)
     const live = this.live.get(sessionId)
-    if (live) live.stillShown = JSON.stringify(summary.stillRunning ?? null)
-    const json = JSON.stringify(summary)
-    if (this.lastSummaries.get(sessionId) !== json) {
+    if (live) live.stillShown = summary.stillRunning ?? null
+    const prev = this.lastSummaries.get(sessionId)
+    if (!prev || !sameSummaryValue(prev, summary)) {
       if (live) this.flushPatches(live)
-      this.lastSummaries.set(sessionId, json)
-      this.updateBusy()
+      this.lastSummaries.set(sessionId, snapshotSummaryForDiff(summary))
+      this.updateBusy(sessionId)
       if (live?.prepared) {
         this.deps.events.summary(summary, [live.prepared.portId])
       } else {
@@ -5089,10 +5162,10 @@ export class SessionManager {
       if (ids.length > 0) waiting[live.id] = ids
       stampWaiting(live, ids, now)
     }
-    for (const record of this.records.values()) {
-      if (this.live.has(record.id) || record.archivedAt !== undefined) {
-        continue
-      }
+    for (const id of this.waitingDecisionRecords) {
+      if (this.live.has(id)) continue
+      const record = this.records.get(id)
+      if (!record || record.archivedAt !== undefined) continue
       const pending = record.waitingDecisions
       if (!pending || pending.length === 0) continue
       count += pending.length
@@ -5110,27 +5183,26 @@ export class SessionManager {
   }
 
   /** A session's status or pending requests show in its summary, so each change passes here. */
-  private updateBusy(): void {
-    let running = 0
-    let waiting = 0
+  private updateBusy(changedId?: string): void {
     const now = this.now()
-    for (const live of this.live.values()) {
-      const { status, waitingBackground } = live.thread.session
-      if (status === 'awaiting_permission' || (status === 'running' && !waitingBackground)) {
-        running++
+    if (changedId !== undefined) {
+      this.syncSessionBusy(changedId, now)
+      for (const id of this.botTargetWaitIds) {
+        if (id !== changedId) this.syncSessionBusy(id, now)
       }
-      const liveWaiting =
-        live.record.origin === 'bot_work'
-          ? this.directWaitingCountOf(live, now)
-          : this.waitingCountOf(live, now)
-      if (liveWaiting > 0) waiting++
-    }
-    for (const record of this.records.values()) {
-      if (this.live.has(record.id) || record.archivedAt !== undefined) {
-        continue
+    } else {
+      this.runningSessionIds.clear()
+      this.waitingSessionIds.clear()
+      this.botTargetWaitIds.clear()
+      for (const live of this.live.values()) {
+        this.syncSessionBusy(live.id, now)
       }
-      if ((record.waitingDecisions?.length ?? 0) > 0) waiting++
+      for (const id of this.waitingDecisionRecords) {
+        if (!this.live.has(id)) this.syncSessionBusy(id, now)
+      }
     }
+    const running = this.runningSessionIds.size
+    const waiting = this.waitingSessionIds.size
     if (running !== this.busyCounts.running || waiting !== this.busyCounts.waiting) {
       this.busyCounts = { running, waiting }
       this.deps.events.busy(this.busyCounts)
@@ -7682,6 +7754,8 @@ export class SessionManager {
     if (same) return
     if (waiting.length > 0) live.record.waitingDecisions = waiting
     else delete live.record.waitingDecisions
+    this.syncRecordWaitingDecision(live.record)
+    this.syncSessionBusy(live.id)
     if (this.records.has(live.id)) this.saveIndex(live.id)
   }
 
@@ -7719,6 +7793,8 @@ export class SessionManager {
       }
       if (live.record.waitingDecisions) {
         delete live.record.waitingDecisions
+        this.syncRecordWaitingDecision(live.record)
+        this.syncSessionBusy(live.id)
         changed = true
       }
       if (changed) {
@@ -7731,6 +7807,8 @@ export class SessionManager {
     if (!record?.waitingDecisions?.length) return
     const pendingIds = new Set(record.waitingDecisions)
     delete record.waitingDecisions
+    this.syncRecordWaitingDecision(record)
+    this.syncSessionBusy(record.id)
     if (this.deps.threads) {
       const stored = await this.readThread(record).catch(() => null)
       if (stored) {
@@ -10428,6 +10506,8 @@ export class SessionManager {
     if (record.origin !== 'bot_main') throw invalidParams(t('session.botWork.notBotWork'))
     if (record.archivedAt === undefined) return
     delete record.archivedAt
+    this.syncRecordWaitingDecision(record)
+    this.syncSessionBusy(record.id)
     this.saveRecord(record.id)
     this.emitRestoredDescendants(record.id)
   }
@@ -10597,6 +10677,8 @@ export class SessionManager {
     delete record.bot
     if (options.unarchive) {
       delete record.archivedAt
+      this.syncRecordWaitingDecision(record)
+      this.syncSessionBusy(record.id)
       this.takeBackSubSessions(record)
     }
     this.saveRecord(record.id)
@@ -14129,7 +14211,7 @@ export class SessionManager {
       unansweredCancel: null,
       background: false,
       backgroundListed: false,
-      stillShown: 'null',
+      stillShown: null,
       planProgressDirty: true,
       cachedPlanProgress: null,
       scheduled: 0,
@@ -15683,7 +15765,7 @@ export class SessionManager {
     this.live.delete(live.id)
     this.unindexRecordLinks(live.id)
     this.syncIdleRelease()
-    this.updateBusy()
+    this.updateBusy(live.id)
     this.deps.agents.sessionsChanged(live.record.agentId)
   }
 
@@ -22207,7 +22289,7 @@ export class SessionManager {
 
   /** Sends the session's summary again once its running background work changed. */
   private showStillRunning(live: Live): void {
-    if (JSON.stringify(this.stillRunning(live)) !== live.stillShown) this.touch(live.id)
+    if (!sameStillRunning(this.stillRunning(live), live.stillShown)) this.touch(live.id)
   }
 
   /** What the session runs beside a turn, as `holdReason` counts it; null when nothing. */
@@ -37145,6 +37227,8 @@ export class SessionManager {
     delete record.pinnedAt
     delete record.pinScope
     record.archivedAt = this.now()
+    this.syncRecordWaitingDecision(record)
+    this.syncSessionBusy(record.id)
     if (clearedPrefixIds.length > 0) this.saveIndex(clearedPrefixIds)
     // Broadcast updated `Project.lastActivityAt` before `session.summary` so lazy-archive clients
     // already hold the preserved activity timestamp before evicting the archived session.
@@ -40956,6 +41040,8 @@ export class SessionManager {
       }
     }
     delete record.archivedAt
+    this.syncRecordWaitingDecision(record)
+    this.syncSessionBusy(record.id)
     this.takeBackSubSessions(record)
     this.saveRecord(record.id)
     this.emitRestoredDescendants(record.id)
@@ -41674,6 +41760,8 @@ export class SessionManager {
       }
       if (existing.archivedAt !== undefined && existing.parentId === null) {
         delete existing.archivedAt
+        this.syncRecordWaitingDecision(existing)
+        this.syncSessionBusy(existing.id)
         this.takeBackSubSessions(existing)
         changed = true
       }
@@ -42071,22 +42159,33 @@ export class SessionManager {
       this.runningHeartbeatTimer.unref?.()
     }
 
-    const key = JSON.stringify({
-      gracefulShutdown,
-      sessions: sessions.map((item) => [
-        item.sessionId,
-        item.waitingForUser,
-        Boolean(item.waitingBackground),
-      ]),
-    })
+    const sameSnapshot =
+      this.lastRunningSnapshot !== null &&
+      this.lastRunningSnapshot.gracefulShutdown === gracefulShutdown &&
+      this.lastRunningSnapshot.entries.length === sessions.length &&
+      this.lastRunningSnapshot.entries.every((prev, i) => {
+        const cur = sessions[i]!
+        return (
+          prev.sessionId === cur.sessionId &&
+          prev.waitingForUser === cur.waitingForUser &&
+          prev.waitingBackground === Boolean(cur.waitingBackground)
+        )
+      })
     if (!options.force && !gracefulShutdown) {
-      if (key === this.lastRunningSnapshotKey) return
-      if (this.lastRunningSnapshotKey === null && sessions.length === 0) {
-        this.lastRunningSnapshotKey = key
+      if (sameSnapshot) return
+      if (this.lastRunningSnapshot === null && sessions.length === 0) {
+        this.lastRunningSnapshot = { gracefulShutdown, entries: [] }
         return
       }
     }
-    this.lastRunningSnapshotKey = key
+    this.lastRunningSnapshot = {
+      gracefulShutdown,
+      entries: sessions.map((item) => ({
+        sessionId: item.sessionId,
+        waitingForUser: item.waitingForUser,
+        waitingBackground: Boolean(item.waitingBackground),
+      })),
+    }
     store.save({
       version: 1,
       updatedAt: this.now(),
@@ -42170,8 +42269,7 @@ export class SessionManager {
     }
 
     if (this.deps.runningSessions) {
-      const emptyKey = JSON.stringify({ gracefulShutdown: false, sessions: [] })
-      this.lastRunningSnapshotKey = emptyKey
+      this.lastRunningSnapshot = { gracefulShutdown: false, entries: [] }
       if (
         previous &&
         (previous.sessions.length > 0 || previous.gracefulShutdown || previous.updatedAt > 0)
@@ -43802,4 +43900,76 @@ function isCredentialExpiredError(raw: unknown, mapped: HostError): boolean {
   return /\b401\b|token\s+expired|credentials?\s+(?:expired|invalid)|invalid\s+token|unauthorized/i.test(
     text,
   )
+}
+
+function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  return (
+    a.commands === b.commands &&
+    a.subagents === b.subagents &&
+    a.monitors === b.monitors &&
+    a.scheduled === b.scheduled &&
+    a.reportsBack === b.reportsBack &&
+    a.unnamed === b.unnamed
+  )
+}
+
+function sameSummaryValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!sameSummaryValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  let countA = 0
+  for (const key in recA) {
+    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
+    countA++
+    if (!sameSummaryValue(recA[key], recB[key])) return false
+  }
+  let countB = 0
+  for (const key in recB) {
+    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
+    countB++
+  }
+  return countA === countB
+}
+
+/** Decouples fields that may be mutated in place on a record or live session before caching. */
+function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
+  if (
+    !summary.lastTurn &&
+    !summary.bot &&
+    !summary.routine &&
+    !summary.task &&
+    !summary.cache &&
+    !summary.activity &&
+    !summary.prepared
+  ) {
+    return summary
+  }
+  return {
+    ...summary,
+    ...(summary.lastTurn
+      ? {
+          lastTurn: {
+            ...summary.lastTurn,
+            ...(summary.lastTurn.limit ? { limit: { ...summary.lastTurn.limit } } : {}),
+          },
+        }
+      : {}),
+    ...(summary.bot ? { bot: { ...summary.bot } } : {}),
+    ...(summary.routine ? { routine: { ...summary.routine } } : {}),
+    ...(summary.task ? { task: { ...summary.task } } : {}),
+    ...(summary.cache ? { cache: { ...summary.cache } } : {}),
+    ...(summary.activity ? { activity: { ...summary.activity } } : {}),
+    ...(summary.prepared ? { prepared: structuredClone(summary.prepared) } : {}),
+  }
 }

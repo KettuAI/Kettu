@@ -393,8 +393,13 @@ import {
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
 import { Projects } from './projects'
+import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside, type OutsideReader } from './outside-sessions'
-import { claudeCacheTtl, type CacheTtlReader } from './prompt-cache'
+import {
+  claudeCacheTtl,
+  createClaudeTranscriptPathCache,
+  type CacheTtlReader,
+} from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
 import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
@@ -712,6 +717,8 @@ export interface HostOptions {
   hasMainBrowser?: boolean
   /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
   isDesktopApp?: boolean
+  /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
+  liveActivityEnabled?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
 }
@@ -1305,6 +1312,7 @@ export class AgentHost {
   private sentFolders: string | null = null
   private activityTimer: NodeJS.Timeout | null = null
   private lastActivityJson = ''
+  private liveActivityEnabled: boolean
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
@@ -1312,6 +1320,7 @@ export class AgentHost {
   private constructor(private readonly options: HostOptions) {
     const { platform } = options
     this.settings = options.settings
+    this.liveActivityEnabled = options.liveActivityEnabled ?? true
     setLocale(options.settings.locale)
     this.diagnostics = new Diagnostics({ mirrorTraffic: options.mirrorTraffic ?? false })
     const log = this.diagnostics.log.bind(this.diagnostics)
@@ -2937,6 +2946,7 @@ export class AgentHost {
       onTerminalConfigChanged: (agentId, cleared) =>
         this.agents.terminalConfigChanged(agentId, cleared).catch(() => {}),
     })
+    const claudeTranscriptCache = createClaudeTranscriptPathCache()
     this.sessions = new SessionManager({
       platform,
       appVersion: options.appVersion,
@@ -3333,6 +3343,7 @@ export class AgentHost {
             await this.env.ready()
             return this.env.agentEnv('claude-code')
           },
+          transcriptCache: claudeTranscriptCache,
           log,
         }),
       modelRequests: byHarness(
@@ -3389,6 +3400,7 @@ export class AgentHost {
             return this.env.agentEnv(agentId)
           },
           ownPids: () => new Set(this.agents.processes().map((entry) => entry.pid)),
+          transcriptCache: claudeTranscriptCache,
           log,
         }),
       idleRelease: this.idleRelease,
@@ -8764,9 +8776,24 @@ export class AgentHost {
     this.providerKeyCalls.clear()
   }
 
+  /** Enables or disables periodic `host:live-activity` snapshot builds based on parent demand. */
+  setLiveActivityEnabled(enabled: boolean): void {
+    if (enabled === this.liveActivityEnabled) return
+    this.liveActivityEnabled = enabled
+    if (!enabled) {
+      if (this.activityTimer) {
+        clearTimeout(this.activityTimer)
+        this.activityTimer = null
+      }
+      this.lastActivityJson = ''
+      return
+    }
+    this.scheduleActivity()
+  }
+
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */
   private scheduleActivity(): void {
-    if (this.stopping || this.activityTimer) return
+    if (this.stopping || !this.liveActivityEnabled || this.activityTimer) return
     this.activityTimer = setTimeout(() => {
       this.activityTimer = null
       this.reportActivity()
@@ -8775,7 +8802,7 @@ export class AgentHost {
   }
 
   private reportActivity(): void {
-    if (this.stopping) return
+    if (this.stopping || !this.liveActivityEnabled) return
     const now = Date.now()
     // 保持 `sessions.activitySummaries()` 对 `origin === 'task'` 的过滤边界不变，
     // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
@@ -8840,6 +8867,7 @@ export class AgentHost {
         this.autofix.dispose(),
         this.computer?.shutdown(),
         this.computerRouter.shutdown(),
+        stopAgyWorker(),
       ])
       await Promise.all([
         this.artifactService.stop(),

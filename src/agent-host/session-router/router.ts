@@ -10,7 +10,7 @@
 // session goes to the parent's process, where the program runs its sub-agents. It imports Node's
 // built-ins only, so its bundle is one file.
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
@@ -1403,7 +1403,7 @@ export class SessionRouter {
     if (child.exited || child.killTimer) return
     const timer = setTimeout(() => {
       child.killTimer = null
-      this.killChild(child)
+      void this.killChild(child)
     }, CLOSE_KILL_MS)
     timer.unref?.()
     child.killTimer = timer
@@ -1412,12 +1412,12 @@ export class SessionRouter {
   private async endChildAndWait(child: Child, ms: number): Promise<void> {
     this.endChild(child)
     if (await waitFor(() => child.exited, ms)) return
-    this.killChild(child)
+    await this.killChild(child)
     await waitFor(() => child.exited, REPLACE_KILL_MS)
   }
 
-  private killChild(child: Child): void {
-    if (child.exited || !child.proc.pid) return
+  private killChild(child: Child): Promise<void> {
+    if (child.exited || !child.proc.pid) return Promise.resolve()
     if (process.platform === 'win32') {
       const root = process.env.SystemRoot
       const taskkill = root ? path.win32.join(root, 'System32', 'taskkill.exe') : 'taskkill'
@@ -1426,9 +1426,9 @@ export class SessionRouter {
         windowsHide: true,
       })
       killer.on('error', () => {})
-      return
+      return Promise.resolve()
     }
-    killPosixTree(child.proc.pid)
+    return killPosixTree(child.proc.pid)
   }
 
   /**
@@ -1478,16 +1478,18 @@ export class SessionRouter {
       return
     }
     this.clearControlIdle()
+    const kills: Promise<void>[] = []
     for (const other of this.children) {
       other.ending = true
-      this.killChild(other)
+      kills.push(this.killChild(other))
     }
     const exitCode = code !== null && code > 0 && code <= 255 ? code : 1
     // Briefly wait for the crashed child's stderr pipe to flush so the host sees its last lines.
-    void Promise.race([
+    const waitStderr = Promise.race([
       child.stderrDone,
       new Promise<void>((resolve) => setTimeout(resolve, 50).unref?.()),
-    ]).finally(() => {
+    ])
+    void Promise.allSettled([waitStderr, ...kills]).finally(() => {
       if (signal) writeProcessStderr(`session-router: process stopped by ${signal}\n`)
       this.finish(exitCode)
     })
@@ -1507,8 +1509,9 @@ export class SessionRouter {
     }
     for (const child of this.children) this.endChild(child)
     const timer = setTimeout(() => {
-      for (const child of this.children) this.killChild(child)
-      this.finish(0)
+      void Promise.allSettled([...this.children].map((child) => this.killChild(child))).finally(
+        () => this.finish(0),
+      )
     }, STOP_MS)
     timer.unref?.()
   }
@@ -1521,13 +1524,23 @@ export class SessionRouter {
 }
 
 /** Kills `rootPid` and any live POSIX descendants without changing process groups. */
-function killPosixTree(rootPid: number): void {
+async function killPosixTree(rootPid: number): Promise<void> {
   const descendants: number[] = []
   try {
-    const out = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], {
-      encoding: 'utf8',
-      timeout: 1_500,
-      stdio: ['ignore', 'pipe', 'ignore'],
+    const out = await new Promise<string>((resolve, reject) => {
+      execFile(
+        '/bin/ps',
+        ['-A', '-o', 'pid=,ppid='],
+        {
+          encoding: 'utf8',
+          timeout: 1_500,
+          maxBuffer: 4 * 1024 * 1024,
+        },
+        (error, stdout) => {
+          if (error) reject(error)
+          else resolve(stdout)
+        },
+      )
     })
     const byParent = new Map<number, number[]>()
     for (const line of out.split('\n')) {

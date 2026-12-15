@@ -1005,19 +1005,24 @@ export class IslandBridge {
     return inputs
   }
 
-  private publishSnapshot(): void {
-    if (!this.snapshot || this.quitting) return
+  private buildCurrentSnapshot = (): IslandSnapshot | null => {
+    if (this.quitting) return null
     try {
-      const snapshot = buildIslandSnapshot({
+      return buildIslandSnapshot({
         appVersion: this.deps.version,
         now: this.now(),
         quotaDisplayMode: this.limitView,
         hosts: this.snapshotHostInputs(),
       })
-      this.snapshot.publish(snapshot)
     } catch (error) {
       this.deps.log.warn(`Could not build island snapshot: ${errorText(error)}`)
+      return null
     }
+  }
+
+  private publishSnapshot(): void {
+    if (!this.snapshot || this.quitting) return
+    this.snapshot.schedule(this.buildCurrentSnapshot)
   }
 
   private buildOfflineSnapshot(): IslandSnapshot {

@@ -5,6 +5,7 @@
 import { BrowserWindow, session, type Session } from 'electron'
 import { GENUI_LIMITS, GENUI_SANDBOX_CSP } from '@shared/genui'
 import { encodeNativeImageToPng } from '../browser/png-encoder'
+import { limitBroadcasts } from '../events'
 import { restrictPermissions } from '../permissions'
 
 const PARTITION = 'kettu-decision-render'
@@ -80,6 +81,7 @@ async function captureHtml(
   })
   try {
     const contents = win.webContents
+    limitBroadcasts(contents, [])
     contents.setAudioMuted(true)
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))

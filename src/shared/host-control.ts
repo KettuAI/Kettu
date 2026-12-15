@@ -152,6 +152,8 @@ export type MainToHost =
       fakeAgentPath: string | null // tools/fake-agent/main.ts in development, or from KETTU_FAKE_AGENT
       threadWorkerPath: string // the thread worker's bundle, which main builds beside the host's
       usageWorkerPath: string // the usage worker's bundle, built the same way
+      // The Antigravity SQLite worker's bundle, built the same way; optional in tests.
+      agyWorkerPath?: string
       // The session router's bundle, which a per-session agent's process runs under the user's Node.js.
       sessionRouterPath: string
       // The bundle of the process that runs Cline's SDK, which runs on `nodeRuntime`.
@@ -175,6 +177,8 @@ export type MainToHost =
       hasMainBrowser?: boolean
       /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
       isDesktopApp?: boolean
+      /** Whether a consumer (such as remote access) currently reads `host:live-activity` snapshots. */
+      liveActivityEnabled?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
@@ -342,6 +346,8 @@ export type MainToHost =
   // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
   | { type: 'host:bridge-event'; event: HostBridgeEvent }
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
+  // Tells the agent host whether live activity snapshots (`host:live-activity`) are consumed.
+  | { type: 'host:live-activity-enabled'; enabled: boolean }
   // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
   | {
       type: 'decision-render-result'

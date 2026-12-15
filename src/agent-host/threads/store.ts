@@ -191,6 +191,12 @@ const RESTART_WINDOW_MS = 60_000
 
 type SlotKind = 'writer' | 'reader'
 
+interface QueuedRead {
+  request: Request
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+}
+
 /** One worker and the requests it has yet to answer. */
 interface Slot {
   kind: SlotKind
@@ -213,6 +219,9 @@ export class ThreadStore {
   private writer: Slot
   /** The reader once it opened the file; until then, and without one, the writer reads. */
   private reader: Slot | null = null
+  /** Priority queues for reader requests so page/tail reads jump ahead of search/find/outline. */
+  private readonly readerHighQueue: QueuedRead[] = []
+  private readonly readerNormalQueue: QueuedRead[] = []
   /** Counts the reader's starts, so only the latest becomes the reader. */
   private readerStarts = 0
   private readonly restarts: Record<SlotKind, number[]> = { writer: [], reader: [] }
@@ -303,11 +312,13 @@ export class ThreadStore {
       return
     }
     this.reader = slot
+    this.drainReaderQueue()
   }
 
   private restartReader(): void {
     if (this.reader) this.retire(this.reader)
     this.reader = null
+    this.failReaderQueues(new ThreadStoreError('The thread reader was replaced', 'unavailable'))
     void this.startReader()
   }
 
@@ -323,6 +334,10 @@ export class ThreadStore {
     const reason = `The thread ${slot.kind} stopped${error ? `: ${error.message}` : ''}`
     this.options.log('error', reason)
     this.fail(slot, new ThreadStoreError(reason, 'unavailable'))
+    if (slot === this.reader) {
+      this.reader = null
+      this.failReaderQueues(new ThreadStoreError(reason, 'unavailable'))
+    }
     const now = Date.now()
     const recent = this.restarts[slot.kind].filter((at) => now - at < RESTART_WINDOW_MS)
     if (recent.length >= MAX_RESTARTS) {
@@ -344,6 +359,7 @@ export class ThreadStore {
   private settle(slot: Slot, id: number): Pending | undefined {
     const pending = slot.pending.get(id)
     slot.pending.delete(id)
+    if (slot.kind === 'reader') this.drainReaderQueue()
     return pending
   }
 
@@ -352,11 +368,48 @@ export class ThreadStore {
     slot.pending.clear()
   }
 
+  private failReaderQueues(error: ThreadStoreError): void {
+    const queued = [...this.readerHighQueue, ...this.readerNormalQueue]
+    this.readerHighQueue.length = 0
+    this.readerNormalQueue.length = 0
+    for (const item of queued) item.reject(error)
+  }
+
+  private drainReaderQueue(): void {
+    const reader = this.reader
+    if (!reader || this.stopped) return
+    while (this.reader === reader && reader.pending.size === 0) {
+      const next = this.readerHighQueue.shift() ?? this.readerNormalQueue.shift()
+      if (!next) return
+      this.send(reader, next.request).then(next.resolve, next.reject)
+    }
+  }
+
+  private sendReader<T>(request: Request): Promise<T> {
+    const reader = this.reader
+    if (!reader) return Promise.reject(new ThreadStoreError('Reader unavailable', 'unavailable'))
+    if (this.stopped) return Promise.reject(new ThreadStoreError(this.stopped, 'unavailable'))
+    if (
+      reader.pending.size === 0 &&
+      this.readerHighQueue.length === 0 &&
+      this.readerNormalQueue.length === 0
+    ) {
+      return this.send<T>(reader, request)
+    }
+    const queue =
+      request.op === 'page' || request.op === 'tail' ? this.readerHighQueue : this.readerNormalQueue
+    return new Promise<T>((resolve, reject) => {
+      queue.push({ request, resolve: resolve as (value: unknown) => void, reject })
+      this.drainReaderQueue()
+    })
+  }
+
   private stop(reason: string): void {
     this.stopped = reason
     const error = new ThreadStoreError(reason, 'unavailable')
     this.fail(this.writer, error)
     if (this.reader) this.fail(this.reader, error)
+    this.failReaderQueues(error)
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
@@ -450,7 +503,7 @@ export class ThreadStore {
       const reader = this.reader
       if (!reader) return this.send<T>(this.writer, request)
       try {
-        return await this.send<T>(reader, request)
+        return await this.sendReader<T>(request)
       } catch (error) {
         // The writer answers what the reader could not: it recovers a damaged file.
         const code = error instanceof ThreadStoreError ? error.code : null
@@ -707,6 +760,7 @@ export class ThreadStore {
         // writer's WAL checkpoint, while bounding both workers under one timeout window.
         const closing = slots.map((slot) => this.closeSlot(slot))
         this.stopped = 'The thread store is closed'
+        this.failReaderQueues(new ThreadStoreError('The thread store is closed', 'unavailable'))
         await Promise.all(
           slots.map(async (slot, index) => {
             await closing[index]

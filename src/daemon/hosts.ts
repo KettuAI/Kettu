@@ -432,7 +432,10 @@ export class Hosts {
       log: agentLog,
       modulePath: bundle('agent-host.cjs'),
       socketName: 'agent-host',
-      env: options.env,
+      env: {
+        ...options.env,
+        UV_THREADPOOL_SIZE: options.env.UV_THREADPOOL_SIZE || '16',
+      },
       inspector: (url) => options.inspector?.('agent-host', url),
       timings: options.timings,
       initMessage: (socketPath) => ({
@@ -445,6 +448,7 @@ export class Hosts {
         fakeAgentPath: options.env.KETTU_FAKE_AGENT || null,
         threadWorkerPath: bundle('thread-worker.cjs'),
         usageWorkerPath: bundle('usage-worker.cjs'),
+        agyWorkerPath: bundle('agy-worker.cjs'),
         sessionRouterPath: bundle('session-router.cjs'),
         clineHostPath: bundle('cline-host.cjs'),
         // The package keeps the helpers beside the daemon's own folder, as out/ does.
