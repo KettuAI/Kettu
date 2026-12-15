@@ -63,6 +63,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/pi/extension.test.ts',
   'src/agent-host/process-tree.test.ts',
   'src/agent-host/search/index-without-fts.test.ts',
+  'src/agent-host/settings-file.test.ts',
   'src/agent-host/sqlite.test.ts',
   'src/device-host/host.test.ts',
   'src/device-host/ios-physical-setup.test.ts',

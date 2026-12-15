@@ -8,6 +8,7 @@ import path from 'node:path'
 import type { AgentAccount } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { deleteEnv, getEnv, type Env } from '../find-command'
+import { uniqueAtomicTempPath } from '../settings-file'
 import { mergeLoopbackNoProxy } from '../shell-env'
 import { notifyStorageWrite } from '../storage'
 
@@ -373,7 +374,7 @@ export async function writeZCodeAccountCache(
   file: string,
   cache: ZCodeAccountCache,
 ): Promise<void> {
-  const temp = `${file}.kettu-${process.pid}-${Date.now()}.tmp`
+  const temp = uniqueAtomicTempPath(file)
   try {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
     await writeFile(temp, `${JSON.stringify(cache, null, 2)}\n`, { mode: 0o600 })

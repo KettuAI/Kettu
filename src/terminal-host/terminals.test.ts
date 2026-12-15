@@ -2361,3 +2361,127 @@ describe('SSH password takeover leak protection (#6235)', () => {
     expect(await waitCall).toEqual({ result: { kind: 'held' } })
   })
 })
+
+describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
+  const params = { projectPath: '/work/app', sessionId: 's1', cols: 80, rows: 24 }
+
+  function setupRestartHost() {
+    const ptys: FakePty[] = []
+    const events: Array<{ kind: 'info' | 'removed'; id: string; exitCode?: number | null }> = []
+    let failNextSpawn = false
+    const projects = new ProjectRegistry('linux', async (p) => p)
+    projects.set(['/work/app'])
+    const manager = new TerminalManager({
+      platform: 'linux',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/bash' },
+      projects,
+      findOnPath: async () => null,
+      loadPty: async () => () => {
+        if (failNextSpawn) {
+          failNextSpawn = false
+          throw new Error('injected spawn failure')
+        }
+        const pty = new FakePty(4200 + ptys.length)
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: (info) => events.push({ kind: 'info', id: info.id, exitCode: info.exitCode }),
+        removed: (id) => events.push({ kind: 'removed', id }),
+      },
+    })
+    return {
+      manager,
+      ptys,
+      events,
+      failNextSpawn: () => {
+        failNextSpawn = true
+      },
+    }
+  }
+
+  it('cancels a pending restart when the terminal is killed or manager is disposed (#6156)', async () => {
+    const { manager, ptys, events } = setupRestartHost()
+    const { id } = await manager.create('window', params)
+
+    const pending = manager.restart(id)
+    manager.kill(id)
+
+    await expect(pending).rejects.toMatchObject({ code: 'not_found' })
+    expect(await manager.list()).toEqual([])
+    expect(events.at(-1)).toEqual({ kind: 'removed', id })
+
+    manager.dispose()
+    expect(ptys.filter((pty) => pty.killCalls === 0)).toEqual([])
+  })
+
+  it('stops every superseded PTY across overlapping concurrent restarts (#6156)', async () => {
+    const { manager, ptys } = setupRestartHost()
+    const { id } = await manager.create('window', params)
+
+    const [first, second] = await Promise.all([manager.restart(id), manager.restart(id)])
+    expect(first.id).toBe(id)
+    expect(second.id).toBe(id)
+    expect(ptys).toHaveLength(3)
+
+    // Input reaches only the latest replacement PTY.
+    manager.input(id, 'echo ok\r')
+    expect(ptys[2]!.written).toEqual(['echo ok\r'])
+    expect(ptys[1]!.written).toEqual([])
+    expect(ptys[1]!.killCalls).toBe(1)
+
+    manager.kill(id)
+    manager.dispose()
+    expect(ptys.map((pty) => pty.killCalls)).toEqual([1, 1, 1])
+  })
+
+  it('preserves exited status on failed restart of an exited terminal and recovers on retry (#6157)', async () => {
+    const { manager, ptys, failNextSpawn } = setupRestartHost()
+    const { id } = await manager.create('window', params)
+    ptys[0]!.emitExit(0)
+    expect((await manager.list())[0]!.exitCode).toBe(0)
+
+    failNextSpawn()
+    await expect(manager.restart(id)).rejects.toThrow('injected spawn failure')
+
+    const listed = (await manager.list())[0]!
+    expect(listed.exitCode).toBe(0)
+    expect(ptys).toHaveLength(1)
+
+    const recovered = await manager.restart(id)
+    expect(recovered.exitCode).toBeNull()
+    manager.input(id, 'echo recovered\r')
+    expect(ptys[1]!.written).toEqual(['echo recovered\r'])
+    manager.dispose()
+  })
+
+  it('marks a previously running terminal as exited when replacement spawn fails (#6157)', async () => {
+    const { manager, ptys, events, failNextSpawn } = setupRestartHost()
+    const { id } = await manager.create('window', params)
+    expect((await manager.list())[0]!.exitCode).toBeNull()
+
+    failNextSpawn()
+    await expect(manager.restart(id)).rejects.toThrow('injected spawn failure')
+
+    const listed = (await manager.list())[0]!
+    expect(listed.exitCode).toBe(1)
+    expect(listed.busy).toBe(false)
+    expect(ptys[0]!.killCalls).toBe(1)
+    expect(events.at(-1)).toMatchObject({ kind: 'info', id, exitCode: 1 })
+
+    const recovered = await manager.restart(id)
+    expect(recovered.exitCode).toBeNull()
+    manager.input(id, 'echo back\r')
+    expect(ptys[1]!.written).toEqual(['echo back\r'])
+    manager.dispose()
+  })
+})

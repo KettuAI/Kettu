@@ -1,9 +1,10 @@
 // Host-local model provider library: persistence (without secrets), signed preset manifest
 // refresh, balance lookup, `/v1/models` sync, and loopback local gateway handling.
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
+import { uniqueAtomicTempPath } from '../settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import {
   PROVIDER_ID_RE,
@@ -160,9 +161,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 async function writeAtomicJson(file: string, data: unknown, mode = 0o600): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
-  await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { mode })
-  await rename(temp, file)
+  const temp = uniqueAtomicTempPath(file)
+  try {
+    await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { mode })
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 function slugifyProviderId(raw: string): string {
