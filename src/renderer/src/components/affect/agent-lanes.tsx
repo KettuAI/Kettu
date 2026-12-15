@@ -647,7 +647,7 @@ const css = /* css */ `
 .ui-alc__tool > svg { width: 12px; height: 12px; }
 .ui-alc__block:hover { background: var(--ui-alc-fill); }
 .ui-alc__block[data-status="running"] { position: relative; background: var(--ui-alc-run-bg); color: var(--ui-alc-run-fg); box-shadow: inset -2px 0 0 var(--ui-alc-run-edge); }
-.ui-alc__block[data-status="running"]::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.55) 50%, transparent 100%) 0 0 / 50% 100% no-repeat; animation: ui-alc-shimmer 2200ms ease-in-out infinite; }
+.ui-alc__block[data-status="running"]::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 50%; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.55) 50%, transparent 100%); animation: ui-alc-shimmer 2200ms ease-in-out infinite; pointer-events: none; }
 .ui-alc__block[data-status="waiting"] { background: var(--ui-alc-warn-bg); color: var(--ui-alc-warn-fg); }
 .ui-alc__block[data-status="failed"] { background: var(--ui-alc-danger-bg); color: var(--ui-alc-danger-fg); }
 .ui-alc__block[data-open] { filter: brightness(0.97); }
@@ -684,7 +684,7 @@ const css = /* css */ `
 .ui-alc__now > span { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--ui-alc-run-bg); font-size: 10px; font-weight: 500; line-height: 15px; color: var(--ui-alc-run-fg); white-space: nowrap; }
 
 @keyframes ui-alc-pulse { 50% { opacity: 0.55; } }
-@keyframes ui-alc-shimmer { from { background-position: -100% 0; } to { background-position: 200% 0; } }
+@keyframes ui-alc-shimmer { from { transform: translateX(-100%); } to { transform: translateX(200%); } }
 @keyframes ui-alc-flow { to { stroke-dashoffset: -6; } }
 @keyframes ui-alc-in { from { opacity: 0; transform: translateY(-3px); } }
 @keyframes ui-alc-in-up { from { opacity: 0; transform: translateY(calc(-100% + 3px)); } to { transform: translateY(-100%); } }
@@ -698,6 +698,7 @@ const css = /* css */ `
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-alc *, .ui-alc *::before, .ui-alc *::after { animation: none !important; transition: none !important; }
+  .ui-alc__block[data-status="running"]::after { display: none; }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

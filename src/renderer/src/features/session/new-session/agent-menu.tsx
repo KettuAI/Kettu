@@ -784,27 +784,31 @@ export function AgentMenu({
               >
                 {/* With the models alone the rail is one agent, so only its pane shows. */}
                 {!modelOnly && (
-                  <TabsList
-                    ref={rail}
-                    style={searching && size && size.rail > 0 ? { minWidth: size.rail } : undefined}
-                    variant="rail"
-                    activateOnFocus
-                    aria-label={t('newSession.agentMenu.agents')}
-                    className="max-h-[min(--spacing(96),calc(var(--available-height)---spacing(12)))] w-auto min-w-49 shrink-0 scroll-fade-y justify-start overflow-y-auto overscroll-contain pr-1.5"
-                  >
-                    {visibleRail.map((status) => {
-                      const info = providerInfoById.get(status.id)
-                      return (
-                        <RailRow
-                          key={status.id}
-                          status={status}
-                          model={agents.find((a) => a.agentId === status.id)?.model ?? undefined}
-                          officialDisabled={info?.officialDisabled === true}
-                          hasBoundProvider={info?.hasBoundProvider === true}
-                        />
-                      )
-                    })}
-                  </TabsList>
+                  <div className="relative flex min-h-0 shrink-0 scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+                    <TabsList
+                      ref={rail}
+                      style={
+                        searching && size && size.rail > 0 ? { minWidth: size.rail } : undefined
+                      }
+                      variant="rail"
+                      activateOnFocus
+                      aria-label={t('newSession.agentMenu.agents')}
+                      className="max-h-[min(--spacing(96),calc(var(--available-height)---spacing(12)))] w-auto min-w-49 shrink-0 justify-start overflow-y-auto overscroll-contain pr-1.5 [scroll-timeline:--scroll-fade-y_y]"
+                    >
+                      {visibleRail.map((status) => {
+                        const info = providerInfoById.get(status.id)
+                        return (
+                          <RailRow
+                            key={status.id}
+                            status={status}
+                            model={agents.find((a) => a.agentId === status.id)?.model ?? undefined}
+                            officialDisabled={info?.officialDisabled === true}
+                            hasBoundProvider={info?.hasBoundProvider === true}
+                          />
+                        )
+                      })}
+                    </TabsList>
+                  </div>
                 )}
                 {!modelOnly && <Separator orientation="vertical" className="bg-border-soft" />}
                 <TabsContent
@@ -1481,18 +1485,20 @@ function Pane({
           ))}
         </div>
       ) : (
-        <ComboboxList className="max-h-72 scroll-fade-y scroll-py-0 p-0">
-          {(group: MenuGroup) => (
-            <ModelGroup
-              key={group.agentId}
-              group={group}
-              agent={agents.find((a) => a.agentId === group.agentId)}
-              providerById={providerById}
-              searching={searching}
-              expanded={expanded === group.agentId}
-            />
-          )}
-        </ComboboxList>
+        <div className="relative min-h-0 scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+          <ComboboxList className="max-h-72 scroll-py-0 p-0 [scroll-timeline:--scroll-fade-y_y]">
+            {(group: MenuGroup) => (
+              <ModelGroup
+                key={group.agentId}
+                group={group}
+                agent={agents.find((a) => a.agentId === group.agentId)}
+                providerById={providerById}
+                searching={searching}
+                expanded={expanded === group.agentId}
+              />
+            )}
+          </ComboboxList>
+        </div>
       )}
       {searching && groups.length === 0 && (
         <p className="px-2 py-5 text-center text-small text-muted-foreground">

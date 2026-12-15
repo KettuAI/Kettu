@@ -381,6 +381,9 @@ function Step({
       <span className="ui-atrc__live">
         <span className="ui-atrc__status" dir="auto" title={status}>
           {status}
+          <span className="ui-atrc__status-glint" aria-hidden="true">
+            <span>{status}</span>
+          </span>
         </span>
         {elapsed ? (
           <span className="ui-atrc__clock" dir="auto">
@@ -646,8 +649,12 @@ function Marker({ state, gated }: { state: TrailStepState; gated: boolean }) {
       <span className="ui-atrc__mark" data-kind="running" aria-hidden="true">
         <svg viewBox="0 0 16 16" width="16" height="16">
           <circle className="ui-atrc__track" cx="8" cy="8" r="6.25" />
-          <circle className="ui-atrc__arc" cx="8" cy="8" r="6.25" pathLength={40} />
         </svg>
+        <span className="ui-atrc__spin">
+          <svg viewBox="0 0 16 16" width="16" height="16">
+            <circle className="ui-atrc__arc" cx="8" cy="8" r="6.25" pathLength={40} />
+          </svg>
+        </span>
       </span>
     );
   if (gated && state === "waiting")
@@ -801,7 +808,8 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 /* Running: a faint ring with an arc going round */
 .ui-atrc__mark[data-kind="running"]::before { background: var(--ui-atrc-card); }
 .ui-atrc__track { stroke: var(--ui-atrc-wash); }
-.ui-atrc__arc { stroke: var(--ui-atrc-accent); stroke-dasharray: 12 28; transform-origin: 8px 8px; animation: ui-atrc-spin 900ms linear infinite; }
+.ui-atrc__spin { position: absolute; inset-inline-start: ${X - 8}px; top: 0; display: grid; place-items: center; width: 16px; height: 16px; animation: ui-atrc-spin 900ms linear infinite; }
+.ui-atrc__arc { stroke: var(--ui-atrc-accent); stroke-dasharray: 12 28; }
 /* Needs approval before it runs: a dashed ring – a stop ahead */
 .ui-atrc__mark[data-kind="gate"]::before { background: var(--ui-atrc-card); }
 .ui-atrc__mark[data-kind="gate"] circle { stroke: var(--ui-atrc-orange); stroke-dasharray: 2.4 2.5; }
@@ -834,6 +842,7 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 /* Running: what it does, shimmering, and how long it has been at it */
 .ui-atrc__live { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ui-atrc__status {
+  position: relative;
   min-width: 0;
   overflow: hidden;
   font-size: 12px;
@@ -841,11 +850,23 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
   line-height: 16px;
   white-space: nowrap;
   text-overflow: ellipsis;
-  background: linear-gradient(90deg, var(--ui-atrc-accent) 0 40%, color-mix(in srgb, var(--ui-atrc-accent) 35%, var(--ui-atrc-card)) 50%, var(--ui-atrc-accent) 60% 100%) 0 0 / 250% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--ui-atrc-accent);
+}
+.ui-atrc__status-glint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat;
   animation: ui-atrc-shine 1300ms linear infinite;
+}
+.ui-atrc__status-glint > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: color-mix(in srgb, var(--ui-atrc-accent) 35%, var(--ui-atrc-card));
+  animation: ui-atrc-shine-back 1300ms linear infinite;
 }
 .ui-atrc__clock { flex: none; min-width: 3ch; font-size: 12px; line-height: 16px; color: var(--ui-atrc-faint); font-variant-numeric: tabular-nums; text-align: end; }
 /* "Needs you" you can answer: the badge opens a small panel under the row */
@@ -934,7 +955,8 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 @keyframes ui-atrc-pop { from { transform: scale(0.5); } }
 @keyframes ui-atrc-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes ui-atrc-in { from { opacity: 0; transform: translateY(3px); } }
-@keyframes ui-atrc-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes ui-atrc-shine { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes ui-atrc-shine-back { from { transform: translateX(100%); } to { transform: translateX(-100%); } }
 
 /* Touch screens: taller rows to tap, and the chevron shows without hover */
 @media (hover: none) and (pointer: coarse) {
@@ -943,8 +965,8 @@ div.ui-atrc__row:focus:not(:focus-visible) { outline: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-atrc *, .ui-atrc *::before, .ui-atrc *::after { animation: none !important; transition: none !important; }
-  .ui-atrc__spark { display: none; }
-  .ui-atrc__status { color: var(--ui-atrc-accent); background: none; }
+  .ui-atrc__spark, .ui-atrc__status-glint { display: none; }
+  .ui-atrc__status { color: var(--ui-atrc-accent); }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

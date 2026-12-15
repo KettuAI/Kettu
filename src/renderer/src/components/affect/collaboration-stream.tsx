@@ -810,8 +810,11 @@ export function CollaborationStream({
                         </span>
                       )}
                       {m.typing ? (
-                        <span className="ui-crsc__shimmer" data-text={labels.writing}>
+                        <span className="ui-crsc__shimmer">
                           {labels.writing}
+                          <span className="ui-crsc__shimmer-glint" aria-hidden="true">
+                            <span>{labels.writing}</span>
+                          </span>
                         </span>
                       ) : (
                         m.text && (
@@ -1262,8 +1265,9 @@ const css = /* css */ `
 .ui-crsc__item-detail { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: 12px; color: var(--ui-crsc-muted); white-space: nowrap; text-overflow: ellipsis; }
 
 /* Being written: a lighter band runs through the gray word, as in Thinking State */
-.ui-crsc__shimmer { position: relative; justify-self: start; color: var(--ui-crsc-muted); }
-.ui-crsc__shimmer::after { content: attr(data-text); content: attr(data-text) / ""; position: absolute; inset: 0; color: transparent; background: linear-gradient(90deg, transparent 38%, var(--ui-crsc-shine) 50%, transparent 62%) 100% 0 / 300% 100% no-repeat; -webkit-background-clip: text; background-clip: text; animation: ui-crsc-sweep 1.6s linear infinite; pointer-events: none; }
+.ui-crsc__shimmer { position: relative; justify-self: start; overflow: hidden; color: var(--ui-crsc-muted); }
+.ui-crsc__shimmer-glint { position: absolute; inset: 0; pointer-events: none; user-select: none; mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat; animation: ui-crsc-sweep 1.6s linear infinite; }
+.ui-crsc__shimmer-glint > span { display: block; white-space: inherit; color: var(--ui-crsc-shine); animation: ui-crsc-sweep-back 1.6s linear infinite; }
 
 /* An agent starts another: one muted line */
 .ui-crsc__system { display: flex; align-items: center; min-width: 0; height: 30px; margin: 0 -8px; padding: 0 8px 0 34px; border-radius: calc(var(--aui-radius-sm, 5px) + 3px); outline: none; cursor: pointer; transition: opacity 240ms ease; }
@@ -1325,11 +1329,13 @@ const css = /* css */ `
 @keyframes ui-crsc-pop { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
 @keyframes ui-crsc-flash { 0%, 100% { box-shadow: var(--aui-shadow-card, var(--ui-crsc-shadow)); } 20%, 60% { box-shadow: 0 0 0 2px var(--ui-crsc-focus); } }
 @keyframes ui-crsc-pixel { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
-@keyframes ui-crsc-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes ui-crsc-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes ui-crsc-sweep-back { from { transform: translateX(100%); } to { transform: translateX(-100%); } }
 @keyframes ui-crsc-pulse { 50% { opacity: 0.35; } }
 
 @media (prefers-reduced-motion: reduce) {
   .ui-crsc *, .ui-crsc *::before, .ui-crsc *::after { animation: none !important; transition: none !important; }
+  .ui-crsc__shimmer-glint { display: none; }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
