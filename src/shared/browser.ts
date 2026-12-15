@@ -120,9 +120,13 @@ export function samePageSize(a: PageSize | null, b: PageSize | null): boolean {
   return a.name === b.name && a.width === b.width && a.height === b.height && a.mobile === b.mobile
 }
 
-/** Whether a viewport keeps a fixed aspect frame with a caption underneath rather than filling the pane. */
+/**
+ * Whether a viewport keeps a fixed aspect frame with a caption underneath rather than adapting its
+ * height to fill the pane. Only mobile device presets (`tablet`, `phone`) keep fixed aspect frames;
+ * desktop and non-mobile custom viewports fill the pane height with no bottom letterbox strip.
+ */
 export function isFixedFrameViewport(viewport: PageSize | null): viewport is PageSize {
-  return viewport !== null && viewport.name !== 'desktop'
+  return viewport !== null && viewport.mobile
 }
 
 /**
@@ -148,30 +152,84 @@ export function isUsableBrowserFrame(frame: Pick<BrowserBounds, 'width' | 'heigh
 }
 
 /**
- * The logical desktop viewport that fills `frame` with zero empty space: native `frame` dimensions
- * when the pane is at least desktop-wide, otherwise 1280px wide scaled to fit `frame.width` with
- * its height expanded to cover `frame.height`. Degenerate frames fall back to the default desktop
- * viewport and extreme aspect ratios are clamped so the page never collapses into a narrow strip.
+ * Maximum logical viewport height allowed for an adaptive-height viewport of `logicalWidth` so
+ * extreme narrow aspect ratios never collapse the scaled page into a sliver.
  */
-export function desktopViewportFor(frame: BrowserBounds): PageSize {
+export function maxAdaptiveViewportHeight(logicalWidth: number): number {
+  return Math.max(MAX_DESKTOP_VIEWPORT_HEIGHT, Math.round(logicalWidth) * 4)
+}
+
+/**
+ * The logical desktop viewport that fills `frame` with zero empty space: native `frame` dimensions
+ * when the pane is at least `minWidth` (default 1280px) wide, otherwise `minWidth` scaled to fit
+ * `frame.width` with its height expanded to cover `frame.height`. Degenerate frames fall back to
+ * the default desktop viewport and extreme aspect ratios are clamped so the page never collapses
+ * into a narrow strip.
+ */
+export function desktopViewportFor(
+  frame: BrowserBounds,
+  minWidth = PAGE_SIZES.desktop.width,
+): PageSize {
+  const floorWidth = Math.max(
+    PAGE_SIZES.desktop.width,
+    Number.isFinite(minWidth) ? Math.round(minWidth) : PAGE_SIZES.desktop.width,
+  )
   if (!isUsableBrowserFrame(frame)) {
-    return { ...PAGE_SIZES.desktop }
+    return { ...PAGE_SIZES.desktop, width: floorWidth }
   }
   const width = Math.round(frame.width)
   const height = Math.round(frame.height)
-  if (width >= PAGE_SIZES.desktop.width) {
+  if (width >= floorWidth) {
     return {
       name: 'desktop',
       width,
-      height: Math.min(height, Math.max(MAX_DESKTOP_VIEWPORT_HEIGHT, width * 4)),
+      height: Math.min(height, maxAdaptiveViewportHeight(width)),
       mobile: false,
     }
   }
-  const scale = width / PAGE_SIZES.desktop.width
+  const scale = width / floorWidth
   return {
     name: 'desktop',
-    width: PAGE_SIZES.desktop.width,
-    height: Math.min(MAX_DESKTOP_VIEWPORT_HEIGHT, Math.max(1, Math.round(height / scale))),
+    width: floorWidth,
+    height: Math.min(
+      maxAdaptiveViewportHeight(floorWidth),
+      Math.max(1, Math.round(height / scale)),
+    ),
+    mobile: false,
+  }
+}
+
+/**
+ * Resolves a non-mobile custom `browser_resize` request to fill `frame`'s full height without
+ * bottom empty space while preserving the requested logical width for desktop breakpoint layout.
+ */
+export function customViewportFor(
+  frame: BrowserBounds,
+  requested: Pick<BrowserViewport, 'width' | 'height'>,
+): PageSize {
+  const logicalWidth = Math.max(MIN_PAGE_SIDE, Math.min(MAX_PAGE_SIDE, Math.round(requested.width)))
+  const fallbackHeight = Math.max(
+    MIN_PAGE_SIDE,
+    Math.min(MAX_PAGE_SIDE, Math.round(requested.height)),
+  )
+  if (!isUsableBrowserFrame(frame)) {
+    return {
+      name: 'custom',
+      width: logicalWidth,
+      height: fallbackHeight,
+      mobile: false,
+    }
+  }
+  const frameWidth = Math.round(frame.width)
+  const frameHeight = Math.round(frame.height)
+  const scale = Math.min(1, frameWidth / logicalWidth)
+  return {
+    name: 'custom',
+    width: logicalWidth,
+    height: Math.min(
+      maxAdaptiveViewportHeight(logicalWidth),
+      Math.max(1, Math.round(frameHeight / scale)),
+    ),
     mobile: false,
   }
 }

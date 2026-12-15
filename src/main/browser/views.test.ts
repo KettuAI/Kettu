@@ -6,6 +6,7 @@ import type { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { BrowserBounds, BrowserState } from '@shared/browser'
+import type { SurfaceControl } from '@shared/control'
 
 class FakeDebugger extends EventEmitter {
   private attached = false
@@ -32,6 +33,8 @@ let nextContentsId = 1
 class FakeWebContents extends EventEmitter {
   readonly id = nextContentsId++
   readonly debugger = new FakeDebugger()
+  readonly ipc = new EventEmitter() as EventEmitter & { handle: ReturnType<typeof vi.fn> }
+  readonly mainFrame = { url: 'file:///overlay.html' }
   readonly navigationHistory = {
     canGoBack: () => false,
     canGoForward: () => false,
@@ -46,10 +49,29 @@ class FakeWebContents extends EventEmitter {
   devToolsTarget: FakeWebContents | null = null
   devToolsOpen = false
 
+  constructor() {
+    super()
+    this.ipc.handle = vi.fn()
+  }
+
   async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url)
     this.url = url
   }
+
+  async loadFile(path: string): Promise<void> {
+    this.loadedUrls.push(path)
+  }
+
+  send(): void {}
+
+  getZoomFactor(): number {
+    return 1
+  }
+
+  setZoomFactor(): void {}
+
+  setVisualZoomLevelLimits = vi.fn(async () => {})
 
   getURL(): string {
     return this.url
@@ -124,6 +146,8 @@ class FakeWebContentsView {
   setBorderRadius(radius: number): void {
     this.radius = radius
   }
+
+  setBackgroundColor(): void {}
 }
 
 class FakeBrowserWindow extends EventEmitter {
@@ -215,6 +239,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const origins = await BrowserOriginStore.load(dir)
     let activeWindow: FakeBrowserWindow | null = initialWindow
+    let currentControl: SurfaceControl = { kind: 'idle' }
     const hiddenWindows: FakeBrowserWindow[] = []
     const states: BrowserState[] = []
 
@@ -228,6 +253,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       },
       canEnsureWindow: () => true,
       origins,
+      control: () => currentControl,
       send: (state) => {
         states.push(state)
       },
@@ -286,6 +312,9 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       hiddenWindows,
       setVisibleWindow(next: FakeBrowserWindow | null) {
         activeWindow = next
+      },
+      setControl(next: SurfaceControl) {
+        currentControl = next
       },
     }
   }
@@ -468,5 +497,83 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(viewA.visible).toBe(true)
     expect(firstWindow.childViews.has(viewB)).toBe(true)
     expect(secondWindow.childViews.has(viewB)).toBe(false)
+  })
+
+  it('adapts desktop and custom browser_resize height to fill pane across mid-turn resizes (#6252)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, setControl } = await setup(win)
+    const sessionId = 'sess-adaptive-height'
+
+    // Start with DevTools docked (short page frame 780x480) while agent actively drives the tab.
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 400, y: 80, width: 780, height: 480, radius: 10 })
+    const tabId = views.agentNewTab(sessionId)!
+    expect(tabId).toBeTruthy()
+    views.navigate(sessionId, 'https://app.example.com')
+    setControl({ kind: 'agent', acting: true })
+    views.setDriving(sessionId, true)
+    views.controlChanged(sessionId)
+
+    const view = createdViews[0]!
+    expect(view.bounds).toEqual({ x: 400, y: 80, width: 780, height: 480 })
+
+    // Closing DevTools expands the frame vertically to 780x880 mid-turn: view must fill full height
+    // with zero bottom blank space while keeping desktop logical width at 1280.
+    views.setBounds(sessionId, { x: 400, y: 80, width: 780, height: 880, radius: 10 })
+    expect(view.bounds).toEqual({ x: 400, y: 80, width: 780, height: 880 })
+    expect(states.at(-1)?.viewport).toEqual({
+      name: 'desktop',
+      width: 1280,
+      height: Math.round(880 / (780 / 1280)),
+      mobile: false,
+    })
+
+    // Starting a turn wide (1440x880) and then narrowing to 780x880 locks the 1440px width floor
+    // while adapting height so there is still zero bottom empty space.
+    setControl({ kind: 'idle' })
+    views.controlChanged(sessionId)
+    views.setBounds(sessionId, { x: 100, y: 80, width: 1440, height: 880, radius: 10 })
+    setControl({ kind: 'agent', acting: true })
+    views.controlChanged(sessionId)
+    views.setBounds(sessionId, { x: 400, y: 80, width: 780, height: 880, radius: 10 })
+    expect(view.bounds).toEqual({ x: 400, y: 80, width: 780, height: 880 })
+    expect(states.at(-1)?.viewport).toEqual({
+      name: 'desktop',
+      width: 1440,
+      height: Math.round(880 / (780 / 1440)),
+      mobile: false,
+    })
+
+    // Agent calling browser_resize({ width: 1360, height: 860 }) honors width 1360 and adapts
+    // logical height to fill 780x880 completely (no 58% letterbox gap underneath).
+    const appliedCustom = await views.resizeAgentTab(tabId, {
+      name: 'custom',
+      width: 1360,
+      height: 860,
+      mobile: false,
+    })
+    expect(appliedCustom).toEqual({
+      name: 'custom',
+      width: 1360,
+      height: Math.round(880 / (780 / 1360)),
+      mobile: false,
+    })
+    expect(view.bounds).toEqual({ x: 400, y: 80, width: 780, height: 880 })
+
+    // Resizing the pane narrower keeps width 1360 and still fills 100% of pane height.
+    views.setBounds(sessionId, { x: 400, y: 80, width: 600, height: 900, radius: 10 })
+    expect(view.bounds).toEqual({ x: 400, y: 80, width: 600, height: 900 })
+    expect(states.at(-1)?.viewport).toEqual({
+      name: 'custom',
+      width: 1360,
+      height: Math.round(900 / (600 / 1360)),
+      mobile: false,
+    })
+
+    // Fixed mobile presets (phone) still keep fixed-aspect centered bounds with caption room.
+    await views.resizeAgentTab(tabId, { name: 'phone', width: 390, height: 844, mobile: true })
+    expect(view.bounds.width).toBe(390)
+    expect(view.bounds.height).toBe(844)
+    expect(view.bounds.x).toBe(400 + Math.floor((600 - 390) / 2))
   })
 })
