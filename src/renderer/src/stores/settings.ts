@@ -5,6 +5,7 @@ import {
   type ConversationWidth,
   type SettingsFile,
 } from '@shared/settings'
+import { syncReduceMotionStyles } from '@renderer/lib/conditional-styles'
 import { showColorMode } from '@renderer/lib/color-mode'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { invalidateThemeNoMotion, themeNoMotion } from '@renderer/lib/theme-no-motion'
@@ -67,6 +68,7 @@ export function applyAppearance(settings: SettingsFile, fade = false): void {
   applyCodeSize(root, codeSize)
   applyConversationWidth(root, conversationWidth)
   root.dataset.reduceMotion = reduceMotion
+  syncReduceMotionStyles(reduceMotion)
   invalidateThemeNoMotion()
   root.style.setProperty('--zoom', String(zoom))
   applyUserFonts(root, fonts)

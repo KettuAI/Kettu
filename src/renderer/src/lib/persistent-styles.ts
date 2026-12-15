@@ -46,7 +46,7 @@ export function ensurePersistentStyle(
   const doc = target ?? (typeof document !== 'undefined' ? document : null)
   if (!css || installed.has(id) || !doc?.head) return
   installed.add(id)
-  if (doc.head.querySelector(`style[data-kettu-sheet="${id}"]`)) return
+  if (doc.head.querySelector(`style[data-kettu-sheet="${id}"], style[data-href="${id}"]`)) return
 
   const style = doc.createElement('style')
   style.dataset.kettuSheet = id

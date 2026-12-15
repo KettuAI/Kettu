@@ -1,0 +1,66 @@
+/* Universal rules for Settings > Appearance > Reduce motion = Always.
+   Injected only while data-reduce-motion="always" is active so normal style recalculations
+   never test these universal rightmost selectors. */
+:root[data-reduce-motion='always'] *,
+:root[data-reduce-motion='always'] ::before,
+:root[data-reduce-motion='always'] ::after {
+  --tw-enter-translate-x: 0 !important;
+  --tw-enter-translate-y: 0 !important;
+  --tw-exit-translate-x: 0 !important;
+  --tw-exit-translate-y: 0 !important;
+  --tw-enter-scale: 1 !important;
+  --tw-exit-scale: 1 !important;
+  --tw-enter-rotate: 0 !important;
+  --tw-exit-rotate: 0 !important;
+}
+
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::before,
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .ui-segc *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+:root[data-reduce-motion='always'] :is(.kettu-dial, .kettu-switch-rows),
+:root[data-reduce-motion='always']
+  :is(.kettu-dial, .kettu-switch-rows)
+  :is(*, *::before, *::after) {
+  animation: none !important;
+  transition: none !important;
+}
+
+:root[data-reduce-motion='always'] .ui-ansc *,
+:root[data-reduce-motion='always'] .ui-ansc *::before,
+:root[data-reduce-motion='always'] .ui-ansc *::after,
+:root[data-reduce-motion='always'] .ui-alc *,
+:root[data-reduce-motion='always'] .ui-alc *::before,
+:root[data-reduce-motion='always'] .ui-alc *::after,
+:root[data-reduce-motion='always'] .ui-crsc *,
+:root[data-reduce-motion='always'] .ui-crsc *::before,
+:root[data-reduce-motion='always'] .ui-crsc *::after,
+:root[data-reduce-motion='always'] .ui-atrc *,
+:root[data-reduce-motion='always'] .ui-atrc *::before,
+:root[data-reduce-motion='always'] .ui-atrc *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+:root[data-reduce-motion='always'] .ctl-light *,
+:root[data-reduce-motion='always'] .ctl-pill-nudge * {
+  animation: none !important;
+}
+
+:root[data-reduce-motion='always']
+  .ks-thread
+  .ks-step-opening
+  > .ui-tcc__body
+  .ui-tcc__sections
+  > *,
+:root[data-reduce-motion='always']
+  .ks-thread
+  .ks-run-opening
+  > .ui-tcc__body
+  .ui-tcc-group__list
+  > * {
+  animation: none;
+}

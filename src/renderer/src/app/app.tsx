@@ -72,7 +72,18 @@ import { useAttentionNotices } from './attention-notices'
 import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 
-const SettingsPage = lazy(() => import('@renderer/features/settings/settings-page'))
+let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
+  null
+function loadSettingsPage() {
+  if (!settingsPageModule) {
+    settingsPageModule = import('@renderer/features/settings/settings-page').catch((error) => {
+      settingsPageModule = null
+      throw error
+    })
+  }
+  return settingsPageModule
+}
+const SettingsPage = lazy(loadSettingsPage)
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
 const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
@@ -208,6 +219,29 @@ export function App() {
   )
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
   useEffect(loadSiteIcons, [])
+  // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
+  // without mounting the modal or injecting Settings stylesheets ahead of time.
+  useEffect(() => {
+    let idleId: number | undefined
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(
+          () => {
+            void loadSettingsPage().catch(() => {})
+          },
+          { timeout: 5000 },
+        )
+      } else {
+        void loadSettingsPage().catch(() => {})
+      }
+    }, 4000)
+    return () => {
+      window.clearTimeout(timer)
+      if (idleId !== undefined && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId)
+      }
+    }
+  }, [])
   useKeyboardShortcuts()
   useAppCommands()
   useAttentionNotices()

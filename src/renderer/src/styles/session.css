@@ -964,13 +964,9 @@
     display: none;
   }
 }
-:root[data-reduce-motion='always'] .ks-status__glint {
+:root[data-reduce-motion='always'] .ks-status__glint,
+:root[data-motion-none] .ks-status__glint {
   display: none;
-}
-@container style(--motion-none: on) {
-  .ks-status__glint {
-    display: none;
-  }
 }
 @keyframes ks-fade-in {
   from {
@@ -2031,8 +2027,6 @@
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
-  & .ks-thread .ks-step-opening > .ui-tcc__body .ui-tcc__sections > *,
-  & .ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > *,
   & .ks-fold-in,
   & .ks-compaction-summary {
     animation: none;
