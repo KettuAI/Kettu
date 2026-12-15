@@ -43902,7 +43902,7 @@ function isCredentialExpiredError(raw: unknown, mapped: HostError): boolean {
   )
 }
 
-function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boolean {
+export function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boolean {
   if (a === b) return true
   if (a === null || b === null) return false
   return (
@@ -43915,7 +43915,7 @@ function sameStillRunning(a: StillRunning | null, b: StillRunning | null): boole
   )
 }
 
-function sameSummaryValue(a: unknown, b: unknown): boolean {
+export function sameSummaryValue(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
   if (Array.isArray(a)) {
@@ -43943,7 +43943,7 @@ function sameSummaryValue(a: unknown, b: unknown): boolean {
 }
 
 /** Decouples fields that may be mutated in place on a record or live session before caching. */
-function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
+export function snapshotSummaryForDiff(summary: SessionSummary): SessionSummary {
   if (
     !summary.lastTurn &&
     !summary.bot &&

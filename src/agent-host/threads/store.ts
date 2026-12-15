@@ -182,6 +182,7 @@ const RUNTIME_READ_OPS: ReadonlySet<RuntimeCallName> = new Set([
 const ROUTINE_READ_OPS: ReadonlySet<RoutineCallName> = new Set(['page', 'stats', 'active'])
 const TASK_READ_OPS: ReadonlySet<TaskCallName> = new Set(['all'])
 const AUTOFIX_READ_OPS: ReadonlySet<AutoFixCallName> = new Set(['get', 'all', 'active'])
+const SEARCH_READ_OPS: ReadonlySet<Request['op']> = new Set(['search', 'find', 'snippets'])
 
 type DomainKind = 'artifact' | 'runtime' | 'routine' | 'task' | 'autofix'
 
@@ -222,6 +223,8 @@ export class ThreadStore {
   /** Priority queues for reader requests so page/tail reads jump ahead of search/find/outline. */
   private readonly readerHighQueue: QueuedRead[] = []
   private readonly readerNormalQueue: QueuedRead[] = []
+  /** Active `rebuildSearchIndex` calls; while > 0, queued search-DB reads wait until rebuild finishes. */
+  private searchRebuildDepth = 0
   /** Counts the reader's starts, so only the latest becomes the reader. */
   private readerStarts = 0
   private readonly restarts: Record<SlotKind, number[]> = { writer: [], reader: [] }
@@ -375,11 +378,23 @@ export class ThreadStore {
     for (const item of queued) item.reject(error)
   }
 
+  private hasReadyNormalRead(): boolean {
+    if (this.searchRebuildDepth === 0) return this.readerNormalQueue.length > 0
+    return this.readerNormalQueue.some((item) => !SEARCH_READ_OPS.has(item.request.op))
+  }
+
+  private shiftReadyNormalRead(): QueuedRead | undefined {
+    if (this.searchRebuildDepth === 0) return this.readerNormalQueue.shift()
+    const index = this.readerNormalQueue.findIndex((item) => !SEARCH_READ_OPS.has(item.request.op))
+    if (index < 0) return undefined
+    return this.readerNormalQueue.splice(index, 1)[0]
+  }
+
   private drainReaderQueue(): void {
     const reader = this.reader
     if (!reader || this.stopped) return
     while (this.reader === reader && reader.pending.size === 0) {
-      const next = this.readerHighQueue.shift() ?? this.readerNormalQueue.shift()
+      const next = this.readerHighQueue.shift() ?? this.shiftReadyNormalRead()
       if (!next) return
       this.send(reader, next.request).then(next.resolve, next.reject)
     }
@@ -389,10 +404,12 @@ export class ThreadStore {
     const reader = this.reader
     if (!reader) return Promise.reject(new ThreadStoreError('Reader unavailable', 'unavailable'))
     if (this.stopped) return Promise.reject(new ThreadStoreError(this.stopped, 'unavailable'))
+    const pauseSearch = this.searchRebuildDepth > 0 && SEARCH_READ_OPS.has(request.op)
     if (
+      !pauseSearch &&
       reader.pending.size === 0 &&
       this.readerHighQueue.length === 0 &&
-      this.readerNormalQueue.length === 0
+      !this.hasReadyNormalRead()
     ) {
       return this.send<T>(reader, request)
     }
@@ -741,10 +758,16 @@ export class ThreadStore {
    * Closes the reader worker's read-only search handle first so Windows can unlink the old file.
    */
   async rebuildSearchIndex(): Promise<void> {
-    if (this.reader) {
-      await this.send<null>(this.reader, { op: 'closeSearchReader' }).catch(() => undefined)
+    this.searchRebuildDepth++
+    try {
+      if (this.reader) {
+        await this.sendReader<null>({ op: 'closeSearchReader' }).catch(() => undefined)
+      }
+      await this.request<null>({ op: 'rebuildSearchIndex' })
+    } finally {
+      this.searchRebuildDepth--
+      if (this.searchRebuildDepth === 0) this.drainReaderQueue()
     }
-    await this.request<null>({ op: 'rebuildSearchIndex' })
   }
 
   /** Waits for the requests in flight, folds the WAL into the file and stops the workers. */
