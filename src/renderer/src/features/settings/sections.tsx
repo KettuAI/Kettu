@@ -2509,19 +2509,35 @@ export function RememberedSitesList({ label }: { label: ReactNode }) {
 export function RemoveAll() {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId, request } = useHostScope()
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [lastOpenCount, setLastOpenCount] = useState(0)
   const archivedStats = useArchivedStatsStore((s) => s.byHost[archivedHostKey(hostId)] ?? null)
-  const count = useSessionsStore((s) => {
+  const archivedTotal = archivedStats?.total ?? 0
+  const hasAny = useSessionsStore((s) => {
+    if (archivedTotal > 0) return true
+    for (const summary of Object.values(s.byId)) {
+      if (hostOfSession(summary) !== hostId) continue
+      if (archivedStats !== null && sessionArchived(s.byId, summary.id)) continue
+      return true
+    }
+    return false
+  })
+  const liveOpenCount = useSessionsStore((s) => {
+    if (!open) return null
     let total = 0
     for (const summary of Object.values(s.byId)) {
       if (hostOfSession(summary) !== hostId) continue
       if (archivedStats !== null && sessionArchived(s.byId, summary.id)) continue
       total += 1
     }
-    return total + (archivedStats?.total ?? 0)
+    return total + archivedTotal
   })
-  const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  if (open && liveOpenCount !== null && liveOpenCount !== lastOpenCount) {
+    setLastOpenCount(liveOpenCount)
+  }
+  const dialogCount = liveOpenCount ?? lastOpenCount
   useEffect(() => {
     void refreshArchivedStats(hostId)
   }, [hostId, open])
@@ -2541,14 +2557,14 @@ export function RemoveAll() {
   return (
     <>
       <ControlError error={error} />
-      <DangerButton busy={busy} disabled={count === 0} onClick={() => setOpen(true)}>
+      <DangerButton busy={busy} disabled={!hasAny} onClick={() => setOpen(true)}>
         {t('advanced.removeSessions.button')}
       </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('advanced.removeSessions.dialogTitle', { count })}
+              {t('advanced.removeSessions.dialogTitle', { count: dialogCount })}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t('advanced.removeSessions.dialogDescription')}

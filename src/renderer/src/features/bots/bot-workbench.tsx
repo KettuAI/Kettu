@@ -253,10 +253,23 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
   const chat = openChats.find((item) => item.id === shownChatId) ?? openChats[0] ?? null
   const chatSessionId = chat?.sessionId ?? null
-  const mainSummary = useSessionsStore((s) =>
-    bot?.mainSessionId ? s.byId[bot.mainSessionId] : undefined,
+  const mainSessionId = bot?.mainSessionId ?? null
+  const hasChatSummary = useSessionsStore((s) =>
+    chatSessionId ? Boolean(s.byId[chatSessionId]) : false,
   )
-  const chatSummary = useSessionsStore((s) => (chatSessionId ? s.byId[chatSessionId] : undefined))
+  const hasPlaceSummary = useSessionsStore((s) =>
+    Boolean((chatSessionId && s.byId[chatSessionId]) || (mainSessionId && s.byId[mainSessionId])),
+  )
+  const placeProjectPath = useSessionsStore((s) => {
+    const summary =
+      (chatSessionId ? s.byId[chatSessionId] : undefined) ??
+      (mainSessionId ? s.byId[mainSessionId] : undefined)
+    return summary?.projectPath ?? null
+  })
+  const chatIdle = useSessionsStore((s) => {
+    const status = chatSessionId ? s.byId[chatSessionId]?.status : undefined
+    return status !== 'running' && status !== 'awaiting_permission'
+  })
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
   const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId)
   const home = useOtherHost(homeHostId)
@@ -477,7 +490,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   // Refresh session list if the active chat session is not yet cached locally.
   const missingChatKey =
-    chatSessionId && !chatSummary ? `${homeHostId ?? ''}\0${chatSessionId}` : null
+    chatSessionId && !hasChatSummary ? `${homeHostId ?? ''}\0${chatSessionId}` : null
   const waitingInitialLocalSessions = homeHostId === null && !sessionsLoaded
   const needsChatSync =
     missingChatKey !== null &&
@@ -512,8 +525,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     setBotPagePanel(botId, panel)
   }, [botId, panel])
 
-  const placeSummary = chatSummary ?? mainSummary
-  const needsFolder = !!bot && !placeSummary
+  const needsFolder = !!bot && !hasPlaceSummary
   useEffect(() => {
     if (!needsFolder) return
     let stale = false
@@ -528,8 +540,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       stale = true
     }
   }, [botId, homeHostId, needsFolder, listWorkspace])
-  const projectPath =
-    placeSummary?.projectPath ?? (folder?.botId === botId ? folder.path : null) ?? null
+  const projectPath = placeProjectPath ?? (folder?.botId === botId ? folder.path : null) ?? null
 
   // Bottom-docked terminal support inside the Bot chat column.
   const terminalAllowed = useTerminalAllowed(projectPath ?? '')
@@ -597,6 +608,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     [panel, projectPath, terminalAllowed],
   )
 
+  const handleCloseColumn = useCallback(() => {
+    // Release focus inside the column before hiding so aria-hidden never traps focus.
+    const active = document.activeElement
+    if (active instanceof HTMLElement && slotRef.current?.contains(active)) {
+      active.blur()
+    }
+    if (floating) setBotPanelOverlay(botId, false)
+    else setBotPanelOpen(botId, false)
+  }, [botId, floating])
+
   if (!bot || !chat) {
     return (
       <div
@@ -630,15 +651,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     }
     if (floating) setBotPanelOverlay(bot.id, true)
     else setBotPanelOpen(bot.id, true)
-  }
-  const handleCloseColumn = () => {
-    // 收起前释放列内按钮焦点，避免在祖先挂上 aria-hidden 时触发无障碍焦点阻塞警告。
-    const active = document.activeElement
-    if (active instanceof HTMLElement && slotRef.current?.contains(active)) {
-      active.blur()
-    }
-    if (floating) setBotPanelOverlay(bot.id, false)
-    else setBotPanelOpen(bot.id, false)
   }
   const handleToggleBrowser = () => {
     if (!chatSessionId) return
@@ -678,8 +690,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const awayBar = offline ? (
     <BotLockedComposer placeholder={t('state.offlineComposer', { host: hostName })} />
   ) : undefined
-  const chatIdle =
-    chatSummary?.status !== 'running' && chatSummary?.status !== 'awaiting_permission'
   const lockedBar =
     bot.paused && chatIdle ? (
       <BotLockedComposer placeholder={t('state.pausedComposer', { name: bot.name })} />
@@ -711,7 +721,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         <BotWorkRecord bot={bot} homeName={hostName} offline={offline} />
       </div>
     )
-  } else if (chatSessionId && chatSummary) {
+  } else if (chatSessionId && hasChatSummary) {
     content = (
       <SessionView
         key={chatSessionId}

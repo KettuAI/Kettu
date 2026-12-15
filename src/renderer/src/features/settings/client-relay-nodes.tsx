@@ -17,6 +17,8 @@ import { useRefresh } from '@renderer/components/refresh'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { ControlError, Pill, SetButton } from './controls'
 import { relayLatencyTier } from './relay-latency'
 import {
@@ -33,6 +35,23 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
+
+/** Subscribes to official relay nodes only while the relay summary row is mounted. */
+export function ClientRelayNodesSummaryFromStore() {
+  const nodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const preference = useSettingsStore((s) => s.settings.remote.relayPreference)
+  if (!nodes || nodes.official.length === 0) return null
+  return (
+    <ClientRelayNodesSummary
+      nodes={nodes}
+      preference={preference}
+      onSelect={async (next) => {
+        await window.kettu.settings.update({ remote: { relayPreference: next } })
+      }}
+      onMeasure={() => window.kettu.hosts.measureRelays()}
+    />
+  )
+}
 
 /** Probe button using Kettu's native 3x3 TurnDots while measuring official relay latency. */
 export function ClientRelayNodesMeasureButton({

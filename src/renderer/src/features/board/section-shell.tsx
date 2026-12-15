@@ -81,6 +81,11 @@ export function BoardSection({
   const drawerId = useId()
   const bodyScrollRef = useRef<HTMLDivElement>(null)
   const [bodyHasMore, setBodyHasMore] = useState(false)
+  // Mount folded section bodies and "+N" drawers on first open and keep them mounted so closing folds smoothly.
+  const [bodyMounted, setBodyMounted] = useState(open)
+  if (open && !bodyMounted) setBodyMounted(true)
+  const [drawerMounted, setDrawerMounted] = useState(open && drawerOpen)
+  if (open && drawerOpen && !drawerMounted) setDrawerMounted(true)
   const hasDrawer =
     remainingCount > 0 && drawerContent !== undefined && onToggleDrawer !== undefined
   const bodyScrollable = open && overlayMaxHeight != null
@@ -180,8 +185,8 @@ export function BoardSection({
                 onScroll={bodyScrollable ? syncBodyHasMore : undefined}
               >
                 <div ref={bodyContentRef} className="kb-sec-body-content">
-                  {children}
-                  {hasDrawer && (
+                  {bodyMounted && children}
+                  {bodyMounted && hasDrawer && (
                     <div className="kb-more-block">
                       <button
                         type="button"
@@ -201,7 +206,7 @@ export function BoardSection({
                         <PaneIcon icon={ArrowDown01Icon} size={11} className="kb-sec-more__chev" />
                       </button>
                       <Fold id={drawerId} open={drawerOpen}>
-                        <div className="kb-more-drawer">{drawerContent}</div>
+                        {drawerMounted && <div className="kb-more-drawer">{drawerContent}</div>}
                       </Fold>
                     </div>
                   )}

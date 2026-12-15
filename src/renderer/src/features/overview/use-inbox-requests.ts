@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { userWaitingCount } from '@shared/session-groups'
-import type { ThreadEntry } from '@shared/thread'
+import type { ThreadEntry, ThreadState } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -317,6 +317,20 @@ function hostKeyFor(
   return remote && !isAway(remote.connection) ? 'online' : 'away'
 }
 
+const waitingEntriesCache = new WeakMap<ThreadState, readonly ThreadEntry[]>()
+
+function waitingEntriesOfReplica(state: ThreadState): readonly ThreadEntry[] {
+  const cached = waitingEntriesCache.get(state)
+  if (cached) return cached
+  const out: ThreadEntry[] = []
+  for (const entryId of state.order) {
+    const entry = state.byId[entryId]
+    if (entry && isEntryWaiting(entry)) out.push(entry)
+  }
+  waitingEntriesCache.set(state, out)
+  return out
+}
+
 /**
  * Fetches and reconciles every waiting request across all connected hosts, combining RPC snapshots
  * with live thread replicas and workflow suggestion updates.
@@ -327,17 +341,54 @@ export function useInboxRequests(
 ): InboxRequestItem[] {
   const [mountId] = useState(() => ++mountSeq)
 
-  const byId = useSessionsStore((s) => s.byId)
+  const waitingSessions = useSessionsStore(useShallow((s) => waitingSessionSummaries(s.byId)))
   const hostsStatus = useHostsStore((s) => s.status)
   const buckets = useInboxRequestsStore((s) => s.bySession)
   const versions = useInboxRequestsStore((s) => s.versions)
   const suggestionsById = useSuggestionsStore((s) => s.byId)
 
-  const waitingSessions = waitingSessionSummaries(byId)
-
   // 仅订阅存在待处理请求的会话 replica，避免无关后台会话流式输出触发 Inbox 重渲染。
   const waitingReplicaStates = useThreadsStore(
     useShallow((s) => waitingSessions.map((summary) => s.replicas[summary.id]?.state)),
+  )
+
+  const referencedSessionIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const row of rows) {
+      if (row.kind !== 'task' || row.state !== 'you') continue
+      if (row.task.needKinds && row.task.needKinds.length > 0) continue
+      for (const step of row.task.steps) {
+        if (step.sessionId) ids.add(step.sessionId)
+      }
+    }
+    for (let i = 0; i < waitingSessions.length; i++) {
+      const summary = waitingSessions[i]!
+      const bucket = buckets[summary.id]
+      const replicaState = waitingReplicaStates[i]
+      if (bucket) {
+        for (const rawEntry of bucket.entries) {
+          const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
+          if (liveEntry.kind === 'bot_work_request') ids.add(liveEntry.workSessionId)
+        }
+      }
+      if (replicaState) {
+        for (const entry of waitingEntriesOfReplica(replicaState)) {
+          if (entry.kind === 'bot_work_request') ids.add(entry.workSessionId)
+        }
+      }
+    }
+    return [...ids]
+  }, [rows, waitingSessions, buckets, waitingReplicaStates])
+
+  const referencedSessions = useSessionsStore(
+    useShallow((s) => {
+      const map: Record<string, SessionSummary> = {}
+      for (const id of referencedSessionIds) {
+        const summary = s.byId[id]
+        if (summary) map[id] = summary
+      }
+      return map
+    }),
   )
 
   // Key every waiting session by its permission count, host reachability, invalidation version,
@@ -387,7 +438,9 @@ export function useInboxRequests(
           if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
           if (!isEntryWaiting(liveEntry)) continue
           const workSummary =
-            liveEntry.kind === 'bot_work_request' ? byId[liveEntry.workSessionId] : undefined
+            liveEntry.kind === 'bot_work_request'
+              ? referencedSessions[liveEntry.workSessionId]
+              : undefined
           const item = entryToInboxItem(
             liveEntry,
             summary,
@@ -412,15 +465,13 @@ export function useInboxRequests(
 
       // Also include waiting entries present in an already-open live replica if the RPC lags behind.
       if (replicaState) {
-        for (const entryId of replicaState.order) {
-          const key = `${summary.id}:${entryId}`
+        for (const entry of waitingEntriesOfReplica(replicaState)) {
+          const key = `${summary.id}:${entry.id}`
           if (seenKeys.has(key)) continue
-          const entry = replicaState.byId[entryId]
-          if (summary.origin === 'bot_work' && entry?.kind === 'tool') continue
-          if (!entry || !isEntryWaiting(entry)) continue
+          if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
           const workSummary =
-            entry.kind === 'bot_work_request' ? byId[entry.workSessionId] : undefined
-          const item = entryToInboxItem(entry, summary, bucket?.askedAt[entryId], workSummary)
+            entry.kind === 'bot_work_request' ? referencedSessions[entry.workSessionId] : undefined
+          const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
           if (!item) continue
           seenKeys.add(item.key)
           items.push(item)
@@ -456,7 +507,7 @@ export function useInboxRequests(
     // Tasks that wait directly on the user (person step, review, blocked) without a step session wait.
     for (const row of rows) {
       if (row.kind !== 'task' || row.state !== 'you') continue
-      if (!hasOwnTaskNeed(row.task, byId)) continue
+      if (!hasOwnTaskNeed(row.task, referencedSessions)) continue
       const key = row.key
       if (seenKeys.has(key)) continue
       seenKeys.add(key)
@@ -479,5 +530,13 @@ export function useInboxRequests(
     }
 
     return sortInboxItems(items)
-  }, [waitingSessions, buckets, waitingReplicaStates, suggestionsById, byId, rows, language])
+  }, [
+    waitingSessions,
+    buckets,
+    waitingReplicaStates,
+    suggestionsById,
+    referencedSessions,
+    rows,
+    language,
+  ])
 }

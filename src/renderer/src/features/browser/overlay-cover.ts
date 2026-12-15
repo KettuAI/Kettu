@@ -2,7 +2,7 @@ import {
   onProtectedOverlayChange,
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
-import { OVERLAY_LAYER } from '@renderer/stores/overlays'
+import { OVERLAY_LAYER, useOverlayStore } from '@renderer/stores/overlays'
 
 export interface RectLike {
   left: number
@@ -87,6 +87,14 @@ function nodeHasOverlay(node: Node): boolean {
   return element.hasAttribute(OVERLAY_LAYER) || element.querySelector(OVERLAY_SELECTOR) !== null
 }
 
+function isPortalContainer(node: Node): node is Element {
+  if (node.nodeType !== 1) return false
+  const el = node as Element
+  if (el.id === 'root') return false
+  const tag = el.tagName
+  return tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'LINK'
+}
+
 function sameElements(a: ReadonlySet<Element>, b: ReadonlySet<Element>): boolean {
   if (a.size !== b.size) return false
   for (const item of a) if (!b.has(item)) return false
@@ -152,49 +160,81 @@ export function observeOverlayGeometry(
 
   sync()
 
-  const treeObserver = MutationObserverCtor
+  const hasRelevantMutation = (mutations: MutationRecord[]): boolean => {
+    for (const mutation of mutations) {
+      if (mutation.type === 'attributes') return true
+      for (const node of mutation.addedNodes) {
+        if (nodeHasOverlay(node)) return true
+      }
+      for (const node of mutation.removedNodes) {
+        if (nodeHasOverlay(node)) return true
+      }
+    }
+    for (const overlay of trackedOverlays) {
+      if (!overlay.isConnected) return true
+    }
+    return false
+  }
+
+  const observingBodyPortals = Boolean(doc?.body && root === doc.body)
+  let trackedPortals = new Set<Element>()
+
+  const portalObserver = MutationObserverCtor
     ? new MutationObserverCtor((mutations) => {
-        let relevant = false
-        for (const mutation of mutations) {
-          if (mutation.type === 'attributes') {
-            relevant = true
-            break
-          }
-          for (const node of mutation.addedNodes) {
-            if (nodeHasOverlay(node)) {
-              relevant = true
-              break
-            }
-          }
-          if (relevant) break
-          for (const node of mutation.removedNodes) {
-            if (nodeHasOverlay(node)) {
-              relevant = true
-              break
-            }
-          }
-          if (relevant) break
-        }
-        if (!relevant) {
-          for (const overlay of trackedOverlays) {
-            if (!overlay.isConnected) {
-              relevant = true
-              break
-            }
-          }
-        }
-        if (!relevant) return
+        if (!hasRelevantMutation(mutations)) return
         sync()
         onChange()
       })
     : null
 
-  treeObserver?.observe(root, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: TREE_ATTRS,
-  })
+  const syncPortalContainers = (): void => {
+    if (!portalObserver || !observingBodyPortals || !doc?.body) return
+    const nextPortals = new Set<Element>()
+    for (const child of doc.body.children) {
+      if (isPortalContainer(child)) nextPortals.add(child)
+    }
+    if (sameElements(trackedPortals, nextPortals)) return
+    portalObserver.disconnect()
+    for (const container of nextPortals) {
+      portalObserver.observe(container, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: TREE_ATTRS,
+      })
+    }
+    trackedPortals = nextPortals
+  }
+
+  let bodyObserver: MutationObserver | null = null
+  if (observingBodyPortals && MutationObserverCtor && doc?.body) {
+    syncPortalContainers()
+    bodyObserver = new MutationObserverCtor((mutations) => {
+      syncPortalContainers()
+      if (!hasRelevantMutation(mutations)) return
+      sync()
+      onChange()
+    })
+    bodyObserver.observe(doc.body, { childList: true })
+  } else {
+    portalObserver?.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: TREE_ATTRS,
+    })
+  }
+
+  // Inline overlays inside #root register with useOverlayStore; re-sync when open overlays change.
+  let prevOpen = useOverlayStore.getState().open
+  const unsubscribeOverlays = observingBodyPortals
+    ? useOverlayStore.subscribe((state) => {
+        if (state.open === prevOpen) return
+        prevOpen = state.open
+        sync()
+        onChange()
+      })
+    : null
 
   const unsubscribeProtected = onProtectedOverlayChange(() => {
     sync()
@@ -203,10 +243,13 @@ export function observeOverlayGeometry(
 
   return () => {
     unsubscribeProtected()
-    treeObserver?.disconnect()
+    unsubscribeOverlays?.()
+    bodyObserver?.disconnect()
+    portalObserver?.disconnect()
     positionObserver?.disconnect()
     resizeObserver?.disconnect()
     trackedOverlays.clear()
     trackedPositioners.clear()
+    trackedPortals.clear()
   }
 }

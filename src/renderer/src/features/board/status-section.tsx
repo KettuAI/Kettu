@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { memo, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FlashIcon } from '@hugeicons/core-free-icons'
 import { isAutoFixEligible } from '@shared/autofix'
@@ -47,7 +47,7 @@ function formatRefNumber(entry: BoardStatusEntry): string {
  * - Desktop drag inserts inline at the composer caret or detaches on the external Trash zone.
  * - Mobile long-press locks swipe, closes the full-screen board and enters the 3-zone drag overlay.
  */
-export function BoardStatusRow({
+export const BoardStatusRow = memo(function BoardStatusRow({
   sessionId,
   hostId,
   entry,
@@ -404,4 +404,4 @@ export function BoardStatusRow({
       trigger={rowElement}
     />
   )
-}
+})

@@ -65,8 +65,23 @@ export function VirtualRows({
 }) {
   const box = useRef<HTMLDivElement>(null)
   const rowsBox = useRef<HTMLDivElement>(null)
+  const rowHeightRef = useRef(rowHeight)
+  useLayoutEffect(() => {
+    rowHeightRef.current = rowHeight
+  }, [rowHeight])
   const [startTop] = useState(initialScroll)
   const [view, setView] = useState({ top: initialScroll, height: 0 })
+  const updateView = (top: number, height: number): void => {
+    const rh = rowHeightRef.current
+    setView((prev) => {
+      const prevFirst = Math.max(0, Math.floor(prev.top / rh) - OVERSCAN)
+      const prevEnd = Math.ceil((prev.top + prev.height) / rh) + OVERSCAN
+      const nextFirst = Math.max(0, Math.floor(top / rh) - OVERSCAN)
+      const nextEnd = Math.ceil((top + height) / rh) + OVERSCAN
+      if (prevFirst === nextFirst && prevEnd === nextEnd) return prev
+      return { top, height }
+    })
+  }
   // The row that holds the list's Tab stop: the one shown with the open file, else the last used.
   const [active, setActive] = useState(scrollTo ?? 0)
   const [followed, setFollowed] = useState(scrollTo)
@@ -86,9 +101,7 @@ export function VirtualRows({
     const el = box.current
     if (!el) return
     const sync = () => {
-      const top = el.scrollTop
-      const height = el.clientHeight
-      setView((prev) => (prev.top === top && prev.height === height ? prev : { top, height }))
+      updateView(el.scrollTop, el.clientHeight)
     }
     const resizeDefer = createShellResizeDeferrer(el, sync)
     const observer = new ResizeObserver(() => {
@@ -163,7 +176,7 @@ export function VirtualRows({
       className={cn('min-h-0 overflow-y-auto overscroll-contain', className)}
       onScroll={(event) => {
         const { scrollTop, clientHeight } = event.currentTarget
-        setView({ top: scrollTop, height: clientHeight })
+        updateView(scrollTop, clientHeight)
         onScrollTop?.(scrollTop)
       }}
       onKeyDown={onKeyDown}

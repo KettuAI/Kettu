@@ -136,6 +136,70 @@ function backgroundKindOf(task: BackgroundTaskView): CommandRunKind {
   return 'other'
 }
 
+interface ExtractedToolRun {
+  command: string
+  output: string | null
+  exitCode: number | null
+}
+
+interface ToolExtractionCacheEntry {
+  projectPath: string
+  harness: HarnessId | null
+  content: ToolEntry['content']
+  status: ToolEntry['status']
+  rawInput: ToolEntry['rawInput']
+  title: ToolEntry['title']
+  toolKind: ToolEntry['toolKind']
+  result: ExtractedToolRun | null
+}
+
+const toolExtractionCache = new WeakMap<ToolEntry, ToolExtractionCacheEntry>()
+
+function extractToolRun(
+  entry: ToolEntry,
+  projectPath: string,
+  harness: HarnessId | null,
+): ExtractedToolRun | null {
+  const cached = toolExtractionCache.get(entry)
+  if (
+    cached &&
+    cached.projectPath === projectPath &&
+    cached.harness === harness &&
+    cached.content === entry.content &&
+    cached.status === entry.status &&
+    cached.rawInput === entry.rawInput &&
+    cached.title === entry.title &&
+    cached.toolKind === entry.toolKind
+  ) {
+    return cached.result
+  }
+  const command = extractCommandFromTool(entry, projectPath)
+  let result: ExtractedToolRun | null = null
+  if (command) {
+    const extracted = extractCommandContent(entry.content, command)
+    const parsed = exitOf(extracted.output, entry.status, harness)
+    const cleanedOutput = parsed.output?.endsWith('\n')
+      ? parsed.output.slice(0, -1)
+      : (parsed.output ?? null)
+    result = {
+      command,
+      output: cleanedOutput,
+      exitCode: parsed.code,
+    }
+  }
+  toolExtractionCache.set(entry, {
+    projectPath,
+    harness,
+    content: entry.content,
+    status: entry.status,
+    rawInput: entry.rawInput,
+    title: entry.title,
+    toolKind: entry.toolKind,
+    result,
+  })
+  return result
+}
+
 /**
  * 聚合当前会话的全部命令运行记录：
  * 1. 包含所有 `session.background` 后台/监控/守护/定时任务；
@@ -167,18 +231,13 @@ export function collectSessionCommandRuns(options: {
     for (const id of thread.order) {
       const entry = thread.byId[id]
       if (!entry || entry.kind !== 'tool') continue
-      const command = extractCommandFromTool(entry, projectPath)
-      if (!command) continue
-      const extracted = extractCommandContent(entry.content, command)
-      const parsed = exitOf(extracted.output, entry.status, harness)
-      const cleanedOutput = parsed.output?.endsWith('\n')
-        ? parsed.output.slice(0, -1)
-        : (parsed.output ?? null)
+      const extracted = extractToolRun(entry, projectPath, harness)
+      if (!extracted) continue
       entryMap.set(entry.id, {
         entry,
-        command,
-        output: cleanedOutput,
-        exitCode: parsed.code,
+        command: extracted.command,
+        output: extracted.output,
+        exitCode: extracted.exitCode,
         seq: ++seq,
       })
     }

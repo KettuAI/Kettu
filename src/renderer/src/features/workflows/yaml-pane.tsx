@@ -21,6 +21,33 @@ import { useDark } from '@renderer/hooks/use-dark'
 
 const EXTERNAL_SYNC = Annotation.define<boolean>()
 
+function minimalTextChange(
+  prev: string,
+  next: string,
+): { from: number; to: number; insert: string } | null {
+  if (prev === next) return null
+  const minLen = Math.min(prev.length, next.length)
+  let start = 0
+  while (start < minLen && prev.charCodeAt(start) === next.charCodeAt(start)) {
+    start++
+  }
+  let prevEnd = prev.length
+  let nextEnd = next.length
+  while (
+    prevEnd > start &&
+    nextEnd > start &&
+    prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)
+  ) {
+    prevEnd--
+    nextEnd--
+  }
+  return {
+    from: start,
+    to: prevEnd,
+    insert: next.slice(start, nextEnd),
+  }
+}
+
 /** 与 Files 代码编辑器一致的 YAML 语法着色：键名按 tagName 着色，标量值按 string 着色。 */
 function yamlAsCodeBlocks(support: LanguageSupport): LanguageSupport {
   if (!(support.language instanceof LRLanguage)) return support
@@ -210,10 +237,11 @@ export function YamlPane({
     const view = viewRef.current
     if (!view) return
     const current = view.state.doc.toString()
-    if (current === yamlText) return
+    const change = minimalTextChange(current, yamlText)
+    if (!change) return
     const prevCursor = Math.min(view.state.selection.main.head, yamlText.length)
     view.dispatch({
-      changes: { from: 0, to: current.length, insert: yamlText },
+      changes: change,
       selection: { anchor: prevCursor },
       annotations: EXTERNAL_SYNC.of(true),
     })

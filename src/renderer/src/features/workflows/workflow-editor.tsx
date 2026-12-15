@@ -84,6 +84,25 @@ import { EditorDagCanvas } from './editor-dag-canvas'
 import { StepInspector, type InspectorTab } from './step-inspector'
 import { YamlPane, type YamlPaneFocusRequest } from './yaml-pane'
 
+const INSPECT_CACHE_MAX = 8
+const inspectCache = new Map<string, ReturnType<typeof inspectWorkflowYaml>>()
+
+function inspectWorkflowYamlCached(text: string): ReturnType<typeof inspectWorkflowYaml> {
+  const cached = inspectCache.get(text)
+  if (cached) {
+    inspectCache.delete(text)
+    inspectCache.set(text, cached)
+    return cached
+  }
+  const result = inspectWorkflowYaml(text)
+  inspectCache.set(text, result)
+  if (inspectCache.size > INSPECT_CACHE_MAX) {
+    const oldest = inspectCache.keys().next().value
+    if (oldest !== undefined) inspectCache.delete(oldest)
+  }
+  return result
+}
+
 type EditorViewMode = 'visual' | 'split' | 'yaml'
 
 interface HistoryStack {
@@ -112,7 +131,7 @@ export default function WorkflowEditorPage({
   const [narrowInspectorOpen, setNarrowInspectorOpen] = useState(false)
   const [yamlText, setYamlText] = useState<string>(() => defaultWorkflowYaml())
   const [fallbackView, setFallbackView] = useState<WorkflowAstView | null>(
-    () => inspectWorkflowYaml(defaultWorkflowYaml()).view,
+    () => inspectWorkflowYamlCached(defaultWorkflowYaml()).view,
   )
   const [serverProblems, setServerProblems] = useState<WorkflowProblem[]>([])
   const [entry, setEntry] = useState<WireWorkflowEntry | null>(null)
@@ -156,7 +175,7 @@ export default function WorkflowEditorPage({
 
   // 表单与顶栏始终读取即时 AST 视图，彻底解决中文 IME 与快打跳光标/吞字问题；
   // 仅将昂贵的 DAG 画布渲染数据用 useDeferredValue 延迟。
-  const inspection = useMemo(() => inspectWorkflowYaml(yamlText), [yamlText])
+  const inspection = useMemo(() => inspectWorkflowYamlCached(yamlText), [yamlText])
   const activeView = inspection.view ?? fallbackView
   const steps = useMemo(() => activeView?.steps ?? [], [activeView])
   const deferredDagWorkflow = useDeferredValue(activeView?.workflow ?? null)
@@ -176,7 +195,7 @@ export default function WorkflowEditorPage({
           const emptyHistory: HistoryStack = { past: [], future: [] }
           historyRef.current = emptyHistory
           setHistory(emptyHistory)
-          const parsed = inspectWorkflowYaml(res.text)
+          const parsed = inspectWorkflowYamlCached(res.text)
           if (parsed.view) {
             setFallbackView(parsed.view)
             setSelectedStepId(parsed.view.steps[0]?.id ?? '')
@@ -221,7 +240,7 @@ export default function WorkflowEditorPage({
   const isCommunity = entry?.origin?.kind === 'community'
 
   const syncParsedSelection = useCallback((nextText: string, nextSelectedStepId?: string) => {
-    const parsed = inspectWorkflowYaml(nextText)
+    const parsed = inspectWorkflowYamlCached(nextText)
     if (parsed.view) {
       setFallbackView(parsed.view)
       if (nextSelectedStepId !== undefined) {
