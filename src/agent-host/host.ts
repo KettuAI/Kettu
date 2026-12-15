@@ -2278,7 +2278,7 @@ export class AgentHost {
       log,
       projects: () => this.projects.list().map(({ path, name }) => ({ path, name })),
       claudeAgents: () => this.claudeAgents(),
-      botName: async (botId) => (await this.bots.get(botId).catch(() => null))?.name ?? null,
+      botName: (botId) => this.bots.nameOf(botId),
       locale: () => this.settings.locale,
       plugins: {
         memoryBackends: (locale) => this.plugins.memoryBackends(locale),

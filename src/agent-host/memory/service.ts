@@ -691,7 +691,8 @@ export class MemoryService {
     if (scope.layer === 'bot') {
       // Reuse botId format validation from builtin driver.
       this.builtin.botLayer(scope.botId)
-      const resolvedName = this.deps.botName ? await this.deps.botName(scope.botId) : null
+      const resolvedName =
+        needPortableKey && this.deps.botName ? await this.deps.botName(scope.botId) : null
       const name = resolvedName?.trim() || scope.botId
       return { layer: 'bot', bot: { id: scope.botId, name } }
     }

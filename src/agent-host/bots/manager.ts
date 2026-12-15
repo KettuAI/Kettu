@@ -3017,6 +3017,11 @@ export class BotManager {
     return this.bots.get(botId)?.paused === true
   }
 
+  /** Returns the display name of a loaded Bot without acquiring the manager queue lock. */
+  nameOf(botId: string): string | null {
+    return this.bots.get(botId)?.name ?? null
+  }
+
   /** Finds a Bot by its unique lowercase handle. */
   findByHandle(handle: string): Bot | null {
     const clean = handle.trim().toLowerCase()
