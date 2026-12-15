@@ -597,6 +597,11 @@ export class SessionMapper {
     this.contextWindow = typeof size === 'number' && size > 0 ? size : null
   }
 
+  /** Whether a parent context compaction is currently in progress. */
+  get isCompacting(): boolean {
+    return this.compaction !== null
+  }
+
   /** The call `toolCallId` names, once its message named it. */
   call(toolCallId: string): { name: string; args: unknown } | null {
     return this.calls.get(toolCallId) ?? null
