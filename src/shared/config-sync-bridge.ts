@@ -264,10 +264,32 @@ export interface HostSyncAppliedCustomSkill {
   on: boolean
 }
 
+/** Per-item apply status reported by agent-host when applying synced changes. */
+export type HostSyncApplyItemStatus = 'applied' | 'deferred' | 'failed'
+
+/** Per-item apply outcome aligned with its corresponding request array entry. */
+export interface HostSyncApplyItemOutcome {
+  status: HostSyncApplyItemStatus
+  reason?: string
+}
+
+/** Per-category apply outcomes aligned 1:1 with the corresponding `HostSyncApplyRequest` arrays. */
+export interface HostSyncApplyOutcomes {
+  customSkillUpserts?: HostSyncApplyItemOutcome[]
+  pluginUpserts?: HostSyncApplyItemOutcome[]
+  botUpserts?: HostSyncApplyItemOutcome[]
+  routineUpserts?: HostSyncApplyItemOutcome[]
+  providerUpserts?: HostSyncApplyItemOutcome[]
+  memoryUpserts?: HostSyncApplyItemOutcome[]
+  projectMetaUpserts?: HostSyncApplyItemOutcome[]
+}
+
 /** agent-host 执行 5 域同步应用后的回执与非致命告警列表。 */
 export interface HostSyncApplyResult {
   appliedCustomSkills: HostSyncAppliedCustomSkill[]
   warnings: string[]
+  /** Optional per-item apply outcomes so deferred/failed entries are not mistaken for local deletions. */
+  outcomes?: HostSyncApplyOutcomes
 }
 
 /** 主进程同步适配器依赖的 agent-host 同步桥接抽象接口。 */

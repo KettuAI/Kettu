@@ -1971,4 +1971,55 @@ describe('AgentHostSyncBridge', () => {
       (await recvParent.memory.list({ layer: 'project', project: '/bob/client-b/app' }))[0]?.body,
     ).toBe('Parent B body')
   }, 15_000)
+
+  it('reports deferred outcomes for unmapped project memories and metadata until the project is registered', async () => {
+    const sender = await createMemoryBridgeHarness([
+      {
+        path: '/device-a/alpha',
+        name: 'Alpha',
+        missing: false,
+        lastOpenedAt: 2_000,
+        pinnedAt: 1_500,
+      },
+    ])
+    await sender.memory.syncUpsert(
+      { layer: 'project', project: '/device-a/alpha' },
+      {
+        id: 'm-one',
+        title: 'Alpha note',
+        description: 'Project context',
+        body: 'Saved on device A',
+        source: { agentId: null, sessionId: null },
+        updatedAt: 1_700_000_000_100,
+      },
+    )
+    const snap = await sender.bridge.readSnapshot()
+    const projMem = (snap.memories ?? []).find((m) => m.layer === 'project')!
+    const projMeta = (snap.projectMetas ?? [])[0]!
+
+    const receiver = await createMemoryBridgeHarness([])
+    const deferred = await receiver.bridge.applyChanges({
+      memoryUpserts: [projMem],
+      projectMetaUpserts: [projMeta],
+    })
+    expect(deferred.outcomes?.memoryUpserts).toEqual([
+      { status: 'deferred', reason: 'unmapped_project' },
+    ])
+    expect(deferred.outcomes?.projectMetaUpserts).toEqual([
+      { status: 'deferred', reason: 'unmapped_project' },
+    ])
+
+    const matchedReceiver = await createMemoryBridgeHarness([
+      { path: '/device-b/alpha', name: 'Alpha', missing: false, lastOpenedAt: 3_000 },
+    ])
+    const applied = await matchedReceiver.bridge.applyChanges({
+      memoryUpserts: [projMem],
+      projectMetaUpserts: [projMeta],
+    })
+    expect(applied.outcomes?.memoryUpserts).toEqual([{ status: 'applied' }])
+    expect(applied.outcomes?.projectMetaUpserts).toEqual([{ status: 'applied' }])
+    expect(
+      await matchedReceiver.memory.list({ layer: 'project', project: '/device-b/alpha' }),
+    ).toHaveLength(1)
+  })
 })

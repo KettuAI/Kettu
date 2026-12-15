@@ -2628,8 +2628,14 @@ async function start(): Promise<void> {
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
       quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,
     clearUpdateResume: () => clearUpdateResume(userDataPath),
-    waitableSessions: async () => (await agentHost.busy(2000)).filter(restartWaitsFor).length,
-    busyTerminals: async () => (await terminalHost.busy(2000)).length,
+    waitableSessions: async () => {
+      const result = await agentHost.queryBusy(2000)
+      return result.ok ? result.items.filter(restartWaitsFor).length : null
+    },
+    busyTerminals: async () => {
+      const result = await terminalHost.queryBusy(2000)
+      return result.ok ? result.items.length : null
+    },
     requestMove: (options) => quit?.request('move', false, false, options),
     respondUpdateConfirmation: (requestId, action, by) =>
       quit?.respondUpdate(requestId, action, by) ?? false,

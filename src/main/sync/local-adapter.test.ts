@@ -59,6 +59,7 @@ import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from 
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
+import { ConfigSyncManager } from './manager'
 import { ConfigSyncService } from './service'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -2743,5 +2744,207 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       serviceA.stop()
       serviceB.stop()
     }
+  })
+
+  it('defers unmapped project memories and metadata on first sync instead of tombstoning cloud data, and applies them once registered (#5964)', async () => {
+    const vault = new FakeSyncVaultServer()
+    const keyStore = new InMemorySyncKeyStore()
+    const accountId = 'acct-5964'
+    await keyStore.saveKey(accountId, new Uint8Array(32).fill(19))
+
+    interface TestProject {
+      path: string
+      name: string
+      scripts?: Array<{ id: string; name: string; command: string }>
+      pinnedAt?: number | null
+      groupId?: string
+      archivedAt?: number
+    }
+    interface StoredMemory {
+      id: string
+      title: string
+      description: string
+      body: string
+      source: { agentId: null; sessionId: null }
+      updatedAt: number
+    }
+
+    const makeHostDevice = async (
+      name: string,
+      projects: TestProject[],
+      memories = new Map<string, Map<string, StoredMemory>>(),
+    ) => {
+      const bridge = new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'updated' }),
+          syncRemove: async () => ({ removed: false }),
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('unused')
+          },
+          syncDeleteCustomSkill: async () => false,
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => [],
+          syncUpsertPersona: async () => ({ status: 'updated' }),
+          syncDeletePersona: async () => false,
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'updated' }),
+          syncDeleteTemplate: async () => false,
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'updated' }),
+          syncRemoveStructure: async () => false,
+        },
+        listProjects: () => projects,
+        listProjectGroups: () => [{ id: 'g-tools', name: 'Tools', order: 0 }],
+        memory: {
+          list: async (scope) => {
+            const key = scope.layer === 'project' ? scope.project : scope.layer
+            return [...(memories.get(key) ?? new Map()).values()]
+          },
+          syncUpsert: async (scope, entry) => {
+            const key = scope.layer === 'project' ? scope.project : scope.layer
+            let bucket = memories.get(key)
+            if (!bucket) {
+              bucket = new Map()
+              memories.set(key, bucket)
+            }
+            bucket.set(entry.id, structuredClone(entry) as StoredMemory)
+          },
+          syncDelete: async (scope, id) => {
+            const key = scope.layer === 'project' ? scope.project : scope.layer
+            memories.get(key)?.delete(id)
+          },
+        },
+        applyProjectMeta: async (projectPath, patch) => {
+          const target = projects.find((p) => p.path === projectPath)
+          if (!target) return
+          if (patch.name) target.name = patch.name
+          if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
+          if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt
+          if (patch.groupName !== undefined) {
+            target.groupId = patch.groupName === null ? undefined : 'g-tools'
+          }
+        },
+      })
+
+      const deviceDir = path.join(root, name)
+      await mkdir(deviceDir, { recursive: true })
+      const settings = await SettingsStore.load(deviceDir)
+      const adapter = new DesktopLocalSyncAdapter({
+        userDataPath: deviceDir,
+        settings,
+        agentHost: bridge,
+      })
+      const manager = new ConfigSyncManager({
+        accountId,
+        deviceId: name,
+        dataDir: path.join(deviceDir, 'sync'),
+        keyStore,
+        backend: vault,
+        adapter,
+        enabledDomains: ['memory', 'tasks-board'],
+        requireExecutableGate: false,
+      })
+      return { manager, projects, memories }
+    }
+
+    const projectA: TestProject = {
+      path: '/fixture/alpha',
+      name: 'Alpha',
+      scripts: [{ id: 'test', name: 'Test', command: 'pnpm test' }],
+      pinnedAt: 1234,
+      groupId: 'g-tools',
+    }
+    const memoriesA = new Map<string, Map<string, StoredMemory>>([
+      [
+        projectA.path,
+        new Map([
+          [
+            'm-one',
+            {
+              id: 'm-one',
+              title: 'Project note',
+              description: 'Fixture',
+              body: 'Saved project detail',
+              source: { agentId: null, sessionId: null },
+              updatedAt: 1000,
+            },
+          ],
+        ]),
+      ],
+    ])
+
+    const devA = await makeHostDevice('device-a', [projectA], memoriesA)
+    const devB = await makeHostDevice('device-b', [])
+
+    // 1. Device A publishes Alpha's project memory and project metadata.
+    const pushA = await devA.manager.sync()
+    expect(pushA.status).toBe('ok')
+    expect(pushA.pushed).toBe(2)
+    expect(pushA.deleted).toBe(0)
+
+    const cloudItems = () =>
+      [...vault.store.values()].filter(
+        (item) => item.domain === 'memory' || item.domain === 'tasks-board',
+      )
+    expect(cloudItems()).toHaveLength(2)
+    expect(cloudItems().every((item) => !item.deleted)).toBe(true)
+
+    // 2. Device B has no local projects yet; first sync must defer unmapped items and upload zero tombstones.
+    const firstSyncB = await devB.manager.sync()
+    expect(firstSyncB.status).toBe('ok')
+    expect(firstSyncB.pulled).toBe(2)
+    expect(firstSyncB.pushed).toBe(0)
+    expect(firstSyncB.deleted).toBe(0)
+    expect(cloudItems().every((item) => !item.deleted)).toBe(true)
+
+    // 3. Subsequent sync on Device B while Alpha is still absent must neither tombstone nor spam backups.
+    const secondSyncB = await devB.manager.sync()
+    expect(secondSyncB.status).toBe('ok')
+    expect(secondSyncB.deleted).toBe(0)
+    expect(secondSyncB.pushed).toBe(0)
+    expect(secondSyncB.backupCreated).toBeNull()
+    expect(cloudItems().every((item) => !item.deleted)).toBe(true)
+
+    // 4. Device A syncs again: both cloud entries and Device A's local project memory stay intact.
+    const resyncA = await devA.manager.sync()
+    expect(resyncA.status).toBe('ok')
+    expect(resyncA.deleted).toBe(0)
+    expect(memoriesA.get(projectA.path)?.get('m-one')?.body).toBe('Saved project detail')
+    expect(cloudItems().every((item) => !item.deleted)).toBe(true)
+
+    // 5. Device B registers project Alpha later; next sync applies deferred memory and metadata cleanly.
+    const projectB: TestProject = {
+      path: '/other-host/alpha',
+      name: 'Alpha',
+      scripts: [],
+      pinnedAt: null,
+    }
+    devB.projects.push(projectB)
+
+    const bindSyncB = await devB.manager.sync()
+    expect(bindSyncB.status).toBe('ok')
+    expect(bindSyncB.deleted).toBe(0)
+    expect(bindSyncB.pushed).toBe(0)
+    expect(devB.memories.get(projectB.path)?.get('m-one')?.body).toBe('Saved project detail')
+    expect(projectB.scripts).toEqual([{ id: 'test', name: 'Test', command: 'pnpm test' }])
+    expect(projectB.pinnedAt).toBe(1234)
+    expect(projectB.groupId).toBe('g-tools')
+
+    // 6. Device A re-syncs and still retains its memory and rich project metadata.
+    const finalSyncA = await devA.manager.sync()
+    expect(finalSyncA.status).toBe('ok')
+    expect(finalSyncA.deleted).toBe(0)
+    expect(memoriesA.get(projectA.path)?.get('m-one')?.body).toBe('Saved project detail')
+    expect(projectA.scripts).toEqual([{ id: 'test', name: 'Test', command: 'pnpm test' }])
   })
 })
