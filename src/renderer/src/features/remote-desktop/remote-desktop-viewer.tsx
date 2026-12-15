@@ -13,6 +13,7 @@ import {
   useState,
   type ClipboardEvent,
   type CompositionEvent,
+  type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -31,7 +32,6 @@ import { useTranslation } from 'react-i18next'
 import {
   fitRemoteDesktopViewport,
   normalizeRemoteDesktopCoords,
-  planRemoteDesktopKeyEvent,
   type RemoteDesktopCursorShape,
   type RemoteDesktopModifier,
   type RemoteDesktopMouseButton,
@@ -52,10 +52,13 @@ import {
   changeRemoteDesktopQuality,
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
+  reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
+  releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
+  sendRemoteDesktopKeyEvent,
   setRemoteDesktopDocumentHidden,
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopReadOnly,
@@ -387,6 +390,15 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [hostId])
 
+  // Release any held remote keys/modifiers if the local window loses focus.
+  useEffect(() => {
+    const onWindowBlur = (): void => {
+      releaseRemoteDesktopInputs(hostId)
+    }
+    window.addEventListener('blur', onWindowBlur)
+    return () => window.removeEventListener('blur', onWindowBlur)
+  }, [hostId])
+
   // Track the available inner content box of `.k-rd-stage` so `.k-rd-viewport` always scales
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
   useLayoutEffect(() => {
@@ -499,6 +511,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       if (modeRef.current !== 'control') return
       event.preventDefault()
       flushPendingPointerMove()
+      reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
       if (!cursorIncluded) updateLocalCursorPos(coords.x, coords.y)
       sendRemoteDesktopInput(hostId, {
@@ -519,6 +532,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       if (!canvas || modeRef.current !== 'control') return
       event.preventDefault()
       flushPendingPointerMove()
+      reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
       if (!cursorIncluded) updateLocalCursorPos(coords.x, coords.y)
       sendRemoteDesktopInput(hostId, {
@@ -539,6 +553,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       if (!canvas || modeRef.current !== 'control') return
       event.preventDefault()
       flushPendingPointerMove()
+      reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizedCoords(canvas, event.clientX, event.clientY)
       sendRemoteDesktopInput(hostId, {
         kind: 'mouseButton',
@@ -594,7 +609,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      const plan = planRemoteDesktopKeyEvent(
+      const intercept = sendRemoteDesktopKeyEvent(
+        hostId,
         'down',
         {
           code: event.code,
@@ -605,14 +621,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           isComposing: event.nativeEvent.isComposing,
           keyCode: event.keyCode,
         },
-        { mode: modeRef.current, captureShortcuts },
+        { captureShortcuts },
       )
-      if (plan.intercept) {
+      if (intercept) {
         event.preventDefault()
         event.stopPropagation()
-      }
-      if (plan.event) {
-        sendRemoteDesktopInput(hostId, plan.event)
       }
     },
     [captureShortcuts, hostId],
@@ -620,7 +633,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
 
   const handleKeyUp = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      const plan = planRemoteDesktopKeyEvent(
+      sendRemoteDesktopKeyEvent(
+        hostId,
         'up',
         {
           code: event.code,
@@ -631,14 +645,25 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           isComposing: event.nativeEvent.isComposing,
           keyCode: event.keyCode,
         },
-        { mode: modeRef.current },
+        { captureShortcuts },
       )
-      if (plan.event) {
-        sendRemoteDesktopInput(hostId, plan.event)
+    },
+    [captureShortcuts, hostId],
+  )
+
+  const handleStageBlur = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        releaseRemoteDesktopInputs(hostId)
       }
     },
     [hostId],
   )
+
+  const handleToggleCaptureShortcuts = useCallback(() => {
+    releaseRemoteDesktopInputs(hostId)
+    setCaptureShortcuts((v) => !v)
+  }, [hostId])
 
   const handleCompositionStart = useCallback(() => {
     composingRef.current = true
@@ -916,7 +941,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             data-active={captureShortcuts}
             disabled={phase !== 'live' || mode !== 'control'}
             title={t('viewer.captureShortcutsHint')}
-            onClick={() => setCaptureShortcuts((v) => !v)}
+            onClick={handleToggleCaptureShortcuts}
           >
             <Icon icon={KeyboardIcon} size={13} />
             <span>{t('viewer.captureShortcuts')}</span>
@@ -1006,6 +1031,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
         tabIndex={-1}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
+        onBlur={handleStageBlur}
       >
         <textarea
           ref={imeRef}

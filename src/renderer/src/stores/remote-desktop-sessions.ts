@@ -9,6 +9,7 @@ import {
   avcCodecFromConfig,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+  RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
   type RemoteDesktopAgentOperator,
   type RemoteDesktopBinaryViewerHandle,
@@ -21,7 +22,9 @@ import {
   type RemoteDesktopEvent,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopInputEvent,
+  type RemoteDesktopKeyboardInputLike,
   type RemoteDesktopMode,
+  type RemoteDesktopModifierFlagsLike,
   type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
@@ -144,6 +147,7 @@ interface ManagedSession {
   p2pRetryTimer: ReturnType<typeof setTimeout> | null
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
+  keyTracker: RemoteDesktopKeyTracker
   snapshot: RemoteDesktopSessionSnapshot
 }
 
@@ -404,6 +408,40 @@ function sendPause(entry: ManagedSession, paused: boolean): void {
     .catch(() => {})
 }
 
+function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent): void {
+  if (entry.binary) {
+    entry.binary.send({ type: 'input', event })
+    return
+  }
+  const id = entry.snapshot.viewerId
+  if (!id) return
+  void transport
+    .request(entry.hostId, 'remoteDesktop.input', { viewerId: id, event })
+    .catch(() => {})
+}
+
+function sendReleaseAllToEntry(entry: ManagedSession): void {
+  if (entry.binary) {
+    entry.binary.send({ type: 'input.releaseAll' })
+    return
+  }
+  const id = entry.snapshot.viewerId
+  if (!id) return
+  void transport.request(entry.hostId, 'remoteDesktop.releaseAll', { viewerId: id }).catch(() => {})
+}
+
+function releaseEntryInputs(entry: ManagedSession): void {
+  if (entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') {
+    entry.keyTracker.clear()
+    return
+  }
+  const keyUps = entry.keyTracker.releaseAll()
+  for (const event of keyUps) {
+    sendInputToEntry(entry, event)
+  }
+  sendReleaseAllToEntry(entry)
+}
+
 function startPingLoop(entry: ManagedSession): void {
   clearPing(entry)
   if (!entry.binary) return
@@ -628,6 +666,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
+  entry.keyTracker.clear()
   clearPing(entry)
   clearWatchdogs(entry)
   clearIdleTimer(entry)
@@ -741,6 +780,7 @@ function startConnection(
           break
         case 'remoteDesktop.modeChanged':
           if (event.viewerId !== entry.snapshot.viewerId) return
+          if (event.mode !== 'control') entry.keyTracker.clear()
           commitSnapshot(entry, {
             mode: event.mode,
             activeController: event.activeController,
@@ -867,6 +907,7 @@ function startConnection(
         break
       }
       case 'mode.changed':
+        if (msg.mode !== 'control') entry.keyTracker.clear()
         commitSnapshot(entry, {
           mode: msg.mode,
           activeController: msg.activeController,
@@ -979,6 +1020,7 @@ function startConnection(
           })
           break
         case 'closed': {
+          entry.keyTracker.clear()
           clearPing(entry)
           clearWatchdogs(entry)
           clearIdleTimer(entry)
@@ -1095,6 +1137,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     p2pRetryTimer: null,
     idleTimer: null,
     documentHidden: false,
+    keyTracker: new RemoteDesktopKeyTracker(),
     snapshot: createEmptySnapshot(key, hostId, hostName, codec),
   }
   managed.set(key, entry)
@@ -1172,6 +1215,7 @@ export function detachRemoteDesktopViewer(
   const phase = entry.snapshot.phase
 
   if (phase === 'live') {
+    releaseEntryInputs(entry)
     clearPing(entry)
     clearWatchdogs(entry)
     sendPause(entry, true)
@@ -1211,6 +1255,7 @@ export function disconnectRemoteDesktopSession(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  releaseEntryInputs(entry)
   entry.connectEpoch += 1
   teardownTransport(entry, true)
   const reason: RemoteDesktopCloseReason =
@@ -1250,6 +1295,9 @@ export async function setRemoteDesktopMode(
   if (!entry || entry.snapshot.phase !== 'live') return
   const { mode, activeController, viewerId } = entry.snapshot
   if (mode === targetMode) return
+  if (mode === 'control' && targetMode === 'view') {
+    releaseEntryInputs(entry)
+  }
   if (entry.binary) {
     if (targetMode === 'view') {
       entry.binary.send({ type: 'session.setMode', mode: 'view' })
@@ -1285,6 +1333,7 @@ export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: bo
   if (!entry) return
   entry.documentHidden = hidden
   if (!entry.snapshot.attached || entry.snapshot.phase !== 'live') return
+  if (hidden) releaseEntryInputs(entry)
   sendPause(entry, hidden)
   if (!hidden) requestFreshKeyframe(entry)
 }
@@ -1295,15 +1344,52 @@ export function sendRemoteDesktopInput(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') return
-  if (entry.binary) {
-    entry.binary.send({ type: 'input', event })
-    return
+  entry.keyTracker.recordEvent(event)
+  sendInputToEntry(entry, event)
+}
+
+/**
+ * Plans and transmits a viewer keyboard event with per-session pressed-key tracking and stale
+ * modifier reconciliation. Returns whether the DOM event should be prevented/stopped locally.
+ */
+export function sendRemoteDesktopKeyEvent(
+  hostId: string | null,
+  action: 'down' | 'up',
+  key: RemoteDesktopKeyboardInputLike,
+  options?: { captureShortcuts?: boolean },
+): boolean {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  if (!entry || entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') return false
+  const plan = entry.keyTracker.plan(action, key, {
+    mode: entry.snapshot.mode,
+    captureShortcuts: options?.captureShortcuts,
+  })
+  for (const event of plan.events) {
+    sendInputToEntry(entry, event)
   }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  void transport
-    .request(entry.hostId, 'remoteDesktop.input', { viewerId: id, event })
-    .catch(() => {})
+  return plan.intercept
+}
+
+/** Heals any tracked modifier whose flag is no longer active on a newer pointer/key event. */
+export function reconcileRemoteDesktopModifiers(
+  hostId: string | null,
+  flags: RemoteDesktopModifierFlagsLike,
+): void {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  if (!entry || entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') return
+  for (const event of entry.keyTracker.reconcileModifiers(flags)) {
+    sendInputToEntry(entry, event)
+  }
+}
+
+/**
+ * Releases all viewer-tracked pressed keys (for backwards compatibility with older plugins)
+ * and sends `input.releaseAll` so the remote host clears any held keys, modifiers, or buttons.
+ */
+export function releaseRemoteDesktopInputs(hostId: string | null): void {
+  const entry = managed.get(remoteDesktopSessionKey(hostId))
+  if (!entry) return
+  releaseEntryInputs(entry)
 }
 
 export async function takeOverRemoteDesktopSession(hostId: string | null): Promise<void> {
@@ -1323,6 +1409,9 @@ export async function toggleRemoteDesktopReadOnly(hostId: string | null): Promis
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
   const { mode, activeController, viewerId } = entry.snapshot
+  if (mode === 'control') {
+    releaseEntryInputs(entry)
+  }
   if (entry.binary) {
     if (mode === 'control') {
       entry.binary.send({ type: 'session.setMode', mode: 'view' })
@@ -1358,6 +1447,7 @@ export async function selectRemoteDesktopDisplay(
 ): Promise<void> {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  releaseEntryInputs(entry)
   commitSnapshot(entry, { activeDisplayIndex: index })
   if (entry.binary) {
     entry.binary.send({ type: 'session.selectDisplay', displayIndex: index })
