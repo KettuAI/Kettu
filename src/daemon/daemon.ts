@@ -1448,7 +1448,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
-      return { cloudEnabled: current.cloud.enabled, source: current.updates.source }
+      return {
+        cloudEnabled: current.cloud.enabled,
+        source: current.updates.source,
+        channel: current.updates.channel,
+      }
     },
     fetch: ((input, init) => updaterFetch(String(input), init ?? {})) as typeof fetch,
     busyWork: (timeoutMs) => collectBusyWork(timeoutMs),

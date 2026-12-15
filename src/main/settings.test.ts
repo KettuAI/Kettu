@@ -5398,3 +5398,44 @@ describe('mergeSettings structural sharing and changedSections detection', () =>
     expect(multi.general).toBe(DEFAULT_SETTINGS.general)
   })
 })
+
+describe('updates.channel setting', () => {
+  it('defaults to stable, validates patches, and loads legacy settings without channel cleanly', async () => {
+    expect(DEFAULT_SETTINGS.updates.channel).toBe('stable')
+
+    const toBeta = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ updates: { channel: 'beta' } }),
+    )
+    expect(toBeta.updates.channel).toBe('beta')
+    expect(changedSections(DEFAULT_SETTINGS, toBeta)).toEqual(new Set(['updates']))
+
+    for (const bad of ['canary', 'nightly', '', null, 123]) {
+      expect(() => validateSettingsPatch({ updates: { channel: bad as never } })).toThrow(
+        /"updates\.channel"/,
+      )
+    }
+
+    const tempDir = await mkdtemp(join(tmpdir(), 'kettu-settings-channel-'))
+    try {
+      await writeFile(
+        join(tempDir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          updates: { automatic: 'notify', source: 'auto' },
+        }),
+        'utf8',
+      )
+      const store = await SettingsStore.load(tempDir)
+      expect(store.get().updates.channel).toBe('stable')
+
+      store.update({ updates: { channel: 'beta' } })
+      await store.flush()
+
+      const reloaded = await SettingsStore.load(tempDir)
+      expect(reloaded.get().updates.channel).toBe('beta')
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+})

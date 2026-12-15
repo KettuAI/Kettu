@@ -1,9 +1,17 @@
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { JsonFileWriter, quarantineFile, readJsonFile } from './json-file'
 import { createLogger } from './log'
 import type { SignedSourceList } from './update-sources'
 
 const log = createLogger('app-state')
+
+const ROLLOUT_SEED_RE = /^[0-9a-f]{32}$/i
+
+export interface VersionActiveMinutes {
+  version: string
+  minutes: number
+}
 
 export interface AppState {
   lastRunVersion: string | null // the version that ran last, to tell a launch after an update
@@ -13,6 +21,9 @@ export interface AppState {
   updateSources: SignedSourceList | null // the latest source list, checked again when read
   askedClients: string[] // the account's clients already asked about turning remote access on for
   windowsPinnedAppId: string | null // last known Windows pinned taskbar shortcut AppUserModelID
+  rolloutSeed: string | null // machine-local 128-bit hex seed for staged rollout bucketing
+  versionActiveMinutes: VersionActiveMinutes | null // local active minutes accumulated on a version
+  dismissedBetaPromptVersion: string | null // beta version whose prompt was dismissed locally
 }
 
 interface AppStateFile extends AppState {
@@ -27,9 +38,30 @@ function signedList(value: unknown): SignedSourceList | null {
     : null
 }
 
+function parseRolloutSeed(value: unknown): string | null {
+  return typeof value === 'string' && ROLLOUT_SEED_RE.test(value) ? value.toLowerCase() : null
+}
+
+function parseVersionActiveMinutes(value: unknown): VersionActiveMinutes | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { version, minutes } = value as Record<string, unknown>
+  if (typeof version !== 'string' || version.length === 0 || version.length > 64) return null
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0) return null
+  return { version, minutes }
+}
+
+function sameVersionActiveMinutes(
+  a: VersionActiveMinutes | null,
+  b: VersionActiveMinutes | null,
+): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  return a.version === b.version && a.minutes === b.minutes
+}
+
 function parseAppState(raw: unknown): AppState | null {
   if (typeof raw !== 'object' || raw === null) return null
-  // Files written before updateAfterMove, updateSources or notifiedUpdate existed lack them.
+  // Older files lack newer fields; each defaults cleanly when absent.
   const {
     version,
     lastRunVersion,
@@ -39,6 +71,9 @@ function parseAppState(raw: unknown): AppState | null {
     notifiedUpdate = null,
     askedClients = [],
     windowsPinnedAppId = null,
+    rolloutSeed = null,
+    versionActiveMinutes = null,
+    dismissedBetaPromptVersion = null,
   } = raw as Record<string, unknown>
   const optionalString = (value: unknown): value is string | null =>
     value === null || (typeof value === 'string' && value.length <= 256)
@@ -48,7 +83,8 @@ function parseAppState(raw: unknown): AppState | null {
     !optionalString(dismissedUpdate) ||
     !optionalString(updateAfterMove) ||
     !optionalString(notifiedUpdate) ||
-    !optionalString(windowsPinnedAppId)
+    !optionalString(windowsPinnedAppId) ||
+    !optionalString(dismissedBetaPromptVersion)
   ) {
     return null
   }
@@ -61,6 +97,9 @@ function parseAppState(raw: unknown): AppState | null {
     notifiedUpdate,
     askedClients: clientIds(askedClients),
     windowsPinnedAppId,
+    rolloutSeed: parseRolloutSeed(rolloutSeed),
+    versionActiveMinutes: parseVersionActiveMinutes(versionActiveMinutes),
+    dismissedBetaPromptVersion,
   }
 }
 
@@ -91,6 +130,9 @@ export class AppStateStore {
       notifiedUpdate: null,
       askedClients: [],
       windowsPinnedAppId: null,
+      rolloutSeed: null,
+      versionActiveMinutes: null,
+      dismissedBetaPromptVersion: null,
     }
     const read = await readJsonFile(path)
     let state = empty
@@ -103,11 +145,23 @@ export class AppStateStore {
         log.error('Could not move the invalid app-state.json aside', error)
       }
     }
-    return new AppStateStore(state, new JsonFileWriter(path, log))
+    const store = new AppStateStore(state, new JsonFileWriter(path, log))
+    if (!state.rolloutSeed) {
+      store.ensureRolloutSeed()
+    }
+    return store
   }
 
   get(): AppState {
     return this.state
+  }
+
+  /** Returns the machine-local rollout seed, generating and persisting one on first use. */
+  ensureRolloutSeed(): string {
+    if (this.state.rolloutSeed) return this.state.rolloutSeed
+    const seed = randomBytes(16).toString('hex')
+    this.update({ rolloutSeed: seed })
+    return seed
   }
 
   update(changes: Partial<AppState>): void {
@@ -119,7 +173,10 @@ export class AppStateStore {
       next.updateSources === this.state.updateSources &&
       next.notifiedUpdate === this.state.notifiedUpdate &&
       next.askedClients === this.state.askedClients &&
-      next.windowsPinnedAppId === this.state.windowsPinnedAppId
+      next.windowsPinnedAppId === this.state.windowsPinnedAppId &&
+      next.rolloutSeed === this.state.rolloutSeed &&
+      sameVersionActiveMinutes(next.versionActiveMinutes, this.state.versionActiveMinutes) &&
+      next.dismissedBetaPromptVersion === this.state.dismissedBetaPromptVersion
     ) {
       return
     }

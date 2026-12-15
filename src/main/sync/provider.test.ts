@@ -184,6 +184,12 @@ describe('sync provider whitelist & sanitization', () => {
           'codex~personal:local-only-model': 'fast',
         },
       },
+      updates: {
+        automatic: 'notify',
+        source: 'github',
+        channel: 'beta',
+        autoUpdateSafeExtensions: false,
+      },
     }
 
     const portable = extractPortableSettings(rawSettings as Record<string, unknown>)
@@ -202,8 +208,12 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['startModes']).toEqual({ 'claude-code': 'plan' })
     expect(portable['workflow.customModels']).toEqual({ codex: ['custom-model-1'] })
     expect(portable['workflow.customModelTiers']).toEqual({ 'codex:custom-model-1': 'strong' })
+    expect(portable['updates.automatic']).toBe('notify')
+    expect(portable['updates.source']).toBe('github')
+    expect(portable['updates.autoUpdateSafeExtensions']).toBe(false)
 
     // 严禁泄漏本机字段与随机添加 Agent ID
+    expect(portable['updates.channel']).toBeUndefined()
     expect(portable['general.defaultAgent']).toBeUndefined()
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
@@ -223,15 +233,24 @@ describe('sync provider whitelist & sanitization', () => {
     expect(serialized).not.toContain('localMode')
     expect(serialized).not.toContain('claude-code~work')
 
-    // 回写目标机设置时不覆盖目标机的本机路径与端口
+    // Applying portable settings must not overwrite target machine paths, ports, or update channel.
     const targetMachine = {
       general: { scratchRoot: '/home/bob/scratch' },
       appearance: { theme: 'light', colorTheme: 'kettu' },
       thread: { promptCacheExpiryNotice: true },
       git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false, newSessionWorkspace: 'local' },
       terminal: { shellPath: '/usr/bin/fish', fontSize: 12 },
+      updates: {
+        automatic: 'download',
+        source: 'auto',
+        channel: 'stable',
+        autoUpdateSafeExtensions: true,
+      },
     }
-    const merged = applyPortableSettings(targetMachine, portable)
+    const merged = applyPortableSettings(targetMachine, {
+      ...portable,
+      'updates.channel': 'beta',
+    })
     expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
     expect(merged.appearance.theme).toBe('dark')
     expect(merged.thread.promptCacheExpiryNotice).toBe(false)
@@ -239,6 +258,10 @@ describe('sync provider whitelist & sanitization', () => {
     expect(merged.git.newSessionWorkspace).toBe('worktree')
     expect(merged.terminal.shellPath).toBe('/usr/bin/fish')
     expect(merged.terminal.fontSize).toBe(13)
+    expect(merged.updates.automatic).toBe('notify')
+    expect(merged.updates.source).toBe('github')
+    expect(merged.updates.autoUpdateSafeExtensions).toBe(false)
+    expect(merged.updates.channel).toBe('stable')
   })
 
   it('strips all MCP secrets, OAuth tokens, and local paths while normalizing project scopes', () => {
