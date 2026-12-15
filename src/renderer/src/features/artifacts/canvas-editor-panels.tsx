@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PageParam, ParamValue } from '@shared/artifact-params'
+import { createArtifactTweakCoordinator, TWEAK_PARAMS_SAVE_MS } from '@shared/artifact-tweak-saver'
 import type { CanvasPage } from '@shared/canvas-doc'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -13,8 +14,7 @@ import type { EditorFrame } from './editor'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
 import { useEditRun } from './use-edit-run'
 
-/** A tweak is written once the user stops changing it this long. */
-const PARAMS_SAVE_MS = 1000
+const tweakCoordinator = createArtifactTweakCoordinator()
 
 type Values = Record<string, ParamValue>
 
@@ -83,28 +83,73 @@ function TweakBody({
   readOnly: boolean
 }) {
   const { t } = useTranslation('artifacts')
-  // What the frame held when the card opened, which a row's dot and Reset all put back.
-  const [baseline] = useState<Values>(() => valuesOf(params))
   // Tweaks of this frame that did not save before the viewer was left, shown again.
   const slot = unsavedSlot({ kind: 'params', frame: page.id })
   const [kept] = useState(() => {
     const change = unsavedAt(artifactId, slot)
     return change?.kind === 'params' ? change : null
   })
-  const [values, setValues] = useState<Values>(() => ({ ...baseline, ...kept?.values }))
-  const run = useEditRun(artifactId, kept ? { state: 'failed', error: kept.error } : null)
-  const pending = useRef<Values>({ ...kept?.values })
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const wrote = useRef(0)
-  // The version kept tweaks were made on, so a newer one is a conflict before it is written over.
-  const keptBase = useRef(kept?.version ?? null)
-  // The frame shows the kept tweaks again, on the page it loads too, until they change or save.
+  const [initialOverlay] = useState(() =>
+    readOnly
+      ? { committed: {} as Values, inFlight: null as Values | null }
+      : {
+          committed: tweakCoordinator.committedValues(artifactId, slot, version),
+          inFlight: tweakCoordinator.inFlightValues(artifactId, slot),
+        },
+  )
+  // What the frame held when the card opened, which a row's dot and Reset all put back.
+  const [baseline] = useState<Values>(() => ({ ...valuesOf(params), ...initialOverlay.committed }))
+  const [values, setValues] = useState<Values>(() => ({
+    ...baseline,
+    ...initialOverlay.inFlight,
+    ...kept?.values,
+  }))
+  const run = useEditRun(
+    artifactId,
+    kept
+      ? { state: 'failed', error: kept.error }
+      : initialOverlay.inFlight
+        ? { state: 'pending' }
+        : null,
+  )
+  const [saver] = useState(() =>
+    tweakCoordinator.open({
+      artifactId,
+      frameKey: slot,
+      path: page.file,
+      version,
+      keptValues: kept?.values ?? null,
+      keptBaseVersion: kept?.version ?? null,
+      delayMs: TWEAK_PARAMS_SAVE_MS,
+      save: (input) => host('artifacts.setParams', input),
+      isConflict: (reason) => errorCode(reason) === 'conflict',
+      onPending: run.pending,
+      onWrote: run.wrote,
+      onFailed: run.failed,
+      onKeepUnsaved: (failedValues, base, reason) => {
+        keepUnsaved(artifactId, {
+          kind: 'params',
+          frame: page.id,
+          values: failedValues,
+          version: base,
+          error: errorMessage(reason),
+        })
+      },
+      onDropUnsaved: () => dropUnsaved(artifactId, slot),
+    }),
+  )
+  // The frame shows kept, in-flight, or just-committed tweaks again until they change or save.
   useEffect(() => {
-    if (!kept) return
+    const restore: Values = {
+      ...initialOverlay.committed,
+      ...initialOverlay.inFlight,
+      ...kept?.values,
+    }
+    if (Object.keys(restore).length === 0) return
     let tries = 0
     const show = (): boolean => {
       const frame = frameOf()
-      frame?.params(kept.values, true)
+      frame?.params(restore, true)
       return !!frame
     }
     if (show()) return
@@ -115,56 +160,31 @@ function TweakBody({
     // Once, for the frame the card opened on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const versionRef = useRef(version)
   useEffect(() => {
-    versionRef.current = version
-  })
-  useEffect(() => () => clearTimeout(timer.current), [])
+    saver.setVersion(version)
+  }, [saver, version])
+  // Flush pending tweaks before switching page, collapsing the Tweak panel, closing, or unloading.
+  useEffect(() => {
+    saver.attach()
+    const onPageHide = () => {
+      void saver.flushIfScheduled()
+    }
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      saver.dispose()
+    }
+  }, [saver])
 
   const write = () => {
-    const send = pending.current
-    if (Object.keys(send).length === 0) return
-    const base = keptBase.current ?? Math.max(versionRef.current, wrote.current)
-    host('artifacts.setParams', {
-      id: artifactId,
-      baseVersion: base,
-      path: page.file,
-      values: send,
-    })
-      .then(({ version: made }) => {
-        wrote.current = made
-        keptBase.current = null
-        // Only what was sent is written; a change typed since waits for its own turn.
-        for (const name of Object.keys(send)) {
-          if (pending.current[name] === send[name]) delete pending.current[name]
-        }
-        dropUnsaved(artifactId, slot)
-        run.wrote(made, base)
-      })
-      // Nothing changed is lost: the values stay on screen and the chip offers to try again.
-      .catch((reason: unknown) => {
-        // The next try is made on the version shown by then.
-        if (errorCode(reason) === 'conflict') keptBase.current = null
-        // Kept beyond this card, which may be gone by now, until it saves or is discarded.
-        keepUnsaved(artifactId, {
-          kind: 'params',
-          frame: page.id,
-          values: { ...pending.current },
-          version: base,
-          error: errorMessage(reason),
-        })
-        run.failed(reason)
-      })
+    void saver.retry()
   }
 
   const change = (next: Values) => {
     if (readOnly) return
     setValues((was) => ({ ...was, ...next }))
     frameOf()?.params(next)
-    pending.current = { ...pending.current, ...next }
-    run.pending()
-    clearTimeout(timer.current)
-    timer.current = setTimeout(write, PARAMS_SAVE_MS)
+    saver.change(next)
   }
 
   const changed = params.filter((p) => values[p.name] !== baseline[p.name])
@@ -173,13 +193,11 @@ function TweakBody({
 
   const undo = run.undo
     ? () => {
-        clearTimeout(timer.current)
-        pending.current = {}
-        dropUnsaved(artifactId, slot)
+        saver.cancel()
         void run.undo?.().then(
           (made) => {
             if (made === null) return
-            wrote.current = made
+            saver.noteRestored(made, baseline)
             setValues(baseline)
             frameOf()?.params(baseline)
           },

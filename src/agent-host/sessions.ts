@@ -40,7 +40,6 @@ import {
 import { deriveSwarmBadgeSummary } from '@shared/swarm'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { realpathSync } from 'node:fs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -673,7 +672,7 @@ import {
   type PluginDenial,
   type RequestFacts,
 } from './plugin-runtime/hooks'
-import { askingModeForScope, scopeAnswer, withinScope } from './routines/scope'
+import { askingModeForScope, resolvedScopeAnswer, withinResolvedScope } from './routines/scope'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
@@ -35043,32 +35042,14 @@ export class SessionManager {
     )
   }
 
-  /**
-   * Resolves extra readable and writable roots for scope checks, including canonical realpaths
-   * for symlinked working directories so subdirectories under a granted folder are never flagged
-   * as outside the session workspace.
-   */
+  /** Extra readable and writable roots configured for a routine or Bot session. */
   private scopeExtraRoots(live: Live): { readRoots: string[]; writeRoots: string[] } {
     const bot = live.record.bot
-    const readRoots = new Set<string>(
-      bot ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? []) : live.routineReadRoots,
-    )
-    const writeRoots = new Set<string>(
-      bot ? (this.deps.botWriteRoots?.(bot.botId, live.id) ?? []) : [],
-    )
-    const cwd = workDir(live.record)
-    if (cwd) {
-      try {
-        const canonical = realpathSync(cwd)
-        if (canonical && canonical !== cwd) {
-          readRoots.add(canonical)
-          writeRoots.add(canonical)
-        }
-      } catch {
-        // Ignore unavailable directories during synchronous scope checks.
-      }
-    }
-    return { readRoots: [...readRoots], writeRoots: [...writeRoots] }
+    const readRoots = bot
+      ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? [])
+      : live.routineReadRoots
+    const writeRoots = bot ? (this.deps.botWriteRoots?.(bot.botId, live.id) ?? []) : []
+    return { readRoots: [...new Set(readRoots)], writeRoots: [...new Set(writeRoots)] }
   }
 
   /** The `allow_once` option the run's scope allows, or null when the request waits. */
@@ -35086,7 +35067,7 @@ export class SessionManager {
     }
     const { readRoots, writeRoots } = this.scopeExtraRoots(live)
     const allowOutsideReads = this.routineAllowsOutsideReads(live)
-    return scopeAnswer(
+    return resolvedScopeAnswer(
       scope,
       workDir(live.record),
       {
@@ -35135,7 +35116,7 @@ export class SessionManager {
       const scopeOptions = writeRoots.length > 0 ? { writeRoots } : undefined
       const inGrant =
         effectiveScope !== null &&
-        withinScope(
+        withinResolvedScope(
           effectiveScope,
           workDir(live.record),
           { toolKind, locations: locations.map((loc) => loc.path) },
@@ -35147,7 +35128,7 @@ export class SessionManager {
         const outsidePath =
           locations.length > 0 &&
           effectiveScope !== null &&
-          withinScope(
+          withinResolvedScope(
             { ...effectiveScope, level: 'commands', web: true },
             workDir(live.record),
             { toolKind, locations: locations.map((loc) => loc.path) },
@@ -35227,7 +35208,7 @@ export class SessionManager {
         : null
     if (level === 'auto') {
       if (liveRank !== null && liveRank >= 3) return null
-      return scopeAnswer(
+      return resolvedScopeAnswer(
         { level: 'commands', web: true },
         workDir(live.record),
         {
@@ -35240,7 +35221,7 @@ export class SessionManager {
     }
     if (level === 'accept-edits') {
       if (liveRank !== null && liveRank >= 2) return null
-      return scopeAnswer(
+      return resolvedScopeAnswer(
         { level: 'edit', web: false },
         workDir(live.record),
         {
@@ -35254,7 +35235,7 @@ export class SessionManager {
     if (live.record.origin !== 'task' || !this.deps.task?.current?.working(live.id)) {
       return null
     }
-    return scopeAnswer(
+    return resolvedScopeAnswer(
       STEP_SCOPE,
       workDir(live.record),
       {
@@ -35500,7 +35481,7 @@ export class SessionManager {
         if (readRoots.length > 0 || writeRoots.length > 0) {
           const cwd = workDir(live.record)
           const locations = entry.locations.map((loc) => loc.path)
-          const insideCwdOnly = withinScope(
+          const insideCwdOnly = withinResolvedScope(
             { level: 'commands', web: true },
             cwd,
             { toolKind: entry.toolKind, locations },
@@ -35518,7 +35499,7 @@ export class SessionManager {
                 : ceiling === 'write' || rank === 2
                   ? 'edit'
                   : 'commands'
-            const optionId = scopeAnswer(
+            const optionId = resolvedScopeAnswer(
               { level: effectiveLevel, web: false },
               cwd,
               { toolKind: entry.toolKind, locations, options: request.options },
