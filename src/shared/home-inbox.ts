@@ -741,6 +741,8 @@ export type HomeKeyAction =
   | { type: 'undo' }
   | { type: 'toggle-enlarge' }
   | { type: 'close-enlarge' }
+  | { type: 'toggle-drawer' }
+  | { type: 'close-drawer' }
   | { type: 'primary' }
   | { type: 'move'; delta: 1 | -1 }
   | { type: 'pick-option'; index: number }
@@ -762,23 +764,25 @@ export interface HomeKeyInput {
   typing: boolean
   inReplyInput: boolean
   onInteractiveControl: boolean
-  tab: HomeTab
+  tab: HomeTab | OverviewTab
   hasSelected: boolean
   hasUndoHold: boolean
   isEnlarged: boolean
   canEnlarge: boolean
+  drawerOpen?: boolean
   isBatching: boolean
   hasOptions: boolean
   isSentAnimation: boolean
 }
 
 /**
- * Pure keyboard shortcut resolver for the Home 3-column workbench.
- * Handles: J/K (Up/Down), 1-4, Enter / Mod+Enter, L, R or /, E, F, Esc, Mod+Z.
+ * Pure keyboard shortcut resolver for the Overview workbench.
+ * Handles: J/K (Up/Down), 1-4, Enter / Mod+Enter, L, R or /, E, F, I, layered Esc, Mod+Z.
  */
 export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null {
   if (input.isComposing) return null
   const lower = input.key.length === 1 ? input.key.toLowerCase() : input.key
+  const isReviewTab = input.tab === 'open' || input.tab === 'review'
 
   // Cmd/Ctrl+Z: undo during the 1.2s hold window.
   if (
@@ -792,15 +796,22 @@ export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null 
     return { type: 'undo' }
   }
 
-  // Escape inside a typing field blurs back to the reading column.
-  if (input.typing && input.key === 'Escape') {
-    return { type: 'blur-reply' }
+  // Layered Escape closing: fullscreen compare -> blur reply -> context drawer -> clear batch -> decline.
+  if (input.key === 'Escape') {
+    if (input.isEnlarged) return { type: 'close-enlarge' }
+    if (input.typing) return { type: 'blur-reply' }
+    if (input.drawerOpen) return { type: 'close-drawer' }
+    if (input.isBatching) return { type: 'clear-batch' }
+    if (isReviewTab && input.hasSelected && !input.isSentAnimation) {
+      return { type: 'decline' }
+    }
+    return null
   }
 
   // Mod+Enter submits from anywhere (including the reply input or batch mode).
   if (input.key === 'Enter' && input.mod && !input.alt && !input.isSentAnimation) {
     if (input.isBatching) return { type: 'primary' }
-    if (input.tab === 'open' && input.hasSelected && !input.isEnlarged) return { type: 'primary' }
+    if (isReviewTab && input.hasSelected && !input.isEnlarged) return { type: 'primary' }
     return null
   }
 
@@ -820,18 +831,29 @@ export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null 
 
   if (input.typing || input.meta || input.ctrl || input.alt) return null
 
+  // Panorama view does not bind single-letter review desk shortcuts.
+  if (input.tab === 'panorama') return null
+
   // F: toggle enlarge visual decision/pick comparison.
   if (lower === 'f') {
     if (input.isEnlarged) return { type: 'toggle-enlarge' }
-    if (!input.isBatching && !input.hasUndoHold && input.canEnlarge) {
+    if (isReviewTab && !input.isBatching && !input.hasUndoHold && input.canEnlarge) {
       return { type: 'toggle-enlarge' }
     }
     return null
   }
 
-  // While enlarged, only Escape closes (other shortcuts belong to the enlarged comparison card).
+  // While enlarged, other shortcuts belong to the enlarged comparison card.
   if (input.isEnlarged) {
-    return input.key === 'Escape' ? { type: 'close-enlarge' } : null
+    return null
+  }
+
+  // I: toggle on-demand right context preview drawer on the review desk.
+  if (lower === 'i') {
+    if (isReviewTab && input.hasSelected && !input.isSentAnimation && !input.isBatching) {
+      return { type: 'toggle-drawer' }
+    }
+    return null
   }
 
   // J / K / ArrowDown / ArrowUp: navigate items.
@@ -842,21 +864,12 @@ export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null 
     return input.isSentAnimation ? null : { type: 'move', delta: -1 }
   }
 
-  // Escape: clear batch selection or decline open approval/blocking request.
-  if (input.key === 'Escape') {
-    if (input.isBatching) return { type: 'clear-batch' }
-    if (input.tab === 'open' && input.hasSelected && !input.isSentAnimation) {
-      return { type: 'decline' }
-    }
-    return null
-  }
-
   // E: open selected item's session / task.
   if (lower === 'e' && input.hasSelected) {
     return { type: 'open-session' }
   }
 
-  if (input.tab !== 'open' || !input.hasSelected || input.isSentAnimation) return null
+  if (!isReviewTab || !input.hasSelected || input.isSentAnimation) return null
 
   // 1-4: pick an option.
   if (/^[1-4]$/.test(input.key) && input.hasOptions) {

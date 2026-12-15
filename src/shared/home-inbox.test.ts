@@ -589,6 +589,93 @@ describe('keyboard shortcut resolution', () => {
       resolveHomeKeyAction(baseKeyInput({ key: 'Enter', isComposing: true, typing: true })),
     ).toBeNull()
   })
+
+  it('supports I context drawer toggle, layered Escape closing, and review/panorama Overview tabs', () => {
+    // I toggles the context drawer on the review tab when a single item is selected.
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'i', tab: 'review' }))).toEqual({
+      type: 'toggle-drawer',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'I', tab: 'review' }))).toEqual({
+      type: 'toggle-drawer',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'i', tab: 'review', typing: true }))).toBeNull()
+    expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'i', tab: 'review', isBatching: true })),
+    ).toBeNull()
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'i', tab: 'done' }))).toBeNull()
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'i', tab: 'panorama' }))).toBeNull()
+
+    // Escape closes layers strictly in order: enlarge -> typing -> drawer -> batch -> decline.
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({
+          key: 'Escape',
+          tab: 'review',
+          isEnlarged: true,
+          typing: true,
+          drawerOpen: true,
+          isBatching: true,
+        }),
+      ),
+    ).toEqual({ type: 'close-enlarge' })
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({
+          key: 'Escape',
+          tab: 'review',
+          typing: true,
+          drawerOpen: true,
+          isBatching: true,
+        }),
+      ),
+    ).toEqual({ type: 'blur-reply' })
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({
+          key: 'Escape',
+          tab: 'review',
+          drawerOpen: true,
+          isBatching: true,
+        }),
+      ),
+    ).toEqual({ type: 'close-drawer' })
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({
+          key: 'Escape',
+          tab: 'review',
+          drawerOpen: false,
+          isBatching: true,
+        }),
+      ),
+    ).toEqual({ type: 'clear-batch' })
+    expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'Escape', tab: 'review', drawerOpen: false })),
+    ).toEqual({ type: 'decline' })
+
+    // Review tab keeps all review shortcuts active; panorama ignores them except Mod+Z undo.
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'j', tab: 'review' }))).toEqual({
+      type: 'move',
+      delta: 1,
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'l', tab: 'review' }))).toEqual({
+      type: 'later',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'r', tab: 'review' }))).toEqual({
+      type: 'focus-reply',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'Enter', mod: true, tab: 'review' }))).toEqual({
+      type: 'primary',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'j', tab: 'panorama' }))).toBeNull()
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'l', tab: 'panorama' }))).toBeNull()
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'e', tab: 'panorama' }))).toBeNull()
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'z', mod: true, meta: true, tab: 'panorama', hasUndoHold: true }),
+      ),
+    ).toEqual({ type: 'undo' })
+  })
 })
 
 describe('buildRunningNowTasks bot_private visibility filtering', () => {
