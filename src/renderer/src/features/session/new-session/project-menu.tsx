@@ -261,36 +261,38 @@ export function ProjectMenu({
                 {index > 0 && <ComboboxSeparator className="shrink-0" />}
                 <ComboboxLabel className="shrink-0">{t('newSession.recent')}</ComboboxLabel>
                 {/* Only the projects scroll, leaving room for the search field and Open project… */}
-                <div className="relative -mx-1.5 max-h-72 scroll-fade-y overflow-y-auto overscroll-contain px-1.5">
-                  <ComboboxCollection>
-                    {(path: string) => {
-                      const p = byPath.get(path)
-                      return (
-                        p && (
-                          <ComboboxItem
-                            key={path}
-                            value={path}
-                            disabled={p.missing || scopeAway}
-                            title={hostPath(path)}
-                          >
-                            <span className="kettu-menu-mark">
-                              <ProjectMark
-                                icon={p.icon}
-                                repo={isProjectRepository(p)}
-                                folderSize={17}
-                              />
-                            </span>
-                            <ProjectName name={p.name} hint={hints.get(path)} />
-                            {p.missing && (
-                              <span className="ml-auto text-xs text-muted-foreground">
-                                {t('newSession.missing')}
+                <div className="relative -mx-1.5 flex min-h-0 flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+                  <div className="relative max-h-72 overflow-y-auto overscroll-contain px-1.5 [scroll-timeline:--scroll-fade-y_y]">
+                    <ComboboxCollection>
+                      {(path: string) => {
+                        const p = byPath.get(path)
+                        return (
+                          p && (
+                            <ComboboxItem
+                              key={path}
+                              value={path}
+                              disabled={p.missing || scopeAway}
+                              title={hostPath(path)}
+                            >
+                              <span className="kettu-menu-mark">
+                                <ProjectMark
+                                  icon={p.icon}
+                                  repo={isProjectRepository(p)}
+                                  folderSize={17}
+                                />
                               </span>
-                            )}
-                          </ComboboxItem>
+                              <ProjectName name={p.name} hint={hints.get(path)} />
+                              {p.missing && (
+                                <span className="ml-auto text-xs text-muted-foreground">
+                                  {t('newSession.missing')}
+                                </span>
+                              )}
+                            </ComboboxItem>
+                          )
                         )
-                      )
-                    }}
-                  </ComboboxCollection>
+                      }}
+                    </ComboboxCollection>
+                  </div>
                 </div>
               </ComboboxGroup>
             ) : (
@@ -379,32 +381,34 @@ function HostProjects({
         {away && <span className="shrink-0">{t('newSession.hostOffline')}</span>}
       </ComboboxLabel>
       {/* Only the projects scroll, a host's at a time. */}
-      <div className="relative -mx-1.5 max-h-56 scroll-fade-y overflow-y-auto overscroll-contain px-1.5">
-        <ComboboxCollection>
-          {(path: string) => {
-            const p = byPath.get(path)
-            return (
-              p && (
-                <ComboboxItem
-                  key={path}
-                  value={path}
-                  disabled={p.missing || away}
-                  title={hostPath(path)}
-                >
-                  <span className="kettu-menu-mark">
-                    <ProjectMark icon={p.icon} repo={isProjectRepository(p)} folderSize={17} />
-                  </span>
-                  <ProjectName name={p.name} hint={hints.get(path)} />
-                  {p.missing && (
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {t('newSession.missing')}
+      <div className="relative -mx-1.5 flex min-h-0 flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+        <div className="relative max-h-56 overflow-y-auto overscroll-contain px-1.5 [scroll-timeline:--scroll-fade-y_y]">
+          <ComboboxCollection>
+            {(path: string) => {
+              const p = byPath.get(path)
+              return (
+                p && (
+                  <ComboboxItem
+                    key={path}
+                    value={path}
+                    disabled={p.missing || away}
+                    title={hostPath(path)}
+                  >
+                    <span className="kettu-menu-mark">
+                      <ProjectMark icon={p.icon} repo={isProjectRepository(p)} folderSize={17} />
                     </span>
-                  )}
-                </ComboboxItem>
+                    <ProjectName name={p.name} hint={hints.get(path)} />
+                    {p.missing && (
+                      <span className="ml-auto text-xs text-muted-foreground">
+                        {t('newSession.missing')}
+                      </span>
+                    )}
+                  </ComboboxItem>
+                )
               )
-            )
-          }}
-        </ComboboxCollection>
+            }}
+          </ComboboxCollection>
+        </div>
       </div>
     </ComboboxGroup>
   )

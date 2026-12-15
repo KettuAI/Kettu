@@ -14,7 +14,11 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { nextModelPickerFillState, type ModelPickerFillState } from "@shared/model-picker-fill";
+import {
+  MODEL_PICKER_MAX_PROMOTIONS,
+  nextModelPickerFillState,
+  type ModelPickerFillState,
+} from "@shared/model-picker-fill";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -933,9 +937,20 @@ export function ModelPicker({
       baselineHeightRef.current = pop.offsetHeight;
     }
 
-    const spareHeight =
-      (springRef.current?.offsetHeight ?? 0) +
-      (remainingMore.length === 1 ? (moreRef.current?.offsetHeight ?? 0) : 0);
+    const lastRow = listRef.current?.lastElementChild;
+    const rowHeight =
+      lastRow instanceof HTMLElement && lastRow.classList.contains("ui-mdpc__option") && lastRow.offsetHeight > 0
+        ? lastRow.offsetHeight
+        : undefined;
+    const springHeight = springRef.current?.offsetHeight ?? 0;
+    const moreHeight = moreRef.current?.offsetHeight ?? 0;
+    const eliminatesMore =
+      remainingMore.length === 1 ||
+      (rowHeight !== undefined &&
+        remainingMore.length > 1 &&
+        remainingMore.length <= MODEL_PICKER_MAX_PROMOTIONS - promoted &&
+        Math.floor((springHeight + moreHeight) / rowHeight) >= remainingMore.length);
+    const spareHeight = springHeight + (eliminatesMore ? moreHeight : 0);
 
     const next = nextModelPickerFillState({
       state: fillState,
@@ -946,6 +961,7 @@ export function ModelPicker({
       popHeight: pop.offsetHeight,
       baselineHeight: baselineHeightRef.current,
       cardOverflow,
+      rowHeight,
     });
     if (next) {
       setFillState(next);
@@ -1016,19 +1032,31 @@ export function ModelPicker({
         );
       }
     };
+    let rafId = 0;
+    const scheduleMeasure = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        measure();
+      });
+    };
     const onScroll = (event: Event) => {
       const target = event.target;
-      if (target instanceof Node && popRef.current?.contains(target)) return;
-      measure();
+      if (target !== window && target !== document) {
+        const trigger = triggerRef.current;
+        if (!(target instanceof Node) || !trigger || !target.contains(trigger)) return;
+      }
+      scheduleMeasure();
     };
     measure();
-    window.addEventListener("resize", measure);
+    window.addEventListener("resize", scheduleMeasure);
     if (useTopLayer) window.addEventListener("scroll", onScroll, true);
     return () => {
-      window.removeEventListener("resize", measure);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", scheduleMeasure);
       if (useTopLayer) window.removeEventListener("scroll", onScroll, true);
     };
-  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds, promoted]);
+  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds]);
 
   // Kettu: glide the trigger to its new width when a pick changes what it shows
   const lastTriggerWidthRef = useRef(0);

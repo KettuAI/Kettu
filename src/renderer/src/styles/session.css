@@ -1492,6 +1492,7 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   min-width: 0;
+  contain: layout;
   animation: ks-fold-open var(--duration-open) var(--ease-out-quint) both;
   & > * {
     min-width: 0;
@@ -1657,6 +1658,7 @@
    only when someone opens it. */
 .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
   grid-template-columns: minmax(0, 1fr);
+  contain: layout;
   transition:
     grid-template-rows var(--duration-lg) var(--ease-out-quint) calc(40ms * var(--motion-scale)),
     opacity var(--duration-xs) ease;
@@ -1679,8 +1681,12 @@
   &:nth-child(n + 4) {
     animation-delay: calc(100ms * var(--motion-scale));
   }
+  &:nth-child(n + 5) {
+    animation-name: ks-rise-plain;
+  }
 }
-/* Steps start 20 ms apart, the last within 160 ms however many there are. */
+/* Steps start 20 ms apart, the last within 160 ms however many there are. Steps past index 8 drop
+   the blur filter so expanding a large run does not spin up dozens of blur compositor layers. */
 .ks-thread .ks-run-opening > .ui-tcc__body .ui-tcc-group__list > * {
   &:nth-child(2) {
     animation-delay: calc(20ms * var(--motion-scale));
@@ -1704,6 +1710,7 @@
     animation-delay: var(--duration-sm);
   }
   &:nth-child(n + 9) {
+    animation-name: ks-rise-plain;
     animation-delay: var(--duration-md);
   }
 }
@@ -1711,6 +1718,12 @@
   from {
     opacity: 0;
     filter: blur(4px);
+    transform: translateY(4px);
+  }
+}
+@keyframes ks-rise-plain {
+  from {
+    opacity: 0;
     transform: translateY(4px);
   }
 }
