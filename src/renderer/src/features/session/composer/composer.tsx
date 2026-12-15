@@ -118,6 +118,7 @@ import {
   markComposerSendQueued,
   trackComposerSend,
   untrackComposerSend,
+  useSessionStopping,
 } from './cancel-restore'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './chips'
 import { composerRunState } from './composer-state'
@@ -1164,6 +1165,7 @@ function ComposerInner({
     !isSwarmWorker || Boolean(session.subagentCanCancel || session.turnStartedAt !== null)
   const effectiveEscapeCancels = escapeCancels && workerCanCancel
   const effectiveShowStopWhenEmpty = showStopWhenEmpty && workerCanCancel
+  const stopping = useSessionStopping(sessionId, activeRunning, session.turnStartedAt)
   const folder = useSessionFolder(sessionId) ?? session.projectPath
   const isScratch = useSessionsStore((s) => !!s.byId[sessionId]?.scratch)
   const box = usePromptBox({
@@ -2462,7 +2464,7 @@ function ComposerInner({
       />
     )
   ) : effectiveShowStopWhenEmpty && !holdsMessage ? (
-    <StopButton onStop={cancel} />
+    <StopButton stopping={stopping} onStop={cancel} />
   ) : activeRunning && canQueue ? (
     <QueueButton
       steering={steering && !hasPendingModelSwitch}

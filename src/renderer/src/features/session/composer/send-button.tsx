@@ -9,6 +9,7 @@ import {
   DropdownMenuShortcut,
 } from '@renderer/components/ui/dropdown-menu'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -75,36 +76,53 @@ function ArrowUpGlyph() {
 }
 
 /** Stop while a turn runs and the box is empty, in ink; Esc does the same. */
-export function StopButton({ onStop }: { onStop: () => void }) {
-  const { t } = useTranslation('composer')
+export function StopButton({
+  onStop,
+  stopping = false,
+}: {
+  onStop: () => void
+  stopping?: boolean
+}) {
+  const { t } = useTranslation(['composer', 'session'])
+  const stoppingLabel = t('session:status.stopping')
   return (
     <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            data-kettu-slot="composer-send"
-            aria-label={t('prompt.stop')}
-            data-stop=""
-            onClick={() => {
-              if (isStopGuarded()) return
-              onStop()
-            }}
-            className="ui-ccc__send kettu-send"
-          />
-        }
-      >
-        <svg viewBox="0 0 16 16" aria-hidden>
-          <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" />
-        </svg>
+      {/* Keep a stable wrapper so hovering still opens the tooltip while the button is disabled. */}
+      <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+        <button
+          type="button"
+          data-kettu-slot="composer-send"
+          aria-label={stopping ? stoppingLabel : t('prompt.stop')}
+          aria-busy={stopping || undefined}
+          data-stop=""
+          data-stopping={stopping ? '' : undefined}
+          disabled={stopping}
+          onClick={() => {
+            if (stopping || isStopGuarded()) return
+            onStop()
+          }}
+          className="ui-ccc__send kettu-send"
+        >
+          {stopping ? (
+            <Spinner aria-hidden role={undefined} aria-label={undefined} />
+          ) : (
+            <svg viewBox="0 0 16 16" aria-hidden>
+              <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" />
+            </svg>
+          )}
+        </button>
       </TooltipTrigger>
       <TooltipContent>
-        <Trans
-          t={t}
-          i18nKey="prompt.stopTooltip"
-          values={{ shortcut: 'Esc' }}
-          components={{ shortcut: <span className="opacity-60" /> }}
-        />
+        {stopping ? (
+          stoppingLabel
+        ) : (
+          <Trans
+            t={t}
+            i18nKey="prompt.stopTooltip"
+            values={{ shortcut: 'Esc' }}
+            components={{ shortcut: <span className="opacity-60" /> }}
+          />
+        )}
       </TooltipContent>
     </Tooltip>
   )

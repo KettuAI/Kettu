@@ -18,6 +18,9 @@ export const MAX_HIGHLIGHT_LINES = 1_500
 export const WORKER_MIN_CHARS = 4_000
 export const WORKER_MIN_LINES = 80
 
+// Per-task synchronous highlight budget (ms) before overflow cache-miss blocks offload to the worker.
+export const SYNC_HIGHLIGHT_BUDGET_MS = 6
+
 // 与 @shikijs/vscode-textmate FontStyle 位掩码保持一致。
 const FONT_ITALIC = 1
 const FONT_BOLD = 2

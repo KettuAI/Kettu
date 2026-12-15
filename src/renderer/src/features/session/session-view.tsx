@@ -84,7 +84,7 @@ import { markSwarmAutoRevealed, useSwarmUiStore } from '@renderer/features/swarm
 import { SwarmWorkerKilledBar } from '@renderer/features/swarm/swarm-worker-bar'
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
-import { cancelTurnWithRestore } from './composer/cancel-restore'
+import { cancelTurnWithRestore, syncSessionStopping } from './composer/cancel-restore'
 import { Composer } from './composer/composer'
 import { readDraft } from './composer/drafts'
 import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
@@ -369,6 +369,11 @@ function SessionBody({
 
   const canCancelTurn =
     !isSubagent || Boolean(session?.subagent?.canCancel || session?.turnStartedAt !== null)
+  const turnStartedAt = session?.turnStartedAt ?? null
+
+  useEffect(() => {
+    syncSessionStopping(sessionId, running, turnStartedAt)
+  }, [sessionId, running, turnStartedAt])
 
   useEscapeToCancel({
     sessionId,
