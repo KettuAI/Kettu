@@ -576,7 +576,7 @@ function MorphEffort({
       const inlineSize = entry?.borderBoxSize?.[0]?.inlineSize ?? entry?.contentRect.width
       const w =
         typeof inlineSize === 'number' && inlineSize > 0
-          ? Math.ceil(inlineSize) + 4
+          ? Math.round(inlineSize) + 4
           : Math.ceil(el.offsetWidth) + 4
       commitWidth(w)
     })
