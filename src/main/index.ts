@@ -3390,7 +3390,10 @@ async function start(): Promise<void> {
     })
   })
   powerMonitor.on('shutdown', () => handleSystemShutdown())
-  powerMonitor.on('suspend', () => agentHost.power('suspend'))
+  powerMonitor.on('suspend', () => {
+    account.onSuspend()
+    agentHost.power('suspend')
+  })
   powerMonitor.on('on-battery', () => {
     idleSleepBlocker.setOnBattery(true)
     broadcastPowerState()
@@ -3405,19 +3408,20 @@ async function start(): Promise<void> {
   powerMonitor.on('thermal-state-change', () => {
     broadcastPowerState()
   })
-  const resumeConnections = (): void => {
+  const resumeConnections = (jumpMs?: number): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     broadcastPowerState()
     agentHost.power('resume')
     avatars.resetRetryState()
     accountAvatars.resetRetryState()
+    account.onResume(jumpMs)
     account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
   }
   clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
-    resumeConnections()
+    resumeConnections(jumpMs)
   })
   powerMonitor.on('resume', () => {
     clockJump?.reset()

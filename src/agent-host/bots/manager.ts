@@ -4018,6 +4018,15 @@ export class BotManager {
     return { bots, requests, channels: this.channels.listChannels() }
   }
 
+  /** Returns IDs of loaded Bots whose project work sessions default to shown in project lists. */
+  shownProjectBotIds(): Set<string> {
+    const ids = new Set<string>()
+    for (const bot of this.bots.values()) {
+      if (bot.showWorkInProjects === true) ids.add(bot.id)
+    }
+    return ids
+  }
+
   /** Returns a single BotView by ID. */
   async get(botId: string): Promise<BotView> {
     await this.load()

@@ -134,9 +134,9 @@ describe('DaemonSignIn token refresh safety', () => {
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
 
     // Now test permanent 503 exhaustion: must NOT clear stored credentials.
-    const firstFailAttempt = deferred<void>()
+    const failGates = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
     const failingFetch = vi.fn<AccountFetch>(async () => {
-      firstFailAttempt.resolve()
+      failGates[failingFetch.mock.calls.length - 1]?.resolve()
       return new Response('Unavailable', { status: 503 })
     })
     const failingSignIn = new DaemonSignIn(
@@ -148,8 +148,13 @@ describe('DaemonSignIn token refresh safety', () => {
     )
 
     const failed = failingSignIn.submitReport(sampleUpload)
-    await firstFailAttempt.promise
-    await vi.advanceTimersByTimeAsync(17_000)
+    await failGates[0]!.promise
+    await vi.advanceTimersByTimeAsync(2_000)
+    await failGates[1]!.promise
+    await vi.advanceTimersByTimeAsync(5_000)
+    await failGates[2]!.promise
+    await vi.advanceTimersByTimeAsync(10_000)
+    await failGates[3]!.promise
     await expect(failed).resolves.toEqual({ ok: false, reason: 'failed' })
     expect(failingFetch).toHaveBeenCalledTimes(4)
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')

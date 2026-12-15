@@ -3831,6 +3831,64 @@ export class SessionManager {
     return out.sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  /**
+   * Computes the most recent real activity timestamp (ms) per owning project key and for scratch
+   * sessions across both active and archived sessions, ignoring `archivedAt` so archiving never
+   * drops a recently active project or bumps an inactive one.
+   */
+  projectActivitySnapshot(shownBotIds?: ReadonlySet<string>): {
+    byProject: Map<string, number>
+    noProject: number
+  } {
+    const byProject = new Map<string, number>()
+    let noProject = 0
+    const platform = this.deps.platform
+    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
+
+    const resolveRootOrigin = (record: SessionRecord): SessionRecord => {
+      let current = record
+      const visited = new Set<string>([current.id])
+      while (current.origin === 'subagent' && current.parentId !== null) {
+        if (visited.has(current.parentId)) break
+        visited.add(current.parentId)
+        const parent = this.live.get(current.parentId)?.record ?? this.records.get(current.parentId)
+        if (!parent) break
+        current = parent
+      }
+      return current
+    }
+
+    for (const id of ids) {
+      const live = this.live.get(id)
+      if (live?.prepared) continue
+      const record = live?.record ?? this.records.get(id)
+      if (!record) continue
+      const root = record.origin === 'subagent' ? resolveRootOrigin(record) : record
+      if (root.origin === 'routine' || root.origin === 'task' || root.origin === 'bot_main') {
+        continue
+      }
+      if (root.origin === 'bot_work') {
+        const visibility = root.bot?.visibility
+        if (visibility === 'bot_private') continue
+        if (visibility !== 'project' && !(root.bot?.botId && shownBotIds?.has(root.bot.botId))) {
+          continue
+        }
+      }
+      const activityAt = Math.max(record.updatedAt || 0, record.interrupted?.at ?? 0)
+      if (!(activityAt > 0)) continue
+      if (this.isScratchRecord(root)) {
+        if (activityAt > noProject) noProject = activityAt
+        continue
+      }
+      const owner = this.owningProjectOf(root)
+      const key = pathKey(owner?.path ?? root.projectPath, platform)
+      const prev = byProject.get(key) ?? 0
+      if (activityAt > prev) byProject.set(key, activityAt)
+    }
+
+    return { byProject, noProject }
+  }
+
   /** Resolves the owning project for a non-scratch session record, matching renderer ownership rules. */
   private owningProjectOf(
     record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
@@ -36479,6 +36537,9 @@ export class SessionManager {
     delete record.pinScope
     record.archivedAt = this.now()
     if (clearedPrefixIds.length > 0) this.saveIndex(clearedPrefixIds)
+    // Broadcast updated `Project.lastActivityAt` before `session.summary` so lazy-archive clients
+    // already hold the preserved activity timestamp before evicting the archived session.
+    this.deps.projects.refreshActivity?.()
     this.saveRecord(sessionId)
     if (clearedAnyInterrupted) this.writeIndexNow()
     this.deps.events.ended(all.map((item) => item.id))
@@ -40623,6 +40684,7 @@ export class SessionManager {
     } else {
       this.summaryRevs.delete(sessionId)
     }
+    this.deps.projects.refreshActivity?.()
     if (known) this.deps.events.removed(sessionId, portIds, rev)
   }
 

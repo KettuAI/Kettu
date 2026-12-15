@@ -1274,6 +1274,8 @@ export interface Project {
   missingFolders?: string[]
   missing: boolean // the folder no longer exists
   lastOpenedAt: number
+  /** Most recent conversation or workflow task activity timestamp (ms), including archived items. */
+  lastActivityAt?: number
   pinnedAt?: number | null // absent on hosts that do not support project pins
   archivedAt?: number | null // absent on hosts that do not support project archiving
   // Its place in the host's order: null until the user moves a project there, absent on hosts
@@ -1357,6 +1359,8 @@ export interface ProjectAddRepositoryResult {
 /** The sidebar's No project group, which holds the sessions started without a project. */
 export interface NoProject {
   pinnedAt: number | null
+  /** Most recent scratch conversation activity timestamp (ms), including archived sessions. */
+  lastActivityAt?: number
   /** How the No project group's sessions are ordered; absent on older hosts. */
   sessionSort?: SessionSortMode
   /** Ordered row IDs kept for the No project group's `custom` sort. */

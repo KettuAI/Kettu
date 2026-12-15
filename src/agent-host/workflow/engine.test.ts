@@ -5819,9 +5819,13 @@ describe('workflow activityViews (#4753)', () => {
     await hs.engine.answer(droppedTask.id, shipDrop.id, 'No', null)
     expect(hs.engine.get(droppedTask.id).status).toBe('dropped')
 
-    // 4. 归档任务立即排除
+    // 4. Archived tasks are excluded immediately without bumping their original updatedAt (#6076).
     const archivedTask = await hs.start('reviewed')
+    const archivedBefore = hs.engine.get(archivedTask.id).updatedAt
     await hs.engine.update(archivedTask.id, { archived: true })
+    const archivedAfter = hs.engine.get(archivedTask.id)
+    expect(archivedAfter.archivedAt).not.toBeNull()
+    expect(archivedAfter.updatedAt).toBe(archivedBefore)
 
     expect(
       hs.engine

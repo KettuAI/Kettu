@@ -182,6 +182,30 @@ describe('AccountApi refresh timeout and error classification', () => {
 
     expect(attempt).toHaveBeenCalledTimes(1)
   })
+
+  it('aborts retry after sleep when a wall-clock jump pushes elapsed time past the server grace window', async () => {
+    let wallNow = 1_700_000_000_000
+    let attempts = 0
+    const attempt = vi.fn(async () => {
+      attempts++
+      throw new AccountNetworkError('The operation was aborted due to timeout')
+    })
+
+    const sleep = vi.fn(async (ms: number) => {
+      // Simulate the machine sleeping 257s during a 2s retry backoff before waking up.
+      wallNow += ms + 257_000
+    })
+
+    await expect(
+      retryRefresh(attempt, {
+        now: () => wallNow,
+        sleep,
+      }),
+    ).rejects.toBeInstanceOf(AccountNetworkError)
+
+    expect(attempts).toBe(1)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('AccountApi client metadata and installation deviceId', () => {

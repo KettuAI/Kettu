@@ -4341,6 +4341,18 @@ export class AgentHost {
       closed: (portId) => this.portClosed(portId),
       log,
     })
+    this.projects.setActivityLookup(() => {
+      const snapshot = this.sessions.projectActivitySnapshot(this.bots.shownProjectBotIds())
+      for (const task of this.tasks.list()) {
+        const activityAt = task.updatedAt || 0
+        if (!(activityAt > 0)) continue
+        const owner = this.projects.find(task.projectPath)
+        const key = pathKey(owner?.path ?? task.projectPath, platform)
+        const prev = snapshot.byProject.get(key) ?? 0
+        if (activityAt > prev) snapshot.byProject.set(key, activityAt)
+      }
+      return snapshot
+    })
     this.projects.onChange((projects, noProject, projectGroups) => {
       this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
       this.sendFolders()
@@ -10182,10 +10194,17 @@ export class AgentHost {
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
         this.tasks.allowSharedReview(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
-      'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
+      'tasks.delete': async ({ taskId }) => {
+        await this.tasks.delete(taskId)
+        this.projects.refreshActivity()
+      },
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),
       'tasks.pin': ({ taskId, stepId, pick }) => this.tasks.pinStep(taskId, stepId, pick),
-      'tasks.update': ({ taskId, ...change }) => this.tasks.update(taskId, change),
+      'tasks.update': async ({ taskId, ...change }) => {
+        const view = await this.tasks.update(taskId, change)
+        if (change.archived !== undefined) this.projects.refreshActivity()
+        return view
+      },
       'tasks.saveWorkflow': ({ taskId }) => this.saveTaskWorkflow(taskId),
       'tasks.publishWorkflow': ({ taskId }) => this.publishTaskWorkflow(taskId),
       'sessions.removeAll': async () => {

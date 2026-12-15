@@ -5808,7 +5808,12 @@ export class TaskEngine implements TaskSessionHooks {
       if (change.permissionMode !== undefined) {
         task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
       }
-      this.save(task)
+      // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
+      const touchUpdatedAt =
+        change.archived === undefined ||
+        change.title !== undefined ||
+        change.permissionMode !== undefined
+      this.save(task, { touchUpdatedAt })
       return this.view(task)
     })
   }
@@ -6078,9 +6083,9 @@ export class TaskEngine implements TaskSessionHooks {
    * Stores the task, tells clients and notifies once each time it starts to need the user. A
    * step's session asking notifies by itself, so that alone does not.
    */
-  private save(task: TaskRecord): void {
+  private save(task: TaskRecord, options: { touchUpdatedAt?: boolean } = {}): void {
     if (this.closed) return
-    task.updatedAt = this.now()
+    if (options.touchUpdatedAt !== false) task.updatedAt = this.now()
     const needing = needsOf(task).some((need) => need.kind !== 'asking')
     if (needing && !task.needing) {
       task.unread = true
