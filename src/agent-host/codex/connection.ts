@@ -1367,7 +1367,8 @@ export class CodexConnection implements AgentConnection {
     const seen = this.threads.get(id)
     const isCustom =
       customProvider ??
-      (isCustomModelProvider(response.modelProvider) || (seen?.customProvider ?? false))
+      (isCustomModelProvider(response.modelProvider ?? response.thread.modelProvider) ||
+        (seen?.customProvider ?? false))
     const resolvedCustomEffortLevels =
       customEffortLevels !== undefined
         ? customEffortLevels
@@ -1483,7 +1484,8 @@ export class CodexConnection implements AgentConnection {
       hidden,
       undefined,
       options.additionalDirectories ?? [],
-      Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
+      Boolean(codexProvider) ||
+        isCustomModelProvider(response.modelProvider ?? response.thread.modelProvider),
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
@@ -1555,7 +1557,8 @@ export class CodexConnection implements AgentConnection {
       hidden,
       baseSettings,
       options.additionalDirectories ?? [],
-      Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
+      Boolean(codexProvider) ||
+        isCustomModelProvider(response.modelProvider ?? response.thread.modelProvider),
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
@@ -1872,7 +1875,7 @@ export class CodexConnection implements AgentConnection {
       source,
       options.additionalDirectories ?? [],
       Boolean(options.providerLaunch?.codexThreadConfig) ||
-        isCustomModelProvider(response.modelProvider) ||
+        isCustomModelProvider(response.modelProvider ?? response.thread.modelProvider) ||
         (from?.customProvider ?? false),
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
@@ -1916,8 +1919,20 @@ export class CodexConnection implements AgentConnection {
     _cwd: string,
     point: RewindPoint,
   ): Promise<RewoundSession> {
-    await this.requireSignIn()
-    if (!(await this.canRewind(sessionId))) {
+    const known = this.threads.get(sessionId)
+    let readThread: Thread | null = null
+    let customProvider =
+      this.isCustomProviderThread(sessionId) || isCustomModelProvider(known?.modelProvider)
+    if (!known && !customProvider) {
+      const response = await this.call<ThreadReadResponse>('thread/read', { threadId: sessionId })
+      readThread = response.thread
+      customProvider = isCustomModelProvider(readThread.modelProvider)
+    }
+    if (!customProvider) await this.requireSignIn()
+    const canRewind = readThread
+      ? readThread.historyMode === 'paginated'
+      : await this.canRewind(sessionId)
+    if (!canRewind) {
       throw new AgentRequestError('agent_error', t('rewind.olderThread'))
     }
     const target = await this.turnStartedBy(sessionId, point)
