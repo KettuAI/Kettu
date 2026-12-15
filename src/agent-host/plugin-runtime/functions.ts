@@ -70,7 +70,7 @@ export interface PluginApiDeps {
   transport?: HttpTransport
   customOrigins?: (pluginId: string) => readonly string[]
   customTransport?: HttpTransport
-  /** Where `network.download` keeps what it fetched, until `bots.inbound` takes it. */
+  /** Where `network.download` keeps what it fetched, until `bots.inbound` or `remote.inbox.send` takes it. */
   files?: PluginFiles
   binaryTransport?: BinaryHttpTransport
   customBinaryTransport?: BinaryHttpTransport
@@ -151,7 +151,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...sessionCalls(deps.sessions),
     ...botCalls,
     ...connectorCalls,
-    ...remoteCalls(deps.remote),
+    ...remoteCalls(deps.remote, deps.files),
     ...usageCalls(deps.usage),
   })
 }

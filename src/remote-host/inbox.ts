@@ -952,6 +952,11 @@ export async function computeFileSha256(filePath: string, signal?: AbortSignal):
   }
 }
 
+/** Computes the lowercase hex SHA-256 digest of an in-memory byte buffer. */
+export function computeBytesSha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
 export interface InboxSendProgress {
   transferId: string
   sentBytes: number
@@ -978,12 +983,197 @@ export interface SendFileToInboxOptions {
   streamOptions?: OpenDataStreamOptions
 }
 
+export interface SendBytesToInboxOptions {
+  /** Destination filename sent in the inbox offer. */
+  filename: string
+  /** Optional transfer ID (generated automatically if omitted). */
+  transferId?: string
+  /** Optional MIME type hint. */
+  mimeType?: string
+  /** Optional precomputed SHA-256 hex digest. */
+  sha256?: string
+  /** Streaming write chunk size in bytes; defaults to 64 KiB. */
+  chunkBytes?: number
+  /** Progress callback invoked on resume offset and after each chunk write. */
+  onProgress?: (progress: InboxSendProgress) => void
+  /** Optional cancellation signal. */
+  signal?: AbortSignal
+  /** Options forwarded to `openDataStream`. */
+  streamOptions?: OpenDataStreamOptions
+}
+
 export interface InboxSendResult {
   transferId: string
   savedName: string
   bytesWritten: number
   sha256: string
   resumedFrom: number
+}
+
+async function streamSourceToInbox(
+  openDataStream: InboxOpenDataStreamFn,
+  hostId: string,
+  params: {
+    transferId: string
+    filename: string
+    sizeBytes: number
+    sha256: string
+    mimeType?: string
+    onProgress?: (progress: InboxSendProgress) => void
+    signal?: AbortSignal
+    streamOptions?: OpenDataStreamOptions
+    writeFrom: (
+      stream: MuxStream,
+      resumeOffset: number,
+      onSent: (sentBytes: number) => void,
+    ) => Promise<void>
+  },
+): Promise<InboxSendResult> {
+  const { signal, transferId, filename, sizeBytes, sha256 } = params
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Aborted')
+  }
+
+  const offer: InboxOffer = {
+    transferId,
+    filename,
+    sizeBytes,
+    sha256,
+    ...(params.mimeType !== undefined ? { mimeType: params.mimeType } : {}),
+  }
+
+  const stream = await openDataStream(
+    hostId,
+    { kind: 'core', service: 'inbox' },
+    offer as unknown as Record<string, unknown>,
+    {
+      ...params.streamOptions,
+      ...(signal ? { signal } : {}),
+    },
+  )
+
+  const reader = new MuxLineReader(stream)
+
+  try {
+    // 1. Wait for the host's OfferReply control frame.
+    const offerLine = await reader.readLine(signal)
+    let rawOfferReply: unknown
+    try {
+      rawOfferReply = JSON.parse(offerLine)
+    } catch {
+      throw new InboxTransferError('io_error', 'Host returned invalid JSON for inbox offer reply')
+    }
+    const offerReply = parseInboxOfferReply(rawOfferReply)
+    if (!offerReply) {
+      throw new InboxTransferError('io_error', 'Host returned malformed inbox offer reply')
+    }
+    if (!offerReply.ok) {
+      throw new InboxTransferError(offerReply.error, offerReply.message)
+    }
+
+    const resumeOffset = offerReply.resumeOffset
+    if (resumeOffset > sizeBytes) {
+      throw new InboxTransferError(
+        'size_overflow',
+        `Host resumeOffset (${resumeOffset}) exceeded local file size (${sizeBytes})`,
+      )
+    }
+
+    params.onProgress?.({
+      transferId,
+      sentBytes: resumeOffset,
+      totalBytes: sizeBytes,
+      resumeOffset,
+    })
+
+    // 2. Stream remaining payload bytes starting at resumeOffset.
+    if (resumeOffset < sizeBytes) {
+      await params.writeFrom(stream, resumeOffset, (sentBytes) => {
+        params.onProgress?.({ transferId, sentBytes, totalBytes: sizeBytes, resumeOffset })
+      })
+    }
+
+    // 3. Half-close the outbound stream so the host verifies SHA-256 and finalizes the file.
+    await stream.end()
+
+    // 4. Read the host's final CompleteReply frame.
+    const completeLine = await reader.readLine(signal)
+    let rawCompleteReply: unknown
+    try {
+      rawCompleteReply = JSON.parse(completeLine)
+    } catch {
+      throw new InboxTransferError('io_error', 'Host returned invalid JSON for inbox completion')
+    }
+    const completeReply = parseInboxCompleteReply(rawCompleteReply)
+    if (!completeReply) {
+      throw new InboxTransferError('io_error', 'Host returned malformed inbox completion reply')
+    }
+    if (!completeReply.done) {
+      throw new InboxTransferError(completeReply.error, completeReply.message)
+    }
+
+    return {
+      transferId,
+      savedName: completeReply.savedName,
+      bytesWritten: completeReply.bytesWritten,
+      sha256: completeReply.sha256,
+      resumedFrom: resumeOffset,
+    }
+  } catch (error) {
+    if (!stream.closed) {
+      await stream.cancel().catch(() => {})
+    }
+    throw error
+  }
+}
+
+/**
+ * Streams an in-memory bounded byte buffer directly to a paired host's `core:inbox` without
+ * accessing any local filesystem path.
+ */
+export async function sendBytesToInbox(
+  openDataStream: InboxOpenDataStreamFn,
+  hostId: string,
+  bytes: Uint8Array,
+  options: SendBytesToInboxOptions,
+): Promise<InboxSendResult> {
+  const signal = options.signal
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Aborted')
+  }
+  if (!(bytes instanceof Uint8Array)) {
+    throw new InboxTransferError('invalid_offer', 'Source payload must be a Uint8Array')
+  }
+
+  const sizeBytes = bytes.byteLength
+  const transferId = options.transferId ?? randomUUID()
+  const filename = options.filename
+  const sha256 = options.sha256 ?? computeBytesSha256(bytes)
+  const chunkBytes = Math.max(4096, options.chunkBytes ?? SEND_CHUNK_BYTES)
+
+  return streamSourceToInbox(openDataStream, hostId, {
+    transferId,
+    filename,
+    sizeBytes,
+    sha256,
+    ...(options.mimeType !== undefined ? { mimeType: options.mimeType } : {}),
+    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+    ...(signal ? { signal } : {}),
+    ...(options.streamOptions ? { streamOptions: options.streamOptions } : {}),
+    writeFrom: async (stream, resumeOffset, onSent) => {
+      let sentBytes = resumeOffset
+      while (sentBytes < sizeBytes) {
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error ? signal.reason : new Error('Aborted')
+        }
+        const nextEnd = Math.min(sizeBytes, sentBytes + chunkBytes)
+        const chunkCopy = Uint8Array.from(bytes.subarray(sentBytes, nextEnd))
+        await stream.write(chunkCopy, signal ? { signal } : undefined)
+        sentBytes = nextEnd
+        onSent(sentBytes)
+      }
+    },
+  })
 }
 
 /**
@@ -1020,110 +1210,42 @@ export async function sendFileToInbox(
   const sha256 = options.sha256 ?? (await computeFileSha256(filePath, signal))
   const chunkBytes = Math.max(4096, options.chunkBytes ?? SEND_CHUNK_BYTES)
 
-  const offer: InboxOffer = {
+  return streamSourceToInbox(openDataStream, hostId, {
     transferId,
     filename,
     sizeBytes,
     sha256,
     ...(options.mimeType !== undefined ? { mimeType: options.mimeType } : {}),
-  }
-
-  const stream = await openDataStream(
-    hostId,
-    { kind: 'core', service: 'inbox' },
-    offer as unknown as Record<string, unknown>,
-    {
-      ...options.streamOptions,
-      ...(signal ? { signal } : {}),
-    },
-  )
-
-  const reader = new MuxLineReader(stream)
-  let fileHandle: FileHandle | null = null
-
-  try {
-    // 1. 等待主机返回首帧 OfferReply
-    const offerLine = await reader.readLine(signal)
-    let rawOfferReply: unknown
-    try {
-      rawOfferReply = JSON.parse(offerLine)
-    } catch {
-      throw new InboxTransferError('io_error', 'Host returned invalid JSON for inbox offer reply')
-    }
-    const offerReply = parseInboxOfferReply(rawOfferReply)
-    if (!offerReply) {
-      throw new InboxTransferError('io_error', 'Host returned malformed inbox offer reply')
-    }
-    if (!offerReply.ok) {
-      throw new InboxTransferError(offerReply.error, offerReply.message)
-    }
-
-    const resumeOffset = offerReply.resumeOffset
-    if (resumeOffset > sizeBytes) {
-      throw new InboxTransferError(
-        'size_overflow',
-        `Host resumeOffset (${resumeOffset}) exceeded local file size (${sizeBytes})`,
-      )
-    }
-
-    let sentBytes = resumeOffset
-    options.onProgress?.({ transferId, sentBytes, totalBytes: sizeBytes, resumeOffset })
-
-    // 2. 从 resumeOffset 起直接流式读盘发送原始字节
-    if (resumeOffset < sizeBytes) {
-      fileHandle = await open(filePath, fsConstants.O_RDONLY)
-      const buf = Buffer.allocUnsafe(Math.min(chunkBytes, sizeBytes - resumeOffset))
-      while (sentBytes < sizeBytes) {
-        if (signal?.aborted) {
-          throw signal.reason instanceof Error ? signal.reason : new Error('Aborted')
+    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+    ...(signal ? { signal } : {}),
+    ...(options.streamOptions ? { streamOptions: options.streamOptions } : {}),
+    writeFrom: async (stream, resumeOffset, onSent) => {
+      let fileHandle: FileHandle | null = null
+      try {
+        fileHandle = await open(filePath, fsConstants.O_RDONLY)
+        const buf = Buffer.allocUnsafe(Math.min(chunkBytes, sizeBytes - resumeOffset))
+        let sentBytes = resumeOffset
+        while (sentBytes < sizeBytes) {
+          if (signal?.aborted) {
+            throw signal.reason instanceof Error ? signal.reason : new Error('Aborted')
+          }
+          const toRead = Math.min(buf.length, sizeBytes - sentBytes)
+          const { bytesRead } = await fileHandle.read(buf, 0, toRead, sentBytes)
+          if (bytesRead <= 0) {
+            throw new InboxTransferError(
+              'size_mismatch',
+              'Source file changed size during transfer',
+            )
+          }
+          // Pass an independent copy so the next read never overwrites bytes queued for encryption.
+          const chunkCopy = Uint8Array.from(buf.subarray(0, bytesRead))
+          await stream.write(chunkCopy, signal ? { signal } : undefined)
+          sentBytes += bytesRead
+          onSent(sentBytes)
         }
-        const toRead = Math.min(buf.length, sizeBytes - sentBytes)
-        const { bytesRead } = await fileHandle.read(buf, 0, toRead, sentBytes)
-        if (bytesRead <= 0) {
-          throw new InboxTransferError('size_mismatch', 'Source file changed size during transfer')
-        }
-        // 传入独立切片副本，避免下一次 read 复用缓冲区覆盖底层异步加密队列中的字节
-        const chunkCopy = Uint8Array.from(buf.subarray(0, bytesRead))
-        await stream.write(chunkCopy, signal ? { signal } : undefined)
-        sentBytes += bytesRead
-        options.onProgress?.({ transferId, sentBytes, totalBytes: sizeBytes, resumeOffset })
+      } finally {
+        await fileHandle?.close().catch(() => {})
       }
-      await fileHandle.close()
-      fileHandle = null
-    }
-
-    // 3. 发送端半关闭，触发主机完成校验与原子落盘
-    await stream.end()
-
-    // 4. 读取主机终帧 CompleteReply
-    const completeLine = await reader.readLine(signal)
-    let rawCompleteReply: unknown
-    try {
-      rawCompleteReply = JSON.parse(completeLine)
-    } catch {
-      throw new InboxTransferError('io_error', 'Host returned invalid JSON for inbox completion')
-    }
-    const completeReply = parseInboxCompleteReply(rawCompleteReply)
-    if (!completeReply) {
-      throw new InboxTransferError('io_error', 'Host returned malformed inbox completion reply')
-    }
-    if (!completeReply.done) {
-      throw new InboxTransferError(completeReply.error, completeReply.message)
-    }
-
-    return {
-      transferId,
-      savedName: completeReply.savedName,
-      bytesWritten: completeReply.bytesWritten,
-      sha256: completeReply.sha256,
-      resumedFrom: resumeOffset,
-    }
-  } catch (error) {
-    if (!stream.closed) {
-      await stream.cancel().catch(() => {})
-    }
-    throw error
-  } finally {
-    await fileHandle?.close().catch(() => {})
-  }
+    },
+  })
 }

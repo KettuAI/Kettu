@@ -2384,6 +2384,7 @@ export function startRemoteHost(
       case 'remote-host:plugin-tunnels-close': {
         if (typeof message.pluginId === 'string' && message.pluginId.length > 0) {
           remoteBridge.closePluginTunnels(message.pluginId, 'Plugin disabled or uninstalled')
+          remoteBridge.abortPluginInboxTransfers(message.pluginId, 'Plugin disabled or uninstalled')
         }
         break
       }

@@ -413,7 +413,7 @@
       },
       "remoteStream": {
         "name": "Open encrypted streams to paired hosts",
-        "description": "Open namespace-isolated encrypted byte streams to paired hosts over the Data Lane."
+        "description": "Open namespace-isolated encrypted streams to paired hosts over the Data Lane, and deliver plugin-owned downloaded files to their inbox."
       },
       "remoteForward": {
         "name": "Request loopback port forwards",

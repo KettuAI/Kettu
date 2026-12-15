@@ -65,7 +65,8 @@ hex, so `2 * length` characters, and needs no permission.
 brings, `network.download(url, init)` sends a GET to an address `network.fetch` could reach and
 keeps the body, up to 10 MB, on the host: the script gets `{ status, headers, file }`, with
 `file` as `{ handle, size }` for a 2xx response, and passes `{ name, handle }` in the `files` of
-`bots.inbound`. A handle works once, for the plugin that downloaded it, for 5 minutes or until its
+`bots.inbound` or `{ hostId, handle, fileName }` to `remote.inbox.send`. A handle works once, for
+the plugin that downloaded it, for 5 minutes or until its
 script is unloaded, and a plugin holds at most 10 such files, 64 MB in all. Small files may still
 go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one call carries.
 

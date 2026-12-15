@@ -278,11 +278,13 @@ export interface RemoteInboxStatus {
   recent: RemoteInboxRecentItem[]
 }
 
-/** 向目标已配对主机流式发送本机文件的入参（`remote.inbox.send`）。 */
+/** Input for delivering a plugin-owned file handle to a paired host's inbox (`remote.inbox.send`). */
 export interface RemoteInboxSendInput {
   hostId: string
-  filePath: string
-  fileName?: string
+  /** One-time file handle returned by `network.download` for this plugin (never a local file path). */
+  handle: string
+  /** Safe destination filename for the paired host's inbox (no path separators or traversal segments). */
+  fileName: string
 }
 
 /** 流式文件发送结果（`remote.inbox.send`）。 */
@@ -781,7 +783,11 @@ export interface KettuCalls {
     args: []
     result: RemoteInboxStatus
   }
-  /** 需要 `remote.stream` 权限：经流式数据面将本机可读普通文件发往目标已配对主机收件箱。 */
+  /**
+   * Needs `remote.stream`: consumes a plugin-owned one-time file handle (from `network.download`,
+   * up to 10 MB) and streams it over the Data Lane to the target paired host's inbox. Raw local
+   * filesystem paths are rejected.
+   */
   'remote.inbox.send': {
     args: [params: RemoteInboxSendInput]
     result: RemoteInboxSendResult
