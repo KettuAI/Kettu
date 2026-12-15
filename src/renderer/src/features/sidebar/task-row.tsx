@@ -48,9 +48,10 @@ import {
   latestRound,
   openStepSession,
   stepRowStatus,
-  stepTitle,
   taskRowStatus,
 } from '@renderer/features/tasks/model'
+import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
+import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
@@ -786,13 +787,22 @@ const StepRowItem = memo(function StepRowItem({
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
+  const latestStepRound = row.isLatestRound ? latestRound(view, step.id) : undefined
   const status = stepRowStatus(
     row.isLatestRound ? step : { ...step, state: 'done' },
     summary,
-    row.isLatestRound ? latestRound(view, step.id) : undefined,
+    latestStepRound,
   )
-  const baseName = stepTitle(view?.workflow, step.id, step.name)
-  const name = row.roundNumber !== null ? `${baseName} #${row.roundNumber}` : baseName
+  const titleParts = useStepTitleParts({
+    density: 'tree',
+    summary,
+    step,
+    round: latestStepRound,
+    task,
+    view,
+    roundNumber: row.roundNumber,
+  })
+  const name = titleParts.full
   const hasDraft = useDraftedSelector((ids) => Boolean(sessionId && ids.has(sessionId)), false)
   const hasEndContent =
     hasDraft || Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
@@ -869,8 +879,11 @@ const StepRowItem = memo(function StepRowItem({
                   )
                 })()}
               </span>
-              <span className="ui-as-side__text" dir="auto">
-                {name}
+              <span className="ui-as-side__text min-w-0 flex-1 overflow-hidden">
+                <StepTitleDisplay
+                  parts={titleParts}
+                  badgeClassName={current ? 'bg-surface text-primary' : undefined}
+                />
               </span>
               {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>

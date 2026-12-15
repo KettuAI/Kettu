@@ -12,7 +12,7 @@ import type {
   HostActivitySnapshot,
   HostActivityWaitingMeta,
 } from '@shared/host-control'
-import type { RoundView, TaskNeed, TaskView } from '@shared/workflow'
+import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
 import { t } from './i18n'
 import { WORKING } from './workflow/views'
 
@@ -138,12 +138,35 @@ function pickLatestRound(rounds: readonly RoundView[]): RoundView | undefined {
 function stepNameMap(task: TaskView): Map<string, string> {
   const names = new Map<string, string>()
   for (const step of task.steps) {
-    names.set(step.id, step.name)
+    names.set(step.id, step.prefix?.trim() || step.name)
   }
   for (const step of task.workflow.steps) {
-    if (!names.has(step.id)) names.set(step.id, step.name)
+    if (!names.has(step.id)) names.set(step.id, step.prefix?.trim() || step.name)
   }
   return names
+}
+
+/**
+ * Formats a Dynamic Island / waiting-card title with immutable workflow+step prefix when structured
+ * v2 prefix metadata (`step.prefix` / `workflowShortName`) is populated on the task view.
+ */
+function liveStepTitle(
+  task: TaskView,
+  round: RoundView | undefined,
+  fallbackTitle: string,
+): string {
+  if (!round) return fallbackTitle
+  const stepMeta = task.steps.find((s) => s.id === round.stepId)
+  const prefix = stepMeta?.prefix?.trim()
+  const scope = task.workflowShortName?.trim()
+  if (!prefix || !scope) return fallbackTitle
+  const dynamic = round.generatedTitle?.trim() || stepMeta?.generatedTitle?.trim() || fallbackTitle
+  return formatStepTitle({
+    prefix,
+    scopeLabel: scope,
+    round: round.n,
+    dynamicTitle: dynamic,
+  }).full
 }
 
 /** 计算与 iOS `PlanStepTrailCard` 兼容的工作流总体进度对象。 */
@@ -581,7 +604,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       if (!waitingMeta[localSid]) {
         waitingMeta[localSid] = {
           agentId: roundAgentId,
-          title,
+          title: liveStepTitle(task, round, title),
           since,
           ...(project ? { project } : {}),
         }
@@ -596,7 +619,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         task.updatedAt
       waitingMeta[taskSessionId] = {
         agentId: taskAgentId,
-        title,
+        title: liveStepTitle(task, focusRound, title),
         since: waitingSince,
         ...(project ? { project } : {}),
       }

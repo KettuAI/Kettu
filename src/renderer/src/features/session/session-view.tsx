@@ -133,6 +133,7 @@ export function SessionView({
   archivedBar,
   awayBar,
   lockedBar,
+  embedded = false,
 }: {
   sessionId: string
   /** A top bar of the page that holds the session, such as a Bot's, in place of its own. */
@@ -143,6 +144,8 @@ export function SessionView({
   awayBar?: ReactNode
   /** The composer's place while the page holding the session takes no messages, such as a paused Bot's. */
   lockedBar?: ReactNode
+  /** Compact mode when embedded inside a secondary workbench pane (e.g. TaskInspector). */
+  embedded?: boolean
 }) {
   const pane = usePane()
   const summary = useSessionsStore((s) => s.byId[sessionId])
@@ -172,6 +175,7 @@ export function SessionView({
       archivedBar={archivedBar}
       awayBar={awayBar}
       lockedBar={lockedBar}
+      embedded={embedded}
     />
   )
 }
@@ -182,12 +186,14 @@ function SessionBody({
   archivedBar,
   awayBar,
   lockedBar,
+  embedded,
 }: {
   summary: SessionSummary
   header?: ReactNode
   archivedBar?: ReactNode
   awayBar?: ReactNode
   lockedBar?: ReactNode
+  embedded: boolean
 }) {
   const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
@@ -318,7 +324,7 @@ function SessionBody({
   }
 
   const pane = usePane()
-  const focused = pane?.focused ?? true
+  const focused = embedded ? false : (pane?.focused ?? true)
   const sessionRootRef = useRef<HTMLDivElement>(null)
   const composerGutterRef = useRef<HTMLDivElement>(null)
   useToastFloor('composer', composerGutterRef, focused)
@@ -518,14 +524,14 @@ function SessionBody({
           }
           locked={Boolean(lockedBar)}
         />
-        <ThreadWidthGrips gutter={gutter} />
+        {!embedded && <ThreadWidthGrips gutter={gutter} />}
       </>
     )
   }
 
   const stageRef = useRef<HTMLDivElement>(null)
   // 子智能体没有独立看板；Bot 主对话禁用悬浮看板，偶发看板内容改为停靠到右侧边面板标签。
-  const boardHost = summary.origin !== 'subagent' && summary.origin !== 'bot_main'
+  const boardHost = !embedded && summary.origin !== 'subagent' && summary.origin !== 'bot_main'
 
   const boardAvailable = useViewStore((s) => boardHost && isBoardFloatingNow(s, sessionId, phone))
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))
@@ -957,7 +963,11 @@ function SessionBody({
         className="ks-session relative flex h-full min-h-0 flex-col"
         {...drop.handlers}
       >
-        {header ?? <SessionHeader summary={summary} session={session} />}
+        {header !== undefined ? (
+          header
+        ) : embedded ? null : (
+          <SessionHeader summary={summary} session={session} />
+        )}
         <div
           ref={stageRef}
           className="ks-session-stage relative flex min-h-0 flex-1"
@@ -996,7 +1006,13 @@ function SessionBody({
               className="ks-composer-gutter flex max-h-full min-h-0 shrink flex-col"
               style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
             >
-              <div className="ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6">
+              <div
+                className={
+                  embedded
+                    ? 'ks-composer-gutter__inner flex min-h-0 flex-col px-3 pb-3'
+                    : 'ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6'
+                }
+              >
                 <div
                   data-thread-column=""
                   className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col gap-2"

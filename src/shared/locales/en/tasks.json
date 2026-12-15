@@ -510,5 +510,37 @@
     "upgradeToV2": "Upgrade to format v2",
     "upgradeToV2Hint": "Converts legacy fields losslessly into format: 2 (mode, output, next/branches, limits, options).",
     "upgradedToV2Toast": "Upgraded workflow YAML to format: 2"
+  },
+  "stepTitle": {
+    "working": "Working…",
+    "waitingInput": "Waiting for input…",
+    "renameSuffixHint": "Node prefix stays locked; only the dynamic title is edited"
+  },
+  "workbench": {
+    "needsBannerSingle": "“{{step}}” needs your action",
+    "needsBannerMulti": "{{count}} steps need your action · Next: {{step}}",
+    "needsBannerGo": "Handle now",
+    "deliverablesTitle": "Deliverables",
+    "saveWorkflow": "Save as my workflow",
+    "savedWorkflowToast": "Saved “{{name}}” to your workflow library",
+    "inputSubmit": "Submit & continue",
+    "inputSubmitOutcome": "Submit · {{outcome}}",
+    "inputPlaceholder": "Enter text, background context, or instructions…",
+    "inputAttach": "Attach image or file",
+    "inputRequiredHint": "Provide text, select a choice, or attach a file before continuing.",
+    "collabComplete": "Complete & continue",
+    "collabCompleteHint": "Finished collaborating? Advance the workflow to the next step.",
+    "collabNotePlaceholder": "Optional handoff note for the next step…",
+    "retriggerPlaceholder": "Enter new instructions or materials to retrigger “{{step}}”…",
+    "retriggerButton": "Retrigger with input",
+    "retriggerSuccess": "Retriggered “{{step}}”",
+    "retriggerHint": "Reruns “{{step}}” with this input and refreshes downstream steps",
+    "sendToStepPlaceholder": "Send a message directly to running step “{{step}}”…",
+    "sendToStepHint": "Sends directly to “{{step}}” while it is running",
+    "sendToStep": "Send",
+    "liveConversation": "Conversation",
+    "stepDetails": "Details",
+    "openFullSession": "Full view",
+    "moreRecovery": "More"
   }
 }

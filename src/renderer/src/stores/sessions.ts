@@ -31,6 +31,7 @@ import { draftedIds as getDraftedIds } from '@renderer/features/session/composer
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import { resolveStepTitleParts } from '@shared/workflow-step-title'
 import {
   cancelPendingSummariesWhere,
   cancelPendingSummary,
@@ -4200,6 +4201,16 @@ export function sidebarTabStop(
   return firstStopKey ? { kind: 'group', key: firstStopKey } : null
 }
 
-export function sessionTitle(summary: Pick<SessionSummary, 'title'>): string {
+export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): string {
+  if (summary.task && (summary.task.stepPrefix || summary.task.stepId)) {
+    const resolved = resolveStepTitleParts({
+      density: 'flat',
+      locale: i18n.language,
+      summary,
+      workingLabel: i18n.t('tasks:stepTitle.working'),
+      waitingInputLabel: i18n.t('tasks:stepTitle.waitingInput'),
+    })
+    if (resolved.full) return resolved.full
+  }
   return summary.title?.trim() || i18n.t('app:newSession')
 }

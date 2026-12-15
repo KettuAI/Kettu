@@ -43,6 +43,8 @@ import {
   isBackArrow,
   isLocalHostAlias,
   stepIndex,
+  stepModeOf,
+  stepOutputOf,
   type HandIn,
   type StepBy,
   type StepInputConfig,
@@ -2331,6 +2333,61 @@ export function upgradeWorkflowYamlToV2(raw: string): string {
   outDoc.commentBefore = doc.commentBefore
   outDoc.comment = doc.comment
   return outDoc.toString(STRINGIFY_OPTS)
+}
+
+/** Serializes an in-memory `Workflow` into clean `format: 2` YAML (e.g. for "Save as my workflow"). */
+export function serializeWorkflowToYamlV2(workflow: Workflow): string {
+  const nextRoot = new YAMLMap()
+  setScalar(nextRoot, 'format', WORKFLOW_FORMAT_V2)
+  setScalar(nextRoot, 'name', workflow.name)
+  if (workflow.shortName?.trim()) setScalar(nextRoot, 'short_name', workflow.shortName.trim())
+  if (workflow.description.trim()) setScalar(nextRoot, 'description', workflow.description)
+  if (workflow.when?.trim()) setScalar(nextRoot, 'when', workflow.when)
+  const limitsMap = new YAMLMap()
+  if (workflow.sendBackLimit !== DEFAULT_SEND_BACK_LIMIT) {
+    setScalar(limitsMap, 'send_back', workflow.sendBackLimit)
+  }
+  if (workflow.maxRounds !== undefined && workflow.maxRounds !== null) {
+    setScalar(limitsMap, 'max_rounds', workflow.maxRounds)
+  }
+  if (workflow.maxDurationMinutes !== undefined && workflow.maxDurationMinutes !== null) {
+    setScalar(limitsMap, 'max_minutes', workflow.maxDurationMinutes)
+  }
+  if (limitsMap.items.length > 0) {
+    nextRoot.items.push(new Pair(new Scalar('limits'), limitsMap))
+  }
+  const stepsSeq = new YAMLSeq()
+  for (const step of workflow.steps) {
+    stepsSeq.items.push(
+      buildStepMapV2({
+        id: step.id,
+        name: step.name,
+        prefix: step.prefix ?? '',
+        mode: stepModeOf(step),
+        output: stepOutputOf(step),
+        input: step.input ?? null,
+        prompt: step.prompt,
+        by: step.by,
+        handIn: step.handIn,
+        youReview: step.youReview,
+        interactive: step.interactive,
+        hint: step.hint ?? '',
+        reviewOf: [...step.reviewOf],
+        tools: { mcp: [...step.tools.mcp], skills: [...step.tools.skills] },
+        role: step.role ?? '',
+        host: step.host ?? '',
+        project: step.project ?? '',
+        outcomes: step.outcomes.map((o) => ({
+          name: o.name,
+          to: [...o.to],
+          end: o.end,
+          limit: o.limit,
+        })),
+      }),
+    )
+  }
+  nextRoot.items.push(new Pair(new Scalar('steps'), stepsSeq))
+  return new Document(nextRoot).toString(STRINGIFY_OPTS)
 }
 
 /** Helper to check if an outcome in a draft points back (to self or an earlier step). */
