@@ -10,7 +10,9 @@ import {
   MAX_STEP_DELIVERABLES,
   REPORT_NOTE_CHARS,
   stepIndex,
+  stepModeOf,
   type StepDeliverable,
+  type StepInputAttachment,
   type WorkflowOutcome,
   type WorkflowStep,
 } from '@shared/workflow'
@@ -46,9 +48,20 @@ const HOW_INTERACTIVE =
   `made something for the user beyond its document, such as an installer or a build sent to a ` +
   `store, pass it in \`deliverables\`, so the user finds it when the task ends.`
 
-/** 根据步骤是否开启 interactive 选择对应的步骤执行说明。 */
 function howText(step: WorkflowStep): string {
-  return step.interactive === true ? HOW_INTERACTIVE : HOW
+  return stepModeOf(step) === 'collab' || step.interactive === true ? HOW_INTERACTIVE : HOW
+}
+
+function formatAttachmentsContext(
+  attachments: readonly StepInputAttachment[] | undefined,
+): string | null {
+  if (!attachments || attachments.length === 0) return null
+  const lines = attachments.map((att) =>
+    att.path
+      ? `- [${att.kind}] ${att.name} (\`${att.path}\`)`
+      : `- [${att.kind}] ${att.name}${att.mimeType ? ` (${att.mimeType})` : ''}`,
+  )
+  return `Attachments:\n${lines.join('\n')}`
 }
 
 function arrowText(task: TaskRecord, step: WorkflowStep, outcome: WorkflowOutcome): string {
@@ -101,7 +114,10 @@ function earlierText(task: TaskRecord, round: RoundRecord): string | null {
         `  Document "${r.document.title}" (\`${r.document.artifactId}\`, version ${r.document.version}); read it with \`read_artifact\`.`,
       )
     }
+    if (r.userInput?.choice) parts.push(`  Choice: ${r.userInput.choice}`)
     if (r.note) parts.push(`  Note: ${r.note.replace(/\n/g, '\n  ')}`)
+    const attText = formatAttachmentsContext(r.userInput?.attachments)
+    if (attText) parts.push(`  ${attText.replace(/\n/g, '\n  ')}`)
     return parts.join('\n')
   })
   return lines.join('\n')
@@ -172,7 +188,13 @@ export function stepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  if (round.retryNote) sections.push(`## From the user\n\n${round.retryNote}`)
+  if (round.retryNote || round.userInput?.attachments?.length) {
+    const userBlocks = [
+      round.retryNote ?? '',
+      formatAttachmentsContext(round.userInput?.attachments) ?? '',
+    ].filter(Boolean)
+    if (userBlocks.length > 0) sections.push(`## From the user\n\n${userBlocks.join('\n\n')}`)
+  }
   sections.push(`## Where you work\n\n${whereText(round, where.folder, where.branch)}`)
   return sections.join('\n\n')
 }
@@ -184,10 +206,14 @@ export function againPrompt(
   where: { folder: string; branch: string | null },
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
+  const userBlocks = [
+    round.retryNote ?? '',
+    formatAttachmentsContext(round.userInput?.attachments) ?? '',
+  ].filter(Boolean)
   const parts = [
     `The step "${step.name}" starts again (round ${round.n}). ${howText(step)}`,
     sentBackText(task, round) ?? '',
-    round.retryNote ? `From the user:\n\n${round.retryNote}` : '',
+    userBlocks.length > 0 ? `From the user:\n\n${userBlocks.join('\n\n')}` : '',
     whereText(round, where.folder, where.branch),
   ]
   return parts.filter(Boolean).join('\n\n')
@@ -246,7 +272,7 @@ function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
       ? `,\n  "document": { "title": "Short document title", "content": "Full markdown document" }`
       : ''
   const interactiveGuidance =
-    step.interactive === true
+    stepModeOf(step) === 'collab' || step.interactive === true
       ? ` This step is interactive and supports normal multi-turn conversation with the user in this ` +
         `session: reply normally and end your turn whenever you need feedback or confirmation ` +
         `(do not abuse blocking question cards just to keep the session open), and only include ` +
@@ -315,7 +341,13 @@ export function remoteStepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  if (round.retryNote) sections.push(`## From the user\n\n${round.retryNote}`)
+  if (round.retryNote || round.userInput?.attachments?.length) {
+    const userBlocks = [
+      round.retryNote ?? '',
+      formatAttachmentsContext(round.userInput?.attachments) ?? '',
+    ].filter(Boolean)
+    if (userBlocks.length > 0) sections.push(`## From the user\n\n${userBlocks.join('\n\n')}`)
+  }
   sections.push(
     `## Where you work\n\n` +
       (where.folder
@@ -350,7 +382,7 @@ function localStructuredHowText(step: WorkflowStep): string {
       ? `,\n  "document": { "title": "Short document title", "content": "Full markdown document" }`
       : ''
   const interactiveGuidance =
-    step.interactive === true
+    stepModeOf(step) === 'collab' || step.interactive === true
       ? ` This step is interactive and supports normal multi-turn conversation with the user in this ` +
         `session: reply normally and end your turn whenever you need feedback or confirmation ` +
         `(do not abuse blocking question cards just to keep the session open), and only include ` +
@@ -406,7 +438,13 @@ export function localStructuredStepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  if (round.retryNote) sections.push(`## From the user\n\n${round.retryNote}`)
+  if (round.retryNote || round.userInput?.attachments?.length) {
+    const userBlocks = [
+      round.retryNote ?? '',
+      formatAttachmentsContext(round.userInput?.attachments) ?? '',
+    ].filter(Boolean)
+    if (userBlocks.length > 0) sections.push(`## From the user\n\n${userBlocks.join('\n\n')}`)
+  }
   sections.push(`## Where you work\n\n${whereText(round, where.folder, where.branch)}`)
   return sections.join('\n\n')
 }

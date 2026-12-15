@@ -1,10 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { WORKFLOW_DESCRIPTION_CHARS, outcomeName, stepName, workflowText } from '@shared/workflow'
+import {
+  WORKFLOW_DESCRIPTION_CHARS,
+  outcomeName,
+  stepModeOf,
+  stepName,
+  stepOutputOf,
+  stepPrefixOf,
+  workflowShortName,
+  workflowText,
+} from '@shared/workflow'
 import {
   addParallelSplit,
+  defaultWorkflowYaml,
   inspectWorkflowYaml,
   patchWorkflowMeta,
   patchWorkflowStep,
+  upgradeWorkflowYamlToV2,
 } from '@shared/workflow-ast'
 import { diffWorkflows } from '@shared/workflow-diff'
 import { parseWorkflow, workflowHash, toolProblems } from './format'
@@ -253,7 +264,9 @@ steps:
     expect(
       problemsOf(workflow(STEPS.replace('review_of: [build]', 'review_of: [review]'))),
     ).toContain('steps[1].review_of: a step cannot review itself')
-    expect(problemsOf(workflow(STEPS, 'format: 2\nname: Test\n'))).toContain('format: must be 1')
+    expect(problemsOf(workflow(STEPS, 'format: 3\nname: Test\n'))).toContain(
+      'format: must be 1 or 2',
+    )
     expect(problemsOf(workflow(STEPS, 'format: 1\nname: Test\nharness: codex\n'))).toContain(
       'harness: unknown field',
     )
@@ -623,5 +636,172 @@ steps:
     // 5. diffWorkflows surfaces metadata changes on global circuit breaker caps.
     const diff = diffWorkflows(base.workflow!, capped.workflow!)
     expect(diff.metaChanged).toEqual(['max_rounds', 'max_duration_minutes'])
+  })
+
+  it('#6221: parses, validates, diffs, AST-patches, and upgrades format: 2 workflows while keeping format: 1 compatible', () => {
+    const v2Yaml = `format: 2
+name: Feature Delivery
+short_name: Feature
+description: Collect requirements, collaborate on design, build, and review.
+when: Building a user-facing feature end to end.
+limits:
+  send_back: 2
+  max_rounds: 16
+  max_minutes: 90
+steps:
+  - id: brief
+    name: Brief
+    prefix: "01 Brief"
+    mode: input
+    prompt: Share your requirements, screenshots, or files.
+    input:
+      placeholder: Describe what you want to ship
+      allow_attachments: true
+      required: true
+      choices: [Web, Desktop]
+    next: design
+  - id: design
+    name: Design
+    mode: collab
+    output: document
+    prompt: Collaborate on the technical design.
+    next: build
+  - id: build
+    name: Build
+    mode: review
+    output: note
+    prompt: Implement the feature and summarize verification.
+    options:
+      role: engineer
+      model_hint: Prefer a strong coding model.
+      tools:
+        mcp: [github]
+        skills: [review]
+    branches:
+      - label: Ship
+        end: done
+      - label: Rework
+        to: design
+        limit: 1
+locales:
+  zh-CN:
+    name: 功能交付
+    short_name: 功能
+    prefixes:
+      brief: "01 需求"
+    steps:
+      design: 方案设计
+      build: 研发实现
+    branches:
+      build:
+        Ship: 发布
+        Rework: 退回重做
+`
+    const parsed = parseWorkflow(v2Yaml)
+    expect(parsed.problems).toEqual([])
+    const wf = parsed.workflow!
+    expect(wf.format).toBe(2)
+    expect(wf.shortName).toBe('Feature')
+    expect(wf.sendBackLimit).toBe(2)
+    expect(wf.maxRounds).toBe(16)
+    expect(wf.maxDurationMinutes).toBe(90)
+    expect(workflowShortName(wf, 'en')).toBe('Feature')
+    expect(workflowShortName(wf, 'zh-CN')).toBe('功能')
+
+    const [brief, design, build] = wf.steps
+    expect(stepModeOf(brief!)).toBe('input')
+    expect(brief!.by).toBe('you')
+    expect(brief!.input).toEqual({
+      placeholder: 'Describe what you want to ship',
+      allowAttachments: true,
+      required: true,
+      choices: ['Web', 'Desktop'],
+    })
+    expect(brief!.outcomes).toEqual([{ name: 'Done', to: ['design'], end: null, limit: null }])
+    expect(stepPrefixOf(wf, 'brief', 'en')).toBe('01 Brief')
+    expect(stepPrefixOf(wf, 'brief', 'zh-CN')).toBe('01 需求')
+
+    expect(stepModeOf(design!)).toBe('collab')
+    expect(design!.interactive).toBe(true)
+    expect(stepOutputOf(design!)).toBe('document')
+    expect(design!.handIn).toBe('document')
+    expect(stepPrefixOf(wf, 'design', 'en')).toBe('02 Design')
+    expect(stepPrefixOf(wf, 'design', 'zh-CN')).toBe('02 方案设计')
+
+    expect(stepModeOf(build!)).toBe('review')
+    expect(build!.youReview).toBe(true)
+    expect(stepOutputOf(build!)).toBe('note')
+    expect(build!.role).toBe('engineer')
+    expect(build!.hint).toBe('Prefer a strong coding model.')
+    expect(build!.tools).toEqual({ mcp: ['github'], skills: ['review'] })
+    expect(build!.outcomes).toEqual([
+      { name: 'Ship', to: [], end: 'done', limit: null },
+      { name: 'Rework', to: ['design'], end: null, limit: 1 },
+    ])
+    expect(outcomeName(wf, 'build', 'Ship', 'zh-CN')).toBe('发布')
+
+    // Validation catches format: 2 constraint violations cleanly.
+    const invalidV2 = `format: 2
+name: Bad V2
+steps:
+  - id: ask
+    name: Ask
+    mode: input
+    output: document
+    prompt: Ask.
+    next: done
+    branches:
+      - label: Go
+        end: done
+    options:
+      role: engineer
+`
+    const invalidProblems = problemsOf(invalidV2)
+    expect(invalidProblems).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('steps[0].output'),
+        expect.stringContaining('steps[0].options'),
+        expect.stringContaining('has both next and branches'),
+      ]),
+    )
+
+    // defaultWorkflowYaml produces valid format: 2 YAML.
+    const def = parseWorkflow(defaultWorkflowYaml())
+    expect(def.problems).toEqual([])
+    expect(def.workflow!.format).toBe(2)
+
+    // AST inspection & patching on format: 2 preserves comments and updates v2 fields.
+    const commentedV2 = `# V2 header\n${v2Yaml}`
+    const patchedMeta = patchWorkflowMeta(commentedV2, { shortName: 'Deliver', maxRounds: 20 })
+    expect(patchedMeta).toContain('# V2 header')
+    const patchedStep = patchWorkflowStep(patchedMeta, 'design', {
+      prefix: '02 Tech Spec',
+      mode: 'review',
+      output: 'note',
+    })
+    const inspected = inspectWorkflowYaml(patchedStep)
+    expect(inspected.syntaxError).toBeNull()
+    expect(inspected.view!.problems).toEqual([])
+    expect(inspected.view!.workflow!.shortName).toBe('Deliver')
+    expect(inspected.view!.workflow!.maxRounds).toBe(20)
+    expect(inspected.view!.workflow!.steps[1]!.prefix).toBe('02 Tech Spec')
+    expect(stepModeOf(inspected.view!.workflow!.steps[1]!)).toBe('review')
+    expect(stepOutputOf(inspected.view!.workflow!.steps[1]!)).toBe('note')
+
+    const diff = diffWorkflows(wf, inspected.view!.workflow!)
+    expect(diff.metaChanged).toEqual(expect.arrayContaining(['short_name', 'max_rounds']))
+    expect(diff.stepsModified[0]!.changes).toEqual(
+      expect.arrayContaining(['prefix', 'mode', 'output']),
+    )
+
+    // format: 1 upgrades losslessly to format: 2 with identical flow graph (`sameFlow`).
+    const v1 = workflow(STEPS)
+    const v1Parsed = parseWorkflow(v1)
+    expect(v1Parsed.problems).toEqual([])
+    const upgradedYaml = upgradeWorkflowYamlToV2(v1)
+    const v2Upgraded = parseWorkflow(upgradedYaml)
+    expect(v2Upgraded.problems).toEqual([])
+    expect(v2Upgraded.workflow!.format).toBe(2)
+    expect(sameFlow(v1Parsed.workflow!, v2Upgraded.workflow!)).toBe(true)
   })
 })

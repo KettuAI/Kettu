@@ -11,13 +11,26 @@ import {
 } from './permission-modes'
 import type { AgentId, HarnessId } from './thread'
 
-export const WORKFLOW_FORMAT = 1
+export const WORKFLOW_FORMAT_V1 = 1
+export const WORKFLOW_FORMAT_V2 = 2
+export const WORKFLOW_FORMAT = WORKFLOW_FORMAT_V2
+export const SUPPORTED_WORKFLOW_FORMATS = [WORKFLOW_FORMAT_V1, WORKFLOW_FORMAT_V2] as const
+export type WorkflowFormat = (typeof SUPPORTED_WORKFLOW_FORMATS)[number]
 export const WORKFLOW_FILE_BYTES = 256 * 1024
 export const MAX_WORKFLOW_STEPS = 30
 export const MAX_OUTCOMES = 8
 export const MAX_TOOLS = 20
 export const DEFAULT_SEND_BACK_LIMIT = 3
 export const MAX_SEND_BACK_LIMIT = 20
+export const WORKFLOW_SHORT_NAME_CHARS = 32
+export const STEP_PREFIX_CHARS = 32
+export const STEP_INPUT_PLACEHOLDER_CHARS = 240
+export const STEP_INPUT_CHOICE_CHARS = 80
+export const MAX_STEP_INPUT_CHOICES = 12
+export const MAX_STEP_INPUT_ATTACHMENTS = 10
+export const STEP_INPUT_ATTACHMENT_NAME_CHARS = 255
+export const STEP_INPUT_ATTACHMENT_PATH_CHARS = 1_024
+export const STEP_INPUT_ATTACHMENT_DATA_CHARS = 512 * 1024
 /** Upper bound for optional global max_rounds circuit breaker in workflow definitions / start options. */
 export const MAX_WORKFLOW_ROUNDS = 500
 /** Upper bound for optional global max_duration_minutes circuit breaker (7 days). */
@@ -72,13 +85,16 @@ export interface AutoModelCandidate {
 export type AutoPoolSource = 'settings' | 'override'
 
 /**
- * Per-task step model policy overriding host defaults:
+ * Per-task step model policy (collapsed to 2 layers: task default `follow` | `auto` + per-step overrides):
+ * - `follow`: follow the originating session / New session tray Agent, model and effort (default);
+ *   optional `pick` pins a specific baseline when overriding the tray selection.
  * - `auto`: dynamic per-step selection; `pool` optionally overrides the host default candidate pool
  *   (`undefined` inherits settings, `null` explicitly lifts any pool restriction for this task,
  *   and an array strictly locks Auto to those `(agentId, model)` pairs).
- * - `locked`: locks all unpinned steps to one specific `(agentId, model, effort)` pick.
+ * - `locked`: legacy alias preserved for older persisted tasks and older clients; behaves like `follow` with an explicit `pick`.
  */
 export type TaskStepModelPolicy =
+  | { mode: 'follow'; pick?: StepPick | null }
   | {
       mode: 'auto'
       pool?: AutoModelCandidate[] | null
@@ -106,6 +122,43 @@ export const PACES = ['quick', 'balanced', 'thorough'] as const
 /** How fast or careful a task should be; handed to every agent that picks, nothing more. */
 export type Pace = (typeof PACES)[number]
 
+export const STEP_MODES = ['auto', 'input', 'collab', 'review'] as const
+/** Execution mode for a workflow step (`format: 2`), unifying legacy `by`, `you_review`, and `interactive`. */
+export type StepMode = (typeof STEP_MODES)[number]
+
+export const STEP_OUTPUTS = ['note', 'document'] as const
+/** Expected output artifact type for a workflow step (`format: 2`). */
+export type StepOutput = (typeof STEP_OUTPUTS)[number]
+
+/** Optional input widget configuration for a `mode: 'input'` step. */
+export interface StepInputConfig {
+  placeholder?: string
+  allowAttachments?: boolean
+  required?: boolean
+  choices?: string[]
+}
+
+/** One attachment (image or file reference) submitted with a user trigger or retrigger action. */
+export interface StepInputAttachment {
+  kind: 'image' | 'file'
+  name: string
+  /** Optional local file path on the host. */
+  path?: string
+  mimeType?: string
+  /** Optional inline image data URL preview (bounded size). */
+  dataUrl?: string
+  /** Optional host attachment id uploaded via `attachments.add`. */
+  attachmentId?: string
+}
+
+/** Structured user input captured when triggering an `input` step or retriggering a node. */
+export interface StepUserInput {
+  text: string | null
+  choice?: string | null
+  attachments?: StepInputAttachment[]
+  at: number
+}
+
 export type StepBy = 'agent' | 'you'
 /** What a step must hand in: a document artifact, a conclusion among its outcomes, or a note. */
 export type HandIn = 'document' | 'outcome' | 'note'
@@ -130,41 +183,53 @@ export interface StepTools {
 export interface WorkflowStep {
   id: string
   name: string
-  /** What to do; on a person's step, what to ask them. */
+  /** Optional immutable node title prefix (e.g. "02 Design"); omitted falls back to zero-padded index + name. */
+  prefix?: string
+  /** Canonical v2 step mode (`auto` | `input` | `collab` | `review`); omitted on pre-v2 stored records. */
+  mode?: StepMode
+  /** Canonical v2 output kind (`note` | `document`); omitted on pre-v2 stored records. */
+  output?: StepOutput
+  /** What to do; on a `mode: 'input'` / person's step, the guidance shown to the user. */
   prompt: string
+  /** Optional input widget settings for `mode: 'input'` steps. */
+  input?: StepInputConfig
   by: StepBy
   handIn: HandIn
   outcomes: WorkflowOutcome[]
   /** The person approves what it hands in before its arrow is followed. */
   youReview: boolean
-  /** 可选：是否允许该步骤与用户进行多轮自由对话，等待用户确认后再上报完成（默认 false）。 */
+  /** Optional: whether this step supports multi-turn user collaboration before completing (`mode: 'collab'`). */
   interactive?: boolean
-  /** Free text for whoever picks the step's agent. */
+  /** Free text for whoever picks the step's agent (`options.model_hint` in v2, `hint` in v1). */
   hint: string | null
   /** The steps it reviews, whose agent and model it must not share. */
   reviewOf: string[]
   tools: StepTools
   /** A role, by its reference, whose instructions the step's session is given. */
   role?: string
-  /** 可选：该步骤运行的目标主机名、别名或主机 ID；省略或为 local 时在本机执行。 */
+  /** Optional remote host name, alias or host id; omitted or `local` runs locally. */
   host?: string
-  /** 可选：目标主机上的项目路径或项目名（仅搭配 host 使用）。 */
+  /** Optional project path or name on the target host (used only with `host`). */
   project?: string
 }
 
-/** A workflow's text, step names and outcome names in another language. */
+/** A workflow's text, step names, prefixes and outcome names in another language. */
 export interface WorkflowLocale {
   name?: string
+  shortName?: string
   description?: string
   when?: string
   steps?: Record<string, string>
-  /** By step id, each outcome's name in the file to its name here; shown only, never reported. */
+  prefixes?: Record<string, string>
+  /** By step id, each outcome/branch label in the file to its translation; shown only, never reported. */
   outcomes?: Record<string, Record<string, string>>
 }
 
 export interface Workflow {
-  format: typeof WORKFLOW_FORMAT
+  format: WorkflowFormat
   name: string
+  /** Optional compact prefix used in flat views (Activity, Search, Topbar, Island); falls back to `name`. */
+  shortName?: string
   description: string
   when?: string
   locales: Record<string, WorkflowLocale>
@@ -337,7 +402,7 @@ export type WorkflowAddSource =
 export interface WorkflowSaveParams {
   /** Existing workflow id to overwrite; omitted to create a new workflow file. */
   workflowId?: string
-  /** Raw `format: 1` YAML text. */
+  /** Raw `format: 2` (or compatible `format: 1`) YAML text. */
   text: string
   /** Approve the saved revision immediately when parsing succeeds without format errors. */
   approve?: boolean
@@ -468,6 +533,12 @@ export interface RoundView {
   awaitingUser?: boolean
   /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
   pausedByCircuitBreaker?: boolean
+  /** Structured user input submitted on an `input` step or retrigger; absent when none. */
+  userInput?: StepUserInput | null
+  /** Agent-generated short dynamic title (6-14 chars) separate from the immutable node prefix. */
+  generatedTitle?: string | null
+  /** True once the user manually renamed this step session's suffix. */
+  titleLocked?: boolean
   /** Branches still to merge at a join, and the files that conflict. */
   merge: { branches: string[]; conflicts: string[]; error: string | null } | null
 }
@@ -589,11 +660,19 @@ export interface StepRoundSessionRef {
   hostId?: string | null
   hostName?: string | null
   projectPath?: string | null
+  generatedTitle?: string | null
+  titleLocked?: boolean
 }
 
 export interface TaskStepSummary {
   id: string
   name: string
+  /** Immutable node prefix for this step (e.g. "02 Design"). */
+  prefix?: string
+  /** Canonical execution mode (`auto` | `input` | `collab` | `review`). */
+  mode?: StepMode
+  /** Dynamic title of its latest round (separate from `prefix`). */
+  generatedTitle?: string | null
   state: StepState
   rounds: number
   /** The agent of its latest round; null before one, or on a person's step. */
@@ -616,8 +695,12 @@ export interface TaskSummary {
   id: string
   projectPath: string
   title: string
+  /** True once the user explicitly named or renamed this task. */
+  titleManuallySet?: boolean
   workflowId: string
   workflowName: string
+  /** Compact workflow prefix for flat views (Activity, Search, Topbar, Island). */
+  workflowShortName?: string
   status: TaskStatus
   end: TaskEnd | null
   steps: TaskStepSummary[]
@@ -648,12 +731,16 @@ export interface TaskSummary {
 
 export interface TaskView extends TaskSummary {
   text: string
-  pace: Pace
-  paceReason: string | null
+  /** Legacy pace hint kept optional for older records; omitted on new tasks. */
+  pace?: Pace
+  /** Legacy pace reason kept optional for older records; omitted on new tasks. */
+  paceReason?: string | null
   /** The workflow as it was when the task started; later changes never reach it. */
   workflow: Workflow
   workflowHash: string
   pins: Record<string, StepPick>
+  /** Alias of per-step overrides (`stepOverrides[stepId]`) for the simplified 2-layer policy. */
+  stepOverrides?: Record<string, StepPick>
   notes: TaskNote[]
   rounds: RoundView[]
   waiting: WaitingView[]
@@ -705,7 +792,9 @@ export interface TaskStart {
   permissionMode?: WorkflowPermissionMode | 'inherit'
   /** Who does steps for this task only, by step id. */
   pins?: Record<string, StepPick>
-  /** Optional per-task step model policy overriding host defaultStepAgent and Auto picks. */
+  /** Simplified 2-layer per-step overrides (Agent/Model/Effort/Host/Permission); merged with `pins`. */
+  stepOverrides?: Record<string, StepPick>
+  /** Optional per-task step model policy (`follow` or `auto` with optional `pool`). */
   stepModel?: TaskStepModelPolicy
   /** 为本次工作流跳过本地套餐限额预检（默认关闭，保留套餐耗尽时的保护等待）。 */
   ignorePlanLimits?: boolean
@@ -800,8 +889,10 @@ export interface WorkflowSuggestion {
   approves: boolean
   task: string
   title: string | null
-  pace: Pace
-  paceReason: string | null
+  /** Legacy pace hint kept optional for older persisted cards. */
+  pace?: Pace
+  /** Legacy pace reason kept optional for older persisted cards. */
+  paceReason?: string | null
   /** The agent that suggested or wrote it. */
   agentId: AgentId
   tools: SuggestedTool[]
@@ -833,11 +924,27 @@ export function keptTool<T extends { id: string; name: string }>(
   return kept.find((item) => item.name === ref) ?? kept.find((item) => item.id === ref)
 }
 
-/** A step session's link to its task, on its summary. */
+/** A step session's link to its task and immutable node title metadata, on its summary. */
 export interface SessionTaskRef {
   taskId: string
   stepId: string
   roundId: string
+  /** 1-based position of this step in the workflow. */
+  stepIndex?: number
+  /** Immutable system node prefix (e.g. "02 Design"); never overwritten by models. */
+  stepPrefix?: string
+  /** 1-based round number for this step. */
+  round?: number
+  /** Compact workflow name for flat views (Activity, Search, Split Topbar, Island). */
+  workflowShortName?: string
+  /** Current task title for flat views fallback and tooltips. */
+  taskTitle?: string
+  /** Step execution mode (`auto` | `input` | `collab` | `review`). */
+  stepMode?: StepMode
+  /** Agent-generated short dynamic title (6-14 chars), separate from `stepPrefix`. */
+  generatedTitle?: string | null
+  /** True once the user manually renamed this step session's suffix. */
+  titleLocked?: boolean
 }
 
 // The checks Kettu shows on a report's or a pick's card.
@@ -909,18 +1016,47 @@ function ownEntry<T>(map: Record<string, T> | undefined, key: string | undefined
   return map !== undefined && key !== undefined && Object.hasOwn(map, key) ? map[key] : undefined
 }
 
+/** Canonical execution mode of a step, safely derived for both v2 and pre-v2 stored steps. */
+export function stepModeOf(
+  step: Pick<WorkflowStep, 'by' | 'youReview' | 'interactive' | 'mode'>,
+): StepMode {
+  if (step.mode && STEP_MODES.includes(step.mode)) return step.mode
+  if (step.by === 'you') return 'input'
+  if (step.youReview) return 'review'
+  if (step.interactive) return 'collab'
+  return 'auto'
+}
+
+/** Canonical output kind of a step, safely derived for both v2 and pre-v2 stored steps. */
+export function stepOutputOf(step: Pick<WorkflowStep, 'handIn' | 'output'>): StepOutput {
+  if (step.output && STEP_OUTPUTS.includes(step.output)) return step.output
+  return step.handIn === 'document' ? 'document' : 'note'
+}
+
 /** Text from the workflow's locale, falling back to the file's own field by field. */
 export function workflowText(
-  workflow: Pick<Workflow, 'name' | 'description' | 'when' | 'locales'>,
+  workflow: Pick<Workflow, 'name' | 'shortName' | 'description' | 'when' | 'locales'>,
   locale: string,
-): { name: string; description: string; when?: string } {
+): { name: string; shortName: string; description: string; when?: string } {
   const own = ownEntry(workflow.locales, locale)
   const when = own?.when ?? workflow.when
+  const name = own?.name ?? workflow.name
+  const shortName = own?.shortName ?? workflow.shortName ?? name
   return {
-    name: own?.name ?? workflow.name,
+    name,
+    shortName,
     description: own?.description ?? workflow.description,
     ...(when === undefined ? {} : { when }),
   }
+}
+
+/** Compact workflow name for flat views (Activity, Search, Pinned, Split Topbar, Island). */
+export function workflowShortName(
+  workflow: Pick<Workflow, 'name' | 'shortName' | 'locales'>,
+  locale?: string,
+): string {
+  const own = ownEntry(workflow.locales, locale)
+  return (own?.shortName ?? workflow.shortName ?? own?.name ?? workflow.name).trim()
 }
 
 export function stepName(
@@ -930,6 +1066,58 @@ export function stepName(
 ): string {
   const own = ownEntry(ownEntry(workflow.locales, locale)?.steps, stepId)
   return own ?? workflow.steps.find((step) => step.id === stepId)?.name ?? stepId
+}
+
+/**
+ * Immutable system node prefix for `stepId` (e.g. `02 Design` or an explicit `step.prefix`).
+ * Always keeps a stable prefix that models cannot overwrite.
+ */
+export function stepPrefixOf(
+  workflow: Pick<Workflow, 'locales'> & { steps: Pick<WorkflowStep, 'id' | 'name' | 'prefix'>[] },
+  stepId: string,
+  locale?: string,
+): string {
+  const idx = workflow.steps.findIndex((step) => step.id === stepId)
+  const step = idx >= 0 ? workflow.steps[idx] : undefined
+  const localizedPrefix = ownEntry(ownEntry(workflow.locales, locale)?.prefixes, stepId)?.trim()
+  if (localizedPrefix) return localizedPrefix
+  if (step?.prefix?.trim()) return step.prefix.trim()
+  const label = stepName(workflow, stepId, locale)
+  if (idx < 0) return label
+  const num = String(idx + 1).padStart(2, '0')
+  return `${num} ${label}`
+}
+
+export interface FormattedStepTitle {
+  /** Immutable bracketed badge text without surrounding brackets, e.g. `02 Design` or `Flow · 02 Design · R2`. */
+  badge: string
+  /** Dynamic suffix (user custom title, generated title, or localized status fallback). */
+  suffix: string
+  /** Full plain-text title `[badge] suffix` for tooltips, window titles and notifications. */
+  full: string
+}
+
+/**
+ * Builds adaptive step titles with immutable system prefix + dynamic suffix:
+ * - Tree view (`scopeLabel` omitted): `[02 Design]` (or `[02 Design · R2]`) + dynamic suffix
+ * - Flat view (`scopeLabel` provided, e.g. workflow short name): `[Flow · 02 Design]` + dynamic suffix
+ */
+export function formatStepTitle(parts: {
+  prefix: string
+  dynamicTitle?: string | null
+  fallbackStatus?: string | null
+  round?: number | null
+  scopeLabel?: string | null
+}): FormattedStepTitle {
+  const prefix = parts.prefix.trim()
+  const scope = parts.scopeLabel?.trim() || ''
+  const roundTag =
+    parts.round !== undefined && parts.round !== null && parts.round > 1 ? `R${parts.round}` : ''
+  const badgeParts = [scope, prefix, roundTag].filter(Boolean)
+  const badge = badgeParts.join(' · ')
+  const suffix = (parts.dynamicTitle?.trim() || parts.fallbackStatus?.trim() || '').trim()
+  const full = badge ? (suffix ? `[${badge}] ${suffix}` : `[${badge}]`) : suffix
+  return { badge, suffix, full }
 }
 
 /**
@@ -1057,10 +1245,83 @@ export function autoModelPoolsEqual(
   return na.every((item, i) => item.agentId === nb[i]!.agentId && item.model === nb[i]!.model)
 }
 
-/** Validates a per-task step model policy (`auto` with optional pool, or `locked` with a valid pick). */
+export function isStepMode(value: unknown): value is StepMode {
+  return typeof value === 'string' && (STEP_MODES as readonly string[]).includes(value)
+}
+
+export function isStepOutput(value: unknown): value is StepOutput {
+  return typeof value === 'string' && (STEP_OUTPUTS as readonly string[]).includes(value)
+}
+
+export function isStepInputAttachment(value: unknown): value is StepInputAttachment {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  if (item.kind !== 'image' && item.kind !== 'file') return false
+  if (
+    typeof item.name !== 'string' ||
+    item.name.trim().length === 0 ||
+    item.name.length > STEP_INPUT_ATTACHMENT_NAME_CHARS
+  ) {
+    return false
+  }
+  if (
+    item.path !== undefined &&
+    (typeof item.path !== 'string' ||
+      item.path.trim().length === 0 ||
+      item.path.length > STEP_INPUT_ATTACHMENT_PATH_CHARS)
+  ) {
+    return false
+  }
+  if (
+    item.mimeType !== undefined &&
+    (typeof item.mimeType !== 'string' || item.mimeType.length > 120)
+  ) {
+    return false
+  }
+  if (
+    item.dataUrl !== undefined &&
+    (typeof item.dataUrl !== 'string' ||
+      !item.dataUrl.startsWith('data:image/') ||
+      item.dataUrl.length > STEP_INPUT_ATTACHMENT_DATA_CHARS)
+  ) {
+    return false
+  }
+  if (
+    item.attachmentId !== undefined &&
+    (typeof item.attachmentId !== 'string' ||
+      item.attachmentId.trim().length === 0 ||
+      item.attachmentId.length > 128)
+  ) {
+    return false
+  }
+  return true
+}
+
+export function isStepUserInput(value: unknown): value is StepUserInput {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const input = value as Record<string, unknown>
+  if (input.text !== null && typeof input.text !== 'string') return false
+  if (input.choice !== undefined && input.choice !== null && typeof input.choice !== 'string') {
+    return false
+  }
+  if (
+    input.attachments !== undefined &&
+    (!Array.isArray(input.attachments) ||
+      input.attachments.length > MAX_STEP_INPUT_ATTACHMENTS ||
+      !input.attachments.every(isStepInputAttachment))
+  ) {
+    return false
+  }
+  return typeof input.at === 'number' && Number.isFinite(input.at) && input.at >= 0
+}
+
+/** Validates a per-task step model policy (`follow`, `auto` with optional pool, or legacy `locked`). */
 export function isTaskStepModelPolicy(value: unknown): value is TaskStepModelPolicy {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const policy = value as Record<string, unknown>
+  if (policy.mode === 'follow') {
+    return policy.pick === undefined || policy.pick === null || isStepPick(policy.pick)
+  }
   if (policy.mode === 'auto') {
     const poolOk = policy.pool === undefined || policy.pool === null || isAutoModelPool(policy.pool)
     const sourceOk =

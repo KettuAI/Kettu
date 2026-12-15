@@ -3723,16 +3723,95 @@ describe('worktree requests', () => {
     rejects(() => posix['workflows.save']({ workflowId: '../bad', text: 'format: 1' }))
     rejects(() => posix['workflows.save']({ text: 123 }))
 
+    const started = posix['tasks.start']({
+      projectPath: '/repo',
+      workflowId: 'reviewed',
+      text: 'Ship feature',
+      agentId: 'codex',
+      autoAgent: true,
+      ignorePlanLimits: true,
+      stepModel: { mode: 'follow', pick: { agentId: 'codex', model: 'gpt-5', effort: null } },
+      stepOverrides: {
+        review: { agentId: 'claude-code', model: 'opus', effort: 'high' },
+      },
+    })
+    expect(started).toMatchObject({
+      autoAgent: true,
+      ignorePlanLimits: true,
+      stepModel: { mode: 'follow', pick: { agentId: 'codex', model: 'gpt-5', effort: null } },
+      stepOverrides: {
+        review: { agentId: 'claude-code', model: 'opus', effort: 'high' },
+      },
+    })
+    expect(started.pace).toBeUndefined()
     expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Legacy pace tolerated',
+        agentId: 'codex',
+        pace: 'thorough',
+      }),
+    ).toMatchObject({ pace: 'thorough' })
+    rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',
         workflowId: 'reviewed',
         text: 'Ship feature',
         agentId: 'codex',
-        autoAgent: true,
-        ignorePlanLimits: true,
+        pace: 'turbo',
       }),
-    ).toMatchObject({ pace: 'balanced', autoAgent: true, ignorePlanLimits: true })
+    )
+
+    // Stage 2 interaction RPC validators: triggerInput, completeStep, retriggerStep (#6221).
+    expect(
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        text: 'Focus on desktop first',
+        choice: 'Desktop',
+        attachments: [{ kind: 'file', name: 'spec.md', path: '/repo/spec.md' }],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'brief',
+      text: 'Focus on desktop first',
+      choice: 'Desktop',
+      attachments: [{ kind: 'file', name: 'spec.md', path: '/repo/spec.md' }],
+    })
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'bad', name: 'x' }],
+      }),
+    )
+    expect(
+      posix['tasks.completeStep']({
+        taskId: 't-0123456789ab',
+        stepId: 'design',
+        outcome: 'Done',
+        note: 'Agreed on schema',
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'design',
+      outcome: 'Done',
+      note: 'Agreed on schema',
+    })
+    expect(
+      posix['tasks.retriggerStep']({
+        taskId: 't-0123456789ab',
+        stepId: 'build',
+        text: 'Use dark theme tokens too',
+        attachments: [{ kind: 'image', name: 'mock.png', dataUrl: 'data:image/png;base64,AA==' }],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'build',
+      text: 'Use dark theme tokens too',
+      attachments: [{ kind: 'image', name: 'mock.png', dataUrl: 'data:image/png;base64,AA==' }],
+    })
     rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',

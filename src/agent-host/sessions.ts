@@ -779,6 +779,7 @@ import {
   titleMessageText,
   writeBranchSlug,
   writeSessionTitle,
+  writeStepTitle,
 } from './session-titles'
 import {
   addTokenTotals,
@@ -27779,24 +27780,75 @@ export class SessionManager {
     }
   }
 
-  /** Uses the same title writer for a requirement and falls back to its source session. */
-  async titleTask(sessionId: string, text: string, language?: string): Promise<string | null> {
+  /** Updates structured workflow step metadata on a step session without overwriting a user-locked title. */
+  updateTaskMeta(
+    sessionId: string,
+    patch: Partial<
+      Pick<
+        NonNullable<SessionRecord['task']>,
+        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'
+      >
+    >,
+  ): void {
     const live = this.live.get(sessionId)
-    const source = live?.record ?? this.records.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || !record.task) return
+    const nextTask = { ...record.task }
+    if (patch.taskTitle !== undefined) nextTask.taskTitle = patch.taskTitle
+    if (patch.round !== undefined) nextTask.round = patch.round
+    if (patch.titleLocked !== undefined) {
+      if (patch.titleLocked) nextTask.titleLocked = true
+      else delete nextTask.titleLocked
+    }
+    if (patch.generatedTitle !== undefined) {
+      nextTask.generatedTitle = patch.generatedTitle
+    }
+    record.task = nextTask
+    const canUpdateTitle =
+      patch.generatedTitle !== undefined &&
+      !nextTask.titleLocked &&
+      record.customTitle === undefined
+    if (canUpdateTitle) {
+      record.title = patch.generatedTitle ?? null
+      if (live) live.thread.session.title = patch.generatedTitle ?? null
+    }
+    const stored = this.records.get(sessionId)
+    if (stored && stored !== record) {
+      stored.task = { ...nextTask }
+      if (canUpdateTitle) stored.title = patch.generatedTitle ?? null
+    }
+    if (this.records.has(sessionId)) this.saveIndex(sessionId)
+    this.touch(sessionId)
+  }
+
+  /** Uses the same title writer for a requirement and falls back to its source session. */
+  async titleTask(
+    sessionId: string | null,
+    text: string,
+    language?: string,
+    preferred?: { agentId: AgentId; model?: string | null },
+  ): Promise<string | null> {
+    const live = sessionId ? this.live.get(sessionId) : undefined
+    const source = sessionId ? (live?.record ?? this.records.get(sessionId)) : undefined
     const message: UserContent[] = [{ type: 'text', text }]
     const firstLine = fallbackTitle(message)
     function usableTitle(title: string | null): string | null {
       return listedTitle(listedTitle(title, text), firstLine)
     }
-    if (source && this.deps.settings().sessionTitles && firstLine) {
-      const preferredModel = live
+    const preferredAgentId =
+      source?.agentId ?? preferred?.agentId ?? this.deps.settings().defaultAgent
+    const preferredModel = source
+      ? live
         ? (modelOf(live.thread.session.config) ?? source.model ?? null)
         : (source.model ?? null)
+      : (preferred?.model ?? null)
+    const preferredProvider = source?.provider ?? null
+    if (this.deps.settings().sessionTitles && firstLine && (source || preferredAgentId)) {
       try {
         const { value: title } = await this.runLightTask({
-          preferredAgentId: source.agentId,
+          preferredAgentId,
           preferredModel,
-          preferredProvider: source.provider ?? null,
+          preferredProvider,
           run: async (writer, chosen, providerLaunch) =>
             usableTitle(
               await this.askTitle(writer, chosen.model, message, language ?? null, providerLaunch),
@@ -27808,7 +27860,61 @@ export class SessionManager {
         this.deps.diagnostics.log('warn', `Could not title a task: ${logText(cause)}`)
       }
     }
-    return usableTitle(this.title(sessionId) ?? null)
+    return sessionId ? usableTitle(this.title(sessionId) ?? null) : null
+  }
+
+  /** Generates a concise dynamic step title suffix (6-14 CJK chars / 2-5 English words) without prefix. */
+  async titleStep(params: {
+    sessionId?: string | null
+    agentId: AgentId
+    model?: string | null
+    stepName: string
+    summary: string
+    language?: string
+  }): Promise<string | null> {
+    if (!this.deps.settings().sessionTitles) return null
+    const summary = params.summary.trim()
+    if (!summary) return null
+    const live = params.sessionId ? this.live.get(params.sessionId) : undefined
+    const source = params.sessionId
+      ? (live?.record ?? this.records.get(params.sessionId))
+      : undefined
+    const preferredAgentId = source?.agentId ?? params.agentId
+    const preferredModel = source
+      ? live
+        ? (modelOf(live.thread.session.config) ?? source.model ?? null)
+        : (source.model ?? null)
+      : (params.model ?? null)
+    const preferredProvider = source?.provider ?? null
+    try {
+      const { value } = await this.runLightTask({
+        preferredAgentId,
+        preferredModel,
+        preferredProvider,
+        run: async (writer, chosen, providerLaunch) => {
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          return writeStepTitle(writer, {
+            dir: this.deps.reportsDir,
+            model: chosen.model,
+            stepName: params.stepName,
+            summary,
+            language: params.language ?? this.hostTitleLanguage(),
+            log: (line) => this.deps.diagnostics.log('warn', line),
+            ...(providerLaunch ? { providerLaunch } : {}),
+          })
+        },
+      })
+      const cleaned =
+        value
+          ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
+          .trim()
+          .slice(0, 60) || null
+      return cleaned
+    } catch (error) {
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      this.deps.diagnostics.log('warn', `Could not title a workflow step: ${logText(cause)}`)
+      return null
+    }
   }
 
   private hostTitleLanguage(): string {
@@ -37370,10 +37476,21 @@ export class SessionManager {
     const value = title?.trim().replace(/\s+/g, ' ') || null
     if (value === null) delete record.customTitle
     else record.customTitle = value
+    if (record.origin === 'task' && record.task) {
+      record.task = {
+        ...record.task,
+        generatedTitle: value,
+        ...(value !== null ? { titleLocked: true } : {}),
+      }
+      if (value === null) delete record.task.titleLocked
+    }
     const stored = this.records.get(sessionId)
     if (stored && stored !== record) {
       if (value === null) delete stored.customTitle
       else stored.customTitle = value
+      if (record.origin === 'task' && record.task) {
+        stored.task = { ...record.task }
+      }
     }
     const live = this.live.get(sessionId)
     if (live && value !== null) {
@@ -37382,6 +37499,9 @@ export class SessionManager {
     }
     if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
+    if (record.origin === 'task' && record.task) {
+      this.deps.task?.current?.stepRenamed?.(sessionId, value)
+    }
   }
 
   private canProjectPin(
