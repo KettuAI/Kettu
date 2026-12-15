@@ -104,12 +104,58 @@ export const useThreadWidth = create<{ width: number | null }>(() => ({
   width: readStoredThreadWidth(),
 }))
 
+let activeDragCount = 0
+const dragEndListeners = new Set<() => void>()
+
+/** True while any thread width grip is being dragged directly on session elements. */
+export function isThreadWidthDragging(): boolean {
+  return activeDragCount > 0
+}
+
+/** Suppresses per-frame grip ResizeObserver re-renders while a drag writes directly to sessions. */
+export function beginThreadWidthDrag(): void {
+  activeDragCount += 1
+}
+
+/** Ends a direct thread width drag and notifies grips to refresh their bounds and ARIA once. */
+export function endThreadWidthDrag(): void {
+  if (activeDragCount === 0) return
+  activeDragCount -= 1
+  if (activeDragCount === 0) {
+    for (const listener of dragEndListeners) listener()
+  }
+}
+
+/** Subscribes to the end of a direct thread width drag. */
+export function onThreadWidthDragEnd(listener: () => void): () => void {
+  dragEndListeners.add(listener)
+  return () => {
+    dragEndListeners.delete(listener)
+  }
+}
+
+/** Applies a live dragged column width directly on cached `.ks-session` elements. */
+export function previewThreadWidth(targets: readonly HTMLElement[], width: number): void {
+  const value = `${Math.round(width)}px`
+  for (const el of targets) {
+    el.style.setProperty('--thread-column-set', value)
+  }
+}
+
+/** Removes inline drag overrides from `.ks-session` elements once `:root` holds the final width. */
+export function clearThreadWidthPreview(targets: readonly HTMLElement[]): void {
+  for (const el of targets) {
+    el.style.removeProperty('--thread-column-set')
+  }
+}
+
 /** Sets the column's width in px, or null to reset to the selected Appearance preset's width. */
 export function setThreadWidth(width: number | null): void {
   const next =
     typeof width === 'number' && Number.isFinite(width) && width >= MIN_WIDTH
       ? Math.round(width)
       : null
+  if (useThreadWidth.getState().width === next) return
   useThreadWidth.setState({ width: next })
 }
 

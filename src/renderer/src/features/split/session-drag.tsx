@@ -61,17 +61,14 @@ export function SplitDragProvider({ children }: { children: React.ReactNode }) {
     <DragDropProvider sensors={sensors} onDragStart={start} onDragMove={move} onDragEnd={end}>
       {children}
       <DragOverlay dropAnimation={null}>
-        <SessionChip
-          sessionId={useSessionDragStore((s) =>
-            s.overSidebar ? undefined : s.dragging?.sessionId,
-          )}
-        />
+        <SessionChip />
       </DragOverlay>
     </DragDropProvider>
   )
 }
 
-function SessionChip({ sessionId }: { sessionId: string | undefined }) {
+function SessionChip() {
+  const sessionId = useSessionDragStore((s) => (s.overSidebar ? undefined : s.dragging?.sessionId))
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   if (!summary) return null
   return (

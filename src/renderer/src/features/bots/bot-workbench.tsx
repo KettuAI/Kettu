@@ -294,7 +294,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       preferredWidth,
     ),
   )
-  const [liveWidth, setLiveWidth] = useState<number | null>(null)
+  const [liveIconsOnly, setLiveIconsOnly] = useState<boolean | null>(null)
   const [resizing, setResizing] = useState(false)
 
   const hasBot = Boolean(bot)
@@ -621,8 +621,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     memoryDoc === null &&
     !recordShown
 
-  const effectiveDockedWidth = liveWidth ?? dockedWidth
-  const iconsOnly = effectiveDockedWidth < ICONS_ONLY_BOT_PANEL_WIDTH
+  const iconsOnly = liveIconsOnly ?? dockedWidth < ICONS_ONLY_BOT_PANEL_WIDTH
 
   const handleOpenColumn = () => {
     if (chatSessionId && rightDrawerOpen) {
@@ -848,7 +847,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                     setDockedGlide(null)
                     setResizing(true)
                   }}
-                  onLiveWidth={setLiveWidth}
+                  onLiveIconsOnly={setLiveIconsOnly}
                   onResizeEnd={() => setResizing(false)}
                 />
                 <BotProfileColumn

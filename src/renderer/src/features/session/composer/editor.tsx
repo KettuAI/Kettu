@@ -21,7 +21,7 @@ import {
   type Extension,
 } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
-import { MAX_HEIGHT_SHARE, useComposerHeight } from '@renderer/stores/composer-height'
+import { composerBoxHeightValue, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
 import { chipHooks, chips, keepLinkAsTextSpec, type ChipHooks } from './editor-chips'
@@ -543,6 +543,7 @@ export function ComposerEditor({
   return (
     <div
       ref={host}
+      data-composer-host=""
       className="flex min-h-0 min-w-0 shrink flex-col"
       onContextMenuCapture={() => focusOnContextMenu(view.current)}
       style={
@@ -551,9 +552,7 @@ export function ComposerEditor({
           '--box-min-height': size.minHeight,
           '--box-line-height': size.lineHeight,
           // Capped for a window shorter than when it was dragged.
-          ...(fixed === null
-            ? {}
-            : { '--box-height': `min(${fixed}px, ${MAX_HEIGHT_SHARE * 100}svh)` }),
+          ...(fixed === null ? {} : { '--box-height': composerBoxHeightValue(fixed) }),
         } as CSSProperties
       }
     />

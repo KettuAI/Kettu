@@ -19,8 +19,23 @@ function load(): number | null {
 
 export const useComposerHeight = create<{ height: number | null }>(() => ({ height: load() }))
 
+/** CSS value for `--box-height`, capped for a window shorter than when it was dragged. */
+export function composerBoxHeightValue(height: number): string {
+  return `min(${height}px, ${MAX_HEIGHT_SHARE * 100}svh)`
+}
+
+/** Applies or clears `--box-height` directly on cached composer host elements during a drag. */
+export function previewComposerHeight(hosts: readonly HTMLElement[], height: number | null): void {
+  const value = height === null ? null : composerBoxHeightValue(height)
+  for (const el of hosts) {
+    if (value === null) el.style.removeProperty('--box-height')
+    else el.style.setProperty('--box-height', value)
+  }
+}
+
 /** Sets the box's height in pixels, or null to make it automatic again. */
 export function setComposerHeight(height: number | null): void {
+  if (useComposerHeight.getState().height === height) return
   useComposerHeight.setState({ height })
 }
 

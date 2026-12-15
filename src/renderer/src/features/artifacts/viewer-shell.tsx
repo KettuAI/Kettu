@@ -380,7 +380,6 @@ export function ArtifactShell({
       moved = true
       latest = next
       applyLiveLeftWidth(next)
-      handle.setAttribute('aria-valuenow', String(next))
     }
 
     const onUp = (upEvent: Event) => {

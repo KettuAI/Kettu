@@ -35,12 +35,19 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import {
+  beginBoardWidthDrag,
+  clearBoardWidthPreview,
   dragBoardWidth,
+  endBoardWidthDrag,
+  isBoardWidthDragging,
   maxBoardWidthForStage,
   MIN_BOARD_WIDTH,
+  onBoardWidthDragEnd,
+  previewBoardWidth,
   resetBoardWidth,
   setBoardWidth,
   stepBoardWidth,
+  type BoardStageTarget,
 } from '@renderer/stores/board-width'
 import {
   clearBoardFocusRequest,
@@ -1240,6 +1247,8 @@ function FloatingBoardWidthGrip() {
     startWidth: number
     stageWidth: number
     overlay: boolean
+    stages: BoardStageTarget[]
+    last: number | null
   } | null>(null)
   const [dragging, setDragging] = useState(false)
   const [bounds, setBounds] = useState<{ now: number; min: number; max: number } | null>(null)
@@ -1272,15 +1281,30 @@ function FloatingBoardWidthGrip() {
       )
     }
     update()
-    if (typeof ResizeObserver === 'undefined') return
+    let deferredByDrag = false
+    const unsubscribeDragEnd = onBoardWidthDragEnd(() => {
+      if (!deferredByDrag) return
+      deferredByDrag = false
+      update()
+    })
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        unsubscribeDragEnd()
+      }
+    }
     const resizeDefer = createShellResizeDeferrer(stage, update)
     const observer = new ResizeObserver(() => {
+      if (isBoardWidthDragging()) {
+        deferredByDrag = true
+        return
+      }
       if (resizeDefer.defer()) return
       update()
     })
     observer.observe(rail)
     observer.observe(stage)
     return () => {
+      unsubscribeDragEnd()
       resizeDefer.dispose()
       observer.disconnect()
     }
@@ -1293,7 +1317,18 @@ function FloatingBoardWidthGrip() {
     else delete stage.dataset.boardResizing
   }
 
-  useEffect(() => () => setStageResizing(false), [])
+  useEffect(
+    () => () => {
+      const current = dragRef.current
+      if (current) {
+        dragRef.current = null
+        clearBoardWidthPreview(current.stages)
+        endBoardWidthDrag()
+      }
+      setStageResizing(false)
+    },
+    [],
+  )
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -1302,12 +1337,23 @@ function FloatingBoardWidthGrip() {
     event.preventDefault()
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
+    const stages: BoardStageTarget[] = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.ks-session-stage[data-floating-board="true"], .ks-session-stage[data-board-glide="true"]',
+      ),
+    ).map((element) => ({
+      element,
+      overlay: element.dataset.boardOverlay === 'true',
+    }))
     dragRef.current = {
       x: event.clientX,
       startWidth: metrics.now,
       stageWidth: metrics.stageWidth,
       overlay: metrics.overlay,
+      stages,
+      last: null,
     }
+    beginBoardWidthDrag()
     setDragging(true)
     setStageResizing(true)
   }
@@ -1315,18 +1361,26 @@ function FloatingBoardWidthGrip() {
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const current = dragRef.current
     if (!current) return
-    setBoardWidth(
-      dragBoardWidth(
-        current.startWidth,
-        current.stageWidth,
-        current.overlay,
-        event.clientX - current.x,
-      ),
+    const next = dragBoardWidth(
+      current.startWidth,
+      current.stageWidth,
+      current.overlay,
+      event.clientX - current.x,
     )
+    if (next === current.last) return
+    current.last = next
+    previewBoardWidth(current.stages, next)
   }
 
   const endDrag = () => {
+    const current = dragRef.current
+    if (!current) return
     dragRef.current = null
+    if (current.last !== null) {
+      setBoardWidth(current.last)
+    }
+    clearBoardWidthPreview(current.stages)
+    endBoardWidthDrag()
     setDragging(false)
     setStageResizing(false)
   }
@@ -1367,6 +1421,7 @@ function FloatingBoardWidthGrip() {
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
       onDoubleClick={resetBoardWidth}
       onKeyDown={onKeyDown}
     />
