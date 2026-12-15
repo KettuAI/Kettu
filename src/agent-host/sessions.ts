@@ -1503,7 +1503,7 @@ interface TurnCacheCheck {
 interface TurnCancelTrace {
   requestedAt: number
   dispatchedAt: number | null
-  dispatchOutcome: 'sent' | 'raced' | 'failed' | 'no_connection' | null
+  dispatchOutcome: 'sent' | 'raced' | 'failed' | 'no_connection' | 'before_prompt' | null
   promptExitedAt: number | null
   promptOutcome: string | null
   fallbackTriggered: boolean
@@ -1543,6 +1543,8 @@ interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
+  promptDispatched?: boolean
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
@@ -1827,6 +1829,8 @@ interface Live {
   } | null
   /** A first message that waits for its worktree's preparation, which sends it. */
   heldFirst: Live['first']
+  /** Optional cancellation signal for non-interactive routine startup before its first prompt. */
+  startSignal?: AbortSignal
   /** Ref-counted hold keeping a session alive between opening/preparation and prompt submission. */
   promptSubmitHolds: number
   /** Who queued each waiting prompt, by item id; apart from the queue, which every client sees. */
@@ -17601,8 +17605,13 @@ export class SessionManager {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    if (params.signal?.aborted) throw routineStartCancelled()
     const projectPath = await projects.resolveDirectory(params.projectPath)
-    if (!scratch.contains(projectPath)) await projects.add(projectPath)
+    if (params.signal?.aborted) throw routineStartCancelled()
+    if (!scratch.contains(projectPath)) {
+      await projects.add(projectPath)
+      if (params.signal?.aborted) throw routineStartCancelled()
+    }
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     const shouldBotWorktree =
@@ -17615,6 +17624,14 @@ export class SessionManager {
         params.worktreeText ?? params.routine.routineId,
       )
       newWorktree = worktree !== undefined
+      if (params.signal?.aborted) {
+        if (newWorktree && worktree) {
+          this.deps.worktrees?.stop(worktree.path)
+          this.dropBranchName(worktree.path)
+          void this.discardWorktree(projectPath, worktree)
+        }
+        throw routineStartCancelled()
+      }
     }
     const now = this.now()
     const projectOwner = this.projectOwnerOf(projectPath)
@@ -17645,6 +17662,7 @@ export class SessionManager {
       ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
+    if (params.signal) live.startSignal = params.signal
     live.unread = false
     live.used = true
     live.routineReadRoots = params.readRoots ? [...params.readRoots] : []
@@ -17673,9 +17691,14 @@ export class SessionManager {
       }
       await this.startNew(live)
     } catch (error) {
+      const wasSaved = live.saved
       if (this.live.get(live.id) === live) {
         this.dropLive(live)
         this.forget(live.id)
+      }
+      if (wasSaved) {
+        this.saveIndex([])
+        this.removeThreads([live.id])
       }
       if (newWorktree && worktree) {
         this.deps.worktrees?.stop(worktree.path)
@@ -18502,6 +18525,7 @@ export class SessionManager {
 
   private async openNew(live: Live): Promise<void> {
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
+    const aborted = (): boolean => live.startSignal?.aborted === true
     let runtime: AgentRuntime
     try {
       await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
@@ -18510,13 +18534,16 @@ export class SessionManager {
         live.record.provider,
       )
       if (gone()) throw removedWhileStarting()
+      if (aborted()) throw routineStartCancelled()
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
+      if (aborted()) throw routineStartCancelled()
       throw this.failStart(live, error, { action: 'create' })
     }
     if (gone()) throw removedWhileStarting()
+    if (aborted()) throw routineStartCancelled()
     let setup
     let attach: SessionOptions | undefined
     const openNewOnce = async (currentRuntime: AgentRuntime) => {
@@ -18525,10 +18552,12 @@ export class SessionManager {
         nextAttach = { ...nextAttach, fullAccess: true }
       }
       try {
-        const nextSetup = await currentRuntime.connection.newSession(
-          await this.cwdOf(live),
-          nextAttach,
-        )
+        if (gone()) throw removedWhileStarting()
+        if (aborted()) throw routineStartCancelled()
+        const cwd = await this.cwdOf(live)
+        if (gone()) throw removedWhileStarting()
+        if (aborted()) throw routineStartCancelled()
+        const nextSetup = await currentRuntime.connection.newSession(cwd, nextAttach)
         return { setup: nextSetup, attach: nextAttach }
       } catch (error) {
         nextAttach.providerLaunch?.bridgeLease?.release()
@@ -18542,6 +18571,7 @@ export class SessionManager {
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
+      if (aborted()) throw routineStartCancelled()
       const failed = this.failStart(live, error, { action: 'create' })
       // The first message waits for the sign-in, which retries the start and then sends it.
       if (failed.code === 'auth_required' && live.first) this.signInNotice(live, failed)
@@ -18587,24 +18617,27 @@ export class SessionManager {
           .catch(() => {})
       }
       if (gone()) throw removedWhileStarting()
+      if (aborted()) throw routineStartCancelled()
       try {
         runtime = await this.deps.agents.ensureReady(live.record.agentId)
+        if (aborted()) throw routineStartCancelled()
         const retried = await openNewOnce(runtime)
         setup = retried.setup
         attach = retried.attach
       } catch (error) {
         if (gone()) throw removedWhileStarting()
+        if (aborted()) throw routineStartCancelled()
         const failed = this.failStart(live, error, { action: 'create' })
         if (failed.code === 'auth_required' && live.first) this.signInNotice(live, failed)
         throw failed
       }
     }
     if (live.startedMode) this.holdStartedMode(live, setup.config)
-    if (gone()) {
+    if (gone() || aborted()) {
       attach.providerLaunch?.bridgeLease?.release()
       // It never reached the index, so the agent's new session goes the way a hidden one does.
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
-      throw removedWhileStarting()
+      throw gone() ? removedWhileStarting() : routineStartCancelled()
     }
     if (this.stopped) {
       attach.providerLaunch?.bridgeLease?.release()
@@ -18632,6 +18665,10 @@ export class SessionManager {
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
       return
+    }
+    if (aborted()) {
+      await this.letGo(live).catch(() => {})
+      throw routineStartCancelled()
     }
     if (pinnedOnNew && live.record.provider) {
       live.startValues = this.withoutRememberedModels(
@@ -18677,6 +18714,10 @@ export class SessionManager {
     // target session with a narrower menu degrades safely without holding the first message.
     if (live.inheritedModeKeys && live.record.parentId !== null) {
       const exact = await this.inheritedParentModeOf(live.record.parentId, agentId, own)
+      if (aborted()) {
+        await this.letGo(live).catch(() => {})
+        throw routineStartCancelled()
+      }
       for (const id of live.inheritedModeKeys) {
         if (id in exact) live.startValues[id] = exact[id]!
         else delete live.startValues[id]
@@ -18722,13 +18763,17 @@ export class SessionManager {
         live.routineScope === null &&
         live.routineMode === null,
       skipRemember: live.skipRememberKeys,
-      stop: () => gone() || runtime.connection.isClosed,
+      stop: () => gone() || aborted() || runtime.connection.isClosed,
     })
     if (gone()) {
       // Closing or deleting it already closed or deleted the agent's session; closing it kept the
       // first message in its paused queue.
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
       return
+    }
+    if (aborted()) {
+      await this.letGo(live).catch(() => {})
+      throw routineStartCancelled()
     }
     if (runtime.connection.isClosed) {
       // The agent went while the values were set, which leaves the session stored and closed. Its
@@ -18746,10 +18791,18 @@ export class SessionManager {
     }
     // Scoped sessions (routines and Bot work sessions) start in their asking mode before anything is sent.
     if (live.routineMode !== null) await this.applyRoutineMode(live, runtime.connection)
+    if (aborted()) {
+      await this.letGo(live).catch(() => {})
+      throw routineStartCancelled()
+    }
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
       return
+    }
+    if (aborted()) {
+      await this.letGo(live).catch(() => {})
+      throw routineStartCancelled()
     }
     const finalConfig = live.thread.session.config
     // Clear the startup-only mode hold once a user session's, Bot main/work session's, or
@@ -18770,6 +18823,10 @@ export class SessionManager {
     const first = live.first
     live.first = null
     if (!first) return
+    if (aborted()) {
+      await this.letGo(live).catch(() => {})
+      throw routineStartCancelled()
+    }
     if (this.waitsForWorktreeSetup(live)) {
       live.heldFirst = first
       this.refreshRelease(live)
@@ -24405,6 +24462,7 @@ export class SessionManager {
   }
 
   private startFirst(live: Live, first: NonNullable<Live['first']>): void {
+    if (live.startSignal?.aborted) return
     this.markFirstTurn(live, first.user === true)
     this.startTurn(live, first.content, this.now(), first.entryId, first.portId)
   }
@@ -26659,6 +26717,7 @@ export class SessionManager {
       portId,
       ended: false,
       cancelRequested: false,
+      promptDispatched: byAgent,
       fallback: null,
       silentStall: null,
       requested: false,
@@ -28094,6 +28153,15 @@ export class SessionManager {
   }
 
   private async runTurn(live: Live, turn: Turn): Promise<void> {
+    const cancelledBeforePrompt = (): boolean => {
+      if (turn.ended || live.turn !== turn) return true
+      if (turn.cancelRequested || live.startSignal?.aborted) {
+        this.endTurn(live, turn, 'cancelled', null)
+        return true
+      }
+      return false
+    }
+    if (cancelledBeforePrompt()) return
     if (live.record.rewound) {
       // An edit waits to be sent: the agent's session is cut there before the message goes.
       try {
@@ -28102,7 +28170,7 @@ export class SessionManager {
         if (!turn.ended) this.failTurn(live, turn, error)
         return
       }
-      if (turn.ended) return
+      if (cancelledBeforePrompt()) return
     }
     let attempt = 0
     let prePromptEvicted = false
@@ -28125,6 +28193,7 @@ export class SessionManager {
       ? (fallbackTitle(turn.content) ?? '')
       : undefined
     for (;;) {
+      turn.promptDispatched = false
       let connection: AgentConnection
       try {
         if (
@@ -28135,7 +28204,7 @@ export class SessionManager {
         ) {
           // 防御性断开已绑定在已删工作树上的残留连接，确保走全新工作树与新底层会话续接。
           await this.letGo(live)
-          if (turn.ended) return
+          if (cancelledBeforePrompt()) return
         }
         if (
           live.releaseAfterIdle !== null &&
@@ -28149,7 +28218,7 @@ export class SessionManager {
           live.releaseAfterIdle = null
           this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${why}`)
           await this.detachStale(live)
-          if (turn.ended) return
+          if (cancelledBeforePrompt()) return
         }
         const hadConnectionBeforeConnect = live.connection !== null
         connection = await this.connect(
@@ -28157,7 +28226,7 @@ export class SessionManager {
           undefined,
           allowRecoverGoneWorktree ? { recoverGoneWorktree: true, worktreeHintText } : undefined,
         )
-        if (turn.ended || live.turn !== turn) return
+        if (cancelledBeforePrompt()) return
         // Evict a poisoned native Antigravity process before prompting so the turn starts clean.
         if (
           attempt === 0 &&
@@ -28176,10 +28245,7 @@ export class SessionManager {
           if (turn.ended || live.turn !== turn || live.closing || live.removing || this.stopped) {
             return
           }
-          if (turn.cancelRequested) {
-            this.endTurn(live, turn, 'cancelled', null)
-            return
-          }
+          if (cancelledBeforePrompt()) return
           if (!live.connection) {
             connection = await this.connect(
               live,
@@ -28188,7 +28254,7 @@ export class SessionManager {
                 ? { recoverGoneWorktree: true, worktreeHintText }
                 : undefined,
             )
-            if (turn.ended || live.turn !== turn) return
+            if (cancelledBeforePrompt()) return
           }
         }
       } catch (error) {
@@ -28198,10 +28264,10 @@ export class SessionManager {
         }
         return
       }
-      if (turn.ended) return
+      if (cancelledBeforePrompt()) return
       try {
         const resolved = await this.resolveAttachments(live, turn.content)
-        if (turn.ended) return
+        if (cancelledBeforePrompt()) return
         if (!promptPrepared) {
           promptPrepared = true
           // A message given back goes to a composer, which sends an image with its bytes.
@@ -28219,10 +28285,11 @@ export class SessionManager {
         const carried = carry
           ? await this.withCarried(live, connection, carry, resolved.wire, turn.entryId)
           : resolved.wire
+        if (cancelledBeforePrompt()) return
         // A slash command must open the prompt to be one, so what goes ahead waits for the next.
         const slash = opensWithSlash(resolved.wire)
         const ahead = slash ? null : await this.aheadText(live, connection)
-        if (turn.ended) return
+        if (cancelledBeforePrompt()) return
         const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
         const isUserMessage =
           opening?.kind === 'user' &&
@@ -28237,7 +28304,7 @@ export class SessionManager {
         const botMentionGuidance = mentionHandles
           ? await this.botMentionGuidanceFor(live, mentionHandles)
           : null
-        if (turn.ended) return
+        if (cancelledBeforePrompt()) return
         let wire = carried
         if (ahead) {
           live.record.memorySentTo = live.record.acpSessionId
@@ -28259,7 +28326,7 @@ export class SessionManager {
         } else {
           if (!slash && this.dirtyBotContextSessions.has(live.id)) {
             const botContext = await this.botMainContextFor(live.id, live.record)
-            if (turn.ended) return
+            if (cancelledBeforePrompt()) return
             this.dirtyBotContextSessions.delete(live.id)
             if (botContext) {
               wire = [{ type: 'text', text: `${botContext}\n\n` }, ...wire]
@@ -28273,12 +28340,14 @@ export class SessionManager {
           pluginAttachmentsLoaded = true
           cachedPluginAttachments = await this.pluginAttachments(live, turn, resolved.wire)
         }
-        if (turn.ended) return
+        if (cancelledBeforePrompt()) return
         if (cachedPluginAttachments.length > 0) wire = [...wire, ...cachedPluginAttachments]
         // Someone else's message the owner replied to in a chat channel goes as data after theirs.
         if (opening?.kind === 'user' && opening.channel?.quoted) {
           wire = [...wire, { type: 'text', text: quotedDataBlock(opening.channel.quoted) }]
         }
+        if (cancelledBeforePrompt()) return
+        turn.promptDispatched = true
         const entryId = turn.entryId
         const sent = (ref: string): void => {
           if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
@@ -32108,7 +32177,10 @@ export class SessionManager {
       return
     }
     const turn = live.turn
-    if (!turn || turn.ended || turn.cancelRequested) return
+    if (!turn || turn.ended || turn.cancelRequested) {
+      if (live.startSignal?.aborted && live.heldFirst) live.heldFirst = null
+      return
+    }
     turn.cancelRequested = true
     const cancelTrace: TurnCancelTrace = {
       requestedAt: performance.now(),
@@ -32123,10 +32195,10 @@ export class SessionManager {
     this.disarmSilentStall(turn)
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.syncRunningSnapshot()
-    if (!live.connection) {
-      // Still attaching: abort any in-flight attach so a stalled or failing startup process stops
-      // immediately and subsequent sends start a clean attach.
-      cancelTrace.dispatchOutcome = 'no_connection'
+    if (!live.connection || turn.promptDispatched === false) {
+      // Still attaching or preparing the prompt: abort any in-flight attach and end the turn
+      // immediately so an idle adapter never receives a late prompt after Stop.
+      cancelTrace.dispatchOutcome = !live.connection ? 'no_connection' : 'before_prompt'
       const abort = live.attachAbort
       live.attachAbort = null
       live.attaching = null
@@ -39986,10 +40058,10 @@ export class SessionManager {
       if (!live) continue
       const first = live.heldFirst
       live.heldFirst = null
-      if (first && canSend(live.thread.session.status)) {
+      if (first && !live.startSignal?.aborted && canSend(live.thread.session.status)) {
         this.startFirst(live, first)
       } else {
-        if (first) this.holdPendingFirst(live, first)
+        if (first && !live.startSignal?.aborted) this.holdPendingFirst(live, first)
         this.drainQueue(live)
         this.refreshRelease(live)
       }
@@ -42031,6 +42103,13 @@ function removedWhileStarting(): HostError {
   return new HostError('not_found', t('session.removedWhileStarting'), {
     reason: REMOVED_WHILE_STARTING,
   })
+}
+
+/** A routine run was cancelled, timed out, or discarded before its first prompt was sent. */
+function routineStartCancelled(): Error {
+  const error = new Error('Routine run cancelled before prompt dispatch')
+  error.name = 'AbortError'
+  return error
 }
 
 /** Whether a prompt starts with `/` so nothing may be prepended ahead of it. */

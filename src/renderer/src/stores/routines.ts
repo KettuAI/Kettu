@@ -19,6 +19,7 @@ import {
   type TimeLimitMinutes,
 } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
+import { withScheduleTimeZone } from '@shared/schedule'
 import { errorMessage, host, hostAt, learnRoutineHost, routineHost } from '@renderer/lib/host'
 import type { OptionValues } from './agent-options'
 import { otherHosts, useHostsStore } from './hosts'
@@ -50,6 +51,8 @@ export interface RoutinesRead {
 interface OtherRoutines extends RoutinesRead {
   /** The host's routines in the list, in its own order. */
   ids: string[]
+  /** The remote host's reported IANA time zone, if known. */
+  timeZone: string | null
 }
 
 /** 新建例程页未提交的表单草稿（切去其他会话再返回例程时恢复，非持久化）。 */
@@ -87,6 +90,8 @@ interface RoutinesStore {
   /** Set when `routines.json` could not be read; the list is empty and a notice says so. */
   problem: RoutinesProblem | null
   error: string | null
+  /** This host's reported IANA time zone, if known. */
+  timeZone: string | null
   /** Each other host's read, by its id. */
   others: Record<string, OtherRoutines>
   runs: Record<string, RunsState>
@@ -112,7 +117,14 @@ interface RoutinesStore {
   markAllSeen(routineIds: readonly string[]): Promise<void>
 }
 
-const UNREAD: OtherRoutines = { loaded: false, read: false, problem: null, error: null, ids: [] }
+const UNREAD: OtherRoutines = {
+  loaded: false,
+  read: false,
+  problem: null,
+  error: null,
+  ids: [],
+  timeZone: null,
+}
 
 type State = Pick<RoutinesStore, 'byId' | 'order' | 'others' | 'runs'>
 
@@ -150,6 +162,7 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   loaded: false,
   problem: null,
   error: null,
+  timeZone: null,
   others: {},
   runs: {},
   ending: null,
@@ -161,8 +174,23 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
       const list: RoutineList = await hostAt(hostId, 'routines.list', undefined)
       set((state) => {
         const { ids, ...lists } = withHostList(state, hostId, list.routines)
-        if (hostId === null) return { ...lists, loaded: true, problem: list.problem, error: null }
-        const read = { loaded: true, read: true, problem: list.problem, error: null, ids }
+        if (hostId === null) {
+          return {
+            ...lists,
+            loaded: true,
+            problem: list.problem,
+            error: null,
+            timeZone: list.timeZone ?? null,
+          }
+        }
+        const read: OtherRoutines = {
+          loaded: true,
+          read: true,
+          problem: list.problem,
+          error: null,
+          ids,
+          timeZone: list.timeZone ?? null,
+        }
         return { ...lists, others: { ...state.others, [hostId]: read } }
       })
     } catch (error) {
@@ -317,7 +345,14 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   },
 
   async create(draft, hostId = null) {
-    const routine = await hostAt(hostId, 'routines.create', draft)
+    const normalized: RoutineDraft = {
+      ...draft,
+      trigger: {
+        kind: 'schedule',
+        schedule: withScheduleTimeZone(draft.trigger.schedule),
+      },
+    }
+    const routine = await hostAt(hostId, 'routines.create', normalized)
     get().receive(routine, hostId)
     return routine
   },
@@ -333,8 +368,20 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
       })
     const was = get().byId[routineId]?.enabled
     if (enabled !== undefined) flip(enabled)
+    const normalizedChanges: RoutineChanges = changes.trigger
+      ? {
+          ...changes,
+          trigger: {
+            kind: 'schedule',
+            schedule: withScheduleTimeZone(
+              changes.trigger.schedule,
+              hostTimeZoneOf(get(), routineHost(routineId)),
+            ),
+          },
+        }
+      : changes
     try {
-      const routine = await host('routines.update', { routineId, changes })
+      const routine = await host('routines.update', { routineId, changes: normalizedChanges })
       get().receive(routine, routineHost(routineId))
       return routine
     } catch (error) {
@@ -398,6 +445,15 @@ export function loadRoutinePage(routineId: string): void {
 }
 
 const NOT_READ: RoutinesRead = { loaded: false, read: false, problem: null, error: null }
+
+/** The last reported IANA time zone of `hostId`, or undefined if unknown. */
+export function hostTimeZoneOf(
+  state: Pick<RoutinesStore, 'timeZone' | 'others'>,
+  hostId: string | null,
+): string | undefined {
+  const zone = hostId === null ? state.timeZone : state.others[hostId]?.timeZone
+  return zone ?? undefined
+}
 
 /** The last read of the host's routines, null being this computer. */
 export function routinesRead(

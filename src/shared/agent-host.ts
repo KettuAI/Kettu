@@ -1826,6 +1826,8 @@ export interface AgentDiagnostics {
 export interface RoutineList {
   routines: RoutineView[]
   problem: RoutinesProblem | null
+  /** The host's IANA time zone, used when previewing legacy schedules that store none. */
+  timeZone?: string
 }
 
 export interface DiagnosticsBundle {
