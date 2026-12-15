@@ -2124,11 +2124,14 @@ async function start(): Promise<void> {
     newRelayKey: () => newRelayKey(userDataPath, identityCipher),
     relayUrl,
     pushUrl,
-    relay: () => ({
-      ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeys),
-      relayGroups: account.relayGroups(),
-      regions: settings.get().remote.relayRegions,
-    }),
+    relay: () => {
+      const relayGroups = account.knownRelayGroups()
+      return {
+        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeys),
+        ...(relayGroups !== null ? { relayGroups } : {}),
+        regions: settings.get().remote.relayRegions,
+      }
+    },
     relayPreference: () => settings.get().remote.relayPreference,
     useOwnRelay: (input) => {
       const resolveTargetId = (): string => {
