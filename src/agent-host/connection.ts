@@ -694,6 +694,13 @@ export interface SessionOptions {
   /** Preferred available model to use when a stored session's recorded model was deleted. */
   fallbackModel?: string
   /**
+   * Suppresses a harness's own native computer-use feature/plugins (such as Codex's
+   * `features.computer_use` and bundled `unified-computer-use@openai-bundled` / `mcp__cua_repl`):
+   * set whenever Kettu's Computer use setting is off or Kettu supplies its own policy-guarded
+   * `computer_*` MCP tools.
+   */
+  disableNativeComputerUse?: boolean
+  /**
    * When true, allow loading/opening a session whose recorded model was deleted in a detached
    * readable state if the harness cannot reattach live on a fallback model.
    */

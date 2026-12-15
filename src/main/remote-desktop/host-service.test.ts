@@ -2036,6 +2036,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
 
   function createAgentHarness(opts?: {
     enabled?: boolean
+    computerUseEnabled?: boolean
     allowRemote?: boolean
     autoLockOnDisconnect?: boolean
     permissions?: { screenRecording: boolean; accessibility: boolean }
@@ -2051,6 +2052,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       enabled: opts?.enabled ?? true,
       autoLockOnDisconnect: opts?.autoLockOnDisconnect ?? true,
     }
+    let computerUseEnabled = opts?.computerUseEnabled ?? true
     let allowRemote = opts?.allowRemote ?? true
     let computerHold: ComputerHold | null = opts?.computerHold ?? null
     const indicators: (RemoteDesktopIndicatorState | null)[] = []
@@ -2059,6 +2061,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       supported: true,
       platform: 'darwin',
       getSettings: () => settings,
+      getComputerUseEnabled: () => computerUseEnabled,
       getAllowRemoteAgentAutomation: () => allowRemote,
       getHostName: () => 'Studio Mac',
       getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
@@ -2100,6 +2103,9 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       lockScreen,
       setAllowRemote: (v: boolean) => {
         allowRemote = v
+      },
+      setComputerUseEnabled: (v: boolean) => {
+        computerUseEnabled = v
       },
       setComputerHold: (h: ComputerHold | null) => {
         computerHold = h
@@ -2616,5 +2622,55 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('refuses local and remote Agent screen vision calls and terminates active local agent sessions when computerUse.enabled is false (#6145)', async () => {
+    const h = createAgentHarness({ computerUseEnabled: false, allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, 1)
+      return handle
+    }
+
+    const refusedLocal = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(refusedLocal.isError).toBe(true)
+    expect(refusedLocal.structuredContent?.code).toBe('unavailable')
+
+    const refusedRemote = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(refusedRemote.isError).toBe(true)
+    expect(refusedRemote.structuredContent?.code).toBe('unavailable')
+    expect(h.bridge.viewerHandles.size).toBe(0)
+
+    // Enable, establish a local agent session, then flip computerUse.enabled off -> session terminates.
+    h.setComputerUseEnabled(true)
+    const ok = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(ok.isError).toBeUndefined()
+    expect(h.service.getIndicatorState()).not.toBeNull()
+
+    h.setComputerUseEnabled(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    expect(h.service.getIndicatorState()).toBeNull()
+    await h.service.dispose()
   })
 })

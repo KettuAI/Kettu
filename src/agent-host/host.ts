@@ -2398,6 +2398,7 @@ export class AgentHost {
     })
     this.computerRouter = new ComputerToolsRouter({
       local: this.computer,
+      enabled: () => this.settings.computerUse.enabled,
       resolveHost: (hostRef) => this.dispatcher.resolveHost(hostRef),
       bridge: (call) => this.hostBridgeCall(call),
       localHostName: () => this.localHostName(),
@@ -2992,6 +2993,7 @@ export class AgentHost {
       platform,
       appVersion: options.appVersion,
       agents: this.agents,
+      computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
       protocolBridge: this.protocolBridge,
       projects: this.projects,
@@ -5211,6 +5213,10 @@ export class AgentHost {
     this.usage.setFromComputer(next.usage.fromComputer)
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.computer?.settingsChanged()
+      if (previous.computerUse.enabled !== next.computerUse.enabled) {
+        void this.artifactService.notifyBuiltinConfigChanged()
+        void this.ownSkillsChanged()
+      }
     }
     const prevFolders = configFolders(this.catalog, previous)
     const nextFolders = configFolders(this.catalog, next)

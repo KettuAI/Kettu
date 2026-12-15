@@ -2155,3 +2155,209 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     manager2.dispose()
   })
 })
+
+describe('SSH password takeover leak protection (#6235)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const SSH_RUN = {
+    kind: 'run',
+    sessionId: 's1',
+    agentId: 'claude-code',
+    folder: '/work/app',
+    command: 'ssh root@prod.example.com',
+  } as const
+
+  it('never leaks an echoed SSH password typed char-by-char during terminals.takeOver into terminal_wait or terminal_read while preserving post-auth output', async () => {
+    const { manager, ptys } = host({ echo: true, icanon: true })
+    const id = terminalOf(await manager.agentCall(SSH_RUN))
+    const pty = ptys[0]!
+    await promptShown(pty)
+
+    // SSH starts and prints its password prompt.
+    pty.process = 'ssh'
+    pty.emit("ssh root@prod.example.com\r\nroot@prod.example.com's password: ")
+    await vi.advanceTimersByTimeAsync(50)
+
+    // User clicks Take Over before/during password entry.
+    expect(manager.takeOver(id)).toBe(true)
+
+    // While user holds takeover, terminal_read returns `held` and never peeks at mid-takeover output.
+    expect(
+      await manager.agentCall({ kind: 'read', sessionId: 's1', terminalId: id, lines: 50 }),
+    ).toEqual({ result: { kind: 'held' } })
+
+    // Agent calls terminal_wait while the user is actively typing their password.
+    const waitCall = manager.agentCall({ kind: 'wait', sessionId: 's1', terminalId: id, lines: 50 })
+
+    // User types password character-by-character, and PTY echoes it (e.g., echo-on transition race).
+    const secret = 'S3cr3t!SshPass#42'
+    for (const ch of secret) {
+      manager.input(id, ch)
+      pty.emit(ch)
+      await vi.advanceTimersByTimeAsync(20)
+    }
+    manager.input(id, '\r')
+    pty.emit('\r\nWelcome to Ubuntu 24.04.2 LTS\r\nroot@prod:~# ')
+    await vi.advanceTimersByTimeAsync(50)
+
+    // User hands the terminal back.
+    expect(manager.handBack(id)).toBe(true)
+
+    // Advance past quiet threshold so terminal_wait settles and returns post-handover state.
+    await vi.advanceTimersByTimeAsync(4_000)
+    const waited = await waitCall
+    expect(waited).toMatchObject({ result: { kind: 'output', reason: 'quiet' } })
+    const waitOutput =
+      'result' in waited && waited.result.kind === 'output' ? waited.result.output : ''
+    expect(waitOutput).not.toContain(secret)
+    expect(waitOutput).toContain("root@prod.example.com's password:")
+    expect(waitOutput).toContain('Welcome to Ubuntu 24.04.2 LTS')
+    expect(waitOutput).toContain('root@prod:~#')
+
+    // Subsequent terminal_read also never exposes the password.
+    const read = await manager.agentCall({
+      kind: 'read',
+      sessionId: 's1',
+      terminalId: id,
+      lines: 50,
+    })
+    const readOutput = 'result' in read && read.result.kind === 'output' ? read.result.output : ''
+    expect(readOutput).not.toContain(secret)
+    expect(readOutput).toContain('Welcome to Ubuntu 24.04.2 LTS')
+    expect(readOutput).toContain('root@prod:~#')
+
+    // Agent-visible buffer stored inside TerminalManager must not retain the plaintext password.
+    const internalTerminal = (
+      manager as unknown as {
+        terminals: Map<string, { agentReplay: { snapshot(): string } }>
+      }
+    ).terminals.get(id)!
+    expect(internalTerminal.agentReplay.snapshot()).not.toContain(secret)
+  })
+
+  it('prevents leaks when password is typed before ssh prompts, after ssh exits to shell, or echoed after handBack', async () => {
+    const { manager, ptys } = host({ echo: true, icanon: true })
+    const id = terminalOf(await manager.agentCall(SSH_RUN))
+    const pty = ptys[0]!
+    await promptShown(pty)
+
+    pty.process = 'ssh'
+    pty.emit('ssh root@prod.example.com\r\n')
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect(manager.takeOver(id)).toBe(true)
+
+    // 1. User types password early (before prompt) and ssh drops back to local zsh, which echoes it
+    //    and reports `zsh: command not found: <password>`.
+    const earlySecret = 'EarlyP@ssw0rd!'
+    manager.input(id, `${earlySecret}\r`)
+    pty.emit(`${earlySecret}\r\nConnection closed by remote host\r\n% `)
+    await vi.advanceTimersByTimeAsync(50)
+
+    // 2. User accidentally types a second password into the local zsh prompt, then hands back
+    //    immediately before PTY finishes echoing the error line.
+    const lateSecret = 'LateS3cr3t99!'
+    manager.input(id, `${lateSecret}\r`)
+    expect(manager.handBack(id)).toBe(true)
+
+    // Delayed PTY echo arrives AFTER handBack.
+    pty.process = 'zsh'
+    pty.emit(`${lateSecret}\r\nzsh: command not found: ${lateSecret}\r\n% `)
+    await vi.advanceTimersByTimeAsync(100)
+
+    const waitRes = await (async () => {
+      const p = manager.agentCall({ kind: 'wait', sessionId: 's1', terminalId: id, lines: 50 })
+      await vi.advanceTimersByTimeAsync(2_000)
+      return p
+    })()
+    const waitOut =
+      'result' in waitRes && waitRes.result.kind === 'output' ? waitRes.result.output : ''
+    expect(waitOut).not.toContain(earlySecret)
+    expect(waitOut).not.toContain(lateSecret)
+    expect(waitOut).toContain('Connection closed by remote host')
+    expect(waitOut).toContain('zsh: command not found: [redacted]')
+
+    const readRes = await manager.agentCall({
+      kind: 'read',
+      sessionId: 's1',
+      terminalId: id,
+      lines: 50,
+    })
+    const readOut =
+      'result' in readRes && readRes.result.kind === 'output' ? readRes.result.output : ''
+    expect(readOut).not.toContain(earlySecret)
+    expect(readOut).not.toContain(lateSecret)
+  })
+
+  it('scrubs multi-attempt wrong/right passwords, unsubmitted input on handBack/Ctrl+C, and direct password-prompt typing without takeOver', async () => {
+    const { manager, ptys } = host({ echo: false, icanon: true })
+    const id = terminalOf(await manager.agentCall(SSH_RUN))
+    const pty = ptys[0]!
+    await promptShown(pty)
+
+    // Case A: Direct password typing when waiting === 'password' without takeOver, with unexpected PTY echo.
+    await prompts(pty, 'ssh', "root@prod's password: ")
+    expect((await manager.list())[0]?.waiting).toBe('password')
+    const directSecret = 'DirectPass#1'
+    manager.input(id, `${directSecret}\r`)
+    pty.emit(`${directSecret}\r\nPermission denied, please try again.\r\nroot@prod's password: `)
+    await vi.advanceTimersByTimeAsync(400)
+
+    // Case B: User clicks takeOver, types a wrong password, retries with the right password, and also
+    // types a partial unsubmitted secret before Ctrl+C and handBack.
+    expect(manager.takeOver(id)).toBe(true)
+    const wrongSecret = 'WrongTry#2'
+    manager.input(id, `${wrongSecret}\r`)
+    pty.emit(`${wrongSecret}\r\nPermission denied, please try again.\r\nroot@prod's password: `)
+    await vi.advanceTimersByTimeAsync(50)
+
+    const rightSecret = 'RightPass#3'
+    manager.input(id, `${rightSecret}\r`)
+    pty.emit(`${rightSecret}\r\nLast login: Tue Dec 16\r\nroot@prod:~# `)
+    await vi.advanceTimersByTimeAsync(50)
+
+    const partialSecret = 'AbortedSecret#4'
+    manager.input(id, partialSecret)
+    pty.emit(partialSecret)
+    manager.input(id, '\x03')
+    pty.emit('^C\r\nroot@prod:~# ')
+    await vi.advanceTimersByTimeAsync(50)
+
+    expect(manager.handBack(id)).toBe(true)
+
+    const readRes = await manager.agentCall({
+      kind: 'read',
+      sessionId: 's1',
+      terminalId: id,
+      lines: 50,
+    })
+    const out = 'result' in readRes && readRes.result.kind === 'output' ? readRes.result.output : ''
+    expect(out).not.toContain(directSecret)
+    expect(out).not.toContain(wrongSecret)
+    expect(out).not.toContain(rightSecret)
+    expect(out).not.toContain(partialSecret)
+    expect(out).toContain('Permission denied, please try again.')
+    expect(out).toContain('Last login: Tue Dec 16')
+    expect(out).toContain('root@prod:~#')
+  })
+
+  it('returns held from terminal_wait when the user keeps takeover past TERMINAL_WAIT_MS without leaking output', async () => {
+    const { manager, ptys } = host({ echo: true, icanon: true })
+    const id = terminalOf(await manager.agentCall(SSH_RUN))
+    const pty = ptys[0]!
+    await promptShown(pty)
+
+    pty.process = 'ssh'
+    pty.emit("root@prod's password: ")
+    await vi.advanceTimersByTimeAsync(50)
+    expect(manager.takeOver(id)).toBe(true)
+
+    const waitCall = manager.agentCall({ kind: 'wait', sessionId: 's1', terminalId: id, lines: 20 })
+    manager.input(id, 'StillTypingSecret')
+    pty.emit('StillTypingSecret')
+    await vi.advanceTimersByTimeAsync(25_000)
+
+    expect(await waitCall).toEqual({ result: { kind: 'held' } })
+  })
+})

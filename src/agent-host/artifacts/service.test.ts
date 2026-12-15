@@ -3052,3 +3052,131 @@ describe('browser and terminal lifecycle guidance (#5907)', () => {
     expect(byName.get('terminal_stop')).toContain('close temporary agent terminals')
   })
 })
+
+describe('strict computerUse.enabled gating (#6145)', () => {
+  it('hides all 12 computer_* tools, guide flags/topics, find_tools, call_kettu_tool, autoAllow, and direct calls when disabled', async () => {
+    let computerEnabled = false
+    const computerCall = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }))
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {},
+      computer: {
+        call: computerCall,
+        enabled: () => computerEnabled,
+      },
+      libraryServer: (id: string) =>
+        id === 'srv-ext'
+          ? {
+              id: 'srv-ext',
+              name: 'ext',
+              on: true,
+              spec: { type: 'http', url: 'http://127.0.0.1:1/ext' },
+            }
+          : null,
+      router: {
+        tools: async () => [],
+        call: async () => ({ content: [{ type: 'text' as const, text: 'ext' }] }),
+        forget: () => {},
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    // 1. Disabled: tools/list omits all 12 computer_* tools, guideFlags.computer is false,
+    //    and prompts/instructions do not advertise computer use.
+    const listedOff = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(listedOff.tools.some((tool) => tool.name.startsWith('computer_'))).toBe(false)
+    expect(service.guideFlags.computer).toBe(false)
+    expect(service.guidePrompt(true)).not.toContain('kettu-computer-use')
+    expect(service.guidePrompt(false)).not.toContain('desktop apps')
+    const initOff = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
+    expect(initOff.instructions).not.toContain('computer_*')
+
+    const [serverOff] = service.servers('s-off', '/repo')
+    expect(serverOff?.type).toBe('http')
+    if (serverOff?.type === 'http') {
+      expect(serverOff.autoAllow?.some((name) => name.startsWith('computer_'))).toBe(false)
+      expect(serverOff.autoModeAllow?.some((name) => name.startsWith('computer_'))).toBe(false)
+    }
+
+    // 2. read_kettu_guide rejects topic "computer" when disabled.
+    const guideOff = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'computer' },
+    })
+    expect(guideOff.isError).toBe(true)
+
+    // 3. Gateway find_tools and call_kettu_tool hide and refuse all computer_* tools.
+    const access = service.routerAccess('s-gw', '/repo', null)
+    access?.gate(['srv-ext'])
+    const [gwServer] = service.servers('s-gw', '/repo', 'core')
+    const gwHeaders = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: gwServer?.type === 'http' ? gwServer.headers[0]!.value : '',
+    }
+    const gwCall = async (name: string, args: Record<string, unknown>) => {
+      const res = await fetch(service.url!, {
+        method: 'POST',
+        headers: gwHeaders,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+      })
+      return ((await res.json()) as { result: CallToolResult }).result
+    }
+    const foundOff = await gwCall(FIND_TOOL, { query: 'computer' })
+    const foundOffText = foundOff.content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n')
+    expect(foundOffText).not.toContain('computer_list_apps')
+    expect(foundOffText).not.toContain('computer_click')
+
+    const gatewayDescribeOff = await gwCall(GATEWAY_TOOL, { tool: 'computer_list_apps' })
+    expect(gatewayDescribeOff.isError).toBe(true)
+    const gatewayRunOff = await gwCall(GATEWAY_TOOL, {
+      tool: 'computer_list_apps',
+      arguments: {},
+    })
+    expect(gatewayRunOff.isError).toBe(true)
+
+    // 4. Direct MCP tools/call to any computer_* tool returns an explicit unavailable error
+    //    without invoking the computer service.
+    const directOff = await rpc<CallToolResult>(service, 'tools/call', {
+      name: 'computer_list_apps',
+      arguments: {},
+    })
+    expect(directOff.isError).toBe(true)
+    expect(directOff.structuredContent).toMatchObject({ code: 'unavailable' })
+    expect(computerCall).not.toHaveBeenCalled()
+
+    // 5. Re-enabling dynamically restores all 12 tools, guideFlags, gateway lookup, and execution.
+    computerEnabled = true
+    const listedOn = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const computerNames = listedOn.tools
+      .map((tool) => tool.name)
+      .filter((name) => name.startsWith('computer_'))
+    expect(computerNames).toHaveLength(12)
+    expect(service.guideFlags.computer).toBe(true)
+    expect(service.guidePrompt(true)).toContain('kettu-computer-use')
+
+    const guideOn = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'computer' },
+    })
+    expect(guideOn.isError).toBeUndefined()
+
+    const directOn = await rpc<CallToolResult>(service, 'tools/call', {
+      name: 'computer_list_apps',
+      arguments: {},
+    })
+    expect(directOn.isError).toBeUndefined()
+    expect(computerCall).toHaveBeenCalledTimes(1)
+  })
+})

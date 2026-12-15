@@ -157,6 +157,7 @@ function manager(
     onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
     portDevice?: SessionManagerDeps['portDevice']
     hasLocalPort?: SessionManagerDeps['hasLocalPort']
+    computerUseEnabled?: SessionManagerDeps['computerUseEnabled']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
@@ -196,6 +197,7 @@ function manager(
     portOpen: () => false,
     ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
     ...(extra.hasLocalPort ? { hasLocalPort: extra.hasLocalPort } : {}),
+    ...(extra.computerUseEnabled ? { computerUseEnabled: extra.computerUseEnabled } : {}),
     threads: (extra.threads ?? null) as ThreadStore | null,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: extra.diagnostics ?? new Diagnostics(),
@@ -8730,7 +8732,7 @@ describe('SessionManager.usages', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 20))
       await run1.sessions.shutdown()
-      await store.flush()
+      await run1.file.flush()
 
       const childSummary = run1.sessions
         .list()
@@ -34752,6 +34754,98 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
       { type: 'text', text: 'Raw image requeue' },
       { type: 'image', mimeType: 'image/png', data: pngBase64 },
     ])
+
+    await sessions.shutdown()
+  })
+
+  it('wires disableNativeComputerUse into SessionOptions when computerUse.enabled is false or Kettu MCP manages computer use (#6145)', async () => {
+    let computerUseEnabled = false
+    let attachKettuMcp = false
+    const seen: SessionOptions[] = []
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async (_cwd: string, options?: SessionOptions) => {
+        seen.push(options ?? {})
+        return { sessionId: `codex-${seen.length}`, config: [] }
+      }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      init: {
+        name: 'Codex',
+        version: '0.177.4',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: true,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: true,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        computerUseEnabled: () => computerUseEnabled,
+        mcp: {
+          servers: () =>
+            attachKettuMcp
+              ? [{ type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] }]
+              : [],
+          library: () => [],
+          detached: () => {},
+          turnEnded: () => {},
+          guide: () => '',
+        },
+        agents: {
+          name: () => 'Codex',
+          isDisabled: () => false,
+          signedIn: () => {},
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. computerUse.enabled = false (even without Kettu MCP) -> disableNativeComputerUse: true.
+    await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    expect(seen[0]?.disableNativeComputerUse).toBe(true)
+
+    // 2. computerUse.enabled = true with Kettu MCP attached -> disableNativeComputerUse: true
+    //    so Codex routes computer use through Kettu's denylist-enforced computer_* MCP tools.
+    computerUseEnabled = true
+    attachKettuMcp = true
+    await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    expect(seen[1]?.disableNativeComputerUse).toBe(true)
+
+    // 3. computerUse.enabled = true without Kettu MCP attached -> native flag not forced off.
+    attachKettuMcp = false
+    await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    expect(seen[2]?.disableNativeComputerUse).toBeUndefined()
 
     await sessions.shutdown()
   })
