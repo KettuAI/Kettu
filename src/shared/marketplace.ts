@@ -336,6 +336,42 @@ export function catalogSkillId(id: string): { repository: string; name: string }
   return skillRepositoryId(repository) && SKILL_NAME.test(name) ? { repository, name } : null
 }
 
+/**
+ * Resolves the GitHub URL used to update an installed GitHub skill.
+ * Origins that already carry a ref or subfolder are kept as-is; legacy root-only origins
+ * reconstruct their subfolder from `github:<owner>/<repo>/<folder>` ids against `HEAD`.
+ */
+export function githubSkillUpdateUrl(skill: Pick<MarketSkill, 'id' | 'origin'>): string {
+  const origin = skill.origin.trim()
+  const parsed = URL.parse(origin)
+  if (!parsed || parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') return origin
+  const parts = parsed.pathname.split('/').filter((part) => part !== '')
+  if (parts.length !== 2 || !skill.id.startsWith('github:')) return origin
+  let owner: string
+  let rawRepo: string
+  try {
+    owner = decodeURIComponent(parts[0]!)
+    rawRepo = decodeURIComponent(parts[1]!)
+  } catch {
+    return origin
+  }
+  const repo = rawRepo.replace(/\.git$/, '')
+  const [idOwner, idRepo, ...folder] = skill.id.slice('github:'.length).split('/')
+  if (
+    !owner ||
+    !repo ||
+    !idOwner ||
+    !idRepo ||
+    idOwner.toLowerCase() !== owner.toLowerCase() ||
+    idRepo.toLowerCase() !== repo.toLowerCase() ||
+    folder.length === 0 ||
+    folder.some((part) => part === '' || part === '.' || part === '..' || part.includes('\\'))
+  ) {
+    return origin
+  }
+  return `https://github.com/${encodeURIComponent(idOwner)}/${encodeURIComponent(idRepo)}/tree/HEAD/${folder.map(encodeURIComponent).join('/')}`
+}
+
 /** Where a skill to add comes from. */
 export type SkillSource =
   | { kind: 'catalog'; id: string }

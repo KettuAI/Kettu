@@ -132,3 +132,89 @@ export function imagePathOf(target: string): string | null {
   while (path.startsWith('./')) path = path.slice(2)
   return path === '' || path.split('/').some((segment) => segment === '..') ? null : path
 }
+
+function encodeImagePath(target: string): string {
+  return target
+    .split('/')
+    .map((segment) => segment.replace(/[\s()<>#?%"]/g, (ch) => encodeURIComponent(ch)))
+    .join('/')
+}
+
+function rewriteImageTarget(raw: string, targets: ReadonlyMap<string, string>): string | null {
+  const wrapped = raw.startsWith('<') && raw.endsWith('>')
+  const inner = wrapped ? raw.slice(1, -1) : raw
+  const artifactPath = imagePathOf(inner)
+  if (artifactPath === null) return null
+  const mapped = targets.get(artifactPath)
+  if (!mapped || mapped === artifactPath) return null
+  const suffixAt = inner.search(/[?#]/)
+  const suffix = suffixAt >= 0 ? inner.slice(suffixAt) : ''
+  const next = `${mapped}${suffix}`
+  return wrapped && !/[<>\r\n]/.test(next) ? `<${next}>` : `${encodeImagePath(mapped)}${suffix}`
+}
+
+/**
+ * Rewrites image targets in `text` whose resolved artifact path appears in `targets`, covering
+ * inline images and link reference definitions used by images without touching code blocks.
+ */
+export function rewriteMarkdownImages(text: string, targets: ReadonlyMap<string, string>): string {
+  if (targets.size === 0) return text
+  const tree = markdown.parse(text)
+  const references = new Map<string, { from: number; to: number; raw: string }>()
+  const usedLabels = new Set<string>()
+  const edits: { from: number; to: number; value: string }[] = []
+
+  tree.iterate({
+    enter(node) {
+      if (node.name === 'LinkReference') {
+        const label = node.node.getChild('LinkLabel')
+        const url = node.node.getChild('URL')
+        if (label && url) {
+          const key = normalLabel(text.slice(label.from, label.to))
+          if (!references.has(key)) {
+            references.set(key, { from: url.from, to: url.to, raw: text.slice(url.from, url.to) })
+          }
+        }
+        return false
+      }
+      if (node.name !== 'Image') return
+      const url = node.node.getChild('URL')
+      if (url) {
+        const next = rewriteImageTarget(text.slice(url.from, url.to), targets)
+        if (next !== null) edits.push({ from: url.from, to: url.to, value: next })
+      } else {
+        const label = node.node.getChild('LinkLabel')
+        if (label) {
+          const rawLabel = text.slice(label.from, label.to)
+          if (rawLabel === '[]') {
+            const alt = text.slice(node.from + 1, label.from)
+            if (alt.startsWith('[') && alt.endsWith(']')) usedLabels.add(normalLabel(alt))
+          } else {
+            usedLabels.add(normalLabel(rawLabel))
+          }
+        } else {
+          const shortcut = text.slice(node.from + 1, node.to)
+          if (shortcut.startsWith('[') && shortcut.endsWith(']')) {
+            usedLabels.add(normalLabel(shortcut))
+          }
+        }
+      }
+      return false
+    },
+  })
+
+  for (const key of usedLabels) {
+    const ref = references.get(key)
+    if (!ref) continue
+    const next = rewriteImageTarget(ref.raw, targets)
+    if (next !== null) edits.push({ from: ref.from, to: ref.to, value: next })
+  }
+
+  if (edits.length === 0) return text
+  edits.sort((a, b) => b.from - a.from)
+  let out = text
+  for (const edit of edits) {
+    out = out.slice(0, edit.from) + edit.value + out.slice(edit.to)
+  }
+  return out
+}

@@ -35,6 +35,35 @@ export class SshHostKeyMismatchError extends Error {
   }
 }
 
+export class SshExecAbortedError extends Error {
+  readonly remoteStarted: boolean
+  readonly stdout: string
+  readonly stderr: string
+  readonly truncated: boolean
+  readonly durationMs: number
+
+  constructor(options: {
+    remoteStarted: boolean
+    alias?: string
+    stdout?: string
+    stderr?: string
+    truncated?: boolean
+    durationMs?: number
+    message?: string
+  }) {
+    const defaultMessage = options.remoteStarted
+      ? `SSH execution waiting was aborted after the command had already started${options.alias ? ` on ${options.alias}` : ''}. The remote command may still be running; check remote process and lock state before retrying.`
+      : 'SSH execution was cancelled before starting on the remote host.'
+    super(options.message ?? defaultMessage)
+    this.name = 'SshExecAbortedError'
+    this.remoteStarted = options.remoteStarted
+    this.stdout = options.stdout ?? ''
+    this.stderr = options.stderr ?? ''
+    this.truncated = options.truncated ?? false
+    this.durationMs = options.durationMs ?? 0
+  }
+}
+
 export interface SshExecOutput {
   exitCode: number | null
   signal?: string
@@ -43,6 +72,12 @@ export interface SshExecOutput {
   truncated: boolean
   timedOut: boolean
   durationMs: number
+  /** True once the remote command channel or SSH client process was started. */
+  remoteStarted?: boolean
+  /** True when the SSH channel or connection closed after launch without a confirmed remote exit. */
+  disconnectedAfterLaunch?: boolean
+  /** Optional transport error detail when disconnected after launch. */
+  transportError?: string
 }
 
 export interface SshReadFileOutput {
@@ -90,6 +125,8 @@ export interface SshExecRequest extends SshTransportContext {
   cwd?: string
   timeoutSec?: number
   signal?: AbortSignal
+  /** Keeps the underlying SSH connection and exec stream alive across normal turn ends. */
+  surviveTurnEnd?: boolean
 }
 
 export interface SshReadFileRequest extends SshTransportContext {

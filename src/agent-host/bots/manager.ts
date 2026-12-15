@@ -290,6 +290,7 @@ import {
   type BotStoredChannelReply,
   type BotTemporarySshGrant,
 } from './storage'
+import { resolveBotAgentSwitchSelection } from './agent-switch'
 import { OPEN_BOT_CHAT_BRIEF_CHARS } from './tools'
 import {
   checkWebhookAuth,
@@ -754,6 +755,8 @@ export interface BotManagerDeps {
   refreshAgentLimits?(agentId: AgentId): Promise<void>
   /** True when the agent's official/native source is disabled so plan quota checks do not block it. */
   isOfficialDisabled?(agentId: AgentId): boolean
+  /** True when `agentId` currently binds the given third-party model provider id. */
+  hasProviderBinding?(agentId: AgentId, providerId: string): boolean
   sessions: BotSessionBridge
   channelPlugins?: BotChannelPluginTransport
   /** Each Bot channel connection's credentials in the home computer's key store. */
@@ -4018,6 +4021,15 @@ export class BotManager {
     return { bots, requests, channels: this.channels.listChannels() }
   }
 
+  /** Returns IDs of loaded Bots whose project work sessions default to shown in project lists. */
+  shownProjectBotIds(): Set<string> {
+    const ids = new Set<string>()
+    for (const bot of this.bots.values()) {
+      if (bot.showWorkInProjects === true) ids.add(bot.id)
+    }
+    return ids
+  }
+
   /** Returns a single BotView by ID. */
   async get(botId: string): Promise<BotView> {
     await this.load()
@@ -4237,6 +4249,20 @@ export class BotManager {
     return { grants: this.grantsOfInput(changes, current.grants) }
   }
 
+  /** Resolves effective model and effort when switching a Bot to another agent or account. */
+  resolveAgentSwitch(
+    current: Pick<Bot, 'agentId' | 'model' | 'effort'>,
+    changes: Pick<BotChanges, 'agentId' | 'model' | 'effort'>,
+  ): { model: string | null; effort: string | null } {
+    return resolveBotAgentSwitchSelection({
+      current,
+      changes,
+      targetOptions:
+        changes.agentId !== undefined ? (this.deps.agentOptions?.(changes.agentId) ?? null) : null,
+      hasProviderBinding: this.deps.hasProviderBinding,
+    })
+  }
+
   /** Updates Bot settings or ROLE.md instructions. */
   async update(botId: string, changes: BotChanges): Promise<BotView> {
     await this.load()
@@ -4254,11 +4280,13 @@ export class BotManager {
     // The agent, model, effort and level are what new chats start on; open chats keep their own.
     if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
       next.agentId = changes.agentId
-      if (changes.model === undefined) next.model = null
-      if (changes.effort === undefined) next.effort = null
+      const resolved = this.resolveAgentSwitch(current, changes)
+      next.model = resolved.model
+      next.effort = resolved.effort
+    } else {
+      if (changes.model !== undefined) next.model = changes.model
+      if (changes.effort !== undefined) next.effort = changes.effort
     }
-    if (changes.model !== undefined) next.model = changes.model
-    if (changes.effort !== undefined) next.effort = changes.effort
     if (changes.chatLevel === null) delete next.chatLevel
     else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
     if (nextGrants !== null) next.grants = nextGrants

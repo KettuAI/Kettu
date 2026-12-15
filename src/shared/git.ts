@@ -375,6 +375,7 @@ export interface StashEntry {
 export const MAX_STASH_MESSAGE_LENGTH = 500
 export const MAX_STASH_ENTRIES = 200
 export const STASH_REF_RE = /^stash@\{(?:0|[1-9]\d{0,5})\}$/
+export const STASH_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
 
 /**
  * Validates a canonical git stash reference (`stash@{0}`, `stash@{1}`, ...),
@@ -382,6 +383,11 @@ export const STASH_REF_RE = /^stash@\{(?:0|[1-9]\d{0,5})\}$/
  */
 export function isValidStashRef(ref: string): boolean {
   return STASH_REF_RE.test(ref)
+}
+
+/** Validates a full git commit OID (SHA-1 or SHA-256) identifying a stash entry. */
+export function isValidStashOid(oid: string): boolean {
+  return STASH_OID_RE.test(oid)
 }
 
 /** A local tag pointing to an unpushed commit that does not yet exist on the target remote. */

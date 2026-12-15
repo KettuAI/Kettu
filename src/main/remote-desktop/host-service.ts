@@ -34,6 +34,8 @@ import {
   isRemoteDesktopPermissionKind,
   isRemoteDesktopQuality,
   isRemoteDesktopLocalMethod,
+  parseRemoteDesktopViewerControl,
+  pluginSupportsRemoteDesktopInputReleaseAll,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES,
@@ -54,6 +56,7 @@ import {
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopHostStatus,
   type RemoteDesktopIndicatorState,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopMode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
@@ -178,6 +181,8 @@ interface ViewerRecord {
   lastDeliveredWasConfig: boolean
   /** Deferred `session.start` control frame flushed right after `remoteDesktop.open` responds. */
   pendingStart: RemoteDesktopHostToPluginControl | null
+  /** Key codes currently pressed down by this viewer (fallback release for plugins <= 1.1.0). */
+  readonly pressedKeys: Set<string>
   closing: boolean
 }
 
@@ -1058,6 +1063,7 @@ export class RemoteDesktopHostService {
       if (agentSession) {
         this.agentControls.takeOver(agentSession.key)
       }
+      await this.releaseLegacyTrackedKeys(controller)
       await controller.pluginStreams
         .sendControl({ type: 'session.setMode', mode: 'view' })
         .catch(() => {})
@@ -1091,6 +1097,7 @@ export class RemoteDesktopHostService {
 
     for (const viewer of active) {
       viewer.closing = true
+      await this.releaseLegacyTrackedKeys(viewer)
       this.emitToViewer(viewer, {
         type: 'remoteDesktop.closed',
         viewerId: viewer.viewerId,
@@ -1248,6 +1255,9 @@ export class RemoteDesktopHostService {
         }
         const viewer = this.requireOwnedViewer(caller, viewerId)
         viewer.paused = record.paused
+        if (record.paused && viewer.mode === 'control') {
+          await this.releaseLegacyTrackedKeys(viewer)
+        }
         await viewer.pluginStreams.sendControl({
           type: 'video.pause',
           paused: record.paused,
@@ -1334,8 +1344,20 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control') {
           return { ok: true }
         }
+        this.trackViewerInput(viewer, sanitized)
         await this.pauseAgentComputerUseIfNeeded()
         await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
+        return { ok: true }
+      }
+
+      case 'remoteDesktop.releaseAll': {
+        const viewerId = requireViewerId(asRecord(params))
+        const viewer = this.requireOwnedViewer(caller, viewerId)
+        // Hard security invariant: read-only viewers cannot release the active controller's inputs.
+        if (viewer.mode !== 'control') {
+          return { ok: true }
+        }
+        await this.releaseViewerInputs(viewer)
         return { ok: true }
       }
 
@@ -1600,47 +1622,40 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
     msg: Record<string, unknown>,
   ): Promise<void> {
-    const type = msg.type
-    if (typeof type !== 'string') return
+    const parsed = parseRemoteDesktopViewerControl(msg)
+    if (!parsed) return
 
-    switch (type) {
+    switch (parsed.type) {
       case 'input': {
         if (viewer.mode !== 'control') return
-        const sanitized = sanitizeRemoteDesktopInputEvent(msg.event)
-        if (!sanitized) return
+        this.trackViewerInput(viewer, parsed.event)
         await this.pauseAgentComputerUseIfNeeded()
-        await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized }).catch(() => {})
+        await viewer.pluginStreams
+          .sendControl({ type: 'input', event: parsed.event })
+          .catch(() => {})
+        break
+      }
+      case 'input.releaseAll': {
+        if (viewer.mode !== 'control') return
+        await this.releaseViewerInputs(viewer)
         break
       }
       case 'video.ack': {
-        if (typeof msg.seq === 'number' && Number.isInteger(msg.seq) && msg.seq >= 0) {
-          const recvAtUs =
-            typeof msg.recvAtUs === 'number' && Number.isFinite(msg.recvAtUs) && msg.recvAtUs >= 0
-              ? msg.recvAtUs
-              : undefined
-          const bytes =
-            typeof msg.bytes === 'number' && Number.isInteger(msg.bytes) && msg.bytes >= 0
-              ? msg.bytes
-              : undefined
-          const decodeMs =
-            typeof msg.decodeMs === 'number' && Number.isFinite(msg.decodeMs) && msg.decodeMs >= 0
-              ? msg.decodeMs
-              : undefined
-          this.handleAck(viewer, msg.seq, {
-            ...(recvAtUs !== undefined ? { recvAtUs } : {}),
-            ...(bytes !== undefined ? { bytes } : {}),
-            ...(decodeMs !== undefined ? { decodeMs } : {}),
-          })
-        }
+        this.handleAck(viewer, parsed.seq, {
+          ...(parsed.recvAtUs !== undefined ? { recvAtUs: parsed.recvAtUs } : {}),
+          ...(parsed.bytes !== undefined ? { bytes: parsed.bytes } : {}),
+          ...(parsed.decodeMs !== undefined ? { decodeMs: parsed.decodeMs } : {}),
+        })
         break
       }
       case 'video.pause': {
-        if (typeof msg.paused === 'boolean') {
-          viewer.paused = msg.paused
-          await viewer.pluginStreams
-            .sendControl({ type: 'video.pause', paused: msg.paused })
-            .catch(() => {})
+        viewer.paused = parsed.paused
+        if (parsed.paused && viewer.mode === 'control') {
+          await this.releaseLegacyTrackedKeys(viewer)
         }
+        await viewer.pluginStreams
+          .sendControl({ type: 'video.pause', paused: parsed.paused })
+          .catch(() => {})
         break
       }
       case 'video.requestKeyframe': {
@@ -1655,36 +1670,24 @@ export class RemoteDesktopHostService {
         break
       }
       case 'session.setQuality': {
-        if (isRemoteDesktopQuality(msg.quality)) {
-          viewer.quality = msg.quality
-          await viewer.pluginStreams
-            .sendControl({ type: 'session.setQuality', quality: msg.quality })
-            .catch(() => {})
-        }
+        viewer.quality = parsed.quality
+        await viewer.pluginStreams
+          .sendControl({ type: 'session.setQuality', quality: parsed.quality })
+          .catch(() => {})
         break
       }
       case 'session.selectDisplay': {
-        if (
-          typeof msg.displayIndex === 'number' &&
-          Number.isInteger(msg.displayIndex) &&
-          msg.displayIndex >= 0
-        ) {
-          await this.handleSelectDisplay(viewer, msg.displayIndex).catch(() => {})
-        }
+        await this.handleSelectDisplay(viewer, parsed.displayIndex).catch(() => {})
         break
       }
       case 'session.setMode': {
-        if (isRemoteDesktopMode(msg.mode)) {
-          await this.handleSetMode(viewer, msg.mode).catch(() => {})
-        }
+        await this.handleSetMode(viewer, parsed.mode).catch(() => {})
         break
       }
       case 'session.setLocalCursor': {
-        if (typeof msg.localCursor === 'boolean') {
-          await viewer.pluginStreams
-            .sendControl({ type: 'session.setLocalCursor', localCursor: msg.localCursor })
-            .catch(() => {})
-        }
+        await viewer.pluginStreams
+          .sendControl({ type: 'session.setLocalCursor', localCursor: parsed.localCursor })
+          .catch(() => {})
         break
       }
       case 'session.takeOver': {
@@ -1692,19 +1695,12 @@ export class RemoteDesktopHostService {
         break
       }
       case 'session.ping': {
-        if (
-          typeof msg.id === 'number' &&
-          Number.isInteger(msg.id) &&
-          typeof msg.sentAtMs === 'number' &&
-          Number.isFinite(msg.sentAtMs)
-        ) {
-          this.sendDataLaneControl(viewer, {
-            type: 'session.pong',
-            id: msg.id,
-            sentAtMs: msg.sentAtMs,
-            hostTimeMs: Date.now(),
-          })
-        }
+        this.sendDataLaneControl(viewer, {
+          type: 'session.pong',
+          id: parsed.id,
+          sentAtMs: parsed.sentAtMs,
+          hostTimeMs: Date.now(),
+        })
         break
       }
     }
@@ -1852,6 +1848,7 @@ export class RemoteDesktopHostService {
       needsConfigReplay: true,
       lastDeliveredWasConfig: false,
       pendingStart: null,
+      pressedKeys: new Set(),
       closing: false,
     }
 
@@ -1864,6 +1861,7 @@ export class RemoteDesktopHostService {
       if (demotedAgent) {
         this.agentControls.takeOver(demotedAgent.key)
       }
+      await this.releaseLegacyTrackedKeys(demotedPrevious)
       await demotedPrevious.pluginStreams
         .sendControl({ type: 'session.setMode', mode: 'view' })
         .catch(() => {})
@@ -1933,6 +1931,7 @@ export class RemoteDesktopHostService {
         if (previousAgent) {
           this.agentControls.takeOver(previousAgent.key)
         }
+        await this.releaseLegacyTrackedKeys(previous)
         await previous.pluginStreams
           .sendControl({ type: 'session.setMode', mode: 'view' })
           .catch(() => {})
@@ -1975,6 +1974,7 @@ export class RemoteDesktopHostService {
       }
       if (viewer.mode !== 'view') {
         viewer.mode = 'view'
+        await this.releaseLegacyTrackedKeys(viewer)
         await viewer.pluginStreams
           .sendControl({ type: 'session.setMode', mode: 'view' })
           .catch(() => {})
@@ -2399,6 +2399,7 @@ export class RemoteDesktopHostService {
 
     viewer.dataLaneVideo?.close()
     viewer.dataLaneControl?.close()
+    await this.releaseLegacyTrackedKeys(viewer)
     await viewer.pluginStreams.close().catch(() => {})
 
     if (this.viewers.size === 0) {
@@ -2625,6 +2626,7 @@ export class RemoteDesktopHostService {
       needsConfigReplay: false,
       lastDeliveredWasConfig: false,
       pendingStart: null,
+      pressedKeys: new Set(),
       closing: false,
     }
 
@@ -2838,6 +2840,50 @@ export class RemoteDesktopHostService {
       }
     }
     return null
+  }
+
+  private trackViewerInput(viewer: ViewerRecord, event: RemoteDesktopInputEvent): void {
+    if (event.kind !== 'key') return
+    if (event.action === 'down') {
+      viewer.pressedKeys.add(event.code)
+    } else if (event.action === 'up') {
+      viewer.pressedKeys.delete(event.code)
+    }
+  }
+
+  private async releaseViewerInputs(viewer: ViewerRecord): Promise<void> {
+    const tracked = [...viewer.pressedKeys].reverse()
+    viewer.pressedKeys.clear()
+    if (pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)) {
+      await viewer.pluginStreams.sendControl({ type: 'input.releaseAll' }).catch(() => {})
+      return
+    }
+    for (const code of tracked) {
+      await viewer.pluginStreams
+        .sendControl({
+          type: 'input',
+          event: { kind: 'key', code, action: 'up', modifiers: [] },
+        })
+        .catch(() => {})
+    }
+  }
+
+  private async releaseLegacyTrackedKeys(viewer: ViewerRecord): Promise<void> {
+    if (viewer.pressedKeys.size === 0) return
+    const tracked = [...viewer.pressedKeys].reverse()
+    viewer.pressedKeys.clear()
+    // Newer plugins (> 1.1.0) release tracked inputs automatically on mode change, pause, and close.
+    if (pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)) {
+      return
+    }
+    for (const code of tracked) {
+      await viewer.pluginStreams
+        .sendControl({
+          type: 'input',
+          event: { kind: 'key', code, action: 'up', modifiers: [] },
+        })
+        .catch(() => {})
+    }
   }
 
   private sendDataLaneControl(

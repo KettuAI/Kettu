@@ -1575,6 +1575,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   relayToken?.update()
   const clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
+    account?.onResume(jumpMs)
     relayToken?.resume()
     running.resume()
   })

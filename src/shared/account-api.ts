@@ -749,13 +749,19 @@ export async function retryRefresh<T>(
       if (!isTransientRefreshError(error) || retry >= delays.length) throw error
       if (signal?.aborted) throw error
       const delay = delays[retry]!
-      if (now() - startedAt + delay >= windowMs) throw error
+      const elapsedBeforeSleep = now() - startedAt
+      if (elapsedBeforeSleep < 0 || elapsedBeforeSleep + delay >= windowMs) throw error
       try {
         await sleep(delay, signal)
       } catch {
         throw error
       }
       if (signal?.aborted) throw error
+      // Re-check elapsed wall-clock time after waking from sleep: if the machine suspended during
+      // backoff, the server grace window may have lapsed and retrying the old token would trigger
+      // reuse protection.
+      const elapsedAfterSleep = now() - startedAt
+      if (elapsedAfterSleep < 0 || elapsedAfterSleep >= windowMs) throw error
     }
   }
 }

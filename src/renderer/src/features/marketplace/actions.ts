@@ -12,6 +12,7 @@ import {
 } from '@shared/kettu-builtin'
 import {
   MCP_RUN_DEFAULTS,
+  githubSkillUpdateUrl,
   serverName,
   type CatalogServer,
   type ExternalSkillConflictStrategy,
@@ -476,7 +477,7 @@ export async function updateManagedSkill(scope: HostScope, kept: MarketSkill): P
     kept.source === 'catalog'
       ? { kind: 'catalog', id: kept.id }
       : kept.source === 'github'
-        ? { kind: 'github', url: kept.origin }
+        ? { kind: 'github', url: githubSkillUpdateUrl(kept) }
         : null
   if (!source) return
   const busy = busyKey('skill', kept.id)

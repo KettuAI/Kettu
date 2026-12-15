@@ -2083,4 +2083,132 @@ describe('a dropped event stream', () => {
     expect(collected.coldStartMs).toBeNull()
     await setup.connection.removeHidden(opened.sessionId, () => {})
   })
+
+  it('drains buffered SSE assistant text deltas on abrupt server exit before rejecting the turn', async () => {
+    let resolveExit = (): void => {}
+    let deliverTail = (): void => {}
+    let endStream = (): void => {}
+    const server = new FakeServer()
+    const baseApi = server.api
+    const drainingApi = {
+      request: baseApi.request.bind(baseApi),
+      async events(onEvent: (event: ServerEvent) => void, signal: AbortSignal): Promise<void> {
+        onEvent({ type: 'server.connected', data: {} })
+        deliverTail = () => {
+          onEvent({
+            type: 'session.text.delta',
+            data: {
+              sessionID: SES,
+              assistantMessageID: 'msg_abrupt_1',
+              ordinal: 0,
+              delta: 'Buffered final reply before exit',
+            },
+          })
+          onEvent({
+            type: 'session.text.ended',
+            data: {
+              sessionID: SES,
+              assistantMessageID: 'msg_abrupt_1',
+              ordinal: 0,
+              text: 'Buffered final reply before exit',
+            },
+          })
+        }
+        await new Promise<void>((resolve) => {
+          endStream = resolve
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+      },
+    }
+    const connection = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async () => ({
+        api: drainingApi,
+        version: '2.3.2',
+        exited: new Promise<void>((resolve) => {
+          resolveExit = resolve
+        }),
+        stop: () => {},
+      }),
+      { exitDrainMs: 200 },
+    )
+    open.push(connection)
+    await connection.initialize('0.0.0')
+
+    server.on('POST', /^\/api\/session$/, () => ({
+      data: { id: SES, location: { directory: CWD }, title: '' },
+    }))
+    server.on('POST', /\/prompt$/, () => ({ data: { id: 'usr_1' } }))
+    const { sessionId } = await connection.newSession(CWD)
+    const thread = new TestThread(sessionId)
+    connection.register(sessionId, thread)
+
+    const turnPromise = connection.prompt(sessionId, text('Explain WAL')).catch((e: unknown) => e)
+    await settle()
+
+    // Process exits first; the loopback SSE socket finishes delivering buffered text chunks 10ms later.
+    resolveExit()
+    setTimeout(() => {
+      deliverTail()
+      endStream()
+    }, 10)
+
+    const err = await turnPromise
+    await connection.closed
+    expect(err).toBeInstanceOf(AgentRequestError)
+    const agents = thread.entries.filter((e) => e.kind === 'agent')
+    expect(agents).toHaveLength(1)
+    expect(agents[0]).toMatchObject({
+      kind: 'agent',
+      id: 'm:msg_abrupt_1',
+      markdown: 'Buffered final reply before exit',
+      streaming: false,
+    })
+  })
+
+  it('reads persisted latest turn assistant replies with deterministic part keys for crash recovery', async () => {
+    const setup = await connect()
+    const s = await session(setup)
+    const stored: MessageInfo[] = [
+      { id: 'u_1', type: 'user', text: 'First question' },
+      {
+        id: 'a_1',
+        type: 'assistant',
+        content: [{ type: 'text', text: 'First answer' }],
+        time: { created: 1000, completed: 1100 },
+      },
+      { id: 'u_2', type: 'user', text: 'Second question' },
+      {
+        id: 'a_2',
+        type: 'assistant',
+        content: [
+          { type: 'reasoning', text: 'Thinking...' },
+          { type: 'text', text: 'Part zero' },
+          { type: 'text', text: '   ' },
+          { type: 'text', text: 'Part two' },
+        ],
+        time: { created: 2000, completed: 2500 },
+      },
+    ]
+    // OpenCode returns newest-first when queried with ?limit=N.
+    setup.server.on('GET', /\/message\?limit=/, () => ({ data: [...stored].reverse() }))
+
+    const replies = await setup.connection.readLatestTurnReplies(s.id)
+    expect(replies).toEqual([
+      {
+        messageKey: 'a_2',
+        markdown: 'Part zero',
+        at: 2500,
+        promptText: 'Second question',
+      },
+      {
+        messageKey: 'a_2.2',
+        markdown: 'Part two',
+        at: 2500,
+        promptText: 'Second question',
+      },
+    ])
+  })
 })

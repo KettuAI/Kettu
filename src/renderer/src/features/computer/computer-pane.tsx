@@ -6,6 +6,7 @@ import {
   useState,
   type ClipboardEvent,
   type CompositionEvent,
+  type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -27,7 +28,6 @@ import { computerControl, type ComputerAct } from '@shared/computer-use'
 import type { ActiveControl } from '@shared/control'
 import {
   normalizeRemoteDesktopCoords,
-  planRemoteDesktopKeyEvent,
   type RemoteDesktopMode,
   type RemoteDesktopModifier,
   type RemoteDesktopMouseButton,
@@ -55,10 +55,13 @@ import { agentName } from '@renderer/stores/agents'
 import {
   attachRemoteDesktopViewer,
   detachRemoteDesktopViewer,
+  reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
+  releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
+  sendRemoteDesktopKeyEvent,
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
   useRemoteDesktopSessionsStore,
@@ -426,6 +429,15 @@ function RemoteScreenWatch({
     return () => document.removeEventListener('visibilitychange', onVisibilityChange)
   }, [hostId])
 
+  // Release any held remote keys/modifiers if the local window loses focus.
+  useEffect(() => {
+    const onWindowBlur = () => {
+      if (interactiveRef.current) releaseRemoteDesktopInputs(hostId)
+    }
+    window.addEventListener('blur', onWindowBlur)
+    return () => window.removeEventListener('blur', onWindowBlur)
+  }, [hostId])
+
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
   useEffect(() => {
@@ -525,6 +537,7 @@ function RemoteScreenWatch({
       imeRef.current?.focus({ preventScroll: true })
       event.preventDefault()
       flushPendingMove()
+      reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizeRemoteDesktopCoords(
         canvas.getBoundingClientRect(),
         event.clientX,
@@ -548,6 +561,7 @@ function RemoteScreenWatch({
       if (!canvas || !interactiveRef.current) return
       event.preventDefault()
       flushPendingMove()
+      reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizeRemoteDesktopCoords(
         canvas.getBoundingClientRect(),
         event.clientX,
@@ -571,6 +585,7 @@ function RemoteScreenWatch({
       if (!canvas || !interactiveRef.current) return
       event.preventDefault()
       flushPendingMove()
+      reconcileRemoteDesktopModifiers(hostId, event)
       const coords = normalizeRemoteDesktopCoords(
         canvas.getBoundingClientRect(),
         event.clientX,
@@ -635,7 +650,8 @@ function RemoteScreenWatch({
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (!interactiveRef.current) return
-      const plan = planRemoteDesktopKeyEvent(
+      const intercept = sendRemoteDesktopKeyEvent(
+        hostId,
         'down',
         {
           code: event.code,
@@ -646,14 +662,11 @@ function RemoteScreenWatch({
           isComposing: event.nativeEvent.isComposing,
           keyCode: event.keyCode,
         },
-        { mode: 'control', captureShortcuts: false },
+        { captureShortcuts: false },
       )
-      if (plan.intercept) {
+      if (intercept) {
         event.preventDefault()
         event.stopPropagation()
-      }
-      if (plan.event) {
-        sendRemoteDesktopInput(hostId, plan.event)
       }
     },
     [hostId],
@@ -662,7 +675,8 @@ function RemoteScreenWatch({
   const handleKeyUp = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (!interactiveRef.current) return
-      const plan = planRemoteDesktopKeyEvent(
+      sendRemoteDesktopKeyEvent(
+        hostId,
         'up',
         {
           code: event.code,
@@ -673,10 +687,19 @@ function RemoteScreenWatch({
           isComposing: event.nativeEvent.isComposing,
           keyCode: event.keyCode,
         },
-        { mode: 'control' },
+        { captureShortcuts: false },
       )
-      if (plan.event) {
-        sendRemoteDesktopInput(hostId, plan.event)
+    },
+    [hostId],
+  )
+
+  const handleStageBlur = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (
+        interactiveRef.current &&
+        !event.currentTarget.contains(event.relatedTarget as Node | null)
+      ) {
+        releaseRemoteDesktopInputs(hostId)
       }
     },
     [hostId],
@@ -717,7 +740,13 @@ function RemoteScreenWatch({
       : null
 
   return (
-    <div ref={stageRef} className="kp-cframe" onKeyDown={handleKeyDown} onKeyUp={handleKeyUp}>
+    <div
+      ref={stageRef}
+      className="kp-cframe"
+      onKeyDown={handleKeyDown}
+      onKeyUp={handleKeyUp}
+      onBlur={handleStageBlur}
+    >
       <textarea
         ref={imeRef}
         className="kp-cwin-ime"

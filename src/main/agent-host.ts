@@ -102,7 +102,13 @@ import { t } from './i18n'
 import { createLogger } from './log'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import { updaterUserAgent } from './update-sources'
-import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
+import {
+  queryUtilityHostBusy,
+  UtilityHost,
+  type BusyQueryResult,
+  type UtilityHostEvent,
+  type UtilityHostState,
+} from './utility-host'
 
 const log = createLogger('agent-host')
 
@@ -498,7 +504,7 @@ function isBackgroundWork(value: unknown): value is BackgroundWork {
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
   private agentProcesses: ProcessId[] = []
-  private readonly busyRequests = new Map<number, (sessions: BusySession[]) => void>()
+  private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusySession>) => void>()
   private nextBusyId = 1
   private readonly updateResumeRequests = new Map<
     number,
@@ -759,25 +765,25 @@ export class AgentHost {
     this.host.post({ type: 'host:log-level', level, verbose })
   }
 
-  /** The sessions that are working, or none if the host does not answer within `timeoutMs`. */
-  busy(timeoutMs: number): Promise<BusySession[]> {
-    if (this.host.state !== 'ready') return Promise.resolve([])
-    const requestId = this.nextBusyId++
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.busyRequests.delete(requestId)
-        log.warn(`No busy answer within ${timeoutMs} ms`)
-        resolve([])
-      }, timeoutMs)
-      this.busyRequests.set(requestId, (sessions) => {
-        clearTimeout(timer)
-        resolve(sessions)
-      })
-      if (!this.host.post({ type: 'host:busy-request', requestId })) {
-        this.busyRequests.get(requestId)?.([])
-        this.busyRequests.delete(requestId)
-      }
+  /**
+   * Queries working sessions from the host, preserving whether the host explicitly confirmed the
+   * result (`ok: true`) or timed out / was unavailable (`ok: false`).
+   */
+  queryBusy(timeoutMs: number): Promise<BusyQueryResult<BusySession>> {
+    return queryUtilityHostBusy({
+      state: this.host.state,
+      timeoutMs,
+      nextRequestId: () => this.nextBusyId++,
+      pending: this.busyRequests,
+      post: (requestId) => this.host.post({ type: 'host:busy-request', requestId }),
+      onTimeout: (ms) => log.warn(`No busy answer within ${ms} ms`),
     })
+  }
+
+  /** The sessions that are working, or none if the host does not answer within `timeoutMs`. */
+  async busy(timeoutMs: number): Promise<BusySession[]> {
+    const result = await this.queryBusy(timeoutMs)
+    return result.ok ? result.items : []
   }
 
   /**
@@ -1729,7 +1735,10 @@ export class AgentHost {
         const resolve = this.busyRequests.get(message.requestId)
         if (!resolve) break
         this.busyRequests.delete(message.requestId)
-        resolve(Array.isArray(message.sessions) ? message.sessions.filter(isBusySession) : [])
+        resolve({
+          ok: true,
+          items: Array.isArray(message.sessions) ? message.sessions.filter(isBusySession) : [],
+        })
         break
       }
       case 'host:update-resume': {
@@ -1958,7 +1967,9 @@ export class AgentHost {
     this.hostBridgeEventsNeeded = false
     // The plugins it woke are gone with it; its next process asks again.
     this.deps.pluginHost?.(false)
-    for (const resolve of this.busyRequests.values()) resolve([])
+    for (const resolve of this.busyRequests.values()) {
+      resolve({ ok: false, reason: 'unavailable' })
+    }
     this.busyRequests.clear()
     for (const resolve of this.updateResumeRequests.values()) resolve([])
     this.updateResumeRequests.clear()

@@ -85,6 +85,12 @@ export interface ProjectUpdate {
   groupId?: string | null
 }
 
+/** Most recent real activity timestamp (ms) per normalized project key and for scratch sessions. */
+export interface ProjectActivitySnapshot {
+  byProject: ReadonlyMap<string, number>
+  noProject: number
+}
+
 /** How long a list waits for the projects' first scans before it goes without them. */
 const SCAN_WAIT_MS = 500
 
@@ -119,6 +125,36 @@ export class Projects {
     string,
     { scanId: string; controller: AbortController }
   >()
+  private activityLookup: (() => ProjectActivitySnapshot) | null = null
+  private lastEmittedActivity = new Map<string, number>()
+  private lastEmittedNoProjectActivity = 0
+
+  /** Connects the host's session and task activity lookup for sidebar recency timestamps. */
+  setActivityLookup(lookup: () => ProjectActivitySnapshot): void {
+    this.activityLookup = lookup
+  }
+
+  /**
+   * Broadcasts updated project snapshots when a project's or No project's activity timestamp
+   * changed since the last emission (e.g. after archiving a freshly finished session), without
+   * writing `projects.json`.
+   */
+  refreshActivity(): void {
+    if (!this.activityLookup) return
+    const snapshot = this.activityLookup()
+    let changed = snapshot.noProject !== this.lastEmittedNoProjectActivity
+    if (!changed) {
+      for (const record of this.records) {
+        const key = this.key(record.path)
+        const next = snapshot.byProject.get(key) ?? 0
+        if (next !== (this.lastEmittedActivity.get(key) ?? 0)) {
+          changed = true
+          break
+        }
+      }
+    }
+    if (changed) this.notify(snapshot)
+  }
 
   constructor(private readonly deps: ProjectsDeps) {
     this.now = deps.now ?? Date.now
@@ -258,7 +294,7 @@ export class Projects {
     return pathKey(value, this.deps.platform)
   }
 
-  private toProject(record: ProjectRecord): Project {
+  private toProject(record: ProjectRecord, snapshot?: ProjectActivitySnapshot): Project {
     const extra = record.folders ?? []
     const all = [record.path, ...extra]
     const missingFolders =
@@ -275,6 +311,10 @@ export class Projects {
         icon = { ...record.icon }
       }
     }
+    const effectiveSnapshot = snapshot ?? this.activityLookup?.()
+    const key = this.key(record.path)
+    const lastActivityAt = effectiveSnapshot?.byProject.get(key) ?? 0
+    if (effectiveSnapshot) this.lastEmittedActivity.set(key, lastActivityAt)
     return {
       path: record.path,
       name: record.name,
@@ -282,8 +322,9 @@ export class Projects {
       ...(icon ? { icon } : {}),
       ...(extra.length > 0 ? { folders: all } : {}),
       ...(missingFolders.length > 0 ? { missingFolders } : {}),
-      missing: this.missing.get(this.key(record.path)) ?? false,
+      missing: this.missing.get(key) ?? false,
       lastOpenedAt: record.lastOpenedAt,
+      ...(lastActivityAt > 0 ? { lastActivityAt } : {}),
       pinnedAt: record.pinnedAt ?? null,
       archivedAt: record.archivedAt ?? null,
       order: record.order ?? null,
@@ -405,8 +446,9 @@ export class Projects {
     clearTimeout(timer)
   }
 
-  list(): Project[] {
-    return this.ordered().map((record) => this.toProject(record))
+  list(snapshot?: ProjectActivitySnapshot): Project[] {
+    const effectiveSnapshot = snapshot ?? this.activityLookup?.()
+    return this.ordered().map((record) => this.toProject(record, effectiveSnapshot))
   }
 
   /** The list with each project's repositories, scanning the projects not scanned yet. */
@@ -813,9 +855,13 @@ export class Projects {
   }
 
   /** The No project group, which holds the sessions started without a project. */
-  noProject(): NoProject {
+  noProject(snapshot?: ProjectActivitySnapshot): NoProject {
+    const effectiveSnapshot = snapshot ?? this.activityLookup?.()
+    const lastActivityAt = effectiveSnapshot?.noProject ?? 0
+    if (effectiveSnapshot) this.lastEmittedNoProjectActivity = lastActivityAt
     return {
       pinnedAt: this.noProjectPinnedAt ?? null,
+      ...(lastActivityAt > 0 ? { lastActivityAt } : {}),
       sessionSort: this.noProjectSessionSort ?? 'activity',
       ...(this.noProjectSessionOrder && this.noProjectSessionOrder.length > 0
         ? { sessionOrder: [...this.noProjectSessionOrder] }
@@ -1549,9 +1595,10 @@ export class Projects {
     this.notify()
   }
 
-  private notify(): void {
-    const projects = this.list()
-    const noProject = this.noProject()
+  private notify(snapshot?: ProjectActivitySnapshot): void {
+    const effectiveSnapshot = snapshot ?? this.activityLookup?.()
+    const projects = this.list(effectiveSnapshot)
+    const noProject = this.noProject(effectiveSnapshot)
     const projectGroups = this.listGroups()
     for (const listener of this.listeners) listener(projects, noProject, projectGroups)
   }

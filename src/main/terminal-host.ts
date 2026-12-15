@@ -10,7 +10,13 @@ import {
 import terminalHostPath from '../terminal-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
-import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
+import {
+  queryUtilityHostBusy,
+  UtilityHost,
+  type BusyQueryResult,
+  type UtilityHostEvent,
+  type UtilityHostState,
+} from './utility-host'
 
 const log = createLogger('terminal-host')
 const TERMINAL_HOST_IDLE_MS = 5 * 60 * 1000
@@ -43,7 +49,7 @@ export class TerminalHost {
   private readonly host: UtilityHost<MainToTerminalHost, TerminalHostToMain>
   private projects: string[] = []
   private authCommands: string[] = []
-  private readonly busyRequests = new Map<number, (terminals: BusyTerminal[]) => void>()
+  private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusyTerminal>) => void>()
   private nextBusyId = 1
   private readonly calls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly pending: { callId: number; call: TerminalCall }[] = []
@@ -81,7 +87,9 @@ export class TerminalHost {
       },
       onExit: (_clean, reason) => {
         this.devicePortOpened = false
-        for (const resolve of this.busyRequests.values()) resolve([])
+        for (const resolve of this.busyRequests.values()) {
+          resolve({ ok: false, reason: 'unavailable' })
+        }
         this.busyRequests.clear()
         if (reason === 'idle') {
           const queuedIds = new Set(this.pending.map((item) => item.callId))
@@ -266,22 +274,25 @@ export class TerminalHost {
     })
   }
 
-  /** Terminals running a command, or none when the host is not running or does not answer. */
-  busy(timeoutMs: number): Promise<BusyTerminal[]> {
-    if (this.host.state !== 'ready') return Promise.resolve([])
-    const requestId = this.nextBusyId++
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.busyRequests.delete(requestId)
-        log.warn(`No busy answer within ${timeoutMs} ms`)
-        resolve([])
-      }, timeoutMs)
-      this.busyRequests.set(requestId, (terminals) => {
-        clearTimeout(timer)
-        resolve(terminals)
-      })
-      this.host.post({ type: 'terminal-host:busy-request', requestId })
+  /**
+   * Queries terminals running a command, preserving whether the host explicitly confirmed the
+   * result (`ok: true`) or timed out / was unavailable (`ok: false`).
+   */
+  queryBusy(timeoutMs: number): Promise<BusyQueryResult<BusyTerminal>> {
+    return queryUtilityHostBusy({
+      state: this.host.state,
+      timeoutMs,
+      nextRequestId: () => this.nextBusyId++,
+      pending: this.busyRequests,
+      post: (requestId) => this.host.post({ type: 'terminal-host:busy-request', requestId }),
+      onTimeout: (ms) => log.warn(`No busy answer within ${ms} ms`),
     })
+  }
+
+  /** Terminals running a command, or none when the host is not running or does not answer. */
+  async busy(timeoutMs: number): Promise<BusyTerminal[]> {
+    const result = await this.queryBusy(timeoutMs)
+    return result.ok ? result.items : []
   }
 
   stop(): Promise<void> {
@@ -310,6 +321,9 @@ export class TerminalHost {
     const resolve = this.busyRequests.get(message.requestId)
     if (!resolve) return
     this.busyRequests.delete(message.requestId)
-    resolve(Array.isArray(message.terminals) ? message.terminals.filter(isBusyTerminal) : [])
+    resolve({
+      ok: true,
+      items: Array.isArray(message.terminals) ? message.terminals.filter(isBusyTerminal) : [],
+    })
   }
 }

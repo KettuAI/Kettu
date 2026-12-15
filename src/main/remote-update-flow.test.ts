@@ -127,6 +127,7 @@ vi.stubEnv('APPIMAGE', '/tmp/Kettu.AppImage')
 const { HostAdmin } = await import('./host-admin')
 const { QuitFlow } = await import('./quit')
 const { Updater } = await import('./updater')
+const { queryUtilityHostBusy } = await import('./utility-host-core')
 
 const DEVICE_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const DEVICE_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -244,6 +245,8 @@ interface HarnessOptions {
   canUpdateDevice?: (deviceId: string) => boolean
   runWindowsInstaller?: (options: WindowsInstallOptions) => Promise<WindowsInstallResult>
   confirmQuitWhileRunning?: boolean
+  waitableSessions?: () => Promise<number | null>
+  busyTerminals?: () => Promise<number | null>
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -291,8 +294,10 @@ function createHarness(options: HarnessOptions = {}) {
     requestRestart: (confirmed, resumeAfterUpdate = true, reqOptions) =>
       refs.quit!.request('update', confirmed, resumeAfterUpdate, reqOptions),
     clearUpdateResume,
-    waitableSessions: async () => busySessions.filter((s) => s.turnStartedAt !== null).length,
-    busyTerminals: async () => busyTerminals.length,
+    waitableSessions:
+      options.waitableSessions ??
+      (async () => busySessions.filter((s) => s.turnStartedAt !== null).length),
+    busyTerminals: options.busyTerminals ?? (async () => busyTerminals.length),
     requestMove: (reqOptions) => refs.quit!.request('move', false, false, reqOptions),
     respondUpdateConfirmation: (requestId, action, by) =>
       refs.quit!.respondUpdate(requestId, action, by),
@@ -1276,6 +1281,174 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       expect(mockState.quit).toHaveBeenCalledTimes(1)
     } finally {
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('distinguishes confirmed idle, confirmed busy, and timeout/unavailable in queryUtilityHostBusy (#5951)', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = new Map<
+        number,
+        (
+          result:
+            { ok: true; items: BusySession[] } | { ok: false; reason: 'timeout' | 'unavailable' },
+        ) => void
+      >()
+      let nextId = 1
+
+      // Non-running host states have no live process and confirm empty.
+      for (const state of ['idle', 'stopped', 'failed'] as const) {
+        const res = await queryUtilityHostBusy<BusySession>({
+          state,
+          timeoutMs: 2_000,
+          nextRequestId: () => nextId++,
+          pending,
+          post: () => true,
+        })
+        expect(res).toEqual({ ok: true, items: [] })
+      }
+
+      // Transitioning host states are unknown/unavailable.
+      for (const state of ['starting', 'waiting', 'stopping'] as const) {
+        const res = await queryUtilityHostBusy<BusySession>({
+          state,
+          timeoutMs: 2_000,
+          nextRequestId: () => nextId++,
+          pending,
+          post: () => true,
+        })
+        expect(res).toEqual({ ok: false, reason: 'unavailable' })
+      }
+
+      // Ready host with timely busy reply returns confirmed items.
+      const busyRes = await queryUtilityHostBusy<BusySession>({
+        state: 'ready',
+        timeoutMs: 2_000,
+        nextRequestId: () => nextId++,
+        pending,
+        post: (requestId) => {
+          queueMicrotask(() => {
+            pending.get(requestId)?.({ ok: true, items: [BUSY_SESSION] })
+            pending.delete(requestId)
+          })
+          return true
+        },
+      })
+      expect(busyRes).toEqual({ ok: true, items: [BUSY_SESSION] })
+
+      // Ready host that fails to post returns unavailable.
+      const postFailRes = await queryUtilityHostBusy<BusySession>({
+        state: 'ready',
+        timeoutMs: 2_000,
+        nextRequestId: () => nextId++,
+        pending,
+        post: () => false,
+      })
+      expect(postFailRes).toEqual({ ok: false, reason: 'unavailable' })
+
+      // Ready host that never answers times out with ok: false instead of empty [].
+      const timeoutPromise = queryUtilityHostBusy<BusySession>({
+        state: 'ready',
+        timeoutMs: 2_000,
+        nextRequestId: () => nextId++,
+        pending,
+        post: () => true,
+      })
+      await vi.advanceTimersByTimeAsync(2_050)
+      expect(await timeoutPromise).toEqual({ ok: false, reason: 'timeout' })
+      expect(pending.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never restarts during wait-until-idle when busy queries time out, and requires consecutive confirmed idle polls (#5951)', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = new Map<
+        number,
+        (
+          result:
+            { ok: true; items: BusySession[] } | { ok: false; reason: 'timeout' | 'unavailable' },
+        ) => void
+      >()
+      let nextId = 1
+      let sessionMode: 'busy' | 'timeout' | 'idle' = 'busy'
+      let terminalCount: number | null = 0
+      let pollCount = 0
+
+      const h = createHarness({
+        sessions: [BUSY_SESSION],
+        waitableSessions: async () => {
+          pollCount += 1
+          const res = await queryUtilityHostBusy<BusySession>({
+            state: 'ready',
+            timeoutMs: 2_000,
+            nextRequestId: () => nextId++,
+            pending,
+            post: (requestId) => {
+              if (sessionMode === 'timeout') return true
+              const items = sessionMode === 'busy' ? [BUSY_SESSION] : []
+              queueMicrotask(() => {
+                pending.get(requestId)?.({ ok: true, items })
+                pending.delete(requestId)
+              })
+              return true
+            },
+          })
+          return res.ok ? res.items.filter((s) => s.turnStartedAt !== null).length : null
+        },
+        busyTerminals: async () => terminalCount,
+      })
+      await makeUpdateReady(h.updater)
+
+      // Enter wait-until-idle via normal confirmation flow while session is running.
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const requestId = h.updater.getStatus().confirmation!.requestId
+      await h.admin.answer(DEVICE_A, 'updates.confirm', { requestId, action: 'whenIdle' })
+      await flushMicrotasks()
+      expect(h.updater.getStatus().phase).toBe('waiting_for_idle')
+      expect(h.updater.getStatus().restartWhenIdle).toEqual({ sessions: 1 })
+
+      // 1. Normal busy response blocks restart.
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(pollCount).toBeGreaterThanOrEqual(2)
+      expect(h.shutDown).not.toHaveBeenCalled()
+      expect(mockState.autoUpdater!.quitAndInstall).not.toHaveBeenCalled()
+
+      // 2. Three consecutive busy-query timeouts (2000ms timeout + 3000ms poll interval each)
+      // must be treated as unknown, preserve known busy count, and never trigger restart.
+      sessionMode = 'timeout'
+      const pollsBeforeTimeouts = pollCount
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(pollCount).toBeGreaterThanOrEqual(pollsBeforeTimeouts + 2)
+      expect(h.shutDown).not.toHaveBeenCalled()
+      expect(mockState.autoUpdater!.quitAndInstall).not.toHaveBeenCalled()
+      expect(h.updater.getStatus().phase).toBe('waiting_for_idle')
+      expect(h.updater.getStatus().restartWhenIdle).toEqual({ sessions: 1 })
+
+      // 3. One confirmed idle poll followed by a terminal timeout resets consecutive idle count.
+      sessionMode = 'idle'
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(h.shutDown).not.toHaveBeenCalled()
+
+      terminalCount = null
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(h.shutDown).not.toHaveBeenCalled()
+
+      // 4. First confirmed idle poll after timeout is still only 1/2 consecutive idle polls.
+      terminalCount = 0
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(h.shutDown).not.toHaveBeenCalled()
+
+      // 5. Second consecutive confirmed idle poll commits restart cleanly.
+      await vi.advanceTimersByTimeAsync(3_100)
+      await flushMicrotasks()
+      expect(h.shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

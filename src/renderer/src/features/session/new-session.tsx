@@ -136,6 +136,7 @@ import {
   worktreeRequest,
 } from '@renderer/stores/worktree-choice'
 import {
+  applyDefaultPaneAgent,
   chooseNewSessionHost,
   chooseNewSessionProject,
   choosePaneAgent,
@@ -478,7 +479,7 @@ function DraftComposer({
   )
   useEffect(() => {
     if (!paneId || agentId || parent) return
-    if (resolvedDefaultAgent) choosePaneAgent(paneId, resolvedDefaultAgent)
+    if (resolvedDefaultAgent) applyDefaultPaneAgent(paneId, resolvedDefaultAgent)
   }, [paneId, agentId, parent, resolvedDefaultAgent])
   // The agents listed in the unified picker rail (startable plus signed-out/needs-action).
   const railAgents = useAgentsStore(

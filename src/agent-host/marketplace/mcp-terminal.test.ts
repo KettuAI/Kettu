@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -330,5 +330,153 @@ describe('McpTerminal Codex sync previews, URL redaction, and error propagation'
     expect(warnLog?.message).not.toContain('BROKEN_LINE_SECRET')
     expect(warnLog?.message).not.toContain('[object Object]')
     expect(warnLog?.message).not.toContain('undefined')
+  })
+})
+
+describe('McpTerminal Claude config lock serialization', () => {
+  async function setupClaudeTerminal(initialConfig: Record<string, unknown>) {
+    const dir = await makeTempDir()
+    const dataPath = path.join(dir, 'data')
+    const claudeFile = path.join(dir, '.claude.json')
+    await writeFile(claudeFile, JSON.stringify(initialConfig, null, 2), 'utf8')
+
+    const key = randomBytes(32)
+    const library: MarketServer[] = []
+    const logs: { level: string; message: string }[] = []
+    const owner: TerminalOwner = {
+      id: 'claude-code',
+      harness: 'claude-code',
+      app: null,
+      folder: null,
+    }
+    const log = (level: 'debug' | 'info' | 'warn' | 'error', message: string): void => {
+      logs.push({ level, message })
+    }
+    let onFilesLookup: (() => void) | null = null
+
+    const terminal = new McpTerminal({
+      dataPath,
+      log,
+      ledger: terminalLedgerFile(dataPath, log),
+      library: () => library,
+      owners: async () => [owner],
+      files: () => {
+        onFilesLookup?.()
+        return [{ path: claudeFile, layout: 'claude', agentId: 'claude-code' }]
+      },
+      claudeSettings: () => path.join(dir, 'settings.json'),
+      launch: () => ({ command: '/usr/local/bin/kettu', args: ['mcp', 'connect'] }),
+      dataArg: () => null,
+      key: () => key,
+      importOwn: async () => {},
+      giveTo: async () => {},
+      changed: () => {},
+    })
+
+    const waitNextFilesLookup = (): Promise<void> =>
+      new Promise((resolve) => {
+        onFilesLookup = () => {
+          onFilesLookup = null
+          resolve()
+        }
+      })
+
+    return { claudeFile, terminal, library, logs, waitNextFilesLookup }
+  }
+
+  it('acquires the Claude lock before reading during sync so concurrent Claude saves and backups are preserved', async () => {
+    const { claudeFile, terminal, library, logs, waitNextFilesLookup } = await setupClaudeTerminal({
+      claudeSaved: 'old',
+      mcpServers: {},
+    })
+
+    const plan = await terminal.plan('claude-code')
+    await terminal.turnOn('claude-code', plan.id)
+
+    library.push({
+      id: 'manual:sample',
+      name: 'sample',
+      title: 'sample',
+      source: 'manual',
+      version: null,
+      spec: { type: 'http', transport: 'streamable-http', url: 'https://example.com', headers: [] },
+      agents: 'all',
+      on: true,
+    })
+
+    const lockDir = `${claudeFile}.lock`
+    await mkdir(lockDir)
+    const filesCalled = waitNextFilesLookup()
+    const syncing = terminal.sync()
+    await filesCalled
+    // Allow syncOne to hit withClaudeLock while Claude still holds the lock.
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    // Simulate Claude Code saving an unrelated key under its lock and releasing the lock.
+    await writeFile(claudeFile, JSON.stringify({ claudeSaved: 'new', mcpServers: {} }), 'utf8')
+    await rmdir(lockDir)
+
+    await syncing
+    expect(logs).toEqual([])
+
+    const afterSync = JSON.parse(await readFile(claudeFile, 'utf8')) as {
+      claudeSaved?: string
+      mcpServers?: Record<string, unknown>
+    }
+    expect(afterSync.claudeSaved).toBe('new')
+    expect(afterSync.mcpServers?.sample).toBeDefined()
+
+    // Verify the sealed pre-write backup recorded by sync also captured the post-lock file.
+    const updateBackup = (await terminal.backups('claude-code')).find(
+      (backup) => backup.reason === 'update',
+    )
+    expect(updateBackup).toBeDefined()
+    await terminal.restore('claude-code', updateBackup!.id)
+    const afterRestore = JSON.parse(await readFile(claudeFile, 'utf8')) as {
+      claudeSaved?: string
+      mcpServers?: Record<string, unknown>
+    }
+    expect(afterRestore.claudeSaved).toBe('new')
+    expect(afterRestore.mcpServers?.sample).toBeUndefined()
+  })
+
+  it('acquires the Claude lock before reading during turnOff so concurrent Claude saves are preserved', async () => {
+    const { claudeFile, terminal, library, logs, waitNextFilesLookup } = await setupClaudeTerminal({
+      claudeSaved: 'v1',
+      mcpServers: {},
+    })
+    library.push({
+      id: 'manual:sample',
+      name: 'sample',
+      title: 'sample',
+      source: 'manual',
+      version: null,
+      spec: { type: 'http', transport: 'streamable-http', url: 'https://example.com', headers: [] },
+      agents: 'all',
+      on: true,
+    })
+    const plan = await terminal.plan('claude-code')
+    await terminal.turnOn('claude-code', plan.id)
+    const installed = JSON.parse(await readFile(claudeFile, 'utf8')) as Record<string, unknown>
+    expect((installed.mcpServers as Record<string, unknown>)?.sample).toBeDefined()
+
+    const lockDir = `${claudeFile}.lock`
+    await mkdir(lockDir)
+    const filesCalled = waitNextFilesLookup()
+    const turningOff = terminal.turnOff('claude-code')
+    await filesCalled
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    await writeFile(claudeFile, JSON.stringify({ ...installed, claudeSaved: 'v2' }), 'utf8')
+    await rmdir(lockDir)
+
+    await turningOff
+    expect(logs).toEqual([])
+    const afterOff = JSON.parse(await readFile(claudeFile, 'utf8')) as {
+      claudeSaved?: string
+      mcpServers?: Record<string, unknown>
+    }
+    expect(afterOff.claudeSaved).toBe('v2')
+    expect(afterOff.mcpServers?.sample).toBeUndefined()
   })
 })

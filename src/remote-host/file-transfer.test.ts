@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generateKeyPair } from '@shared/remote/noise'
+import { StreamMux, type MuxStream, type StreamMuxTransport } from '@shared/remote/stream-mux'
 import { DEFAULT_INBOX_MIN_FREE_BYTES, type RemoteInboxSettings } from '@shared/settings'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
@@ -244,5 +245,547 @@ describe('HostFileTransferService (core:file-transfer)', () => {
       path.join(await (await import('node:fs/promises')).realpath(customTarget), 'report.pdf'),
     )
     expect(await readFile(third.savedPath)).toEqual(content)
+  })
+
+  it('releases logical streams after repeated file and archive downloads past maxStreams (#5984)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-streams-'))
+    const inboxConfig: RemoteInboxSettings = {
+      dir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({ getInboxConfig: () => inboxConfig })
+    service.register(router)
+
+    const makeTransport = (peer: () => StreamMux): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const opened: MuxStream[] = []
+    const openDataStream = async (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => {
+      const stream = await clientMux.openStream(target, { ...options, meta })
+      opened.push(stream)
+      return stream
+    }
+
+    const srcFile = path.join(dir, 'small.txt')
+    await writeFile(srcFile, 'small payload')
+
+    // Exceed the default 128-stream mux cap on the same connection without hitting `busy`.
+    const totalDownloads = clientMux.maxStreams + 4
+    for (let i = 0; i < totalDownloads; i++) {
+      const destPath = path.join(dir, `file-${i}.txt`)
+      const res = await pullRemoteFileToPath(openDataStream, 'host-1', {
+        path: srcFile,
+        destPath,
+      })
+      expect(res.bytesWritten).toBe(13)
+      expect(opened.at(-1)?.localEnded).toBe(true)
+      expect(opened.at(-1)?.remoteEnded).toBe(true)
+      expect(clientMux.activeCount).toBe(0)
+    }
+
+    // Also verify ZIP archive pulls release their logical streams cleanly.
+    const zipDest = path.join(dir, 'bundle.zip')
+    const zipRes = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+      paths: [srcFile],
+      destPath: zipDest,
+    })
+    expect(zipRes.bytesWritten).toBeGreaterThan(0)
+    expect(opened.at(-1)?.localEnded).toBe(true)
+    expect(opened.at(-1)?.remoteEnded).toBe(true)
+    expect(clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+  })
+
+  it('cancels cleanly when aborted during openDataStream setup and writes no destination file (#5986)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-cancel-'))
+    const inboxConfig: RemoteInboxSettings = {
+      dir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({ getInboxConfig: () => inboxConfig })
+    service.register(router)
+
+    const makeTransport = (peer: () => StreamMux): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const srcFile = path.join(dir, 'source.txt')
+    await writeFile(srcFile, 'normal download payload')
+
+    // 1. Abort while openDataStream is pending for pullRemoteFileToPath (even if opener resolves late).
+    let releaseFileOpen!: () => void
+    const fileOpenGate = new Promise<void>((res) => {
+      releaseFileOpen = res
+    })
+    const fileAbort = new AbortController()
+    let fileSignalPassed: AbortSignal | undefined
+    const outDir = path.join(dir, 'out')
+    await mkdir(outDir, { recursive: true })
+    const fileDest = path.join(outDir, 'cancelled.txt')
+    const fileWork = pullRemoteFileToPath(
+      async (_hostId, target, meta, options) => {
+        fileSignalPassed = options?.signal
+        await fileOpenGate
+        // Intentionally open without passing signal to verify late-stream cancellation too.
+        return clientMux.openStream(target, { meta })
+      },
+      'host-1',
+      { path: srcFile, destPath: fileDest },
+      { signal: fileAbort.signal },
+    )
+    await new Promise((res) => setImmediate(res))
+    fileAbort.abort()
+    releaseFileOpen()
+
+    await expect(fileWork).rejects.toThrow()
+    expect(fileSignalPassed).toBe(fileAbort.signal)
+    await expect(stat(fileDest)).rejects.toThrow()
+    expect(await readdir(outDir)).toEqual([])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 2. Abort while openDataStream is pending for pullRemoteArchiveToPath.
+    let releaseZipOpen!: () => void
+    const zipOpenGate = new Promise<void>((res) => {
+      releaseZipOpen = res
+    })
+    const zipAbort = new AbortController()
+    let zipSignalPassed: AbortSignal | undefined
+    const zipDest = path.join(outDir, 'cancelled.zip')
+    const zipWork = pullRemoteArchiveToPath(
+      async (_hostId, target, meta, options) => {
+        zipSignalPassed = options?.signal
+        await zipOpenGate
+        return clientMux.openStream(target, { meta })
+      },
+      'host-1',
+      { paths: [srcFile], destPath: zipDest },
+      { signal: zipAbort.signal },
+    )
+    await new Promise((res) => setImmediate(res))
+    zipAbort.abort()
+    releaseZipOpen()
+
+    await expect(zipWork).rejects.toThrow()
+    expect(zipSignalPassed).toBe(zipAbort.signal)
+    await expect(stat(zipDest)).rejects.toThrow()
+    expect(await readdir(outDir)).toEqual([])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 3. Already-aborted signal rejects immediately without calling openDataStream.
+    const preAborted = new AbortController()
+    preAborted.abort()
+    let openCalls = 0
+    await expect(
+      pullRemoteFileToPath(
+        async () => {
+          openCalls++
+          throw new Error('Should not be called')
+        },
+        'host-1',
+        { path: srcFile, destPath: path.join(outDir, 'never.txt') },
+        { signal: preAborted.signal },
+      ),
+    ).rejects.toThrow()
+    expect(openCalls).toBe(0)
+  })
+
+  it('fails and leaves destination untouched when the source file is truncated mid-download (#5961)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-truncated-'))
+    const outDir = path.join(dir, 'out')
+    await mkdir(outDir, { recursive: true })
+    const inboxConfig: RemoteInboxSettings = {
+      dir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({ getInboxConfig: () => inboxConfig })
+    service.register(router)
+
+    const hostToClientJson: unknown[] = []
+    let onHostBytes: ((data: Uint8Array) => Promise<void> | void) | null = null
+
+    const makeTransport = (
+      peer: () => StreamMux,
+      direction: 'c2h' | 'h2c',
+    ): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        if (direction === 'h2c') hostToClientJson.push(value)
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        if (direction === 'h2c' && onHostBytes) {
+          await onHostBytes(copy)
+        }
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux, 'c2h'),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux, 'h2c'),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => clientMux.openStream(target, { ...options, meta })
+
+    // 1. Truncate 23-byte file to 0 bytes right after pull ACK.
+    const srcZero = path.join(dir, 'truncate-to-zero.txt')
+    await writeFile(srcZero, 'normal download payload')
+    let truncatedZero = false
+    onHostBytes = async () => {
+      if (truncatedZero) return
+      truncatedZero = true
+      await truncate(srcZero, 0)
+    }
+    const destZero = path.join(outDir, 'zero.txt')
+    await expect(
+      pullRemoteFileToPath(openDataStream, 'host-1', { path: srcZero, destPath: destZero }),
+    ).rejects.toThrow(/ended early/i)
+    await expect(stat(destZero)).rejects.toThrow()
+    expect(await readdir(outDir)).toEqual([])
+    expect(
+      hostToClientJson.some(
+        (m) =>
+          typeof m === 'object' && m !== null && (m as { type?: string }).type === 'stream.cancel',
+      ),
+    ).toBe(true)
+    expect(
+      hostToClientJson.some(
+        (m) =>
+          typeof m === 'object' && m !== null && (m as { type?: string }).type === 'stream.end',
+      ),
+    ).toBe(false)
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 2. Truncate 23-byte file to 10 partial bytes after pull ACK, preserving existing destination.
+    hostToClientJson.length = 0
+    const srcPartial = path.join(dir, 'truncate-partial.txt')
+    await writeFile(srcPartial, 'normal download payload')
+    let truncatedPartial = false
+    onHostBytes = async () => {
+      if (truncatedPartial) return
+      truncatedPartial = true
+      await truncate(srcPartial, 10)
+    }
+    const existingDest = path.join(outDir, 'existing.txt')
+    await writeFile(existingDest, 'existing valid content')
+    await expect(
+      pullRemoteFileToPath(openDataStream, 'host-1', { path: srcPartial, destPath: existingDest }),
+    ).rejects.toThrow(/ended early/i)
+    expect(await readFile(existingDest, 'utf8')).toBe('existing valid content')
+    expect(await readdir(outDir)).toEqual(['existing.txt'])
+    expect(
+      hostToClientJson.some(
+        (m) =>
+          typeof m === 'object' && m !== null && (m as { type?: string }).type === 'stream.cancel',
+      ),
+    ).toBe(true)
+    expect(
+      hostToClientJson.some(
+        (m) =>
+          typeof m === 'object' && m !== null && (m as { type?: string }).type === 'stream.end',
+      ),
+    ).toBe(false)
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 3. Truncate a multi-chunk (>64 KiB) file after the first data chunk.
+    hostToClientJson.length = 0
+    const srcMulti = path.join(dir, 'truncate-multi.bin')
+    await writeFile(srcMulti, Buffer.alloc(140 * 1024, 0xab))
+    let hostFrames = 0
+    onHostBytes = async () => {
+      hostFrames++
+      // Frame 1 is the ACK; frame 2 is the first 64 KiB chunk.
+      if (hostFrames === 2) {
+        await truncate(srcMulti, 70 * 1024)
+      }
+    }
+    const destMulti = path.join(outDir, 'multi.bin')
+    await expect(
+      pullRemoteFileToPath(openDataStream, 'host-1', { path: srcMulti, destPath: destMulti }),
+    ).rejects.toThrow(/ended early/i)
+    await expect(stat(destMulti)).rejects.toThrow()
+    expect(await readdir(outDir)).toEqual(['existing.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 4. Legitimate 0-byte file and intact non-empty file downloads still succeed.
+    onHostBytes = null
+    const srcEmpty = path.join(dir, 'empty.txt')
+    await writeFile(srcEmpty, '')
+    const destEmpty = path.join(outDir, 'empty.txt')
+    const emptyProgress: { bytesReceived: number; totalBytes: number | null }[] = []
+    const emptyRes = await pullRemoteFileToPath(
+      openDataStream,
+      'host-1',
+      { path: srcEmpty, destPath: destEmpty },
+      { onProgress: (p) => emptyProgress.push(p) },
+    )
+    expect(emptyRes.filename).toBe('empty.txt')
+    expect(emptyRes.bytesWritten).toBe(0)
+    expect(emptyRes.sha256).toBe(sha256Hex(Buffer.alloc(0)))
+    expect((await stat(destEmpty)).size).toBe(0)
+    expect(emptyProgress.at(-1)).toEqual({ bytesReceived: 0, totalBytes: 0 })
+
+    const srcFull = path.join(dir, 'full.txt')
+    await writeFile(srcFull, 'normal download payload')
+    const destFull = path.join(outDir, 'full.txt')
+    const fullRes = await pullRemoteFileToPath(openDataStream, 'host-1', {
+      path: srcFull,
+      destPath: destFull,
+    })
+    expect(fullRes.bytesWritten).toBe(23)
+    expect(await readFile(destFull, 'utf8')).toBe('normal download payload')
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+  })
+
+  it('rejects premature clean EOF, overrun, and invalid ACK length on the client (#5961)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-client-len-'))
+    const outDir = path.join(dir, 'out')
+    await mkdir(outDir, { recursive: true })
+
+    type MockPeerHandler = (stream: MuxStream) => Promise<void>
+    let peerHandler: MockPeerHandler = async () => {}
+
+    const makeTransport = (peer: () => StreamMux): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux),
+      onIncoming: async (req) => {
+        const stream = req.accept()
+        await peerHandler(stream)
+      },
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const encoder = new TextEncoder()
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => clientMux.openStream(target, { ...options, meta })
+
+    // 1. Peer declares 23 bytes, sends 0 bytes, and ends stream cleanly.
+    peerHandler = async (stream) => {
+      await stream.write(
+        encoder.encode(
+          `${JSON.stringify({ ok: true, filename: 'short.txt', sizeBytes: 23, offset: 0, length: 23, mtimeMs: 1 })}\n`,
+        ),
+      )
+      await stream.end()
+    }
+    const destZero = path.join(outDir, 'short-zero.txt')
+    await expect(
+      pullRemoteFileToPath(openDataStream, 'host-1', { path: '/short.txt', destPath: destZero }),
+    ).rejects.toThrow(/Incomplete remote file download: received 0 of 23 bytes/)
+    await expect(stat(destZero)).rejects.toThrow()
+    expect(await readdir(outDir)).toEqual([])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 2. Peer declares 23 bytes, sends 10 bytes, and ends stream cleanly; existing file stays intact.
+    peerHandler = async (stream) => {
+      await stream.write(
+        encoder.encode(
+          `${JSON.stringify({ ok: true, filename: 'short.txt', sizeBytes: 23, offset: 0, length: 23, mtimeMs: 1 })}\n`,
+        ),
+      )
+      await stream.write(encoder.encode('0123456789'))
+      await stream.end()
+    }
+    const existingDest = path.join(outDir, 'keep.txt')
+    await writeFile(existingDest, 'keep-me')
+    await expect(
+      pullRemoteFileToPath(openDataStream, 'host-1', {
+        path: '/short.txt',
+        destPath: existingDest,
+      }),
+    ).rejects.toThrow(/Incomplete remote file download: received 10 of 23 bytes/)
+    expect(await readFile(existingDest, 'utf8')).toBe('keep-me')
+    expect(await readdir(outDir)).toEqual(['keep.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 3. Peer sends more bytes than declared length (in same packet as ACK).
+    peerHandler = async (stream) => {
+      await stream.write(
+        encoder.encode(
+          `${JSON.stringify({ ok: true, filename: 'over.txt', sizeBytes: 5, offset: 0, length: 5, mtimeMs: 1 })}\n0123456789`,
+        ),
+      )
+      await stream.end()
+    }
+    const destOver = path.join(outDir, 'over.txt')
+    await expect(
+      pullRemoteFileToPath(openDataStream, 'host-1', { path: '/over.txt', destPath: destOver }),
+    ).rejects.toThrow(/exceeded declared length/)
+    await expect(stat(destOver)).rejects.toThrow()
+    expect(await readdir(outDir)).toEqual(['keep.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    // 4. Peer omits valid length in pull ACK.
+    peerHandler = async (stream) => {
+      await stream.write(
+        encoder.encode(`${JSON.stringify({ ok: true, filename: 'bad.txt' })}\nhello`),
+      )
+      await stream.end()
+    }
+    const destBad = path.join(outDir, 'bad.txt')
+    await expect(
+      pullRemoteFileToPath(openDataStream, 'host-1', { path: '/bad.txt', destPath: destBad }),
+    ).rejects.toThrow(/missing valid length/i)
+    await expect(stat(destBad)).rejects.toThrow()
+    expect(await readdir(outDir)).toEqual(['keep.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
   })
 })

@@ -146,10 +146,10 @@ export function runsHint(routine: RoutineView, now = Date.now()): string {
 }
 
 /** Under New routine's empty history: what Run now does once it exists, and its first run. */
-export function firstRunHint(schedule: Schedule, now = Date.now()): string {
-  const first = validateSchedule(schedule, now)
+export function firstRunHint(schedule: Schedule, now = Date.now(), timeZone?: string): string {
+  const first = validateSchedule(schedule, now, timeZone)
     ? undefined
-    : nextRuns(schedule, now, { count: 1 })[0]
+    : nextRuns(schedule, now, { count: 1, ...(timeZone ? { timeZone } : {}) })[0]
   return first
     ? i18n.t('routines:runsHint.newAt', { when: runDay(first.at, now) })
     : i18n.t('routines:runsHint.new')
@@ -606,13 +606,26 @@ export interface RoutineDuplicateDraft {
 export function cloneSchedule(schedule: Schedule): Schedule {
   switch (schedule.kind) {
     case 'once':
-      return { kind: 'once', at: schedule.at }
+      return {
+        kind: 'once',
+        at: schedule.at,
+        ...(schedule.timeZone ? { timeZone: schedule.timeZone } : {}),
+      }
     case 'every':
       return { kind: 'every', minutes: schedule.minutes, from: schedule.from }
     case 'weekly':
-      return { kind: 'weekly', days: [...schedule.days], time: schedule.time }
+      return {
+        kind: 'weekly',
+        days: [...schedule.days],
+        time: schedule.time,
+        ...(schedule.timeZone ? { timeZone: schedule.timeZone } : {}),
+      }
     case 'cron':
-      return { kind: 'cron', expression: schedule.expression }
+      return {
+        kind: 'cron',
+        expression: schedule.expression,
+        ...(schedule.timeZone ? { timeZone: schedule.timeZone } : {}),
+      }
   }
 }
 

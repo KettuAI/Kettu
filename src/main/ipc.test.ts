@@ -41,6 +41,7 @@ vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
 vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5173')
 
 const {
+  absolutePath,
   browserDevToolsMode,
   browserFindOptions,
   browserFindText,
@@ -759,5 +760,18 @@ describe('openSessionBrowserLink', () => {
     } finally {
       await rm(userData, { recursive: true, force: true })
     }
+  })
+
+  it('normalizes Windows URL-style drive paths in absolutePath for Show in Explorer while keeping POSIX untouched', () => {
+    expect(absolutePath('/C:/Users/Administrator/.gemini/rules/AGENTS.md', 'win32')).toBe(
+      'C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md',
+    )
+    expect(absolutePath('/c%3A/Users/Administrator/My%20Docs/notes.md', 'win32')).toBe(
+      'C:\\Users\\Administrator\\My Docs\\notes.md',
+    )
+    expect(absolutePath('/C:/literal/posix.md', 'darwin')).toBe('/C:/literal/posix.md')
+    expect(absolutePath('/C:/literal/linux.md', 'linux')).toBe('/C:/literal/linux.md')
+    expect(() => absolutePath('/C:/Users/Administrator/bad%00.md', 'win32')).toThrow(/NUL/i)
+    expect(() => absolutePath('relative\\file.md', 'win32')).toThrow(/absolute/i)
   })
 })

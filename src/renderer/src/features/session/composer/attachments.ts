@@ -1024,6 +1024,8 @@ async function cloneSentAttachment(
 
 export interface ClonedAttachmentsResult {
   restored: SavedAttachment[]
+  /** Positional clone results aligned 1:1 with the first `ATTACHMENT_LIMIT` source items. */
+  byIndex: (SavedAttachment | null)[]
   skipped: number
 }
 
@@ -1044,14 +1046,14 @@ export function cloneSentAttachmentsForRestore(
   let result: ClonedAttachmentsResult | null = null
   const promise = Promise.all(
     taken.map((item) => cloneSentAttachment(sessionId, item, hostId, projectPath)),
-  ).then((cloned) => {
+  ).then((byIndex) => {
     const restored: SavedAttachment[] = []
     let skipped = items.length - taken.length
-    for (const item of cloned) {
+    for (const item of byIndex) {
       if (item) restored.push(item)
       else skipped++
     }
-    result = { restored, skipped }
+    result = { restored, byIndex, skipped }
     return result
   })
   return { settled: () => result, promise }
@@ -1107,27 +1109,71 @@ export function attachClonedRestoreToDraft(
   }
   const placeholderKeys = new Set(placeholders.map((item) => item.key))
 
-  void clone.promise.then(({ restored, skipped }) => {
+  void clone.promise.then(({ restored, byIndex, skipped }) => {
     const current = draftAttachments(draft)
-    const remainingKeys = new Set(
-      current.filter((item) => placeholderKeys.has(item.key)).map((item) => item.key),
-    )
-    const withoutPlaceholders = current.filter((item) => !placeholderKeys.has(item.key))
+    const remainingKeys = new Set<string>()
+    for (const item of current) {
+      if (placeholderKeys.has(item.key)) remainingKeys.add(item.key)
+    }
 
     // If the user already cleared or removed all placeholder tiles (for example, sent or cleared
-    // the draft), release the freshly cloned records instead of re-inserting them.
+    // the draft), release all freshly cloned records instead of re-inserting them.
     if (placeholders.length > 0 && remainingKeys.size === 0) {
       releaseUnusedSavedAttachments(restored)
       return
     }
 
-    const available = Math.max(0, ATTACHMENT_LIMIT - withoutPlaceholders.length)
-    const taken = restored.slice(0, available)
-    const overflow = restored.slice(available)
-    setDraftAttachments(draft, [...withoutPlaceholders, ...taken.map(readyTile)])
-    if (overflow.length > 0) releaseUnusedSavedAttachments(overflow)
-    const totalSkipped = skipped + overflow.length
-    if (totalSkipped > 0) onSkipped?.(totalSkipped)
+    if (placeholders.length === 0) {
+      if (restored.length > 0) releaseUnusedSavedAttachments(restored)
+      const totalSkipped = skipped + restored.length
+      if (totalSkipped > 0) onSkipped?.(totalSkipped)
+      return
+    }
+
+    const nonPlaceholderCount = current.length - remainingKeys.size
+    let available = Math.max(0, ATTACHMENT_LIMIT - nonPlaceholderCount)
+    const replacementByKey = new Map<string, DraftAttachment>()
+    const unused: SavedAttachment[] = []
+    let skippedCount = Math.max(0, sourceItems.length - placeholders.length)
+
+    for (let i = 0; i < placeholders.length; i++) {
+      const placeholder = placeholders[i]!
+      const cloned = byIndex[i] ?? null
+      if (!remainingKeys.has(placeholder.key)) {
+        if (cloned) unused.push(cloned)
+        continue
+      }
+      if (!cloned) {
+        skippedCount++
+        continue
+      }
+      if (available > 0) {
+        available--
+        replacementByKey.set(placeholder.key, { ...readyTile(cloned), key: placeholder.key })
+      } else {
+        unused.push(cloned)
+        skippedCount++
+      }
+    }
+
+    for (let i = placeholders.length; i < byIndex.length; i++) {
+      const cloned = byIndex[i]
+      if (cloned) unused.push(cloned)
+    }
+
+    const next: DraftAttachment[] = []
+    for (const item of current) {
+      if (!placeholderKeys.has(item.key)) {
+        next.push(item)
+        continue
+      }
+      const replacement = replacementByKey.get(item.key)
+      if (replacement) next.push(replacement)
+    }
+
+    setDraftAttachments(draft, next)
+    if (unused.length > 0) releaseUnusedSavedAttachments(unused)
+    if (skippedCount > 0) onSkipped?.(skippedCount)
   })
 }
 

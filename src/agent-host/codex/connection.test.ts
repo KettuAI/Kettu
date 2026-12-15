@@ -6483,6 +6483,100 @@ describe('rewindSession', () => {
       }),
     ).rejects.toThrow('rollout storage corrupted')
   })
+
+  it('allows custom-provider threads to rewind without official OpenAI sign-in while still gating official threads (#5982)', async () => {
+    const { server, connection } = await connect()
+    server.on('account/read', () => ({ account: null, requiresOpenaiAuth: true }))
+    server.on('thread/turns/list', () => ({
+      data: [turn('turn-1', 'completed'), turn('turn-2', 'completed')],
+      nextCursor: null,
+    }))
+    server.on('thread/revert', (params) => ({
+      thread: threadResponse(String(params.threadId)).thread,
+    }))
+
+    const providerLaunch = {
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_custom',
+        model: 'custom-gpt',
+        config: {
+          model_provider: 'kettu_custom',
+          model: 'custom-gpt',
+          service_tier: 'default',
+          model_providers: {
+            kettu_custom: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+    }
+
+    // 1. Live custom-provider thread created and resumed without OpenAI login rewinds cleanly.
+    const opened = await connection.newSession('/project', { providerLaunch })
+    await connection.resumeSession(opened.sessionId, '/project', { providerLaunch })
+    expect(
+      await connection.rewindSession(opened.sessionId, '/project', {
+        ref: 'turn-2',
+        text: 'second prompt',
+        occurrence: 1,
+      }),
+    ).toEqual({ sessionId: opened.sessionId })
+    expect(server.sent('thread/revert')).toEqual([
+      { threadId: opened.sessionId, beforeTurnId: 'turn-2' },
+    ])
+
+    // 2. Normal capability checks still apply to custom-provider threads (legacy rollouts rejected).
+    server.on('thread/read', (params) => ({
+      thread: {
+        ...threadResponse(String(params.threadId)).thread,
+        modelProvider: 'kettu_custom',
+        historyMode: 'legacy',
+      },
+    }))
+    await expect(
+      connection.rewindSession(opened.sessionId, '/project', {
+        ref: 'turn-2',
+        text: 'second prompt',
+        occurrence: 1,
+      }),
+    ).rejects.toMatchObject({ kind: 'agent_error' })
+
+    // 3. Cold custom-provider thread (not yet loaded in memory) also rewinds without OpenAI login.
+    server.on('thread/read', (params) => ({
+      thread: {
+        ...threadResponse(String(params.threadId)).thread,
+        modelProvider: params.threadId === 'cold-custom-thread' ? 'kettu_custom' : 'openai',
+        historyMode: 'paginated',
+      },
+    }))
+    expect(
+      await connection.rewindSession('cold-custom-thread', '/project', {
+        ref: 'turn-1',
+        text: 'first prompt',
+        occurrence: 1,
+      }),
+    ).toEqual({ sessionId: 'cold-custom-thread' })
+    expect(server.sent('thread/revert').at(-1)).toEqual({
+      threadId: 'cold-custom-thread',
+      beforeTurnId: 'turn-1',
+    })
+
+    // 4. Official OpenAI threads still require sign-in before issuing thread/revert.
+    const revertCountBefore = server.sent('thread/revert').length
+    await expect(
+      connection.rewindSession('official-thread', '/project', {
+        ref: 'turn-1',
+        text: 'first prompt',
+        occurrence: 1,
+      }),
+    ).rejects.toMatchObject({ kind: 'auth_required' })
+    expect(server.sent('thread/revert')).toHaveLength(revertCountBefore)
+  })
 })
 
 describe('autonomous turns and dynamic MCP approvals', () => {

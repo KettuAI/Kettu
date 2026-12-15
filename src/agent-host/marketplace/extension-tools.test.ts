@@ -98,7 +98,7 @@ function makeInstalledPlugin(overrides: Partial<InstalledKettuPlugin> = {}): Ins
   }
 }
 
-function makeAgent(id: 'claude-code' | 'codex', name: string): AgentStatus {
+function makeAgent(id: 'claude-code' | 'codex' | 'pi', name: string): AgentStatus {
   return {
     id,
     name,
@@ -124,6 +124,7 @@ function createHarness(
     skillCatalog?: CatalogSkill[]
     inspectPlan?: (source: PluginPlan['source']) => PluginPlan
     decision?: ExtensionAnswer['decision']
+    agents?: AgentStatus[]
   } = {},
 ) {
   let plugins = [...(options.plugins ?? [])]
@@ -330,7 +331,8 @@ function createHarness(
     setActiveTheme: async (id) => {
       chosenTheme = id
     },
-    agents: () => [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
+    agents: () =>
+      options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
     isBotWork: () => options.isBotWork ?? false,
     recorded: (_sid, ask, outcome, restore) => {
@@ -1042,5 +1044,439 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
     expect(h.asked).toHaveLength(1)
     expect(h.recorded).toHaveLength(0)
     expect(h.getThemes().chosen).toBe('nord')
+  })
+
+  it('prevents partial mutation when a confirmed batch target disappears before confirmation', async () => {
+    let resolveAnswer: (value: ExtensionAnswer) => void = () => {}
+    let askedReady: () => void = () => {}
+    const waitingAsk = new Promise<void>((resolve) => {
+      askedReady = resolve
+    })
+    const p1 = makeInstalledPlugin({
+      id: 'p111111111111',
+      enabled: true,
+      contents: makeContents({ name: 'alpha', title: 'Alpha' }),
+    })
+    const p2 = makeInstalledPlugin({
+      id: 'p222222222222',
+      source: { kind: 'kettu', id: 'bcdefghj24' },
+      enabled: true,
+      contents: makeContents({ name: 'beta', title: 'Beta' }),
+    })
+    const h = createHarness({ directAccess: false, plugins: [p1, p2] })
+    const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    deps.ask = (_sid, ask) => {
+      h.asked.push({ ask })
+      askedReady()
+      return {
+        entryId: 'ask-1',
+        answer: new Promise<ExtensionAnswer>((resolve) => {
+          resolveAnswer = resolve
+        }),
+      }
+    }
+
+    const pending = h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'plugin', id: p1.id, enabled: false },
+        { kind: 'plugin', id: p2.id, enabled: false },
+      ],
+    })
+    await waitingAsk
+    await deps.uninstallPlugin(p2.id)
+    resolveAnswer({ decision: 'confirm' })
+
+    const res = await pending
+    expect(res.isError).toBe(true)
+    expect((res.content[0] as { text: string }).text).toContain('Nothing was done:')
+    expect(h.getPlugins().find((p) => p.id === p1.id)?.enabled).toBe(true)
+    expect(h.asked[0]!.settled?.outcome.kind).toBe('failed')
+    expect(h.asked[0]!.settled?.restore).toBeUndefined()
+    expect(h.recorded).toHaveLength(0)
+  })
+
+  it('rolls back earlier batch changes cleanly when a later switch fails mid-batch', async () => {
+    const p1 = makeInstalledPlugin({
+      id: 'p111111111111',
+      enabled: true,
+      contents: makeContents({ name: 'alpha', title: 'Alpha' }),
+    })
+    const p2 = makeInstalledPlugin({
+      id: 'p222222222222',
+      source: { kind: 'kettu', id: 'bcdefghj24' },
+      enabled: true,
+      contents: makeContents({ name: 'beta', title: 'Beta' }),
+    })
+    const h = createHarness({
+      directAccess: true,
+      plugins: [p1, p2],
+      themes: [
+        { id: 'kettu', name: 'Kettu', active: true, source: 'builtin' },
+        { id: 'nord', name: 'Nord', active: false, source: 'file' },
+      ],
+      chosenTheme: 'kettu',
+    })
+    const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+    const realSetEnabled = deps.setPluginEnabled
+    const calls: string[] = []
+    deps.setPluginEnabled = async (id, enabled) => {
+      calls.push(`${id}:${enabled}`)
+      if (id === p2.id && !enabled) {
+        await deps.uninstallPlugin(id)
+        throw new Error('plugins.notFound')
+      }
+      return realSetEnabled(id, enabled)
+    }
+
+    const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+      changes: [
+        { kind: 'plugin', id: p1.id, enabled: false },
+        { kind: 'theme', id: 'nord', use: true },
+        { kind: 'plugin', id: p2.id, enabled: false },
+      ],
+    })
+    expect(res.isError).toBe(true)
+    expect((res.content[0] as { text: string }).text).toBe('Nothing was done: plugins.notFound')
+    expect(h.getPlugins().find((p) => p.id === p1.id)?.enabled).toBe(true)
+    expect(h.getThemes().chosen).toBe('kettu')
+    expect(calls).toEqual([`${p1.id}:false`, `${p2.id}:false`, `${p1.id}:true`])
+    expect(h.recorded).toHaveLength(0)
+  })
+
+  it('reports partial state instead of Nothing was done when mid-batch rollback also fails', async () => {
+    for (const directAccess of [true, false]) {
+      const p1 = makeInstalledPlugin({
+        id: 'p111111111111',
+        enabled: true,
+        contents: makeContents({ name: 'alpha', title: 'Alpha' }),
+      })
+      const p2 = makeInstalledPlugin({
+        id: 'p222222222222',
+        source: { kind: 'kettu', id: 'bcdefghj24' },
+        enabled: true,
+        contents: makeContents({ name: 'beta', title: 'Beta' }),
+      })
+      const h = createHarness({ directAccess, decision: 'confirm', plugins: [p1, p2] })
+      const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      const realSetEnabled = deps.setPluginEnabled
+      deps.setPluginEnabled = async (id, enabled) => {
+        if (id === p2.id && !enabled) throw new Error('plugins.notFound')
+        if (id === p1.id && enabled) throw new Error('rollback EIO')
+        return realSetEnabled(id, enabled)
+      }
+
+      const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [
+          { kind: 'plugin', id: p1.id, enabled: false },
+          { kind: 'plugin', id: p2.id, enabled: false },
+        ],
+      })
+      const text = (res.content[0] as { text: string }).text
+      expect(res.isError).toBe(true)
+      expect(text).not.toContain('Nothing was done')
+      expect(text).toContain('Partially applied')
+      expect(text).toContain('plugins.notFound')
+      expect(text).toContain('rollback EIO')
+      expect(h.getPlugins().find((p) => p.id === p1.id)?.enabled).toBe(false)
+
+      const expectedRestore = [{ kind: 'plugin_enabled', pluginId: p1.id, from: true, to: false }]
+      if (directAccess) {
+        expect(h.recorded).toHaveLength(1)
+        expect(h.recorded[0]!.outcome).toEqual({ kind: 'failed', message: text })
+        expect(h.recorded[0]!.restore).toEqual(expectedRestore)
+      } else {
+        expect(h.asked).toHaveLength(1)
+        expect(h.asked[0]!.settled?.outcome).toEqual({ kind: 'failed', message: text })
+        expect(h.asked[0]!.settled?.restore).toEqual(expectedRestore)
+      }
+    }
+  })
+
+  it('patches only requested skill fields on confirmation without overwriting concurrent edits', async () => {
+    const baseSkill: MarketSkill = {
+      id: 'local:probe',
+      name: 'probe',
+      description: 'old',
+      source: 'local',
+      origin: '/unused',
+      version: null,
+      agents: ['codex'],
+      on: true,
+    }
+    const allAgents = [
+      makeAgent('claude-code', 'Claude Code'),
+      makeAgent('codex', 'Codex'),
+      makeAgent('pi', 'Pi'),
+    ]
+
+    // 1. Enabled-only pending switch preserves concurrent agents + description edits, and Undo only reverts `on`.
+    {
+      let resolveAnswer: (value: ExtensionAnswer) => void = () => {}
+      let askedReady: () => void = () => {}
+      const waitingAsk = new Promise<void>((resolve) => {
+        askedReady = resolve
+      })
+      const h = createHarness({
+        directAccess: false,
+        agents: allAgents,
+        skills: [{ ...baseSkill, agents: ['codex'] }],
+      })
+      const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      deps.ask = (_sid, ask) => {
+        h.asked.push({ ask })
+        askedReady()
+        return {
+          entryId: 'ask-1',
+          answer: new Promise<ExtensionAnswer>((resolve) => {
+            resolveAnswer = resolve
+          }),
+        }
+      }
+
+      const pending = h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'skill', id: baseSkill.id, enabled: false }],
+      })
+      await waitingAsk
+      await deps.putSkills([{ ...h.getSkills()[0]!, agents: ['pi'], description: 'fresh' }])
+      resolveAnswer({ decision: 'confirm' })
+
+      const res = await pending
+      expect(res.isError).toBeUndefined()
+      expect(h.getSkills()[0]).toMatchObject({
+        id: baseSkill.id,
+        on: false,
+        agents: ['pi'],
+        description: 'fresh',
+      })
+      expect(h.asked[0]!.settled?.restore).toEqual([
+        { kind: 'skill_enabled', skillId: baseSkill.id, from: true, to: false },
+      ])
+
+      await h.tools.undo(h.asked[0]!.settled!.restore!)
+      expect(h.getSkills()[0]).toMatchObject({
+        id: baseSkill.id,
+        on: true,
+        agents: ['pi'],
+        description: 'fresh',
+      })
+    }
+
+    // 2. Agents-only pending switch preserves concurrent disable + description edits, and Undo only reverts `agents`.
+    {
+      let resolveAnswer: (value: ExtensionAnswer) => void = () => {}
+      let askedReady: () => void = () => {}
+      const waitingAsk = new Promise<void>((resolve) => {
+        askedReady = resolve
+      })
+      const h = createHarness({
+        directAccess: false,
+        agents: allAgents,
+        skills: [{ ...baseSkill, agents: ['codex'] }],
+      })
+      const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      deps.ask = (_sid, ask) => {
+        h.asked.push({ ask })
+        askedReady()
+        return {
+          entryId: 'ask-1',
+          answer: new Promise<ExtensionAnswer>((resolve) => {
+            resolveAnswer = resolve
+          }),
+        }
+      }
+
+      const pending = h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'skill', id: baseSkill.id, agents: ['pi'] }],
+      })
+      await waitingAsk
+      await deps.putSkills([{ ...h.getSkills()[0]!, on: false, description: 'fresh' }])
+      resolveAnswer({ decision: 'confirm' })
+
+      const res = await pending
+      expect(res.isError).toBeUndefined()
+      expect(h.getSkills()[0]).toMatchObject({
+        id: baseSkill.id,
+        on: false,
+        agents: ['pi'],
+        description: 'fresh',
+      })
+      expect(h.asked[0]!.settled?.restore).toEqual([
+        { kind: 'skill_agents', skillId: baseSkill.id, from: ['codex'], to: ['pi'] },
+      ])
+
+      await h.tools.undo(h.asked[0]!.settled!.restore!)
+      expect(h.getSkills()[0]).toMatchObject({
+        id: baseSkill.id,
+        on: false,
+        agents: ['codex'],
+        description: 'fresh',
+      })
+    }
+
+    // 3. Removed skill before confirmation is refused and never reinserted.
+    {
+      let resolveAnswer: (value: ExtensionAnswer) => void = () => {}
+      let askedReady: () => void = () => {}
+      const waitingAsk = new Promise<void>((resolve) => {
+        askedReady = resolve
+      })
+      const h = createHarness({
+        directAccess: false,
+        agents: allAgents,
+        skills: [{ ...baseSkill, agents: ['codex'] }],
+      })
+      const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      deps.ask = (_sid, ask) => {
+        h.asked.push({ ask })
+        askedReady()
+        return {
+          entryId: 'ask-1',
+          answer: new Promise<ExtensionAnswer>((resolve) => {
+            resolveAnswer = resolve
+          }),
+        }
+      }
+
+      const pending = h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'skill', id: baseSkill.id, enabled: false }],
+      })
+      await waitingAsk
+      await deps.removeSkills([baseSkill.id])
+      resolveAnswer({ decision: 'confirm' })
+
+      const res = await pending
+      expect(res.isError).toBe(true)
+      expect((res.content[0] as { text: string }).text).toContain('Nothing was done:')
+      expect(h.getSkills()).toEqual([])
+      expect(h.asked[0]!.settled?.restore).toBeUndefined()
+    }
+  })
+
+  it('tracks live skill transitions on concurrent same-field edits and mid-batch plugin awaits', async () => {
+    const baseSkill: MarketSkill = {
+      id: 'local:probe',
+      name: 'probe',
+      description: 'old',
+      source: 'local',
+      origin: '/unused',
+      version: null,
+      agents: ['codex'],
+      on: true,
+    }
+    const allAgents = [
+      makeAgent('claude-code', 'Claude Code'),
+      makeAgent('codex', 'Codex'),
+      makeAgent('pi', 'Pi'),
+    ]
+
+    // Concurrent edit already sets target state -> clean no-op with no Undo restore.
+    {
+      let resolveAnswer: (value: ExtensionAnswer) => void = () => {}
+      let askedReady: () => void = () => {}
+      const waitingAsk = new Promise<void>((resolve) => {
+        askedReady = resolve
+      })
+      const h = createHarness({
+        directAccess: false,
+        agents: allAgents,
+        skills: [{ ...baseSkill, agents: ['codex'] }],
+      })
+      const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      deps.ask = (_sid, ask) => {
+        h.asked.push({ ask })
+        askedReady()
+        return {
+          entryId: 'ask-1',
+          answer: new Promise<ExtensionAnswer>((resolve) => {
+            resolveAnswer = resolve
+          }),
+        }
+      }
+
+      const pending = h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'skill', id: baseSkill.id, enabled: false }],
+      })
+      await waitingAsk
+      await deps.putSkills([
+        { ...h.getSkills()[0]!, on: false, agents: ['pi'], description: 'fresh' },
+      ])
+      resolveAnswer({ decision: 'confirm' })
+
+      const res = await pending
+      expect(res.isError).toBeUndefined()
+      expect((res.structuredContent as { changed: boolean }).changed).toBe(false)
+      expect(h.asked[0]!.settled?.restore).toBeUndefined()
+      expect(h.getSkills()[0]).toMatchObject({ on: false, agents: ['pi'], description: 'fresh' })
+    }
+
+    // Concurrent edit changes agents to Claude Code before confirming Pi -> summary and Undo reflect Claude Code.
+    {
+      let resolveAnswer: (value: ExtensionAnswer) => void = () => {}
+      let askedReady: () => void = () => {}
+      const waitingAsk = new Promise<void>((resolve) => {
+        askedReady = resolve
+      })
+      const h = createHarness({
+        directAccess: false,
+        agents: allAgents,
+        skills: [{ ...baseSkill, agents: ['codex'] }],
+      })
+      const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      deps.ask = (_sid, ask) => {
+        h.asked.push({ ask })
+        askedReady()
+        return {
+          entryId: 'ask-1',
+          answer: new Promise<ExtensionAnswer>((resolve) => {
+            resolveAnswer = resolve
+          }),
+        }
+      }
+
+      const pending = h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'skill', id: baseSkill.id, agents: ['pi'] }],
+      })
+      await waitingAsk
+      await deps.putSkills([{ ...h.getSkills()[0]!, agents: ['claude-code'] }])
+      resolveAnswer({ decision: 'confirm' })
+
+      const res = await pending
+      expect(res.isError).toBeUndefined()
+      expect((res.content[0] as { text: string }).text).toContain('Claude Code -> Pi')
+      expect(h.asked[0]!.settled?.restore).toEqual([
+        { kind: 'skill_agents', skillId: baseSkill.id, from: ['claude-code'], to: ['pi'] },
+      ])
+    }
+
+    // Batch with plugin + skill preserves a skill edit that lands while the plugin switch awaits.
+    {
+      const p1 = makeInstalledPlugin({ id: 'p111111111111', enabled: true })
+      const h = createHarness({
+        directAccess: true,
+        agents: allAgents,
+        plugins: [p1],
+        skills: [{ ...baseSkill, agents: ['codex'] }],
+      })
+      const deps = (h.tools as unknown as { deps: ExtensionToolsDeps }).deps
+      const realSetEnabled = deps.setPluginEnabled
+      deps.setPluginEnabled = async (id, enabled) => {
+        const result = await realSetEnabled(id, enabled)
+        await deps.putSkills([{ ...h.getSkills()[0]!, agents: ['pi'], description: 'mid-batch' }])
+        return result
+      }
+
+      const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [
+          { kind: 'plugin', id: p1.id, enabled: false },
+          { kind: 'skill', id: baseSkill.id, enabled: false },
+        ],
+      })
+      expect(res.isError).toBeUndefined()
+      expect(h.getSkills()[0]).toMatchObject({
+        on: false,
+        agents: ['pi'],
+        description: 'mid-batch',
+      })
+    }
   })
 })

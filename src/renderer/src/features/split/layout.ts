@@ -12,6 +12,7 @@ export type PaneView =
   | {
       kind: 'new'
       agentId: AgentId | null
+      agentChosen?: boolean
       projectPath: string | null
       noProject: boolean
       hostId?: string | null

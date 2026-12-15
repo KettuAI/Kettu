@@ -17,7 +17,9 @@ import {
   readAccount,
   removeAccount,
   sealToken,
+  withAccountRefreshLock,
   writeAccount,
+  type StoredAccount,
 } from '../main/account/store'
 import type { IdentityCipher } from '../main/remote-identity'
 
@@ -72,14 +74,14 @@ export class DaemonSignIn {
   }
 
   private token(refused: string | null): Promise<string> {
+    if (this.refreshing) return this.refreshing
     const access = this.access
     if (access && access.token !== refused && access.expiresAt > this.now()) {
       return Promise.resolve(access.token)
     }
-    if (this.refreshing) return this.refreshing
     const run = (async () => {
       try {
-        return await this.refresh()
+        return await this.refresh(refused)
       } finally {
         this.refreshing = null
       }
@@ -88,22 +90,35 @@ export class DaemonSignIn {
     return run
   }
 
-  private async refresh(): Promise<string> {
-    const stored = await readAccount(this.file, this.warn)
-    if (!stored) throw new NotSignedIn()
-    const refreshToken = await openToken(stored, this.cipher)
-    const tokens = await retryRefresh(() => this.api.refresh(DAEMON_CLIENT, refreshToken), {
-      delaysMs: this.options.retryDelaysMs,
-      windowMs: this.options.retryWindowMs,
-      now: this.now,
+  private async refresh(refused: string | null): Promise<string> {
+    return withAccountRefreshLock(this.file, async () => {
+      const access = this.access
+      if (access && access.token !== refused && access.expiresAt > this.now()) {
+        return access.token
+      }
+      let latestStored: StoredAccount | null = null
+      const tokens = await retryRefresh(
+        async () => {
+          const stored = await readAccount(this.file, this.warn)
+          if (!stored) throw new NotSignedIn()
+          latestStored = stored
+          const refreshToken = await openToken(stored, this.cipher)
+          return this.api.refresh(DAEMON_CLIENT, refreshToken)
+        },
+        {
+          delaysMs: this.options.retryDelaysMs,
+          windowMs: this.options.retryWindowMs,
+          now: this.now,
+        },
+      )
+      // Persist the newly rotated refresh token atomically before exposing the new access token or
+      // releasing the single-flight lock.
+      await writeAccount(this.file, {
+        ...latestStored!,
+        ...(await sealToken(tokens.refreshToken, this.cipher)),
+      })
+      this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+      return tokens.accessToken
     })
-    // Persist the newly rotated refresh token atomically before exposing the new access token or
-    // releasing the single-flight lock.
-    await writeAccount(this.file, {
-      ...stored,
-      ...(await sealToken(tokens.refreshToken, this.cipher)),
-    })
-    this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
-    return tokens.accessToken
   }
 }

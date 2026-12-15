@@ -1203,12 +1203,20 @@ export class AgentHost {
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
     }),
-    onStatus: (statuses) => {
+    onStatus: (statuses, dropped = []) => {
+      const active = new Set<string>()
       for (const st of statuses) {
-        if (st.state !== 'active') {
+        if (st.state === 'active') {
+          active.add(st.id)
+        } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
         }
+      }
+      for (const id of dropped) {
+        if (active.has(id)) continue
+        this.pluginWebSockets.closeAll(id)
+        this.pluginFiles.clear(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -1765,6 +1773,7 @@ export class AgentHost {
       update: (botId, changes) => this.bots.update(botId, changes),
       checkCreate: (draft) => this.bots.checkCreate(draft),
       checkUpdate: (botId, changes) => this.bots.checkUpdate(botId, changes),
+      resolveAgentSwitch: (current, changes) => this.bots.resolveAgentSwitch(current, changes),
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       inspectRegisterProject: (params) => this.bots.inspectRegisterProject(params),
@@ -2159,8 +2168,10 @@ export class AgentHost {
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
       office: async (found, format) =>
         (await exportVersion(this.artifacts, found, format))[0]!.bytes,
-      write: (project, relative, bytes, replace) =>
-        this.filesCall(project, (root) => this.files.save(root, relative, bytes, replace)),
+      write: (project, relative, bytes, replace, expectedStamp) =>
+        this.filesCall(project, (root) =>
+          this.files.save(root, relative, bytes, replace, expectedStamp),
+        ),
       stamp: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
       scratch: (project) => this.scratch.contains(project),
@@ -3737,6 +3748,9 @@ export class AgentHost {
       refreshAgentLimits: (agentId) =>
         this.agents.refreshLimits(agentId, { skipCooldown: true, probePlan: false }),
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
+      hasProviderBinding: (agentId, providerId) =>
+        this.agentProviders?.getConfig(agentId).bindings.some((b) => b.providerId === providerId) ??
+        true,
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
@@ -4340,6 +4354,18 @@ export class AgentHost {
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
       log,
+    })
+    this.projects.setActivityLookup(() => {
+      const snapshot = this.sessions.projectActivitySnapshot(this.bots.shownProjectBotIds())
+      for (const task of this.tasks.list()) {
+        const activityAt = task.updatedAt || 0
+        if (!(activityAt > 0)) continue
+        const owner = this.projects.find(task.projectPath)
+        const key = pathKey(owner?.path ?? task.projectPath, platform)
+        const prev = snapshot.byProject.get(key) ?? 0
+        if (activityAt > prev) snapshot.byProject.set(key, activityAt)
+      }
+      return snapshot
     })
     this.projects.onChange((projects, noProject, projectGroups) => {
       this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
@@ -10182,10 +10208,17 @@ export class AgentHost {
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
         this.tasks.allowSharedReview(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
-      'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
+      'tasks.delete': async ({ taskId }) => {
+        await this.tasks.delete(taskId)
+        this.projects.refreshActivity()
+      },
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),
       'tasks.pin': ({ taskId, stepId, pick }) => this.tasks.pinStep(taskId, stepId, pick),
-      'tasks.update': ({ taskId, ...change }) => this.tasks.update(taskId, change),
+      'tasks.update': async ({ taskId, ...change }) => {
+        const view = await this.tasks.update(taskId, change)
+        if (change.archived !== undefined) this.projects.refreshActivity()
+        return view
+      },
       'tasks.saveWorkflow': ({ taskId }) => this.saveTaskWorkflow(taskId),
       'tasks.publishWorkflow': ({ taskId }) => this.publishTaskWorkflow(taskId),
       'sessions.removeAll': async () => {
@@ -10297,12 +10330,12 @@ export class AgentHost {
       'git.stashes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.stashes(p)),
       'git.stashPush': ({ projectPath, message, includeUntracked }) =>
         this.gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
-      'git.stashApply': ({ projectPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref)),
-      'git.stashPop': ({ projectPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref)),
-      'git.stashDrop': ({ projectPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref)),
+      'git.stashApply': ({ projectPath, ref, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref, oid)),
+      'git.stashPop': ({ projectPath, ref, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref, oid)),
+      'git.stashDrop': ({ projectPath, ref, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref, oid)),
       'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
       'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
       'git.stack': ({ url, fresh }) => this.gitCall((g) => g.stack(url, fresh)),

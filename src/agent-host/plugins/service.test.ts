@@ -1175,4 +1175,105 @@ describe("a plugin's tools, settings and storage", () => {
     if (typeof parsedOver === 'string') throw new Error(parsedOver)
     expect(parsedOver.plugins.p123456789abc?.contents.icon).toBeNull()
   })
+
+  it.each([
+    ['automatic', false],
+    ['manual', false],
+    ['automatic', true],
+    ['manual', true],
+  ] as const)(
+    'restores removed item agents, on, and wasOn on failed %s update (disabled=%s)',
+    async (kind, disabled) => {
+      const h = await host()
+      const v1Files: Files = {
+        'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'review-kit', version: '1.0.0' }),
+        'skills/review/SKILL.md':
+          '---\nname: review\ndescription: Reviews a change.\n---\nReview.\n',
+        'skills/kept/SKILL.md': '---\nname: kept\ndescription: Kept skill.\n---\nKept.\n',
+        'mcp.json': JSON.stringify({
+          $schema: MCP_SCHEMA,
+          mcpServers: {
+            tracker: { type: 'streamable-http', url: 'https://tracker.example.com/mcp' },
+          },
+        }),
+      }
+      const v2Files: Files = {
+        'plugin.json': JSON.stringify({ $schema: SCHEMA, name: 'review-kit', version: '1.1.0' }),
+        'sh.kettu/workflows/quick.yaml': WORKFLOW,
+      }
+      h.market.version = '1.0.0'
+      h.market.files = v1Files
+      const plan = await h.plugins.inspect(fromMarket)
+      const installed = await h.plugins.install(plan.token)
+
+      // Customize per-item agents and enabled switches before the update.
+      h.settings.skills = h.settings.skills.map((item) =>
+        item.name === 'review'
+          ? { ...item, agents: ['codex'], on: false }
+          : { ...item, agents: ['claude-code'], on: true },
+      )
+      h.settings.servers = h.settings.servers.map((item) => ({
+        ...item,
+        agents: ['pi'],
+        on: false,
+      }))
+      if (disabled) await h.plugins.setEnabled(installed.id, false)
+
+      const beforeSkills = structuredClone(h.settings.skills)
+      const beforeServers = structuredClone(h.settings.servers)
+      const beforeWasOn = [...h.saved().plugins[installed.id]!.wasOn]
+
+      // Offer v1.1 removing all skills/servers and adding a workflow whose install throws EIO once.
+      h.market.version = '1.1.0'
+      h.market.files = v2Files
+      const realInstall = h.library.installPlugin.bind(h.library)
+      let failOnce = true
+      h.library.installPlugin = async (text, origin) => {
+        if (failOnce) {
+          failOnce = false
+          throw Object.assign(new Error('simulated workflow write EIO'), { code: 'EIO' })
+        }
+        return realInstall(text, origin)
+      }
+
+      if (kind === 'automatic') {
+        await h.plugins.checkUpdates(installed.id)
+        const view = await h.plugins.view(installed.id)
+        expect(view.revision).toBe('1.0.0')
+        expect(view.contents.version).toBe('1.0.0')
+        expect(view.updateError).toContain('EIO')
+      } else {
+        const updatePlan = await h.plugins.inspect(fromMarket)
+        await expect(h.plugins.install(updatePlan.token)).rejects.toThrow('EIO')
+        const view = await h.plugins.view(installed.id)
+        expect(view.revision).toBe('1.0.0')
+        expect(view.contents.version).toBe('1.0.0')
+      }
+
+      // Per-item agents, on, and wasOn settings are preserved intact after rollback.
+      expect(h.settings.skills).toEqual(beforeSkills)
+      expect(h.settings.servers).toEqual(beforeServers)
+      expect(h.saved().plugins[installed.id]!.wasOn).toEqual(beforeWasOn)
+      const versionDirs = (await readdir(h.plugins.folderOf(installed.id))).filter((name) =>
+        name.startsWith('v-'),
+      )
+      expect(versionDirs).toHaveLength(1)
+
+      if (disabled) {
+        await h.plugins.setEnabled(installed.id, true)
+        expect(h.settings.skills.find((s) => s.name === 'review')).toMatchObject({
+          agents: ['codex'],
+          on: false,
+        })
+        expect(h.settings.skills.find((s) => s.name === 'kept')).toMatchObject({
+          agents: ['claude-code'],
+          on: true,
+        })
+        expect(h.settings.servers.find((s) => s.name === 'tracker')).toMatchObject({
+          agents: ['pi'],
+          on: false,
+        })
+      }
+    },
+  )
 })

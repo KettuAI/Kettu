@@ -6,6 +6,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentOptions, AgentStatus } from '@shared/agent-host'
+import type { AgentId } from '@shared/agents'
 import { botChatOfSession, botChats, botRequestChatSession } from '@shared/bots'
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -659,5 +661,240 @@ describe('SessionManager.isUserBotMainTurn', () => {
     for (const origin of ['user', 'bot_work', 'routine', 'task', 'subagent']) {
       expect(check({ userTurn: true, channelTurn: false, origin })).toBe(false)
     }
+  })
+})
+
+describe('BotManager.update agent switching model/effort preservation', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  function makeAgentStatus(id: AgentId, name: string): AgentStatus {
+    return {
+      id,
+      name,
+      harnessId: id.includes('~') ? id.slice(0, id.indexOf('~')) : id,
+      installed: true,
+      registered: true,
+      disabled: false,
+      capabilities: { mcpHttp: true },
+    } as unknown as AgentStatus
+  }
+
+  function makeOptions(
+    agentId: AgentId,
+    models: string[],
+    levels: Record<string, string[]>,
+    noLevels?: string[],
+  ): AgentOptions {
+    const firstModel = models[0] ?? 'default'
+    const firstLevels = levels[firstModel]
+    return {
+      agentId,
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: firstModel,
+          choices: models.map((value) => ({ value, name: value })),
+        },
+        ...(firstLevels
+          ? [
+              {
+                id: 'thought_level',
+                name: 'Effort',
+                category: 'thought_level' as const,
+                type: 'select' as const,
+                value: firstLevels[0]!,
+                choices: firstLevels.map((value) => ({ value, name: value })),
+              },
+            ]
+          : []),
+      ],
+      levels: Object.fromEntries(
+        Object.entries(levels).map(([model, values]) => [
+          model,
+          {
+            id: 'thought_level',
+            name: 'Effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: values[0]!,
+            choices: values.map((value) => ({ value, name: value })),
+          },
+        ]),
+      ),
+      ...(noLevels ? { noLevels } : {}),
+      remembered: {},
+      observedAt: 1,
+    }
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-switch-test-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('preserves compatible model and effort on same-harness account switch and clears on explicit null or cross-harness switch', async () => {
+    const optionsByAgent = new Map<AgentId, AgentOptions>([
+      [
+        'antigravity~account-a',
+        makeOptions('antigravity~account-a', ['gemini-4-neon', 'legacy-only'], {
+          'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+          'legacy-only': ['low', 'high'],
+        }),
+      ],
+      [
+        'antigravity~account-b',
+        makeOptions(
+          'antigravity~account-b',
+          ['gemini-4-neon', 'flash-lite'],
+          {
+            'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+          },
+          ['flash-lite'],
+        ),
+      ],
+      [
+        'antigravity~account-c',
+        makeOptions('antigravity~account-c', ['gemini-4-neon'], {
+          'gemini-4-neon': ['low', 'medium', 'high'],
+        }),
+      ],
+      [
+        'codex',
+        makeOptions('codex', ['gpt-5.4'], {
+          'gpt-5.4': ['low', 'medium', 'high', 'xhigh'],
+        }),
+      ],
+    ])
+    const providerBindings = new Map<AgentId, string[]>([
+      ['antigravity~account-a', ['proxy-1']],
+      ['antigravity~account-b', ['proxy-1']],
+      ['antigravity~account-c', []],
+    ])
+    const manager = h.makeManager({
+      agents: () => [
+        makeAgentStatus('antigravity', 'Antigravity'),
+        makeAgentStatus('antigravity~account-a', 'Antigravity A'),
+        makeAgentStatus('antigravity~account-b', 'Antigravity B'),
+        makeAgentStatus('antigravity~account-c', 'Antigravity C'),
+        makeAgentStatus('antigravity~uncached', 'Antigravity Uncached'),
+        makeAgentStatus('codex', 'Codex'),
+      ],
+      agentOptions: (agentId) => optionsByAgent.get(agentId) ?? null,
+      hasProviderBinding: (agentId, providerId) =>
+        (providerBindings.get(agentId) ?? []).includes(providerId),
+    })
+
+    const bot = await manager.create({
+      name: 'Quota Bot',
+      handle: 'quota',
+      agentId: 'antigravity~account-a',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    })
+
+    // 1. Same-harness switch with compatible model + effort preserves both.
+    const switchedSame = await manager.update(bot.id, { agentId: 'antigravity~account-b' })
+    expect(switchedSame.agentId).toBe('antigravity~account-b')
+    expect(switchedSame.model).toBe('gemini-4-neon')
+    expect(switchedSame.effort).toBe('xhigh')
+
+    // 2. Same-harness switch to an account without cached options yet preserves both.
+    const switchedUncached = await manager.update(bot.id, { agentId: 'antigravity~uncached' })
+    expect(switchedUncached.agentId).toBe('antigravity~uncached')
+    expect(switchedUncached.model).toBe('gemini-4-neon')
+    expect(switchedUncached.effort).toBe('xhigh')
+
+    // 3. Same-harness switch when model is compatible but effort is unsupported preserves model and clears effort.
+    const switchedLowerEffort = await manager.update(bot.id, { agentId: 'antigravity~account-c' })
+    expect(switchedLowerEffort.agentId).toBe('antigravity~account-c')
+    expect(switchedLowerEffort.model).toBe('gemini-4-neon')
+    expect(switchedLowerEffort.effort).toBeNull()
+
+    // 4. Same-harness switch when model itself is unsupported on target clears both model and effort.
+    await manager.update(bot.id, {
+      agentId: 'antigravity~account-a',
+      model: 'legacy-only',
+      effort: 'high',
+    })
+    const switchedUnsupportedModel = await manager.update(bot.id, {
+      agentId: 'antigravity~account-b',
+    })
+    expect(switchedUnsupportedModel.agentId).toBe('antigravity~account-b')
+    expect(switchedUnsupportedModel.model).toBeNull()
+    expect(switchedUnsupportedModel.effort).toBeNull()
+
+    // 5. Same-harness switch when target marks the model in noLevels keeps model and clears effort.
+    await manager.update(bot.id, {
+      agentId: 'antigravity~account-a',
+      model: 'flash-lite',
+      effort: 'high',
+    })
+    const switchedNoLevels = await manager.update(bot.id, { agentId: 'antigravity~account-b' })
+    expect(switchedNoLevels.model).toBe('flash-lite')
+    expect(switchedNoLevels.effort).toBeNull()
+
+    // 6. Explicit null still clears model/effort on same-harness switch.
+    await manager.update(bot.id, {
+      agentId: 'antigravity~account-a',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    })
+    const clearedEffort = await manager.update(bot.id, {
+      agentId: 'antigravity~account-b',
+      effort: null,
+    })
+    expect(clearedEffort.model).toBe('gemini-4-neon')
+    expect(clearedEffort.effort).toBeNull()
+
+    const clearedModel = await manager.update(bot.id, {
+      agentId: 'antigravity~account-a',
+      model: null,
+      effort: 'high',
+    })
+    expect(clearedModel.model).toBeNull()
+    expect(clearedModel.effort).toBe('high')
+
+    // 7. Custom provider model follows target account provider binding on same-harness switch.
+    await manager.update(bot.id, {
+      agentId: 'antigravity~account-a',
+      model: 'kettu-provider:proxy-1/custom-m',
+      effort: 'high',
+    })
+    const providerKept = await manager.update(bot.id, { agentId: 'antigravity~account-b' })
+    expect(providerKept.model).toBe('kettu-provider:proxy-1/custom-m')
+    expect(providerKept.effort).toBe('high')
+    const providerDropped = await manager.update(bot.id, { agentId: 'antigravity~account-c' })
+    expect(providerDropped.model).toBeNull()
+    expect(providerDropped.effort).toBeNull()
+
+    // 8. Cross-harness switch still clears omitted model and effort to null.
+    await manager.update(bot.id, {
+      agentId: 'antigravity~account-a',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    })
+    const switchedCrossHarness = await manager.update(bot.id, { agentId: 'codex' })
+    expect(switchedCrossHarness.agentId).toBe('codex')
+    expect(switchedCrossHarness.model).toBeNull()
+    expect(switchedCrossHarness.effort).toBeNull()
+
+    // 9. Cross-harness switch with explicit model/effort keeps explicit values.
+    const switchedCrossExplicit = await manager.update(bot.id, {
+      agentId: 'antigravity~account-b',
+      model: 'gemini-4-neon',
+      effort: 'high',
+    })
+    expect(switchedCrossExplicit.agentId).toBe('antigravity~account-b')
+    expect(switchedCrossExplicit.model).toBe('gemini-4-neon')
+    expect(switchedCrossExplicit.effort).toBe('high')
   })
 })

@@ -1,6 +1,8 @@
+import { EventEmitter } from 'node:events'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   PluginRequestError,
@@ -20,9 +22,12 @@ import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
 import type { PluginApiCall } from './call'
 import { PluginHostClient } from './client'
+import { PluginFiles } from './files'
 import { PLUGIN_EVENTS, RANDOM_BYTES_MAX, createPluginApi, type PluginApiDeps } from './functions'
+import { InstalledScripts } from './installed'
 import type { HttpTransport } from './network'
 import { PluginStorage } from './storage'
+import { PluginWebSockets } from './ws'
 import { tempFolder } from '../testing/temp'
 
 let engine: Engine
@@ -289,6 +294,276 @@ describe('the plugin host over its port', () => {
     expect(await waiting).toBe('unavailable')
     expect(wants).toEqual([true, false])
     expect(await code(client.start())).toBe('unavailable')
+  })
+
+  it('closes plugin WebSockets and clears held files when the plugin host disconnects or drops a plugin', async () => {
+    class FakeSocket extends EventEmitter {
+      readyState = 1
+      terminated = 0
+      terminate(): void {
+        this.terminated++
+        this.readyState = 3
+      }
+      close(): void {
+        this.terminate()
+      }
+    }
+    const created: FakeSocket[] = []
+    const sockets = new PluginWebSockets({
+      deliver: () => {},
+      createSocket: () => {
+        const ws = new FakeSocket()
+        created.push(ws)
+        return ws as unknown as WebSocket
+      },
+    })
+    const files = new PluginFiles()
+    const client = new PluginHostClient({
+      want: () => {},
+      functions: {},
+      log: () => {},
+      onStatus: (statuses, dropped) => {
+        const active = new Set<string>()
+        for (const st of statuses) {
+          if (st.state === 'active') active.add(st.id)
+          else {
+            sockets.closeAll(st.id)
+            files.clear(st.id)
+          }
+        }
+        for (const id of dropped) {
+          if (active.has(id)) continue
+          sockets.closeAll(id)
+          files.clear(id)
+        }
+      },
+      timings: { startMs: 1000, idleStopMs: 10_000, crashWindowMs: 10_000 },
+    })
+
+    const attachFakePort = () => {
+      let onMsg: (data: unknown) => void = () => {}
+      let onClose: () => void = () => {}
+      const port: PortChannel<AgentToPluginHost> = {
+        send: () => {},
+        onMessage: (cb) => {
+          onMsg = cb
+        },
+        onClose: (cb) => {
+          onClose = cb
+        },
+        close: () => {},
+      }
+      const starting = client.start()
+      client.attach(port)
+      return { starting, emit: (data: unknown) => onMsg(data), disconnect: () => onClose() }
+    }
+
+    client.register({ id: 'example', scriptPath: '/example.js', activation: ['command:run'] })
+    const first = attachFakePort()
+    await first.starting
+    first.emit({
+      type: 'status',
+      plugins: [{ id: 'example', state: 'active', crashes: 0, reason: null }],
+    })
+    const ws1 = sockets.open('example', ['network:example.com'], { url: 'wss://example.com' })
+    const file1 = files.put('example', new Uint8Array([1, 2, 3]))
+    expect(created).toHaveLength(1)
+    expect(created[0]!.terminated).toBe(0)
+    expect(files.has('example', file1.handle)).toBe(true)
+
+    // Plugin-host process disconnects while agent host stays alive.
+    first.disconnect()
+    expect(client.status()).toEqual([])
+    expect(created[0]!.terminated).toBe(1)
+    expect(files.has('example', file1.handle)).toBe(false)
+    expect(() => sockets.send('example', { id: ws1.id, data: 'hi' })).toThrow(
+      'Unknown WebSocket id',
+    )
+
+    // Reconnecting and opening one replacement socket leaves only the replacement open.
+    const second = attachFakePort()
+    await second.starting
+    second.emit({
+      type: 'status',
+      plugins: [{ id: 'example', state: 'active', crashes: 0, reason: null }],
+    })
+    const ws2 = sockets.open('example', ['network:example.com'], { url: 'wss://example.com' })
+    expect(created).toHaveLength(2)
+    expect(created[1]!.terminated).toBe(0)
+
+    // Vanishing from a status update also closes sockets owned by the dropped plugin.
+    second.emit({ type: 'status', plugins: [] })
+    expect(created[1]!.terminated).toBe(1)
+    expect(() => sockets.send('example', { id: ws2.id, data: 'hi' })).toThrow(
+      'Unknown WebSocket id',
+    )
+
+    client.stop()
+    sockets.dispose()
+    files.dispose()
+  })
+
+  it('cancels pending activation when disabled or updated while awaiting plugin-host start', async () => {
+    const runCase = async (kind: 'disable' | 'update') => {
+      const readPaths: string[] = []
+      const scriptsMap = new Map<string, string>([
+        ['/v1.js', `exports.version = () => 'v1'`],
+        ['/v2.js', `exports.version = () => 'v2'`],
+      ])
+      let wakeWant: () => void = () => {}
+      const wanted = new Promise<void>((resolve) => {
+        wakeWant = resolve
+      })
+      const client = new PluginHostClient({
+        want: (run) => {
+          if (run) wakeWant()
+        },
+        functions: {},
+        log: () => {},
+        timings: { startMs: 1000, idleStopMs: 5000, crashWindowMs: 5000 },
+      })
+      const installed = new InstalledScripts(client, (_id, error) => {
+        throw error
+      })
+      await installed.sync([
+        {
+          id: 'demo',
+          scriptPath: '/v1.js',
+          activation: ['session.started'],
+          revision: 'rev-1',
+          permissions: [],
+        },
+      ])
+
+      const pendingActivate = client.activate('demo', 'session.started')
+      await wanted
+
+      if (kind === 'disable') {
+        await installed.sync([])
+      } else {
+        await installed.sync([
+          {
+            id: 'demo',
+            scriptPath: '/v2.js',
+            activation: ['session.started'],
+            revision: 'rev-2',
+            permissions: [],
+          },
+        ])
+      }
+
+      const service = createPluginService({
+        engine,
+        readScript: async (scriptPath) => {
+          readPaths.push(scriptPath)
+          return scriptsMap.get(scriptPath)!
+        },
+        log: () => {},
+        limits: { callMs: 100, answerMs: 1000 },
+      })
+      const [agentEnd, hostEnd] = pair()
+      service.connect(hostEnd)
+      client.attach(agentEnd)
+
+      const errCode = await code(pendingActivate)
+      expect(errCode).toBe(kind === 'disable' ? 'invalid' : 'not_active')
+      expect(readPaths).toEqual([])
+      expect(client.status()).toEqual([])
+
+      if (kind === 'disable') {
+        expect(await code(client.activate('demo', 'session.started'))).toBe('invalid')
+        expect(readPaths).toEqual([])
+      } else {
+        await client.activate('demo', 'session.started')
+        expect(readPaths).toEqual(['/v2.js'])
+        expect(await client.call('demo', 'version', [])).toBe('v2')
+      }
+
+      service.stop()
+      client.stop()
+    }
+
+    await runCase('disable')
+    await runCase('update')
+  })
+
+  it('aborts an in-flight activation on an attached port when unregistered or updated mid-load', async () => {
+    const readPaths: string[] = []
+    let releaseV1: () => void = () => {}
+    const v1Gate = new Promise<void>((resolve) => {
+      releaseV1 = resolve
+    })
+    let v1Started: () => void = () => {}
+    const v1Reading = new Promise<void>((resolve) => {
+      v1Started = resolve
+    })
+
+    const service = createPluginService({
+      engine,
+      readScript: async (scriptPath) => {
+        readPaths.push(scriptPath)
+        if (scriptPath === '/v1.js') {
+          v1Started()
+          await v1Gate
+          return `exports.version = () => 'v1'`
+        }
+        return `exports.version = () => 'v2'`
+      },
+      log: () => {},
+      limits: { callMs: 100, answerMs: 1000 },
+    })
+    const client = new PluginHostClient({
+      want: () => {},
+      functions: {},
+      log: () => {},
+      timings: { startMs: 1000, idleStopMs: 5000, crashWindowMs: 5000 },
+    })
+    const [agentEnd, hostEnd] = pair()
+    service.connect(hostEnd)
+    const starting = client.start()
+    client.attach(agentEnd)
+    await starting
+
+    const installed = new InstalledScripts(client, (_id, error) => {
+      throw error
+    })
+    await installed.sync([
+      {
+        id: 'demo',
+        scriptPath: '/v1.js',
+        activation: ['session.started'],
+        revision: 'rev-1',
+        permissions: [],
+      },
+    ])
+
+    // Start v1 activation; it suspends inside readScript before status becomes active.
+    const v1Activate = client.activate('demo', 'session.started')
+    await v1Reading
+    expect(client.status()).toEqual([])
+
+    // Update to v2 while v1 is still loading on the plugin host.
+    await installed.sync([
+      {
+        id: 'demo',
+        scriptPath: '/v2.js',
+        activation: ['session.started'],
+        revision: 'rev-2',
+        permissions: [],
+      },
+    ])
+
+    // Activate v2 immediately while v1's readScript is still unresolved, then release v1.
+    const v2Activate = client.activate('demo', 'session.started')
+    await v2Activate
+    releaseV1()
+
+    expect(await code(v1Activate)).toBe('not_active')
+    expect(readPaths).toEqual(['/v1.js', '/v2.js'])
+    expect(await client.call('demo', 'version', [])).toBe('v2')
+
+    service.stop()
+    client.stop()
   })
 })
 

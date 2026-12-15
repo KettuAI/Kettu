@@ -247,7 +247,12 @@ export class HostFileTransferService {
       while (remaining > 0 && !cancelled && !stream.closed) {
         const toRead = Math.min(CHUNK_BYTES, remaining)
         const { bytesRead } = await handle.read(buf, 0, toRead, pos)
-        if (bytesRead === 0) break
+        if (cancelled || stream.closed) break
+        if (bytesRead === 0) {
+          throw new Error(
+            `File ended early while reading (sent ${length - remaining} of ${length} bytes)`,
+          )
+        }
         const chunk = new Uint8Array(bytesRead)
         chunk.set(buf.subarray(0, bytesRead))
         await stream.write(chunk)
@@ -255,6 +260,11 @@ export class HostFileTransferService {
         remaining -= bytesRead
       }
       if (!cancelled && !stream.closed) {
+        if (remaining !== 0) {
+          throw new Error(
+            `File ended early while reading (sent ${length - remaining} of ${length} bytes)`,
+          )
+        }
         await stream.end()
       }
     } catch (error) {
@@ -520,19 +530,102 @@ export class HostFileTransferService {
   }
 }
 
+function transferCancelledError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason
+  return new PortRequestError({ code: 'unavailable', message: 'Cancelled by user' })
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw transferCancelledError(signal)
+}
+
+async function openTransferStream(
+  openDataStream: FileTransferOpenStreamFn,
+  hostId: string,
+  meta: FileTransferMeta,
+  signal?: AbortSignal,
+): Promise<MuxStream> {
+  throwIfAborted(signal)
+  const openPromise = openDataStream(
+    hostId,
+    { kind: 'core', service: 'file-transfer' },
+    meta,
+    signal ? { signal } : undefined,
+  )
+  if (!signal) return openPromise
+
+  let settled = false
+  return new Promise<MuxStream>((resolve, reject) => {
+    const cancelLateStream = (stream: MuxStream): void => {
+      if (!stream.closed) {
+        void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+      }
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      reject(transferCancelledError(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    openPromise.then(
+      (stream) => {
+        signal.removeEventListener('abort', onAbort)
+        if (settled || signal.aborted) {
+          cancelLateStream(stream)
+          if (!settled) {
+            settled = true
+            reject(transferCancelledError(signal))
+          }
+          return
+        }
+        settled = true
+        resolve(stream)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        if (settled) return
+        settled = true
+        reject(signal.aborted ? transferCancelledError(signal) : err)
+      },
+    )
+  })
+}
+
+function parsePullFileAck(rawHeader: unknown): PullFileAck {
+  if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+    throw new Error(
+      isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
+        ? rawHeader.message
+        : 'Remote file pull rejected',
+    )
+  }
+  if (
+    typeof rawHeader.length !== 'number' ||
+    !Number.isSafeInteger(rawHeader.length) ||
+    rawHeader.length < 0
+  ) {
+    throw new Error('Remote file pull ACK missing valid length')
+  }
+  return rawHeader as unknown as PullFileAck
+}
+
 /** Reads the first NDJSON control line from a MuxStream and preserves any trailing binary bytes. */
-async function readFirstFrameAndRemainder(
+async function readFirstFrameAndRemainder<T>(
   stream: MuxStream,
+  parseHeader: (raw: unknown) => T,
   onBodyChunk: (chunk: Uint8Array) => Promise<void>,
   onDone: () => void,
   onAbort: (err: Error) => void,
-): Promise<unknown> {
+): Promise<T> {
   return new Promise((resolve, reject) => {
     let headerSettled = false
+    let failed = false
     let headerBuf = new Uint8Array(0)
     let chain: Promise<void> = Promise.resolve()
 
     const fail = (err: Error): void => {
+      if (failed) return
+      failed = true
       if (!headerSettled) {
         headerSettled = true
         reject(err)
@@ -544,6 +637,7 @@ async function readFirstFrameAndRemainder(
     stream.onData((chunk) => {
       chain = chain.then(async () => {
         try {
+          if (failed) return
           if (!headerSettled) {
             const merged = new Uint8Array(headerBuf.length + chunk.length)
             merged.set(headerBuf)
@@ -559,20 +653,24 @@ async function readFirstFrameAndRemainder(
             }
             const line = textDecoder.decode(merged.subarray(0, nl))
             const rest = merged.subarray(nl + 1)
+            let parsed: T
             try {
-              const parsed = JSON.parse(line) as unknown
-              headerSettled = true
-              resolve(parsed)
+              const raw = JSON.parse(line) as unknown
+              parsed = parseHeader(raw)
             } catch (err) {
               fail(err instanceof Error ? err : new Error('Malformed control frame'))
               return
             }
+            headerSettled = true
+            resolve(parsed)
             if (rest.length > 0) {
               await onBodyChunk(rest)
             }
             return
           }
           await onBodyChunk(chunk)
+        } catch (err) {
+          fail(err instanceof Error ? err : new Error(String(err)))
         } finally {
           stream.consume(chunk.byteLength)
         }
@@ -581,6 +679,7 @@ async function readFirstFrameAndRemainder(
 
     stream.onEnd(() => {
       void chain.then(() => {
+        if (failed) return
         if (!headerSettled) {
           fail(new Error('Stream ended before control header'))
           return
@@ -591,7 +690,19 @@ async function readFirstFrameAndRemainder(
 
     stream.onClose((error) => {
       if (error || !stream.remoteEnded) {
-        fail(new PortRequestError(error ?? { code: 'unavailable', message: 'Transfer cancelled' }))
+        if (failed) return
+        failed = true
+        const err = new PortRequestError(
+          error ?? { code: 'unavailable', message: 'Transfer cancelled' },
+        )
+        void chain.then(() => {
+          if (!headerSettled) {
+            headerSettled = true
+            reject(err)
+          } else {
+            onAbort(err)
+          }
+        })
       }
     })
   })
@@ -609,65 +720,97 @@ export async function pullRemoteFileToPath(
   params: { path: string; projectPath?: string; destPath: string },
   options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
 ): Promise<{ filename: string; bytesWritten: number; sha256: string }> {
-  const stream = await openDataStream(
+  const signal = options?.signal
+  const stream = await openTransferStream(
+    openDataStream,
     hostId,
-    { kind: 'core', service: 'file-transfer' },
     {
       op: 'pull-file',
       path: params.path,
       ...(params.projectPath ? { projectPath: params.projectPath } : {}),
     },
+    signal,
   )
   const onAbortSignal = (): void => {
-    stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+    if (!stream.closed) {
+      void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+    }
   }
-  options?.signal?.addEventListener('abort', onAbortSignal, { once: true })
+  signal?.addEventListener('abort', onAbortSignal, { once: true })
 
   const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
-  await mkdir(path.dirname(params.destPath), { recursive: true })
-  const handle = await open(partPath, 'w', 0o644)
-  const hasher = createHash('sha256')
-  let bytesWritten = 0
-  let totalBytes: number | null = null
-  let doneResolve!: () => void
-  let doneReject!: (err: Error) => void
-  const finished = new Promise<void>((res, rej) => {
-    doneResolve = res
-    doneReject = rej
-  })
-
+  let handle: FileHandle | null = null
+  let renamed = false
   try {
-    const rawHeader = await readFirstFrameAndRemainder(
+    throwIfAborted(signal)
+    await mkdir(path.dirname(params.destPath), { recursive: true })
+    throwIfAborted(signal)
+    handle = await open(partPath, 'w', 0o644)
+    throwIfAborted(signal)
+
+    const hasher = createHash('sha256')
+    let bytesWritten = 0
+    let expectedLength: number | null = null
+    let doneResolve!: () => void
+    let doneReject!: (err: Error) => void
+    const finished = new Promise<void>((res, rej) => {
+      doneResolve = res
+      doneReject = rej
+    })
+    finished.catch(() => {})
+
+    const ack = await readFirstFrameAndRemainder(
       stream,
+      (rawHeader) => {
+        const parsed = parsePullFileAck(rawHeader)
+        expectedLength = parsed.length
+        return parsed
+      },
       async (chunk) => {
-        await handle.write(chunk)
+        throwIfAborted(signal)
+        if (expectedLength !== null && bytesWritten + chunk.byteLength > expectedLength) {
+          throw new Error(`Remote file download exceeded declared length (${expectedLength} bytes)`)
+        }
+        await handle!.write(chunk)
         hasher.update(chunk)
         bytesWritten += chunk.byteLength
-        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes })
+        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: expectedLength })
       },
       () => doneResolve(),
       (err) => doneReject(err),
     )
-    if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+    options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: ack.length })
+    await finished
+    throwIfAborted(signal)
+    if (bytesWritten !== ack.length) {
       throw new Error(
-        isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
-          ? rawHeader.message
-          : 'Remote file pull rejected',
+        `Incomplete remote file download: received ${bytesWritten} of ${ack.length} bytes`,
       )
     }
-    const ack = rawHeader as unknown as PullFileAck
-    totalBytes = ack.length
-    options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes })
-    await finished
+    // Half-close local sending direction so both endpoints release the logical stream slot.
+    await stream.end()
+    throwIfAborted(signal)
     await handle.close()
+    handle = null
+    throwIfAborted(signal)
     await rename(partPath, params.destPath)
+    renamed = true
     return { filename: ack.filename, bytesWritten, sha256: hasher.digest('hex') }
   } catch (err) {
-    await handle.close().catch(() => {})
-    await rm(partPath, { force: true }).catch(() => {})
+    if (!stream.closed) {
+      void stream.cancel({
+        code: 'unavailable',
+        message: err instanceof Error ? err.message : 'Transfer failed',
+      })
+    }
+    await handle?.close().catch(() => {})
+    handle = null
+    if (!renamed) {
+      await rm(partPath, { force: true }).catch(() => {})
+    }
     throw err
   } finally {
-    options?.signal?.removeEventListener('abort', onAbortSignal)
+    signal?.removeEventListener('abort', onAbortSignal)
   }
 }
 
@@ -678,9 +821,10 @@ export async function pullRemoteArchiveToPath(
   params: { paths: string[]; projectPath?: string; archiveName?: string; destPath: string },
   options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
 ): Promise<{ archiveName: string; entryCount: number; bytesWritten: number }> {
-  const stream = await openDataStream(
+  const signal = options?.signal
+  const stream = await openTransferStream(
+    openDataStream,
     hostId,
-    { kind: 'core', service: 'file-transfer' },
     {
       op: 'pull-archive',
       format: 'zip',
@@ -688,52 +832,81 @@ export async function pullRemoteArchiveToPath(
       ...(params.projectPath ? { projectPath: params.projectPath } : {}),
       ...(params.archiveName ? { archiveName: params.archiveName } : {}),
     },
+    signal,
   )
   const onAbortSignal = (): void => {
-    stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+    if (!stream.closed) {
+      void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+    }
   }
-  options?.signal?.addEventListener('abort', onAbortSignal, { once: true })
+  signal?.addEventListener('abort', onAbortSignal, { once: true })
 
   const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
-  await mkdir(path.dirname(params.destPath), { recursive: true })
-  const handle = await open(partPath, 'w', 0o644)
-  let bytesWritten = 0
-  let doneResolve!: () => void
-  let doneReject!: (err: Error) => void
-  const finished = new Promise<void>((res, rej) => {
-    doneResolve = res
-    doneReject = rej
-  })
-
+  let handle: FileHandle | null = null
+  let renamed = false
   try {
-    const rawHeader = await readFirstFrameAndRemainder(
+    throwIfAborted(signal)
+    await mkdir(path.dirname(params.destPath), { recursive: true })
+    throwIfAborted(signal)
+    handle = await open(partPath, 'w', 0o644)
+    throwIfAborted(signal)
+
+    let bytesWritten = 0
+    let doneResolve!: () => void
+    let doneReject!: (err: Error) => void
+    const finished = new Promise<void>((res, rej) => {
+      doneResolve = res
+      doneReject = rej
+    })
+    finished.catch(() => {})
+
+    const ack = await readFirstFrameAndRemainder(
       stream,
+      (rawHeader) => {
+        if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+          throw new Error(
+            isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
+              ? rawHeader.message
+              : 'Remote archive pull rejected',
+          )
+        }
+        return rawHeader as unknown as PullArchiveAck
+      },
       async (chunk) => {
-        await handle.write(chunk)
+        throwIfAborted(signal)
+        await handle!.write(chunk)
         bytesWritten += chunk.byteLength
         options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: null })
       },
       () => doneResolve(),
       (err) => doneReject(err),
     )
-    if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
-      throw new Error(
-        isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
-          ? rawHeader.message
-          : 'Remote archive pull rejected',
-      )
-    }
-    const ack = rawHeader as unknown as PullArchiveAck
     await finished
+    throwIfAborted(signal)
+    // Half-close local sending direction so both endpoints release the logical stream slot.
+    await stream.end()
+    throwIfAborted(signal)
     await handle.close()
+    handle = null
+    throwIfAborted(signal)
     await rename(partPath, params.destPath)
+    renamed = true
     return { archiveName: ack.archiveName, entryCount: ack.entryCount, bytesWritten }
   } catch (err) {
-    await handle.close().catch(() => {})
-    await rm(partPath, { force: true }).catch(() => {})
+    if (!stream.closed) {
+      void stream.cancel({
+        code: 'unavailable',
+        message: err instanceof Error ? err.message : 'Transfer failed',
+      })
+    }
+    await handle?.close().catch(() => {})
+    handle = null
+    if (!renamed) {
+      await rm(partPath, { force: true }).catch(() => {})
+    }
     throw err
   } finally {
-    options?.signal?.removeEventListener('abort', onAbortSignal)
+    signal?.removeEventListener('abort', onAbortSignal)
   }
 }
 
@@ -753,8 +926,11 @@ export async function pushLocalFileToRemote(
     onProgress?: (progress: { bytesSent: number; totalBytes: number }) => void
   },
 ): Promise<PushFileDone> {
+  const signal = options?.signal
+  throwIfAborted(signal)
   const info = await stat(params.localPath)
   if (!info.isFile()) throw new Error('Only regular files can be pushed')
+  throwIfAborted(signal)
 
   // Compute SHA-256 first for end-to-end integrity.
   const hasher = createHash('sha256')
@@ -762,6 +938,7 @@ export async function pushLocalFileToRemote(
   try {
     const buf = Buffer.allocUnsafe(CHUNK_BYTES)
     for (;;) {
+      throwIfAborted(signal)
       const { bytesRead } = await hashHandle.read(buf, 0, buf.length, null)
       if (bytesRead === 0) break
       hasher.update(buf.subarray(0, bytesRead))
@@ -772,9 +949,9 @@ export async function pushLocalFileToRemote(
   const sha256 = hasher.digest('hex')
   const filename = params.filename ?? path.basename(params.localPath)
 
-  const stream = await openDataStream(
+  const stream = await openTransferStream(
+    openDataStream,
     hostId,
-    { kind: 'core', service: 'file-transfer' },
     {
       op: 'push-file',
       transferId: randomUUID(),
@@ -785,11 +962,14 @@ export async function pushLocalFileToRemote(
       ...(params.projectPath ? { projectPath: params.projectPath } : {}),
       ...(params.overwrite ? { overwrite: params.overwrite } : {}),
     },
+    signal,
   )
   const onAbortSignal = (): void => {
-    stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+    if (!stream.closed) {
+      void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+    }
   }
-  options?.signal?.addEventListener('abort', onAbortSignal, { once: true })
+  signal?.addEventListener('abort', onAbortSignal, { once: true })
 
   const frames: unknown[] = []
   let frameWaiter: (() => void) | null = null
@@ -825,6 +1005,7 @@ export async function pushLocalFileToRemote(
   const nextFrame = async (): Promise<unknown> => {
     while (frames.length === 0) {
       if (streamError) throw streamError
+      throwIfAborted(signal)
       await new Promise<void>((res) => {
         frameWaiter = () => {
           frameWaiter = null
@@ -836,6 +1017,7 @@ export async function pushLocalFileToRemote(
   }
 
   try {
+    throwIfAborted(signal)
     const ack = await nextFrame()
     if (!isPlainObject(ack) || ack.ok !== true) {
       throw new Error(
@@ -847,18 +1029,19 @@ export async function pushLocalFileToRemote(
     try {
       const chunkBuf = Buffer.allocUnsafe(CHUNK_BYTES)
       for (;;) {
-        if (options?.signal?.aborted) throw new Error('Upload cancelled')
+        throwIfAborted(signal)
         const { bytesRead } = await readHandle.read(chunkBuf, 0, chunkBuf.length, null)
         if (bytesRead === 0) break
         const slice = new Uint8Array(bytesRead)
         slice.set(chunkBuf.subarray(0, bytesRead))
-        await stream.write(slice)
+        await stream.write(slice, signal ? { signal } : undefined)
         bytesSent += bytesRead
         options?.onProgress?.({ bytesSent, totalBytes: info.size })
       }
     } finally {
       await readHandle.close()
     }
+    throwIfAborted(signal)
     await stream.end()
 
     const done = await nextFrame()
@@ -868,7 +1051,15 @@ export async function pushLocalFileToRemote(
       )
     }
     return done as unknown as PushFileDone
+  } catch (err) {
+    if (!stream.closed) {
+      void stream.cancel({
+        code: 'unavailable',
+        message: err instanceof Error ? err.message : 'Upload failed',
+      })
+    }
+    throw err
   } finally {
-    options?.signal?.removeEventListener('abort', onAbortSignal)
+    signal?.removeEventListener('abort', onAbortSignal)
   }
 }

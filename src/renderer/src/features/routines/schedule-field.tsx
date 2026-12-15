@@ -10,7 +10,15 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { enUS, zhCN } from 'react-day-picker/locale'
-import { nextRuns, validateSchedule, type ScheduleProblem } from '@shared/schedule'
+import {
+  localDateString,
+  nextRuns,
+  resolveOnceAt,
+  scheduleTimeZone,
+  systemTimeZone,
+  validateSchedule,
+  type ScheduleProblem,
+} from '@shared/schedule'
 import type { Schedule } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -126,6 +134,7 @@ export function ScheduleField({
   schedule,
   saved,
   done = false,
+  timeZone,
   onSchedule,
   onProblem,
 }: {
@@ -134,12 +143,18 @@ export function ScheduleField({
   saved: Schedule | null
   /** A one-time routine that has run: its past time says when it ran, not what is wrong. */
   done?: boolean
+  /** Host fallback IANA time zone for existing legacy schedules that store none. */
+  timeZone?: string
   onSchedule: (schedule: Schedule) => void
   onProblem?: (problem: ScheduleProblem | null) => void
 }) {
   const { t } = useTranslation('routines')
   const now = useNow()
   const [draft, setDraft] = useState<Schedule>(schedule)
+  const fallbackTimeZone = saved !== null ? timeZone : undefined
+  const effectiveTimeZone = scheduleTimeZone(draft, fallbackTimeZone)
+  const editTimeZone =
+    (draft.kind !== 'every' ? draft.timeZone : undefined) ?? fallbackTimeZone ?? systemTimeZone()
   const [minutes, setMinutes] = useState(() => (schedule.kind === 'every' ? schedule.minutes : 60))
   const [from, setFrom] = useState<number | null>(() =>
     schedule.kind === 'every' ? schedule.from : null,
@@ -147,7 +162,9 @@ export function ScheduleField({
   // What the counted-from field shows while a time is being typed into it.
   const [fromText, setFromText] = useState<string | null>(null)
   const [date, setDate] = useState(() =>
-    schedule.kind === 'once' ? schedule.at.slice(0, 10) : dateOf(Date.now()),
+    schedule.kind === 'once'
+      ? schedule.at.slice(0, 10)
+      : localDateString(Date.now(), scheduleTimeZone(schedule, fallbackTimeZone)),
   )
   const [time, setTime] = useState(() => timeOf(schedule))
   const [days, setDays] = useState<number[]>(() =>
@@ -161,7 +178,8 @@ export function ScheduleField({
   const [caretField, setCaretField] = useState<number | null>(null)
   const [picking, setPicking] = useState(false)
   const report = useRef(onProblem)
-  const problem = validateSchedule(draft, now)
+  const lastReported = useRef<string | null>(null)
+  const problem = validateSchedule(draft, now, effectiveTimeZone)
   const ran = done && draft.kind === 'once' && sameSchedule(draft, saved)
 
   useEffect(() => {
@@ -169,17 +187,22 @@ export function ScheduleField({
   }, [onProblem])
 
   useEffect(() => {
-    report.current?.(validateSchedule(draft))
-  }, [draft])
+    const key = problem ? JSON.stringify(problem) : ''
+    if (lastReported.current === key) return
+    lastReported.current = key
+    report.current?.(problem)
+  }, [problem])
 
   const update = (next: Schedule) => {
     setDraft(next)
-    if (!validateSchedule(next, Date.now())) onSchedule(next)
+    if (!validateSchedule(next, Date.now(), scheduleTimeZone(next, fallbackTimeZone))) {
+      onSchedule(next)
+    }
   }
 
   const choose = (segment: Segment) => {
     if (segment === 'once') {
-      update({ kind: 'once', at: `${date}T${time}` })
+      update({ kind: 'once', at: `${date}T${time}`, timeZone: editTimeZone })
       return
     }
     if (segment === 'every') {
@@ -189,38 +212,44 @@ export function ScheduleField({
       return
     }
     if (segment === 'daily') {
-      update({ kind: 'weekly', days: EVERY_DAY, time })
+      update({ kind: 'weekly', days: EVERY_DAY, time, timeZone: editTimeZone })
       return
     }
     if (segment === 'weekly') {
-      update({ kind: 'weekly', days, time })
+      update({ kind: 'weekly', days, time, timeZone: editTimeZone })
       return
     }
-    update({ kind: 'cron', expression })
+    update({ kind: 'cron', expression, timeZone: editTimeZone })
   }
 
   const setClock = (next: string) => {
     setTime(next)
-    if (segmentOf(draft) === 'once') update({ kind: 'once', at: `${date}T${next}` })
-    else
-      update({ kind: 'weekly', days: segmentOf(draft) === 'daily' ? EVERY_DAY : days, time: next })
+    if (segmentOf(draft) === 'once') {
+      update({ kind: 'once', at: `${date}T${next}`, timeZone: editTimeZone })
+    } else {
+      update({
+        kind: 'weekly',
+        days: segmentOf(draft) === 'daily' ? EVERY_DAY : days,
+        time: next,
+        timeZone: editTimeZone,
+      })
+    }
   }
 
   const trackCaret = (input: HTMLInputElement) => {
     setCaretField(cronFieldAt(input.value, input.selectionStart ?? input.value.length))
   }
 
-  const preview = problem ? [] : nextRuns(draft, now, { count: draft.kind === 'once' ? 1 : 3 })
+  const preview = problem
+    ? []
+    : nextRuns(draft, now, { count: draft.kind === 'once' ? 1 : 3, timeZone: effectiveTimeZone })
   const segment = segmentOf(draft)
   const translate = t as unknown as (
     key: string,
     params?: Record<string, string | number>,
   ) => string
-  const today = localTime(dateOf(now))
-  const onceAt =
-    draft.kind === 'once' && isClock(draft.at.slice(11, 16))
-      ? localTime(draft.at.slice(0, 10), draft.at.slice(11, 16))
-      : null
+  const today = localTime(localDateString(now, editTimeZone))
+  const onceAt = draft.kind === 'once' ? resolveOnceAt(draft, effectiveTimeZone) : null
   const tokens = segment === 'cron' ? cronTokens(expression) : null
   const badField =
     problem && segment === 'cron' ? CRON_FIELDS.findIndex((field) => field === problem.field) : -1
@@ -272,7 +301,7 @@ export function ScheduleField({
                     const next = dateOf(day.getTime())
                     setDate(next)
                     setPicking(false)
-                    update({ kind: 'once', at: `${next}T${time}` })
+                    update({ kind: 'once', at: `${next}T${time}`, timeZone: editTimeZone })
                   }}
                 />
               </PopoverContent>
@@ -335,7 +364,7 @@ export function ScheduleField({
                     if (next.length === 0) return
                     const picked = next.sort((a, b) => a - b)
                     setDays(picked)
-                    update({ kind: 'weekly', days: picked, time })
+                    update({ kind: 'weekly', days: picked, time, timeZone: editTimeZone })
                   }}
                 >
                   {weekdayName(day, 'short').slice(0, 2)}
@@ -363,7 +392,7 @@ export function ScheduleField({
               onChange={(event) => {
                 setExpression(event.target.value)
                 trackCaret(event.target)
-                update({ kind: 'cron', expression: event.target.value })
+                update({ kind: 'cron', expression: event.target.value, timeZone: editTimeZone })
               }}
               onSelect={(event) => trackCaret(event.currentTarget)}
               onFocus={(event) => trackCaret(event.currentTarget)}

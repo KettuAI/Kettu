@@ -51,7 +51,9 @@ function stepState(task: TaskRecord, stepId: string): StepState {
     return 'waiting'
   }
   if (!round) return 'not_reached'
-  if (task.ending?.roundId === round.id) return task.ending.conflicts.length > 0 ? 'error' : 'done'
+  if (task.ending?.roundId === round.id) {
+    return task.ending.conflicts.length > 0 || task.ending.error !== null ? 'error' : 'done'
+  }
   switch (round.state) {
     case 'queued':
       return breakerTripped ? 'needs_you' : 'waiting'

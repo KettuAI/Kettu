@@ -22,6 +22,7 @@ import { createWorktreeGit } from './git'
 import { WorktreeManager } from './manager'
 import {
   computeTaskFolderLayout,
+  countContainerExtraFiles,
   formatTooManyReposMessage,
   isLightweightAgentConfigDir,
   lowestCommonAncestor,
@@ -1175,6 +1176,172 @@ describe('multi-repository task-folder worktrees', () => {
       expect(extRes.linked).toContain(extAgentsDst)
       expect(extRes.copied).not.toContain(extAgentsDst)
       expect(extWarnings.some((w) => w.includes('outside project root'))).toBe(true)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('restores shared plain-folder root files when recreating a multi-repo worktree (#6011)', async () => {
+    const ws = path.join(dir, 'recreate-shared-ws')
+    await mkdir(path.join(ws, '.agents'), { recursive: true })
+    await writeFile(path.join(ws, 'README.md'), 'project docs\n')
+    await writeFile(path.join(ws, '.agents', 'config.md'), 'project config\n')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    // Unborn repository must stay excluded on both initial creation and recreation.
+    const unborn = path.join(ws, 'unborn')
+    await mkdir(unborn, { recursive: true })
+    git(unborn, 'init', '-q', '-b', 'main')
+
+    const wsReal = await realpath(ws)
+    const record = await worktrees.create({
+      projectPath: wsReal,
+      projectRoot: wsReal,
+      projectRepositories: [repoA, repoB, unborn],
+      root: null,
+      template: 'kettu/{slug}',
+      text: 'restore shared files',
+    })
+
+    expect(await readFile(path.join(record.path, 'README.md'), 'utf8')).toBe('project docs\n')
+    expect(await readFile(path.join(record.path, '.agents', 'config.md'), 'utf8')).toBe(
+      'project config\n',
+    )
+    expect(await exists(path.join(record.path, 'unborn'))).toBe(false)
+
+    await worktrees.remove(wsReal, record, {
+      branch: 'keep',
+      expected: await worktrees.inspect(wsReal, record),
+    })
+    expect(await exists(record.path)).toBe(false)
+
+    // Recreate through WorktreeManager without a projectRepositories callback (direct fallback).
+    const manager = new WorktreeManager({
+      git: worktrees,
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: false,
+      }),
+      root: () => null,
+      env: async () => ({ ...process.env, ...ENV }),
+      log: () => {},
+    })
+    await manager.recreate(wsReal, record)
+
+    for (const entry of record.repositories!) {
+      expect(await exists(path.join(entry.path, 'init.txt'))).toBe(true)
+    }
+    expect(await readFile(path.join(record.path, 'README.md'), 'utf8')).toBe('project docs\n')
+    expect(await readFile(path.join(record.path, '.agents', 'config.md'), 'utf8')).toBe(
+      'project config\n',
+    )
+    expect(await exists(path.join(record.path, 'unborn'))).toBe(false)
+    // Source files in the project root must remain untouched.
+    expect(await readFile(path.join(wsReal, 'README.md'), 'utf8')).toBe('project docs\n')
+    expect(await readFile(path.join(wsReal, '.agents', 'config.md'), 'utf8')).toBe(
+      'project config\n',
+    )
+  })
+
+  it('counts unique extra files outside sub-repos in multi-repo inspect while ignoring shared root entries (#6008)', async () => {
+    const ws = path.join(dir, 'extra-files-ws')
+    await mkdir(path.join(ws, '.agents'), { recursive: true })
+    await writeFile(path.join(ws, 'shared.txt'), 'source file\n')
+    await writeFile(path.join(ws, '.agents', 'config.md'), 'shared config\n')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const wsReal = await realpath(ws)
+
+    const record = await worktrees.create({
+      projectPath: wsReal,
+      projectRoot: wsReal,
+      projectRepositories: [repoA, repoB],
+      root: null,
+      template: 'kettu/{slug}',
+      text: 'extra container files',
+    })
+
+    // Clean container with shared root entries must report uncommitted === 0.
+    const cleanState = await worktrees.inspect(wsReal, record)
+    expect(cleanState.exists).toBe(true)
+    expect(cleanState.uncommitted).toBe(0)
+    expect(cleanState.unpushed).toBe(0)
+    expect(cleanState.merged).toBe(true)
+
+    // Write unique extra files in the container outside sub-repos.
+    const rootExtra = path.join(record.path, 'task-notes.md')
+    const nestedExtraDir = path.join(record.path, 'notes')
+    const nestedExtra = path.join(nestedExtraDir, 'scratch.txt')
+    await writeFile(rootExtra, 'only copy of these notes\n')
+    await mkdir(nestedExtraDir, { recursive: true })
+    await writeFile(nestedExtra, 'more unique notes\n')
+
+    const dirtyState = await worktrees.inspect(wsReal, record)
+    expect(dirtyState.uncommitted).toBe(2)
+    expect(dirtyState.repositories!.every((repo) => repo.uncommitted === 0)).toBe(true)
+
+    // Removing with the stale clean inspection must fail with conflict and preserve extra files.
+    await expect(
+      worktrees.remove(wsReal, record, { branch: 'keep', expected: cleanState }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await exists(rootExtra)).toBe(true)
+    expect(await exists(nestedExtra)).toBe(true)
+
+    // Removing after explicitly confirming the updated dirty inspection succeeds.
+    await worktrees.remove(wsReal, record, { branch: 'keep', expected: dirtyState })
+    expect(await exists(record.path)).toBe(false)
+    expect(await readFile(path.join(wsReal, 'shared.txt'), 'utf8')).toBe('source file\n')
+  })
+
+  it('excludes unmodified Windows shared copies in countContainerExtraFiles but flags new or edited files (#6008)', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-win-extra-count-')))
+    try {
+      const ws = path.join(tmp, 'ws')
+      const repoA = path.join(ws, 'repo-a')
+      const container = path.join(tmp, 'container')
+      const containerRepoA = path.join(container, 'repo-a')
+      await mkdir(path.join(ws, '.agents', 'skills'), { recursive: true })
+      await mkdir(path.join(ws, 'docs'), { recursive: true })
+      await mkdir(repoA, { recursive: true })
+      await mkdir(containerRepoA, { recursive: true })
+      await writeFile(path.join(ws, 'README.md'), 'shared readme\n')
+      await writeFile(path.join(ws, '.agents', 'skills', 'SKILL.md'), '# skill\n')
+      await writeFile(path.join(ws, 'docs', 'guide.md'), '# guide\n')
+      await writeFile(path.join(containerRepoA, 'dirty-in-repo.txt'), 'repo file\n')
+
+      await sharePlainProjectEntries({
+        sourceDir: ws,
+        targetDir: container,
+        repositoryRoots: [repoA],
+        platform: PLATFORM,
+        shareMode: 'win32',
+      })
+
+      expect(
+        await countContainerExtraFiles({
+          containerRoot: container,
+          repositoryPaths: [containerRepoA],
+          platform: PLATFORM,
+          sharedRoot: { sourceDir: ws, targetDir: container },
+          shareMode: 'win32',
+        }),
+      ).toBe(0)
+
+      // Adding a container-only file and modifying a copied shared file are both counted.
+      await writeFile(path.join(container, 'task-notes.md'), 'unique\n')
+      await writeFile(path.join(container, 'README.md'), 'edited copy in container\n')
+      expect(
+        await countContainerExtraFiles({
+          containerRoot: container,
+          repositoryPaths: [containerRepoA],
+          platform: PLATFORM,
+          sharedRoot: { sourceDir: ws, targetDir: container },
+          shareMode: 'win32',
+        }),
+      ).toBe(2)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }

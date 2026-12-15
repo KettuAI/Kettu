@@ -449,7 +449,11 @@
     "pausedReached": "{{limit}}限额已用完 · {{time}} 重置",
     "pausedUsedNoReset": "{{limit}}限额已用 {{percent}}%",
     "pausedLeftNoReset": "{{limit}}限额剩余 {{percent}}%",
-    "pausedReachedNoReset": "{{limit}}限额已用完"
+    "pausedReachedNoReset": "{{limit}}限额已用完",
+    "schedulePast": "单次定时任务的时间必须在未来",
+    "scheduleNever": "这个定时计划在未来五年内不会触发",
+    "scheduleFrequent": "定时任务的运行间隔不能短于 5 分钟",
+    "scheduleInvalid": "定时计划无效（{{detail}}）"
   },
   "planLimitNotice": {
     "near": "{{limit}}限额已用 {{percent}}%",

@@ -356,9 +356,13 @@ export class McpTerminal {
     return files[0] ?? null
   }
 
-  private async read(id: McpTerminalTarget, target?: Target): Promise<Reading> {
+  private async read(
+    id: McpTerminalTarget,
+    target?: Target,
+    resolvedFile?: McpConfigFile | null,
+  ): Promise<Reading> {
     const owner = await this.owner(id)
-    const file = await this.fileFor(id, target)
+    const file = resolvedFile !== undefined ? resolvedFile : await this.fileFor(id, target)
     if (!file) {
       throw new McpConfigError(
         'unreadable',
@@ -415,6 +419,17 @@ export class McpTerminal {
     return target
       ? (this.deps.files(id).find((item) => item.path === target.file) ?? (await this.fileOf(id)))
       : await this.fileOf(id)
+  }
+
+  /** Serializes read-modify-write against Claude Code's config lock for Claude files. */
+  private withTargetLock<T>(
+    file: McpConfigFile | null,
+    run: (lockedClaudePath: string | null) => Promise<T>,
+  ): Promise<T> {
+    if (file?.layout === 'claude') {
+      return withClaudeLock(file.path, () => run(file.path))
+    }
+    return run(null)
   }
 
   /** The tool setting outside the entries; apps have none Kettu writes, so the router filters. */
@@ -639,6 +654,7 @@ export class McpTerminal {
     reason: McpTerminalBackup['reason'],
     writes: { path: string; before: string; existed: boolean; text: string; claude: boolean }[],
     next: Target,
+    lockedClaudePath: string | null = null,
   ): Promise<void> {
     const ledger = await this.load()
     if (writes.length > 0) {
@@ -661,9 +677,11 @@ export class McpTerminal {
         on: target.on,
       }
       try {
+        const locked = lockedClaudePath ? path.resolve(lockedClaudePath) : null
         for (const item of writes) {
           const put = () => writeInPlace(item.path, item.text)
-          await (item.claude ? withClaudeLock(item.path, put) : put())
+          const needsLock = item.claude && (locked === null || path.resolve(item.path) !== locked)
+          await (needsLock ? withClaudeLock(item.path, put) : put())
         }
       } catch (error) {
         for (const file of files) await this.dropBlob(file.blob)
@@ -692,54 +710,60 @@ export class McpTerminal {
       if (Object.keys(target.entries).length > 0) await this.offNow(targetId, target)
       return
     }
-    const reading = await this.read(targetId, target)
-    const stored = await this.originals(target)
-    const { edits, entries, replaced, restored } = this.compute(
-      reading,
-      target,
-      launch,
-      force,
-      stored,
-    )
-    let originals = target.originals
-    if (Object.keys(replaced).length > 0 || restored.length > 0) {
-      const kept: Dictionary = { ...stored, ...replaced }
-      for (const name of restored) delete kept[name]
-      originals = Object.keys(kept).length > 0 ? await this.sealText(JSON.stringify(kept)) : null
-    }
-    const writes: Parameters<McpTerminal['write']>[3] = []
-    let text = reading.text
-    if (edits.length > 0) {
-      text = editServers(reading.text, reading.format, reading.container, edits)
-      writes.push({
-        path: reading.file.path,
-        before: reading.text,
-        existed: reading.existed,
-        text,
-        claude: reading.file.layout === 'claude',
-      })
-    }
-    const setting = this.toolSetting(reading)
-    let tools = target.tools
-    if (setting) {
-      const ours = this.toolItems(setting, entries)
-      const same = setting.file === reading.file.path
-      const edit = await this.toolEdit(setting, target.tools, ours, same ? text : undefined)
-      if (edit) {
-        if (same && writes[0]) writes[0].text = edit.text
-        else writes.push({ path: setting.file, ...edit, claude: false })
+    const file = await this.fileFor(targetId, target)
+    await this.withTargetLock(file, async (lockedClaudePath) => {
+      const reading = await this.read(targetId, target, file)
+      const stored = await this.originals(target)
+      const { edits, entries, replaced, restored } = this.compute(
+        reading,
+        target,
+        launch,
+        force,
+        stored,
+      )
+      let originals = target.originals
+      if (Object.keys(replaced).length > 0 || restored.length > 0) {
+        const kept: Dictionary = { ...stored, ...replaced }
+        for (const name of restored) delete kept[name]
+        originals = Object.keys(kept).length > 0 ? await this.sealText(JSON.stringify(kept)) : null
       }
-      tools = ours
-    }
-    const next: Target = { ...target, entries, tools, originals }
-    if (writes.length === 0 && entryDigest(next) === entryDigest(target)) return
-    try {
-      await this.write(targetId, target, reason, writes, next)
-    } catch (error) {
-      if (originals !== target.originals) await this.dropBlob(originals)
-      throw error
-    }
-    if (originals !== target.originals) await this.dropBlob(target.originals)
+      try {
+        const writes: Parameters<McpTerminal['write']>[3] = []
+        let text = reading.text
+        if (edits.length > 0) {
+          text = editServers(reading.text, reading.format, reading.container, edits)
+          writes.push({
+            path: reading.file.path,
+            before: reading.text,
+            existed: reading.existed,
+            text,
+            claude: reading.file.layout === 'claude',
+          })
+        }
+        const setting = this.toolSetting(reading)
+        let tools = target.tools
+        if (setting) {
+          const ours = this.toolItems(setting, entries)
+          const same = setting.file === reading.file.path
+          const edit = await this.toolEdit(setting, target.tools, ours, same ? text : undefined)
+          if (edit) {
+            if (same && writes[0]) writes[0].text = edit.text
+            else writes.push({ path: setting.file, ...edit, claude: false })
+          }
+          tools = ours
+        }
+        const next: Target = { ...target, entries, tools, originals }
+        if (writes.length === 0 && entryDigest(next) === entryDigest(target)) {
+          if (originals !== target.originals) await this.dropBlob(originals)
+          return
+        }
+        await this.write(targetId, target, reason, writes, next, lockedClaudePath)
+      } catch (error) {
+        if (originals !== target.originals) await this.dropBlob(originals)
+        throw error
+      }
+      if (originals !== target.originals) await this.dropBlob(target.originals)
+    })
   }
 
   /** Every takeover that is on, brought in line: at start, and whenever the library changes. */
@@ -992,45 +1016,55 @@ export class McpTerminal {
         originals: null,
         backups: before?.backups ?? [],
       }
-      const reading = await this.read(targetId, target)
-      const launch = this.deps.launch()!
-      const { edits, entries, replaced } = this.compute(reading, target, launch)
-      const originals =
-        Object.keys(replaced).length > 0 ? await this.sealText(JSON.stringify(replaced)) : null
-      const writes: Parameters<McpTerminal['write']>[3] = []
-      let text = reading.text
-      if (edits.length > 0) {
-        text = editServers(reading.text, reading.format, reading.container, edits)
-      }
-      writes.push({
-        path: reading.file.path,
-        before: reading.text,
-        existed: reading.existed,
-        text,
-        claude: reading.file.layout === 'claude',
-      })
-      const setting = this.toolSetting(reading)
-      let tools: string[] = []
-      if (setting) {
-        tools = this.toolItems(setting, entries)
-        const same = setting.file === reading.file.path
-        const edit = await this.toolEdit(setting, [], tools, same ? text : undefined)
-        if (edit) {
-          if (same) writes[0]!.text = edit.text
-          else writes.push({ path: setting.file, ...edit, claude: false })
+      const targetFile = await this.fileFor(targetId, target)
+      await this.withTargetLock(targetFile, async (lockedClaudePath) => {
+        const reading = await this.read(targetId, target, targetFile)
+        const launch = this.deps.launch()!
+        const { edits, entries, replaced } = this.compute(reading, target, launch)
+        const originals =
+          Object.keys(replaced).length > 0 ? await this.sealText(JSON.stringify(replaced)) : null
+        try {
+          const writes: Parameters<McpTerminal['write']>[3] = []
+          let text = reading.text
+          if (edits.length > 0) {
+            text = editServers(reading.text, reading.format, reading.container, edits)
+          }
+          writes.push({
+            path: reading.file.path,
+            before: reading.text,
+            existed: reading.existed,
+            text,
+            claude: reading.file.layout === 'claude',
+          })
+          const setting = this.toolSetting(reading)
+          let tools: string[] = []
+          if (setting) {
+            tools = this.toolItems(setting, entries)
+            const same = setting.file === reading.file.path
+            const edit = await this.toolEdit(setting, [], tools, same ? text : undefined)
+            if (edit) {
+              if (same) writes[0]!.text = edit.text
+              else writes.push({ path: setting.file, ...edit, claude: false })
+            }
+          }
+          await this.write(
+            targetId,
+            { ...target, on: false },
+            'takeover',
+            writes,
+            {
+              ...target,
+              entries,
+              tools,
+              originals,
+            },
+            lockedClaudePath,
+          )
+        } catch (error) {
+          await this.dropBlob(originals)
+          throw error
         }
-      }
-      try {
-        await this.write(targetId, { ...target, on: false }, 'takeover', writes, {
-          ...target,
-          entries,
-          tools,
-          originals,
-        })
-      } catch (error) {
-        await this.dropBlob(originals)
-        throw error
-      }
+      })
       if (before?.originals) await this.dropBlob(before.originals)
       this.deps.changed()
     })
@@ -1074,60 +1108,67 @@ export class McpTerminal {
   private async offNow(targetId: McpTerminalTarget, target: Target): Promise<void> {
     const ledger = await this.load()
     const offTarget: Target = { ...target, on: false }
-    let reading: Reading
+    const file = await this.fileFor(targetId, target)
     try {
-      reading = await this.read(targetId, target)
-    } catch (error) {
-      // Kept as written, for a later try; meanwhile the bridge answers with no tools.
-      await this.save({ ...ledger, agents: { ...ledger.agents, [targetId]: offTarget } })
-      throw error
-    }
-    const originals = await this.originals(target)
-    const changed = new Set(this.drift(reading, target).map(({ name }) => name))
-    const edits: EntryEdit[] = []
-    for (const name of Object.keys(target.entries)) {
-      if (changed.has(name)) continue
-      edits.push({ name, value: name in originals ? originals[name] : undefined })
-    }
-    const writes: Parameters<McpTerminal['write']>[3] = []
-    let text = reading.text
-    const live = edits.filter(({ name, value }) => value !== undefined || name in reading.servers)
-    if (live.length > 0) text = editServers(reading.text, reading.format, reading.container, live)
-    if (text !== reading.text) {
-      writes.push({
-        path: reading.file.path,
-        before: reading.text,
-        existed: reading.existed,
-        text,
-        claude: reading.file.layout === 'claude',
-      })
-    }
-    const setting = this.toolSetting(reading)
-    if (setting && target.tools.length > 0) {
-      const same = setting.file === reading.file.path
-      const edit = await this.toolEdit(setting, target.tools, [], same ? text : undefined)
-      if (edit) {
-        if (same && writes[0]) writes[0].text = edit.text
-        else if (same) {
+      await this.withTargetLock(file, async (lockedClaudePath) => {
+        const reading = await this.read(targetId, target, file)
+        const originals = await this.originals(target)
+        const changed = new Set(this.drift(reading, target).map(({ name }) => name))
+        const edits: EntryEdit[] = []
+        for (const name of Object.keys(target.entries)) {
+          if (changed.has(name)) continue
+          edits.push({ name, value: name in originals ? originals[name] : undefined })
+        }
+        const writes: Parameters<McpTerminal['write']>[3] = []
+        let text = reading.text
+        const live = edits.filter(
+          ({ name, value }) => value !== undefined || name in reading.servers,
+        )
+        if (live.length > 0)
+          text = editServers(reading.text, reading.format, reading.container, live)
+        if (text !== reading.text) {
           writes.push({
             path: reading.file.path,
             before: reading.text,
             existed: reading.existed,
-            text: edit.text,
-            claude: false,
+            text,
+            claude: reading.file.layout === 'claude',
           })
-        } else writes.push({ path: setting.file, ...edit, claude: false })
-      }
-    }
-    try {
-      await this.write(targetId, target, 'off', writes, {
-        ...offTarget,
-        entries: {},
-        tools: [],
-        kept: [],
-        originals: null,
+        }
+        const setting = this.toolSetting(reading)
+        if (setting && target.tools.length > 0) {
+          const same = setting.file === reading.file.path
+          const edit = await this.toolEdit(setting, target.tools, [], same ? text : undefined)
+          if (edit) {
+            if (same && writes[0]) writes[0].text = edit.text
+            else if (same) {
+              writes.push({
+                path: reading.file.path,
+                before: reading.text,
+                existed: reading.existed,
+                text: edit.text,
+                claude: false,
+              })
+            } else writes.push({ path: setting.file, ...edit, claude: false })
+          }
+        }
+        await this.write(
+          targetId,
+          target,
+          'off',
+          writes,
+          {
+            ...offTarget,
+            entries: {},
+            tools: [],
+            kept: [],
+            originals: null,
+          },
+          lockedClaudePath,
+        )
       })
     } catch (error) {
+      // Kept as written, for a later try; meanwhile the bridge answers with no tools.
       await this.save({ ...ledger, agents: { ...ledger.agents, [targetId]: offTarget } })
       throw error
     }
@@ -1197,28 +1238,37 @@ export class McpTerminal {
       const target = ledger.agents[targetId]
       const backup = target?.backups.find((item) => item.id === backupId)
       if (!target || !backup) throw new Error('No such backup')
-      const writes: Parameters<McpTerminal['write']>[3] = []
-      for (const file of backup.files) {
-        const now = await readTextIfExists(file.path)
-        const text = file.blob ? await this.unsealText(file.blob) : ''
-        writes.push({
-          path: file.path,
-          before: now ?? '',
-          existed: now !== null,
-          text,
-          claude: file.path === target.file && (await this.isClaude(targetId)),
-        })
+      const isClaudeTarget = await this.isClaude(targetId)
+      const claudeFile = isClaudeTarget
+        ? (backup.files.find((file) => file.path === target.file)?.path ?? null)
+        : null
+      const runRestore = async (lockedClaudePath: string | null): Promise<void> => {
+        const writes: Parameters<McpTerminal['write']>[3] = []
+        for (const file of backup.files) {
+          const now = await readTextIfExists(file.path)
+          const text = file.blob ? await this.unsealText(file.blob) : ''
+          writes.push({
+            path: file.path,
+            before: now ?? '',
+            existed: now !== null,
+            text,
+            claude: file.path === target.file && isClaudeTarget,
+          })
+        }
+        const next: Target = backup.first
+          ? { ...target, on: false, entries: {}, tools: [], kept: [], originals: null }
+          : {
+              ...target,
+              on: backup.on,
+              entries: backup.entries,
+              tools: backup.tools,
+              kept: backup.kept,
+            }
+        await this.write(targetId, target, 'restore', writes, next, lockedClaudePath)
       }
-      const next: Target = backup.first
-        ? { ...target, on: false, entries: {}, tools: [], kept: [], originals: null }
-        : {
-            ...target,
-            on: backup.on,
-            entries: backup.entries,
-            tools: backup.tools,
-            kept: backup.kept,
-          }
-      await this.write(targetId, target, 'restore', writes, next)
+      await (claudeFile
+        ? withClaudeLock(claudeFile, () => runRestore(claudeFile))
+        : runRestore(null))
       if (backup.first) await this.dropBlob(target.originals)
       this.deps.changed()
     })

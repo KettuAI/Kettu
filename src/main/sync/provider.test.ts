@@ -11,7 +11,10 @@ import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import type { ManagedSshServer } from '@shared/ssh-vault'
-import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
+import {
+  disambiguatedPortableProjectKey,
+  portableProjectKeyForLabel,
+} from '../../agent-host/sync-bridge'
 import {
   applyPortableSettings,
   assertNoSensitiveLeak,
@@ -1030,5 +1033,55 @@ describe('sync provider whitelist & sanitization', () => {
         'theme.json',
       ])
     }
+  })
+
+  it('disambiguates colliding raw projectKey entries in exportPortableWorkspace instead of overwriting', () => {
+    const exported = exportPortableWorkspace({
+      memories: [
+        {
+          kind: 'memory',
+          layer: 'project',
+          id: 'same-note',
+          projectKey: 'app',
+          projectName: 'Customer A',
+          folderName: 'app',
+          title: 'Note A',
+          description: 'Customer A',
+          body: 'A only',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_001,
+        },
+        {
+          kind: 'memory',
+          layer: 'project',
+          id: 'same-note',
+          projectKey: 'app',
+          projectName: 'Customer B',
+          folderName: 'app',
+          title: 'Note B',
+          description: 'Customer B',
+          body: 'B only',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_002,
+        },
+      ],
+      tasksBoard: [
+        { kind: 'project_meta', key: 'app', name: 'Customer A', folderName: 'app' },
+        { kind: 'project_meta', key: 'app', name: 'Customer B', folderName: 'app' },
+      ],
+    })
+
+    const keyA = disambiguatedPortableProjectKey('app', 'name:customer a')
+    const keyB = disambiguatedPortableProjectKey('app', 'name:customer b')
+    expect(Object.keys(exported.memory).sort()).toEqual(
+      [`project:${keyA}:same-note`, `project:${keyB}:same-note`].sort(),
+    )
+    expect(exported.memory[`project:${keyA}:same-note`]?.body).toBe('A only')
+    expect(exported.memory[`project:${keyB}:same-note`]?.body).toBe('B only')
+    expect(Object.keys(exported['tasks-board']).sort()).toEqual(
+      [`project:${keyA}`, `project:${keyB}`].sort(),
+    )
+    expect(exported['tasks-board'][`project:${keyA}`]?.name).toBe('Customer A')
+    expect(exported['tasks-board'][`project:${keyB}`]?.name).toBe('Customer B')
   })
 })

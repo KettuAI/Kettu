@@ -16,6 +16,13 @@ describe('the event stream', () => {
     const parser = new SseParser()
     expect(parser.push('data: one\r\ndata: two\r\n\r\n')).toEqual(['one\ntwo'])
   })
+
+  it('flushes a trailing buffered event at EOF without a final blank line', () => {
+    const parser = new SseParser()
+    expect(parser.push('data: {"type":"session.text.delta","data":{"delta":"last"}}')).toEqual([])
+    expect(parser.flush()).toEqual(['{"type":"session.text.delta","data":{"delta":"last"}}'])
+    expect(parser.flush()).toEqual([])
+  })
 })
 
 describe('the server address', () => {
@@ -83,5 +90,30 @@ describe('requests', () => {
     const events: ServerEvent[] = []
     await api.events((event) => events.push(event), new AbortController().signal)
     expect(events.map((event) => event.type)).toEqual(['server.connected', 'session.renamed'])
+  })
+
+  it('flushes a trailing SSE event and split UTF-8 bytes when the stream hits abrupt EOF', async () => {
+    const payload = new TextEncoder().encode(
+      'data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m1","ordinal":0,"delta":"你好世界"}}',
+    )
+    const splitAt = payload.length - 4
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'),
+        )
+        controller.enqueue(payload.subarray(0, splitAt))
+        controller.enqueue(payload.subarray(splitAt))
+        controller.close()
+      },
+    })
+    const api = httpApi('http://127.0.0.1:1', 'p', (async () => new Response(body)) as typeof fetch)
+    const events: ServerEvent[] = []
+    await api.events((event) => events.push(event), new AbortController().signal)
+    expect(events).toHaveLength(2)
+    expect(events[1]).toMatchObject({
+      type: 'session.text.delta',
+      data: { delta: '你好世界' },
+    })
   })
 })

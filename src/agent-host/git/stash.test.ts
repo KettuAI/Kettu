@@ -3,10 +3,10 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { isValidStashRef, MAX_STASH_MESSAGE_LENGTH } from '@shared/git'
+import { isValidStashOid, isValidStashRef, MAX_STASH_MESSAGE_LENGTH } from '@shared/git'
 import { createExec, type Exec } from './exec'
 import { createGitService } from './service'
-import { checkStashMessage, checkStashRef, parseStashList } from './stash'
+import { checkStashMessage, checkStashOid, checkStashRef, parseStashList } from './stash'
 
 const ENV = {
   ...process.env,
@@ -336,5 +336,89 @@ describe('GitService stash operations against real git repositories', () => {
     expect(await service.stashes(nonRepo)).toEqual([])
     await expect(service.stashPush(nonRepo)).rejects.toThrow(/not a git repository/i)
     await expect(service.stashDrop(nonRepo, 'stash@{0}')).rejects.toThrow(/not a git repository/i)
+  })
+
+  it('validates stash OIDs and targets the original stash after stack indices shift (#6009)', async () => {
+    const sha1 = 'a'.repeat(40)
+    const sha256 = 'B'.repeat(64)
+    expect(isValidStashOid(sha1)).toBe(true)
+    expect(isValidStashOid(sha256)).toBe(true)
+    expect(checkStashOid(sha256)).toBe('b'.repeat(64))
+    for (const bad of ['', 'abc', 'a'.repeat(39), 'g'.repeat(40), '--index', 'HEAD']) {
+      expect(isValidStashOid(bad)).toBe(false)
+      expect(() => checkStashOid(bad)).toThrow()
+    }
+
+    for (const operation of ['stashApply', 'stashPop', 'stashDrop'] as const) {
+      const fixture = await createRepoFixture()
+      cleanups.push(() => fixture.cleanup())
+
+      const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+      cleanups.push(() => service.dispose())
+
+      // Save stash A and capture its initial ref (`stash@{0}`) and immutable OID.
+      await writeFile(path.join(fixture.repo, 'README.md'), 'selected A\n')
+      await service.stashPush(fixture.repo, { message: 'A selected' })
+      const selectedA = (await service.stashes(fixture.repo))[0]!
+      expect(selectedA.ref).toBe('stash@{0}')
+
+      // Push stash B on top so A shifts from `stash@{0}` to `stash@{1}`.
+      await writeFile(path.join(fixture.repo, 'README.md'), 'unexpected B\n')
+      await service.stashPush(fixture.repo, { message: 'B saved later' })
+
+      // Execute using A's stale ref paired with A's immutable OID.
+      await service[operation](fixture.repo, selectedA.ref, selectedA.oid)
+
+      const remaining = await service.stashes(fixture.repo)
+      const text = await readFile(path.join(fixture.repo, 'README.md'), 'utf8')
+      const hasA = remaining.some((entry) => entry.oid === selectedA.oid)
+      const hasB = remaining.some((entry) => entry.message === 'B saved later')
+
+      expect(hasB).toBe(true)
+      if (operation === 'stashApply') {
+        expect(text).toBe('selected A\n')
+        expect(hasA).toBe(true)
+        expect(remaining).toHaveLength(2)
+      } else if (operation === 'stashPop') {
+        expect(text).toBe('selected A\n')
+        expect(hasA).toBe(false)
+        expect(remaining).toHaveLength(1)
+      } else {
+        expect(text).toBe('init\n')
+        expect(hasA).toBe(false)
+        expect(remaining).toHaveLength(1)
+      }
+    }
+  })
+
+  it('rejects stale or missing stash OIDs with conflict without affecting other stashes (#6009)', async () => {
+    const fixture = await createRepoFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await writeFile(path.join(fixture.repo, 'README.md'), 'stash A\n')
+    await service.stashPush(fixture.repo, { message: 'A' })
+    const entryA = (await service.stashes(fixture.repo))[0]!
+
+    // Drop A externally, then push B so B now occupies `stash@{0}`.
+    gitSync(fixture.repo, 'stash', 'drop', 'stash@{0}')
+    await writeFile(path.join(fixture.repo, 'README.md'), 'stash B\n')
+    await service.stashPush(fixture.repo, { message: 'B' })
+    const entryB = (await service.stashes(fixture.repo))[0]!
+    expect(entryB.ref).toBe('stash@{0}')
+
+    for (const operation of ['stashApply', 'stashPop', 'stashDrop'] as const) {
+      await expect(service[operation](fixture.repo, entryA.ref, entryA.oid)).rejects.toMatchObject({
+        code: 'conflict',
+      })
+    }
+
+    // Stash B and working tree must remain completely untouched.
+    expect(await readFile(path.join(fixture.repo, 'README.md'), 'utf8')).toBe('init\n')
+    const remaining = await service.stashes(fixture.repo)
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]!.oid).toBe(entryB.oid)
   })
 })

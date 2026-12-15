@@ -4,13 +4,14 @@
 // picked by the agent that hands off to it; the engine only checks that a pick holds.
 
 import { randomBytes } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
   DEFAULT_EXTEND_DURATION_MINUTES,
   DEFAULT_EXTEND_ROUNDS,
   DEFAULT_WORKING_STEPS,
   DEFAULT_WORKFLOW_STEP_AGENT,
+  DELIVERABLE_PATH_CHARS,
   MAX_TASK_NOTES,
   MAX_TASK_STEPS,
   isBackArrow,
@@ -66,7 +67,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId, SessionProviderView } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
-import { pathKey } from '../paths'
+import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { MergeResult, TaskGit } from './git'
@@ -542,6 +543,160 @@ function mergeTargetsFor(
     .map((entry) => ({ path: entry.path, label: repoLabel(into.path, entry.path) }))
 }
 
+interface WorktreePathMapping {
+  from: string
+  to: string | null
+  fromKey: string
+  platform: Platform
+}
+
+function pathPlatformFor(value: string): Platform {
+  if (/^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/]/.test(value)) return 'win32'
+  return process.platform as Platform
+}
+
+function pathApiFor(platform: Platform): path.PlatformPath {
+  return platform === 'win32' ? path.win32 : path.posix
+}
+
+/**
+ * Pairs roots of a merged source worktree with their counterparts in the retained target worktree,
+ * ordered deepest-first so nested or same-basename repositories resolve unambiguously by repo identity.
+ */
+function worktreePathMappings(
+  source: WorktreeRecord,
+  target: WorktreeRecord,
+): WorktreePathMapping[] {
+  const out: WorktreePathMapping[] = []
+  const seenFrom = new Set<string>()
+  const push = (from: string, to: string | null) => {
+    if (!from) return
+    const platform = pathPlatformFor(from)
+    const fromKey = pathKey(from, platform)
+    if (seenFrom.has(fromKey)) return
+    if (to !== null && fromKey === pathKey(to, platform)) return
+    seenFrom.add(fromKey)
+    out.push({ from, to, fromKey, platform })
+  }
+
+  if (isMultiRepoWorktree(source)) {
+    const targetByRepo = isMultiRepoWorktree(target)
+      ? new Map(target.repositories.map((entry) => [repoKey(entry.repo), entry.path]))
+      : new Map<string, string>()
+    for (const entry of source.repositories) {
+      push(entry.path, targetByRepo.get(repoKey(entry.repo)) ?? null)
+    }
+  }
+  if (source.cwd && target.cwd) {
+    push(source.cwd, target.cwd)
+  }
+  push(source.path, target.path)
+
+  out.sort((a, b) => b.fromKey.length - a.fromKey.length)
+  return out
+}
+
+function mapUnderRoot(
+  filePath: string,
+  fromRoot: string,
+  toRoot: string,
+  platform: Platform,
+): string | null {
+  const p = pathApiFor(platform)
+  const resolvedFile = p.resolve(filePath)
+  const resolvedFrom = p.resolve(fromRoot)
+  if (samePath(resolvedFile, resolvedFrom, platform)) return p.resolve(toRoot)
+  if (!isInside(resolvedFile, resolvedFrom, platform)) return null
+  const rel = p.relative(resolvedFrom, resolvedFile)
+  if (!rel || rel.startsWith('..') || p.isAbsolute(rel)) return null
+  return p.join(p.resolve(toRoot), rel)
+}
+
+function matchWorktreeMapping(
+  filePath: string,
+  mappings: readonly WorktreePathMapping[],
+): { matched: true; path: string | null } | { matched: false } {
+  const filePlatform = pathPlatformFor(filePath)
+  for (const mapping of mappings) {
+    if (filePlatform !== mapping.platform) continue
+    const p = pathApiFor(mapping.platform)
+    const resolvedFile = p.resolve(filePath)
+    const resolvedFrom = p.resolve(mapping.from)
+    if (
+      !samePath(resolvedFile, resolvedFrom, mapping.platform) &&
+      !isInside(resolvedFile, resolvedFrom, mapping.platform)
+    ) {
+      continue
+    }
+    if (mapping.to === null) return { matched: true, path: null }
+    return {
+      matched: true,
+      path: mapUnderRoot(resolvedFile, resolvedFrom, mapping.to, mapping.platform),
+    }
+  }
+  return { matched: false }
+}
+
+function worktreeRootsOf(worktree: WorktreeRecord): WorktreePathMapping[] {
+  const out: WorktreePathMapping[] = []
+  const seen = new Set<string>()
+  const push = (root: string) => {
+    if (!root) return
+    const platform = pathPlatformFor(root)
+    const fromKey = pathKey(root, platform)
+    if (seen.has(fromKey)) return
+    seen.add(fromKey)
+    out.push({ from: root, to: null, fromKey, platform })
+  }
+  if (isMultiRepoWorktree(worktree)) {
+    for (const entry of worktree.repositories) push(entry.path)
+  }
+  if (worktree.cwd) push(worktree.cwd)
+  push(worktree.path)
+  return out
+}
+
+async function resolveRealMappings(
+  mappings: readonly WorktreePathMapping[],
+): Promise<WorktreePathMapping[]> {
+  const resolved: WorktreePathMapping[] = await Promise.all(
+    mappings.map(async (mapping) => {
+      if (mapping.platform !== process.platform) return mapping
+      const realFrom = await realpath(mapping.from).catch(() => mapping.from)
+      return {
+        ...mapping,
+        from: realFrom,
+        fromKey: pathKey(realFrom, mapping.platform),
+      }
+    }),
+  )
+  resolved.sort((a, b) => b.fromKey.length - a.fromKey.length)
+  return resolved
+}
+
+async function relocateWorktreeFile(
+  filePath: string,
+  mappings: readonly WorktreePathMapping[],
+  otherRoots: readonly WorktreePathMapping[],
+  getRealMappings: () => Promise<WorktreePathMapping[]>,
+): Promise<string | null> {
+  const direct = matchWorktreeMapping(filePath, mappings)
+  if (direct.matched) return direct.path
+
+  // Skip filesystem realpath I/O for files that already reside lexically in another lane's worktree.
+  if (otherRoots.length > 0 && matchWorktreeMapping(filePath, otherRoots).matched) {
+    return null
+  }
+
+  if (pathPlatformFor(filePath) !== process.platform) return null
+  const realFile = await realpath(filePath).catch(() => null)
+  if (!realFile) return null
+
+  const realMappings = await getRealMappings()
+  const resolved = matchWorktreeMapping(realFile, realMappings)
+  return resolved.matched ? resolved.path : null
+}
+
 interface ReportMetrics {
   docVerifyMs: number
   filesVerifyMs: number
@@ -718,6 +873,8 @@ export class TaskEngine implements TaskSessionHooks {
    */
   private readonly deliveredDispatch = new Set<string>()
   private readonly deferredChecks = new Set<NodeJS.Immediate>()
+  /** In-flight store.put writes per task id, drained before store.remove during deletion. */
+  private readonly pendingSaves = new Map<string, Promise<void>>()
   private chain: Promise<unknown> = Promise.resolve()
   private timer: ReturnType<typeof setTimeout> | null = null
   private breakerTimer: ReturnType<typeof setTimeout> | null = null
@@ -881,6 +1038,7 @@ export class TaskEngine implements TaskSessionHooks {
     this.pendingRemoteCalls.clear()
     for (const cancel of [...this.activeReports]) cancel()
     this.activeReports.clear()
+    this.pendingSaves.clear()
     if (this.remoteEventsNeeded) {
       this.remoteEventsNeeded = false
       this.deps.remote?.onEventsNeeded?.(false)
@@ -2688,6 +2846,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (result.merged) {
         lane.state = 'merged'
         round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
+        await this.relocateMergedDeliverables(task, source, into.worktree)
         continue
       }
       // The rest merge once the step's agent committed this one.
@@ -2708,6 +2867,95 @@ export class TaskEngine implements TaskSessionHooks {
     }
     this.save(task)
     return true
+  }
+
+  private isDescendantLane(task: TaskRecord, laneId: string, ancestorId: string): boolean {
+    let cur = task.lanes.find((l) => l.id === laneId)
+    const seen = new Set<string>()
+    while (cur?.parent && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      if (cur.parent === ancestorId) return true
+      cur = task.lanes.find((l) => l.id === cur!.parent)
+    }
+    return false
+  }
+
+  /** Relocates verified file deliverables inside a merged branch worktree to the target worktree. */
+  private async relocateMergedDeliverables(
+    task: TaskRecord,
+    source: WorktreeRecord,
+    target: WorktreeRecord,
+  ): Promise<boolean> {
+    const mappings = worktreePathMappings(source, target)
+    if (mappings.length === 0) return false
+    const sourceKey = worktreeKey(source)
+    const otherRoots: WorktreePathMapping[] = []
+    for (const lane of task.lanes) {
+      if (!lane.worktree || worktreeKey(lane.worktree) === sourceKey) continue
+      otherRoots.push(...worktreeRootsOf(lane.worktree))
+    }
+    let realMappingsPromise: Promise<WorktreePathMapping[]> | null = null
+    const getRealMappings = (): Promise<WorktreePathMapping[]> => {
+      realMappingsPromise ??= resolveRealMappings(mappings)
+      return realMappingsPromise
+    }
+    let changed = false
+    for (const round of task.rounds) {
+      if (round.hostId || !round.deliverables || round.deliverables.length === 0) continue
+      for (const item of round.deliverables) {
+        if (item.kind !== 'file') continue
+        const candidate = await relocateWorktreeFile(
+          item.path,
+          mappings,
+          otherRoots,
+          getRealMappings,
+        )
+        if (!candidate || candidate === item.path || candidate.length > DELIVERABLE_PATH_CHARS) {
+          continue
+        }
+        if (!(await this.exists(candidate))) continue
+        item.path = candidate
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  /** Relocates any remaining file deliverables from merged descendant lanes into `target`. */
+  private async relocateDescendantMergedDeliverables(
+    task: TaskRecord,
+    targetLaneId: string,
+    target: WorktreeRecord,
+  ): Promise<boolean> {
+    let changed = false
+    for (let i = task.lanes.length - 1; i >= 0; i--) {
+      const lane = task.lanes[i]!
+      if (
+        lane.id === MAIN ||
+        lane.id === targetLaneId ||
+        lane.state !== 'merged' ||
+        !lane.worktree
+      ) {
+        continue
+      }
+      if (!this.isDescendantLane(task, lane.id, targetLaneId)) continue
+      if (await this.relocateMergedDeliverables(task, lane.worktree, target)) {
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  /** Collects non-main lanes (the round's own plus pending join arrivals) to merge on `done`. */
+  private lanesToMergeOnEnd(round: RoundRecord): string[] {
+    const lanes: string[] = []
+    if (round.lane !== MAIN) lanes.push(round.lane)
+    if (round.merge) {
+      for (const laneId of round.merge.lanes) {
+        if (laneId !== MAIN && !lanes.includes(laneId)) lanes.push(laneId)
+      }
+    }
+    return lanes
   }
 
   // What a step's session hears.
@@ -4493,6 +4741,16 @@ export class TaskEngine implements TaskSessionHooks {
     // 原子提交前最后一次确认是否已超时或取消，防止迟到请求推进状态机。
     deadline?.throwIfAborted('commit')
 
+    if (hadMerge && worktree) {
+      await (deadline
+        ? deadline.race(
+            this.relocateDescendantMergedDeliverables(task, round.lane, worktree),
+            'commit',
+          )
+        : this.relocateDescendantMergedDeliverables(task, round.lane, worktree))
+      deadline?.throwIfAborted('commit')
+    }
+
     const needed = this.picksNeeded(task, round, outcome)
     const facts =
       needed.length > 0
@@ -4792,7 +5050,12 @@ export class TaskEngine implements TaskSessionHooks {
       }
       next = { kind: 'start', steps: [...outcome.to] }
     } else {
-      this.activate(task, outcome.to[0]!, round.lane, {})
+      const arrivals =
+        round.merge && round.merge.lanes.length > 0
+          ? [...new Set([round.lane, ...round.merge.lanes])]
+          : [round.lane]
+      for (const arrival of arrivals) this.activate(task, outcome.to[0]!, arrival, {})
+      if (round.merge) round.merge = null
       next = { kind: 'start', steps: [...outcome.to] }
     }
     if (task.status === 'running') {
@@ -4872,31 +5135,84 @@ export class TaskEngine implements TaskSessionHooks {
     this.leaveWorking(round)
   }
 
-  /** Ends the task; a branch that ends it as done merges into the task's own first. */
+  /** Ends the task; any non-main or pending join branches merge into the task's own first on done. */
   private async end(task: TaskRecord, round: RoundRecord, end: TaskEnd): Promise<void> {
     for (const other of task.rounds)
       if (other.id !== round.id && LIVE.has(other.state)) this.stopRound(other)
     task.waiting = []
     task.ahead = {}
     const main = task.lanes.find((l) => l.id === MAIN)!
-    const lane = task.lanes.find((l) => l.id === round.lane)
-    if (end === 'done' && lane && lane.id !== MAIN && lane.worktree && main.worktree) {
-      const result = await this.mergeWorktreeBranch(
-        main.worktree,
-        lane.worktree,
-        `Merge ${lane.worktree.branch}`,
-      )
-      if (!result.merged) {
-        task.ending = {
-          roundId: round.id,
-          end,
-          lane: lane.id,
-          conflicts: result.conflicts,
-          error: result.error,
+    if (end === 'done' && main.worktree) {
+      const pendingLaneIds = this.lanesToMergeOnEnd(round)
+      if (pendingLaneIds.length > 0) {
+        const mergeState = await this.worktreeMergeState(main.worktree)
+        if (mergeState.merging || mergeState.conflicts.length > 0) {
+          const activeLane =
+            pendingLaneIds.find((id) => {
+              const lane = task.lanes.find((l) => l.id === id)
+              return lane && lane.state !== 'merged' && lane.state !== 'removed'
+            }) ?? pendingLaneIds[0]!
+          const error =
+            mergeState.conflicts.length > 0
+              ? null
+              : 'The merge is not committed yet. Resolve and commit it before retrying.'
+          if (round.merge) {
+            round.merge.conflicts = mergeState.conflicts
+            round.merge.error = error
+          }
+          task.ending = {
+            roundId: round.id,
+            end,
+            lane: activeLane,
+            conflicts: mergeState.conflicts,
+            error,
+          }
+          return
         }
-        return
+        for (const laneId of pendingLaneIds) {
+          const lane = task.lanes.find((l) => l.id === laneId)
+          if (!lane || lane.id === MAIN || !lane.worktree) {
+            if (round.merge) {
+              round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
+            }
+            continue
+          }
+          if (lane.state === 'merged' || lane.state === 'removed') {
+            if (round.merge) {
+              round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
+            }
+            continue
+          }
+          const result = await this.mergeWorktreeBranch(
+            main.worktree,
+            lane.worktree,
+            `Merge ${lane.worktree.branch}`,
+          )
+          if (!result.merged) {
+            if (round.merge) {
+              round.merge.conflicts = result.conflicts
+              round.merge.error = result.error
+            }
+            task.ending = {
+              roundId: round.id,
+              end,
+              lane: lane.id,
+              conflicts: result.conflicts,
+              error: result.error,
+            }
+            return
+          }
+          lane.state = 'merged'
+          if (round.merge) {
+            round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
+          }
+          await this.relocateMergedDeliverables(task, lane.worktree, main.worktree)
+        }
+        if (round.merge && round.merge.lanes.length === 0) {
+          round.merge = null
+        }
       }
-      lane.state = 'merged'
+      await this.relocateDescendantMergedDeliverables(task, MAIN, main.worktree)
     }
     this.finish(task, end)
   }
@@ -4932,6 +5248,7 @@ export class TaskEngine implements TaskSessionHooks {
   private async cleanLanes(task: TaskRecord): Promise<void> {
     const worktrees = this.deps.worktrees
     if (!worktrees) return
+    let changed = false
     for (const lane of task.lanes) {
       if (lane.id === MAIN || !lane.worktree) continue
       if (lane.state !== 'merged' && lane.state !== 'abandoned') continue
@@ -4942,6 +5259,7 @@ export class TaskEngine implements TaskSessionHooks {
           lane.state === 'merged' ? 'delete' : 'keep',
         )
         lane.state = 'removed'
+        changed = true
       } catch (error) {
         this.deps.log(
           'warn',
@@ -4949,7 +5267,11 @@ export class TaskEngine implements TaskSessionHooks {
         )
       }
     }
-    await this.locked(() => this.save(task))
+    if (!changed) return
+    await this.locked(() => {
+      if (this.tasks.get(task.id) !== task) return
+      this.save(task)
+    })
   }
 
   // What the user does.
@@ -5294,6 +5616,8 @@ export class TaskEngine implements TaskSessionHooks {
           this.deps.log('warn', `Could not delete a step's session: ${(error as Error).message}`)
         })
       }
+      const pendingSave = this.pendingSaves.get(taskId)
+      if (pendingSave) await pendingSave
       await this.deps.store.remove(taskId)
       this.deps.events.removed(taskId)
       this.syncRemoteEvents()
@@ -5808,7 +6132,12 @@ export class TaskEngine implements TaskSessionHooks {
       if (change.permissionMode !== undefined) {
         task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
       }
-      this.save(task)
+      // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
+      const touchUpdatedAt =
+        change.archived === undefined ||
+        change.title !== undefined ||
+        change.permissionMode !== undefined
+      this.save(task, { touchUpdatedAt })
       return this.view(task)
     })
   }
@@ -6078,19 +6407,28 @@ export class TaskEngine implements TaskSessionHooks {
    * Stores the task, tells clients and notifies once each time it starts to need the user. A
    * step's session asking notifies by itself, so that alone does not.
    */
-  private save(task: TaskRecord): void {
-    if (this.closed) return
-    task.updatedAt = this.now()
+  private save(task: TaskRecord, options: { touchUpdatedAt?: boolean } = {}): void {
+    if (this.closed || this.tasks.get(task.id) !== task) return
+    if (options.touchUpdatedAt !== false) task.updatedAt = this.now()
     const needing = needsOf(task).some((need) => need.kind !== 'asking')
     if (needing && !task.needing) {
       task.unread = true
       this.deps.events.attention(summaryOf(task), 'needs-you')
     }
     task.needing = needing
-    this.deps.store.put(task).catch((error: unknown) => {
-      this.deps.log('error', `Could not store task ${task.id}: ${(error as Error).message}`)
+    const write: Promise<void> = this.deps.store.put(task).then(
+      () => undefined,
+      (error: unknown) => {
+        this.deps.log('error', `Could not store task ${task.id}: ${(error as Error).message}`)
+      },
+    )
+    const prev = this.pendingSaves.get(task.id)
+    const tracked = prev ? Promise.all([prev, write]).then(() => undefined) : write
+    this.pendingSaves.set(task.id, tracked)
+    void tracked.finally(() => {
+      if (this.pendingSaves.get(task.id) === tracked) this.pendingSaves.delete(task.id)
     })
-    if (this.tasks.has(task.id)) this.deps.events.changed(this.view(task))
+    this.deps.events.changed(this.view(task))
   }
 }
 

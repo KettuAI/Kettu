@@ -7,6 +7,7 @@ import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { shell } from 'electron'
 import type { Platform } from '@shared/platform'
+import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { getEnv, type Env } from '../agent-host/find-command'
 import { t } from './i18n'
 
@@ -144,10 +145,15 @@ function validateLocalPath(value: unknown, platform: Platform): string {
     throw new Error(`A path must be a string of 1 to ${OPEN_FILE_MAX_CHARS} characters`)
   }
   if (value.includes('\0')) throw new Error('A path must not contain a NUL character')
-  if (!isLocalAbsolutePath(value, platform)) {
+  const normalized = platform === 'win32' ? normalizeWindowsUrlPathname(value) : value
+  if (normalized.length === 0 || normalized.length > OPEN_FILE_MAX_CHARS) {
+    throw new Error(`A path must be a string of 1 to ${OPEN_FILE_MAX_CHARS} characters`)
+  }
+  if (normalized.includes('\0')) throw new Error('A path must not contain a NUL character')
+  if (!isLocalAbsolutePath(normalized, platform)) {
     throw new Error('A path must be a local absolute path')
   }
-  return value
+  return normalized
 }
 
 /**

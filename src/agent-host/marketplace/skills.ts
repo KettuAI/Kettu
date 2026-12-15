@@ -80,9 +80,11 @@ import {
   type SkillRepositorySpec,
 } from './skill-catalog'
 import {
+  DEFAULT_GITHUB_REF,
   branchHead,
   downloadTarball,
   folderFiles,
+  githubOriginUrl,
   githubSource,
   readTarball,
   tarballUrl,
@@ -871,10 +873,13 @@ export class MarketSkillsService {
       throw new HostError('invalid_params', t('marketSkills.noFile', { file: SKILL_FILE }))
     }
     const info = skillInfo(skillText(files), fallbackName)
-    await this.keep(current.id, info.name, files)
+    // Preserve the managed alias chosen when a local skill was imported (e.g. conflict rename).
+    const managedName = current.source === 'local' ? current.name : info.name
+    const finalFiles = managedName === info.name ? files : rewriteSkillName(files, managedName)
+    await this.keep(current.id, managedName, finalFiles)
     return {
       ...current,
-      name: info.name,
+      name: managedName,
       description: info.description,
     }
   }
@@ -1031,7 +1036,7 @@ export class MarketSkillsService {
             }
             return
           }
-          const head = await headFor(source.owner, source.repo, source.ref ?? 'main')
+          const head = await headFor(source.owner, source.repo, source.ref ?? DEFAULT_GITHUB_REF)
           updates[skill.id] = {
             id: skill.id,
             current: skill.version,
@@ -1480,8 +1485,9 @@ export class MarketSkillsService {
       name: info.name,
       description: info.description,
       source: 'github',
-      origin: `https://github.com/${source.owner}/${source.repo}`,
-      version: tarball.commit ?? source.ref,
+      origin: githubOriginUrl(source, folder),
+      version:
+        tarball.commit ?? (source.ref && source.ref !== DEFAULT_GITHUB_REF ? source.ref : null),
       agents: 'all',
       on: true,
     }
@@ -1925,22 +1931,24 @@ function uniqueSkillName(base: string, kept: readonly MarketSkill[]): string {
   return `${base.slice(0, 55)}-${Date.now().toString(36).slice(-6)}`
 }
 
-/** 重命名导入技能时，同步更新 SKILL.md 头部 frontmatter 中的 `name` 字段。 */
+/** Rewrites the frontmatter `name` field of `SKILL.md` so a renamed managed copy keeps its alias. */
 function rewriteSkillName(files: SkillFiles, nextName: string): SkillFiles {
   return files.map((file) => {
     if (file.path !== SKILL_FILE) return file
     const text = file.data.toString('utf8')
-    const match = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(text)
+    const match = /^\uFEFF?---\s*\r?\n([\s\S]*?)\r?\n(---|\.\.\.)\s*(\r?\n|$)/.exec(text)
     if (!match) {
       const updated = `---\nname: ${nextName}\n---\n\n${text}`
       return { ...file, data: Buffer.from(updated, 'utf8') }
     }
     const header = match[1]!
+    const close = match[2]!
+    const trailing = match[3]!
     const hasName = /^name\s*:/m.test(header)
     const nextHeader = hasName
       ? header.replace(/^name\s*:.*$/m, `name: ${nextName}`)
       : `name: ${nextName}\n${header}`
-    const updated = `---\n${nextHeader}\n---${match[2]}${text.slice(match[0].length)}`
+    const updated = `---\n${nextHeader}\n${close}${trailing}${text.slice(match[0].length)}`
     return { ...file, data: Buffer.from(updated, 'utf8') }
   })
 }

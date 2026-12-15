@@ -29,8 +29,9 @@ function padded(data: Buffer): Buffer {
 /** A tarball as GitHub makes one: a pax global header naming the commit, then the entries. */
 export function tarball(
   entries: { name: string; type?: string; data?: string; link?: string }[],
+  commit: string = COMMIT,
 ): Buffer {
-  const record = `52 comment=${COMMIT}\n`
+  const record = `52 comment=${commit}\n`
   const parts = [header('pax_global_header', 'g', record.length), padded(Buffer.from(record))]
   for (const entry of entries) {
     const data = Buffer.from(entry.data ?? '')

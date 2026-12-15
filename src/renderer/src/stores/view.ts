@@ -10,6 +10,12 @@ import {
   reconcileFloatingBoardSidePanelMapTransition,
   reconcileFloatingBoardSidePanelTransition,
 } from '@shared/floating-board-auto-hide'
+import {
+  matchesSubmittedNewSessionDraft,
+  resetNewSessionDraftOnDefaultAgentChange,
+  resolveNewSessionDraftAgent,
+  shouldClearNewSessionDraftOnCreate,
+} from '@shared/new-session-draft'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
 import { readProjectSortMode, type ProjectSortMode } from '@shared/project-sort'
@@ -39,8 +45,21 @@ import {
   type PaneView,
   type Place,
 } from '@renderer/features/split/layout'
-import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
-import { isFolderMissing } from '@renderer/stores/projects'
+import {
+  newSessionFolder,
+  newSessionPaneDraft,
+  newSessionProject,
+} from '@renderer/features/split/new-session-project'
+import {
+  readDraft,
+  readDraftArtifacts,
+  readDraftBrowserAnnotations,
+  readDraftComments,
+  readDraftMentions,
+  readDraftQuotes,
+} from '@renderer/features/session/composer/drafts'
+import { draftAttachments } from '@renderer/stores/attachments'
+import { isFolderMissing, useProjectsStore } from '@renderer/stores/projects'
 import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
@@ -81,6 +100,7 @@ type PageView =
   | {
       kind: 'new'
       agentId: AgentId | null
+      agentChosen?: boolean
       noProject: boolean
       hostId?: string | null
       parentId?: string
@@ -952,11 +972,18 @@ useSettingsStore.subscribe((state, previous) => {
     previous.settings.thread.autoHideFloatingBoard ?? DEFAULT_SETTINGS.thread.autoHideFloatingBoard
   const nextEnabled =
     state.settings.thread.autoHideFloatingBoard ?? DEFAULT_SETTINGS.thread.autoHideFloatingBoard
-  if (nextEnabled === prevEnabled) return
-  useViewStore.setState((s) => {
-    const floatingBoardAutoHidden = clearAllFloatingBoardAutoHidden(s.floatingBoardAutoHidden)
-    return floatingBoardAutoHidden === s.floatingBoardAutoHidden ? s : { floatingBoardAutoHidden }
-  })
+  if (nextEnabled !== prevEnabled) {
+    useViewStore.setState((s) => {
+      const floatingBoardAutoHidden = clearAllFloatingBoardAutoHidden(s.floatingBoardAutoHidden)
+      return floatingBoardAutoHidden === s.floatingBoardAutoHidden ? s : { floatingBoardAutoHidden }
+    })
+  }
+  if (
+    previous.loaded &&
+    state.settings.general.defaultAgent !== previous.settings.general.defaultAgent
+  ) {
+    resetNewSessionDefaultAgent(null)
+  }
 })
 
 /** Whether the main area shows sessions, New session or a session being created. */
@@ -974,6 +1001,7 @@ function mirror(s: ViewStore, layout: Layout): Pick<ViewStore, 'main' | 'project
     main: {
       kind: 'new',
       agentId: view.agentId,
+      ...(view.agentChosen ? { agentChosen: true } : {}),
       noProject: view.noProject,
       ...(view.hostId !== undefined ? { hostId: view.hostId } : {}),
       ...(view.parentId ? { parentId: view.parentId } : {}),
@@ -1686,11 +1714,97 @@ export function paneAgent(layout: Layout, paneId: string): AgentId | null {
   return view?.kind === 'new' ? view.agentId : null
 }
 
+/** Applies a resolved default agent to a New session pane without marking it as an explicit user pick. */
+export function applyDefaultPaneAgent(paneId: string, agentId: AgentId): void {
+  const view = findPane(useViewStore.getState().layout, paneId)?.view
+  if (view?.kind !== 'new') return
+  const next: Extract<PaneView, { kind: 'new' }> = { ...view, agentId }
+  delete next.agentChosen
+  setPaneView(paneId, next)
+}
+
 /** The agent New session in a pane starts with, from its own menu. */
 export function choosePaneAgent(paneId: string, agentId: AgentId): void {
   const view = findPane(useViewStore.getState().layout, paneId)?.view
   if (view?.kind !== 'new') return
-  setPaneView(paneId, { ...view, agentId })
+  setPaneView(paneId, { ...view, agentId, agentChosen: true })
+}
+
+function isNewSessionPaneDraftEmpty(
+  view: Extract<PaneView, { kind: 'new' }>,
+  selectedProject: string | null,
+): boolean {
+  const key = newSessionPaneDraft(view, selectedProject, useProjectsStore.getState().projects)
+  return (
+    !readDraft(key).trim() &&
+    draftAttachments(key).length === 0 &&
+    readDraftArtifacts(key).length === 0 &&
+    readDraftBrowserAnnotations(key).length === 0 &&
+    readDraftQuotes(key).length === 0 &&
+    readDraftMentions(key).length === 0 &&
+    readDraftComments(key).length === 0
+  )
+}
+
+/**
+ * Resets remembered New session default-agent state for `hostId` when `general.defaultAgent`
+ * changes, so the updated default takes effect immediately without wiping unsent prompt text.
+ */
+export function resetNewSessionDefaultAgent(hostId: string | null): void {
+  const projects = useProjectsStore.getState().projects
+  useViewStore.setState((s) => {
+    let nextLayout = s.layout
+    for (const pane of allPanes(s.layout)) {
+      if (pane.view.kind !== 'new' || pane.view.parentId) continue
+      const paneHost = newSessionViewHost(pane.view, s.projectPath, projects)
+      const nextView = resetNewSessionDraftOnDefaultAgentChange(pane.view, {
+        hostId: paneHost,
+        changedHostId: hostId,
+        draftEmpty: isNewSessionPaneDraftEmpty(pane.view, s.projectPath),
+        isCachedDraft: false,
+      })
+      if (nextView !== pane.view) {
+        nextLayout = setPaneViewInLayout(nextLayout, pane.id, nextView)
+      }
+    }
+    if (nextLayout !== s.layout) {
+      return withLayout(s, nextLayout, false)
+    }
+    const openRegular = newSessionPane(s.layout)?.view
+    if (openRegular?.kind === 'new' && !openRegular.parentId) {
+      return s
+    }
+    const nextDraft = s.newSessionDraft
+      ? resetNewSessionDraftOnDefaultAgentChange(s.newSessionDraft, {
+          hostId: newSessionViewHost(s.newSessionDraft, s.projectPath, projects),
+          changedHostId: hostId,
+          draftEmpty: true,
+          isCachedDraft: true,
+        })
+      : null
+    if (nextDraft !== s.newSessionDraft) {
+      return { newSessionDraft: nextDraft }
+    }
+    return s
+  })
+}
+
+/**
+ * Clears `newSessionDraft` after a background session creation succeeds when the user navigated
+ * away from the pending New session pane before `showCreatedSession` ran.
+ */
+export function clearSubmittedNewSessionDraft(submitted: {
+  projectPath: string | null
+  noProject: boolean
+  hostId: string | null
+}): void {
+  const projects = useProjectsStore.getState().projects
+  useViewStore.setState((s) => {
+    if (!s.newSessionDraft || newSessionPane(s.layout)) return s
+    const draftHost = newSessionViewHost(s.newSessionDraft, s.projectPath, projects)
+    if (!matchesSubmittedNewSessionDraft(s.newSessionDraft, draftHost, submitted)) return s
+    return { newSessionDraft: null }
+  })
 }
 
 /** The pane that shows New session, for the session its first message creates. */
@@ -1712,11 +1826,12 @@ export function showCreatedSession(
   const { layout } = useViewStore.getState()
   const pane = findPane(layout, paneId)
   if (!pane || pane.view.kind !== 'new') return false
+  const createdView = pane.view
   const from =
     fromPanel ??
-    panelOf(pane.view) ??
-    (pane.view.noProject
-      ? newSessionNoProjectPanel(pane.view.hostId ?? null)
+    panelOf(createdView) ??
+    (createdView.noProject
+      ? newSessionNoProjectPanel(createdView.hostId ?? null)
       : newSessionPanel(projectPath))
   inPlace(() =>
     useViewStore.setState((s) => {
@@ -1776,8 +1891,13 @@ export function showCreatedSession(
       ) {
         retainedSidePanel = null
       }
+      const clearDraft = shouldClearNewSessionDraftOnCreate(
+        createdView,
+        layoutChanges.newSessionDraft !== undefined,
+      )
       return {
         ...layoutChanges,
+        ...(clearDraft ? { newSessionDraft: null } : {}),
         ...(handedPanels ?? {}),
         ...(boardDraftChoice !== s.boardDraftChoice ? { boardDraftChoice } : {}),
         ...autoBoard,
@@ -2800,9 +2920,15 @@ function newSessionView(
     : nextProjectPath !== null
       ? hostOfPath(nextProjectPath)
       : (hostId ?? null)
+  const resolvedAgent = resolveNewSessionDraftAgent({
+    draft,
+    draftHost,
+    nextHost,
+    defaultAgentId: agentId,
+  })
   return {
     kind: 'new',
-    agentId: draft && draftHost === nextHost ? draft.agentId : agentId,
+    ...resolvedAgent,
     noProject: kept,
     projectPath: nextProjectPath,
     ...(hostId !== undefined ? { hostId } : {}),
@@ -2823,11 +2949,12 @@ function chooseNewSession(change: {
         ? hostOfPath(pane.view.projectPath)
         : (pane.view.hostId ?? null)
     // Switching hosts resets the chosen agent so the new host's own default agent resolves cleanly.
-    const view: PaneView = {
+    const view: Extract<PaneView, { kind: 'new' }> = {
       ...pane.view,
       ...change,
       ...(change.hostId !== prevHost ? { agentId: null } : {}),
     }
+    if (change.hostId !== prevHost) delete view.agentChosen
     const focused = pane.id === s.layout.focus
     return {
       ...withLayout(s, setPaneViewInLayout(s.layout, pane.id, view)),

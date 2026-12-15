@@ -100,6 +100,14 @@ function waitBusyOf(busy: UpdateBusySummary): { sessions: number; terminals?: nu
     : { sessions: busy.waitableSessions }
 }
 
+/** Observed busy count (`null` means the host query timed out or failed, i.e. unknown). */
+export type BusyCountObservation = number | null
+
+function normalizeBusyCount(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return Math.floor(value)
+}
+
 function errorCode(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
 }
@@ -317,10 +325,10 @@ export interface UpdaterDeps {
   ): boolean
   /** Clears any staged update-resume record if installing the update is skipped or fails. */
   clearUpdateResume?(): Promise<void>
-  /** How many sessions are working in a way a restart can wait for. */
-  waitableSessions(): Promise<number>
-  /** How many terminals currently have a foreground command running. */
-  busyTerminals?(): Promise<number>
+  /** How many sessions are working in a way a restart can wait for, or `null` when unknown / timed out. */
+  waitableSessions(): Promise<BusyCountObservation>
+  /** How many terminals currently have a foreground command running, or `null` when unknown / timed out. */
+  busyTerminals?(): Promise<BusyCountObservation>
   /** Moves the app through the quit flow, which confirms and then calls `moveNow`. */
   requestMove(options?: QuitRequestOptions): void
   /** Resolves a pending update timing confirmation in QuitFlow. */
@@ -987,9 +995,21 @@ export class Updater {
 
   private async lookForIdle(run: number): Promise<void> {
     this.waitTimer = null
-    const [sessions, terminals] = await Promise.all([
-      this.deps.waitableSessions(),
-      this.deps.busyTerminals ? this.deps.busyTerminals() : Promise.resolve(0),
+    const [rawSessions, rawTerminals] = await Promise.all([
+      Promise.resolve()
+        .then(() => this.deps.waitableSessions())
+        .catch((error: unknown) => {
+          log.warn(`Wait-for-idle session busy query failed: ${errorMessage(error)}`)
+          return null
+        }),
+      this.deps.busyTerminals
+        ? Promise.resolve()
+            .then(() => this.deps.busyTerminals!())
+            .catch((error: unknown) => {
+              log.warn(`Wait-for-idle terminal busy query failed: ${errorMessage(error)}`)
+              return null
+            })
+        : Promise.resolve(0),
     ])
     // Cancelled, or restarted now, while the hosts answered.
     if (run !== this.waitRun) return
@@ -999,15 +1019,55 @@ export class Updater {
       this.stopWaiting()
       return
     }
+    const sessions = normalizeBusyCount(rawSessions)
+    const terminals = normalizeBusyCount(rawTerminals)
     const currentWait = this.status.restartWhenIdle
-    if (currentWait?.sessions !== sessions || (currentWait?.terminals ?? 0) !== terminals) {
+    // Unknown / timed-out busy queries must never be treated as confirmed idle or clear known busy counts.
+    const pollState: 'unknown' | 'busy' | 'idle' =
+      sessions === null || terminals === null
+        ? 'unknown'
+        : sessions === 0 && terminals === 0 && kind === 'ready' && !this.squirrelPreparing
+          ? 'idle'
+          : 'busy'
+
+    if (pollState === 'unknown') {
+      const displaySessions = sessions ?? currentWait?.sessions ?? 0
+      const displayTerminals = terminals ?? currentWait?.terminals ?? 0
+      if (
+        !currentWait ||
+        currentWait.sessions !== displaySessions ||
+        (currentWait.terminals ?? 0) !== displayTerminals
+      ) {
+        this.publish({
+          ...this.status,
+          restartWhenIdle:
+            displayTerminals > 0
+              ? { sessions: displaySessions, terminals: displayTerminals }
+              : { sessions: displaySessions },
+        })
+      }
+      log.warn('Busy status query timed out or failed while waiting for idle; continuing to wait')
+      this.idlePolls = 0
+      this.waitTimer = setTimeout(() => void this.lookForIdle(run), WAIT_POLL_MS)
+      this.waitTimer.unref()
+      return
+    }
+
+    const confirmedSessions = sessions!
+    const confirmedTerminals = terminals!
+    if (
+      currentWait?.sessions !== confirmedSessions ||
+      (currentWait?.terminals ?? 0) !== confirmedTerminals
+    ) {
       this.publish({
         ...this.status,
-        restartWhenIdle: terminals > 0 ? { sessions, terminals } : { sessions },
+        restartWhenIdle:
+          confirmedTerminals > 0
+            ? { sessions: confirmedSessions, terminals: confirmedTerminals }
+            : { sessions: confirmedSessions },
       })
     }
-    const idle = sessions === 0 && terminals === 0 && kind === 'ready' && !this.squirrelPreparing
-    this.idlePolls = idle ? this.idlePolls + 1 : 0
+    this.idlePolls = pollState === 'idle' ? this.idlePolls + 1 : 0
     if (this.idlePolls >= IDLE_POLLS) {
       // Wait-for-idle restarts only once running work finishes, so it never schedules post-update resume.
       const initiator = this.activeInitiator

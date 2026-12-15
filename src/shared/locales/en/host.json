@@ -456,7 +456,11 @@
     "pausedReached": "{{limit}} limit reached · resets {{time}}",
     "pausedUsedNoReset": "{{limit}} limit {{percent}}% used",
     "pausedLeftNoReset": "{{limit}} limit {{percent}}% left",
-    "pausedReachedNoReset": "{{limit}} limit reached"
+    "pausedReachedNoReset": "{{limit}} limit reached",
+    "schedulePast": "Choose a time in the future for this one-time schedule",
+    "scheduleNever": "This schedule has no upcoming run in the next five years",
+    "scheduleFrequent": "Scheduled runs must be at least 5 minutes apart",
+    "scheduleInvalid": "Invalid schedule ({{detail}})"
   },
   "planLimitNotice": {
     "near": "{{limit}} limit {{percent}}% used",
