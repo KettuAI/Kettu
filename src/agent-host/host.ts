@@ -9264,6 +9264,9 @@ export class AgentHost {
       'agentInbox.later': ({ id, until }) => ({ item: this.agentInbox.later(id, until) }),
       'agentInbox.reopen': ({ id }) => ({ item: this.agentInbox.reopen(id) }),
       'agentInbox.archive': ({ id }) => ({ item: this.agentInbox.archive(id) }),
+      'agentInbox.archiveReports': (params) => ({
+        count: this.agentInbox.archiveReports(params),
+      }),
       'market.answerPublish': ({ sessionId, entryId, ...answer }, { device }) =>
         this.sessions.answerMarket(
           sessionId,

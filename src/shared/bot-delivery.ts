@@ -216,3 +216,18 @@ export function botDeliveryPr(delivery: BotDelivery | null | undefined): number 
 export function botDeliveryMerged(delivery: BotDelivery | null | undefined): boolean {
   return delivery?.steps.some((step) => step.kind === 'merge' && step.state === 'done') === true
 }
+
+/**
+ * Whether a `BotDelivery` is waiting on a user decision (Merge / Push & PR / Discard / Continue):
+ * non-empty, not cleaned up, not discarded or merged, and either has no automatic delivery
+ * rule/steps with no choice yet, is held before merge, or stopped/failed mid-step.
+ */
+export function isBotDeliveryPendingDecision(delivery: BotDelivery | null | undefined): boolean {
+  if (!delivery || delivery.empty === true) return false
+  if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') return false
+  if (botDeliveryMerged(delivery)) return false
+  if (delivery.held === true) return true
+  const awaitingChoice =
+    delivery.choice === undefined && (delivery.rule === null || delivery.steps.length === 0)
+  return awaitingChoice || botDeliveryStuck(delivery) !== null
+}

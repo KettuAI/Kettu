@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Caller } from '../artifacts/tools'
-import { InboxTools, POST_INBOX_TOOL, type PostInboxRequest } from './tools'
+import { INBOX_TOOLS, InboxTools, POST_INBOX_TOOL, type PostInboxRequest } from './tools'
 
 // Valid 1x1 PNG bytes.
 const PNG_1X1 = Buffer.from(
@@ -190,5 +190,14 @@ describe('InboxTools (post_inbox)', () => {
     expect(reportWithOptions.isError).toBeUndefined()
 
     expect(posted.map((p) => p.renderKind)).toEqual(['report', 'approval', 'decision'])
+  })
+
+  it('documents Overview review terminology and forbids routine turn-end recaps (#5555)', () => {
+    const tool = INBOX_TOOLS.find((entry) => entry.name === POST_INBOX_TOOL)
+    expect(tool).toBeDefined()
+    expect(tool?.title).toContain('Overview')
+    expect(tool?.description).toContain('Overview')
+    expect(tool?.description).toContain('File Inbox')
+    expect(tool?.description).toContain('NEVER')
   })
 })

@@ -121,6 +121,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'agentInbox.later',
   'agentInbox.reopen',
   'agentInbox.archive',
+  'agentInbox.archiveReports',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',

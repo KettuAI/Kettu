@@ -33771,9 +33771,39 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       reopen: () => {},
       newSession: async () => ({
         sessionId: `acp-6062-${++acpSeq}`,
-        config: [],
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'read-only',
+            choices: [
+              { value: 'read-only', name: 'Read-only' },
+              { value: 'workspace-write', name: 'Workspace write' },
+              { value: 'auto', name: 'Auto' },
+              { value: 'agent', name: 'Agent' },
+              { value: 'full-access', name: 'Full access' },
+            ],
+          },
+        ],
       }),
-      setConfigOption: async () => [],
+      setConfigOption: async (_acpId: string, configId: string, value: string) => [
+        {
+          id: configId,
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          value,
+          choices: [
+            { value: 'read-only', name: 'Read-only' },
+            { value: 'workspace-write', name: 'Workspace write' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'agent', name: 'Agent' },
+            { value: 'full-access', name: 'Full access' },
+          ],
+        },
+      ],
       loadSession: async () => ({ config: [] }),
       resumeSession: async () => ({ config: [] }),
       listSessions: async () => ({ sessions: [], nextCursor: null }),
@@ -33843,6 +33873,8 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       connection,
     }
     const agents = {
+      has: () => true,
+      assertEnabled: () => {},
       name: () => 'Codex',
       isDisabled: () => false,
       signedIn: () => {},
@@ -33919,17 +33951,62 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await vi.waitFor(() => expect(sessions.summary(silentWorkFail).lastTurn?.reason).toBe('failed'))
     expect(inbox.list({ status: 'open' })).toEqual([])
 
-    // 2. bot_main still emits auto turn-end inbox cards normally.
+    // 2. Interactive bot_main and user sessions emit zero auto report or auto failed cards.
     await sessions.queue(mainId, [{ type: 'text', text: 'Run main turn' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
+    await sessions.queue(mainId, [{ type: 'text', text: 'FAIL_TURN' }])
+    await vi.waitFor(() => expect(sessions.summary(mainId).lastTurn?.reason).toBe('failed'))
+    expect(inbox.list({ status: 'open' })).toEqual([])
+
+    // 2b. Unattended workflow step (`task`) and routine (`routine`) failures emit auto `failed` cards
+    // even when botWorkNotifications=false, and a clean follow-up turn resolves the stale failure
+    // without emitting an auto `report`.
+    const taskStep = await sessions.createStep({
+      projectPath: repo,
+      agentId: 'codex',
+      worktree: null,
+      prepare: false,
+      title: 'Step build',
+      prompt: 'FAIL_TURN',
+      task: { taskId: 'task-1', stepId: 'build', roundId: 'round-1' },
+      options: {},
+    })
     await vi.waitFor(() =>
       expect(
         inbox
           .list({ status: 'open' })
-          .some((item) => item.sessionId === mainId && item.kind === 'report'),
+          .some((item) => item.sessionId === taskStep.id && item.kind === 'failed'),
       ).toBe(true),
     )
+    await sessions.queue(taskStep.id, [{ type: 'text', text: 'Recover step cleanly' }])
+    await vi.waitFor(() => expect(sessions.summary(taskStep.id).status).toBe('ready'))
+    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === taskStep.id)).toEqual(
+      [],
+    )
 
-    // 3. Opt-in botWorkNotifications=true: bot_work emits auto report and failed cards.
+    const routineRun = await sessions.createRun({
+      projectPath: repo,
+      agentId: 'codex',
+      prompt: 'FAIL_TURN',
+      routine: { routineId: 'rt-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === routineRun.id && item.kind === 'failed'),
+      ).toBe(true),
+    )
+    await sessions.archive(routineRun.id)
+    expect(
+      inbox.list({ status: 'open' }).filter((item) => item.sessionId === routineRun.id),
+    ).toEqual([])
+
+    // 3. Opt-in botWorkNotifications=true: bot_work emits zero auto report cards on end_turn,
+    // while failed turns emit auto `failed` cards.
     hostSettings.botWorkNotifications = true
     const { sessionId: optedInOk } = await sessions.createBotWorkSession({
       projectPath: repo,
@@ -33941,12 +34018,9 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       worktree: false,
       bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-ok' },
     })
-    await vi.waitFor(() =>
-      expect(
-        inbox
-          .list({ status: 'open' })
-          .some((item) => item.sessionId === optedInOk && item.kind === 'report'),
-      ).toBe(true),
+    await vi.waitFor(() => expect(sessions.summary(optedInOk).status).toBe('ready'))
+    expect(inbox.list({ status: 'open' }).filter((item) => item.sessionId === optedInOk)).toEqual(
+      [],
     )
 
     const { sessionId: optedInFail } = await sessions.createBotWorkSession({
@@ -33967,12 +34041,30 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       ).toBe(true),
     )
 
-    // Add an explicit hand_off card on optedInOk to ensure continuation only resolves auto report/failed cards.
+    const { sessionId: optedInFailCont } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'FAIL_TURN',
+      title: 'Opted-in fail continuation',
+      level: 'read',
+      worktree: false,
+      bot: { botId: 'bot-inbox', role: 'work', homeHostId: null, requestId: 'req-opt-fail-2' },
+    })
+    await vi.waitFor(() =>
+      expect(
+        inbox
+          .list({ status: 'open' })
+          .some((item) => item.sessionId === optedInFailCont && item.kind === 'failed'),
+      ).toBe(true),
+    )
+
+    // Add an explicit hand_off card on optedInFailCont to ensure continuation only resolves auto cards.
     const explicitDecision = inbox.add({
-      sessionId: optedInOk,
+      sessionId: optedInFailCont,
       kind: 'hand_off',
       title: 'Need approval',
-      taskTitle: 'Opted-in ok',
+      taskTitle: 'Opted-in fail continuation',
       options: [{ id: 'yes', title: 'Yes' }],
     })
 
@@ -33983,7 +34075,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     )
 
     // 5. Automated report waking bot_main must NOT clear opted-in bot_work auto cards before the user responds.
-    reportedWorkIds = [optedInOk]
+    reportedWorkIds = [optedInFailCont]
     await sessions.queue(
       mainId,
       [{ type: 'text', text: '[Bot work report]' }],
@@ -33993,8 +34085,8 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       {
         kettu: true,
         from: {
-          sessionId: optedInOk,
-          title: 'Opted-in ok',
+          sessionId: optedInFailCont,
+          title: 'Opted-in fail continuation',
           ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
         },
       },
@@ -34003,7 +34095,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     expect(
       inbox
         .list({ status: 'open' })
-        .some((item) => item.sessionId === optedInOk && item.kind === 'report'),
+        .some((item) => item.sessionId === optedInFailCont && item.kind === 'failed'),
     ).toBe(true)
 
     // 6. When the user opens a new turn in bot_main, residual auto report/failed cards on reported bot_work sessions resolve,
@@ -34012,7 +34104,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
     const remainingForWork = inbox
       .list({ status: 'open' })
-      .filter((item) => item.sessionId === optedInOk)
+      .filter((item) => item.sessionId === optedInFailCont)
     expect(remainingForWork.map((item) => item.id)).toEqual([explicitDecision.id])
 
     await sessions.shutdown()
