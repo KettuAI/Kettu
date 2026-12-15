@@ -4,7 +4,7 @@
 // and per-scope restoration handles for cancel-restore toasts.
 
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef } from 'react'
-import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
+import { ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
@@ -269,12 +269,10 @@ export function usePromptStash({
 
       const hadCurrent = hasStashableContent(current)
       let restored: StashedPrompt | null
-      let swapped = false
 
       if (hadCurrent) {
         const result = swapStashedPrompt(id, current)
         restored = result.restored
-        swapped = result.stashed !== null
         if (result.evicted.length > 0) {
           releaseUnusedSavedAttachments(result.evicted.flatMap((item) => item.attachments))
         }
@@ -301,8 +299,6 @@ export function usePromptStash({
         toast(t('stash.skippedOtherHost', { count: otherHost.length }), undefined, {
           tone: 'warning',
         })
-      } else if (swapped) {
-        toast(t('stash.restoredSwapped'), undefined, { icon: Archive02Icon })
       }
     },
     [box, effectiveDisabled, hostId, paneId, readCurrentSnapshot, scopeKey, t],
@@ -329,16 +325,9 @@ export function usePromptStash({
     }
     requestAnimationFrame(() => box.focus())
 
-    const entryId = entry.id
-    toast(
-      persisted ? t('stash.stashed') : t('stash.stashedMemoryOnly'),
-      {
-        label: t('stash.restore'),
-        icon: ArrowTurnBackwardIcon,
-        onClick: () => restoreRef.current(entryId),
-      },
-      persisted ? { icon: Archive02Icon } : { tone: 'warning' },
-    )
+    if (!persisted) {
+      toast(t('stash.stashedMemoryOnly'), undefined, { tone: 'warning' })
+    }
     return true
   }, [box, effectiveDisabled, readCurrentSnapshot, t])
 
@@ -375,7 +364,7 @@ export function usePromptStash({
   }, [scopeKey])
 
   // Single dual-purpose Alt+Shift+S:
-  // - non-empty composer -> stash draft, clear, focus, toast with restore;
+  // - non-empty composer -> stash draft, clear, focus;
   // - empty composer with >=1 scoped stashed item -> toggle ONLY this composer's stash tray.
   const onShortcut = useEffectEvent(() => {
     if (!focusedRef.current || effectiveDisabled) return
