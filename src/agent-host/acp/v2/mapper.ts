@@ -3,6 +3,7 @@
 // from Kettu's shared thread model and UI.
 
 import * as acp from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import type { Platform } from '@shared/platform'
 import type {
   ConfigOption,
   ContentRef,
@@ -21,6 +22,7 @@ import type {
 } from '@shared/thread'
 import type { AuthMethodInfo } from '../../connection'
 import { currentLocale, t } from '../../i18n'
+import { normalizeLocalPath } from '../../paths'
 import {
   appendContent,
   attachmentCount,
@@ -214,30 +216,37 @@ function blocksText(blocks: readonly acp.ContentBlock[]): string {
   return blocks.map((block) => (acp.ContentBlock.isText(block) ? block.text : '')).join('')
 }
 
-function diffChangeSummary(change: acp.DiffChange): string {
+function diffChangeSummary(change: acp.DiffChange, platform: Platform): string {
   const fileType = change.fileType ? ` (${change.fileType})` : ''
-  if (acp.DiffChange.isAdd(change)) return `Added \`${change.path}\`${fileType}`
-  if (acp.DiffChange.isDelete(change)) return `Deleted \`${change.path}\`${fileType}`
-  if (acp.DiffChange.isModify(change)) return `Modified \`${change.path}\`${fileType}`
+  if (acp.DiffChange.isAdd(change)) {
+    return `Added \`${normalizeLocalPath(change.path, platform)}\`${fileType}`
+  }
+  if (acp.DiffChange.isDelete(change)) {
+    return `Deleted \`${normalizeLocalPath(change.path, platform)}\`${fileType}`
+  }
+  if (acp.DiffChange.isModify(change)) {
+    return `Modified \`${normalizeLocalPath(change.path, platform)}\`${fileType}`
+  }
   if (acp.DiffChange.isMove(change)) {
-    return `Moved \`${change.oldPath}\` -> \`${change.path}\`${fileType}`
+    return `Moved \`${normalizeLocalPath(change.oldPath, platform)}\` -> \`${normalizeLocalPath(change.path, platform)}\`${fileType}`
   }
   if (acp.DiffChange.isCopy(change)) {
-    return `Copied \`${change.oldPath}\` -> \`${change.path}\`${fileType}`
+    return `Copied \`${normalizeLocalPath(change.oldPath, platform)}\` -> \`${normalizeLocalPath(change.path, platform)}\`${fileType}`
   }
-  const path =
-    typeof (change as Record<string, unknown>).path === 'string'
-      ? ` \`${(change as Record<string, string>).path}\``
-      : ''
+  const rawPath = (change as Record<string, unknown>).path
+  const path = typeof rawPath === 'string' ? ` \`${normalizeLocalPath(rawPath, platform)}\`` : ''
   return `${String(change.operation)}${path}${fileType}`
 }
 
-function diffLocations(diff: acp.Diff): ToolEntry['locations'] {
+function diffLocations(
+  diff: acp.Diff,
+  platform: Platform = process.platform as Platform,
+): ToolEntry['locations'] {
   const locations: ToolEntry['locations'] = []
   for (const change of diff.changes) {
     const path = (change as Record<string, unknown>).path
     if (typeof path === 'string' && path !== '') {
-      locations.push({ path })
+      locations.push({ path: normalizeLocalPath(path, platform) })
     }
   }
   return locations
@@ -247,10 +256,13 @@ function diffLocations(diff: acp.Diff): ToolEntry['locations'] {
  * Renders an ACP v2 structured `Diff` (`changes` + optional `patch`) into a markdown ToolContent
  * item compatible with Kettu's current thread model.
  */
-export function mapV2Diff(diff: acp.Diff): ToolContent {
+export function mapV2Diff(
+  diff: acp.Diff,
+  platform: Platform = process.platform as Platform,
+): ToolContent {
   const sections: string[] = []
   if (diff.changes.length > 0) {
-    sections.push(diff.changes.map((c) => `- ${diffChangeSummary(c)}`).join('\n'))
+    sections.push(diff.changes.map((c) => `- ${diffChangeSummary(c, platform)}`).join('\n'))
   }
   if (diff.patch && typeof diff.patch.text === 'string' && diff.patch.text.trim() !== '') {
     const lang = diff.patch.format === 'git_patch' ? 'diff' : ''
@@ -279,7 +291,7 @@ export function mapV2ToolContent(
       : { type: 'ref', ref: mapV2ContentRef(item.content) }
   }
   if (acp.ToolCallContent.isDiff(item)) {
-    return mapV2Diff(item)
+    return mapV2Diff(item, ctx.platform ?? (process.platform as Platform))
   }
   if (acp.ToolCallContent.isTerminal(item)) {
     if (options?.terminals && options.sessionId) {
@@ -339,10 +351,14 @@ function mapToolStatus(status: string | null | undefined): ToolEntry['status'] {
   }
 }
 
-function mapToolLocations(locations: readonly acp.ToolCallLocation[]): ToolEntry['locations'] {
-  return locations.map((location) =>
-    location.line == null ? { path: location.path } : { path: location.path, line: location.line },
-  )
+function mapToolLocations(
+  locations: readonly acp.ToolCallLocation[],
+  platform: Platform = process.platform as Platform,
+): ToolEntry['locations'] {
+  return locations.map((location) => {
+    const path = normalizeLocalPath(location.path, platform)
+    return location.line == null ? { path } : { path, line: location.line }
+  })
 }
 
 function mapMessageChunk(
@@ -588,19 +604,23 @@ function mapToolCallUpdate(
     changes.status = mapToolStatus(update.status)
   }
 
+  const platform = ctx.platform ?? (process.platform as Platform)
   const derivedLocations: ToolEntry['locations'] = []
   if (update.content !== undefined) {
     if (update.content === null) {
       changes.content = []
     } else {
       changes.content = update.content.map((item) => {
-        if (acp.ToolCallContent.isDiff(item)) derivedLocations.push(...diffLocations(item))
+        if (acp.ToolCallContent.isDiff(item)) {
+          derivedLocations.push(...diffLocations(item, platform))
+        }
         return mapV2ToolContent(item, update.toolCallId, ctx, options)
       })
     }
   }
   if (update.locations !== undefined) {
-    changes.locations = update.locations === null ? [] : mapToolLocations(update.locations)
+    changes.locations =
+      update.locations === null ? [] : mapToolLocations(update.locations, platform)
   } else if (
     derivedLocations.length > 0 &&
     (!existing || (existing.kind === 'tool' && existing.locations.length === 0))
@@ -654,6 +674,7 @@ function mapToolCallContentChunk(
   chunk: acp.ToolCallContentChunk,
   options?: V2MapOptions,
 ): void {
+  const platform = ctx.platform ?? (process.platform as Platform)
   const id = toolEntryId(ctx, chunk.toolCallId)
   const existing = ctx.thread.byId[id]
   const item = mapV2ToolContent(chunk.content, chunk.toolCallId, ctx, options)
@@ -671,14 +692,16 @@ function mapToolCallContentChunk(
     }
     const changes: EntryChanges = { content }
     if (acp.ToolCallContent.isDiff(chunk.content) && existing.locations.length === 0) {
-      const locs = diffLocations(chunk.content)
+      const locs = diffLocations(chunk.content, platform)
       if (locs.length > 0) (changes as Partial<ToolEntry>).locations = locs
     }
     out.patches.push({ op: 'entry.update', id, changes })
     return
   }
 
-  const locations = acp.ToolCallContent.isDiff(chunk.content) ? diffLocations(chunk.content) : []
+  const locations = acp.ToolCallContent.isDiff(chunk.content)
+    ? diffLocations(chunk.content, platform)
+    : []
   const entry: ToolEntry = {
     kind: 'tool',
     id,

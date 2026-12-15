@@ -4,6 +4,7 @@
 
 import type { ProjectRepository } from '@shared/agent-host'
 import type { GitStatus, RepositorySummary } from '@shared/git'
+import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 
 const HOST_PREFIX = 'kettu-host:'
 const HOST_QUALIFIED = /^kettu-host:([0-9a-f]{32}):([\s\S]*)$/
@@ -210,8 +211,9 @@ function relativeToQualifiedRoot(path: string, root: string): string | null {
   if (!isAbsoluteHostPath(cleanPath)) return normalizeRelative(cleanPath)
   const cleanRoot = stripHost(root).replace(/[\\/]+$/, '')
   const windows = cleanRoot.includes('\\') || WINDOWS_DRIVE.test(cleanRoot)
+  const normalizedPath = windows ? normalizeWindowsUrlPathname(cleanPath) : cleanPath
   const slashedRoot = cleanRoot.replace(/\\/g, '/')
-  const slashedPath = cleanPath.replace(/\\/g, '/')
+  const slashedPath = normalizedPath.replace(/\\/g, '/')
   const prefix = slashedRoot === '' ? '/' : `${slashedRoot}/`
   const inside = windows
     ? slashedPath.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
@@ -233,7 +235,9 @@ function toQualifiedTarget(rawPath: string, projectPath: string): string {
   if (hostOf(rawPath) !== null) return rawPath
   const hostId = hostOf(projectPath)
   if (isAbsoluteHostPath(rawPath)) {
-    return qualifyHost(hostId, rawPath)
+    const cleanRoot = stripHost(projectPath)
+    const windows = cleanRoot.includes('\\') || WINDOWS_DRIVE.test(cleanRoot)
+    return qualifyHost(hostId, windows ? normalizeWindowsUrlPathname(rawPath) : rawPath)
   }
   const normalized = relativeToQualifiedRoot(rawPath, projectPath)
   if (normalized === null) return rawPath

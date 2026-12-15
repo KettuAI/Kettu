@@ -799,4 +799,26 @@ describe('cross-platform and remote host path handling', () => {
       commit: null,
     })
   })
+
+  it('groups legacy /C:/... Windows URL paths inside the matching Windows project', () => {
+    const projectPath = 'C:\\Users\\Administrator\\repo'
+    const grouping = groupTurnChanges({
+      changes: [{ path: '/C:/Users/Administrator/repo/src/index.ts' }],
+      projectPath,
+      repositories: [{ path: projectPath, name: 'repo', source: 'root', git: true }],
+      gitStatuses: buildGitStatusHints({
+        [projectPath]: makeStatus(projectPath, projectPath, 'dev'),
+      }),
+    })
+
+    expect(grouping.grouped).toBe(false)
+    expect(grouping.groups[0]!.repoRoot).toBe(projectPath)
+    expect(grouping.groups[0]!.items[0]!.displayPath).toBe('src/index.ts')
+    expect(resolveFileOpenTarget('/C:/Users/Administrator/repo/src/index.ts', projectPath)).toEqual(
+      {
+        kind: 'open-file',
+        path: 'src/index.ts',
+      },
+    )
+  })
 })

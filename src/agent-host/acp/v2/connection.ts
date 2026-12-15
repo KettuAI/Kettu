@@ -491,7 +491,12 @@ export class AcpV2Connection implements AgentConnection {
           return { outcome: { outcome: 'cancelled' as const } }
         }
         const run = this.runOf(ctx.params.sessionId)
-        const mapped = mapV2PermissionRequest(ctx.params, target.context(), {
+        const baseContext = target.context()
+        const context =
+          baseContext.platform !== undefined || this.hooks.platform === undefined
+            ? baseContext
+            : { ...baseContext, platform: this.hooks.platform }
+        const mapped = mapV2PermissionRequest(ctx.params, context, {
           sessionId: ctx.params.sessionId,
           terminals: this.terminals,
           echoedUserMessages: run.echoedUserMessages,
@@ -611,7 +616,12 @@ export class AcpV2Connection implements AgentConnection {
         effects: [],
       }
     }
-    return mapV2SessionUpdate(update, target.context(), {
+    const baseContext = target.context()
+    const context =
+      baseContext.platform !== undefined || this.hooks.platform === undefined
+        ? baseContext
+        : { ...baseContext, platform: this.hooks.platform }
+    return mapV2SessionUpdate(update, context, {
       sessionId,
       terminals: this.terminals,
       echoedUserMessages: run.echoedUserMessages,
