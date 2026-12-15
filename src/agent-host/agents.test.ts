@@ -29,7 +29,8 @@ import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { ZCODE } from './agents/zcode'
-import type { AgentDefinition, Detection } from './catalog'
+import { buildCatalog, type AgentDefinition, type Detection } from './catalog'
+import { BUNDLED } from './harness-versions'
 import { Diagnostics } from './diagnostics'
 import type { CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
@@ -2965,6 +2966,388 @@ describe('AgentManager.cachedUsageLimits', () => {
         'devin-v2',
       )
     } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('Withdrawn Agoragentic retirement (#6055)', () => {
+  it('removes agoragentic-mcp from buildCatalog and bundled harness versions while ignoring legacy persisted cache', async () => {
+    const catalog = buildCatalog(null)
+    expect(catalog.some((def) => def.id === 'agoragentic')).toBe(false)
+    expect(
+      catalog.some(
+        (def) => def.launch.kind === 'package' && def.launch.package === 'agoragentic-mcp',
+      ),
+    ).toBe(false)
+    expect(BUNDLED.registry.has('agoragentic-acp')).toBe(false)
+
+    const { agents } = await createManager({
+      catalog: [OPENCODE],
+      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      detect: async () => availableBinaryDetection('/usr/local/bin/opencode'),
+    })
+    try {
+      expect(() =>
+        agents.restore({
+          version: 1,
+          agents: {
+            agoragentic: {
+              account: null,
+              limits: [],
+            },
+          },
+        }),
+      ).not.toThrow()
+      expect(() =>
+        agents.restoreUpdates({
+          version: 1,
+          agents: {
+            agoragentic: {
+              latest: null,
+              checkedAt: null,
+              attemptedAt: null,
+            },
+          },
+        }),
+      ).not.toThrow()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('OpenCode usage cold-start preservation and error retry recovery (#6054)', () => {
+  it('preserves persisted limits on cold-start usage error and retries immediately without 60s cooldown', async () => {
+    const root = await tempFolder('kettu-opencode-usage-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let usageMode: 'error' | 'ready' | 'logged-out' = 'error'
+    let integrationCalls = 0
+    let usageCalls = 0
+    let credentialId = 'cred_oc_1'
+
+    const makeRun = (stdout = '', code: number | null = 0, stderr = '') => {
+      const output = new TextRing(4096)
+      output.push(stderr)
+      return { code, signal: null, timedOut: false, aborted: false, output, stdout }
+    }
+
+    const agents = new AgentManager({
+      catalog: [OPENCODE],
+      platform: process.platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: process.platform,
+        nodeRuntime,
+        baseEnv: { PATH: '' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch OpenCode process during provider refresh')
+        },
+      },
+      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection('/usr/local/bin/opencode'),
+      runProgram: async (options) => {
+        const [command, method, route] = options.args
+        if (command === 'api' && method === 'get' && route === '/api/integration') {
+          integrationCalls++
+          return makeRun(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'opencode',
+                  name: 'OpenCode',
+                  methods: [{ id: 'device', type: 'oauth', label: 'OpenCode Console' }],
+                  connections:
+                    usageMode === 'logged-out'
+                      ? [
+                          {
+                            type: 'credential',
+                            id: credentialId,
+                            label: 'Personal',
+                            method: 'oauth',
+                            status: { status: 'needs_auth', message: 'Sign in again' },
+                          },
+                        ]
+                      : [
+                          {
+                            type: 'credential',
+                            id: credentialId,
+                            label: 'Personal',
+                            method: 'oauth',
+                          },
+                        ],
+                },
+              ],
+            }),
+          )
+        }
+        if (command === 'api' && method === 'get' && route === '/api/experimental/usage/limits') {
+          usageCalls++
+          if (usageMode === 'error' || usageMode === 'logged-out') {
+            return makeRun(
+              '',
+              1,
+              usageMode === 'logged-out' ? 'HTTP 401\n' : 'network unreachable\n',
+            )
+          }
+          return makeRun(
+            JSON.stringify({
+              data: {
+                workspace: { id: 'ws_1' },
+                go: {
+                  rolling: { percent: 25, resetsAt: '2026-12-20T12:00:00Z' },
+                  weekly: { percent: 40, resetsAt: '2026-12-25T00:00:00Z' },
+                },
+              },
+            }),
+          )
+        }
+        throw new Error(`unexpected OpenCode CLI args: ${options.args.join(' ')}`)
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      // Restore historical persisted limits from agents.json (cold start: slot.providers is empty).
+      agents.restore({
+        version: 1,
+        agents: {
+          opencode: {
+            account: { kind: 'external', label: 'OpenCode', email: null },
+            limits: [
+              {
+                window: 'opencode:rolling',
+                label: 'OpenCode · Rolling',
+                usedPercent: 18,
+                resetsAt: Date.parse('2026-12-20T12:00:00Z'),
+                state: 'ok',
+                observedAt: 1_700_000_000_000,
+              },
+            ],
+          },
+        },
+      })
+
+      // 1. Offline / error on cold start must preserve restored historical limits without double-prefixing.
+      await agents.refreshLimits('opencode')
+      expect(integrationCalls).toBe(1)
+      expect(usageCalls).toBe(1)
+      const afterError = agents.status('opencode')
+      expect(afterError.limits).toHaveLength(1)
+      expect(afterError.limits[0]).toMatchObject({
+        window: 'opencode:rolling',
+        label: 'OpenCode · Rolling',
+        usedPercent: 18,
+      })
+      expect(afterError.providers?.[0]?.usage?.state).toBe('error')
+      expect(afterError.providers?.[0]?.usage?.limits).toHaveLength(1)
+      expect(afterError.providers?.[0]?.usage?.limits[0]).toMatchObject({
+        window: 'rolling',
+        label: 'Rolling',
+        usedPercent: 18,
+      })
+
+      // 2. Network recovers immediately: non-forced refresh must NOT be blocked by the 60s cooldown.
+      usageMode = 'ready'
+      await agents.refreshLimits('opencode')
+      expect(integrationCalls).toBe(2)
+      expect(usageCalls).toBe(2)
+      const afterRecovery = agents.status('opencode')
+      expect(afterRecovery.providers?.[0]?.usage?.state).toBe('ready')
+      expect(afterRecovery.limits.map((l) => [l.window, l.usedPercent])).toEqual([
+        ['opencode:rolling', 25],
+        ['opencode:weekly', 40],
+      ])
+
+      // 3. Once healthy, non-forced refreshes within the 60s cooldown are throttled.
+      await agents.refreshLimits('opencode')
+      expect(integrationCalls).toBe(2)
+
+      // 4. Forced refresh after credential change with error clears previous account's limits and
+      // allows immediate non-forced recovery once online again.
+      credentialId = 'cred_oc_2'
+      usageMode = 'error'
+      await agents.refreshLimits('opencode', { force: true })
+      expect(integrationCalls).toBe(3)
+      expect(agents.status('opencode').limits).toEqual([])
+
+      usageMode = 'ready'
+      await agents.refreshLimits('opencode')
+      expect(integrationCalls).toBe(4)
+      expect(agents.status('opencode').limits).toHaveLength(2)
+
+      // 5. Logging out (needsAuth) does not retain old limits.
+      usageMode = 'logged-out'
+      await agents.refreshLimits('opencode', { force: true })
+      expect(agents.status('opencode').limits).toEqual([])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('Claude Code autoUpdatesChannel alignment and downgrade prevention (#6044)', () => {
+  it('checks the configured stable channel, never downgrades, and runs claude install <version>', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-claude-channel-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const claudeDir = path.join(home, '.claude')
+    const claudeBinDir = path.join(home, '.local', 'bin')
+    const claudePath = path.join(claudeBinDir, 'claude')
+    await mkdir(claudeDir, { recursive: true })
+    await mkdir(claudeBinDir, { recursive: true })
+    await writeFile(claudePath, '#!/bin/sh\necho claude\n')
+    await chmod(claudePath, 0o755)
+    await writeFile(
+      path.join(claudeDir, 'settings.json'),
+      JSON.stringify({ autoUpdatesChannel: 'stable' }),
+    )
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let installedVersion = '2.1.346'
+    const checkedUrls: string[][] = []
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(claudePath, []),
+        cli: {
+          path: claudePath,
+          version: installedVersion,
+          variable: null,
+          problem: null,
+        },
+      }),
+      fetchLatest: async () => ({ adapterVersion: '0.3.314', cliVersion: null }),
+      fetchProgramLatest: async ({ urls }) => {
+        checkedUrls.push([...urls])
+        return urls[0]?.endsWith('/stable') ? '2.1.345' : '2.1.347'
+      },
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        if (run.args[0] === 'install' && run.args[1]) {
+          installedVersion = run.args[1]
+        }
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: `Installed ${installedVersion}\n`,
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('claude-code').cli?.method).toBe('script')
+
+      // 1. Installed 2.1.346 with stable channel (2.1.345): checks /stable, offers no update, refuses downgrade.
+      await agents.checkUpdates()
+      expect(checkedUrls).toEqual([['https://downloads.claude.ai/claude-code-releases/stable']])
+      expect(agents.status('claude-code').cli?.update).toBeNull()
+      await expect(agents.updateCli('claude-code')).rejects.toThrow()
+      expect(ranPrograms).toEqual([])
+
+      // 2. Older installed version (2.1.340) on stable channel: offers and executes `claude install 2.1.345`.
+      installedVersion = '2.1.340'
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').cli?.update).toEqual({
+          version: '2.1.345',
+          command: 'claude install 2.1.345',
+        })
+      })
+      await agents.updateCli('claude-code')
+      expect(ranPrograms).toEqual([{ program: claudePath, args: ['install', '2.1.345'] }])
+      expect(agents.status('claude-code').cli?.update).toBeNull()
+
+      // 3. Switching channel to latest (via settings.local.json): checks /latest -> 2.1.347 and
+      // pins `claude install 2.1.347` even if settings flip back to stable before updateCli runs.
+      await writeFile(
+        path.join(claudeDir, 'settings.local.json'),
+        JSON.stringify({ autoUpdatesChannel: 'latest' }),
+      )
+      await agents.checkUpdates()
+      expect(checkedUrls.at(-1)).toEqual([
+        'https://downloads.claude.ai/claude-code-releases/latest',
+      ])
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').cli?.update).toEqual({
+          version: '2.1.347',
+          command: 'claude install 2.1.347',
+        })
+      })
+
+      // Flip settings back to stable before executing the already-confirmed 2.1.347 update:
+      // pinned `claude install 2.1.347` still installs the confirmed version instead of downgrading.
+      await writeFile(
+        path.join(claudeDir, 'settings.local.json'),
+        JSON.stringify({ autoUpdatesChannel: 'stable' }),
+      )
+      await agents.updateCli('claude-code')
+      expect(ranPrograms.at(-1)).toEqual({ program: claudePath, args: ['install', '2.1.347'] })
+      expect(agents.status('claude-code').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
       await agents.stopAll()
     }
   })

@@ -3,6 +3,7 @@ import {
   awaitsPackage,
   harnessReason,
   isHarnessInstalled,
+  isRunnableHarness,
   programHere,
   type HarnessInstallStatus,
 } from './harness-install-state'
@@ -287,5 +288,59 @@ describe('harness install state (#4400)', () => {
 
     expect(programHere(blankOverride)).toBe(false)
     expect(isHarnessInstalled(blankOverride)).toBe(false)
+  })
+
+  it('marks upgraded package harnesses awaiting install as non-runnable until installed (#6046)', () => {
+    const awaitingUpgrade = makeStatus({
+      state: 'available',
+      reason: null,
+      package: { name: '@deepseek-ai/dsh', version: '0.3.0-rc.2', installed: false },
+    })
+    const installedPackage = makeStatus({
+      state: 'available',
+      reason: null,
+      package: { name: '@deepseek-ai/dsh', version: '0.3.0-rc.2', installed: true },
+    })
+    const sdkWithCli = makeStatus({
+      state: 'available',
+      reason: null,
+      package: {
+        name: '@anthropic-ai/claude-agent-sdk',
+        version: '0.3.314',
+        installed: false,
+        isSdk: true,
+      },
+      cli: {
+        command: 'claude',
+        installed: {
+          path: '/usr/local/bin/claude',
+          version: '2.1.346',
+          variable: null,
+          problem: null,
+        },
+        method: 'script',
+        update: null,
+      },
+    })
+    const uninstalled = makeStatus({
+      state: 'available',
+      uninstalled: true,
+      reason: null,
+      package: { name: '@deepseek-ai/dsh', version: '0.3.0-rc.2', installed: true },
+    })
+
+    expect(awaitsPackage(awaitingUpgrade)).toBe(true)
+    expect(harnessReason(awaitingUpgrade)).toEqual({ kind: 'not-installed' })
+    expect(isRunnableHarness(awaitingUpgrade)).toBe(false)
+
+    expect(awaitsPackage(installedPackage)).toBe(false)
+    expect(harnessReason(installedPackage)).toBeNull()
+    expect(isRunnableHarness(installedPackage)).toBe(true)
+
+    expect(awaitsPackage(sdkWithCli)).toBe(false)
+    expect(harnessReason(sdkWithCli)).toBeNull()
+    expect(isRunnableHarness(sdkWithCli)).toBe(true)
+
+    expect(isRunnableHarness(uninstalled)).toBe(false)
   })
 })
