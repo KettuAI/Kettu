@@ -40,6 +40,22 @@
   padding-left: max(2rem, 26px);
 }
 
+/* Non-floating baseline gutter alignment so thread width grips, composer, and jump button stay
+   centered on the thread before the lazy Board stylesheet loads. */
+.ks-composer-gutter {
+  padding-right: var(--kb-gutter, 0px);
+}
+.ks-width-grips {
+  right: var(--kb-gutter, 0px);
+}
+.ks-session-stage
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-thread
+  > :is([data-slot='message-scroller-button'], .ks-jump) {
+  inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
+}
+
 /* The handles on the column's side edges, in the room the column's padding leaves: a full-height
    hairline guide and a pointer-tracking grip pill that rise into view while hovered, focused, or
    dragged. */

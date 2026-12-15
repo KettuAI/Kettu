@@ -2490,22 +2490,6 @@
   user-select: none;
 }
 
-.ks-composer-gutter {
-  padding-right: var(--kb-gutter, 0px);
-}
-
-.ks-width-grips {
-  right: var(--kb-gutter, 0px);
-}
-
-.ks-session-stage
-  > .ks-session-stage__main
-  > .ks-session-stage__body
-  > .ks-thread
-  > :is([data-slot='message-scroller-button'], .ks-jump) {
-  inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
-}
-
 .ks-session-stage[data-floating-board='true']
   > .ks-session-stage__main
   > .ks-session-stage__body
