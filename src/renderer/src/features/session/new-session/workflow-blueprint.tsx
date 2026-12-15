@@ -259,8 +259,17 @@ export function WorkflowBlueprint({
   )
   const stepById = useMemo(() => new Map(workflow.steps.map((s) => [s.id, s])), [workflow.steps])
 
+  // Review steps already show their `Review` mode badge on the node itself, so omit the redundant
+  // self-loop send-back arrow (matching Flowchart & EditorDagCanvas) to prevent label overlap.
+  const drawnWorkflow = useMemo(
+    () => ({
+      ...workflow,
+      steps: workflow.steps.map((step) => ({ ...step, youReview: false })),
+    }),
+    [workflow],
+  )
   // 计算工作流结构复杂度：是否需要双行紧凑卡、封顶 Pan/Zoom 视口。
-  const probeLayout = useMemo(() => layoutFlow(workflow, STANDARD_METRICS), [workflow])
+  const probeLayout = useMemo(() => layoutFlow(drawnWorkflow, STANDARD_METRICS), [drawnWorkflow])
   const rowCounts = useMemo(() => {
     const map = new Map<number, number>()
     for (const n of probeLayout.nodes) map.set(n.row, (map.get(n.row) ?? 0) + 1)
@@ -270,8 +279,8 @@ export function WorkflowBlueprint({
   const isDenseParallel = maxParallel >= 3
   const metrics = isDenseParallel ? PARALLEL_DENSE_METRICS : STANDARD_METRICS
   const layout = useMemo(
-    () => (isDenseParallel ? layoutFlow(workflow, PARALLEL_DENSE_METRICS) : probeLayout),
-    [workflow, isDenseParallel, probeLayout],
+    () => (isDenseParallel ? layoutFlow(drawnWorkflow, PARALLEL_DENSE_METRICS) : probeLayout),
+    [drawnWorkflow, isDenseParallel, probeLayout],
   )
   const isComplex = workflow.steps.length >= 6 || maxParallel >= 3 || layout.height > 460
 

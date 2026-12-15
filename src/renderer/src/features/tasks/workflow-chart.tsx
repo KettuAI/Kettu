@@ -46,13 +46,13 @@ const STANDARD_METRICS: FlowMetrics = {
   endSize: 20,
   colGap: 14,
   rowGap: 24,
-  laneStart: 22,
-  laneGap: 16,
-  labelRoom: 68,
+  laneStart: 28,
+  laneGap: 18,
+  labelRoom: 108,
   slot: 12,
   inset: 14,
   bend: 10,
-  pad: 14,
+  pad: 20,
 }
 
 const COMPACT_PARALLEL_METRICS: FlowMetrics = {
@@ -61,7 +61,7 @@ const COMPACT_PARALLEL_METRICS: FlowMetrics = {
   nodeH: 56,
   colGap: 12,
   rowGap: 24,
-  labelRoom: 56,
+  labelRoom: 92,
 }
 
 const MIN_FIT = 0.72

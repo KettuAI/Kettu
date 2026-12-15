@@ -510,5 +510,37 @@
     "upgradeToV2": "升级为 format: 2",
     "upgradeToV2Hint": "无损将旧版字段转换为 format: 2（mode、output、next/branches、limits、options）。",
     "upgradedToV2Toast": "已将工作流 YAML 无损升级为 format: 2"
+  },
+  "stepTitle": {
+    "working": "进行中…",
+    "waitingInput": "等待输入…",
+    "renameSuffixHint": "节点前缀由系统固定，仅修改动态标题"
+  },
+  "workbench": {
+    "needsBannerSingle": "「{{step}}」等你处理",
+    "needsBannerMulti": "有 {{count}} 个节点等你处理 · 优先：{{step}}",
+    "needsBannerGo": "去处理",
+    "deliverablesTitle": "交付成品",
+    "saveWorkflow": "存为我的工作流",
+    "savedWorkflowToast": "已将「{{name}}」存为我的工作流",
+    "inputSubmit": "提交并继续",
+    "inputSubmitOutcome": "提交 · {{outcome}}",
+    "inputPlaceholder": "输入文本、补充材料或说明，回车提交并触发下游…",
+    "inputAttach": "添加图片或文件",
+    "inputRequiredHint": "请先输入内容、选择快捷选项或添加附件后再继续。",
+    "collabComplete": "完成此步并继续",
+    "collabCompleteHint": "协作讨论完成了？点击明确推进到下一节点。",
+    "collabNotePlaceholder": "可选：留给下一步的交接摘要…",
+    "retriggerPlaceholder": "输入新指令或补充材料，重新触发「{{step}}」…",
+    "retriggerButton": "带着这段输入重新触发此节点",
+    "retriggerSuccess": "已重新触发「{{step}}」",
+    "retriggerHint": "将以这段输入重跑「{{step}}」并刷新后续链路",
+    "sendToStepPlaceholder": "直接给正在运行的「{{step}}」发消息继续处理…",
+    "sendToStepHint": "直接发给当前运行中的「{{step}}」继续处理",
+    "sendToStep": "发送",
+    "liveConversation": "实时对话",
+    "stepDetails": "节点信息",
+    "openFullSession": "全屏打开",
+    "moreRecovery": "更多"
   }
 }

@@ -80,6 +80,8 @@ import {
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
 import { WorktreeRowMark } from '@renderer/features/session/worktree/worktree-tag'
+import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
+import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { PrBadge } from './pr-badge'
 import { SubagentBadge } from './subagent-badge'
 import { useIsSessionTabStop } from './tab-stop-store'
@@ -506,9 +508,15 @@ export const SessionRow = memo(function SessionRow({
     ? botOwner?.name?.trim() || summary.bot?.botName?.trim() || t('row.botBadgeFallback')
     : null
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
+  const stepTitleParts = useStepTitleParts({
+    density: 'flat',
+    summary: summary.task ? summary : null,
+  })
   const title = asBot
     ? botSessionTitle(summary.bot, sessionTitle(summary), owner?.name)
-    : sessionTitle(summary)
+    : summary.task
+      ? stepTitleParts.full
+      : sessionTitle(summary)
   const ownerProject = useProjectsStore((s) =>
     summary.scratch ? undefined : findProjectForSession(s.projects, summary),
   )
@@ -637,6 +645,13 @@ export const SessionRow = memo(function SessionRow({
         >
           <TurnDots phase="working" className="size-3 shrink-0" />
           <span className="min-w-0 truncate">{t('row.regeneratingTitle')}</span>
+        </span>
+      ) : summary.task && !asBot ? (
+        <span className="ui-as-side__text min-w-0 flex-1 overflow-hidden">
+          <StepTitleDisplay
+            parts={stepTitleParts}
+            badgeClassName={current ? 'bg-surface text-primary' : undefined}
+          />
         </span>
       ) : (
         <span className="ui-as-side__text" dir="auto">

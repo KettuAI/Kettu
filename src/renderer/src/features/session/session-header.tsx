@@ -23,7 +23,7 @@ import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
-import { useStepSessionTitle } from '@renderer/features/tasks/use-task'
+import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { BranchNavigator } from './branch-navigator'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
@@ -192,7 +192,10 @@ export const SessionHeader = memo(function SessionHeader({
   // The field starts at the button's width, so a short title does not jump wider.
   const [titleWidth, setTitleWidth] = useState(0)
   const measureTitle = () => setTitleWidth(titleButtonRef.current?.offsetWidth ?? 0)
-  const stepTitle = useStepSessionTitle(summary)
+  const stepTitleParts = useStepTitleParts({
+    density: 'tree',
+    summary: summary.task ? summary : null,
+  })
   // The conversation a task started from, which the task's row holds as Started here.
   const originTask = useTasksStore((s) =>
     summary.task ? undefined : taskFrom(s.summaries, summary.id),
@@ -204,7 +207,11 @@ export const SessionHeader = memo(function SessionHeader({
     )
     return Boolean(round && round.n >= 2)
   })
-  const title = originTask ? tt('row.startedHere') : (stepTitle ?? sessionTitle(summary))
+  const title = originTask
+    ? tt('row.startedHere')
+    : summary.task
+      ? stepTitleParts.suffix || stepTitleParts.prefix
+      : sessionTitle(summary)
   const pane = usePane()
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
@@ -422,6 +429,15 @@ export const SessionHeader = memo(function SessionHeader({
             <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
           )}
         </span>
+        {summary.task && stepTitleParts.prefix && (
+          <span
+            data-step-prefix=""
+            title={stepTitleParts.full}
+            className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[11px] font-medium text-(--shell-muted) tabular-nums"
+          >
+            {stepTitleParts.prefix}
+          </span>
+        )}
         {rename.renaming && !botWork ? (
           <SessionTitleField
             summary={summary}

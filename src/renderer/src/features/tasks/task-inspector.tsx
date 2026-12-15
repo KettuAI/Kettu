@@ -18,8 +18,15 @@ import {
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import type { AutoModelCandidate, TaskView } from '@shared/workflow'
+import {
+  stepModeOf,
+  type AutoModelCandidate,
+  type RoundView,
+  type TaskView,
+  type WorkflowStep,
+} from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -36,11 +43,12 @@ import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
+import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NoDrag } from '@renderer/features/shell/top-bar'
 import { runningFor } from '@renderer/lib/format'
-import { host } from '@renderer/lib/host'
+import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -62,8 +70,10 @@ import {
   useModelText,
   whoPicksText,
 } from './model'
-import { NeedCards } from './needs'
+import { NeedCards, StepNeedCards } from './needs'
 import { PinEditor } from './pin-editor'
+import { StepTitleDisplay } from './step-title'
+import { useStepTitleParts } from './use-step-title'
 import { DocumentChip } from './timeline'
 
 export type TaskInspectorTab = 'step' | 'needs' | 'deliverables' | 'pin'
@@ -104,6 +114,20 @@ export function TaskInspector({
     },
     { id: 'pin', label: t('inspector.tabs.pin') },
   ]
+
+  const [stepPane, setStepPane] = useState<'conversation' | 'details'>('conversation')
+  const selectedStep =
+    view.workflow.steps.find((s) => s.id === selectedStepId) ?? view.workflow.steps[0]
+  const selectedSummary = selectedStep
+    ? view.steps.find((s) => s.id === selectedStep.id)
+    : undefined
+  const selectedRound = selectedStep ? latestRound(view, selectedStep.id) : undefined
+  const selectedSession = useSessionsStore((s) =>
+    selectedRound?.sessionId ? s.byId[selectedRound.sessionId] : undefined,
+  )
+  const hasEmbeddedSession = Boolean(selectedRound?.sessionId && selectedSession)
+  const showEmbeddedConversation =
+    tab === 'step' && hasEmbeddedSession && stepPane === 'conversation'
 
   return (
     <aside aria-label={t('inspector.label')} className="flex h-full min-h-0 flex-col bg-app">
@@ -154,20 +178,227 @@ export function TaskInspector({
         </NoDrag>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3.5">
-        {tab === 'step' && (
-          <StepDetailBody
-            view={view}
-            stepId={selectedStepId}
-            onOpenNeeds={() => onTabChange('needs')}
-            onOpenPin={() => onTabChange('pin')}
+      {tab === 'step' && selectedStep && selectedSummary && (
+        <StepWorkbenchSubbar
+          view={view}
+          step={selectedStep}
+          round={selectedRound}
+          hasEmbeddedSession={hasEmbeddedSession}
+          stepPane={stepPane}
+          onStepPaneChange={setStepPane}
+        />
+      )}
+
+      {showEmbeddedConversation && selectedStep && selectedRound?.sessionId ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <StepActionZone view={view} step={selectedStep} round={selectedRound} />
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <SessionView
+              key={selectedRound.sessionId}
+              sessionId={selectedRound.sessionId}
+              embedded
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3.5">
+          {tab === 'step' && (
+            <StepDetailBody
+              view={view}
+              stepId={selectedStepId}
+              onOpenNeeds={() => onTabChange('needs')}
+              onOpenPin={() => onTabChange('pin')}
+            />
+          )}
+          {tab === 'needs' && <NeedsBody view={view} />}
+          {tab === 'deliverables' && <DeliverablesBody view={view} />}
+          {tab === 'pin' && <PinBody view={view} stepId={selectedStepId} />}
+        </div>
+      )}
+    </aside>
+  )
+}
+
+function StepWorkbenchSubbar({
+  view,
+  step,
+  round,
+  hasEmbeddedSession,
+  stepPane,
+  onStepPaneChange,
+}: {
+  view: TaskView
+  step: WorkflowStep
+  round: RoundView | undefined
+  hasEmbeddedSession: boolean
+  stepPane: 'conversation' | 'details'
+  onStepPaneChange: (pane: 'conversation' | 'details') => void
+}) {
+  const { t } = useTranslation('tasks')
+  const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
+  const summaryStep = view.steps.find((s) => s.id === step.id)
+  const parts = useStepTitleParts({
+    density: 'tree',
+    summary: session ?? null,
+    step: summaryStep ?? null,
+    round: round ?? null,
+    view,
+  })
+  const canOpenFull = Boolean(round?.sessionId && (session || round.hostId))
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--border-subtle) bg-app px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <StepTitleDisplay parts={parts} className="text-meta font-medium text-primary" />
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {hasEmbeddedSession && (
+          <SegmentedControl<'conversation' | 'details'>
+            aria-label={t('inspector.tabs.step')}
+            variant="tray"
+            size="sm"
+            value={stepPane}
+            onChange={onStepPaneChange}
+            options={[
+              { value: 'conversation', label: t('workbench.liveConversation') },
+              { value: 'details', label: t('workbench.stepDetails') },
+            ]}
           />
         )}
-        {tab === 'needs' && <NeedsBody view={view} />}
-        {tab === 'deliverables' && <DeliverablesBody view={view} />}
-        {tab === 'pin' && <PinBody view={view} stepId={selectedStepId} />}
+        {canOpenFull && round?.sessionId && (
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            aria-label={
+              round.hostId ? t('inspector.openRemoteSession') : t('workbench.openFullSession')
+            }
+            title={round.hostId ? t('inspector.openRemoteSession') : t('workbench.openFullSession')}
+            onClick={() =>
+              openStepSession(round.sessionId!, view.projectPath, round.hostId, round.projectPath)
+            }
+          >
+            <Glyph icon={LinkSquare02Icon} size={13} />
+          </Button>
+        )}
       </div>
-    </aside>
+    </div>
+  )
+}
+
+/** Pinned action bar above an embedded step conversation (needs cards + collab Complete & continue). */
+function StepActionZone({
+  view,
+  step,
+  round,
+}: {
+  view: TaskView
+  step: WorkflowStep
+  round: RoundView | undefined
+}) {
+  const hasStepNeed =
+    view.status === 'running' &&
+    view.needs.some((n) => n.kind === 'circuit_breaker' || n.stepId === step.id)
+  const isLiveCollab =
+    view.status === 'running' &&
+    stepModeOf(step) === 'collab' &&
+    round !== undefined &&
+    (round.state === 'working' ||
+      round.state === 'starting' ||
+      round.state === 'picking' ||
+      round.state === 'queued')
+  if (!hasStepNeed && !isLiveCollab) return null
+  return (
+    <div className="flex max-h-[46%] shrink-0 flex-col gap-2.5 overflow-y-auto border-b border-(--border-subtle) bg-(--bg-app) px-3 py-2.5">
+      {hasStepNeed && <StepNeedCards view={view} stepId={step.id} />}
+      {isLiveCollab && <CollabCompleteBar view={view} step={step} round={round} />}
+    </div>
+  )
+}
+
+/** Deterministic "Complete & continue" action bar for `mode: 'collab'` steps. */
+function CollabCompleteBar({
+  view,
+  step,
+  round,
+}: {
+  view: TaskView
+  step: WorkflowStep
+  round: RoundView
+}) {
+  const { t } = useTranslation('tasks')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const multiOutcome = step.outcomes.length > 1
+
+  const complete = async (outcome?: string) => {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const next = await host('tasks.completeStep', {
+        taskId: view.id,
+        stepId: step.id,
+        roundId: round.id,
+        ...(outcome ? { outcome } : {}),
+        ...(note.trim() ? { note: note.trim() } : {}),
+      })
+      useTasksStore.getState().receive(next, useTasksStore.getState().hosts[view.id] ?? null)
+      setNote('')
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border border-(--border-subtle) bg-surface p-3 shadow-(--thread-card-shadow)">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-small font-medium text-primary">
+          {t('workbench.collabCompleteHint')}
+        </span>
+      </div>
+      <input
+        type="text"
+        value={note}
+        disabled={busy}
+        placeholder={t('workbench.collabNotePlaceholder')}
+        onChange={(e) => setNote(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+          if (e.key === 'Enter' && !multiOutcome) {
+            e.preventDefault()
+            void complete(step.outcomes[0]?.name)
+          }
+        }}
+        className="h-8 rounded-lg bg-subtle px-2.5 text-small text-primary outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
+      />
+      {error && (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap justify-end gap-1.5">
+        {multiOutcome ? (
+          step.outcomes.map((outcome, idx) => (
+            <Button
+              key={outcome.name}
+              size="sm"
+              variant={idx === 0 ? 'default' : 'outline'}
+              disabled={busy}
+              onClick={() => void complete(outcome.name)}
+            >
+              {outcomeTitle(view.workflow, step.id, outcome.name)}
+            </Button>
+          ))
+        ) : (
+          <Button size="sm" disabled={busy} onClick={() => void complete(step.outcomes[0]?.name)}>
+            <Glyph icon={CheckmarkCircle02Icon} size={13} />
+            <span>{t('workbench.collabComplete')}</span>
+          </Button>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -278,6 +509,16 @@ function StepDetailBody({
 
   return (
     <div className="flex flex-col gap-3">
+      {/* Actionable cards (input trigger, review, stuck, collab) always appear first with zero scrolling */}
+      {stepNeeds.length > 0 && <StepNeedCards view={view} stepId={step.id} />}
+      {view.status === 'running' &&
+        stepModeOf(step) === 'collab' &&
+        round !== undefined &&
+        (round.state === 'working' ||
+          round.state === 'starting' ||
+          round.state === 'picking' ||
+          round.state === 'queued') && <CollabCompleteBar view={view} step={step} round={round} />}
+
       {/* Header card with step state and 2x2 runtime metadata */}
       <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
         <div className="flex items-center justify-between gap-2">
@@ -579,16 +820,6 @@ function StepDetailBody({
           </div>
         )}
       </div>
-
-      {/* Attention shortcut when this step currently needs user action */}
-      {stepNeeds.length > 0 && (
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-[color-mix(in_srgb,var(--attention)_10%,transparent)] px-3 py-2.5 text-small text-(--attention)">
-          <span className="font-medium">{t('inspector.stepNeedsAction')}</span>
-          <Button size="xs" onClick={onOpenNeeds}>
-            {t('inspector.handleNow')}
-          </Button>
-        </div>
-      )}
 
       {/* Handed-in document chip */}
       {round?.document && (

@@ -1130,4 +1130,46 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
       vi.useRealTimers()
     }
   })
+
+  it('uses structured v2 step prefix and workflowShortName in plan progress and waitingMeta titles', () => {
+    const task = makeTask({
+      workflowShortName: 'Feature',
+      steps: [
+        makeStep({
+          id: 'design',
+          name: 'Design',
+          prefix: '01 Design',
+          state: 'needs_you',
+          rounds: 2,
+          agentId: 'claude-code',
+          sessionId: 'step-design-2',
+          generatedTitle: 'Draft API schema',
+        }),
+        makeStep({ id: 'build', name: 'Build', prefix: '02 Build', state: 'not_reached' }),
+      ],
+      rounds: [
+        makeRound({
+          id: 'r-2',
+          stepId: 'design',
+          n: 2,
+          state: 'reviewing',
+          sessionId: 'step-design-2',
+          generatedTitle: 'Draft API schema',
+        }),
+      ],
+      needs: [{ kind: 'review', stepId: 'design', roundId: 'r-2' }],
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [],
+      tasks: [task],
+    })
+
+    expect(snap.running[0]?.plan?.current).toBe('01 Design')
+    expect(snap.waitingMeta['step-design-2']?.title).toBe(
+      '[Feature · 01 Design · R2] Draft API schema',
+    )
+    expect(parseHostActivity(snap)).toEqual(snap)
+  })
 })

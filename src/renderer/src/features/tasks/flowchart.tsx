@@ -38,7 +38,16 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { RoundView, StepPick, TaskEnd, TaskView, WaitingView } from '@shared/workflow'
+import {
+  stepModeOf,
+  stepPrefixOf,
+  type RoundView,
+  type StepMode,
+  type StepPick,
+  type TaskEnd,
+  type TaskView,
+  type WaitingView,
+} from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -107,6 +116,8 @@ const TOP = 32
 interface StepFacts {
   id: string
   name: string
+  prefix: string
+  mode: StepMode
   by: 'agent' | 'you'
   reviews: string[]
   youReview: boolean
@@ -122,7 +133,7 @@ interface StepFacts {
   state: TaskView['steps'][number]['state']
 }
 
-function factsOf(view: TaskView, stepId: string): StepFacts {
+function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
   const step = view.workflow.steps.find((s) => s.id === stepId)!
   const summary = view.steps.find((s) => s.id === stepId)!
   const round = latestRound(view, stepId)
@@ -131,6 +142,8 @@ function factsOf(view: TaskView, stepId: string): StepFacts {
   return {
     id: stepId,
     name: stepTitle(view.workflow, stepId),
+    prefix: stepPrefixOf(view.workflow, stepId, locale),
+    mode: stepModeOf(step),
     by: step.by,
     reviews: step.reviewOf,
     youReview: step.youReview,
@@ -565,6 +578,7 @@ const EndNode = memo(function EndNode({ data }: NodeProps) {
 
 const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { view, stepId, index, who, selected, onSelect } = data as StepNodeData
+  const { i18n } = useTranslation('tasks')
   return (
     <>
       <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
@@ -576,7 +590,7 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
       />
       <StepCard
         view={view}
-        facts={factsOf(view, stepId)}
+        facts={factsOf(view, stepId, i18n.language)}
         index={index}
         who={who}
         selected={selected}
@@ -696,8 +710,26 @@ function StepCard({
             notReached ? 'text-(--thread-muted)' : 'text-(--thread-ink)',
           )}
         >
-          {facts.name}
+          {facts.prefix || facts.name}
         </span>
+        {facts.mode !== 'auto' && (
+          <span
+            className={cn(
+              'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+              facts.mode === 'input' || facts.mode === 'review'
+                ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
+                : 'bg-(--control-on-tint) text-(--control-on)',
+            )}
+          >
+            {t(
+              facts.mode === 'input'
+                ? 'editor.modeInput'
+                : facts.mode === 'collab'
+                  ? 'editor.modeCollab'
+                  : 'editor.modeReview',
+            )}
+          </span>
+        )}
         {facts.remoteHost && (
           <span className="inline-flex max-w-24 shrink-0 items-center gap-1 rounded-md bg-(--control-on-tint) px-1.5 py-0.5 text-[10px] font-medium text-(--control-on)">
             <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
@@ -711,7 +743,7 @@ function StepCard({
           facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
         )}
       >
-        {who}
+        {round?.generatedTitle?.trim() || who}
       </span>
       <span className="mt-0.5 flex h-5 min-w-0 items-center gap-1.5 pl-8">
         <StateChip facts={facts} />
