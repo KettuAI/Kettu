@@ -1103,6 +1103,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
             cli: { path: codexPath, version: currentVersion, variable: null, problem: null },
           }),
           fetchLatest: async () => ({ adapterVersion: '0.177.0', cliVersion: null }),
+          fetchProgramLatest: async () => '0.177.0',
           runProgram: async (run) => {
             ranPrograms.push({ program: run.program, args: run.args })
             currentVersion = '0.177.0'
@@ -1141,6 +1142,111 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
       }
     } finally {
       homedirSpy.mockRestore()
+    }
+  })
+
+  it('detects and runs codex update for standalone Codex without npm (#6423)', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-codex-no-npm-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const codexReal = path.join(home, '.codex', 'packages', 'standalone', 'current', 'bin', 'codex')
+    const codexLink = path.join(home, '.local', 'bin', 'codex')
+    await mkdir(path.dirname(codexReal), { recursive: true })
+    await mkdir(path.dirname(codexLink), { recursive: true })
+    await writeFile(codexReal, '')
+    await chmod(codexReal, 0o755)
+    await symlink(codexReal, codexLink)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    let currentVersion = '0.166.0'
+    const checkedUrls: string[][] = []
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: null,
+          npmPath: null,
+          nodePath: null,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(codexLink, ['app-server']),
+        cli: { path: codexLink, version: currentVersion, variable: null, problem: null },
+      }),
+      fetchLatest: async () => {
+        throw new Error('npm fetchLatest must not be called when npm is absent')
+      },
+      fetchProgramLatest: async ({ urls, parse }) => {
+        checkedUrls.push([...urls])
+        return parse('{"tag_name":"rust-v0.178.0","assets":[]}') ?? ''
+      },
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        currentVersion = '0.178.0'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: 'Updated to 0.178.0\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('codex').cli?.method).toBe('script')
+      await agents.checkUpdates()
+      expect(checkedUrls).toEqual([
+        [
+          'https://releases.openai.com/codex/channels/latest',
+          'https://registry.npmjs.org/@openai/codex/latest',
+        ],
+      ])
+      await vi.waitFor(() => {
+        expect(agents.status('codex').cli?.update).toEqual({
+          version: '0.178.0',
+          command: 'codex update',
+        })
+      })
+      await agents.updateCli('codex')
+      expect(ranPrograms).toEqual([{ program: codexLink, args: ['update'] }])
+      expect(agents.status('codex').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
     }
   })
 

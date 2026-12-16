@@ -25,9 +25,31 @@ export interface ResolvedZCodeDesktopCli {
   path: string
   env: Record<string, string>
   runner?: string
+  runnerArgs?: string[]
 }
 
 const WRAPPER_READ_LIMIT = 8 * 1024
+
+/**
+ * Builds a base64 `--import` ESM resolve hook so `resources/glm/zcode.cjs` can resolve
+ * `@napi-rs/keyring` from ZCode Desktop's `app.asar` (or unpacked `resources/app`) even when
+ * Electron fuses disable `NODE_OPTIONS` and `NODE_PATH` does not apply to ESM `import()`.
+ */
+export function zcodeKeyringImportArg(keyringEntry: string): string {
+  const source = [
+    'import{existsSync}from"node:fs";',
+    'import*as m from"node:module";',
+    'import{pathToFileURL}from"node:url";',
+    `const p=${JSON.stringify(keyringEntry)};`,
+    'if(typeof m.registerHooks==="function"&&existsSync(p)){',
+    'm.registerHooks({resolve(s,c,n){',
+    'if(s!=="@napi-rs/keyring")return n(s,c);',
+    'try{return n(s,c)}catch{return{shortCircuit:true,url:pathToFileURL(p).href}}',
+    '}});',
+    '}',
+  ].join('')
+  return `--import=data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`
+}
 
 function pathFor(platform: Platform): typeof path.posix {
   return platform === 'win32' ? path.win32 : path.posix
@@ -261,9 +283,42 @@ export async function resolveZCodeDesktopCli(
     )
   }
 
+  // ZCode Desktop bundles `@napi-rs/keyring` inside `app.asar` (or unpacked `resources/app`), not
+  // beside `resources/glm/zcode.cjs`. Check both the inner entry (when the host itself runs under
+  // Electron's asar-patched fs, where `stat(app.asar).isFile()` is false) and the archive path
+  // (when the host runs under plain Node.js, as in the daemon or tests).
+  const unpackedKeyring = p.join(
+    resourcesDir,
+    'app',
+    'node_modules',
+    '@napi-rs',
+    'keyring',
+    'index.js',
+  )
+  const asarKeyring = p.join(
+    resourcesDir,
+    'app.asar',
+    'node_modules',
+    '@napi-rs',
+    'keyring',
+    'index.js',
+  )
+  const asarArchive = p.join(resourcesDir, 'app.asar')
+  let keyringEntry: string | null = null
+  if (await files.isFile(unpackedKeyring)) {
+    keyringEntry = unpackedKeyring
+  } else if (
+    electronRunner &&
+    ((await files.isFile(asarKeyring)) || (await files.isFile(asarArchive)))
+  ) {
+    keyringEntry = asarKeyring
+  }
+  const runnerArgs = keyringEntry ? [zcodeKeyringImportArg(keyringEntry)] : undefined
+
   return {
     path: found,
     env: resolvedEnv,
     runner,
+    ...(runnerArgs ? { runnerArgs } : {}),
   }
 }

@@ -53,6 +53,8 @@ export interface ResolvedCli {
   env: Record<string, string>
   /** The program that runs `path`, a script, such as Node.js; none when `path` runs by itself. */
   runner?: string
+  /** Extra runtime arguments passed to `runner` before `path`. */
+  runnerArgs?: string[]
 }
 
 /** The user's CLI a harness runs: passed to its SDK, or run itself. */
@@ -480,6 +482,8 @@ export interface FoundCli {
   env: Record<string, string>
   /** The program that runs the CLI, a script, such as Node.js. */
   runner?: string
+  /** Extra runtime arguments passed to `runner` before the CLI script path. */
+  runnerArgs?: string[]
 }
 
 export interface FindCliContext {
@@ -559,13 +563,15 @@ export async function findInstalledCli(
       )
       if (resolved) {
         const env = { ...ctx.env, ...resolved.env }
+        const runnerArgs = resolved.runnerArgs?.length ? resolved.runnerArgs : undefined
         const answer = resolved.runner
-          ? await ctx.probe(resolved.runner, env, [resolved.path])
+          ? await ctx.probe(resolved.runner, env, [...(runnerArgs ?? []), resolved.path])
           : await ctx.probe(resolved.path, env)
         return {
           installed: answered({ path: resolved.path, variable: cli.variable }, answer),
           env: resolved.env,
           ...(resolved.runner ? { runner: resolved.runner } : {}),
+          ...(runnerArgs ? { runnerArgs } : {}),
         }
       }
     }
@@ -632,6 +638,7 @@ async function askCli(
     }
   }
   const { runner } = resolved
+  const runnerArgs = resolved.runnerArgs?.length ? resolved.runnerArgs : undefined
   if (!runner) {
     const checkDesktopApp =
       ctx.isDesktopApp ?? ((candidate: string) => isDesktopAppBinary(candidate, ctx.platform))
@@ -650,13 +657,14 @@ async function askCli(
   }
   const env = { ...ctx.env, ...resolved.env }
   const answer = runner
-    ? await ctx.probe(runner, env, [resolved.path])
+    ? await ctx.probe(runner, env, [...(runnerArgs ?? []), resolved.path])
     : await ctx.probe(resolved.path, env)
   return {
     found: {
       installed: answered({ path: resolved.path, variable: null }, answer),
       env: resolved.env,
       ...(runner ? { runner } : {}),
+      ...(runnerArgs ? { runnerArgs } : {}),
     },
     desktopApp: false,
   }
