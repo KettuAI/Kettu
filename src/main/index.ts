@@ -890,6 +890,7 @@ async function start(): Promise<void> {
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     gateControl: (sessionId) => browserTools?.gateControl(sessionId) ?? Promise.resolve(),
     checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
+    needsOriginApproval: (sessionId, url) => browserViews.needsOriginApproval(sessionId, url),
     watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
     forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
