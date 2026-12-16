@@ -24,6 +24,7 @@ export interface AppState {
   rolloutSeed: string | null // machine-local 128-bit hex seed for staged rollout bucketing
   versionActiveMinutes: VersionActiveMinutes | null // local active minutes accumulated on a version
   dismissedBetaPromptVersion: string | null // beta version whose prompt was dismissed locally
+  dismissedBrowserExtensionUpdate: string | null // offline browser extension version dismissed locally
 }
 
 interface AppStateFile extends AppState {
@@ -74,6 +75,7 @@ function parseAppState(raw: unknown): AppState | null {
     rolloutSeed = null,
     versionActiveMinutes = null,
     dismissedBetaPromptVersion = null,
+    dismissedBrowserExtensionUpdate = null,
   } = raw as Record<string, unknown>
   const optionalString = (value: unknown): value is string | null =>
     value === null || (typeof value === 'string' && value.length <= 256)
@@ -84,7 +86,8 @@ function parseAppState(raw: unknown): AppState | null {
     !optionalString(updateAfterMove) ||
     !optionalString(notifiedUpdate) ||
     !optionalString(windowsPinnedAppId) ||
-    !optionalString(dismissedBetaPromptVersion)
+    !optionalString(dismissedBetaPromptVersion) ||
+    !optionalString(dismissedBrowserExtensionUpdate)
   ) {
     return null
   }
@@ -100,6 +103,7 @@ function parseAppState(raw: unknown): AppState | null {
     rolloutSeed: parseRolloutSeed(rolloutSeed),
     versionActiveMinutes: parseVersionActiveMinutes(versionActiveMinutes),
     dismissedBetaPromptVersion,
+    dismissedBrowserExtensionUpdate,
   }
 }
 
@@ -133,6 +137,7 @@ export class AppStateStore {
       rolloutSeed: null,
       versionActiveMinutes: null,
       dismissedBetaPromptVersion: null,
+      dismissedBrowserExtensionUpdate: null,
     }
     const read = await readJsonFile(path)
     let state = empty
@@ -176,7 +181,8 @@ export class AppStateStore {
       next.windowsPinnedAppId === this.state.windowsPinnedAppId &&
       next.rolloutSeed === this.state.rolloutSeed &&
       sameVersionActiveMinutes(next.versionActiveMinutes, this.state.versionActiveMinutes) &&
-      next.dismissedBetaPromptVersion === this.state.dismissedBetaPromptVersion
+      next.dismissedBetaPromptVersion === this.state.dismissedBetaPromptVersion &&
+      next.dismissedBrowserExtensionUpdate === this.state.dismissedBrowserExtensionUpdate
     ) {
       return
     }

@@ -547,6 +547,59 @@
   color: var(--primary-foreground);
 }
 
+.k-ext-pill-badge--mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-ext-ver-tag {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-ext-dl-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.k-ext-dl-icon__dot {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--control-on);
+  box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
+.k-ext-inline-update-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--control-on);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.k-ext-inline-update-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.k-ext-inline-update-link:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
 .k-ext-dot[data-tone='fox'] {
   background: var(--pane-fox);
 }

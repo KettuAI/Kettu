@@ -21,10 +21,16 @@ import {
   PopoverTrigger,
 } from '@renderer/components/ui/popover'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { undoToast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { WaveFill } from '@renderer/components/wave-fill'
 import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
+import {
+  dismissBrowserExtensionUpdate,
+  openBrowserExtensionUpdateDialog,
+} from '@renderer/stores/browser-extension-updates'
+import { dismissFleetTasks, restoreFleetDismissed } from '@renderer/stores/fleet-updates'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { dismissUpdatedNotice, setSettingsDot, useUpdatesStore } from '@renderer/stores/updates'
 import { openHarnessSettings } from '@renderer/stores/view'
@@ -37,6 +43,7 @@ import {
   versionsText,
   type BatchItem,
   type BatchState,
+  type BrowserExtensionItem,
   type HarnessItem,
   type UpdateCard,
   type UpdateItem,
@@ -51,7 +58,13 @@ import {
   stopHarnessBatch,
   stopHarnessUpdate,
 } from './harness-updates'
-import { AppAction, CardButton, UpdateMark, UpdateNowDialog } from './update-parts'
+import {
+  AppAction,
+  BrowserExtensionMark,
+  CardButton,
+  UpdateMark,
+  UpdateNowDialog,
+} from './update-parts'
 import { BetaMiniPill } from './beta-verification-well'
 import { runAppAction } from './update-actions'
 import { UpdateReview } from './update-review'
@@ -94,6 +107,7 @@ const BAR_ONLY = /^[#=>\-.\s]*\d{1,3}(?:\.\d+)?%$/
 /** One mark of the stack and what it names on hover: "Claude Code 2.4.1 → 2.5.0". */
 interface StackEntry {
   key: string
+  kind?: 'browser-extension'
   agentId: AgentId | null
   name: string
   versions: string
@@ -108,6 +122,15 @@ function itemEntry(item: UpdateItem, current: string | undefined): StackEntry {
       agentId: offer.agentId,
       name: offer.name,
       versions: versionsText(offer),
+    }
+  }
+  if (item.kind === 'browser-extension') {
+    return {
+      key: 'browser-extension',
+      kind: 'browser-extension',
+      agentId: null,
+      name: i18n.t('updates:browserExtension.name'),
+      versions: item.offer.versionsText,
     }
   }
   const { notice } = item
@@ -204,7 +227,11 @@ function UpdateStack({ entries, onOpen }: { entries: StackEntry[]; onOpen?: () =
                 />
               }
             >
-              <UpdateMark agentId={entry.agentId} size={MARK} />
+              {entry.kind === 'browser-extension' ? (
+                <BrowserExtensionMark size={MARK} round />
+              ) : (
+                <UpdateMark agentId={entry.agentId} size={MARK} />
+              )}
               {entry.updated && <MarkBadge state="updated" className="-right-0.25 -bottom-0.25" />}
             </TooltipTrigger>
             {/* Clear of the card's top edge, as the marks sit 12 px into it. */}
@@ -351,6 +378,10 @@ function closeItems(items: readonly UpdateItem[]): void {
     if (item.kind === 'harness') {
       skipHarnessUpdates([item.offer.agentId])
       pending = true
+    } else if (item.kind === 'browser-extension') {
+      void dismissBrowserExtensionUpdate(item.offer.version)
+      dismissFleetTasks([item.offer.dismissId], { markDot: true })
+      pending = true
     } else if (item.notice.kind === 'updated') {
       dismissUpdatedNotice()
     } else {
@@ -396,6 +427,8 @@ export function UpdateCardView({
       content =
         card.item.kind === 'app' ? (
           <AppCard notice={card.item.notice} updated={card.updated} label={label} />
+        ) : card.item.kind === 'browser-extension' ? (
+          <BrowserExtensionCard item={card.item} label={label} />
         ) : (
           <HarnessCard item={card.item} label={label} />
         )
@@ -481,6 +514,46 @@ function HarnessCard({ item, label }: { item: HarnessItem; label: string }) {
   )
 }
 
+function BrowserExtensionCard({ item, label }: { item: BrowserExtensionItem; label: string }) {
+  const { t } = useTranslation('updates')
+  const { offer } = item
+  const openDialog = () => openBrowserExtensionUpdateDialog(offer.primaryTarget)
+  const dismiss = () => {
+    const snapshot = dismissFleetTasks([offer.dismissId], { markDot: true })
+    void dismissBrowserExtensionUpdate(offer.version)
+    undoToast(
+      {
+        title: t('browserExtension.dismissedToast', { version: offer.version }),
+        description: t('browserExtension.dismissedToastDesc'),
+      },
+      {
+        label: t('review.undo'),
+        onClick: () => {
+          restoreFleetDismissed(snapshot)
+          void dismissBrowserExtensionUpdate(null)
+        },
+      },
+      { id: 'browser-extension-update-dismissed', duration: 3500 },
+    )
+  }
+  return (
+    <CardFrame
+      label={label}
+      icon={<BrowserExtensionMark size={ONE_MARK} />}
+      title={t('browserExtension.cardTitle', { version: offer.version })}
+      note={t('browserExtension.cardNote', { versions: offer.versionsText })}
+      action={
+        <CardButton primary onClick={openDialog}>
+          {t('app.update')}
+        </CardButton>
+      }
+      hit={hitButton(t('app.update'), openDialog)}
+      onClose={dismiss}
+      closeLabel={t('browserExtension.skipVersion')}
+    />
+  )
+}
+
 /** The button under the card's content that opens the list beside it. */
 function listHit(label: string): ReactNode {
   return (
@@ -554,14 +627,15 @@ function SeveralCard({
           </PopoverTrigger>
         }
         below={
-          <Button
-            size="sm"
-            disabled={harnesses.length === 0}
-            onClick={() => void requestHarnessUpdates(harnesses)}
-            className="w-full rounded-lg"
-          >
-            {t('several.updateAll')}
-          </Button>
+          harnesses.length > 0 && (
+            <Button
+              size="sm"
+              onClick={() => void requestHarnessUpdates(harnesses)}
+              className="w-full rounded-lg"
+            >
+              {t('several.updateAll')}
+            </Button>
+          )
         }
         onClose={() => closeItems(shown)}
         closeLabel={t('several.skip')}

@@ -177,6 +177,8 @@ export interface SectionDef {
   footer?: ReactNode
   /** A dot after the section's name in the list, such as an agent update. */
   mark?: string
+  /** Visual tone for `mark` (`attention` uses warm orange; `info` uses calm accent blue). */
+  markTone?: 'attention' | 'info'
   /** A numeric pill badge after the section's name (takes precedence over `mark` outside search). */
   badge?: number
   /** Visual tone for `badge` (`attention` uses warm orange tint; `info` uses accent blue tint). */
