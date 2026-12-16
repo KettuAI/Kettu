@@ -14244,7 +14244,8 @@ describe('sessions.retry error recovery and subagent guard', () => {
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
     })
-    expect(promptSessions).toEqual(['acp-agy-1'])
+    // Interactive create retries once on an empty model table while offline (`acp-agy-1` -> `acp-agy-2`).
+    expect(promptSessions).toEqual(['acp-agy-2'])
 
     // 恢复网络后点击重试：应重建干净会话、拉取最新启动选项并应用用户期望的 model/thought_level，随后重试成功。
     online = true
@@ -14252,14 +14253,14 @@ describe('sessions.retry error recovery and subagent guard', () => {
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
     })
-    expect(promptSessions).toEqual(['acp-agy-1', 'acp-agy-2'])
+    expect(promptSessions).toEqual(['acp-agy-2', 'acp-agy-3'])
     expect(setConfigCalls).toContainEqual({
-      sessionId: 'acp-agy-2',
+      sessionId: 'acp-agy-3',
       id: 'model',
       value: 'gemini-4-neon',
     })
     expect(setConfigCalls).toContainEqual({
-      sessionId: 'acp-agy-2',
+      sessionId: 'acp-agy-3',
       id: 'thought_level',
       value: 'high',
     })

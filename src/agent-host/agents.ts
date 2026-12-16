@@ -95,7 +95,7 @@ import {
   inspectGeminiSavedAuth,
   isGeminiOAuthPromptStderr,
 } from './acp/gemini-auth'
-import { isAgyPoisonedModelError } from './acp/agy-model'
+import { hasEmptyAgyModelTable, isAgyPoisonedModelError } from './acp/agy-model'
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
@@ -8040,8 +8040,12 @@ export class AgentManager {
         runtime,
         async () => {
           const setup = await runtime.connection.newSession(dir, { hidden: 'limits' })
+          const degradedAgy =
+            slot.def.id === 'antigravity' &&
+            (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+              runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
           // Only while none are known: the empty folder's defaults never replace a session's.
-          if (!this.hooks.optionsKnown(slot.id)) {
+          if (!this.hooks.optionsKnown(slot.id) && !degradedAgy) {
             this.hooks.optionsSeen(slot.id, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
           }
           return setup.sessionId
@@ -8496,10 +8500,18 @@ export class AgentManager {
       )
       return null
     }
+    const degradedAgyConfig =
+      slot.def.id === 'antigravity' &&
+      (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
     try {
-      slot.agyOptionsRefreshPending = false
-      if (setup.config.length > 0) {
-        this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
+      if (degradedAgyConfig) {
+        log('hidden session returned an empty or missing model table; keeping cached options')
+      } else {
+        slot.agyOptionsRefreshPending = false
+        if (setup.config.length > 0) {
+          this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
+        }
       }
       this.signedIn(agentId)
     } finally {
@@ -8510,6 +8522,14 @@ export class AgentManager {
       } finally {
         slot.optionsRemoval = null
       }
+    }
+    if (degradedAgyConfig) {
+      if (!runtime.init.capabilities.closeSession) {
+        await this.recycleUnhealthy(agentId, 'empty model table on hidden session/new').catch(
+          () => {},
+        )
+      }
+      return []
     }
     return setup.config
   }
@@ -9754,19 +9774,31 @@ export class AgentManager {
           if (afterSignIn) slot.limitsReadAt = 0
           const shouldProbe = (force || afterSignIn) && !planProbed
           let limitsFailed = false
+          let limitsTransientNetworkFailure = false
           await this.refreshLimits(agentId, {
             force: force || afterSignIn,
             probePlan: shouldProbe,
           }).catch((error: unknown) => {
             limitsFailed = true
+            const message = agentError(error).message
+            const rawMessage = error instanceof Error ? error.message : ''
+            limitsTransientNetworkFailure =
+              isAgyTransientNetworkError(message) ||
+              (rawMessage !== '' && isAgyTransientNetworkError(rawMessage))
             this.deps.diagnostics.log(
               'warn',
-              `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+              `${slot.name}: the plan limits read failed: ${message}`,
             )
           })
           // If `/usage` failed before `readAntigravityLimits` could probe the plan tier, still
-          // refresh the plan badge on an explicit forced account refresh when idle.
-          if (limitsFailed && shouldProbe && slot.signIn !== 'required') {
+          // refresh the plan badge on an explicit forced account refresh when idle, unless the
+          // failure was a transient network error where probing would hit the same outage window.
+          if (
+            limitsFailed &&
+            !limitsTransientNetworkFailure &&
+            shouldProbe &&
+            slot.signIn !== 'required'
+          ) {
             await this.probeAntigravityPlan(slot, { restartIdle: true })
           }
         } else if (
