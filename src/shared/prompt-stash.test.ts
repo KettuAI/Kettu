@@ -1,19 +1,31 @@
 import { describe, expect, it } from 'vitest'
+import type { SessionMentionRef } from './bot-session-mentions'
 import {
   applyRestoreRemovedStashedPrompts,
   applySwapStashedPrompt,
   canTriggerPromptStashShortcut,
+  countStashedMentions,
   filterStashedPromptsForScope,
+  formatStashedPromptFullText,
+  formatStashedPromptPreview,
+  hasStashableContent,
   isLongStashedPrompt,
   isPromptStashShortcutEvent,
   matchesPromptStashScope,
   normalizePromptStashScopeKey,
+  normalizeStashedPromptInput,
+  parseStashedPrompts,
   partitionClearStashedPromptsForScope,
   partitionRemoveStashedPromptsByScope,
   PROMPT_STASH_SHORTCUT,
   PROMPT_STASH_STORAGE_KEY,
+  referencedDraftSessionMentions,
   resolvePromptStashEscapeAction,
+  resolveRestoredDelegateTarget,
+  serializeStashedPrompts,
+  type DelegateTarget,
   type ScopedStashedPrompt,
+  type StashedPrompt,
 } from './prompt-stash'
 import { builtinReservedShortcuts, findShortcutConflict } from './shortcuts'
 
@@ -259,6 +271,215 @@ describe('prompt-stash shared logic', () => {
       expect(isLongStashedPrompt('Line 1\nLine 2\nLine 3')).toBe(true)
       expect(isLongStashedPrompt('a'.repeat(140))).toBe(false)
       expect(isLongStashedPrompt('a'.repeat(141))).toBe(true)
+    })
+  })
+
+  describe('sessionMentions, delegateTarget, persistence, and preview formatting (#6318)', () => {
+    const sessionRefA: SessionMentionRef = {
+      kind: 'session',
+      id: 's_auth',
+      sessionId: 'sess-auth-1',
+      hostId: null,
+      clientHostId: null,
+      projectPath: '/workspace/app',
+      projectName: 'app',
+      title: 'Auth refactor',
+    }
+    const sessionRefB: SessionMentionRef = {
+      kind: 'session',
+      id: 's_tests',
+      sessionId: 'sess-tests-2',
+      hostId: 'host-2',
+      clientHostId: 'host-2',
+      hostName: 'build-box',
+      projectPath: '/workspace/app',
+      projectName: 'app',
+      title: '  Fix   flaky\ntests  ',
+    }
+    const delegateCodex: DelegateTarget = {
+      agentId: 'codex',
+      name: 'Codex',
+    }
+    const delegateRemote: DelegateTarget = {
+      agentId: 'claude-code',
+      name: 'Claude Code',
+      hostId: 'host-2',
+    }
+
+    it('deserializes legacy v1 records missing sessionMentions and delegateTarget cleanly', () => {
+      const parsed = parseStashedPrompts({
+        version: 1,
+        items: [
+          {
+            id: 'stash_legacy',
+            createdAt: 1000,
+            scopeKey: 'session-1',
+            text: 'Check @README.md',
+            attachments: [],
+            mentions: [],
+            quotes: [],
+            artifacts: [],
+            browserAnnotations: [],
+          },
+        ],
+      })
+
+      expect(parsed).toHaveLength(1)
+      expect(parsed[0]!.sessionMentions).toEqual([])
+      expect(parsed[0]!.delegateTarget).toBeNull()
+    })
+
+    it('round-trips sessionMentions and delegateTarget while pruning unreferenced or corrupt items', () => {
+      const normalized = normalizeStashedPromptInput({
+        scopeKey: 'bot:helper',
+        text: 'Compare [[session:s_tests]] with [[session:s_auth]]',
+        attachments: [],
+        mentions: [],
+        quotes: [],
+        sessionMentions: [
+          sessionRefA,
+          sessionRefB,
+          { ...sessionRefA, id: 's_unused', sessionId: 'sess-unused' },
+        ],
+        artifacts: [],
+        browserAnnotations: [],
+        delegateTarget: delegateRemote,
+      })
+
+      expect(normalized.sessionMentions.map((item) => item.id)).toEqual(['s_tests', 's_auth'])
+      expect(normalized.delegateTarget).toEqual(delegateRemote)
+
+      const entry: StashedPrompt = {
+        id: 'stash_1',
+        createdAt: 2000,
+        ...normalized,
+      }
+      const { raw } = serializeStashedPrompts([entry])
+      const restored = parseStashedPrompts(JSON.parse(raw))
+      expect(restored).toEqual([entry])
+
+      // Corrupt sessionMentions and delegateTarget values are filtered out without dropping valid text.
+      const sanitized = parseStashedPrompts({
+        version: 1,
+        items: [
+          {
+            id: 'stash_dirty',
+            createdAt: 3000,
+            scopeKey: 'session-1',
+            text: 'Check [[session:s_auth]] and [[session:s_bad]]',
+            attachments: [],
+            mentions: [],
+            quotes: [],
+            sessionMentions: [
+              sessionRefA,
+              { kind: 'session', id: 's_bad', sessionId: '' },
+              { kind: 'other', id: 's_auth' },
+            ],
+            artifacts: [],
+            browserAnnotations: [],
+            delegateTarget: { agentId: 'not-a-valid-agent-id!!!', name: '' },
+          },
+        ],
+      })
+
+      expect(sanitized).toHaveLength(1)
+      expect(sanitized[0]!.sessionMentions).toEqual([sessionRefA])
+      expect(sanitized[0]!.delegateTarget).toBeNull()
+    })
+
+    it('expands [[session:<id>]] markers and quotes into readable previews without leaking protocol text', () => {
+      const entry = {
+        text: 'Review [[quote:q1]] from [[session:s_auth]] and [[session:s_tests]]\nNext line',
+        quotes: [{ id: 'q1', text: 'literal [[session:s_auth]] inside quote' }],
+        sessionMentions: [sessionRefA, sessionRefB],
+      }
+
+      const full = formatStashedPromptFullText(entry)
+      expect(full).toBe(
+        'Review \u201Cliteral [[session:s_auth]] inside quote\u201D from @Auth refactor and @Fix flaky tests\nNext line',
+      )
+      expect(formatStashedPromptPreview(entry)).toBe(
+        'Review \u201Cliteral [[session:s_auth]] inside quote\u201D from @Auth refactor and @Fix flaky tests Next line',
+      )
+
+      // Falls back to sessionId when title is blank, and leaves unresolved tokens intact.
+      const blankTitleRef: SessionMentionRef = { ...sessionRefA, id: 's_blank', title: '   ' }
+      expect(
+        formatStashedPromptFullText({
+          text: '[[session:s_blank]] and [[session:missing]]',
+          quotes: [],
+          sessionMentions: [blankTitleRef],
+        }),
+      ).toBe('@sess-auth-1 and [[session:missing]]')
+    })
+
+    it('counts referenced session mentions alongside inline @ and plugin mentions without duplicates', () => {
+      expect(
+        countStashedMentions({
+          text: 'Check [[session:s_auth]] and [[session:s_auth]] with @README.md',
+          mentions: [],
+          sessionMentions: [sessionRefA, sessionRefB],
+        }),
+      ).toBe(2)
+
+      expect(
+        countStashedMentions({
+          text: 'Check [[session:s_auth]] and [[session:s_tests]]',
+          mentions: [
+            {
+              pluginId: 'p1',
+              source: 's1',
+              item: 'i1',
+              word: 'issue-1',
+              name: 'Issue 1',
+            },
+          ],
+          sessionMentions: [sessionRefA, sessionRefB],
+        }),
+      ).toBe(3)
+    })
+
+    it('treats session mention tokens as stashable text while ignoring empty delegate-only drafts', () => {
+      expect(
+        hasStashableContent({
+          text: '[[session:s_auth]]',
+          attachments: [],
+          artifacts: [],
+          browserAnnotations: [],
+        }),
+      ).toBe(true)
+
+      expect(
+        hasStashableContent({
+          text: '   ',
+          attachments: [],
+          artifacts: [],
+          browserAnnotations: [],
+        }),
+      ).toBe(false)
+
+      expect(referencedDraftSessionMentions('no tokens here', [sessionRefA])).toEqual([])
+    })
+
+    it('restores delegateTarget only within the matching composer scope', () => {
+      expect(
+        resolveRestoredDelegateTarget(
+          { scopeKey: 'session-1', delegateTarget: delegateCodex },
+          'session-1',
+        ),
+      ).toEqual(delegateCodex)
+      expect(
+        resolveRestoredDelegateTarget(
+          { scopeKey: 'session-1', delegateTarget: delegateCodex },
+          'session-2',
+        ),
+      ).toBeNull()
+      expect(
+        resolveRestoredDelegateTarget(
+          { scopeKey: null, delegateTarget: delegateCodex },
+          'session-1',
+        ),
+      ).toBeNull()
     })
   })
 })
