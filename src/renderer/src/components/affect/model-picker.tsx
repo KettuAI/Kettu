@@ -1512,7 +1512,9 @@ export function ModelPicker({
       data-side={placedSide}
       onKeyDown={onRootKey}
       onBlur={(e) => {
-        if (isOpen && e.relatedTarget && !rootRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
+        if (!isOpen || !e.relatedTarget) return;
+        if (e.relatedTarget instanceof Element && e.relatedTarget.closest("[data-kettu-keep-picker-open]")) return;
+        if (!rootRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
       }}
     >
       <style href="ui-model-picker-clean" precedence="default">
