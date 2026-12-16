@@ -27,6 +27,7 @@ import {
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import {
   harnessOf,
+  parseAgyInlineWarning,
   type AgentId,
   type BackgroundTaskView,
   type ConfigOption,
@@ -68,7 +69,14 @@ import { getEnv } from '../../find-command'
 import { t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
 import { base64Size, fileBaseName } from '../../replayed-content'
-import { addTokenTotals, findToolEntryId, isStopReason, mergeConfig } from '../../session-updates'
+import {
+  addEntry,
+  addTokenTotals,
+  findToolEntryId,
+  isStopReason,
+  mergeConfig,
+  type MapperOutput,
+} from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
 import { HELD_MODE, mergePreservedConfig, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
@@ -95,6 +103,12 @@ import {
   isAgyForkInvalidPointError,
   isAgyForkUnsupportedError,
 } from '../agy-fork'
+import {
+  agyInlineMediaBudgetErrorText,
+  formatAgyInlineMediaBudgetError,
+  isAgyInlineMediaBudgetError,
+  rewriteAgyMediaBudgetNotice,
+} from '../agy-media-budget'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -710,7 +724,39 @@ export class AcpV2Connection implements AgentConnection {
       baseContext.platform !== undefined || this.hooks.platform === undefined
         ? baseContext
         : { ...baseContext, platform: this.hooks.platform }
-    return mapV2SessionUpdate(update, context, {
+    let effectiveUpdate: SessionUpdate = update
+    if (this.agy) {
+      if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
+        const inlineWarning = parseAgyInlineWarning(update.content.text)
+        if (inlineWarning !== null && isAgyInlineMediaBudgetError(inlineWarning)) {
+          const out: MapperOutput = { patches: [], effects: [] }
+          addEntry(context, out, {
+            kind: 'notice',
+            id: context.nextId(),
+            severity: 'error',
+            title: formatAgyInlineMediaBudgetError({
+              agent: this.hooks.name,
+              version: this.version,
+              rawMessage: inlineWarning,
+            }),
+          })
+          return out
+        }
+      } else if (SessionUpdate.isNotice(update) && update.severity === 'error') {
+        const rewritten = rewriteAgyMediaBudgetNotice(update, {
+          agent: this.hooks.name,
+          version: this.version,
+        })
+        if (rewritten !== null) {
+          effectiveUpdate = {
+            ...update,
+            title: rewritten.title,
+            description: rewritten.description,
+          }
+        }
+      }
+    }
+    return mapV2SessionUpdate(effectiveUpdate, context, {
       sessionId,
       terminals: this.terminals,
       echoedUserMessages: run.echoedUserMessages,
@@ -1203,6 +1249,13 @@ export class AcpV2Connection implements AgentConnection {
           code,
           data,
         )
+      }
+      const mediaBudgetError = agyInlineMediaBudgetErrorText(errorLike, {
+        agent: this.hooks.name,
+        version: this.version,
+      })
+      if (mediaBudgetError !== null) {
+        return new AgentRequestError('agent_error', mediaBudgetError, code, data)
       }
       const transientError = agyTransientNetworkText(errorLike)
       if (transientError !== null) {

@@ -21,6 +21,7 @@ import {
 } from '@shared/thread'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  AgentRequestError,
   RewindPointMissingError,
   type PermissionAnswer,
   type PermissionRequest,
@@ -1686,5 +1687,87 @@ describe('DualAcpConnection protocol negotiation', () => {
     ])
     expect(seenAnswer).toEqual({ action: 'accept', content: { q0: 'reading' } })
     conn.close()
+  })
+
+  it('formats antigravity inline media budget RPC errors and notices over ACP v2 (#6533)', async () => {
+    const rawError =
+      'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+
+    for (const [version, expectedFragment, forbiddenFragment] of [
+      ['1.5.31', '(agy 1.5.31)', 'single turn'],
+      ['1.5.32', 'single turn', 'agy update'],
+    ] as const) {
+      let promptCalls = 0
+      const app = v2Agent({ name: 'Antigravity ACP Server' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+        .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+          promptCalls += 1
+          if (promptCalls === 1) {
+            throw new V2RequestError(-32603, 'Internal error', { details: rawError })
+          }
+          setTimeout(() => {
+            void (async () => {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: { sessionUpdate: 'state_update', state: 'running' },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: {
+                  sessionUpdate: 'notice',
+                  severity: 'error',
+                  title: 'Turn failed',
+                  description: rawError,
+                },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: {
+                  sessionUpdate: 'state_update',
+                  state: 'idle',
+                  stopReason: 'error',
+                  error: { code: -32603, message: 'Internal error', data: { details: rawError } },
+                },
+              })
+            })()
+          }, 0)
+          return { messageId: `msg-${promptCalls}` }
+        })
+
+      const state = makeTarget()
+      const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      await conn.initialize('1.0.0')
+      const { sessionId } = await conn.newSession('/repo')
+      conn.register(sessionId, state.target)
+
+      const rpcFailure = await conn
+        .prompt(sessionId, [{ type: 'text', text: 'first' }])
+        .catch((err: unknown) => err)
+      expect(rpcFailure).toBeInstanceOf(AgentRequestError)
+      expect((rpcFailure as AgentRequestError).kind).toBe('agent_error')
+      expect((rpcFailure as AgentRequestError).message).toContain('24 MiB')
+      expect((rpcFailure as AgentRequestError).message).toContain(expectedFragment)
+      expect((rpcFailure as AgentRequestError).message).not.toContain(forbiddenFragment)
+
+      const idleFailure = await conn
+        .prompt(sessionId, [{ type: 'text', text: 'second' }])
+        .catch((err: unknown) => err)
+      expect(idleFailure).toBeInstanceOf(AgentRequestError)
+      expect((idleFailure as AgentRequestError).message).toContain(expectedFragment)
+      expect((idleFailure as AgentRequestError).message).not.toContain(forbiddenFragment)
+      const notice = state.entries().find((entry) => entry.kind === 'notice')
+      expect(notice?.kind).toBe('notice')
+      if (notice?.kind === 'notice') {
+        expect(notice.description).toContain(expectedFragment)
+        expect(notice.description).not.toContain('mediaresolve')
+      }
+      conn.close()
+    }
   })
 })

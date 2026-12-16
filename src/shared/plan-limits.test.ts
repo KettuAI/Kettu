@@ -17,6 +17,7 @@ import {
   groupPlanCardModelPools,
   holdingLimit,
   isLimitExhausted,
+  isNonLimitTurnError,
   limitsForModel,
   modelOptionForValue,
   resolvePlanCardFaceLayout,
@@ -1241,5 +1242,31 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
         { id: 'five_hour_gemini_models', window: 'five_hour', model: 'Gemini Models' },
       ]),
     ).toBeNull()
+  })
+})
+
+describe('isNonLimitTurnError', () => {
+  it('excludes raw and formatted Antigravity inline media budget errors from plan-limit classification', () => {
+    expect(
+      isNonLimitTurnError(
+        'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824',
+      ),
+    ).toBe(true)
+    expect(
+      isNonLimitTurnError(
+        'agent executor error: pre-invocation hook: context summarization: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824',
+      ),
+    ).toBe(true)
+    expect(
+      isNonLimitTurnError(
+        "This session's accumulated images or media attachments exceeded Google Antigravity's 24 MiB per-request inline media limit (agy 1.5.31).",
+      ),
+    ).toBe(true)
+    expect(
+      isNonLimitTurnError(
+        '当前会话累计的图片或媒体附件超过了 Google Antigravity 单次请求的 24 MiB 内联媒体上限（agy 1.5.31）。',
+      ),
+    ).toBe(true)
+    expect(isNonLimitTurnError('RESOURCE_EXHAUSTED (code 429): quota reached')).toBe(false)
   })
 })
