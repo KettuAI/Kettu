@@ -4,9 +4,11 @@
 import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  ArrowUpRight01Icon,
   BubbleChatIcon,
   Cancel01Icon,
   Clock01Icon,
+  InformationCircleIcon,
   ServerStack01Icon,
   Shield01Icon,
   WebhookIcon,
@@ -39,8 +41,8 @@ import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { sessionTitle } from '@renderer/stores/sessions'
-import { closeBotManage, openSession } from '@renderer/stores/view'
-import { botErrorOneLine } from './bot-tasks'
+import { closeBotManage, openSession, openTask } from '@renderer/stores/view'
+import { botErrorOneLine, hasUsableBotSession, isInteractiveRowTarget } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelName, useChannelView } from './channel-view'
 
@@ -111,13 +113,20 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
   const now = useNow()
   const current = task.at !== null ? task.steps[task.at - 1] : undefined
   const who = current?.agentId ? agentName(current.agentId, current.hostId ?? null) : null
-  const open = () => openBotTask(bot.id, 'workflow', task.id)
+  const openWorkflow = () => openTask(task.id)
+  const openDetail = () => openBotTask(bot.id, 'workflow', task.id)
   const stepDesc =
     task.at !== null
       ? [t('workflow.stepShort', { at: task.at, total: task.steps.length }), current?.name, who]
           .filter(Boolean)
           .join(' · ')
       : current?.name
+  const elapsedMinutes = Math.max(1, Math.round((now - task.createdAt) / 60_000))
+  const elapsed =
+    elapsedMinutes < 60
+      ? t('tasks.minutes', { count: elapsedMinutes })
+      : t('tasks.hours', { count: Math.floor(elapsedMinutes / 60) })
+  const projectName = basename(task.projectPath)
 
   if (task.needsYou) {
     return (
@@ -126,14 +135,14 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
         tabIndex={0}
         className="kbp-ask kbp-ask--clickable"
         onClick={(event) => {
-          if ((event.target as HTMLElement).closest('button')) return
-          open()
+          if (isInteractiveRowTarget(event.target)) return
+          openWorkflow()
         }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            open()
+            openWorkflow()
           }
         }}
       >
@@ -149,13 +158,17 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
             <NeedsYouBadge>{t('needsYou.kinds.workflow')}</NeedsYouBadge>
             <span>{task.workflowName}</span>
             <Sep />
-            <span>{basename(task.projectPath)}</span>
+            <span>{projectName}</span>
             <Sep />
             <span>{shortAgo(task.updatedAt || task.createdAt, now)}</span>
           </span>
           <div className="kbp-ask__acts">
-            <button type="button" className="kbp-btn" data-variant="primary" onClick={open}>
+            <button type="button" className="kbp-btn" data-variant="primary" onClick={openWorkflow}>
               {t('workflow.openTask')}
+            </button>
+            <button type="button" className="kbp-btn" data-variant="ghost" onClick={openDetail}>
+              <Glyph icon={InformationCircleIcon} size={12} />
+              <span>{t('tasks.detailShort')}</span>
             </button>
           </div>
         </div>
@@ -163,21 +176,72 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
     )
   }
 
+  const metaLead = stepDesc || task.workflowName
   return (
-    <ItemRow
-      tile={<TaskRing task={task} size={16} />}
-      title={task.title}
-      desc={stepDesc}
-      onOpen={open}
-      meta={
-        <>
-          <TurnDots phase="working" className="text-(--thread-fox)" />
-          <span>{task.workflowName}</span>
-          <Sep />
-          <span>{basename(task.projectPath)}</span>
-        </>
-      }
-    />
+    <div
+      role="button"
+      tabIndex={0}
+      className="kbp-trow"
+      data-has-acts=""
+      onClick={(event) => {
+        if (isInteractiveRowTarget(event.target)) return
+        openWorkflow()
+      }}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          openWorkflow()
+        }
+      }}
+    >
+      <span className="kbp-trow__tile">
+        <TaskRing task={task} size={16} />
+      </span>
+      <div className="kbp-trow__main">
+        <div className="kbp-trow__top">
+          <span className="kbp-trow__title" title={task.title}>
+            {task.title}
+          </span>
+          <span className="kbp-trow__end">
+            <TurnDots phase="working" className="text-(--thread-fox)" />
+            <span>{elapsed}</span>
+            <span className="kbp-trow__jump" aria-hidden="true">
+              <Glyph icon={ArrowUpRight01Icon} size={12} />
+            </span>
+          </span>
+        </div>
+        <div className="kbp-trow__slot">
+          <div className="kbp-trow__meta">
+            <span className="kbp-trow__lead" title={metaLead}>
+              {metaLead}
+            </span>
+            {projectName && (
+              <>
+                <Sep />
+                <span className="kbp-trow__project" title={projectName}>
+                  {projectName}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
+            <button type="button" className="kbp-q2a" onClick={openDetail}>
+              <Glyph icon={InformationCircleIcon} size={12} />
+              <span>{t('tasks.detailShort')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        className="kbp-trow__touch-detail"
+        aria-label={t('tasks.detailShort')}
+        onClick={openDetail}
+      >
+        <Glyph icon={InformationCircleIcon} size={15} />
+      </button>
+    </div>
   )
 }
 
@@ -213,7 +277,7 @@ export function ChatWaitingRow({
       tabIndex={0}
       className="kbp-ask kbp-ask--clickable"
       onClick={(event) => {
-        if ((event.target as HTMLElement).closest('button')) return
+        if (isInteractiveRowTarget(event.target)) return
         open()
       }}
       onKeyDown={(event) => {
@@ -248,7 +312,7 @@ export function ChatWaitingRow({
 
 /**
  * A dismissible Needs-you reminder (`failed` today or `approval_timeout`) surfaced in the unified
- * Needs-you section with direct open, retry/restart, and safe single-item Dismiss (#4325).
+ * Needs-you section with direct session jump, retry/restart, dismiss, and Detail entry (#4325).
  */
 export function NeedsYouDismissibleRow({
   bot,
@@ -257,6 +321,7 @@ export function NeedsYouDismissibleRow({
   offline,
   busy,
   onOpen,
+  onOpenSession,
   onRetry,
   onDismiss,
 }: {
@@ -266,6 +331,7 @@ export function NeedsYouDismissibleRow({
   offline: string | null
   busy: boolean
   onOpen: () => void
+  onOpenSession?: () => void
   onRetry: () => void
   onDismiss: () => void
 }) {
@@ -276,6 +342,17 @@ export function NeedsYouDismissibleRow({
   const summary = isTimeout
     ? t('tasks.timeoutNote')
     : (botErrorOneLine(request.error) ?? t('tasks.failed'))
+  const hasUsableSession = hasUsableBotSession(request)
+  const openPrimary = () => {
+    if (hasUsableSession) {
+      if (onOpenSession) onOpenSession()
+      else if (request.sessionId) {
+        openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
+      }
+      return
+    }
+    onOpen()
+  }
 
   return (
     <div
@@ -283,14 +360,14 @@ export function NeedsYouDismissibleRow({
       tabIndex={0}
       className="kbp-ask kbp-ask--clickable kbp-ask--dismissible"
       onClick={(event) => {
-        if ((event.target as HTMLElement).closest('button')) return
-        onOpen()
+        if (isInteractiveRowTarget(event.target)) return
+        openPrimary()
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          onOpen()
+          openPrimary()
         }
       }}
     >
@@ -312,23 +389,29 @@ export function NeedsYouDismissibleRow({
           <Sep />
           <span>{shortAgo(at, now)}</span>
         </span>
-        {!offline && (
-          <div className="kbp-ask__acts">
-            <button type="button" className="kbp-btn" disabled={busy} onClick={onRetry}>
-              {isTimeout ? t('tasks.restart') : t('tasks.retryShort')}
-            </button>
-            <button
-              type="button"
-              className="kbp-btn"
-              data-variant="ghost"
-              disabled={busy}
-              onClick={onDismiss}
-            >
-              <Glyph icon={Cancel01Icon} size={12} />
-              {t('tasks.dismiss')}
-            </button>
-          </div>
-        )}
+        <div className="kbp-ask__acts">
+          {!offline && (
+            <>
+              <button type="button" className="kbp-btn" disabled={busy} onClick={onRetry}>
+                {isTimeout ? t('tasks.restart') : t('tasks.retryShort')}
+              </button>
+              <button
+                type="button"
+                className="kbp-btn"
+                data-variant="ghost"
+                disabled={busy}
+                onClick={onDismiss}
+              >
+                <Glyph icon={Cancel01Icon} size={12} />
+                {t('tasks.dismiss')}
+              </button>
+            </>
+          )}
+          <button type="button" className="kbp-btn" data-variant="ghost" onClick={onOpen}>
+            <Glyph icon={InformationCircleIcon} size={12} />
+            <span>{t('tasks.detailShort')}</span>
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -465,7 +548,7 @@ export function GrantAskRow({
       tabIndex={0}
       className="kbp-ask kbp-ask--clickable"
       onClick={(event) => {
-        if ((event.target as HTMLElement).closest('button')) return
+        if (isInteractiveRowTarget(event.target)) return
         openSource()
       }}
       onKeyDown={(event) => {
