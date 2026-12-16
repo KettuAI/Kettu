@@ -887,6 +887,7 @@ describe('AgentHostSyncBridge', () => {
         effort: null,
         roleMarkdown: '# 文档规范\n保持简洁准确。',
         limits: { ...DEFAULT_BOT_LIMITS },
+        syncMode: 'replica',
       }
 
       const res = await h.bridge.applyChanges({
@@ -923,9 +924,10 @@ describe('AgentHostSyncBridge', () => {
         '# 文档规范\n保持简洁准确。',
       )
 
-      // 删除同步移除对应模板 Bot 并广播 bot.removed
-      await h.bridge.applyChanges({ botDeletes: ['bot-remotetpl1'] })
+      // Remote delete removes replica Bots and emits bot.removed while protecting active local single-host Bots.
+      await h.bridge.applyChanges({ botDeletes: ['bot-remotetpl1', created.id] })
       expect(await getBotOrNull(h.bots, 'bot-remotetpl1')).toBeNull()
+      expect(await getBotOrNull(h.bots, created.id)).not.toBeNull()
       expect(h.events.some((e) => e.type === 'bot.removed' && e.botId === 'bot-remotetpl1')).toBe(
         true,
       )
