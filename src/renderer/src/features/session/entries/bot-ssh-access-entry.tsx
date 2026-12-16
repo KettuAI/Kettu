@@ -11,6 +11,7 @@ import {
   Tick02Icon,
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { BotSshGrantLevel } from '@shared/bots'
@@ -27,7 +28,6 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useAnswering } from './use-answering'
-import './bot-cards.css'
 
 export const BotSshAccessEntry = memo(function BotSshAccessEntry({
   sessionId,
@@ -204,12 +204,16 @@ function BotSshAccessLine({ entry, className }: { entry: Entry; className?: stri
 
   if (outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent') {
     return (
-      <div
-        data-entry-id={entry.id}
-        className={cn('ks-botevent', className)}
-        data-tone={outcome.decision === 'allow_permanent' ? 'ok' : undefined}
-      >
-        <Icon icon={Tick02Icon} size={14} />
+      <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
+        <HugeiconsIcon
+          icon={Tick02Icon}
+          strokeWidth={1.9}
+          aria-hidden
+          className={cn(
+            'size-3.5 shrink-0',
+            outcome.decision === 'allow_permanent' && 'ks-settings-line__done',
+          )}
+        />
         <span className="min-w-0 truncate">
           <Trans
             t={t}
@@ -233,8 +237,13 @@ function BotSshAccessLine({ entry, className }: { entry: Entry; className?: stri
         ? t('targetAccess.notDoneExpired', { host: entry.alias })
         : t('targetAccess.notDoneEnded', { host: entry.alias })
   return (
-    <div data-entry-id={entry.id} className={cn('ks-botevent', className)}>
-      <Icon icon={CancelCircleIcon} size={14} />
+    <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
+      <HugeiconsIcon
+        icon={CancelCircleIcon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3.5 shrink-0"
+      />
       <span className="min-w-0 truncate">{text}</span>
     </div>
   )

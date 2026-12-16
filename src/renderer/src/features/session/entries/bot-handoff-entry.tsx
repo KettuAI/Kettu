@@ -3,8 +3,9 @@
 
 import { memo } from 'react'
 import { ArrowRight01Icon, ArrowRight02Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { botChatOfSession, type BotRequestStatus } from '@shared/bots'
+import { botChatOfSession } from '@shared/bots'
 import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -13,25 +14,9 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { RequestStatusBadge } from './bot-job'
 import { HandoffSentCard } from './handoff-cards'
-
-function dispatchBadgeTone(status: BotRequestStatus): string {
-  switch (status) {
-    case 'waiting_user':
-      return 'bg-(--attention-dot)/15 text-(--attention)'
-    case 'running':
-      return 'bg-(--info-tint) text-(--info)'
-    case 'waiting_host':
-    case 'approval_timeout':
-      return 'bg-(--warning-tint) text-(--warning)'
-    case 'delivered':
-      return 'bg-(--success-tint) text-(--success)'
-    case 'failed':
-      return 'bg-(--danger-tint) text-(--danger)'
-    default:
-      return 'bg-(--bg-subtle) text-tertiary'
-  }
-}
+import './bot-cards.css'
 
 export const BotHandoffEntry = memo(function BotHandoffEntry({
   sessionId,
@@ -65,20 +50,22 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
       <div
         data-entry-id={entry.id}
         data-bot-handoff-inline=""
-        className={cn(
-          'flex min-h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground',
-          animation,
-        )}
+        className={cn('ks-settings-line', animation)}
       >
-        <Glyph icon={ArrowRight02Icon} size={14} className="shrink-0" />
+        <HugeiconsIcon
+          icon={ArrowRight02Icon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="size-3.5 shrink-0"
+        />
         <span className="shrink-0">{t('handoff.handedTo')}</span>
         <button
           type="button"
           onClick={() => openBot(entry.botId)}
-          className="kbh-gr focus-ring shrink-0 rounded-sm font-medium text-foreground outline-none hover:underline"
+          className="kbh-gr focus-ring shrink-0 rounded-sm outline-none hover:underline"
         >
           <BotAvatar avatar={avatar} name={entry.botName} botId={entry.botId} size={14} />
-          {entry.botName}
+          <b>{entry.botName}</b>
         </button>
         <span className="min-w-0 truncate" title={entry.prompt}>
           · {entry.prompt}
@@ -99,71 +86,72 @@ export const BotHandoffEntry = memo(function BotHandoffEntry({
             ? t('handoff.dispatched', { name: entry.botName })
             : t('handoff.sent', { name: entry.botName, handle: entry.botHandle })
 
+  const hasBody =
+    Boolean(entry.prompt) ||
+    ((entry.status === 'completed' || entry.status === 'failed') && Boolean(entry.summary))
+
   return (
-    <div
-      data-entry-id={entry.id}
-      className={cn(
-        'my-1 flex flex-col gap-1.5 rounded-xl border border-(--border-subtle) bg-(--bg-subtle)/60 px-3 py-2 text-small',
-        animation,
-      )}
-    >
-      <div className="flex items-center gap-2">
+    <div data-entry-id={entry.id} className={cn('ks-botcard', animation)}>
+      <div className="ks-botrow">
         <BotAvatar
           avatar={avatar}
           name={entry.botName}
           botId={entry.botId}
-          size={20}
+          size={22}
           status={bot?.status}
         />
-        <span className="min-w-0 flex-1 truncate font-medium text-primary">{label}</span>
-        <Button type="button" variant="ghost" size="xs" onClick={() => openBot(entry.botId)}>
-          {t('handoff.openBot')}
-          <Glyph icon={ArrowRight01Icon} size={12} />
-        </Button>
+        <div className="ks-botrow__main">
+          <span className="ks-botrow__title">{label}</span>
+        </div>
+        <span className="ks-botrow__end">
+          <Button type="button" variant="ghost" size="xs" onClick={() => openBot(entry.botId)}>
+            {t('handoff.openBot')}
+            <Glyph icon={ArrowRight01Icon} size={12} />
+          </Button>
+        </span>
       </div>
-      <p className="line-clamp-2 text-caption text-tertiary">{entry.prompt}</p>
-      {dispatches.length > 0 && (
-        <div className="flex flex-col gap-1">
-          {dispatches.map((item) => (
-            <div
-              key={item.requestId}
-              className="flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-surface)/80 px-2 py-1 text-caption"
-            >
-              <span
-                className={cn(
-                  'shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium',
-                  dispatchBadgeTone(item.status),
-                )}
-              >
-                {t(`requestStatus.${item.status}`)}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-secondary">{item.title}</span>
-              {item.sessionId && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() =>
-                    openSession(item.sessionId!, onHost(item.targetHostId, item.projectPath))
-                  }
-                >
-                  {t('work.openSession')}
-                  <Glyph icon={ArrowRight01Icon} size={12} />
-                </Button>
-              )}
-            </div>
-          ))}
+
+      {hasBody && (
+        <div className="ks-botcard__body">
+          {entry.prompt && <p className="ks-botcard__prompt">{entry.prompt}</p>}
+          {entry.status === 'completed' && entry.summary && (
+            <p className="ks-botcard__summary">{entry.summary}</p>
+          )}
+          {entry.status === 'failed' && entry.summary && (
+            <p className="ks-botcard__alert" data-tone="danger">
+              {entry.summary}
+            </p>
+          )}
         </div>
       )}
-      {entry.status === 'completed' && entry.summary && (
-        <p className="line-clamp-4 whitespace-pre-wrap rounded-lg border border-(--border-subtle) bg-(--bg-surface) p-2 text-caption leading-relaxed text-secondary">
-          {entry.summary}
-        </p>
-      )}
-      {entry.status === 'failed' && entry.summary && (
-        <p className="line-clamp-4 whitespace-pre-wrap rounded-lg bg-(--danger-tint) px-2.5 py-1.5 text-caption leading-relaxed text-danger">
-          {entry.summary}
-        </p>
+
+      {dispatches.map((item) =>
+        item.sessionId ? (
+          <button
+            key={item.requestId}
+            type="button"
+            className="ks-botrow"
+            onClick={() =>
+              openSession(item.sessionId!, onHost(item.targetHostId, item.projectPath))
+            }
+          >
+            <RequestStatusBadge status={item.status} />
+            <span className="ks-botrow__main">
+              <span className="ks-botrow__title">{item.title}</span>
+            </span>
+            <span className="ks-botrow__end">
+              <span>{t('work.openSession')}</span>
+              <Glyph icon={ArrowRight01Icon} size={12} />
+            </span>
+          </button>
+        ) : (
+          <div key={item.requestId} className="ks-botrow">
+            <RequestStatusBadge status={item.status} />
+            <span className="ks-botrow__main">
+              <span className="ks-botrow__title">{item.title}</span>
+            </span>
+          </div>
+        ),
       )}
     </div>
   )

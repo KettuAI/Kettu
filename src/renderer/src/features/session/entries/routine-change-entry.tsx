@@ -18,7 +18,6 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
-import { Button } from '@renderer/components/ui/button'
 import { emitAppEvent } from '@renderer/app/events'
 import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
 import { basename } from '@renderer/lib/format'
@@ -403,40 +402,47 @@ function RoutineLine({
   ].filter((note): note is string => !!note)
   const opens = done && entry.action !== 'delete' ? outcome.routineId : null
 
+  const content = (
+    <>
+      <HugeiconsIcon
+        icon={done ? CheckmarkCircle02Icon : CancelCircleIcon}
+        strokeWidth={1.9}
+        aria-hidden
+        className={cn('size-3.5 shrink-0', done && 'ks-settings-line__done')}
+      />
+      <span className="min-w-0 truncate">
+        <Trans
+          t={t}
+          i18nKey={key}
+          values={{ name: entry.routine.name }}
+          components={{ b: <b /> }}
+        />
+      </span>
+      {notes.map((note) => (
+        <span key={note} className="ks-settings-line__note">
+          · {note}
+        </span>
+      ))}
+    </>
+  )
+
   return (
     <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <div className="ks-settings-line">
-        <HugeiconsIcon
-          icon={done ? CheckmarkCircle02Icon : CancelCircleIcon}
-          strokeWidth={1.9}
-          aria-hidden
-          className={cn('size-3.5 shrink-0', done && 'ks-settings-line__done')}
-        />
-        <span className="min-w-0 truncate">
-          <Trans
-            t={t}
-            i18nKey={key}
-            values={{ name: entry.routine.name }}
-            components={{ b: <b /> }}
-          />
-        </span>
-        {notes.map((note) => (
-          <span key={note} className="ks-settings-line__note">
-            · {note}
-          </span>
-        ))}
-        {opens !== null && (
-          <Button
-            variant="quiet"
-            size="xs"
-            className="ks-settings-line__undo ks-settings-line__open"
-            onClick={() => openRoutine(opens)}
-          >
+      {opens !== null ? (
+        <button
+          type="button"
+          className="ks-settings-line ks-settings-line--hit focus-ring"
+          onClick={() => openRoutine(opens)}
+        >
+          {content}
+          <span className="ks-settings-line__trail">
             {t('routineChange.open')}
             <Icon icon={ArrowRight01Icon} size={12} />
-          </Button>
-        )}
-      </div>
+          </span>
+        </button>
+      ) : (
+        <div className="ks-settings-line">{content}</div>
+      )}
     </div>
   )
 }

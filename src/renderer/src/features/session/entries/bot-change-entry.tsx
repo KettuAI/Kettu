@@ -11,6 +11,7 @@ import {
   Delete02Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
@@ -62,7 +63,7 @@ export const BotChangeEntry = memo(function BotChangeEntry({
   return entry.outcome === null ? (
     <BotChangeCard sessionId={sessionId} entry={entry} agentName={asker} className={animation} />
   ) : (
-    <BotChangeLine entry={entry} className={animation} />
+    <BotChangeLine sessionId={sessionId} entry={entry} className={animation} />
   )
 })
 
@@ -419,9 +420,13 @@ function BotChangeCard({
                 changes.length > 0 && <dl className="kbh-facts">{changes}</dl>
               )}
             </div>
-            {error && <p className="mt-1.5 text-caption text-danger">{error}</p>}
           </div>
         </PermissionRequest>
+        {error && (
+          <p role="alert" className="ks-card-error">
+            {error}
+          </p>
+        )}
       </ProtectedSurface>
     </div>
   )
@@ -476,43 +481,78 @@ function grantChanges(before: readonly BotGrant[], after: readonly BotGrant[]): 
   return out
 }
 
-function BotChangeLine({ entry, className }: { entry: Entry; className?: string }) {
-  const { t } = useTranslation('bots')
+function BotChangeLine({
+  sessionId,
+  entry,
+  className,
+}: {
+  sessionId: string
+  entry: Entry
+  className?: string
+}) {
+  const { t } = useTranslation(['bots', 'session'])
+  const { name: sessionHostName } = useSessionHost(sessionId)
   const outcome = entry.outcome!
   const done = outcome.kind === 'done'
+  const failed = outcome.kind === 'failed'
   const botName = done ? (outcome.botName ?? entry.bot.name) : entry.bot.name
-  const text = done
-    ? t(`changeCard.done_${entry.action}`, { name: botName })
-    : outcome.kind === 'failed'
-      ? outcome.reason
-        ? t(`changeCard.failed_${outcome.reason}`, {
-            handle: outcome.handle ?? entry.bot.handle,
-            max: BOT_NAME_CHARS,
-          })
-        : t('changeCard.notDone_failed', { message: outcome.message })
-      : t(`changeCard.notDone_${outcome.kind}`, { name: botName })
+  const opens = done && entry.action !== 'delete' ? outcome.botId : null
+  const notes = [
+    sessionHostName,
+    entry.device ? t('session:settingsChange.answeredOn', { device: entry.device.name }) : null,
+  ].filter((note): note is string => !!note)
+
+  const body = failed ? (
+    outcome.reason ? (
+      t(`bots:changeCard.failed_${outcome.reason}`, {
+        handle: outcome.handle ?? entry.bot.handle,
+        max: BOT_NAME_CHARS,
+      })
+    ) : (
+      t('bots:changeCard.notDone_failed', { message: outcome.message })
+    )
+  ) : (
+    <Trans
+      ns="bots"
+      i18nKey={done ? `changeCard.done_${entry.action}` : `changeCard.notDone_${outcome.kind}`}
+      values={{ name: botName }}
+      components={{ b: <b /> }}
+    />
+  )
+
+  const content = (
+    <>
+      <HugeiconsIcon
+        icon={done ? CheckmarkCircle02Icon : CancelCircleIcon}
+        strokeWidth={1.9}
+        aria-hidden
+        className={cn('size-3.5 shrink-0', done && 'ks-settings-line__done')}
+      />
+      <span className="min-w-0 truncate">{body}</span>
+      {notes.map((note) => (
+        <span key={note} className="ks-settings-line__note">
+          · {note}
+        </span>
+      ))}
+    </>
+  )
 
   return (
-    <div
-      data-entry-id={entry.id}
-      className={cn(
-        'flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-subtle)/50 px-3 py-1.5 text-small text-secondary',
-        className,
-      )}
-    >
-      <span className={done ? 'inline-flex text-(--success)' : 'inline-flex text-tertiary'}>
-        <Icon icon={done ? CheckmarkCircle02Icon : CancelCircleIcon} size={14} />
-      </span>
-      <span className="min-w-0 flex-1 truncate">{text}</span>
-      {done && entry.action !== 'delete' && (
+    <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
+      {opens !== null ? (
         <button
           type="button"
-          onClick={() => openBot(outcome.botId)}
-          className="inline-flex shrink-0 items-center gap-0.5 text-caption font-medium text-(--primary-foreground) hover:underline"
+          className="ks-settings-line ks-settings-line--hit focus-ring"
+          onClick={() => openBot(opens)}
         >
-          {t('changeCard.openBot')}
-          <Icon icon={ArrowRight01Icon} size={12} />
+          {content}
+          <span className="ks-settings-line__trail">
+            {t('bots:changeCard.openBot')}
+            <Icon icon={ArrowRight01Icon} size={12} />
+          </span>
         </button>
+      ) : (
+        <div className={cn('ks-settings-line', failed && 'ks-settings-line--fail')}>{content}</div>
       )}
     </div>
   )

@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import type { BotRequest, BotRequestStatus } from '@shared/bots'
 import type { BotReceiptJob } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Badge } from '@renderer/components/ui/badge'
 import { botDeliveryOutcome } from '@renderer/features/bots/bot-tasks'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { botHost } from '@renderer/lib/host'
@@ -21,6 +22,32 @@ import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { TurnDots } from '../turn-dots'
 import { useLiveJob } from './use-live-job'
 import './bot-cards.css'
+
+function requestStatusBadgeVariant(
+  status: BotRequestStatus,
+): 'attention' | 'info' | 'warning' | 'success' | 'error' | 'neutral' {
+  switch (status) {
+    case 'waiting_user':
+      return 'attention'
+    case 'running':
+      return 'info'
+    case 'waiting_host':
+    case 'approval_timeout':
+      return 'warning'
+    case 'delivered':
+      return 'success'
+    case 'failed':
+      return 'error'
+    default:
+      return 'neutral'
+  }
+}
+
+/** Semantic status pill for a Bot work request. */
+export function RequestStatusBadge({ status }: { status: BotRequestStatus }) {
+  const { t } = useTranslation('bots')
+  return <Badge variant={requestStatusBadgeVariant(status)}>{t(`requestStatus.${status}`)}</Badge>
+}
 
 /** Where a job stands, as the end of its row says it. */
 export function JobState({
