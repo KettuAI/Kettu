@@ -60,6 +60,13 @@ export interface AgentProvidersPersistence {
   readAll(): Partial<Record<AgentId, AgentProvidersConfig>>
 }
 
+export interface AgentProvidersChangeMeta {
+  /** True when only `defaultSelection` changed (`bindings` and `officialDisabled` are unchanged). */
+  readonly defaultSelectionOnly?: boolean
+  /** True when an underlying provider library entry changed rather than agent bindings. */
+  readonly providerDefinitionChanged?: boolean
+}
+
 export interface AgentProviderManagerDeps {
   agents: AgentContextResolver
   persistence: AgentProvidersPersistence
@@ -72,7 +79,11 @@ export interface AgentProviderManagerDeps {
   /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
   harnessHomes?: string
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
-  onChange?: (agentId: AgentId, config: AgentProvidersConfig) => void
+  onChange?: (
+    agentId: AgentId,
+    config: AgentProvidersConfig,
+    meta?: AgentProvidersChangeMeta,
+  ) => void
   /** 当 OpenCode 智能体所需的 `OPENCODE_CONFIG_CONTENT` 镜像发生变化时通知宿主刷新进程环境。 */
   onOpenCodeEnvChanged?: (agentId: AgentId) => void | Promise<void>
   /** Notifies the host when a managed terminal config file (e.g. Codex config.toml) is written or cleared. */
@@ -97,7 +108,7 @@ export class AgentProviderManager {
   private port: ProviderLibraryPort
   private unsubProviders: (() => void) | null = null
   private readonly changeListeners = new Set<
-    (agentId: AgentId, config: AgentProvidersConfig) => void
+    (agentId: AgentId, config: AgentProvidersConfig, meta?: AgentProvidersChangeMeta) => void
   >()
   /** 按 OpenCode AgentId 缓存同步的 `OPENCODE_CONFIG_CONTENT` provider 列表，供同步 launchEnv 使用。 */
   private readonly openCodeCache = new Map<AgentId, OpenCodeCachedEntry[]>()
@@ -119,7 +130,13 @@ export class AgentProviderManager {
   }
 
   /** 订阅某智能体模型服务商绑定/默认选择的变更，返回取消订阅函数。 */
-  onChange(listener: (agentId: AgentId, config: AgentProvidersConfig) => void): () => void {
+  onChange(
+    listener: (
+      agentId: AgentId,
+      config: AgentProvidersConfig,
+      meta?: AgentProvidersChangeMeta,
+    ) => void,
+  ): () => void {
     this.changeListeners.add(listener)
     return () => {
       this.changeListeners.delete(listener)
@@ -144,6 +161,14 @@ export class AgentProviderManager {
             `Could not refresh added Codex provider configs: ${(error as Error).message}`,
           )
         })
+        for (const agentId of this.deps.agents.listAgentIds()) {
+          if (this.deps.agents.harnessOf(agentId) !== 'claude-code') continue
+          const config = this.getConfig(agentId)
+          if (config.bindings.length === 0) continue
+          for (const listener of this.changeListeners) {
+            listener(agentId, config, { providerDefinitionChanged: true })
+          }
+        }
       }) ?? null
   }
 
@@ -288,16 +313,20 @@ export class AgentProviderManager {
     )
   }
 
-  private async saveConfig(agentId: AgentId, next: AgentProvidersConfig): Promise<void> {
+  private async saveConfig(
+    agentId: AgentId,
+    next: AgentProvidersConfig,
+    meta?: AgentProvidersChangeMeta,
+  ): Promise<void> {
     await this.deps.persistence.write(agentId, next)
     if (this.deps.agents.harnessOf(agentId) === 'opencode') {
       await this.refreshOpenCodeCacheForAgent(agentId, true)
     } else if (this.isAddedCodexAgent(agentId)) {
       await this.syncAddedCodexConfigForAgent(agentId)
     }
-    this.deps.onChange?.(agentId, next)
+    this.deps.onChange?.(agentId, next, meta)
     for (const listener of this.changeListeners) {
-      listener(agentId, next)
+      listener(agentId, next, meta)
     }
   }
 
@@ -851,7 +880,7 @@ export class AgentProviderManager {
       ...(choice ? { defaultSelection: choice } : {}),
       ...(current.officialDisabled === true ? { officialDisabled: true } : {}),
     }
-    await this.saveConfig(agentId, next)
+    await this.saveConfig(agentId, next, { defaultSelectionOnly: true })
     return next
   }
 

@@ -1314,4 +1314,103 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       }),
     ).rejects.toThrow(/Official source is disabled/)
   })
+
+  it('marks setDefaultSelection changes as defaultSelectionOnly while binding/officialDisabled/library changes stay full (#6303)', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const provider = makeProvider({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      endpoints: { anthropic: 'https://api.deepseek.com/anthropic' },
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      'claude-code': {
+        bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+      },
+    }
+    const portListeners = new Set<() => void>()
+    const events: {
+      agentId: AgentId
+      defaultSelectionOnly?: boolean
+      providerDefinitionChanged?: boolean
+    }[] = []
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [provider],
+        getProvider: async (id) => (id === 'deepseek' ? provider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => provider,
+        onProvidersChanged: (listener) => {
+          portListeners.add(listener)
+          return () => portListeners.delete(listener)
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+    manager.onChange((agentId, _cfg, meta) => {
+      events.push({
+        agentId,
+        defaultSelectionOnly: meta?.defaultSelectionOnly,
+        providerDefinitionChanged: meta?.providerDefinitionChanged,
+      })
+    })
+
+    await manager.setDefaultSelection('claude-code', {
+      kind: 'provider',
+      providerId: 'deepseek',
+      model: 'deepseek-chat',
+    })
+    await manager.setOfficialDisabled('claude-code', true)
+    await manager.updateBinding('claude-code', {
+      providerId: 'deepseek',
+      fastModel: 'deepseek-chat',
+    })
+    for (const listener of portListeners) listener()
+
+    expect(events).toEqual([
+      {
+        agentId: 'claude-code',
+        defaultSelectionOnly: true,
+        providerDefinitionChanged: undefined,
+      },
+      {
+        agentId: 'claude-code',
+        defaultSelectionOnly: undefined,
+        providerDefinitionChanged: undefined,
+      },
+      {
+        agentId: 'claude-code',
+        defaultSelectionOnly: undefined,
+        providerDefinitionChanged: undefined,
+      },
+      {
+        agentId: 'claude-code',
+        defaultSelectionOnly: undefined,
+        providerDefinitionChanged: true,
+      },
+    ])
+    manager.dispose()
+  })
 })

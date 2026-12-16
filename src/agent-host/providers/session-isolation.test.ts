@@ -248,6 +248,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       ...(params?.agentProvidersConfig ?? {}),
     }
     const key = randomBytes(32)
+    const providerLibraryListeners = new Set<() => void>()
     const agentProviders = new AgentProviderManager({
       agents: {
         harnessOf: (id) => (id === agentId ? agentId : null),
@@ -271,6 +272,10 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         listPresets: async () => [],
         readProviderKey: async () => 'sk-ds-test-key',
         importProvider: async () => provider,
+        onProvidersChanged: (listener) => {
+          providerLibraryListeners.add(listener)
+          return () => providerLibraryListeners.delete(listener)
+        },
       },
       backups: new SealedConfigBackups({
         folder: path.join(dir, 'backups'),
@@ -406,6 +411,9 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       setConfigCalls,
       authRequired,
       signedIn,
+      emitProviderLibraryChanged: () => {
+        for (const listener of providerLibraryListeners) listener()
+      },
     }
   }
 
@@ -873,5 +881,129 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     await sessions.prepare({ agentId: 'claude-code', projectPath: repoDir }, 'win-1')
     expect(receivedOptions[0].providerLaunch).toBeUndefined()
     expect(receivedOptions[0].officialProviderIsolation).toBe(true)
+  })
+
+  it('keeps active prepared claude-code session on setDefaultSelection in passthrough mode while dropping on binding/isolation/provider changes (#6303)', async () => {
+    const {
+      sessions,
+      agentProviders,
+      repoDir,
+      closedSessions,
+      setConfigCalls,
+      emitProviderLibraryChanged,
+    } = await createHarness({
+      claudeSettings: {
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'external-proxy-token',
+        },
+      },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+        },
+      },
+    })
+
+    // 1) Active prepared session in default passthrough mode (shouldIsolateOfficialClaude === false)
+    // must survive agentProviders.setDefaultSelection so follow-up setConfigOption and setProvider succeed.
+    const prepared = await sessions.prepare(
+      { agentId: 'claude-code', projectPath: repoDir },
+      'win-1',
+    )
+    await agentProviders.setDefaultSelection('claude-code', {
+      kind: 'official',
+      model: 'claude-opus-4-1',
+    })
+    await agentProviders.setDefaultSelection('claude-code', {
+      kind: 'provider',
+      providerId: 'deepseek',
+      model: 'deepseek-chat',
+    })
+    expect(closedSessions).toEqual([])
+    expect(sessions.has(prepared.id)).toBe(true)
+
+    await sessions.setConfigOption(prepared.id, 'model', 'claude-opus-4-1')
+    expect(
+      sessions.summary(prepared.id).prepared?.config.find((o) => o.id === 'model')?.value,
+    ).toBe('claude-opus-4-1')
+    expect(setConfigCalls).toContainEqual({ optionId: 'model', value: 'claude-opus-4-1' })
+
+    const switched = await sessions.setProvider(prepared.id, null)
+    expect(switched.provider).toBeNull()
+    expect(sessions.has(prepared.id)).toBe(true)
+
+    // 2) Toggling officialDisabled or changing bindings still drops the prepared session.
+    await agentProviders.setOfficialDisabled('claude-code', true)
+    await vi.waitFor(() => {
+      expect(sessions.has(prepared.id)).toBe(false)
+    })
+
+    // 3) Re-enable official, prepare a custom-provider session, and verify library definition edits drop it.
+    await agentProviders.setOfficialDisabled('claude-code', false)
+    const providerPrepared = await sessions.prepare(
+      {
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+      },
+      'win-2',
+    )
+    expect(sessions.has(providerPrepared.id)).toBe(true)
+    emitProviderLibraryChanged()
+    await vi.waitFor(() => {
+      expect(sessions.has(providerPrepared.id)).toBe(false)
+    })
+
+    // 4) Disconnecting the binding also drops an active prepared session.
+    const nextPrepared = await sessions.prepare(
+      { agentId: 'claude-code', projectPath: repoDir },
+      'win-3',
+    )
+    expect(sessions.has(nextPrepared.id)).toBe(true)
+    await agentProviders.disconnectProvider('claude-code', 'deepseek')
+    await vi.waitFor(() => {
+      expect(sessions.has(nextPrepared.id)).toBe(false)
+    })
+  })
+
+  it('drops an invalidated explicitOfficial prepared session even on defaultSelectionOnly reconciliation (#6303)', async () => {
+    const { sessions, agentProviders, repoDir } = await createHarness({
+      claudeSettings: {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+          ANTHROPIC_AUTH_TOKEN: 'sk-deepseek-terminal',
+        },
+      },
+      account: { kind: 'account', label: 'Claude Max', email: 'user@example.com' },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [
+            {
+              providerId: 'deepseek',
+              mainModel: 'deepseek-chat',
+              terminal: { enabled: true },
+            },
+          ],
+          defaultSelection: { kind: 'official' },
+        },
+      },
+    })
+
+    // Prepare with explicitOfficial: true (isolation enabled via terminal.enabled).
+    const prepared = await sessions.prepare(
+      { agentId: 'claude-code', projectPath: repoDir },
+      'win-1',
+    )
+    expect(sessions.has(prepared.id)).toBe(true)
+
+    // Turning off terminal write invalidates official isolation and drops the prepared session.
+    await agentProviders.updateBinding('claude-code', {
+      providerId: 'deepseek',
+      terminal: { enabled: false },
+    })
+    await vi.waitFor(() => {
+      expect(sessions.has(prepared.id)).toBe(false)
+    })
   })
 })

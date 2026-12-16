@@ -228,6 +228,7 @@ import {
   fingerprintClaudeUserConfig,
   type ClaudeConfigSnapshot,
 } from './claude/config-fingerprint'
+import { claudeAuthMethods } from './claude/connection'
 import { allowsBypassPermissions } from './claude/config'
 import { claudeUpdateChannel, type ClaudeUpdateChannel } from './agents/claude-code'
 import {
@@ -11310,6 +11311,36 @@ export class AgentManager {
       authMethods.splice(0, authMethods.length, ...(terminal ? [terminal] : []), ...kept)
     }
     const terminalShell = this.terminalShellKind()
+    if (
+      slot.def.id === 'claude-code' &&
+      this.has(agentId) &&
+      !signsInWithKeyOnly(agentId) &&
+      authMethods.length === 0 &&
+      h.detection?.state === 'available'
+    ) {
+      // Expose terminal login before Claude's SDK connection initializes (including right after
+      // native binary installation when the SDK package has not been downloaded yet).
+      const env = this.deps.env.agentEnv(agentId)
+      const cliVar = slot.def.cli?.variable
+      const cliCommand =
+        (this.running(slot) ? slot.launchSpec?.cli : null)?.trim() ||
+        h.detection.spec?.cli?.trim() ||
+        h.detection.cli?.path?.trim() ||
+        (cliVar ? getEnv(env, cliVar, platform)?.trim() : undefined) ||
+        slot.def.cli?.command ||
+        'claude'
+      for (const method of claudeAuthMethods(env, cliCommand, platform)) {
+        authMethods.push({
+          id: method.id,
+          name: method.name,
+          ...(method.description ? { description: method.description } : {}),
+          type: method.type,
+          ...(method.type === 'terminal'
+            ? { command: this.signInCommand(slot, display, method, folderEnv, folderArgs) }
+            : {}),
+        })
+      }
+    }
     if (slot.def.id === 'gemini' && this.has(agentId) && authMethods.length === 0) {
       const launched = slot.def.launch.kind === 'package' ? (slot.def.launch.args ?? []) : []
       authMethods.push(

@@ -14,6 +14,7 @@ import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-ho
 import { canonicalClaudeModel } from '@shared/agents'
 import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
+import type { Platform } from '@shared/platform'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
 import {
   AgentRequestError,
@@ -22,6 +23,7 @@ import {
   SideQuestionUnsupported,
   type AgentConnection,
   type AgentInit,
+  type AuthMethodInfo,
   type CollectedTurn,
   type FolderHooks,
   type ForkPoint,
@@ -44,7 +46,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
-import type { Env } from '../find-command'
+import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
@@ -604,6 +606,54 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
   return content
 }
 
+/** Builds Claude Code's terminal sign-in methods for local or remote/SSH environments. */
+export function claudeAuthMethods(
+  env: Env,
+  command?: string | null,
+  platform: Platform = process.platform === 'win32'
+    ? 'win32'
+    : process.platform === 'linux'
+      ? 'linux'
+      : 'darwin',
+): AuthMethodInfo[] {
+  const remote = Boolean(
+    getEnv(env, 'NO_BROWSER', platform) ||
+    getEnv(env, 'SSH_CONNECTION', platform) ||
+    getEnv(env, 'SSH_CLIENT', platform) ||
+    getEnv(env, 'SSH_TTY', platform),
+  )
+  const cli = command?.trim() || 'claude'
+  const terminal = (
+    id: string,
+    name: string,
+    description: string,
+    args: string[],
+  ): AuthMethodInfo => ({
+    id,
+    name,
+    description,
+    type: 'terminal',
+    command: cli,
+    args,
+    env: {},
+  })
+  return remote
+    ? [terminal('claude-login', t('claude.auth.login'), t('claude.auth.loginDescription'), [])]
+    : [
+        terminal(
+          'claude-ai-login',
+          t('claude.auth.subscription'),
+          t('claude.auth.subscriptionDescription'),
+          ['auth', 'login', '--claudeai'],
+        ),
+        terminal('console-login', t('claude.auth.console'), t('claude.auth.consoleDescription'), [
+          'auth',
+          'login',
+          '--console',
+        ]),
+      ]
+}
+
 /** The SDK's own copy of Claude Code, from its optional platform package. */
 export function bundledCli(entry: string, platform = process.platform): string | null {
   const scope = '@anthropic-ai/claude-agent-sdk'
@@ -775,7 +825,13 @@ export class ClaudeConnection implements AgentConnection {
         ])
       : loading)
     this.sdk = sdk
-    this.cli = this.context.spec.cli ?? this.env[CLI_VARIABLE] ?? bundledCli(entry)
+    const platform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    this.cli =
+      this.context.spec.cli?.trim() ||
+      getEnv(this.env, CLI_VARIABLE, platform)?.trim() ||
+      bundledCli(entry, platform)
     await this.terminalCommands.load()
     let version: string | null = null
     try {
@@ -787,17 +843,6 @@ export class ClaudeConnection implements AgentConnection {
       // The version is only shown.
     }
     const env = this.env
-    const remote = !!(env.NO_BROWSER || env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY)
-    const command = this.cli ?? undefined
-    const terminal = (id: string, name: string, description: string, args: string[]) => ({
-      id,
-      name,
-      description,
-      type: 'terminal' as const,
-      ...(command ? { command } : {}),
-      args,
-      env: {},
-    })
     return {
       name: 'Claude Agent SDK',
       version,
@@ -820,22 +865,7 @@ export class ClaudeConnection implements AgentConnection {
         prompt: { image: true, audio: false, embeddedContext: true },
       },
       // A browser on another machine cannot finish the sign-in, so there Claude Code's own runs.
-      authMethods: remote
-        ? [terminal('claude-login', t('claude.auth.login'), t('claude.auth.loginDescription'), [])]
-        : [
-            terminal(
-              'claude-ai-login',
-              t('claude.auth.subscription'),
-              t('claude.auth.subscriptionDescription'),
-              ['auth', 'login', '--claudeai'],
-            ),
-            terminal(
-              'console-login',
-              t('claude.auth.console'),
-              t('claude.auth.consoleDescription'),
-              ['auth', 'login', '--console'],
-            ),
-          ],
+      authMethods: claudeAuthMethods(env, this.cli, platform),
       raw: { sdk: version, cli: this.cli },
     }
   }

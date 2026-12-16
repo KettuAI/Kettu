@@ -401,7 +401,11 @@ import { ProtocolConversionError, type ProtocolBridgeSupervisor } from './bridge
 import { parseCodexResumeProviderError } from './codex/connection'
 import type { SessionBridgeLease, SessionProviderLaunchSpec } from './providers/adapters'
 import { managedProviderKey } from './providers/backup'
-import type { AgentProviderManager, PreparedSessionProviderLaunch } from './providers/manager'
+import type {
+  AgentProviderManager,
+  AgentProvidersChangeMeta,
+  PreparedSessionProviderLaunch,
+} from './providers/manager'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import {
   attachSessionToPlanItems,
@@ -466,12 +470,16 @@ import { workflowToolStructured } from './workflow/tools'
 import {
   hasModelOption,
   isValueOf,
+  readCachedCommandsEntry,
   resolveModelChoiceValue,
   resolveStartOption,
   startModeIn,
   startOrder,
+  stripKettuToolSkills,
+  updateCachedCommandsEntry,
   withFreshModels,
   type AgentOptionsStore,
+  type CachedAgentCommands,
   type ReplacedValue,
 } from './agent-options'
 import {
@@ -2025,6 +2033,8 @@ interface Live {
   applyingPendingSwitch: Promise<void> | null
   /** Whether Claude Code project hooks were explicitly skipped during this live session's attach. */
   skippedClaudeHooks: boolean
+  /** True once the attached connection has emitted a live `commands` update for this session. */
+  commandsObserved: boolean
   /** Finished provider turn id awaiting a deferred native sample once this session returns to view. */
   unreadSuggestTurnId: string | null
 }
@@ -3223,6 +3233,8 @@ export class SessionManager {
   private readonly reviving = new Map<string, Promise<Live>>()
   /** Sessions whose thread was read whole since the host started, so it holds no #156 links. */
   private readonly linkless = new Set<string>()
+  /** In-memory slash command cache used when `deps.options` is omitted (e.g. unit tests). */
+  private readonly fallbackCommands = new Map<AgentId, CachedAgentCommands>()
   /** 正在按需从磁盘恢复到活跃内存的单个历史子代理，按会话 ID 去重。 */
   private readonly preparingSubagents = new Map<string, Promise<void>>()
   /** 子代理异步从 SQLite 恢复期间到达的父会话 subagent 变更，水合完成后按到达顺序重放。 */
@@ -3408,8 +3420,8 @@ export class SessionManager {
     watchFile(deps.returned)
     if (deps.agentProviders?.onChange) {
       this.fileWatchers.push(
-        deps.agentProviders.onChange((agentId, config) => {
-          this.reconcileAgentProvidersChanged(agentId, config)
+        deps.agentProviders.onChange((agentId, config, meta) => {
+          this.reconcileAgentProvidersChanged(agentId, config, meta)
         }),
       )
     }
@@ -12635,7 +12647,8 @@ export class SessionManager {
       this.handleUpdateAutoResumeStatusChange(live)
     }
     // New session shows a prepared session through its summary, not its patches.
-    if (live.prepared && ('config' in next || 'status' in next)) this.touch(live.id)
+    if (live.prepared && ('config' in next || 'status' in next || 'commands' in next))
+      this.touch(live.id)
     else if (effortChanged && live.saved && !live.replaying) {
       this.persist(live)
       this.touch(live.id)
@@ -13599,6 +13612,14 @@ export class SessionManager {
       older: page?.older ?? null,
       plan: page?.plan ?? null,
     }
+    if (page && page.session.commands.length > 0 && record.origin !== 'subagent') {
+      const folderKey = record.scratch ? undefined : pathKey(record.projectPath, this.deps.platform)
+      if (!folderKey || !this.deps.projectHooks?.hasSkipped(folderKey)) {
+        this.recordCachedCommands(record.agentId, page.session.commands, folderKey, {
+          onlyIfMissing: true,
+        })
+      }
+    }
     return page?.digested ? markPageDigested(snapshot) : snapshot
   }
 
@@ -14415,6 +14436,7 @@ export class SessionManager {
       pendingProviderSwitch: null,
       applyingPendingSwitch: null,
       skippedClaudeHooks: false,
+      commandsObserved: false,
       unreadSuggestTurnId: null,
     }
     this.live.set(record.id, live)
@@ -14440,19 +14462,31 @@ export class SessionManager {
     ) {
       this.update(live, { background: [] })
     }
-    // Seed Kettu's read_skill skills even when an agent has not emitted a commands update yet.
-    if (this.deps.toolSkills && live.record.origin !== 'subagent') {
+    // Seed cached agent commands for prepared sessions whose harness emits `available_commands_update`
+    // lazily (after turn 1), and always merge Kettu's `read_skill` tool skills without duplicates.
+    if (live.record.origin !== 'subagent') {
       const current = live.thread.session.commands
-      const base = current.filter(
-        (command) => !(command.kind === 'skill' && command.source?.kind === 'kettu'),
-      )
-      const next = this.withToolSkills(live, base)
+      let base = stripKettuToolSkills(current)
+      if (
+        live.prepared &&
+        !live.commandsObserved &&
+        base.length === 0 &&
+        !live.thread.session.projectConfigSkipped?.settings
+      ) {
+        const folderKey = live.record.scratch
+          ? undefined
+          : pathKey(live.record.projectPath, this.deps.platform)
+        const cached = this.cachedCommandsOf(live.record.agentId, folderKey)
+        if (cached && cached.length > 0) base = cached
+      }
+      const next = this.deps.toolSkills ? this.withToolSkills(live, base) : base
       if (
         next.length !== current.length ||
         next.some(
           (command, index) =>
             command.name !== current[index]!.name ||
             command.description !== current[index]!.description ||
+            command.inputHint !== current[index]!.inputHint ||
             command.kind !== current[index]!.kind ||
             command.source?.kind !== current[index]!.source?.kind,
         )
@@ -14801,10 +14835,25 @@ export class SessionManager {
    * 当智能体的模型服务商绑定变动（如断开最后一个服务商或关闭终端直写）时，
    * 清理已失效的 `explicitOfficial` 标记并回收空闲中的隔离进程，避免既有会话永久卡在 401。
    */
-  reconcileAgentProvidersChanged(agentId: AgentId, config: AgentProvidersConfig): void {
+  reconcileAgentProvidersChanged(
+    agentId: AgentId,
+    config: AgentProvidersConfig,
+    meta?: AgentProvidersChangeMeta,
+  ): void {
     if (harnessOf(agentId) !== 'claude-code') return
+    if (meta?.providerDefinitionChanged === true) {
+      // A bound provider definition changed: drop only prepared sessions using a custom provider.
+      void this.dropPreparedFor(agentId, (live) => live.record.provider !== undefined)
+      return
+    }
+    const defaultSelectionOnly = meta?.defaultSelectionOnly === true
     const shouldClear = config.bindings.length === 0 || !this.shouldIsolateOfficialClaude(agentId)
-    if (!shouldClear) return
+    if (!shouldClear) {
+      if (!defaultSelectionOnly) {
+        void this.dropPreparedFor(agentId)
+      }
+      return
+    }
     const changedIds: string[] = []
     const resetLive: Live[] = []
     for (const record of this.records.values()) {
@@ -14854,7 +14903,16 @@ export class SessionManager {
         this.update(live, { status: 'closed', error: null })
       }
     }
-    void this.dropPreparedFor(agentId)
+    if (!defaultSelectionOnly) {
+      void this.dropPreparedFor(agentId)
+    } else {
+      // Changing only the remembered default selection leaves bindings and isolation unchanged;
+      // only drop prepared sessions whose explicitOfficial isolation is actually invalidated.
+      void this.dropPreparedFor(
+        agentId,
+        (live) => live.record.explicitOfficial === true && !live.record.provider,
+      )
+    }
   }
 
   /**
@@ -16058,6 +16116,24 @@ export class SessionManager {
 
   // Mapper output.
 
+  private cachedCommandsOf(agentId: AgentId, folderKey?: string): SlashCommand[] | null {
+    if (this.deps.options) return this.deps.options.commandsOf(agentId, folderKey)
+    return readCachedCommandsEntry(this.fallbackCommands, agentId, folderKey)
+  }
+
+  private recordCachedCommands(
+    agentId: AgentId,
+    commands: readonly SlashCommand[],
+    folderKey?: string,
+    options?: { onlyIfMissing?: boolean },
+  ): void {
+    if (this.deps.options) {
+      this.deps.options.commandsSeen(agentId, commands, folderKey, options)
+    } else {
+      updateCachedCommandsEntry(this.fallbackCommands, agentId, commands, folderKey, options)
+    }
+  }
+
   /** Appends Kettu's `read_skill` skills for sessions whose agent does not load skill folders. */
   private withToolSkills(live: Live, commands: readonly SlashCommand[]): SlashCommand[] {
     const skills = this.deps.toolSkills?.(live.record)
@@ -16089,6 +16165,14 @@ export class SessionManager {
       (live.record.origin === 'bot_main' &&
         !this.canAutoTitleBotMain(live.record, { titleSource: 'unset-or-agent' }))
     const hasPendingModel = live.pendingModelSwitch !== null
+    let observedRawCommands: readonly SlashCommand[] | null = null
+    if (!live.replaying) {
+      for (const patch of output.patches) {
+        if (patch.op === 'session.update' && Array.isArray(patch.changes.commands)) {
+          observedRawCommands = patch.changes.commands
+        }
+      }
+    }
     const patches =
       this.deps.toolSkills || keepTitle || hasPendingModel || isCodex
         ? output.patches.flatMap((patch): Patch[] => {
@@ -16161,6 +16245,19 @@ export class SessionManager {
       this.noteTurnStreamActivity(live.turn)
     }
     if (hadUsagePatch) live.usageVersion++
+    if (observedRawCommands !== null) {
+      live.commandsObserved = true
+      if (
+        live.record.origin !== 'subagent' &&
+        !live.thread.session.projectConfigSkipped?.settings &&
+        observedRawCommands.length > 0
+      ) {
+        const folderKey = live.record.scratch
+          ? undefined
+          : pathKey(live.record.projectPath, this.deps.platform)
+        this.recordCachedCommands(live.record.agentId, observedRawCommands, folderKey)
+      }
+    }
     if (hadConfigPatch && live.saved) this.persist(live)
     if (hadConfigPatch && live.record.origin !== 'subagent') {
       const model = live.thread.session.config.find((option) => option.category === 'model')
@@ -18505,11 +18602,19 @@ export class SessionManager {
     if (waits.length > 0) await Promise.all(waits)
   }
 
-  /** Drops every un-adopted prepared draft session for `agentId`. */
-  private async dropPreparedFor(agentId: AgentId): Promise<void> {
+  /** Drops un-adopted prepared draft sessions for `agentId` matching an optional predicate. */
+  private async dropPreparedFor(
+    agentId: AgentId,
+    predicate?: (live: Live) => boolean,
+  ): Promise<void> {
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
-      if (live.record.agentId === agentId && live.prepared && !live.prepared.adopting) {
+      if (
+        live.record.agentId === agentId &&
+        live.prepared &&
+        !live.prepared.adopting &&
+        (!predicate || predicate(live))
+      ) {
         waits.push(this.dropPrepared(live).catch(() => {}))
       }
     }
