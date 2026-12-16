@@ -38,6 +38,7 @@ class MockExtensionClient {
   readonly focusedTabs: number[] = []
   readonly closedTabs: number[] = []
   readonly detachedTabs: number[] = []
+  readonly protocolLog: { method: string; tabId: number; kind?: string }[] = []
   readonly receivedStates: unknown[] = []
   failNextAttachError: string | null = null
   readonly failNavigateUrls = new Map<string, string>()
@@ -161,15 +162,19 @@ class MockExtensionClient {
     if (method === 'cdp.detach') {
       const tabId = Number(params.tabId)
       this.detachedTabs.push(tabId)
+      this.protocolLog.push({ method: 'cdp.detach', tabId })
       this.attached.delete(tabId)
       this.send({ type: 'reply', id, ok: true, result: { detached: true } })
       return
     }
     if (method === 'overlay.update') {
+      const tabId = Number(params.tabId)
+      const kind = String(params.kind ?? 'idle')
       this.overlayUpdates.push({
-        tabId: Number(params.tabId),
-        kind: String(params.kind ?? 'idle'),
+        tabId,
+        kind,
       })
+      this.protocolLog.push({ method: 'overlay.update', tabId, kind })
       this.send({ type: 'reply', id, ok: true, result: { ok: true } })
       return
     }
@@ -1330,6 +1335,82 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       /not connected/i,
     )
     expect(external.sessionState('s1').instanceId).toBe('dia-work')
+  })
+
+  it('sends idle before cdp.detach on profile switch and endSessions, and ignores stale profile callbacks (#6325)', async () => {
+    const { external, tools, server } = await setup({ transport: 'tcp' })
+
+    const extA = new MockExtensionClient()
+    const extB = new MockExtensionClient()
+    await extA.connectTcp(server.port!, server.authToken!)
+    await extB.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => extA.close())
+    cleanups.push(() => extB.close())
+
+    extA.hello('prof-a', 'Work')
+    extB.hello('prof-b', 'Personal')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(2)
+    })
+
+    // s1 locks a tab in prof-a via BrowserTools (agent state).
+    const navA = await tools.call(1, 's1', 'browser_navigate', { url: 'http://localhost:5173/a' })
+    expect('result' in navA).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+    const tabAId = external.agentTab('s1')!
+    const tabANumeric = Number(tabAId.split(':').at(-1))
+    expect(extA.attached.has(tabANumeric)).toBe(true)
+
+    // Switching s1 to prof-b sends overlay.update(idle) BEFORE cdp.detach on prof-a's tab.
+    const logBeforeSwitch = extA.protocolLog.length
+    external.setSessionExtensionInstance('s1', 'prof-b')
+    await vi.waitFor(() => {
+      expect(extA.attached.has(tabANumeric)).toBe(false)
+    })
+    const switchLog = extA.protocolLog.slice(logBeforeSwitch)
+    const idleIdx = switchLog.findIndex(
+      (e) => e.method === 'overlay.update' && e.tabId === tabANumeric && e.kind === 'idle',
+    )
+    const detachIdx = switchLog.findIndex(
+      (e) => e.method === 'cdp.detach' && e.tabId === tabANumeric,
+    )
+    expect(idleIdx).toBeGreaterThanOrEqual(0)
+    expect(detachIdx).toBeGreaterThan(idleIdx)
+
+    // Stale Page.frameNavigated and userAction(takeOver) from prof-a must not resurrect overlay or steal s1 control.
+    const updatesBeforeStale = extA.overlayUpdates.length
+    extA.send({
+      type: 'cdpEvent',
+      tabId: tabANumeric,
+      method: 'Page.frameNavigated',
+      params: { frame: { id: 'main', url: 'http://localhost:5173/a-reloaded' } },
+    })
+    extA.send({ type: 'userAction', action: 'takeOver', tabId: tabANumeric })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(extA.overlayUpdates.slice(updatesBeforeStale)).toEqual([])
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // s1 locks a tab in prof-b that idle s2 also shares; ending s1 sends idle to revoke s1's lock
+    // without detaching or closing the tab still referenced by s2.
+    const navB = await tools.call(2, 's1', 'browser_navigate', { url: 'http://localhost:5173/b' })
+    expect('result' in navB).toBe(true)
+    const tabBId = external.agentTab('s1')!
+    const tabBNumeric = Number(tabBId.split(':').at(-1))
+    await external.shareTab('s2', tabBId)
+
+    const bLogBeforeEnd = extB.protocolLog.length
+    external.endSessions(['s1'])
+    await vi.waitFor(() => {
+      expect(
+        extB.protocolLog
+          .slice(bLogBeforeEnd)
+          .some(
+            (e) => e.method === 'overlay.update' && e.tabId === tabBNumeric && e.kind === 'idle',
+          ),
+      ).toBe(true)
+    })
+    expect(extB.attached.has(tabBNumeric)).toBe(true)
+    expect(extB.closedTabs).not.toContain(tabBNumeric)
   })
 })
 
