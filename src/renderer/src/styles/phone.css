@@ -46,7 +46,7 @@
 /* Settings: one screen at a time over the whole screen, the list of sections first; a section
    opens over it with a way back (features/settings/settings-page.tsx). */
 @media (max-width: 719px) {
-  :root .kettu-settings.ui-as {
+  :root .kettu-settings.ui-as[data-settings-dialog] {
     top: 0;
     left: 0;
     flex-direction: column;
@@ -58,12 +58,14 @@
     border-radius: 0;
     box-shadow: none;
   }
-  :root .kettu-settings.ui-as[data-starting-style],
-  :root .kettu-settings.ui-as[data-ending-style] {
+  :root .kettu-settings.ui-as[data-settings-dialog][data-starting-style],
+  :root .kettu-settings.ui-as[data-settings-dialog][data-ending-style] {
     transform: translateY(24px);
   }
-  :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-starting-style],
-  :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-ending-style] {
+  :root[data-reduce-motion='always']
+    .kettu-settings.ui-as[data-settings-dialog][data-starting-style],
+  :root[data-reduce-motion='always']
+    .kettu-settings.ui-as[data-settings-dialog][data-ending-style] {
     transform: none;
   }
   :root .kettu-settings .kettu-settings__nav {
@@ -136,7 +138,7 @@
   :root .kettu-settings .kettu-settings__body {
     padding: 8px 16px 40px;
   }
-  :root .kettu-settings .kettu-settings__body .k-back {
+  :root .kettu-settings[data-settings-dialog] .kettu-settings__body .k-back {
     display: none;
   }
   :root .kettu-settings .k-about {
@@ -144,8 +146,8 @@
   }
 }
 @media (max-width: 719px) and (prefers-reduced-motion: reduce) {
-  :root .kettu-settings.ui-as[data-starting-style],
-  :root .kettu-settings.ui-as[data-ending-style] {
+  :root .kettu-settings.ui-as[data-settings-dialog][data-starting-style],
+  :root .kettu-settings.ui-as[data-settings-dialog][data-ending-style] {
     transform: none;
   }
 }

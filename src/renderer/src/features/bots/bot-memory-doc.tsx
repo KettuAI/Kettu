@@ -49,6 +49,7 @@ import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
+import { CONFIRM } from '@renderer/features/settings/controls'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import {
   backendDisplayName,
@@ -361,8 +362,8 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     >
       <div className="kbmd-page">
         <div className="kbmd-topbar">
-          <button type="button" className="kbs-back kbmd-back" onClick={goBack}>
-            <Glyph icon={ArrowLeft01Icon} size={15} />
+          <button type="button" className="kbmd-back" onClick={goBack}>
+            <Glyph icon={ArrowLeft01Icon} size={14} />
             <span>
               {target.from === 'settings' ? t('memory.backToBrain') : t('manage.backToChat')}
             </span>
@@ -646,7 +647,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
 
       {canDelete && (
         <AlertDialog open={removing} onOpenChange={setRemoving}>
-          <AlertDialogContent className="data-[size=default]:sm:max-w-105">
+          <AlertDialogContent className={CONFIRM}>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {entry ? t('memory.deleteConfirmTitle', { title: entry.title }) : ''}

@@ -37,7 +37,9 @@ export function BotManageRow({ text }: { text: ReactNode }) {
   if (hostId !== null) {
     return (
       <div className="k-bots-manage">
-        <BlockLine text={text} />
+        <BlockLine text={text}>
+          <span className="k-muted">{t('thisComputer')}</span>
+        </BlockLine>
       </div>
     )
   }
@@ -58,6 +60,7 @@ export function BotManageRow({ text }: { text: ReactNode }) {
           {t('channels.managePlugins')}
         </SetButton>
         <SetButton
+          variant="primary"
           icon={<Icon icon={Add01Icon} size={14} />}
           onClick={() => {
             closeSettings()
@@ -72,10 +75,10 @@ export function BotManageRow({ text }: { text: ReactNode }) {
           {quickBots.map((bot) => (
             <SetButton
               key={bot.id}
-              size="sm"
+              size="md"
               variant="secondary"
               className="k-bots-manage__bot"
-              icon={<BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />}
+              icon={<BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={16} />}
               onClick={() => {
                 closeSettings()
                 openBot(bot.id)

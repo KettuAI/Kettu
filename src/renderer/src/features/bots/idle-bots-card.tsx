@@ -100,7 +100,6 @@ export function IdleBotsCard({ bots }: { bots: readonly BotView[] }) {
       <div
         role="group"
         aria-label={title}
-        data-update-card=""
         data-idle-bots-card=""
         onKeyDown={onKeyDown}
         className={cn(
@@ -247,7 +246,7 @@ export function IdleBotsReviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-[460px]">
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t('idle.dialogTitle', { count: bots.length })}</DialogTitle>
           <DialogDescription>{t('idle.dialogDesc')}</DialogDescription>
@@ -282,6 +281,7 @@ export function IdleBotsReviewDialog({
           <Button
             type="button"
             variant="outline"
+            size="dialog"
             disabled={busy}
             onClick={() => void handleKeepAll()}
           >
@@ -290,6 +290,7 @@ export function IdleBotsReviewDialog({
           <Button
             type="button"
             variant="destructive"
+            size="dialog"
             disabled={busy || selectedIds.length === 0}
             onClick={() => void handleDelete()}
           >

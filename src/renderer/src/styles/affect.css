@@ -1691,12 +1691,16 @@ li[data-row-exit='dust'] > * {
   border-radius: calc(var(--radius) * 4 / 3);
   transition: background-color var(--duration-fast) ease;
 }
-/* Hover and selected are a session row's, value for value; padding-right stays so text never shifts. */
+/* Hover and selected match session rows: hover uses --hover, active page uses --select. */
 .ui-as-chat-folder-row.kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
-  > .ui-as-chat-folder.kettu-bot-row__item,
-.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item[aria-current='page'] {
+  > .ui-as-chat-folder.kettu-bot-row__item {
   padding-right: 6px;
   background: var(--hover);
+  color: var(--ink);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item[aria-current='page'] {
+  padding-right: 6px;
+  background: var(--select);
   color: var(--ink);
 }
 /* The hover tools sit over the time and status at the top right without moving the text. */
@@ -1826,6 +1830,9 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-row__tag[data-tone='attention'] {
   color: var(--attention);
 }
+.kettu-bot-row__tag[data-tone='warning'] {
+  color: var(--warning);
+}
 .kettu-bot-row__tag[data-tone='danger'] {
   color: var(--danger);
 }
@@ -1890,20 +1897,24 @@ li[data-row-exit='dust'] > * {
   gap: calc(6px * var(--spacing-scale));
   width: 100%;
   min-width: 0;
-  height: 28px;
+  height: var(--sidebar-row-height);
   padding: 0 7px;
   border-radius: calc(var(--radius) * 4 / 3);
-  font-size: calc(12.5px * var(--type-scale-small));
-  color: var(--muted);
+  font-size: var(--ui-size);
+  color: var(--shell-row);
   text-align: left;
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
 .kettu-bot-subchat:hover,
-.kettu-bot-subchat[aria-current='page'],
 .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-bot-subchat {
   background: var(--hover);
+  color: var(--ink);
+}
+.kettu-bot-subchat[aria-current='page'],
+.kettu-bot-subchat-row > .kettu-bot-subchat[aria-current='page'] {
+  background: var(--select);
   color: var(--ink);
 }
 .kettu-bot-subchat__tools {
@@ -1976,7 +1987,7 @@ li[data-row-exit='dust'] > * {
   border-radius: 99px;
 }
 .kettu-bot-subchat__dot--unread {
-  background: var(--accent);
+  background: var(--status-dot-unread);
 }
 .kettu-bot-subchat__dot--attention {
   width: 7px;
@@ -6289,7 +6300,7 @@ li[data-row-exit='dust'] > * {
   opacity: 0;
 }
 
-.kettu-settings.ui-as {
+.kettu-settings.ui-as[data-settings-dialog] {
   position: fixed;
   top: 56px;
   left: 50%;
@@ -6309,8 +6320,8 @@ li[data-row-exit='dust'] > * {
     opacity var(--duration-lg) var(--ease),
     transform var(--duration-lg) var(--ease);
 }
-.kettu-settings.ui-as[data-starting-style],
-.kettu-settings.ui-as[data-ending-style] {
+.kettu-settings.ui-as[data-settings-dialog][data-starting-style],
+.kettu-settings.ui-as[data-settings-dialog][data-ending-style] {
   opacity: 0;
   transform: translateY(-6px) scale(0.98);
 }
@@ -6516,12 +6527,13 @@ li[data-row-exit='dust'] > * {
 /* Narrow desktop windows (640-759 px): tighten outer margins and nav width so Settings stays
    unclipped beside its section list without disturbing the web phone sheet. */
 @media (max-width: 759px) {
-  :root[data-client='desktop'] .kettu-settings.ui-as {
+  :root[data-client='desktop'] .kettu-settings.ui-as[data-settings-dialog] {
     top: 24px;
     width: min(1060px, calc(100% - 24px));
     height: calc(100% - 48px);
   }
-  :root[data-client='desktop']:not([data-platform='darwin']) .kettu-settings.ui-as {
+  :root[data-client='desktop']:not([data-platform='darwin'])
+    .kettu-settings.ui-as[data-settings-dialog] {
     top: calc(var(--title-bar) + 12px);
     height: calc(100% - var(--title-bar) - 24px);
   }

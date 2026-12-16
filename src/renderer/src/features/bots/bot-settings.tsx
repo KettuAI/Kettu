@@ -12,6 +12,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
+  ArrowDown01Icon,
   ArrowLeft01Icon,
   BubbleChatIcon,
   Cancel01Icon,
@@ -82,9 +83,16 @@ import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useEntry } from '@renderer/features/session/use-thread'
-import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
+import {
+  CONFIRM,
+  DangerButton,
+  Pill,
+  SetButton,
+  SettingSelect,
+  SettingSwitch,
+} from '@renderer/features/settings/controls'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
+import { EmptyRow, GroupLabel, GroupNote, Notice, RowGroup } from '@renderer/features/settings/rows'
 import { ensureBotHostRoute } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
@@ -119,7 +127,7 @@ import { BotSettingsStyles } from './bot-settings-styles'
 import { ChannelEntryPage, ChannelEntryRows, Fact, PlainRow, Section } from './channel-entries'
 import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
-import { AddGrantRow, GrantRow, GrantsCard, LevelMenu } from './grant-rows'
+import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
 import { BotRoutinePage, BotRoutineRows, NewBotRoutinePage } from './routine-entries'
 import {
@@ -286,8 +294,10 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   if (!bot) {
     return (
       <div className="kbs-scroll">
-        <div className="kettu-settings__page kbm-missing">
-          <p>{t('manage.missing')}</p>
+        <div className="ui-as kettu-settings kbs">
+          <div className="kettu-settings__page kbm-missing">
+            <p>{t('manage.missing')}</p>
+          </div>
         </div>
       </div>
     )
@@ -307,8 +317,8 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     return (
       <div key={subKey} className="kbs-scroll">
         <BotSettingsStyles />
-        <div className="kettu-settings kbs">
-          <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm">
+        <div className="ui-as kettu-settings kbs">
+          <div className="ui-as-page ui-sg ui-ss kettu-settings__body kbm">
             {entryView.kind === 'channel' && (
               <ChannelEntryPage
                 bot={bot}
@@ -371,11 +381,11 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   return (
     <div ref={scrollRef} className="kbs-scroll kbs-scroll--onepage">
       <BotSettingsStyles />
-      <div className="kettu-settings kbs kbs--onepage">
-        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kbs-shell kbm">
+      <div className="ui-as kettu-settings kbs kbs--onepage">
+        <div className="ui-as-page ui-sg ui-ss kbs-shell kbm">
           <aside className="kbs-toc" aria-label={t('manage.title', { name: bot.name })}>
-            <button type="button" className="kbs-back kbs-toc__back" onClick={closeBotManage}>
-              <Icon icon={ArrowLeft01Icon} size={15} />
+            <button type="button" className="k-back kbs-toc__back" onClick={closeBotManage}>
+              <Icon icon={ArrowLeft01Icon} size={14} />
               <span>{t('manage.backToChat')}</span>
             </button>
             <div className="kbs-toc__who">
@@ -991,15 +1001,18 @@ function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
         />
       </PlainRow>
       <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
-        <LevelMenu<ChatLevelChoice>
+        <SettingSelect<ChatLevelChoice>
           label={t('manage.chatLevel')}
           value={bot.chatLevel ?? CHAT_LEVEL_FOLLOW_AGENT}
-          levels={CHAT_LEVEL_CHOICES}
-          words={(level) =>
-            level === CHAT_LEVEL_FOLLOW_AGENT
-              ? t('manage.chatLevelFollowAgent')
-              : t(`grants.levels.${level}`)
-          }
+          className="kbm-select"
+          options={CHAT_LEVEL_CHOICES.map((level) => ({
+            value: level,
+            label:
+              level === CHAT_LEVEL_FOLLOW_AGENT
+                ? t('manage.chatLevelFollowAgent')
+                : t(`grants.levels.${level}`),
+            danger: level === 'full',
+          }))}
           onChange={(choice) =>
             void save({ chatLevel: choice === CHAT_LEVEL_FOLLOW_AGENT ? null : choice })
           }
@@ -1120,11 +1133,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
       <div className="kbs-ask-acts">
         {canAnswerSsh ? (
           <>
-            <SetButton
-              variant="primary"
-              disabled={busy}
-              onClick={() => void answerSsh('allow_once')}
-            >
+            <SetButton disabled={busy} onClick={() => void answerSsh('allow_once')}>
               {t('profile.allowOnce')}
             </SetButton>
             <SetButton disabled={busy} onClick={() => void answerSsh('allow_permanent')}>
@@ -1136,11 +1145,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
           </>
         ) : canAnswerTarget && ask.registerProjectOnly ? (
           <>
-            <SetButton
-              variant="primary"
-              disabled={busy}
-              onClick={() => void answerTarget('allow_permanent', true)}
-            >
+            <SetButton disabled={busy} onClick={() => void answerTarget('allow_permanent', true)}>
               {t('targetAccess.addAsProjectAndAllow')}
             </SetButton>
             <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
@@ -1149,11 +1154,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
           </>
         ) : canAnswerTarget && isFolderMigration ? (
           <>
-            <SetButton
-              variant="primary"
-              disabled={busy}
-              onClick={() => void answerTarget('allow_permanent')}
-            >
+            <SetButton disabled={busy} onClick={() => void answerTarget('allow_permanent')}>
               {t('targetAccess.migrateToProject')}
             </SetButton>
             <SetButton disabled={busy} onClick={() => void answerTarget('allow_once')}>
@@ -1165,11 +1166,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
           </>
         ) : canAnswerTarget ? (
           <>
-            <SetButton
-              variant="primary"
-              disabled={busy}
-              onClick={() => void answerTarget('allow_once')}
-            >
+            <SetButton disabled={busy} onClick={() => void answerTarget('allow_once')}>
               {t('profile.allowOnce')}
             </SetButton>
             <SetButton disabled={busy} onClick={() => void answerTarget('allow_permanent')}>
@@ -1181,7 +1178,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
           </>
         ) : (
           <>
-            <SetButton variant="primary" disabled={busy} onClick={openSource}>
+            <SetButton disabled={busy} onClick={openSource}>
               {t('tasks.handleInChat')}
             </SetButton>
             <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
@@ -1312,25 +1309,19 @@ function AccessSection({
             </div>
           ) : (
             mcpTools.map(({ grant, index }) => (
-              <div key={`${grant.server}:${grant.tool}:${index}`} className="k-row">
-                <div className="ui-sg-row kbg-row">
-                  <span className="kbg-row__lead" aria-hidden>
-                    <Icon icon={Wrench01Icon} size={16} />
-                  </span>
-                  <span className="ui-sg-label">
-                    <b>{`${grant.server} · ${grant.tool}`}</b>
-                    <small>{t('manage.mcpToolGrantedHint')}</small>
-                  </span>
-                  <span className="ui-sg-control">
-                    <SetButton
-                      variant="ghost"
-                      onClick={() => setGrants(grants.filter((_, j) => j !== index))}
-                    >
-                      {t('manage.revokeMcpTool')}
-                    </SetButton>
-                  </span>
-                </div>
-              </div>
+              <PlainRow
+                key={`${grant.server}:${grant.tool}:${index}`}
+                lead={<Icon icon={Wrench01Icon} size={16} />}
+                name={`${grant.server} · ${grant.tool}`}
+                line={t('manage.mcpToolGrantedHint')}
+              >
+                <SetButton
+                  variant="ghost"
+                  onClick={() => setGrants(grants.filter((_, j) => j !== index))}
+                >
+                  {t('manage.revokeMcpTool')}
+                </SetButton>
+              </PlainRow>
             ))
           )}
         </GrantsCard>
@@ -1444,17 +1435,15 @@ function CallersSection({
     .join(t('manage.listSep'))
 
   return (
-    <div className="k-groups" data-bot-collab="">
+    <>
       {isPrivate && (
-        <div className="kbs-callout kbs-callout--lock">
-          <span className="kbs-callout__ico" aria-hidden>
-            <Icon icon={SquareLock01Icon} size={15} />
-          </span>
-          <div className="kbs-callout__body">
-            <div className="kbs-callout__title">{t('manage.privateActiveTitle')}</div>
-            <p className="kbs-callout__desc">{t('manage.privateActiveDesc', { name: bot.name })}</p>
-          </div>
-        </div>
+        <Notice
+          variant="warning"
+          icon={<Icon icon={SquareLock01Icon} size={16} />}
+          title={t('manage.privateActiveTitle')}
+        >
+          {t('manage.privateActiveDesc', { name: bot.name })}
+        </Notice>
       )}
 
       {/* 1. Direct entries */}
@@ -1568,10 +1557,13 @@ function CallersSection({
         className="k-group kbs-dimmable"
         data-dimmed={isPrivate ? '' : undefined}
       >
-        <SectionHead
-          label={t('manage.channels')}
-          count={outside}
-          badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
+        <GroupLabel
+          group={{
+            id: 'bot-channels',
+            label: t('manage.channels'),
+            count: outside > 0 ? outside : undefined,
+            badge: isPrivate ? <Pill>{t('manage.pausedByPrivate')}</Pill> : undefined,
+          }}
         />
         {channels.length === 0 ? (
           <RowGroup>
@@ -1603,10 +1595,13 @@ function CallersSection({
         className="k-group kbs-dimmable"
         data-dimmed={isPrivate ? '' : undefined}
       >
-        <SectionHead
-          label={t('manage.webhooks')}
-          count={hooks.length}
-          badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
+        <GroupLabel
+          group={{
+            id: 'bot-webhooks',
+            label: t('manage.webhooks'),
+            count: hooks.length > 0 ? hooks.length : undefined,
+            badge: isPrivate ? <Pill>{t('manage.pausedByPrivate')}</Pill> : undefined,
+          }}
         />
         <WebhookRows bot={bot} home={home} onOpen={onOpenHook} onNew={onNewHook} />
       </section>
@@ -1654,19 +1649,7 @@ function CallersSection({
           })}
         </Section>
       )}
-    </div>
-  )
-}
-
-function SectionHead({ label, count, badge }: { label: string; count: number; badge?: string }) {
-  return (
-    <header className="ui-sg-head">
-      <h2>
-        {label}
-        {count > 0 && <span className="k-num">· {count}</span>}
-        {badge && <span className="kbs-head-badge">{badge}</span>}
-      </h2>
-    </header>
+    </>
   )
 }
 
@@ -1723,39 +1706,47 @@ function LimitsSection({ bot }: { bot: BotView }) {
   return (
     <RowGroup>
       <PlainRow name={t('manage.concurrent')} line={t('manage.concurrentHint')}>
-        <LevelMenu
+        <SettingSelect
           label={t('manage.concurrent')}
           value={concurrent === null ? UNLIMITED : String(concurrent)}
-          levels={withCurrent(CONCURRENT_CHOICES, concurrent)}
-          words={(n) =>
-            n === UNLIMITED
-              ? t('manage.unlimited')
-              : t('manage.concurrentValue', { count: Number(n) })
-          }
+          className="kbm-select"
+          options={withCurrent(CONCURRENT_CHOICES, concurrent).map((n) => ({
+            value: n,
+            label:
+              n === UNLIMITED
+                ? t('manage.unlimited')
+                : t('manage.concurrentValue', { count: Number(n) }),
+          }))}
           onChange={(n) =>
             void save({ limits: { maxConcurrent: n === UNLIMITED ? null : Number(n) } })
           }
         />
       </PlainRow>
       <PlainRow name={t('manage.daily')} line={t('manage.dailyHint')}>
-        <LevelMenu
+        <SettingSelect
           label={t('manage.daily')}
           value={daily === null ? UNLIMITED : String(daily)}
-          levels={withCurrent(DAILY_CHOICES, daily)}
-          words={(n) =>
-            n === UNLIMITED ? t('manage.unlimited') : t('manage.dailyValue', { count: Number(n) })
-          }
+          className="kbm-select"
+          options={withCurrent(DAILY_CHOICES, daily).map((n) => ({
+            value: n,
+            label:
+              n === UNLIMITED
+                ? t('manage.unlimited')
+                : t('manage.dailyValue', { count: Number(n) }),
+          }))}
           onChange={(n) => void save({ limits: { maxDaily: n === UNLIMITED ? null : Number(n) } })}
         />
       </PlainRow>
       <PlainRow name={t('manage.timeLimit')} line={t('manage.timeLimitHint')}>
-        <LevelMenu
+        <SettingSelect
           label={t('manage.timeLimit')}
           value={timeLimit === null ? UNLIMITED : String(timeLimit)}
-          levels={[UNLIMITED, ...TIME_LIMITS.map(String)]}
-          words={(n) =>
-            n === UNLIMITED ? t('manage.unlimited') : minutesLabel(Number(n) as TimeLimitMinutes)
-          }
+          className="kbm-select"
+          options={[UNLIMITED, ...TIME_LIMITS.map(String)].map((n) => ({
+            value: n,
+            label:
+              n === UNLIMITED ? t('manage.unlimited') : minutesLabel(Number(n) as TimeLimitMinutes),
+          }))}
           onChange={(n) =>
             void save({
               limits: {
@@ -1766,15 +1757,17 @@ function LimitsSection({ bot }: { bot: BotView }) {
         />
       </PlainRow>
       <PlainRow name={t('manage.unattendedRounds')} line={t('manage.unattendedRoundsHint')}>
-        <LevelMenu
+        <SettingSelect
           label={t('manage.unattendedRounds')}
           value={unattendedRounds === null ? UNLIMITED : String(unattendedRounds)}
-          levels={withCurrent(UNATTENDED_ROUND_CHOICES, unattendedRounds)}
-          words={(n) =>
-            n === UNLIMITED
-              ? t('manage.unlimited')
-              : t('manage.unattendedRoundsValue', { count: Number(n) })
-          }
+          className="kbm-select"
+          options={withCurrent(UNATTENDED_ROUND_CHOICES, unattendedRounds).map((n) => ({
+            value: n,
+            label:
+              n === UNLIMITED
+                ? t('manage.unlimited')
+                : t('manage.unattendedRoundsValue', { count: Number(n) }),
+          }))}
           onChange={(n) =>
             void save({
               limits: { maxUnattendedRounds: n === UNLIMITED ? null : Number(n) },
@@ -1886,6 +1879,7 @@ function ComputerSection({
                 aria-expanded={open}
                 disabled={busyWork || homes.length === 0}
                 title={homes.length === 0 ? t('manage.moveHomeNone') : undefined}
+                iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
                 onClick={toggle}
               >
                 {t('manage.moveHome')}
@@ -1899,41 +1893,31 @@ function ComputerSection({
             currentSyncMode === 'replica' ? t('syncMode.replicaHint') : t('syncMode.singleHostHint')
           }
         >
-          <Dropdown
-            align="end"
-            className="kbn-sync-menu"
-            title={t('syncMode.title')}
-            items={[
-              {
-                label: t('syncMode.singleHost'),
-                description: t('syncMode.singleHostHint'),
-                checked: currentSyncMode === 'single_host',
-                onSelect: () => void changeSyncMode('single_host'),
-              },
-              {
-                label: t('syncMode.replica'),
-                description: t('syncMode.replicaHint'),
-                checked: currentSyncMode === 'replica',
-                onSelect: () => void changeSyncMode('replica'),
-              },
-            ]}
-            trigger={({ open, toggle }) => (
-              <SetButton
-                aria-haspopup="menu"
-                aria-expanded={open}
-                disabled={savingSyncMode}
-                onClick={toggle}
-              >
-                {currentSyncMode === 'replica'
-                  ? t('syncMode.replicaShort')
-                  : t('syncMode.singleHostShort')}
-              </SetButton>
-            )}
-          />
+          <span className="kbn-sync-menu">
+            <SettingSelect<BotSyncMode>
+              label={t('syncMode.title')}
+              value={currentSyncMode}
+              disabled={savingSyncMode}
+              className="kbm-select"
+              options={[
+                {
+                  value: 'single_host',
+                  label: t('syncMode.singleHostShort'),
+                  hint: t('syncMode.singleHostHint'),
+                },
+                {
+                  value: 'replica',
+                  label: t('syncMode.replicaShort'),
+                  hint: t('syncMode.replicaHint'),
+                },
+              ]}
+              onChange={(nextMode) => void changeSyncMode(nextMode)}
+            />
+          </span>
         </PlainRow>
       </RowGroup>
       <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}
