@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
+import type { RoutineView } from '@shared/routines'
 import type {
   AgentId,
   Attachment,
@@ -39,6 +40,8 @@ vi.mock('@renderer/lib/host', () => ({
   isWindowRevokedError: () => false,
   sessionHost: () => null,
   learnSessionHosts: () => {},
+  routineHost: () => null,
+  learnRoutineHost: () => true,
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -3393,6 +3396,113 @@ describe('renderer store async synchronization races', () => {
       expect(readyLoaded?.error).toBeNull()
       expect(readyLoaded?.seq).toBe(2)
       expect(readyLoaded?.state?.session.title).toBe('loaded-v2')
+    })
+  })
+
+  describe('routines draft saver and editingDrafts races (#6337)', () => {
+    const makeRoutine = (overrides: Partial<RoutineView> = {}): RoutineView => ({
+      id: 'r-000000000001',
+      name: 'Daily check',
+      prompt: 'Check status',
+      agentId: 'claude-code',
+      projectPath: '/project',
+      options: [],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      checkedThrough: 1000,
+      state: 'on',
+      nextRunAt: null,
+      pause: null,
+      activeRun: null,
+      lastRun: null,
+      unseen: { failed: 0, ended: 0 },
+      runs: 0,
+      sessions: 0,
+      ...overrides,
+    })
+
+    it('preserves editingDrafts across failed saves, remounts while saving, and stale completions', async () => {
+      const routinesMod = await import('./routines')
+      const base = makeRoutine()
+      routinesMod.useRoutinesStore.setState({
+        byId: { [base.id]: base },
+        order: [base.id],
+        editingDrafts: {},
+      })
+
+      const call1 = deferred<RoutineView>()
+      const call2 = deferred<RoutineView>()
+      const call3 = deferred<RoutineView>()
+      let updateCount = 0
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'routines.update') {
+          updateCount++
+          if (updateCount === 1) return call1.promise
+          if (updateCount === 2) return call2.promise
+          return call3.promise
+        }
+        return Promise.resolve(params)
+      })
+
+      // 1. Failed prompt save keeps both local draft and store editingDrafts intact.
+      const saver1 = routinesMod.acquireRoutineDraftSaver(base.id)
+      const unsub1 = saver1.subscribe(() => {})
+      saver1.edit('prompt', 'Draft B')
+      const failedSave = saver1.commit('prompt')
+      call1.reject(new Error('host unreachable'))
+      expect(await failedSave).toBe('failed')
+
+      expect(saver1.getState().prompt.draft).toBe('Draft B')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+        prompt: 'Draft B',
+      })
+
+      // Unmount and remount: draft survives in editingDrafts.
+      unsub1()
+      const saver2 = routinesMod.acquireRoutineDraftSaver(base.id)
+      const unsub2 = saver2.subscribe(() => {})
+      expect(saver2.getState().prompt.draft).toBe('Draft B')
+
+      // 2. Retry starts RPC #2; unmount and remount before RPC #2 settles reuses the same saver.
+      const retryB = saver2.commit('prompt')
+      unsub2()
+      const saver3 = routinesMod.acquireRoutineDraftSaver(base.id)
+      expect(saver3).toBe(saver2)
+      const unsub3 = saver3.subscribe(() => {})
+
+      // Edit B -> C while save B is still in flight; late resolution of B must not wipe C.
+      saver3.edit('prompt', 'Draft C')
+      call2.resolve(makeRoutine({ prompt: 'Draft B', updatedAt: 2000 }))
+      expect(await retryB).toBe('stale')
+      expect(routinesMod.useRoutinesStore.getState().byId[base.id]?.prompt).toBe('Draft B')
+      expect(saver3.getState().prompt.draft).toBe('Draft C')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+        prompt: 'Draft C',
+      })
+
+      // Committing C saves cleanly and clears editingDrafts.
+      const saveC = saver3.commit('prompt')
+      call3.resolve(makeRoutine({ prompt: 'Draft C', updatedAt: 3000 }))
+      expect(await saveC).toBe('saved')
+      expect(routinesMod.useRoutinesStore.getState().byId[base.id]?.prompt).toBe('Draft C')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+
+      // 3. Routine removal disposes live draft state and clears editingDrafts.
+      saver3.edit('name', 'Unsaved Rename')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+        name: 'Unsaved Rename',
+      })
+      routinesMod.useRoutinesStore.getState().removed(base.id, null)
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+      unsub3()
     })
   })
 })
