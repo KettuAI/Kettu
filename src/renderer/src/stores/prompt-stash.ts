@@ -9,6 +9,7 @@ import { create } from 'zustand'
 import {
   applyRestoreRemovedStashedPrompts,
   applySwapStashedPrompt,
+  botEmptyPromptStashScopeKey,
   countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
@@ -17,14 +18,17 @@ import {
   matchesPromptStashScope,
   MAX_STASH_BYTES,
   MAX_STASHED_PROMPTS,
+  migratePromptStashScope as applyMigratePromptStashScope,
   normalizePromptStashScopeKey,
   normalizeStashedPromptInput,
   parseStashedPrompts,
   partitionAttachmentsForHost,
   partitionClearStashedPromptsForScope,
   partitionRemoveStashedPromptsByScope,
+  partitionRemoveStashedPromptsForBot,
   PROMPT_STASH_SHORTCUT,
   PROMPT_STASH_STORAGE_KEY,
+  resolveBotChatSessionId,
   resolveRestoredDelegateTarget,
   serializeStashedPrompts,
   type StashedPrompt,
@@ -33,6 +37,7 @@ import {
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 
 export {
+  botEmptyPromptStashScopeKey,
   countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
@@ -45,6 +50,7 @@ export {
   partitionAttachmentsForHost,
   PROMPT_STASH_SHORTCUT,
   PROMPT_STASH_STORAGE_KEY,
+  resolveBotChatSessionId,
   resolveRestoredDelegateTarget,
   serializeStashedPrompts,
   type StashedPrompt,
@@ -283,6 +289,47 @@ export function removeStashedPromptsByScope(scopeKey: string): {
 } {
   const current = usePromptStashStore.getState().items
   const { remaining, removed } = partitionRemoveStashedPromptsByScope(current, scopeKey)
+  if (removed.length === 0) return { removed: [], persisted: true }
+  const { kept, persisted } = persistItems(remaining)
+  usePromptStashStore.setState({ items: kept })
+  return { removed, persisted }
+}
+
+/**
+ * Atomically migrates all stashed entries strictly owned by `fromScope` to `toScope` (for example,
+ * when an empty Bot composer creates its first session), keeping other scopes and legacy unscoped
+ * entries untouched.
+ */
+export function migratePromptStashScope(
+  fromScope: string,
+  toScope: string,
+): {
+  migrated: number
+  evicted: StashedPrompt[]
+  persisted: boolean
+} {
+  const current = usePromptStashStore.getState().items
+  const { items, migrated } = applyMigratePromptStashScope(current, fromScope, toScope)
+  if (migrated === 0) return { migrated: 0, evicted: [], persisted: true }
+  const { kept, evicted, persisted } = persistItems(items)
+  usePromptStashStore.setState({ items: kept })
+  return { migrated, evicted, persisted }
+}
+
+/**
+ * Removes all stashed entries owned by a deleted Bot's empty draft scopes (`bot:<botId>` and
+ * `bot:<botId>:*`) and any listed Bot chat session scopes, preserving other Bots, unrelated
+ * sessions, and legacy unscoped entries.
+ */
+export function removeStashedPromptsForBot(
+  botId: string,
+  sessionIds?: readonly (string | null | undefined)[],
+): {
+  removed: StashedPrompt[]
+  persisted: boolean
+} {
+  const current = usePromptStashStore.getState().items
+  const { remaining, removed } = partitionRemoveStashedPromptsForBot(current, botId, sessionIds)
   if (removed.length === 0) return { removed: [], persisted: true }
   const { kept, persisted } = persistItems(remaining)
   usePromptStashStore.setState({ items: kept })

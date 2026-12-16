@@ -41,6 +41,11 @@ import {
   type WorkflowAstStep,
   type WorkflowAstView,
 } from '@shared/workflow-ast'
+import {
+  resolveWorkflowAiPlanProjectPath,
+  resolveWorkflowAiRewrite,
+  resolveWorkflowRunNowTarget,
+} from '@shared/workflow-editor'
 import { canShow } from '@renderer/app/history'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
@@ -68,7 +73,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
-import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { goBack, openNewSession, openWorkflowEditor } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { EditorDagCanvas } from './editor-dag-canvas'
@@ -108,7 +113,7 @@ export default function WorkflowEditorPage({
   workflowId: string | null
   hostId: string | null
 }) {
-  const { t, i18n } = useTranslation(['tasks', 'common'])
+  const { t, i18n } = useTranslation(['tasks', 'common', 'session'])
   const narrow = useNarrowWindow()
   const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('pin.thisComputer'))
@@ -519,11 +524,11 @@ export default function WorkflowEditorPage({
       target = await saveAndApprove()
     }
     if (!target) return
-    const project = activeProjects(projects).find((p) => !p.missing) ?? null
-    if (project) {
-      chooseWorkflowSelection(project.path, { kind: 'library', workflowId: target.id })
+    const runTarget = resolveWorkflowRunNowTarget(projects, hostId)
+    if (runTarget.projectPath) {
+      chooseWorkflowSelection(runTarget.projectPath, { kind: 'library', workflowId: target.id })
     }
-    openNewSession(project?.path ?? null, null)
+    openNewSession(runTarget.projectPath, null, false, runTarget.hostId)
   }
 
   // In-place AI workflow update: calls `workflows.plan` and applies the resulting YAML directly
@@ -531,7 +536,7 @@ export default function WorkflowEditorPage({
   const requestAiRewrite = async (instruction: string) => {
     const text = instruction.trim()
     if (!text || aiPlanning) return
-    const project = activeProjects(projects).find((p) => !p.missing) ?? null
+    const projectPath = resolveWorkflowAiPlanProjectPath(projects, hostId)
     const agentsState = agentsOn(useAgentsStore.getState(), hostId)
     const available = usableAgents(agentsState.order, agentsState.byId).filter((a) => !a.disabled)
     const pickedAgent =
@@ -546,12 +551,19 @@ export default function WorkflowEditorPage({
         prompt: text,
         currentYaml: yamlRef.current,
         language: i18n.language,
-        ...(project?.path ? { projectPath: project.path } : {}),
+        ...(projectPath ? { projectPath } : {}),
         agentId: pickedAgent,
       })
-      applyYaml(res.yaml)
+      const outcome = resolveWorkflowAiRewrite(res)
+      if (!outcome.ok) {
+        toast(outcome.message ?? t('session:newSession.workflow.unreadableHint'), undefined, {
+          tone: 'warning',
+        })
+        return
+      }
+      applyYaml(outcome.yaml)
       setAiPrompt('')
-      toast(res.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
+      toast(outcome.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {

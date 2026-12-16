@@ -19,6 +19,7 @@ import {
 } from './browser'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from './plugin-refs'
 import { matchesShortcutEvent, type ShortcutKeyEventLike } from './shortcuts'
+import { BOT_DRAFT_PREFIX } from './sidebar-drafts'
 import { isAgentId, isAttachment, type AgentId, type Attachment } from './thread'
 
 /** LocalStorage key shared across desktop and web (kept v1 for 100% backward compatibility). */
@@ -628,6 +629,203 @@ export function partitionRemoveStashedPromptsByScope<
     else remaining.push(item)
   }
   return { remaining, removed }
+}
+
+/**
+ * Atomically rebinds every stashed entry strictly owned by `fromScope` to `toScope` (for example,
+ * when an empty Bot composer sends its first message and transitions in-place to the new session).
+ * Preserves ordering, other scopes, and legacy unscoped (`scopeKey: null`) entries untouched.
+ */
+export function migratePromptStashScope<T extends ScopedStashedPrompt>(
+  items: readonly T[],
+  fromScope: string | null | undefined,
+  toScope: string | null | undefined,
+): { items: T[]; migrated: number } {
+  const from = normalizePromptStashScopeKey(fromScope)
+  const to = normalizePromptStashScopeKey(toScope)
+  if (from === null || to === null || from === to) {
+    return { items: [...items], migrated: 0 }
+  }
+  let migrated = 0
+  const next = items.map((item) => {
+    if (normalizePromptStashScopeKey(item.scopeKey) !== from) return item
+    migrated++
+    return { ...item, scopeKey: to }
+  })
+  return { items: next, migrated }
+}
+
+export interface BotPromptStashChatSnapshot {
+  readonly id: string
+  readonly kind: string
+  readonly sessionId: string | null
+  readonly archived?: boolean
+}
+
+export interface BotPromptStashSnapshot {
+  readonly id: string
+  readonly mainSessionId: string | null
+  readonly chats: readonly BotPromptStashChatSnapshot[]
+}
+
+/**
+ * Builds the prompt stash scope key used by `BotEmptyComposer` before a Bot chat creates its first
+ * session: `"bot:<botId>"` for the main chat, or `"bot:<botId>:<chatId>"` for a sub-chat.
+ */
+export function botEmptyPromptStashScopeKey(
+  botId: string,
+  chat?: { readonly id: string; readonly kind: string } | null,
+): string {
+  if (!chat || chat.kind === 'main') return `${BOT_DRAFT_PREFIX}${botId}`
+  return `${BOT_DRAFT_PREFIX}${botId}:${chat.id}`
+}
+
+/**
+ * Returns whether `scopeKey` is an empty-composer draft scope owned by `botId` (either its main
+ * `"bot:<botId>"` scope or any sub-chat `"bot:<botId>:<chatId>"` scope), avoiding prefix
+ * collisions between IDs like `"bot-1"` and `"bot-10"`.
+ */
+export function matchesBotEmptyPromptStashScope(
+  scopeKey: string | null | undefined,
+  botId: string,
+): boolean {
+  const normalizedScope = normalizePromptStashScopeKey(scopeKey)
+  const normalizedBotId = normalizePromptStashScopeKey(botId)
+  if (normalizedScope === null || normalizedBotId === null) return false
+  const mainScope = `${BOT_DRAFT_PREFIX}${normalizedBotId}`
+  return normalizedScope === mainScope || normalizedScope.startsWith(`${mainScope}:`)
+}
+
+/**
+ * Resolves the renderer-scoped session ID for a Bot chat after its first message creates a
+ * session, preferring the host-scoped `BotView` snapshot (`chat.sessionId` or `mainSessionId`)
+ * that `<SessionView>` binds to over a raw RPC `sessionId` fallback.
+ */
+export function resolveBotChatSessionId(
+  bot: Pick<BotPromptStashSnapshot, 'mainSessionId' | 'chats'>,
+  chat: { readonly id: string; readonly kind: string },
+  fallbackSessionId?: string | null,
+): string | null {
+  const matched = bot.chats.find((item) => item.id === chat.id)?.sessionId ?? null
+  if (chat.kind === 'main') {
+    return matched ?? bot.mainSessionId ?? fallbackSessionId ?? null
+  }
+  return matched ?? fallbackSessionId ?? null
+}
+
+/**
+ * Removes all stashed entries owned by a deleted Bot's empty draft scopes (`bot:<botId>` and
+ * `bot:<botId>:*`) as well as any explicitly listed Bot chat session IDs, leaving other Bots,
+ * unrelated sessions, and legacy unscoped (`scopeKey: null`) entries untouched.
+ */
+export function partitionRemoveStashedPromptsForBot<
+  T extends Pick<ScopedStashedPrompt, 'scopeKey'>,
+>(
+  items: readonly T[],
+  botId: string,
+  sessionIds?: readonly (string | null | undefined)[],
+): { remaining: T[]; removed: T[] } {
+  const normalizedBotId = normalizePromptStashScopeKey(botId)
+  const sessionSet = new Set<string>()
+  if (sessionIds) {
+    for (const id of sessionIds) {
+      const normalized = normalizePromptStashScopeKey(id)
+      if (normalized !== null) sessionSet.add(normalized)
+    }
+  }
+  if (normalizedBotId === null && sessionSet.size === 0) {
+    return { remaining: [...items], removed: [] }
+  }
+  const remaining: T[] = []
+  const removed: T[] = []
+  for (const item of items) {
+    const scope = normalizePromptStashScopeKey(item.scopeKey)
+    const ownedByBot =
+      normalizedBotId !== null && matchesBotEmptyPromptStashScope(scope, normalizedBotId)
+    const ownedByChatSession = scope !== null && sessionSet.has(scope)
+    if (ownedByBot || ownedByChatSession) removed.push(item)
+    else remaining.push(item)
+  }
+  return { remaining, removed }
+}
+
+export interface BotPromptStashReconciliationPlan {
+  readonly migrations: Array<{ readonly fromScope: string; readonly toScope: string }>
+  readonly removeScopes: string[]
+}
+
+/**
+ * Computes prompt-stash scope migrations and orphan cleanups when a Bot snapshot updates:
+ * - Empty Bot chats that receive a brand-new `sessionId` migrate from their `bot:*` draft scope
+ *   to that `sessionId` (never migrating into an already-existing chat's session promoted to main).
+ * - Empty Bot chats that are removed/closed drop their orphaned `bot:*` draft scope.
+ */
+export function planBotPromptStashReconciliation(
+  previous: BotPromptStashSnapshot,
+  next: BotPromptStashSnapshot,
+): BotPromptStashReconciliationPlan {
+  const botId = normalizePromptStashScopeKey(previous.id)
+  if (botId === null || botId !== normalizePromptStashScopeKey(next.id)) {
+    return { migrations: [], removeScopes: [] }
+  }
+  const prevSessionIds = new Set<string>()
+  const prevMain = normalizePromptStashScopeKey(previous.mainSessionId)
+  if (prevMain !== null) prevSessionIds.add(prevMain)
+  for (const chat of previous.chats) {
+    const sid = normalizePromptStashScopeKey(chat.sessionId)
+    if (sid !== null) prevSessionIds.add(sid)
+  }
+
+  const nextById = new Map(next.chats.map((chat) => [chat.id, chat]))
+  const migrations: Array<{ readonly fromScope: string; readonly toScope: string }> = []
+  const migratedFrom = new Set<string>()
+  const removeScopes: string[] = []
+  const removedSet = new Set<string>()
+
+  // 1. Migrate empty chats that gained a brand-new sessionId in place.
+  for (const prevChat of previous.chats) {
+    if (prevChat.archived || prevChat.sessionId !== null) continue
+    const nextChat = nextById.get(prevChat.id)
+    const nextSessionId = normalizePromptStashScopeKey(nextChat?.sessionId)
+    if (nextSessionId !== null && !prevSessionIds.has(nextSessionId)) {
+      const fromScope = botEmptyPromptStashScopeKey(botId, prevChat)
+      if (!migratedFrom.has(fromScope)) {
+        migratedFrom.add(fromScope)
+        migrations.push({ fromScope, toScope: nextSessionId })
+      }
+    }
+  }
+
+  // 2. Fallback for a synthetic empty main chat whose chat ID changed when its first session opened.
+  const mainScope = botEmptyPromptStashScopeKey(botId)
+  const nextMain = normalizePromptStashScopeKey(next.mainSessionId)
+  if (
+    !migratedFrom.has(mainScope) &&
+    prevMain === null &&
+    nextMain !== null &&
+    !prevSessionIds.has(nextMain)
+  ) {
+    migratedFrom.add(mainScope)
+    migrations.push({ fromScope: mainScope, toScope: nextMain })
+  }
+
+  // 3. Remove empty draft scopes for empty chats that were closed or deleted.
+  const hasOpenEmptyMain = next.chats.some(
+    (chat) => !chat.archived && chat.kind === 'main' && chat.sessionId === null,
+  )
+  for (const prevChat of previous.chats) {
+    if (prevChat.archived || prevChat.sessionId !== null) continue
+    if (nextById.has(prevChat.id)) continue
+    const scope = botEmptyPromptStashScopeKey(botId, prevChat)
+    if (migratedFrom.has(scope)) continue
+    if (prevChat.kind === 'main' && hasOpenEmptyMain) continue
+    if (!removedSet.has(scope)) {
+      removedSet.add(scope)
+      removeScopes.push(scope)
+    }
+  }
+
+  return { migrations, removeScopes }
 }
 
 /**
