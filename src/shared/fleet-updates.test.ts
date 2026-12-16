@@ -5,6 +5,8 @@ import {
   deriveFleetNode,
   deriveFleetSummary,
   FLEET_REMOTE_CHECK_STALE_MS,
+  fleetLatestForChannel,
+  isFleetChannelCompatible,
   needsRemoteUpdateCheck,
   type FleetNodeInput,
 } from './fleet-updates'
@@ -244,5 +246,157 @@ describe('deriveFleetNode paired remote version comparison', () => {
     expect(summary.primaryNodes).toHaveLength(2)
     // Only the downloading node (50 * 0.8 = 40) is participating; the untouched available node does not dilute it to 20.
     expect(summary.progressPercent).toBe(40)
+  })
+})
+
+describe('multi-host beta/stable channel isolation (#6490)', () => {
+  it('isolates fleetLatestForChannel so beta versions never bleed into stable', () => {
+    expect(isFleetChannelCompatible('stable', 'beta')).toBe(false)
+    expect(isFleetChannelCompatible('stable', 'stable')).toBe(true)
+    expect(isFleetChannelCompatible('beta', 'beta')).toBe(true)
+    expect(isFleetChannelCompatible('beta', 'stable')).toBe(true)
+
+    const mixed = { stable: '0.1.77', beta: '0.1.78' }
+    expect(fleetLatestForChannel(mixed, 'stable')).toBe('0.1.77')
+    expect(fleetLatestForChannel(mixed, 'beta')).toBe('0.1.78')
+
+    // Beta nodes still see a newer stable version when no higher beta exists.
+    expect(fleetLatestForChannel({ stable: '0.1.79', beta: '0.1.78' }, 'beta')).toBe('0.1.79')
+    expect(fleetLatestForChannel({ stable: null, beta: '0.1.78' }, 'stable')).toBeNull()
+  })
+
+  it('does not re-trigger needsRemoteUpdateCheck on stable hosts for a beta-only version or confirmed idle target', () => {
+    const stableRemote = makeStatus({
+      current: '0.1.77',
+      channel: 'stable',
+      state: { kind: 'idle', checkedAt: NOW - 60_000 },
+    })
+    const betaRemote = makeStatus({
+      current: '0.1.77',
+      channel: 'beta',
+      state: { kind: 'idle', checkedAt: NOW - 60_000 },
+    })
+
+    expect(
+      needsRemoteUpdateCheck(stableRemote, NOW, {
+        fleetLatestVersion: '0.1.78',
+        fleetLatestChannel: 'beta',
+      }),
+    ).toBe(false)
+    expect(
+      needsRemoteUpdateCheck(stableRemote, NOW, {
+        fleetLatestByChannel: { stable: '0.1.77', beta: '0.1.78' },
+      }),
+    ).toBe(false)
+    expect(
+      needsRemoteUpdateCheck(betaRemote, NOW, {
+        fleetLatestByChannel: { stable: '0.1.77', beta: '0.1.78' },
+      }),
+    ).toBe(true)
+
+    // Confirmed idle suppresses repeated checks for the same target, but resumes for a newer one.
+    expect(
+      needsRemoteUpdateCheck(stableRemote, NOW, {
+        fleetLatestVersion: '0.1.78',
+        fleetLatestChannel: 'stable',
+        confirmedIdleVersion: '0.1.78',
+      }),
+    ).toBe(false)
+    expect(
+      needsRemoteUpdateCheck(stableRemote, NOW, {
+        fleetLatestVersion: '0.1.79',
+        fleetLatestChannel: 'stable',
+        confirmedIdleVersion: '0.1.78',
+      }),
+    ).toBe(true)
+  })
+
+  it('keeps stable idle, error, and legacy SSH remote hosts from adopting beta target versions', () => {
+    const stableIdle = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.77',
+        fleetLatestVersion: '0.1.78',
+        fleetLatestChannel: 'beta',
+        selfVersion: '0.1.78',
+        selfChannel: 'beta',
+        status: makeStatus({
+          current: '0.1.77',
+          channel: 'stable',
+          state: { kind: 'idle', checkedAt: NOW - 10_000 },
+        }),
+      }),
+    )
+    expect(stableIdle.phase).toBe('uptodate')
+    expect(stableIdle.targetVersion).toBeNull()
+    expect(stableIdle.canTrigger).toBe(false)
+    expect(stableIdle.inPrimaryList).toBe(false)
+
+    const stableError = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.77',
+        fleetLatestVersion: '0.1.78',
+        fleetLatestChannel: 'beta',
+        status: makeStatus({
+          current: '0.1.77',
+          channel: 'stable',
+          state: { kind: 'error', message: 'timeout', manual: true },
+        }),
+      }),
+    )
+    expect(stableError.phase).toBe('failed')
+    expect(stableError.targetVersion).toBeNull()
+
+    const legacySsh = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.77',
+        hasSsh: true,
+        hostInfo: makeHostInfo({ version: '0.1.77', updates: false }),
+        status: null,
+        fleetLatestVersion: '0.1.78',
+        fleetLatestChannel: 'beta',
+        selfVersion: '0.1.78',
+        selfChannel: 'beta',
+      }),
+    )
+    expect(legacySsh.phase).toBe('uptodate')
+    expect(legacySsh.targetVersion).toBeNull()
+    expect(legacySsh.canTrigger).toBe(false)
+  })
+
+  it('stops bouncing an idle remote host back to available once updates.check confirms idle', () => {
+    const confirmedIdle = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.77',
+        fleetLatestVersion: '0.1.78',
+        fleetLatestChannel: 'stable',
+        confirmedIdleVersion: '0.1.78',
+        status: makeStatus({
+          current: '0.1.77',
+          channel: 'stable',
+          state: { kind: 'idle', checkedAt: NOW },
+        }),
+      }),
+    )
+    expect(confirmedIdle.phase).toBe('uptodate')
+    expect(confirmedIdle.canTrigger).toBe(false)
+    expect(confirmedIdle.targetVersion).toBeNull()
+
+    // Once a newer version on the same channel appears, the host shows available again.
+    const newerRelease = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.77',
+        fleetLatestVersion: '0.1.79',
+        fleetLatestChannel: 'stable',
+        confirmedIdleVersion: '0.1.78',
+        status: makeStatus({
+          current: '0.1.77',
+          channel: 'stable',
+          state: { kind: 'idle', checkedAt: NOW },
+        }),
+      }),
+    )
+    expect(newerRelease.phase).toBe('available')
+    expect(newerRelease.targetVersion).toBe('0.1.79')
+    expect(newerRelease.canTrigger).toBe(true)
   })
 })

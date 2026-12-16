@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  BETA_VOTING_CLOSED_ERROR_CODE,
   isBetaPromptEligible,
   type BetaVerificationSnapshot,
   type BetaVerificationStatus,
@@ -339,6 +340,124 @@ describe('BetaVerificationService', () => {
       reason: 'Editor loses focus',
     })
     expect(blockedFallback.status?.myVote?.verdict).toBe('block')
+    await store.flush()
+  })
+
+  it('revalidates stale cache before popping up the voting card at minActiveMinutes and on TTL expiry (#6505)', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.78', minutes: 9 } })
+    let now = 1_000_000
+    let serverStatus: BetaVerificationStatus = makeStatus({ minActiveMinutes: 10 })
+    const fetchStatus = vi.fn(async () => serverStatus)
+    const changes: BetaVerificationSnapshot[] = []
+
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.78',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus,
+      submitVote: async () => serverStatus,
+      onChanged: (snap) => changes.push(snap),
+      now: () => now,
+      cacheTtlMs: 600_000,
+      promptRevalidateAgeMs: 60_000,
+    })
+
+    await service.getStatus(true)
+    expect(fetchStatus).toHaveBeenCalledTimes(1)
+    changes.length = 0
+
+    // Server closes beta voting while client cache ages past promptRevalidateAgeMs.
+    serverStatus = makeStatus({ isActiveBeta: false, gateStatus: 'full', minActiveMinutes: 10 })
+    now += 120_000
+
+    // Reaching minActiveMinutes must revalidate first and never emit a stale eligible prompt.
+    const immediate = service.recordActiveMinute()
+    expect(isBetaPromptEligible(immediate)).toBe(false)
+    await vi.waitFor(() => {
+      expect(fetchStatus).toHaveBeenCalledTimes(2)
+    })
+    expect(changes.every((snap) => !isBetaPromptEligible(snap))).toBe(true)
+    expect(service.snapshot().status?.gateStatus).toBe('full')
+    expect(isBetaPromptEligible(service.snapshot())).toBe(false)
+
+    // When cache expires after OS suspend, resume() also triggers revalidation.
+    serverStatus = makeStatus({ isActiveBeta: true, gateStatus: 'testing', minActiveMinutes: 10 })
+    await service.getStatus(true)
+    expect(fetchStatus).toHaveBeenCalledTimes(3)
+    serverStatus = makeStatus({ isActiveBeta: false, gateStatus: 'rolling_out' })
+    now += 600_000
+    service.resume()
+    await vi.waitFor(() => {
+      expect(fetchStatus).toHaveBeenCalledTimes(4)
+    })
+    expect(service.snapshot().status?.gateStatus).toBe('rolling_out')
+    await store.flush()
+  })
+
+  it('refreshes status and throws beta_voting_closed when vote submission is rejected after beta close (#6505)', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.78', minutes: 16 } })
+    let serverStatus: BetaVerificationStatus = makeStatus({
+      isActiveBeta: true,
+      gateStatus: 'testing',
+    })
+    const fetchStatus = vi.fn(async () => serverStatus)
+    const changes: BetaVerificationSnapshot[] = []
+
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.78',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus,
+      submitVote: async () => {
+        serverStatus = makeStatus({ isActiveBeta: false, gateStatus: 'full' })
+        throw new AccountServiceError(
+          'voting_closed',
+          'Voting is closed because this Beta version is settled or no longer in testing.',
+          409,
+        )
+      },
+      onChanged: (snap) => changes.push(snap),
+    })
+
+    await service.getStatus(true)
+    expect(isBetaPromptEligible(service.snapshot())).toBe(true)
+    changes.length = 0
+
+    await expect(service.vote({ verdict: 'approve' })).rejects.toThrow(
+      BETA_VOTING_CLOSED_ERROR_CODE,
+    )
+    expect(fetchStatus).toHaveBeenCalledTimes(2)
+    expect(changes.at(-1)?.status?.isActiveBeta).toBe(false)
+    expect(changes.at(-1)?.status?.gateStatus).toBe('full')
+    expect(isBetaPromptEligible(service.snapshot())).toBe(false)
+
+    // Non-closed 400 error while voting is still open preserves the original error.
+    const openServer = makeStatus({
+      isActiveBeta: true,
+      gateStatus: 'testing',
+      minActiveMinutes: 30,
+    })
+    const openService = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.78',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      fetchStatus: async () => openServer,
+      submitVote: async () => {
+        throw new AccountServiceError(
+          'insufficient_active_minutes',
+          'Use longer before voting',
+          400,
+        )
+      },
+    })
+    await expect(openService.vote({ verdict: 'approve' })).rejects.toThrow(
+      'Use longer before voting',
+    )
     await store.flush()
   })
 })

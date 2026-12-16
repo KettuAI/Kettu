@@ -76,7 +76,8 @@ export function dismissTarget(status: UpdateStatus): string | null {
 export type UpdaterEvent =
   | { type: 'checking'; manual: boolean }
   | { type: 'available'; version: string }
-  | { type: 'not-available'; at: number }
+  | { type: 'not-available'; at: number; clearReady?: boolean }
+  | { type: 'channel-reset'; checkedAt?: number | null }
   // replaces: the downloaded version this newer one replaces.
   | { type: 'download-started'; version: string; manual: boolean; replaces?: string }
   | { type: 'progress'; percent: number }
@@ -133,9 +134,11 @@ export function nextState(
       return available(event.version, context)
     }
     case 'not-available':
-      // A release taken down since does not undo the download.
-      if (state.kind === 'ready') return state
+      // A release taken down since does not undo the download unless explicitly cleared (e.g. channel switch).
+      if (state.kind === 'ready' && !event.clearReady) return state
       return { kind: 'idle', checkedAt: event.at }
+    case 'channel-reset':
+      return { kind: 'idle', checkedAt: event.checkedAt ?? null }
     case 'download-started':
       return downloading(event.version, event.manual, event.replaces)
     case 'progress': {

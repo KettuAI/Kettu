@@ -3,7 +3,7 @@
 
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus } from './remote/hosts'
-import type { UpdatePhase, UpdateStatus } from './updates'
+import type { UpdateChannel, UpdatePhase, UpdateStatus } from './updates'
 
 export interface ParsedSemver {
   major: number
@@ -28,6 +28,7 @@ export type SshAutoUpdateSkipReason =
   | 'not_older'
   | 'in_flight'
   | 'unsupported_remote'
+  | 'channel_mismatch'
   | 'already_attempted'
 
 export type SshAutoUpdateDecision =
@@ -45,6 +46,10 @@ export interface SshAutoUpdateCandidateInput {
   desktopVersion: string | null | undefined
   /** True when the desktop updater reports an unpackaged development build. */
   desktopIsDev?: boolean
+  /** Update channel of the local desktop app (`'stable'` or `'beta'`); defaults to `'stable'`. */
+  desktopChannel?: UpdateChannel
+  /** True when the running desktop version is an active beta build (standard X.Y.Z without prerelease suffix). */
+  desktopIsBetaBuild?: boolean
   host: {
     id: string
     hasSsh: boolean
@@ -231,10 +236,15 @@ export function evaluateSshAutoUpdate(input: SshAutoUpdateCandidateInput): SshAu
   if (!input.hostInfo) return { action: 'wait_for_info' }
 
   const remoteParsed = parseSemver(effectiveRemote)!
+  const desktopIsBeta = input.desktopIsBetaBuild === true || input.desktopChannel === 'beta'
   if (input.hostInfo.updates) {
     if (!input.remoteStatus) return { action: 'wait_for_info' }
     if (input.remoteStatus.state.kind === 'off') {
       return { action: 'skip', reason: 'unsupported_remote' }
+    }
+    const remoteChannel: UpdateChannel = input.remoteStatus.channel === 'beta' ? 'beta' : 'stable'
+    if (desktopIsBeta && remoteChannel !== 'beta') {
+      return { action: 'skip', reason: 'channel_mismatch' }
     }
     return {
       action: 'trigger',
@@ -242,6 +252,12 @@ export function evaluateSshAutoUpdate(input: SshAutoUpdateCandidateInput): SshAu
       fromVersion: remoteParsed.normalized,
       targetVersion: desktopParsed.normalized,
     }
+  }
+
+  // Legacy SSH daemons do not have update channels and always track stable releases; never push a
+  // beta desktop version over them via SSH fallback.
+  if (desktopIsBeta) {
+    return { action: 'skip', reason: 'channel_mismatch' }
   }
 
   return {

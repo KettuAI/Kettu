@@ -6,11 +6,46 @@ import type { HostInfo } from './remote/host-admin'
 import type { HostStatus, SshManageResult } from './remote/hosts'
 import type {
   UpdateBusyTerminalDetail,
+  UpdateChannel,
   UpdateConfirmationAction,
   UpdateConfirmationRequest,
   UpdateHostConfirmation,
   UpdateStatus,
 } from './updates'
+
+export interface FleetVersionByChannel {
+  stable: string | null
+  beta: string | null
+}
+
+/** Normalized update channel for a status (`'beta'` only when explicitly reported as `'beta'`). */
+export function updateChannelOf(status: UpdateStatus | null | undefined): UpdateChannel {
+  return status?.channel === 'beta' ? 'beta' : 'stable'
+}
+
+/**
+ * Whether a fleet target version originating from `sourceChannel` applies to a node on
+ * `nodeChannel`. Beta nodes also see stable releases, while stable nodes never see beta releases.
+ */
+export function isFleetChannelCompatible(
+  nodeChannel: UpdateChannel,
+  sourceChannel: UpdateChannel,
+): boolean {
+  return nodeChannel === sourceChannel || (nodeChannel === 'beta' && sourceChannel === 'stable')
+}
+
+/** Highest known fleet version applicable to a node on `channel`. */
+export function fleetLatestForChannel(
+  latestByChannel: FleetVersionByChannel,
+  channel: UpdateChannel,
+): string | null {
+  if (channel === 'stable') return latestByChannel.stable
+  if (!latestByChannel.stable) return latestByChannel.beta
+  if (!latestByChannel.beta) return latestByChannel.stable
+  return compareFleetVersions(latestByChannel.beta, latestByChannel.stable) >= 0
+    ? latestByChannel.beta
+    : latestByChannel.stable
+}
 
 export type FleetUpdateStrategy = 'whenIdle' | 'now' | 'downloadOnly'
 
@@ -73,10 +108,19 @@ export interface FleetNodeInput {
   completedToVersion: string | null
   localError: string | null
   busySessions: number
-  /** Latest known target version across the fleet, used to tell whether an SSH host trails. */
+  /** Latest known target version across the fleet, used to tell whether a host trails. */
   fleetLatestVersion: string | null
+  /** Release channel that `fleetLatestVersion` belongs to (defaults to `'stable'`). */
+  fleetLatestChannel?: UpdateChannel
   /** Currently running local desktop version, which is the version an SSH fallback update installs. */
   selfVersion?: string | null
+  /** Release channel of the running local desktop build (defaults to `'stable'`). */
+  selfChannel?: UpdateChannel
+  /**
+   * Highest fleet version against which this remote host explicitly ran `updates.check` on its own
+   * channel and returned `idle` (no update available), preventing UI bounce-back loops.
+   */
+  confirmedIdleVersion?: string | null
   /** True when this host is actively participating in a batch initiated from this client. */
   inBatch: boolean
   /** True when the user explicitly skipped this host during the current batch. */
@@ -168,14 +212,33 @@ export const FLEET_RESTART_INCOMPLETE_ERROR = 'restart_incomplete'
 export function needsRemoteUpdateCheck(
   status: UpdateStatus | null,
   now: number,
-  options?: { staleMs?: number; fleetLatestVersion?: string | null },
+  options?: {
+    staleMs?: number
+    fleetLatestVersion?: string | null
+    fleetLatestChannel?: UpdateChannel
+    fleetLatestByChannel?: FleetVersionByChannel
+    confirmedIdleVersion?: string | null
+  },
 ): boolean {
   if (!status || status.state.kind !== 'idle') return false
   if (status.phase && status.phase !== 'idle') return false
   if (status.state.checkedAt === null) return true
   const staleMs = options?.staleMs ?? FLEET_REMOTE_CHECK_STALE_MS
   if (now - status.state.checkedAt >= staleMs) return true
-  const latest = options?.fleetLatestVersion ?? null
+  const nodeChannel = updateChannelOf(status)
+  let latest: string | null = null
+  if (options?.fleetLatestByChannel) {
+    latest = fleetLatestForChannel(options.fleetLatestByChannel, nodeChannel)
+  } else if (options?.fleetLatestVersion) {
+    const sourceChannel = options.fleetLatestChannel ?? 'stable'
+    latest = isFleetChannelCompatible(nodeChannel, sourceChannel)
+      ? options.fleetLatestVersion
+      : null
+  }
+  const confirmedIdle = options?.confirmedIdleVersion ?? null
+  if (confirmedIdle && latest && compareFleetVersions(confirmedIdle, latest) >= 0) {
+    return false
+  }
   if (latest && compareFleetVersions(latest, status.current) > 0) return true
   return false
 }
@@ -407,11 +470,27 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     localError,
     busySessions,
     fleetLatestVersion,
+    fleetLatestChannel = 'stable',
     selfVersion = null,
+    selfChannel = 'stable',
+    confirmedIdleVersion = null,
     inBatch,
     batchSkipped,
     now,
   } = input
+
+  const nodeUpdateChannel = updateChannelOf(status)
+  const effectiveFleetLatest =
+    fleetLatestVersion && isFleetChannelCompatible(nodeUpdateChannel, fleetLatestChannel)
+      ? fleetLatestVersion
+      : null
+  const effectiveSelfVersion =
+    selfVersion && isFleetChannelCompatible(nodeUpdateChannel, selfChannel) ? selfVersion : null
+  const confirmedIdleForTarget = Boolean(
+    confirmedIdleVersion &&
+    effectiveFleetLatest &&
+    compareFleetVersions(confirmedIdleVersion, effectiveFleetLatest) >= 0,
+  )
 
   const effectiveCurrent = status?.current || hostInfo?.version || currentVersion
   const base: Omit<FleetNodeSnapshot, 'channel' | 'phase' | 'canTrigger' | 'inPrimaryList'> = {
@@ -460,7 +539,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         ...base,
         channel,
         phase: 'restarting',
-        targetVersion: restartSession.targetVersion ?? base.targetVersion ?? fleetLatestVersion,
+        targetVersion: restartSession.targetVersion ?? base.targetVersion ?? effectiveFleetLatest,
         restartStartedAt: restartSession.startedAt,
         restartTimedOut: evaluation.timedOut,
         canTrigger: false,
@@ -485,7 +564,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         ...base,
         channel,
         phase: 'failed',
-        targetVersion: restartSession.targetVersion ?? base.targetVersion ?? fleetLatestVersion,
+        targetVersion: restartSession.targetVersion ?? base.targetVersion ?? effectiveFleetLatest,
         error: localError ?? FLEET_RESTART_INCOMPLETE_ERROR,
         canTrigger: true,
         inPrimaryList: true,
@@ -567,7 +646,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         inPrimaryList: true,
       }
     }
-    const sshTarget = selfVersion ?? fleetLatestVersion
+    const sshTarget = effectiveSelfVersion ?? effectiveFleetLatest
     if (localError) {
       if (batchSkipped) {
         return {
@@ -577,8 +656,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
           targetVersion:
             sshTarget && compareFleetVersions(sshTarget, effectiveCurrent) > 0
               ? sshTarget
-              : fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0
-                ? fleetLatestVersion
+              : effectiveFleetLatest &&
+                  compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0
+                ? effectiveFleetLatest
                 : null,
           canTrigger: false,
           inPrimaryList: false,
@@ -587,8 +667,8 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       const target =
         sshTarget && compareFleetVersions(sshTarget, effectiveCurrent) > 0
           ? sshTarget
-          : fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0
-            ? fleetLatestVersion
+          : effectiveFleetLatest && compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0
+            ? effectiveFleetLatest
             : null
       return {
         ...base,
@@ -610,12 +690,12 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         inPrimaryList: !batchSkipped,
       }
     }
-    if (fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0) {
+    if (effectiveFleetLatest && compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0) {
       return {
         ...base,
         channel: 'manual-daemon',
         phase: 'skipped',
-        targetVersion: fleetLatestVersion,
+        targetVersion: effectiveFleetLatest,
         skipReason: batchSkipped ? null : 'old_daemon',
         manualCommand: 'kettu update',
         canTrigger: false,
@@ -635,13 +715,13 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   // 5. Non-SSH legacy daemon without remote update support: transparent manual guidance.
   if (!isSelf && hostInfo && hostInfo.updates === false) {
     const trails = Boolean(
-      fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0,
+      effectiveFleetLatest && compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0,
     )
     return {
       ...base,
       channel: 'manual-daemon',
       phase: trails ? 'skipped' : 'uptodate',
-      targetVersion: trails ? fleetLatestVersion : null,
+      targetVersion: trails ? effectiveFleetLatest : null,
       skipReason: trails ? (batchSkipped ? null : 'old_daemon') : 'uptodate',
       manualCommand: trails ? 'kettu update' : null,
       canTrigger: false,
@@ -655,13 +735,13 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   if (!status) {
     if (localError) {
       const trailsFleet = Boolean(
-        fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0,
+        effectiveFleetLatest && compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0,
       )
       return {
         ...base,
         channel,
         phase: 'failed',
-        targetVersion: base.targetVersion ?? (trailsFleet ? fleetLatestVersion : null),
+        targetVersion: base.targetVersion ?? (trailsFleet ? effectiveFleetLatest : null),
         error: localError,
         canTrigger: false,
         inPrimaryList: true,
@@ -680,14 +760,14 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   if (status.state.kind === 'off') {
     const trails = Boolean(
       !isSelf &&
-      fleetLatestVersion &&
-      compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0,
+      effectiveFleetLatest &&
+      compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0,
     )
     return {
       ...base,
       channel: 'unsupported',
       phase: 'skipped',
-      targetVersion: trails ? fleetLatestVersion : null,
+      targetVersion: trails ? effectiveFleetLatest : null,
       skipReason: status.state.reason === 'development' ? 'development' : 'package_manager',
       canTrigger: false,
       inPrimaryList: false,
@@ -883,9 +963,9 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       }
     case 'error': {
       const trailsFleet = Boolean(
-        fleetLatestVersion && compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0,
+        effectiveFleetLatest && compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0,
       )
-      const fallbackTarget = base.targetVersion ?? (trailsFleet ? fleetLatestVersion : null)
+      const fallbackTarget = base.targetVersion ?? (trailsFleet ? effectiveFleetLatest : null)
       if (batchSkipped) {
         return {
           ...base,
@@ -909,15 +989,16 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     case 'idle': {
       const trailsFleet = Boolean(
         !isSelf &&
-        fleetLatestVersion &&
-        compareFleetVersions(fleetLatestVersion, effectiveCurrent) > 0,
+        effectiveFleetLatest &&
+        !confirmedIdleForTarget &&
+        compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0,
       )
       if (localError && !batchSkipped) {
         return {
           ...base,
           channel,
           phase: 'failed',
-          targetVersion: trailsFleet ? fleetLatestVersion : base.targetVersion,
+          targetVersion: trailsFleet ? effectiveFleetLatest : base.targetVersion,
           error: localError,
           canTrigger: true,
           inPrimaryList: true,
@@ -939,7 +1020,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
           ...base,
           channel,
           phase: batchSkipped ? 'skipped' : 'available',
-          targetVersion: fleetLatestVersion,
+          targetVersion: effectiveFleetLatest,
           canTrigger: !batchSkipped,
           inPrimaryList: !batchSkipped,
         }

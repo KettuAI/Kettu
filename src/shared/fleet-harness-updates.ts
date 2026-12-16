@@ -25,6 +25,27 @@ export interface FleetHarnessTarget {
   agentId: AgentId
 }
 
+export type HarnessListUpdateAction =
+  { kind: 'cli'; target: FleetHarnessTarget } | { kind: 'package'; harnessId: HarnessId }
+
+/**
+ * Resolves what clicking the end-of-row "Update" button in Settings › Harnesses should start.
+ * User-installed CLIs (`status.cli.update`) always go through the command-confirmation and update
+ * queue for `hostId`; Kettu-managed packages (`status.update`) keep direct package updates.
+ */
+export function resolveHarnessListUpdateAction(
+  status: Pick<AgentStatus, 'id' | 'harnessId' | 'cli' | 'update'>,
+  hostId: string | null,
+): HarnessListUpdateAction | null {
+  if (status.cli?.update) {
+    return { kind: 'cli', target: { hostId, agentId: status.id } }
+  }
+  if (status.update) {
+    return { kind: 'package', harnessId: status.harnessId }
+  }
+  return null
+}
+
 export interface FleetHarnessTaskError {
   kind: AgentTask['kind']
   message: string
@@ -820,9 +841,21 @@ export function deriveFleetCombinedView(
   const hasRemoteParticipation =
     hasRemoteClients || options.batchActive || harnesses.hasRemoteActionable
 
+  const harnessByKey = new Map<string, FleetHarnessItem>()
+  for (const item of harnesses.items) {
+    harnessByKey.set(item.key, item)
+  }
+  const activePendingConfirmKeys = new Set<string>()
+  for (const key of options.pendingConfirmKeys ?? []) {
+    const item = harnessByKey.get(key)
+    if (item && item.phase === 'available' && item.requiresConfirm) {
+      activePendingConfirmKeys.add(item.key)
+    }
+  }
+
   const totalTriggerable = clients.counts.triggerable + harnesses.counts.triggerable
   const totalFailed = clients.counts.failed + harnesses.counts.failed
-  const totalAttention = clients.counts.needsAttention + totalFailed
+  const totalAttention = clients.counts.needsAttention + totalFailed + activePendingConfirmKeys.size
   const totalActive = clients.counts.active + harnesses.counts.installing + harnesses.counts.queued
   const totalWaiting = clients.counts.waitingIdle + harnesses.counts.waiting
   const totalUpdated = clients.counts.updated + harnesses.counts.updated
@@ -921,22 +954,15 @@ export function deriveFleetCombinedView(
       activeDismissSet.add(fleetClientDismissId(node.id, node.targetVersion))
     }
   }
-  const harnessByKey = new Map<string, FleetHarnessItem>()
   for (const item of harnesses.items) {
-    harnessByKey.set(item.key, item)
     if (item.phase === 'available' || item.phase === 'failed' || item.phase === 'manual') {
       activeDismissSet.add(fleetHarnessDismissId(item.hostId, item.agentId, item.to))
     }
   }
-  for (const key of options.pendingConfirmKeys ?? []) {
+  for (const key of activePendingConfirmKeys) {
     const item = harnessByKey.get(key)
     if (item) {
       activeDismissSet.add(fleetHarnessDismissId(item.hostId, item.agentId, item.to))
-    } else {
-      const parsed = parseFleetHarnessKey(key)
-      if (parsed) {
-        activeDismissSet.add(fleetHarnessDismissId(parsed.hostId, parsed.agentId, ''))
-      }
     }
   }
   const activeDismissIds = [...activeDismissSet].sort()
@@ -947,11 +973,13 @@ export function deriveFleetCombinedView(
         ? `done:${totalUpdated}`
         : null
 
+  const hasManualAttentionTasks = harnesses.counts.manual > 0 || manualRemoteClients.length > 0
   const isDismissible =
     overallPhase === 'available' ||
     overallPhase === 'attention' ||
     overallPhase === 'self_ready' ||
-    overallPhase === 'done'
+    overallPhase === 'done' ||
+    (overallPhase === 'running' && hasManualAttentionTasks)
   const dismissedIdSet = new Set(options.dismissedTaskIds ?? [])
   const dismissedByIds =
     activeDismissIds.length > 0 &&
