@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs'
 import { access, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1090,5 +1091,190 @@ describe('turn-undo engine structured diff hunks', () => {
     expect(applied.status).toBe('applied')
     expect(await readFile(fileAgy, 'utf8')).toBe(originalAgy)
     expect(await readFile(fileCodex, 'utf8')).toBe(originalCodex)
+  })
+})
+
+describe('turn-undo engine TOCTOU digest revalidation (#6333)', () => {
+  it('aborts replacement and returns stale when the target file mutates after diffFileDigests', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'edited.ts')
+    await writeFile(file, 'after-turn\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-edit',
+        content: [{ type: 'diff', path: file, oldText: 'before-turn\n', newText: 'after-turn\n' }],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'edited.ts') {
+          writeFileSync(file, 'concurrent-newer-edit\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['edited.ts'])
+    expect(result.preview.canApply).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('concurrent-newer-edit\n')
+  })
+
+  it('aborts deletion and returns stale when a created file mutates after diffFileDigests', async () => {
+    const root = await makeWorkspace()
+    const created = path.join(root, 'created.ts')
+    await writeFile(created, 'created-in-turn\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-create',
+        content: [{ type: 'diff', path: created, oldText: null, newText: 'created-in-turn\n' }],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'created.ts') {
+          writeFileSync(created, 'created-in-turn\nuser-appended\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['created.ts'])
+    expect(result.preview.canApply).toBe(false)
+    expect(await readFile(created, 'utf8')).toBe('created-in-turn\nuser-appended\n')
+  })
+
+  it('aborts restore and returns stale when a file appears at the deleted path mid-undo', async () => {
+    const root = await makeWorkspace()
+    const deleted = path.join(root, 'deleted.ts')
+
+    const entries = [
+      tool({
+        id: 't-delete',
+        toolKind: 'delete',
+        content: [
+          { type: 'diff', path: deleted, oldText: 'original-before-delete\n', newText: '' },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'deleted.ts') {
+          writeFileSync(deleted, 'newly-created-concurrently\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['deleted.ts'])
+    expect(await readFile(deleted, 'utf8')).toBe('newly-created-concurrently\n')
+  })
+
+  it('rolls back earlier applied writes when a later file mutates mid-undo, preserving newer concurrent edits', async () => {
+    const root = await makeWorkspace()
+    const first = path.join(root, 'first.ts')
+    const secondCreated = path.join(root, 'second.ts')
+    const third = path.join(root, 'third.ts')
+    await writeFile(first, 'first-after\n', 'utf8')
+    await writeFile(secondCreated, 'second-created\n', 'utf8')
+    await writeFile(third, 'third-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-multi',
+        content: [
+          { type: 'diff', path: first, oldText: 'first-before\n', newText: 'first-after\n' },
+          { type: 'diff', path: secondCreated, oldText: null, newText: 'second-created\n' },
+          { type: 'diff', path: third, oldText: 'third-before\n', newText: 'third-after\n' },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'third.ts') {
+          writeFileSync(third, 'third-concurrent-edit\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['third.ts'])
+    // Earlier applied files are rolled back cleanly; third.ts retains its concurrent edit.
+    expect(await readFile(first, 'utf8')).toBe('first-after\n')
+    expect(await readFile(secondCreated, 'utf8')).toBe('second-created\n')
+    expect(await readFile(third, 'utf8')).toBe('third-concurrent-edit\n')
+  })
+
+  it('does not clobber unexpected external edits written to an already-reverted file during rollback', async () => {
+    const root = await makeWorkspace()
+    const first = path.join(root, 'first.ts')
+    const second = path.join(root, 'second.ts')
+    await writeFile(first, 'first-after\n', 'utf8')
+    await writeFile(second, 'second-after\n', 'utf8')
+
+    const entries = [
+      tool({
+        id: 't-conflict-rollback',
+        content: [
+          { type: 'diff', path: first, oldText: 'first-before\n', newText: 'first-after\n' },
+          { type: 'diff', path: second, oldText: 'second-before\n', newText: 'second-after\n' },
+        ],
+      }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+      beforeWrite: (relative) => {
+        if (relative === 'second.ts') {
+          // Simulate an external writer mutating both the already-reverted file and the next target.
+          writeFileSync(first, 'first-external-newer\n', 'utf8')
+          writeFileSync(second, 'second-external-newer\n', 'utf8')
+        }
+      },
+    })
+
+    expect(result.status).toBe('stale')
+    if (result.status !== 'stale') throw new Error('expected stale result')
+    expect(result.changedPaths).toEqual(['first.ts', 'second.ts'])
+    expect(await readFile(first, 'utf8')).toBe('first-external-newer\n')
+    expect(await readFile(second, 'utf8')).toBe('second-external-newer\n')
   })
 })
