@@ -1608,6 +1608,14 @@
       "requiresExtension": "Pi {{version}} or later is required so Kettu can enforce tool permissions.",
       "disabled": "Kettu-managed permission modes are turned off for Pi. Turn them on in Settings › Agents › Pi to switch modes."
     },
+    "provider": {
+      "requiresExtension": "Pi {{version}} or later is required to use custom model providers.",
+      "extensionUnavailable": "Kettu's Pi extension could not be loaded, so the custom model provider could not be activated.",
+      "noModel": "Custom model provider {{provider}} has no model configured for Pi.",
+      "modelUnavailable": "Custom model {{model}} from {{provider}} is not available in Pi. Check the provider configuration and retry.",
+      "activationFailed": "Pi could not switch to custom model {{model}} from {{provider}}: {{reason}}",
+      "mismatch": "Pi did not activate custom model {{model}} from {{provider}}."
+    },
     "noAnswer": "pi did not answer {{command}} within {{seconds}} s",
     "refused": "pi refused it"
   },
