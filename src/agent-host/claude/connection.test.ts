@@ -435,10 +435,12 @@ describe('the Claude Agent SDK driver', () => {
     await connection.newSession('/repo', {})
     expect(asked).toEqual(['/opt/claude/bin/claude'])
     expect(sdk.last.options.pathToClaudeCodeExecutable).toBe('/opt/homebrew/bin/claude')
+    expect(sdk.last.options.env?.CLAUDE_CODE_EXECUTABLE).toBe('/opt/homebrew/bin/claude')
     expect(spawned.at(-1)?.command).toBe('/opt/homebrew/bin/claude')
     // The next start asks about the CLI it now runs.
     await connection.newSession('/repo', {})
     expect(asked).toEqual(['/opt/claude/bin/claude', '/opt/homebrew/bin/claude'])
+    expect(sdk.last.options.env?.CLAUDE_CODE_EXECUTABLE).toBe('/opt/homebrew/bin/claude')
   })
 
   it('fails a start with why when no CLI is found again, before the SDK runs', async () => {

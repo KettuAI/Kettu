@@ -331,6 +331,111 @@ const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
 /** How long after it ended delivered work is still checked for a merge. */
 const DELIVERY_WATCH_MS = 7 * 24 * 60 * 60_000
 
+/** Maximum consecutive failed delivery worktree cleanup attempts before automatic retries stop. */
+export const DELIVERY_CLEANUP_MAX_RETRIES = 6
+
+/** Maximum exponential backoff delay between failed delivery worktree cleanup retries. */
+export const DELIVERY_CLEANUP_MAX_BACKOFF_MS = 24 * 60 * 60_000
+
+const PERMANENT_CLEANUP_ERRNO = new Set(['EPERM', 'EACCES', 'ENOENT', 'ENOTDIR'])
+const PERMANENT_CLEANUP_RE =
+  /operation not permitted|permission denied|no such file or directory|not a git repository|is not a working tree|unable to read current working directory|cannot chdir to|does not exist/i
+
+/** Classifies non-transient worktree/repo errors that should stop automatic cleanup retries immediately. */
+export function isPermanentDeliveryCleanupError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const code = (error as NodeJS.ErrnoException).code
+    if (typeof code === 'string' && PERMANENT_CLEANUP_ERRNO.has(code.toUpperCase())) return true
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return PERMANENT_CLEANUP_RE.test(message)
+}
+
+/**
+ * Coalesces concurrent/in-flight atomic ledger writes so N rapid mutations share at most one
+ * in-flight write and one trailing write instead of queueing N full-ledger serializations.
+ */
+class CoalescedWriter {
+  private running = false
+  private scheduled = false
+  private current: Promise<void> = Promise.resolve()
+  private pending: {
+    promise: Promise<void>
+    resolve: () => void
+    reject: (error: unknown) => void
+  } | null = null
+
+  constructor(private readonly write: () => Promise<void>) {}
+
+  /** Latest promise that settles once currently queued writes have completed. */
+  get settled(): Promise<void> {
+    return this.pending ? this.pending.promise : this.current
+  }
+
+  /** Whether any write is scheduled, queued, or currently running. */
+  get hasPending(): boolean {
+    return this.pending !== null || this.running || this.scheduled
+  }
+
+  /**
+   * Queues a coalesced write: calls arriving in the same microtask or while a write is in flight
+   * share a single trailing write and resolve only once a write containing their state completes.
+   */
+  request(): Promise<void> {
+    if (!this.pending) {
+      let resolve!: () => void
+      let reject!: (error: unknown) => void
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      promise.catch(() => {})
+      this.pending = { promise, resolve, reject }
+    }
+    const promise = this.pending.promise
+    if (!this.running && !this.scheduled) {
+      this.scheduled = true
+      queueMicrotask(() => {
+        this.scheduled = false
+        void this.pump()
+      })
+    }
+    return promise
+  }
+
+  /** Waits until every queued and in-flight write has finished. */
+  async drain(): Promise<void> {
+    while (this.pending || this.running || this.scheduled) {
+      const wait = this.pending?.promise ?? this.current
+      await wait.catch(() => {})
+      if (this.scheduled) await Promise.resolve()
+    }
+  }
+
+  private async pump(): Promise<void> {
+    if (this.running) return
+    this.running = true
+    try {
+      while (this.pending) {
+        const batch = this.pending
+        this.pending = null
+        const run = (async () => {
+          try {
+            await this.write()
+            batch.resolve()
+          } catch (error) {
+            batch.reject(error)
+          }
+        })()
+        this.current = run
+        await run
+      }
+    } finally {
+      this.running = false
+    }
+  }
+}
+
 /** The most characters of what someone outside asked that a notice keeps. */
 const ASKED_CHARS = 280
 
@@ -1519,9 +1624,9 @@ export class BotManager {
   private readonly suppressedDeliveries = new Set<string>()
   private remoteEventsNeeded = false
   private loaded = false
-  /** Serializes atomic writes to bots-requests.json and bots-handoffs.json to prevent .tmp races. */
-  private requestsWrite: Promise<void> = Promise.resolve()
-  private handoffsWrite: Promise<void> = Promise.resolve()
+  /** Coalesces and serializes atomic writes to bots-requests.json and bots-handoffs.json. */
+  private readonly requestsWriter = new CoalescedWriter(() => this.writeRequestsToStorage())
+  private readonly handoffsWriter = new CoalescedWriter(() => this.writeHandoffsToStorage())
   private runtimeWrite: Promise<void> = Promise.resolve()
   private runtimeTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
@@ -1551,6 +1656,12 @@ export class BotManager {
   private deliverySweepTimer: ReturnType<typeof setInterval> | null = null
   /** Requests whose worktree is being removed. */
   private readonly deliveryCleaning = new Set<string>()
+  /** Per-request exponential backoff / permanent-stop state for failed delivery worktree cleanups. */
+  private readonly deliveryCleanupFailures = new Map<
+    string,
+    { failures: number; nextRetryAt: number; stopped: boolean }
+  >()
+  private deliverySweepInFlight = false
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
   private readonly heldAnswers = new Map<
@@ -1999,6 +2110,7 @@ export class BotManager {
     this.tempSweepTimer = null
     if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
     this.deliverySweepTimer = null
+    this.deliveryCleanupFailures.clear()
     this.heldAnswers.clear()
     this.pendingRework.clear()
     this.wakeBoundaries.clear()
@@ -2046,18 +2158,16 @@ export class BotManager {
     while (true) {
       const botWrites = [...this.botWrites.values()]
       const botWritesSet = new Set(botWrites)
-      const requestsWrite = this.requestsWrite
-      const handoffsWrite = this.handoffsWrite
       const runtimeWrite = this.runtimeWrite
       await Promise.all([
         ...botWrites.map((write) => write.catch(() => {})),
-        requestsWrite.catch(() => {}),
-        handoffsWrite.catch(() => {}),
+        this.requestsWriter.drain(),
+        this.handoffsWriter.drain(),
         runtimeWrite.catch(() => {}),
       ])
       const unchanged =
-        this.requestsWrite === requestsWrite &&
-        this.handoffsWrite === handoffsWrite &&
+        !this.requestsWriter.hasPending &&
+        !this.handoffsWriter.hasPending &&
         this.runtimeWrite === runtimeWrite &&
         [...this.botWrites.values()].every((write) => botWritesSet.has(write))
       if (unchanged) return
@@ -4057,8 +4167,20 @@ export class BotManager {
     this.deps.onRemoteEventsNeeded?.(needed)
   }
 
+  private async writeRequestsToStorage(): Promise<void> {
+    const pinnedIds = new Set<string>()
+    for (const handoff of this.handoffs.values()) {
+      for (const reqId of handoff.requestIds) pinnedIds.add(reqId)
+    }
+    await this.storage.saveRequests([...this.requests.values()], pinnedIds)
+  }
+
+  private writeHandoffsToStorage(): Promise<void> {
+    return this.storage.saveHandoffs([...this.handoffs.values()], this.handoffHistory)
+  }
+
   private persistRequests(): Promise<void> {
-    if (this.disposed) return this.requestsWrite.catch(() => {})
+    if (this.disposed) return this.requestsWriter.settled.catch(() => {})
     this.syncRemoteEventsNeeded()
     for (const request of this.requests.values()) {
       this.syncClock(request)
@@ -4066,24 +4188,12 @@ export class BotManager {
     }
     this.armWaitExpiry()
     this.armApprovalTimer()
-    const run = async () => {
-      const pinnedIds = new Set<string>()
-      for (const handoff of this.handoffs.values()) {
-        for (const reqId of handoff.requestIds) pinnedIds.add(reqId)
-      }
-      await this.storage.saveRequests([...this.requests.values()], pinnedIds)
-    }
-    const next = this.requestsWrite.then(run, run)
-    this.requestsWrite = next
-    return next
+    return this.requestsWriter.request()
   }
 
   private persistHandoffs(): Promise<void> {
-    if (this.disposed) return this.handoffsWrite.catch(() => {})
-    const run = () => this.storage.saveHandoffs([...this.handoffs.values()], this.handoffHistory)
-    const next = this.handoffsWrite.then(run, run)
-    this.handoffsWrite = next
-    return next
+    if (this.disposed) return this.handoffsWriter.settled.catch(() => {})
+    return this.handoffsWriter.request()
   }
 
   /** Lists all Bots, recent dispatch requests, and installed plugin Bot channels. */
@@ -10928,6 +11038,7 @@ export class BotManager {
   /** 重试或恢复任务：支持失败/过期/已停止/等待中重跑，以及审批超时与无审批卡中断态的恢复。 */
   async retryPending(requestId: string): Promise<BotRequest> {
     await this.load()
+    this.deliveryCleanupFailures.delete(requestId)
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const bot = this.bots.get(request.botId)
@@ -16347,6 +16458,7 @@ export class BotManager {
     excludeRequestId?: string,
   ): Promise<void> {
     if (this.disposed || !projectPath) return
+    const now = this.now()
     const candidates = [...this.requests.values()].filter(
       (request) =>
         request.id !== excludeRequestId &&
@@ -16356,7 +16468,8 @@ export class BotManager {
         request.delivery.cleanedAt === undefined &&
         request.delivery.choice !== 'discard' &&
         BOT_TERMINAL_STATUSES.has(request.status) &&
-        samePath(request.projectPath, projectPath, this.deps.platform),
+        samePath(request.projectPath, projectPath, this.deps.platform) &&
+        this.canAttemptDeliveryCleanup(request.id, now),
     )
     for (const candidate of candidates) {
       if (this.disposed) return
@@ -16382,6 +16495,7 @@ export class BotManager {
    */
   async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
     await this.load()
+    this.deliveryCleanupFailures.delete(requestId)
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const delivery = request.delivery
@@ -16459,6 +16573,56 @@ export class BotManager {
     return null
   }
 
+  private canAttemptDeliveryCleanup(requestId: string, now: number): boolean {
+    const state = this.deliveryCleanupFailures.get(requestId)
+    if (!state) return true
+    if (state.stopped) return false
+    return now >= state.nextRetryAt
+  }
+
+  private recordDeliveryCleanupFailure(requestId: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    if (isPermanentDeliveryCleanupError(error)) {
+      this.deliveryCleanupFailures.set(requestId, {
+        failures: DELIVERY_CLEANUP_MAX_RETRIES,
+        nextRetryAt: Number.POSITIVE_INFINITY,
+        stopped: true,
+      })
+      this.deps.log(
+        'warn',
+        `Stopping automatic worktree cleanup retries for ${requestId} (permanent error): ${message}`,
+      )
+      return
+    }
+    const prev = this.deliveryCleanupFailures.get(requestId)
+    const failures = (prev?.failures ?? 0) + 1
+    if (failures >= DELIVERY_CLEANUP_MAX_RETRIES) {
+      this.deliveryCleanupFailures.set(requestId, {
+        failures,
+        nextRetryAt: Number.POSITIVE_INFINITY,
+        stopped: true,
+      })
+      this.deps.log(
+        'warn',
+        `Stopping automatic worktree cleanup retries for ${requestId} after ${failures} failed attempts: ${message}`,
+      )
+      return
+    }
+    const delayMs = Math.min(
+      DELIVERY_CLEANUP_MAX_BACKOFF_MS,
+      DELIVERY_SWEEP_EVERY_MS * 2 ** failures,
+    )
+    this.deliveryCleanupFailures.set(requestId, {
+      failures,
+      nextRetryAt: this.now() + delayMs,
+      stopped: false,
+    })
+    this.deps.log(
+      'warn',
+      `Could not clean up the worktree of ${requestId} (attempt ${failures}/${DELIVERY_CLEANUP_MAX_RETRIES}, next retry in ${Math.round(delayMs / 60_000)}m): ${message}`,
+    )
+  }
+
   /**
    * Removes the worktree of ended work whose change is merged, here or on the computer it ran on,
    * and converges its delivery card immediately even when worktree deletion is deferred.
@@ -16498,6 +16662,7 @@ export class BotManager {
     this.deliveryCleaning.add(request.id)
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
+      this.deliveryCleanupFailures.delete(request.id)
       if (result === 'removed') {
         this.deps.log(
           'info',
@@ -16510,10 +16675,7 @@ export class BotManager {
         void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
       }
     } catch (error) {
-      this.deps.log(
-        'warn',
-        `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
-      )
+      this.recordDeliveryCleanupFailure(request.id, error)
     } finally {
       this.deliveryCleaning.delete(request.id)
     }
@@ -16557,37 +16719,56 @@ export class BotManager {
    * their projects once, so a merge done on the remote is seen.
    */
   private async sweepDeliveries(): Promise<void> {
-    if (this.disposed) return
-    const since = this.now() - DELIVERY_WATCH_MS
-    const watched = [...this.requests.values()].filter(
-      (request) =>
-        request.delivery !== undefined &&
-        request.delivery.cleanedAt === undefined &&
-        request.delivery.choice !== 'discard' &&
-        request.worktree === true &&
-        BOT_TERMINAL_STATUSES.has(request.status) &&
-        (request.endedAt ?? request.updatedAt) >= since,
-    )
-    const fetch = this.deps.fetchProject
-    if (fetch) {
-      const fetched = new Set<string>()
-      // Work on another computer is fetched there, when it is asked to clean up.
-      for (const request of watched) {
-        if (request.targetHostId !== null) continue
-        const key = pathKey(request.projectPath, this.deps.platform)
-        if (this.disposed || !request.projectPath || fetched.has(key)) continue
-        fetched.add(key)
-        await fetch(request.projectPath).catch((error: unknown) => {
-          this.deps.log(
-            'info',
-            `Could not fetch ${request.projectPath} before looking for merged work: ${String(error)}`,
-          )
-        })
+    if (this.disposed || this.deliverySweepInFlight) return
+    this.deliverySweepInFlight = true
+    try {
+      const now = this.now()
+      const since = now - DELIVERY_WATCH_MS
+      // Prune failure entries for requests that were removed, cleaned, or fell out of the watch window.
+      for (const requestId of this.deliveryCleanupFailures.keys()) {
+        const req = this.requests.get(requestId)
+        if (
+          !req?.delivery ||
+          req.delivery.cleanedAt !== undefined ||
+          req.delivery.choice === 'discard' ||
+          (req.endedAt ?? req.updatedAt) < since
+        ) {
+          this.deliveryCleanupFailures.delete(requestId)
+        }
       }
-    }
-    for (const request of watched) {
-      if (this.disposed) return
-      await this.cleanUpDelivery(request)
+      const watched = [...this.requests.values()].filter(
+        (request) =>
+          request.delivery !== undefined &&
+          request.delivery.cleanedAt === undefined &&
+          request.delivery.choice !== 'discard' &&
+          request.worktree === true &&
+          BOT_TERMINAL_STATUSES.has(request.status) &&
+          (request.endedAt ?? request.updatedAt) >= since &&
+          this.canAttemptDeliveryCleanup(request.id, now),
+      )
+      const fetch = this.deps.fetchProject
+      if (fetch) {
+        const fetched = new Set<string>()
+        // Work on another computer is fetched there, when it is asked to clean up.
+        for (const request of watched) {
+          if (request.targetHostId !== null) continue
+          const key = pathKey(request.projectPath, this.deps.platform)
+          if (this.disposed || !request.projectPath || fetched.has(key)) continue
+          fetched.add(key)
+          await fetch(request.projectPath).catch((error: unknown) => {
+            this.deps.log(
+              'info',
+              `Could not fetch ${request.projectPath} before looking for merged work: ${String(error)}`,
+            )
+          })
+        }
+      }
+      for (const request of watched) {
+        if (this.disposed) return
+        await this.cleanUpDelivery(request)
+      }
+    } finally {
+      this.deliverySweepInFlight = false
     }
   }
 
