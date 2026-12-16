@@ -157,8 +157,15 @@ class MockExtensionClient {
         this.send({ type: 'reply', id, ok: false, error })
         return
       }
-      this.attached.add(Number(params.tabId))
-      this.send({ type: 'reply', id, ok: true, result: { attached: true } })
+      const tabId = Number(params.tabId)
+      this.attached.add(tabId)
+      const targetId = this.tabs.get(tabId)?.targetId
+      this.send({
+        type: 'reply',
+        id,
+        ok: true,
+        result: { attached: true, ...(targetId ? { targetId } : {}) },
+      })
       return
     }
     if (method === 'cdp.detach') {
@@ -1750,6 +1757,114 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     )
     expect('result' in selectAllowed).toBe(true)
     expect(external.agentTab('s-ext-strict')).toBe('ext:prof-strict:77')
+  })
+
+  it('tracks and cleans up extension targetId mappings while staying backward-compatible with 0.1.3 extensions (#6325)', async () => {
+    const { external, tools, server } = await setup({ transport: 'tcp' })
+
+    // 1. Modern extension reporting optional targetId on tabs.list / tabUpdated / cdp.attach.
+    const modernExt = new MockExtensionClient()
+    modernExt.tabs.set(41, {
+      tabId: 41,
+      windowId: 1,
+      title: 'Docs',
+      url: 'https://docs.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+      targetId: 'CDP-TARGET-41',
+    })
+    modernExt.tabs.set(42, {
+      tabId: 42,
+      windowId: 1,
+      title: 'Dashboard',
+      url: 'https://dash.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+      targetId: 'CDP-TARGET-42',
+    })
+    await modernExt.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => modernExt.close())
+    modernExt.hello('prof-modern', 'Modern')
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:41')).toBe('CDP-TARGET-41')
+      expect(external.resolvedCdpTargetId('ext:prof-modern:42')).toBe('CDP-TARGET-42')
+    })
+
+    // Updating a tab's targetId replaces the prior mapping cleanly.
+    modernExt.tabs.set(41, {
+      ...modernExt.tabs.get(41)!,
+      targetId: 'CDP-TARGET-41-NEW',
+    })
+    modernExt.send({ type: 'tabUpdated', tab: modernExt.tabs.get(41)! })
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:41')).toBe('CDP-TARGET-41-NEW')
+    })
+
+    // Removing a tab clears its mapping immediately.
+    modernExt.tabs.delete(42)
+    modernExt.send({ type: 'tabRemoved', tabId: 42 })
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:42')).toBeNull()
+    })
+
+    // Spoofed overlayConflict from the extension when no direct CDP peer exists is ignored.
+    external.setSessionEngine('s-modern', 'extension')
+    await external.shareTab('s-modern', 'ext:prof-modern:41', { makeActive: true })
+    expect('result' in (await tools.call(1, 's-modern', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s-modern').kind).toBe('agent')
+    const logBeforeSpoof = modernExt.protocolLog.length
+    modernExt.send({
+      type: 'overlayConflict',
+      tabId: 41,
+      targetId: 'CDP-TARGET-41-NEW',
+      conflictingHostId: '__kettu_ext_overlay_host__',
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(tools.control('s-modern').kind).toBe('agent')
+    expect(modernExt.attached.has(41)).toBe(true)
+    expect(
+      modernExt.protocolLog
+        .slice(logBeforeSpoof)
+        .some(
+          (entry) =>
+            (entry.method === 'overlay.update' && entry.kind === 'idle') ||
+            entry.method === 'cdp.detach',
+        ),
+    ).toBe(false)
+
+    // Disconnecting the extension instance clears all remaining targetId mappings for that instance.
+    modernExt.close()
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:41')).toBeNull()
+    })
+
+    // 2. Legacy 0.1.3 extension omitting targetId everywhere continues working with zero degradation.
+    const legacyExt = new MockExtensionClient()
+    legacyExt.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'Legacy Page',
+      url: 'https://legacy.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await legacyExt.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => legacyExt.close())
+    legacyExt.hello('prof-legacy', 'Legacy')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s-legacy', 'extension')
+    await external.shareTab('s-legacy', 'ext:prof-legacy:55', { makeActive: true })
+    expect(external.resolvedCdpTargetId('ext:prof-legacy:55')).toBeNull()
+    const legacySnap = await tools.call(2, 's-legacy', 'browser_snapshot', {})
+    expect('result' in legacySnap).toBe(true)
+    expect(tools.control('s-legacy').kind).toBe('agent')
+    expect(legacyExt.attached.has(55)).toBe(true)
   })
 })
 
