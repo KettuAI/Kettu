@@ -20,7 +20,7 @@ function policy(cdns: string): string {
     `font-src 'self' data:${cdns}`,
     `img-src 'self' data: blob:${cdns}`,
     "media-src 'self' data: blob:",
-    `connect-src 'self'${cdns}`,
+    `connect-src 'self' data: blob:${cdns}`,
     "worker-src 'self' blob:",
     "frame-src 'self'",
     "form-action 'none'",

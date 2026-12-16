@@ -8,6 +8,7 @@ import {
   globalShortcut,
   MessageChannelMain,
   nativeTheme,
+  net,
   powerMonitor,
   powerSaveBlocker,
   protocol,
@@ -110,7 +111,7 @@ import { BrowserViews } from './browser/views'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
-import { SiteIcons } from './browser/site-icons'
+import { createNetIconFetch, SiteIcons } from './browser/site-icons'
 import { startSignIns } from './browser/signins'
 import {
   asksForDebug,
@@ -787,10 +788,11 @@ async function start(): Promise<void> {
   })
   void browserProxy.sync(settings.get().proxy, settings.get().browser.proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
-    fetch: async (url, init) => {
-      await browserProxy.ready()
-      return browserSession.fetch(url, init) as unknown as Promise<Response>
-    },
+    fetch: createNetIconFetch({
+      request: (options) => net.request(options),
+      session: browserSession,
+      beforeRequest: () => browserProxy.ready(),
+    }),
     changed: (event) => broadcast('browser:site-icon', event),
   })
   const signIns = await startSignIns(userDataPath, browserSession.cookies, (sites) =>

@@ -157,6 +157,94 @@ describe.each([{ fts: true }, { fts: false }])('the search index (fts: $fts)', (
     index.close()
   })
 
+  it('omits uncompressed text on global=0 rows while preserving findIn, transitions, and no-op upserts', () => {
+    const file = tempFile()
+    const index = open(file)
+    const toolText = 'Ordinary Tool Output CAFÉ ENOENT_MARKER '.repeat(80)
+    const replyText = 'Conversational Reply CAFÉ BLUEPRINT_MARKER'
+    fill(index, 's1', 10, [{ ...message(0, toolText), global: false }, message(1, replyText)])
+
+    // Verify in-session find works on global=0 rows, while global search skips them and preserves
+    // original mixed-case/accented snippets on global=1 rows.
+    expect(index.findIn('s1', queryWords('cafe enoent_marker'), 10)).toEqual({
+      matches: [{ pos: 0, entryId: 'e0', role: 'agent', occurrences: 160 }],
+      capped: false,
+    })
+    expect(find(index, 'ENOENT_MARKER')).toEqual([])
+    expect(find(index, 'BLUEPRINT_MARKER')).toEqual([['s1', 1, 1]])
+    expect(index.snippets(queryWords('cafe'), [{ sessionId: 's1', pos: 1 }])[0]?.snippet).toContain(
+      'Conversational Reply CAFÉ',
+    )
+    // Defensive fallback if snippets() is ever asked for a global=0 row.
+    expect(
+      index.snippets(queryWords('enoent'), [{ sessionId: 's1', pos: 0 }])[0]?.snippet,
+    ).toContain('enoent_marker')
+    index.close()
+
+    // Inspect SQLite rows directly: global=0 stores empty text, global=1 stores verbatim text.
+    const probe = new DatabaseSync(file)
+    const rows = probe
+      .prepare('SELECT pos, global, text, length(folded) AS folded_len FROM message ORDER BY pos')
+      .all() as Array<{ pos: number; global: number; text: string; folded_len: number }>
+    expect(rows).toEqual([
+      { pos: 0, global: 0, text: '', folded_len: expect.any(Number) },
+      { pos: 1, global: 1, text: replyText, folded_len: expect.any(Number) },
+    ])
+    expect(rows[0]!.folded_len).toBeGreaterThan(2_000)
+
+    // Audit UPDATEs to confirm re-upserting an identical global=0 row is a no-op.
+    probe.exec(`
+      CREATE TABLE global0_audit (n INTEGER NOT NULL);
+      INSERT INTO global0_audit VALUES (0);
+      CREATE TRIGGER audit_global0_update AFTER UPDATE ON message BEGIN
+        UPDATE global0_audit SET n = n + 1;
+      END;
+    `)
+    probe.close()
+
+    const reopened = open(file)
+    reopened.apply(
+      's1',
+      { upserts: [{ ...message(0, toolText), global: false }], removed: [] },
+      { from: 10, to: 11 },
+    )
+    reopened.close()
+
+    const checkNoop = new DatabaseSync(file)
+    expect(Number(checkNoop.prepare('SELECT n FROM global0_audit').get()!.n)).toBe(0)
+    checkNoop.close()
+
+    // Promoting global=0 -> global=1 restores text; demoting global=1 -> global=0 clears text.
+    const toggled = open(file)
+    toggled.apply(
+      's1',
+      { upserts: [{ ...message(0, 'Promoted Plan CAFÉ'), global: true }], removed: [] },
+      { from: 11, to: 12 },
+    )
+    expect(find(toggled, 'promoted plan')).toEqual([['s1', 0, 1]])
+    expect(
+      toggled.snippets(queryWords('promoted'), [{ sessionId: 's1', pos: 0 }])[0]?.snippet,
+    ).toBe('Promoted Plan CAFÉ')
+    toggled.apply(
+      's1',
+      { upserts: [{ ...message(0, 'Demoted Tool CAFÉ'), global: false }], removed: [] },
+      { from: 12, to: 13 },
+    )
+    expect(find(toggled, 'promoted')).toEqual([])
+    expect(find(toggled, 'demoted')).toEqual([])
+    expect(toggled.findIn('s1', queryWords('demoted cafe'), 10).matches.map((m) => m.pos)).toEqual([
+      0,
+    ])
+    toggled.close()
+
+    const afterDemote = new DatabaseSync(file)
+    const demotedRow = afterDemote
+      .prepare('SELECT global, text, folded FROM message WHERE session_id = ? AND pos = 0')
+      .get('s1') as { global: number; text: string; folded: string }
+    afterDemote.close()
+    expect(demotedRow).toEqual({ global: 0, text: '', folded: 'demoted tool cafe' })
+  })
+
   it('keeps the newest matches of a session when there are more than the limit', () => {
     const index = open()
     fill(
@@ -375,8 +463,8 @@ describe('reading the search index from another connection', () => {
   })
 
   it('removes obsolete index format files without touching the current index file', () => {
-    expect(INDEX_FORMAT).toBe(3)
-    expect(INDEX_FILE).toBe('search-3.db')
+    expect(INDEX_FORMAT).toBe(4)
+    expect(INDEX_FILE).toBe('search-4.db')
 
     const file = tempFile()
     const dir = path.dirname(file)
@@ -385,11 +473,17 @@ describe('reading the search index from another connection', () => {
     const legacyV2 = path.join(dir, 'search-2.db')
     const legacyV2Wal = `${legacyV2}-wal`
     const legacyV2Shm = `${legacyV2}-shm`
+    const legacyV3 = path.join(dir, 'search-3.db')
+    const legacyV3Wal = `${legacyV3}-wal`
+    const legacyV3Shm = `${legacyV3}-shm`
     writeFileSync(legacyV1, 'old-v1')
     writeFileSync(legacyV1Wal, 'old-v1-wal')
     writeFileSync(legacyV2, 'bloated-v2'.repeat(1_000))
     writeFileSync(legacyV2Wal, 'old-v2-wal')
     writeFileSync(legacyV2Shm, 'old-v2-shm')
+    writeFileSync(legacyV3, 'bloated-v3'.repeat(1_000))
+    writeFileSync(legacyV3Wal, 'old-v3-wal')
+    writeFileSync(legacyV3Shm, 'old-v3-shm')
 
     const current = SearchIndex.open(file, log)
     SearchIndex.removeObsolete(dir)
@@ -399,6 +493,9 @@ describe('reading the search index from another connection', () => {
     expect(existsSync(legacyV2)).toBe(false)
     expect(existsSync(legacyV2Wal)).toBe(false)
     expect(existsSync(legacyV2Shm)).toBe(false)
+    expect(existsSync(legacyV3)).toBe(false)
+    expect(existsSync(legacyV3Wal)).toBe(false)
+    expect(existsSync(legacyV3Shm)).toBe(false)
     expect(existsSync(file)).toBe(true)
     current.close()
   })
