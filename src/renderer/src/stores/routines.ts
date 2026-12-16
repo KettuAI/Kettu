@@ -19,6 +19,11 @@ import {
   type TimeLimitMinutes,
 } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
+import {
+  createRoutineDraftSaver,
+  type RoutineDraftSaver,
+  type RoutineEditingDraft,
+} from '@shared/routine-editing-draft'
 import { withScheduleTimeZone } from '@shared/schedule'
 import { errorMessage, host, hostAt, learnRoutineHost, routineHost } from '@renderer/lib/host'
 import type { OptionValues } from './agent-options'
@@ -75,11 +80,7 @@ export interface NewRoutineFormDraft {
   schedule: Schedule
 }
 
-/** 已有例程详情页尚未失焦提交的临时编辑内容（按 routineId 索引，非持久化）。 */
-export interface RoutineEditingDraft {
-  name: string
-  prompt: string
-}
+export type { RoutineEditingDraft }
 
 interface RoutinesStore {
   /** Every host's routines, this computer's first. */
@@ -232,6 +233,7 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   removed(routineId, hostId = null) {
     // A host removes only its own.
     if (routineHost(routineId) !== hostId) return
+    disposeRoutineDraftSaver(routineId)
     set((state) => {
       const byId = { ...state.byId }
       delete byId[routineId]
@@ -481,13 +483,20 @@ export function routinesHostClosed(hostId: string): void {
     const gone = new Set(own.ids)
     const byId = { ...state.byId }
     const runs = { ...state.runs }
+    const editingDrafts = { ...state.editingDrafts }
     for (const id of gone) {
+      const saver = draftSavers.get(id)
+      if (saver) {
+        draftSavers.delete(id)
+        saver.dispose()
+      }
       delete byId[id]
       delete runs[id]
+      delete editingDrafts[id]
     }
     const others = { ...state.others }
     delete others[hostId]
-    return { byId, runs, others, order: state.order.filter((id) => !gone.has(id)) }
+    return { byId, runs, editingDrafts, others, order: state.order.filter((id) => !gone.has(id)) }
   })
 }
 
@@ -503,11 +512,58 @@ export function clearNewRoutineDraft(): void {
   }
 }
 
+const draftSavers = new Map<string, RoutineDraftSaver>()
+
+/** Returns the live draft-save controller for `routineId`, reusing any with in-flight saves. */
+export function acquireRoutineDraftSaver(routineId: string): RoutineDraftSaver {
+  const existing = draftSavers.get(routineId)
+  if (existing) return existing
+  const store = useRoutinesStore.getState()
+  const saved = store.byId[routineId]
+  const saver = createRoutineDraftSaver({
+    initialSaved: saved ? { name: saved.name, prompt: saved.prompt } : { name: '', prompt: '' },
+    initialDraft: store.editingDrafts[routineId] ?? null,
+    getSaved: () => {
+      const current = useRoutinesStore.getState().byId[routineId]
+      return current ? { name: current.name, prompt: current.prompt } : null
+    },
+    update: async (changes) => {
+      const view = await useRoutinesStore.getState().update(routineId, changes)
+      return { name: view.name, prompt: view.prompt }
+    },
+    formatError: errorMessage,
+    onDraftChange: (draft) => {
+      if (draft === null) clearRoutineEditingDraft(routineId)
+      else setRoutineEditingDraft(routineId, draft)
+    },
+    onActiveChange: (active) => {
+      if (active) {
+        draftSavers.set(routineId, saver)
+      } else if (draftSavers.get(routineId) === saver) {
+        draftSavers.delete(routineId)
+      }
+    },
+  })
+  return saver
+}
+
+/** Disposes any live draft-save controller and clears stored drafts for a deleted routine. */
+export function disposeRoutineDraftSaver(routineId: string): void {
+  const saver = draftSavers.get(routineId)
+  if (saver) {
+    draftSavers.delete(routineId)
+    saver.dispose()
+  }
+  clearRoutineEditingDraft(routineId)
+}
+
 /** 暂存已有例程详情页未失焦保存的名称/提示词改动。 */
 export function setRoutineEditingDraft(routineId: string, draft: RoutineEditingDraft): void {
-  useRoutinesStore.setState((s) => ({
-    editingDrafts: { ...s.editingDrafts, [routineId]: draft },
-  }))
+  useRoutinesStore.setState((s) => {
+    const prev = s.editingDrafts[routineId]
+    if (prev && prev.name === draft.name && prev.prompt === draft.prompt) return s
+    return { editingDrafts: { ...s.editingDrafts, [routineId]: draft } }
+  })
 }
 
 /** 清除已有例程详情页的临时编辑草稿。 */
