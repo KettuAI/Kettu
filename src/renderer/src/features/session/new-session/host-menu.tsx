@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
@@ -21,19 +22,27 @@ import { THIS_COMPUTER } from '@renderer/stores/view'
 export function HostMenu({
   hostId,
   onChoose,
+  disabled = false,
 }: {
   hostId: string | null
   onChoose: (hostId: string | null) => void
+  disabled?: boolean
 }) {
   const { t } = useTranslation('session')
   const { t: ts } = useTranslation('settings')
   const hosts = useOtherHosts()
   const here = useHostInfo(null)
   const chosen = useHostInfo(hostId)
+  const [open, setOpen] = useState(false)
+  if (disabled && open) setOpen(false)
   if (hosts.length === 0) return <HostChip hostId={hostId} />
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      disabled={disabled}
+      open={!disabled && open}
+      onOpenChange={(next) => setOpen(!disabled && next)}
+    >
       <DropdownMenuTrigger
         render={
           <button
@@ -62,7 +71,10 @@ export function HostMenu({
         </div>
         <DropdownMenuRadioGroup
           value={hostId ?? THIS_COMPUTER}
-          onValueChange={(value) => onChoose(value === THIS_COMPUTER ? null : String(value))}
+          onValueChange={(value) => {
+            if (disabled) return
+            onChoose(value === THIS_COMPUTER ? null : String(value))
+          }}
         >
           <DropdownMenuRadioItem value={THIS_COMPUTER} check={false}>
             <HostIcon platform={here.platform} />
