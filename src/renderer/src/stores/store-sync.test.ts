@@ -3163,4 +3163,236 @@ describe('renderer store async synchronization races', () => {
       expect(custom.map((item) => item.id)).toEqual(['m-custom'])
     })
   })
+
+  describe('threads store rewatchAll generation & focusSession error recovery (#6481)', () => {
+    it('starts a new-generation snapshot on rewatchAll instead of coalescing onto an older in-flight request', async () => {
+      const threadsMod = await import('./threads')
+
+      const open1 = deferred<SessionSnapshot>()
+      const watch1 = deferred<undefined>()
+      const snap2 = deferred<SessionSnapshot>()
+      const openOther = deferred<SessionSnapshot>()
+      let snapshotCalls = 0
+      let watchCalls = 0
+
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        const id = params?.sessionId ?? ''
+        if (method === 'sessions.watch') {
+          if (id === 'S-rewatch') {
+            watchCalls++
+            // First watch is from focusSession; second is from rewatchAll.
+            return watchCalls === 1 ? Promise.resolve(undefined) : watch1.promise
+          }
+          return Promise.resolve(undefined)
+        }
+        if (method === 'sessions.open') {
+          if (id === 'S-rewatch') return open1.promise
+          if (id === 'S-untouched') return openOther.promise
+        }
+        if (method === 'sessions.snapshot' && id === 'S-rewatch') {
+          snapshotCalls++
+          return snap2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Start initial opens for both sessions and leave them pending.
+      const firstFocus = threadsMod.focusSession('S-rewatch')
+      const otherFocus = threadsMod.focusSession('S-untouched')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-rewatch']?.status).toBe('loading')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-untouched']?.status).toBe('loading')
+
+      // Trigger rewatchAll scoped only to S-rewatch while open1 is still in flight.
+      threadsMod.rewatchAll((id) => id === 'S-rewatch')
+      watch1.resolve(undefined)
+      await flushMicrotasks()
+
+      // Must issue a fresh sessions.snapshot for the bumped generation rather than reusing open1.
+      expect(snapshotCalls).toBe(1)
+
+      // Late resolution of the pre-rewatch open1 must be discarded without clearing snap2.
+      open1.resolve(makeSnapshot('S-rewatch', 1, 'stale-v1'))
+      await firstFocus
+      await flushMicrotasks()
+      expect(threadsMod.useThreadsStore.getState().replicas['S-rewatch']?.status).toBe('loading')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-rewatch']?.state).toBeNull()
+
+      // Newer generation snapshot populates the replica.
+      snap2.resolve(makeSnapshot('S-rewatch', 2, 'fresh-v2'))
+      await flushMicrotasks()
+      const rewatched = threadsMod.useThreadsStore.getState().replicas['S-rewatch']
+      expect(rewatched?.status).toBe('ready')
+      expect(rewatched?.seq).toBe(2)
+      expect(rewatched?.state?.session.title).toBe('fresh-v2')
+
+      // Excluded session S-untouched was unaffected by the filtered rewatchAll.
+      openOther.resolve(makeSnapshot('S-untouched', 1, 'other-v1'))
+      await otherFocus
+      await flushMicrotasks()
+      const untouched = threadsMod.useThreadsStore.getState().replicas['S-untouched']
+      expect(untouched?.status).toBe('ready')
+      expect(untouched?.state?.session.title).toBe('other-v1')
+    })
+
+    it('discards stale pre-rewatch snapshot rejections both before and after the new snapshot resolves', async () => {
+      const threadsMod = await import('./threads')
+
+      const open1 = deferred<SessionSnapshot>()
+      const snap2 = deferred<SessionSnapshot>()
+      const gapSnap = deferred<SessionSnapshot>()
+      const rewatchSnap = deferred<SessionSnapshot>()
+      let snapCalls = 0
+
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        const id = params?.sessionId ?? ''
+        if (method === 'sessions.watch') return Promise.resolve(undefined)
+        if (method === 'sessions.open' && id === 'S-a') return open1.promise
+        if (method === 'sessions.open' && id === 'S-b') {
+          return Promise.resolve(makeSnapshot('S-b', 1, 'initial-b'))
+        }
+        if (method === 'sessions.snapshot' && id === 'S-a') return snap2.promise
+        if (method === 'sessions.snapshot' && id === 'S-b') {
+          snapCalls++
+          return snapCalls === 1 ? gapSnap.promise : rewatchSnap.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Case 1: old open1 rejects BEFORE rewatchAll's snap2 resolves -> must stay loading, not error.
+      const focusA = threadsMod.focusSession('S-a')
+      threadsMod.rewatchAll((id) => id === 'S-a')
+      await flushMicrotasks()
+
+      open1.reject(new Error('old connection closed'))
+      await focusA
+      await flushMicrotasks()
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.status).toBe('loading')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.error).toBeNull()
+
+      snap2.resolve(makeSnapshot('S-a', 2, 'recovered-a'))
+      await flushMicrotasks()
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.status).toBe('ready')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.state?.session.title).toBe(
+        'recovered-a',
+      )
+
+      // Case 2: gap refetch in flight -> rewatchAll starts newer snapshot that resolves first ->
+      // late rejection of the older gap refetch must not overwrite the ready replica.
+      await threadsMod.focusSession('S-b')
+      threadsMod.receiveBatch({ sessionId: 'S-b', seq: 5, patches: [] })
+      await flushMicrotasks()
+      expect(snapCalls).toBe(1)
+
+      threadsMod.rewatchAll((id) => id === 'S-b')
+      await flushMicrotasks()
+      expect(snapCalls).toBe(2)
+
+      rewatchSnap.resolve(makeSnapshot('S-b', 6, 'fresh-b'))
+      await flushMicrotasks()
+      gapSnap.reject(new Error('stale gap refetch failed'))
+      await flushMicrotasks()
+
+      const replicaB = threadsMod.useThreadsStore.getState().replicas['S-b']
+      expect(replicaB?.status).toBe('ready')
+      expect(replicaB?.error).toBeNull()
+      expect(replicaB?.seq).toBe(6)
+      expect(replicaB?.state?.session.title).toBe('fresh-b')
+    })
+
+    it('resets error status to loading in focusSession for both empty and previously loaded replicas', async () => {
+      const threadsMod = await import('./threads')
+
+      const retryOpen = deferred<SessionSnapshot>()
+      const retrySnap = deferred<SessionSnapshot>()
+      const snapshotParams: Array<{ sessionId?: string; from?: number }> = []
+      let openErrCalls = 0
+      let loadedSnapCalls = 0
+
+      hostMock.mockImplementation(
+        (method: string, params?: { sessionId?: string; from?: number }) => {
+          const id = params?.sessionId ?? ''
+          if (method === 'sessions.watch') return Promise.resolve(undefined)
+          if (method === 'sessions.open') {
+            if (id === 'S-empty-err') {
+              openErrCalls++
+              return openErrCalls === 1
+                ? Promise.reject(new Error('host offline'))
+                : retryOpen.promise
+            }
+            if (id === 'S-loaded-err') {
+              return Promise.resolve({
+                ...makeSnapshot('S-loaded-err', 1, 'loaded-v1'),
+                older: 500,
+              })
+            }
+            return Promise.resolve(makeSnapshot(id, 1))
+          }
+          if (method === 'sessions.snapshot' && id === 'S-loaded-err') {
+            snapshotParams.push(params ?? {})
+            loadedSnapCalls++
+            return loadedSnapCalls === 1
+              ? Promise.reject(new Error('snapshot timeout'))
+              : retrySnap.promise
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      // 1. Initial open fails -> replica enters status: 'error' with state: null.
+      await threadsMod.focusSession('S-empty-err')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-empty-err']).toMatchObject({
+        status: 'error',
+        error: 'host offline',
+        state: null,
+      })
+
+      // Switch away and back while the retry open is pending -> must immediately reset to loading.
+      await threadsMod.focusSession('S-other')
+      const emptyRetry = threadsMod.focusSession('S-empty-err')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-empty-err']).toMatchObject({
+        status: 'loading',
+        error: null,
+        state: null,
+      })
+
+      retryOpen.resolve(makeSnapshot('S-empty-err', 2, 'recovered-empty'))
+      await emptyRetry
+      expect(threadsMod.useThreadsStore.getState().replicas['S-empty-err']).toMatchObject({
+        status: 'ready',
+        error: null,
+        seq: 2,
+      })
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-empty-err']?.state?.session.title,
+      ).toBe('recovered-empty')
+
+      // 2. Loaded replica fails on rewatch snapshot -> enters status: 'error' while retaining state/older.
+      await threadsMod.focusSession('S-loaded-err')
+      threadsMod.rewatchAll((id) => id === 'S-loaded-err')
+      await flushMicrotasks()
+      const erroredLoaded = threadsMod.useThreadsStore.getState().replicas['S-loaded-err']
+      expect(erroredLoaded?.status).toBe('error')
+      expect(erroredLoaded?.error).toBe('snapshot timeout')
+      expect(erroredLoaded?.older).toBe(500)
+      expect(erroredLoaded?.state?.session.title).toBe('loaded-v1')
+
+      // Focusing again resets status to loading and clears error while preserving loaded state/older.
+      const loadedRetry = threadsMod.focusSession('S-loaded-err')
+      expect(loadedSnapCalls).toBe(2)
+      const loadingLoaded = threadsMod.useThreadsStore.getState().replicas['S-loaded-err']
+      expect(loadingLoaded?.status).toBe('loading')
+      expect(loadingLoaded?.error).toBeNull()
+      expect(loadingLoaded?.older).toBe(500)
+      expect(loadingLoaded?.state?.session.title).toBe('loaded-v1')
+      expect(snapshotParams.at(-1)).toEqual({ sessionId: 'S-loaded-err', from: 500 })
+
+      retrySnap.resolve({ ...makeSnapshot('S-loaded-err', 2, 'loaded-v2'), older: 500 })
+      await loadedRetry
+      const readyLoaded = threadsMod.useThreadsStore.getState().replicas['S-loaded-err']
+      expect(readyLoaded?.status).toBe('ready')
+      expect(readyLoaded?.error).toBeNull()
+      expect(readyLoaded?.seq).toBe(2)
+      expect(readyLoaded?.state?.session.title).toBe('loaded-v2')
+    })
+  })
 })
