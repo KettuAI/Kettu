@@ -595,7 +595,7 @@
     "remoteHint": "打开远程桌面即可实时观看或接管 {{host}} 的屏幕。",
     "openRemoteDesktop": "打开远程桌面",
     "remoteConnecting": "正在连接 {{host}} 的实时画面…",
-    "remoteRelayBlocked": "远程桌面视频流禁走官方免费中继；请通过局域网/VPN、P2P 或自建中继以实时旁观 {{host}}。",
+    "remoteRelayBlocked": "赞助中继池不承载远程桌面视频流；请通过局域网/VPN、P2P、优质中继池或自建中继以实时旁观 {{host}}。",
     "remoteWatchNote": "正在实时旁观 {{host}}；点击「接管」即可直接在画面中操作。",
     "remoteInteractiveNote": "你正在直接操控 {{host}}；完成后点击「交回」或「完成」即可继续。",
     "remoteDisplayLabel": "显示器 {{index}}"

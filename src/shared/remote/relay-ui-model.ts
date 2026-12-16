@@ -805,7 +805,7 @@ export interface GroupedCloudRelayNodes {
   community: ClientRelayOfficialNode[]
 }
 
-/** Splits client cloud relay nodes into Official (Pro) vs Community Sponsored Pool (+ main fallback). */
+/** Splits client cloud relay nodes into Quality Relay Pool (`official`) vs Sponsor Relay Pool (`community` + main fallback). */
 export function groupClientCloudRelays(
   nodes: readonly ClientRelayOfficialNode[],
 ): GroupedCloudRelayNodes {

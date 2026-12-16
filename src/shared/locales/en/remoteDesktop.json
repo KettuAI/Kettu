@@ -72,7 +72,7 @@
     },
     "p2p": {
       "restrictedTitle": "Direct, P2P, or Supported Relay Path Required",
-      "restrictedSummary": "The Community Sponsored Pool and main fallback relay do not carry Remote Desktop video traffic. Use Direct/LAN, P2P, Official Relay (Pro), or a self-hosted relay.",
+      "restrictedSummary": "The Sponsor Relay Pool and main fallback relay do not carry Remote Desktop video traffic. Use Direct/LAN, P2P, the Quality Relay Pool (unlocked via points redemption or promoted quality sponsor nodes), or a self-hosted relay.",
       "symmetricNat": "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching.",
       "udpBlocked": "UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received).",
       "timeout": "Direct P2P connection timed out before both sides could reach each other.",
@@ -82,7 +82,7 @@
       "guidanceTitle": "How to connect:",
       "guidanceLan": "Connect on the same LAN or over a VPN for direct access.",
       "guidanceIpv6": "Enable IPv6 direct connectivity if supported by your networks.",
-      "guidanceOwnRelay": "Enable Official Relay (Pro) or a self-hosted kettu-relay for cross-network Remote Desktop streaming."
+      "guidanceOwnRelay": "Enable the Quality Relay Pool (unlocked via points redemption or promoted quality sponsor nodes) or a self-hosted kettu-relay for cross-network Remote Desktop streaming."
     },
     "takeOverBanner": "{{device}} is currently controlling this computer. You are in read-only view.",
     "takeOverAction": "Take over",
@@ -124,7 +124,7 @@
       "headlessOmitted_other": "{{count}} headless daemons omitted",
       "displays_one": "{{count}} display",
       "displays_other": "{{count}} displays",
-      "p2pHint": "Community Sponsored Pool does not carry video; connecting attempts direct P2P",
+      "p2pHint": "Sponsor Relay Pool does not carry video; connecting attempts direct P2P",
       "emptyTitle": "No paired desktop computers yet",
       "emptyDesc": "Pair another Mac or Windows computer with the Remote Desktop plugin installed to view and control it from here."
     },
