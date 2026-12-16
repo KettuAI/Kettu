@@ -1118,35 +1118,28 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   }
 }
 
-/* ---------- Auto-appearing Stash trigger left of Send (0px hidden when empty) ---------- */
-.kettu-send-group {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-}
+/* ---------- Auto-appearing Stash trigger left of model picker (fixed slot, pure fade) ---------- */
 .ks-stash-trigger-wrap {
   display: inline-flex;
   flex: none;
   align-items: center;
-  width: 0;
-  margin-right: 0;
-  overflow: hidden;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   opacity: 0;
-  transform: scale(0.9);
+  visibility: hidden;
   pointer-events: none;
   transition:
-    width var(--duration-fast) var(--ease-out-quint),
-    margin-right var(--duration-fast) var(--ease-out-quint),
     opacity var(--duration-fast) var(--ease-standard),
-    transform var(--duration-fast) var(--ease-out-quint);
+    visibility 0s linear var(--duration-fast);
 }
 .ks-stash-trigger-wrap[data-visible] {
-  width: 28px;
-  margin-right: 2px;
-  overflow: visible;
   opacity: 1;
-  transform: scale(1);
+  visibility: visible;
   pointer-events: auto;
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    visibility 0s linear 0s;
 }
 .ks-stash-trigger {
   display: grid;
@@ -1177,8 +1170,9 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   outline-offset: 1px;
 }
 @media (pointer: coarse) {
-  .ks-stash-trigger-wrap[data-visible] {
+  .ks-stash-trigger-wrap {
     width: 34px;
+    height: 34px;
   }
   .ks-stash-trigger {
     width: 34px;
@@ -1198,6 +1192,7 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   .ks-stash-item,
   .ks-stash-item__sec,
   .ks-stash-trigger-wrap,
+  .ks-stash-trigger-wrap[data-visible],
   .ks-stash-trigger {
     transition: none;
   }
@@ -1218,6 +1213,7 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   & .ks-stash-item,
   & .ks-stash-item__sec,
   & .ks-stash-trigger-wrap,
+  & .ks-stash-trigger-wrap[data-visible],
   & .ks-stash-trigger {
     transition: none;
   }
