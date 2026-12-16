@@ -204,6 +204,7 @@ import {
 import {
   OMP_ELICITATION,
   askOmpInCard,
+  describeOmpForm,
   extractOmpPlanWrite,
   parseOmpPlanApproval,
   promptOmpPlanApproval,
@@ -1509,6 +1510,15 @@ export class AcpConnection implements AgentConnection {
             ctx.signal,
           )
           if (ompResponse) return ompResponse
+          if (ctx.params.mode === 'form') {
+            const info = describeOmpForm(ctx.params)
+            const detail = `unrecognized omp form elicitation (keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, { sessionId, keys: info.keys })
+            // Returning an RPC error lets OMP surface the schema mismatch as a tool error instead
+            // of falsely aborting the turn as "Ask tool was cancelled by the user".
+            throw RequestError.invalidParams(undefined, detail)
+          }
         }
         // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
         const page = requestUrlElicitation(ctx.params)
@@ -5882,6 +5892,7 @@ export class AcpConnection implements AgentConnection {
         toolCallId: `omp-elicit-${++this.ompElicitationSeq}`,
         target,
         signal,
+        agentName: this.hooks.name,
       })
     } finally {
       this.ompWait?.onCardEnd(sessionId)
