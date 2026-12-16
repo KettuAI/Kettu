@@ -62,7 +62,6 @@
     "newOn": "新建 Bot…",
     "newChatIn": "在 {{name}} 中新建对话",
     "assign": "交代给 {{name}}",
-    "activeNow": "进行中",
     "density": {
       "compact": "紧凑 (S)",
       "comfortable": "舒适 (M)",

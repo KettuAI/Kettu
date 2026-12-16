@@ -762,7 +762,7 @@
   border-radius: var(--status-dot-radius);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
-/* 侧边栏「定时任务」和「Bot」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
+/* 侧边栏「定时任务」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
 .kettu-nav-running {
   display: inline-flex;
   flex: none;
@@ -807,25 +807,7 @@
   background: var(--status-dot-active);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
-/* Subtle neutral pill variant for collapsed section headers (e.g. sidebar Bots header). */
-.kettu-nav-running.kettu-nav-running--subtle {
-  height: 18px;
-  padding: 0 6px;
-  border: var(--border-width) solid var(--border-default);
-  background: var(--bg-subtle);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
-}
-.kettu-nav-running--subtle .kettu-nav-running__dot {
-  width: 5px;
-  height: 5px;
-  background: var(--control-on);
-  box-shadow: none;
-}
 .kettu-bot-section-running {
-  margin-block: -1px;
-  margin-right: 0;
   transition: opacity var(--duration-fast) ease;
 }
 .ui-as.ui-as .ui-as-side__item:hover {
@@ -1144,6 +1126,7 @@
   .kettu-draft-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
+  .kettu-bot-row__top-end,
   .kettu-projects-sort,
   .kettu-host-label__state,
   .kettu-project-pin-mark,
@@ -1170,6 +1153,7 @@
     .kettu-draft-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
+    .kettu-bot-row__top-end,
     .kettu-projects-sort,
     .kettu-host-label__state,
     .kettu-project-pin-mark,
@@ -1631,7 +1615,7 @@ li[data-row-exit='dust'] > * {
   }
 }
 /* Overlay the hover-only size button on fine-pointer desktops in single-host Bots header so the
-   collapsed running pill aligns flush with the trailing action instead of leaving a 26px gap. */
+   collapsed running indicator aligns flush with the trailing action instead of leaving a 26px gap. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
   .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool {
     position: absolute;
@@ -1648,12 +1632,10 @@ li[data-row-exit='dust'] > * {
     > .kettu-bot-size-tool {
     pointer-events: auto;
   }
-  .kettu-bots-head:has(> .kettu-add-project) .kettu-bot-section-running {
-    margin-right: -2px;
-  }
   .kettu-bots-head:has(> .kettu-bot-size-tool):is(:hover, :has(:focus-visible), [data-menu])
     .kettu-bot-section-running {
     opacity: 0;
+    transition: none;
   }
 }
 /*
@@ -1799,6 +1781,10 @@ li[data-row-exit='dust'] > * {
   gap: var(--space-1);
   margin-left: auto;
   transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-row[data-has-tools] .kettu-bot-row__top-end > .kettu-row-end {
+  min-width: 0;
+  margin-left: 0;
 }
 .kettu-bot-row__top-end > .kettu-row-end[data-empty] {
   display: none;

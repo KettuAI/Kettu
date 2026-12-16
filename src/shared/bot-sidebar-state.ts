@@ -194,8 +194,8 @@ export function resolveTaskBotOwner(
 }
 
 /**
- * Determines whether a sidebar Bots section header should display its running-count badge.
- * Hidden while expanded so individual Bot rows show live status without duplicating the count;
+ * Determines whether a sidebar Bots section header should display its running indicator.
+ * Hidden while expanded so individual Bot rows show live status without duplicating it;
  * shown only when the section is collapsed and at least one Bot session is actively running.
  */
 export function shouldShowBotsSectionRunningBadge(params: {
@@ -258,52 +258,45 @@ export function countVisibleRunningBotChats(input: VisibleRunningBotChatsInput):
 
 export interface BotRowRunningHeaderInput {
   away: boolean
+  paused?: boolean
   showSubchats: boolean
-  waitingCount: number
-  failed: boolean
   running: boolean
   totalRunningCount: number
   visibleRunningChatCount: number
 }
 
 export interface BotRowRunningHeaderState {
-  /** Running count to surface on the parent row (residual hidden runs while expanded). */
-  badgeCount: number
-  /** Whether to show the top-right running count pill on the parent Bot row. */
-  showRunningBadge: boolean
-  /** Whether the parent row's time slot should show the "Active" running label. */
-  showActiveNow: boolean
-  /** Whether to hide the parent row's time/running text because expanded sub-chats show all runs. */
+  /** Whether active runs remain that are not already shown on visible expanded sub-chat rows. */
+  hasUnshownRunning: boolean
+  /** Whether to hide the parent row's top-right relative timestamp while actively running. */
   hideTimeText: boolean
-  /** Whether the parent row's fallback indicator should suppress duplicate running dots. */
+  /** Whether the parent row's indicator should suppress running dots because expanded sub-chats show all runs. */
   suppressRunningIndicator: boolean
 }
 
 /**
- * Resolves the parent Bot row's top-right running summary:
- * - Collapsed: preserves the full "Active" label and running-count pill.
- * - Expanded: subtracts running chats already visible in the sub-chat list, hiding duplicate
- *   "Active" / count cues when zero hidden runs remain, while preserving residual counts for
- *   folded chats, background `bot_work`, or Bot workflows and never suppressing waiting/failed states.
+ * Resolves the parent Bot row's top-right running indicator and timestamp visibility:
+ * - Collapsed: hides the relative timestamp while actively running so only the nine-dot matrix
+ *   (or higher-priority waiting/failed indicator) appears in the top-right slot.
+ * - Expanded: subtracts running chats already visible in the sub-chat list, suppressing duplicate
+ *   parent running dots when zero hidden runs remain, while preserving the parent nine-dot matrix
+ *   for folded chats, background `bot_work`, or Bot workflows.
  */
 export function resolveBotRowRunningHeader(
   input: BotRowRunningHeaderInput,
 ): BotRowRunningHeaderState {
   const {
     away,
+    paused = false,
     showSubchats,
-    waitingCount,
-    failed,
     running,
     totalRunningCount,
     visibleRunningChatCount,
   } = input
 
-  if (away) {
+  if (away || paused) {
     return {
-      badgeCount: 0,
-      showRunningBadge: false,
-      showActiveNow: false,
+      hasUnshownRunning: false,
       hideTimeText: false,
       suppressRunningIndicator: false,
     }
@@ -315,15 +308,14 @@ export function resolveBotRowRunningHeader(
   const safeVisible = Number.isFinite(visibleRunningChatCount)
     ? Math.max(0, Math.floor(visibleRunningChatCount))
     : 0
-  const badgeCount = showSubchats ? Math.max(0, safeTotal - safeVisible) : safeTotal
-  const hasUnshownRunning = showSubchats ? badgeCount > 0 : running || safeTotal > 0
-  const suppressRunning = showSubchats && !hasUnshownRunning && (running || safeTotal > 0)
+  const hiddenRunningCount = showSubchats ? Math.max(0, safeTotal - safeVisible) : safeTotal
+  const hasAnyRunning = running || safeTotal > 0
+  const hasUnshownRunning = showSubchats ? hiddenRunningCount > 0 : hasAnyRunning
+  const suppressRunning = showSubchats && !hasUnshownRunning && hasAnyRunning
 
   return {
-    badgeCount,
-    showRunningBadge: waitingCount === 0 && !failed && badgeCount > 0,
-    showActiveNow: running && !suppressRunning,
-    hideTimeText: suppressRunning,
+    hasUnshownRunning,
+    hideTimeText: hasAnyRunning,
     suppressRunningIndicator: suppressRunning,
   }
 }
