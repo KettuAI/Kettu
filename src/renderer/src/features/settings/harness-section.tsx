@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, AgentTask, ProgramMethod, VersionMoveReason } from '@shared/agent-host'
 import { updateOffer } from '@shared/agent-update-offer'
-import { fleetHarnessKey } from '@shared/fleet-harness-updates'
+import { fleetHarnessKey, resolveHarnessListUpdateAction } from '@shared/fleet-harness-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import type { HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -258,19 +258,22 @@ function HarnessState({ status }: { status: AgentStatus }) {
       </SetButton>
     )
   }
+  const updateAction = resolveHarnessListUpdateAction(status, hostId)
   const cliUpdate = status.cli?.update
   const version = cliUpdate?.version ?? status.update?.cliVersion ?? status.update?.adapterVersion
-  if (cliUpdate || status.update) {
+  if (updateAction) {
     return (
       <>
         {version && <Pill tone="attention">{t('harnesses.versionOut', { version })}</Pill>}
         <SetButton
           variant="primary"
           title={cliUpdate?.command}
-          // The user's own CLI changes outside Kettu, so its update runs from the page that shows
-          // the command; Kettu's own package updates here.
+          // Self-installed CLIs confirm their exact update command via the fleet update flow;
+          // Kettu's own package updates directly here.
           onClick={() =>
-            cliUpdate ? openHarnessSettings(harness) : startUpdate(useAgentsStore, harness)
+            updateAction.kind === 'cli'
+              ? void requestFleetHarnessUpdates([updateAction.target])
+              : startUpdate(useAgentsStore, updateAction.harnessId)
           }
         >
           {t('agents.update.button')}

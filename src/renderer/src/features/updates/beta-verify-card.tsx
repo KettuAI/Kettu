@@ -6,7 +6,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { BETA_VOTE_REASON_MAX, isBetaPromptEligible, type BetaVerdict } from '@shared/updates'
+import {
+  BETA_VOTE_REASON_MAX,
+  isBetaPromptEligible,
+  isBetaVotingClosedError,
+  type BetaVerdict,
+} from '@shared/updates'
 import { BrandIcon } from '@renderer/components/brand'
 import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -84,6 +89,11 @@ export function BetaVerifyCard() {
       setThanksMeta({ verdict: 'approve', points: pts })
       setPhase('thanks')
     } catch (err) {
+      if (isBetaVotingClosedError(err)) {
+        setPhase('closed')
+        toast(t('updates:beta.votingClosed'), undefined, { tone: 'info' })
+        return
+      }
       setError(errorMessage(err))
     } finally {
       setSubmitting(null)
@@ -110,6 +120,11 @@ export function BetaVerifyCard() {
       setThanksMeta({ verdict: 'block', points: pts })
       setPhase('thanks')
     } catch (err) {
+      if (isBetaVotingClosedError(err)) {
+        setPhase('closed')
+        toast(t('updates:beta.votingClosed'), undefined, { tone: 'info' })
+        return
+      }
       setError(errorMessage(err))
     } finally {
       setSubmitting(null)

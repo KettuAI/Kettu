@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BETA_VOTING_CLOSED_ERROR_CODE,
   betaApprovalPercent,
   deriveAboutUpdatesSummary,
   isBetaPromptEligible,
+  isBetaVotingClosedError,
+  isBetaVotingOpen,
   shouldDismissUpdatedNoticeOnReleaseNotesClose,
   shouldShowUpdatesHeroActions,
+  type BetaGateStatus,
   type BetaVerificationSnapshot,
   type UpdateStatus,
 } from './updates'
@@ -163,6 +167,46 @@ describe('beta verification helpers', () => {
             settledPoints: null,
           },
         },
+      }),
+    ).toBe(false)
+
+    // Non-testing gate statuses disqualify voting and prompt eligibility even if isActiveBeta stays true (#6505).
+    for (const closedGate of [
+      'blocked',
+      'abandoned',
+      'rolling_out',
+      'paused',
+      'full',
+      'rolled_back',
+      null,
+    ] as (BetaGateStatus | null)[]) {
+      const closedStatus = { ...base.status!, gateStatus: closedGate }
+      expect(isBetaVotingOpen(closedStatus)).toBe(false)
+      expect(isBetaPromptEligible({ ...base, status: closedStatus })).toBe(false)
+    }
+    expect(isBetaVotingOpen(base.status)).toBe(true)
+  })
+
+  it('classifies beta voting-closed errors by code, HTTP status, or server wording (#6505)', () => {
+    expect(isBetaVotingClosedError(new Error(BETA_VOTING_CLOSED_ERROR_CODE))).toBe(true)
+    expect(
+      isBetaVotingClosedError(
+        new Error('Voting is closed because this Beta version is settled or no longer in testing.'),
+      ),
+    ).toBe(true)
+    expect(isBetaVotingClosedError({ code: 'voting_closed', status: 400, message: 'closed' })).toBe(
+      true,
+    )
+    expect(isBetaVotingClosedError({ code: 'conflict', status: 409, message: 'settled' })).toBe(
+      true,
+    )
+    expect(isBetaVotingClosedError({ code: 'gone', status: 410, message: 'gone' })).toBe(true)
+    expect(isBetaVotingClosedError(new Error('Network request failed'))).toBe(false)
+    expect(
+      isBetaVotingClosedError({
+        code: 'insufficient_active_minutes',
+        status: 400,
+        message: 'Use the app longer before voting',
       }),
     ).toBe(false)
   })
