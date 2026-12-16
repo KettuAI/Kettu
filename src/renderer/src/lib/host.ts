@@ -1,4 +1,4 @@
-import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import type { AgentStatus, HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
 import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -608,8 +608,34 @@ function isProjectCall(method: string): boolean {
   return method.startsWith('projects.')
 }
 
+/**
+ * Whether an `agents.list` / `agent.status` payload carries a usable non-empty agent ID.
+ * Unknown harness IDs from newer remote hosts stay allowed so clients degrade gracefully.
+ */
+export function isValidAgentStatus(value: unknown): value is AgentStatus {
+  if (typeof value !== 'object' || value === null) return false
+  const { id } = value as { id?: unknown }
+  return typeof id === 'string' && id.trim().length > 0
+}
+
+/** Filters malformed or empty-ID entries out of an `agents.list` response. */
+export function filterValidAgentStatuses(value: unknown): AgentStatus[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(isValidAgentStatus)
+}
+
 /** A host's result as the window names folders, with the sessions it lists learned. */
 export function fromHost(hostId: string, method: string, result: unknown): unknown {
+  if (
+    method === 'agents.list' ||
+    method === 'agents.check' ||
+    method === 'agents.checkUpdates' ||
+    method === 'agents.reloadEnvironment'
+  ) {
+    const valid = filterValidAgentStatuses(result)
+    qualify(hostId, valid, 0)
+    return valid
+  }
   // A Bot's folders stay as its home host writes them, since its grants and requests name them
   // with the hosts as that host knows them; the Bots store reads them so.
   if (method.startsWith('bots.')) {

@@ -375,6 +375,21 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
   return conflict.itemId
 }
 
+export type ConfigSyncServiceErrorCode = 'master_key_exists'
+
+export class ConfigSyncServiceError extends Error {
+  readonly code: ConfigSyncServiceErrorCode
+
+  constructor(code: ConfigSyncServiceErrorCode, message: string) {
+    super(message)
+    this.name = 'ConfigSyncServiceError'
+    this.code = code
+  }
+}
+
+const MASTER_KEY_EXISTS_MESSAGE =
+  'A sync master key is already initialized on this computer. Re-enable sync or reset the cloud vault before creating a new master key.'
+
 /**
  * 配置 E2EE 云同步主进程编排服务。
  */
@@ -395,6 +410,7 @@ export class ConfigSyncService {
   private lastError: string | null = null
   private lastVaultGeneration = 0
   private syncing = false
+  private enableFreshInFlight = false
   private saveQueue: Promise<void> = Promise.resolve()
   private reconcileQueue: Promise<void> = Promise.resolve()
 
@@ -646,31 +662,48 @@ export class ConfigSyncService {
     state: ConfigSyncState
     recovery: ConfigSyncRecoveryCodeResult
   }> {
-    await this.ensureLoaded()
-    const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
-    if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
-      throw new Error('Sign in to your Kettu account or choose a self-hosted / plugin sync backend')
+    if (this.enableFreshInFlight) {
+      throw new ConfigSyncServiceError('master_key_exists', MASTER_KEY_EXISTS_MESSAGE)
     }
-    const manager = await this.requireManager()
-    const { recoveryCode, fingerprint } = await manager.initializeNewKey()
-    const verifiedAt = this.now()
-    this.config.enabled = true
-    this.config.lastKeyVerifiedAt = verifiedAt
-    this.lastError = null
-    this.reconcilePeerListening(manager)
-    await this.saveConfig()
+    this.enableFreshInFlight = true
+    try {
+      await this.ensureLoaded()
+      const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
+      if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
+        throw new Error(
+          'Sign in to your Kettu account or choose a self-hosted / plugin sync backend',
+        )
+      }
+      if (await this.keyStore.hasKey(this.storageAccountId())) {
+        throw new ConfigSyncServiceError('master_key_exists', MASTER_KEY_EXISTS_MESSAGE)
+      }
+      const manager = await this.requireManager()
+      // Re-check after manager reconciliation in case a recovery import or handoff completed meanwhile.
+      if (await this.keyStore.hasKey(this.storageAccountId())) {
+        throw new ConfigSyncServiceError('master_key_exists', MASTER_KEY_EXISTS_MESSAGE)
+      }
+      const { recoveryCode, fingerprint } = await manager.initializeNewKey()
+      const verifiedAt = this.now()
+      this.config.enabled = true
+      this.config.lastKeyVerifiedAt = verifiedAt
+      this.lastError = null
+      this.reconcilePeerListening(manager)
+      await this.saveConfig()
 
-    await this.runSyncInternal(manager)
-    const state = await this.buildState()
-    this.broadcast(state)
-    return {
-      state,
-      recovery: {
-        recoveryCode,
-        segments: recoveryCode.split('-'),
-        fingerprint,
-        verifiedAt,
-      },
+      await this.runSyncInternal(manager)
+      const state = await this.buildState()
+      this.broadcast(state)
+      return {
+        state,
+        recovery: {
+          recoveryCode,
+          segments: recoveryCode.split('-'),
+          fingerprint,
+          verifiedAt,
+        },
+      }
+    } finally {
+      this.enableFreshInFlight = false
     }
   }
 

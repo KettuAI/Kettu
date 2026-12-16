@@ -25,6 +25,7 @@ import {
   fromLocalHostEvent,
   host,
   hostAt,
+  isValidAgentStatus,
   learnSessionHosts,
   reloadAppWindow,
   sessionHost,
@@ -333,6 +334,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveAutoFixWatch(hostId, event.watch)
       return
     case 'agent.status':
+      if (!isValidAgentStatus(event.status)) return
       if (hostId === null) useAgentsStore.getState().setOne(event.status)
       else {
         hostAgentChanged(hostId, event.status)

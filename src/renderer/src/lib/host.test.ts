@@ -10,6 +10,7 @@ import {
   botWorkspaceHost,
   dispatchShowOnHosts,
   errorLogSummary,
+  filterValidAgentStatuses,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
@@ -20,6 +21,7 @@ import {
   hasBotOnHost,
   hintArtifactHost,
   hostOfBotKey,
+  isValidAgentStatus,
   isWindowRevokedError,
   learnArtifactHost,
   learnBotHost,
@@ -32,6 +34,14 @@ import {
   toHost,
 } from './host'
 import { onHost } from './host-paths'
+import {
+  agentName,
+  agentsOn,
+  forgetHostAgents,
+  hostAgentChanged,
+  setHostAgents,
+  useAgentsStore,
+} from '@renderer/stores/agents'
 import {
   botByHandle,
   botsHostClosed,
@@ -2187,6 +2197,40 @@ describe('fromHost and fromHostEvent fast qualification paths', () => {
       expect(summaryEvt.summary.bot?.botId).toBe(botKey(HOST_A, 'bot-sum-1'))
     } finally {
       forgetHostSessions(HOST_A)
+    }
+  })
+
+  it('filters malformed or empty agent IDs from remote agents.list while keeping unknown harnesses', () => {
+    try {
+      const filtered = fromHost(HOST_A, 'agents.list', [
+        null,
+        { id: '', harnessId: 'codex', name: 'Empty' },
+        { id: '   ', harnessId: 'codex', name: 'Whitespace' },
+        { harnessId: 'codex', name: 'Missing' },
+        { id: 42, harnessId: 'codex', name: 'Numeric' },
+        { id: 'codex', harnessId: 'codex', name: 'Codex' },
+        { id: 'future-agent~work', harnessId: 'future-agent', name: 'Future Work' },
+      ]) as { id: string; name: string }[]
+
+      expect(filtered.map((item) => item.id)).toEqual(['codex', 'future-agent~work'])
+      expect(filterValidAgentStatuses(null)).toEqual([])
+      expect(isValidAgentStatus({ id: 'future-agent' })).toBe(true)
+      expect(isValidAgentStatus({ id: '' })).toBe(false)
+
+      setHostAgents(HOST_A, [
+        { id: '', name: 'Bad' } as never,
+        { id: 'future-agent~work', harnessId: 'future-agent', name: 'Future Work' } as never,
+      ])
+      hostAgentChanged(HOST_A, { id: '   ', name: 'Whitespace' } as never)
+      hostAgentChanged(HOST_A, { id: 'future-agent', harnessId: 'future-agent' } as never)
+
+      const remote = agentsOn(useAgentsStore.getState(), HOST_A)
+      expect(remote.order).toEqual(['future-agent', 'future-agent~work'])
+      expect(agentName('future-agent~work' as never, HOST_A)).toBe('Future Work')
+      expect(agentName('future-agent' as never, HOST_A)).toBe('future-agent')
+      expect(agentName('constructor' as never, HOST_A)).toBe('constructor')
+    } finally {
+      forgetHostAgents(HOST_A)
     }
   })
 })

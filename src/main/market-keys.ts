@@ -421,6 +421,9 @@ function changedInputs(
     }
     const problem = valueProblem(value, header)
     if (problem) throw invalid(valueProblemText(problem, name))
+    if (!inputs.has(name) && inputs.size >= MAX_INPUTS) {
+      throw invalid(`"values" may keep at most ${MAX_INPUTS} inputs`)
+    }
     inputs.set(name, value)
   }
   return inputs
@@ -546,12 +549,17 @@ export class MarketKeys {
 
   async setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void> {
     if (
+      typeof agentId !== 'string' ||
       !agentId ||
       agentId.length > MAX_SERVER_ID ||
+      typeof variable !== 'string' ||
       !variable ||
       variable.length > MAX_INPUT_NAME
     ) {
       throw invalid('The agent and environment variable must be named')
+    }
+    if (value !== null && typeof value !== 'string') {
+      throw invalid('An environment variable value is a text')
     }
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
@@ -560,11 +568,18 @@ export class MarketKeys {
       else {
         const problem = valueProblem(value, false)
         if (problem) throw invalid(valueProblemText(problem, variable))
+        if (!vars.has(variable) && vars.size >= MAX_INPUTS) {
+          throw invalid(`An agent may keep at most ${MAX_INPUTS} environment variables`)
+        }
         vars.set(variable, value)
       }
       const agentEnv = new Map(this.contents.agentEnv)
-      if (vars.size) agentEnv.set(agentId, vars)
-      else agentEnv.delete(agentId)
+      if (vars.size > 0) {
+        if (!agentEnv.has(agentId) && agentEnv.size >= MAX_MARKET_SERVERS) {
+          throw invalid(`At most ${MAX_MARKET_SERVERS} agents may keep environment variables`)
+        }
+        agentEnv.set(agentId, vars)
+      } else agentEnv.delete(agentId)
       await this.commit({ ...this.contents, agentEnv }, true)
     })
   }
@@ -847,98 +862,142 @@ export class MarketKeys {
       )
       const providerKeys = new Map(this.contents.providerKeys)
 
-      for (const [id, key] of Object.entries(patch.providerKeys ?? {})) {
-        if (!PROVIDER_ID_RE.test(id)) continue
-        if (key === null || !key) providerKeys.delete(id)
-        else if (Buffer.byteLength(key, 'utf8') <= MAX_KEY_BYTES) providerKeys.set(id, key)
+      const applyFlat = (
+        label: string,
+        target: Map<string, string>,
+        raw: Record<string, string | null> | undefined,
+        isValidId: (id: string) => boolean,
+        isValidValue: (value: string) => boolean,
+        maxEntries: number,
+        clearOnEmpty: boolean,
+      ): void => {
+        if (!raw) return
+        const entries = Object.entries(raw)
+        for (const [id, value] of entries) {
+          if (!isValidId(id)) continue
+          if (value === null || (clearOnEmpty && value === '')) target.delete(id)
+        }
+        let skipped = 0
+        for (const [id, value] of entries) {
+          if (!isValidId(id)) continue
+          if (value === null || (clearOnEmpty && value === '')) continue
+          if (typeof value !== 'string' || !isValidValue(value)) continue
+          if (!target.has(id) && target.size >= maxEntries) {
+            skipped += 1
+            continue
+          }
+          target.set(id, value)
+        }
+        if (skipped > 0) {
+          this.options.log.warn(
+            `Skipped ${skipped} synced ${label} entries exceeding limit (${maxEntries})`,
+          )
+        }
       }
-      for (const [id, vals] of Object.entries(patch.mcpValues ?? {})) {
-        if (!id || id.length > MAX_SERVER_ID) continue
-        if (vals === null || Object.keys(vals).length === 0) keys.delete(id)
-        else {
+
+      const applyNested = (
+        label: string,
+        target: Keys,
+        raw: Record<string, Record<string, string> | null> | undefined,
+        isValidId: (id: string) => boolean,
+        maxOuter: number,
+        maxInner: number,
+      ): void => {
+        if (!raw) return
+        const entries = Object.entries(raw)
+        for (const [id, vals] of entries) {
+          if (!isValidId(id)) continue
+          if (vals === null || (isRecord(vals) && Object.keys(vals).length === 0)) {
+            target.delete(id)
+          }
+        }
+        let skippedOuter = 0
+        let truncatedInner = 0
+        for (const [id, vals] of entries) {
+          if (!isValidId(id)) continue
+          if (vals === null || !isRecord(vals) || Object.keys(vals).length === 0) continue
           const map = new Map<string, string>()
           for (const [k, v] of Object.entries(vals)) {
             if (
               k &&
               k.length <= MAX_INPUT_NAME &&
-              v &&
+              typeof v === 'string' &&
+              v.length > 0 &&
               Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
             ) {
+              if (!map.has(k) && map.size >= maxInner) {
+                truncatedInner += 1
+                continue
+              }
               map.set(k, v)
             }
           }
-          if (map.size > 0) keys.set(id, map)
-          else keys.delete(id)
-        }
-      }
-      for (const [id, state] of Object.entries(patch.mcpOauth ?? {})) {
-        if (!id || id.length > MAX_SERVER_ID) continue
-        if (state === null) oauth.delete(id)
-        else if (isOAuthState(state)) oauth.set(id, state)
-      }
-      for (const [id, env] of Object.entries(patch.agentEnv ?? {})) {
-        if (!id || id.length > MAX_SERVER_ID) continue
-        if (env === null || Object.keys(env).length === 0) agentEnv.delete(id)
-        else {
-          const map = new Map<string, string>()
-          for (const [k, v] of Object.entries(env)) {
-            if (
-              k &&
-              k.length <= MAX_INPUT_NAME &&
-              v &&
-              Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
-            ) {
-              map.set(k, v)
+          if (map.size > 0) {
+            if (!target.has(id) && target.size >= maxOuter) {
+              skippedOuter += 1
+              continue
             }
+            target.set(id, map)
+          } else {
+            target.delete(id)
           }
-          if (map.size > 0) agentEnv.set(id, map)
-          else agentEnv.delete(id)
+        }
+        if (skippedOuter > 0 || truncatedInner > 0) {
+          this.options.log.warn(
+            `Capped synced ${label} entries to store limits (outer=${maxOuter}, inner=${maxInner})`,
+          )
         }
       }
-      for (const [id, vals] of Object.entries(patch.pluginSecrets ?? {})) {
-        if (!PLUGIN_ID.test(id)) continue
-        if (vals === null || Object.keys(vals).length === 0) pluginSecrets.delete(id)
-        else {
-          const map = new Map<string, string>()
-          for (const [k, v] of Object.entries(vals)) {
-            if (
-              k &&
-              k.length <= MAX_INPUT_NAME &&
-              v &&
-              Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
-            ) {
-              map.set(k, v)
-            }
-          }
-          if (map.size > 0) pluginSecrets.set(id, map)
-          else pluginSecrets.delete(id)
-        }
-      }
-      for (const [id, secret] of Object.entries(patch.botWebhookSecrets ?? {})) {
-        if (!WEBHOOK_ID.test(id)) continue
-        if (secret === null || !secret) botWebhookSecrets.delete(id)
-        else if (Buffer.byteLength(secret, 'utf8') <= MAX_KEY_BYTES)
-          botWebhookSecrets.set(id, secret)
-      }
-      for (const [id, vals] of Object.entries(patch.botChannelSecrets ?? {})) {
-        if (!BOT_CHANNEL_CONNECTION_ID.test(id)) continue
-        if (vals === null || Object.keys(vals).length === 0) botChannelSecrets.delete(id)
-        else {
-          const map = new Map<string, string>()
-          for (const [k, v] of Object.entries(vals)) {
-            if (
-              k &&
-              k.length <= MAX_INPUT_NAME &&
-              v &&
-              Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
-            ) {
-              map.set(k, v)
-            }
-          }
-          if (map.size > 0) botChannelSecrets.set(id, map)
-          else botChannelSecrets.delete(id)
-        }
-      }
+
+      const isServerId = (id: string): boolean => id.length > 0 && id.length <= MAX_SERVER_ID
+      applyFlat(
+        'providerKeys',
+        providerKeys,
+        patch.providerKeys,
+        (id) => PROVIDER_ID_RE.test(id),
+        (value) =>
+          value.length > 0 &&
+          Buffer.byteLength(value, 'utf8') <= MAX_KEY_BYTES &&
+          !/[\r\n\0]/.test(value),
+        PROVIDER_MAX_COUNT,
+        true,
+      )
+      applyNested('mcpValues', keys, patch.mcpValues, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
+      applyFlat(
+        'mcpOauth',
+        oauth,
+        patch.mcpOauth,
+        isServerId,
+        (state) => isOAuthState(state),
+        MAX_MARKET_SERVERS,
+        false,
+      )
+      applyNested('agentEnv', agentEnv, patch.agentEnv, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
+      applyNested(
+        'pluginSecrets',
+        pluginSecrets,
+        patch.pluginSecrets,
+        (id) => PLUGIN_ID.test(id),
+        MAX_SECRET_PLUGINS,
+        MAX_INPUTS,
+      )
+      applyFlat(
+        'botWebhookSecrets',
+        botWebhookSecrets,
+        patch.botWebhookSecrets,
+        (id) => WEBHOOK_ID.test(id),
+        (value) => value.length > 0 && Buffer.byteLength(value, 'utf8') <= MAX_KEY_BYTES,
+        MAX_WEBHOOK_SECRETS,
+        true,
+      )
+      applyNested(
+        'botChannelSecrets',
+        botChannelSecrets,
+        patch.botChannelSecrets,
+        (id) => BOT_CHANNEL_CONNECTION_ID.test(id),
+        MAX_CHANNEL_CONNECTIONS,
+        MAX_CHANNEL_FIELDS,
+      )
 
       const next: Contents = {
         keys,

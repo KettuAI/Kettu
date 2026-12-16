@@ -22,7 +22,14 @@ import {
   type AgentId,
   type HarnessId,
 } from '@shared/thread'
-import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
+import {
+  errorMessage,
+  filterValidAgentStatuses,
+  host,
+  hostAt,
+  isValidAgentStatus,
+  type HostRequest,
+} from '@renderer/lib/host'
 import { newestReadings, type PlanReading } from '@renderer/lib/plan-readings'
 import { useSettingsStore } from '@renderer/stores/settings'
 
@@ -105,8 +112,9 @@ export function createAgentsStore(
     updated: {},
     taskErrors: {},
     setAll(statuses) {
-      set({ ...listOf(statuses), loaded: true })
-      options?.onStatuses?.(statuses)
+      const valid = filterValidAgentStatuses(statuses)
+      set({ ...listOf(valid), loaded: true })
+      options?.onStatuses?.(valid)
     },
     remove(agentId) {
       set((state) => ({
@@ -115,6 +123,7 @@ export function createAgentsStore(
       }))
     },
     setOne(status) {
+      if (!isValidAgentStatus(status)) return
       set((state) => ({
         byId: { ...state.byId, [status.id]: status },
         // An agent added since takes its place beside its harness's other agents.
@@ -220,9 +229,10 @@ export function createAgentsStore(
 export const useAgentsStore = createAgentsStore(host)
 
 function listOf(statuses: AgentStatus[]): HostAgents {
+  const valid = filterValidAgentStatuses(statuses)
   return {
-    byId: Object.fromEntries(statuses.map((s) => [s.id, s])),
-    order: sortAgentIds(statuses.map((s) => s.id)),
+    byId: Object.fromEntries(valid.map((s) => [s.id, s])),
+    order: sortAgentIds(valid.map((s) => s.id)),
   }
 }
 
@@ -347,6 +357,7 @@ export function markHostAgentUpdated(hostId: string, agentId: AgentId): void {
 }
 
 export function hostAgentChanged(hostId: string, status: AgentStatus): void {
+  if (!isValidAgentStatus(status)) return
   useAgentsStore.setState((state) => {
     const prevAgents = state.hosts[hostId] ?? NO_AGENTS
     const nextAgents: HostAgents = {
@@ -537,11 +548,16 @@ async function taskRequest(
 
 /** The agent's name on the host named; a removed agent's sessions name its harness. */
 export function agentName(agentId: AgentId, hostId: string | null = null): string {
+  const byId = agentsOn(useAgentsStore.getState(), hostId).byId
+  const listed = Object.hasOwn(byId, agentId) ? byId[agentId]?.name : undefined
+  const harness = harnessOf(agentId)
+  const known = Object.hasOwn(AGENT_NAMES, harness) ? AGENT_NAMES[harness] : undefined
   return (
-    agentsOn(useAgentsStore.getState(), hostId).byId[agentId]?.name ??
+    listed ??
     // 本机智能体的自定义名称保存在 settings 中，状态尚未加载完成前可先行回退。
     (hostId === null ? configuredAgentName(agentId) : undefined) ??
-    AGENT_NAMES[harnessOf(agentId)]
+    known ??
+    agentId
   )
 }
 

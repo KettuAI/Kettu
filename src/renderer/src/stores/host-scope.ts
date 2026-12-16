@@ -40,7 +40,7 @@ import {
 import { sortAgentIds, type AgentId, type HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
-import { host, hostAt, type HostRequest } from '@renderer/lib/host'
+import { filterValidAgentStatuses, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
 import { createAgentsStore, setHostAgents, useAgentsStore, type AgentsStoreHook } from './agents'
@@ -244,9 +244,10 @@ export function cachedHostScopeOf(hostId: string): HostScope | null {
 export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): void {
   const other = scopes.get(hostId)
   if (!other) return
+  const valid = filterValidAgentStatuses(statuses)
   other.scope.useAgentsStore.setState({
-    byId: Object.fromEntries(statuses.map((s) => [s.id, s])),
-    order: sortAgentIds(statuses.map((s) => s.id)),
+    byId: Object.fromEntries(valid.map((s) => [s.id, s])),
+    order: sortAgentIds(valid.map((s) => s.id)),
     loaded: true,
   })
 }
