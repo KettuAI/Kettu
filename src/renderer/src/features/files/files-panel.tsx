@@ -33,6 +33,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
+import { filterProjectPaths, projectTurnPaths } from '@shared/file-location'
 import {
   initialFilesNarrowDrawerOpen,
   nextFilesDrawerOpenOnWidthChange,
@@ -192,15 +193,7 @@ function turnPaths(replica: ThreadState, projectPath: string): Set<string> {
     }
   }
   const touched = turnChanges(entries.slice(start))
-  const prefix = projectPath.endsWith('/') ? projectPath : `${projectPath}/`
-  const paths = new Set<string>()
-  for (const item of touched) {
-    if (item.deleted) continue
-    const normalized = item.path.replace(/\\/g, '/')
-    if (normalized.startsWith(prefix)) paths.add(normalized.slice(prefix.length))
-    else if (!normalized.startsWith('/')) paths.add(normalized)
-  }
-  return paths
+  return projectTurnPaths(touched, projectPath)
 }
 
 /** Paths touched by the agent in the latest turn of `sessionId`, relative to `projectPath`. */
@@ -223,7 +216,19 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const openPath = activeTab?.id
   const reviews = useFileReviews(panel)
   const changes = useFileChanges(projectPath)
-  const agentTurnPaths = useAgentTurnPaths(sessionId, projectPath)
+  const rawAgentTurnPaths = useAgentTurnPaths(sessionId, projectPath)
+  const projectFiles = useFilesStore((s) => s.byProject[projectPath])
+  const hideIgnored = useFilesStore((s) => s.hideIgnored)
+  const agentTurnPaths = useMemo<ReadonlySet<string>>(() => {
+    if (rawAgentTurnPaths.size === 0 || !projectFiles || projectFiles.error) {
+      return rawAgentTurnPaths
+    }
+    const kept = filterProjectPaths(projectFiles.paths, rawAgentTurnPaths, projectPath)
+    const keptIgnored = hideIgnored
+      ? []
+      : filterProjectPaths(projectFiles.ignored, rawAgentTurnPaths, projectPath)
+    return new Set([...kept, ...keptIgnored])
+  }, [rawAgentTurnPaths, projectFiles, hideIgnored, projectPath])
   const isRepo = useGitStore((s) => !!s.status[projectPath]?.repo)
   const local = isLocalProject(projectPath)
 

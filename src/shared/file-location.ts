@@ -15,8 +15,14 @@ export interface ResolvedFilePath {
   relativePath: string | null
 }
 
+function parseHostQualified(path: string): { hostId: string | null; inner: string } {
+  if (!path.startsWith(HOST_PREFIX)) return { hostId: null, inner: path }
+  const match = HOST_QUALIFIED.exec(path)
+  return match ? { hostId: match[1]!, inner: match[2]! } : { hostId: null, inner: path }
+}
+
 function stripHostPrefix(path: string): string {
-  return path.startsWith(HOST_PREFIX) ? (HOST_QUALIFIED.exec(path)?.[2] ?? path) : path
+  return parseHostQualified(path).inner
 }
 
 function isWindowsPathRoot(root: string): boolean {
@@ -51,13 +57,16 @@ function normalizeRelative(path: string): string | null {
 /**
  * `path` relative to `root` with `/` separators when it lies inside `root`, else null. Handles
  * POSIX, Windows (case-insensitive, mixed separators, legacy `/C:/...` URL pathnames), and
- * `kettu-host:` qualified roots.
+ * `kettu-host:` qualified paths and roots.
  */
 export function relativeToRoot(path: string, root: string): string | null {
-  if (!path || TILDE.test(path)) return null
-  if (!isAbsolutePath(path)) return normalizeRelative(path)
-  const cleanRoot = stripHostPrefix(root).replace(/[\\/]+$/, '')
-  const cleanPath = stripHostPrefix(path)
+  const parsedPath = parseHostQualified(path)
+  const parsedRoot = parseHostQualified(root)
+  if (!parsedPath.inner || TILDE.test(parsedPath.inner)) return null
+  if (parsedPath.hostId !== null && parsedPath.hostId !== parsedRoot.hostId) return null
+  if (!isAbsolutePath(parsedPath.inner)) return normalizeRelative(parsedPath.inner)
+  const cleanRoot = parsedRoot.inner.replace(/[\\/]+$/, '')
+  const cleanPath = parsedPath.inner
   const windows = isWindowsPathRoot(cleanRoot)
   const normalizedPath = windows ? normalizeWindowsUrlPathname(cleanPath) : cleanPath
   const slashedRoot = cleanRoot.replace(/\\/g, '/')
@@ -70,15 +79,58 @@ export function relativeToRoot(path: string, root: string): string | null {
   return normalizeRelative(slashedPath.slice(prefix.length))
 }
 
+/**
+ * Resolves non-deleted touched paths from an agent turn into `/`-separated paths relative to
+ * `projectPath`, dropping paths outside `projectPath` or belonging to another host.
+ */
+export function projectTurnPaths(
+  touched: readonly { path: string; deleted?: boolean }[],
+  projectPath: string,
+): Set<string> {
+  const paths = new Set<string>()
+  for (const item of touched) {
+    if (item.deleted) continue
+    const relative = relativeToRoot(item.path, projectPath)
+    if (relative !== null) paths.add(relative)
+  }
+  return paths
+}
+
+/**
+ * Filters `/`-separated project-relative `projectPaths` to entries present in `targets`.
+ * Uses case-insensitive matching for Windows project roots so minor casing differences between
+ * tool diffs and disk listings still match.
+ */
+export function filterProjectPaths(
+  projectPaths: readonly string[],
+  targets: ReadonlySet<string>,
+  projectPath: string,
+): string[] {
+  if (targets.size === 0 || projectPaths.length === 0) return []
+  if (!isWindowsPathRoot(stripHostPrefix(projectPath))) {
+    return projectPaths.filter((path) => targets.has(path))
+  }
+  const lowered = new Set<string>()
+  for (const target of targets) lowered.add(target.toLowerCase())
+  return projectPaths.filter((path) => targets.has(path) || lowered.has(path.toLowerCase()))
+}
+
 /** Resolves a diff or tool path into its host absolute path and project-relative path. */
 export function resolveFilePath(projectPath: string, path: string): ResolvedFilePath {
-  if (!path || TILDE.test(path)) return { absolutePath: null, relativePath: null }
+  const parsedPath = parseHostQualified(path)
+  const parsedRoot = parseHostQualified(projectPath)
+  if (!parsedPath.inner || TILDE.test(parsedPath.inner)) {
+    return { absolutePath: null, relativePath: null }
+  }
+  if (parsedPath.hostId !== null && parsedPath.hostId !== parsedRoot.hostId) {
+    return { absolutePath: null, relativePath: null }
+  }
   const relative = relativeToRoot(path, projectPath)
   if (relative !== null) {
     return { absolutePath: hostFilePath(projectPath, relative), relativePath: relative }
   }
-  const rawAbsolute = isAbsolutePath(path) ? stripHostPrefix(path) : null
-  const windows = isWindowsPathRoot(stripHostPrefix(projectPath))
+  const rawAbsolute = isAbsolutePath(parsedPath.inner) ? parsedPath.inner : null
+  const windows = isWindowsPathRoot(parsedRoot.inner)
   return {
     absolutePath:
       rawAbsolute !== null && windows ? normalizeWindowsUrlPathname(rawAbsolute) : rawAbsolute,
