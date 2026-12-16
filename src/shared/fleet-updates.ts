@@ -117,6 +117,8 @@ export interface FleetNodeSnapshot {
   canTrigger: boolean
   /** Whether this node is part of the actionable fleet card list (vs collapsed skipped section). */
   inPrimaryList: boolean
+  /** True when this host is actively participating in a batch initiated from this client. */
+  inBatch?: boolean
   updatedFrom: string | null
 }
 
@@ -341,6 +343,50 @@ export function blocksLocalRestart(phase: FleetNodePhase, restartTimedOut = fals
   return phase === 'downloading' || phase === 'awaiting_confirmation' || phase === 'awaiting_host'
 }
 
+/**
+ * Whether a primary Kettu client node is actively participating in an update (or in the current
+ * fleet batch), rather than merely advertising an unstarted update (`available` or non-batch
+ * `ready`). Used so untouched clients do not dilute progress or inflate counts during a single
+ * harness retry or targeted update.
+ */
+export function isTrackedFleetClientNode(node: FleetNodeSnapshot): boolean {
+  if (node.inBatch) return true
+  switch (node.phase) {
+    case 'checking':
+    case 'downloading':
+    case 'ready_self_hold':
+    case 'waiting_idle':
+    case 'awaiting_confirmation':
+    case 'awaiting_host':
+    case 'restarting':
+    case 'updated':
+    case 'failed':
+      return true
+    default:
+      return false
+  }
+}
+
+/** Progress weight (0..100) contributed by a participating Kettu client node. */
+export function fleetClientProgressWeight(node: FleetNodeSnapshot): number {
+  switch (node.phase) {
+    case 'updated':
+      return 100
+    case 'ready':
+    case 'ready_self_hold':
+    case 'waiting_idle':
+    case 'awaiting_confirmation':
+    case 'awaiting_host':
+      return 85
+    case 'restarting':
+      return 92
+    case 'downloading':
+      return Math.round((node.progress ?? 0) * 0.8)
+    default:
+      return 0
+  }
+}
+
 /** Builds a normalized snapshot for one computer (this computer or a paired remote host). */
 export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   const {
@@ -392,6 +438,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
     logDetail: null,
     skipReason: null,
     manualCommand: null,
+    inBatch,
     updatedFrom: completedFromVersion,
   }
 
@@ -976,28 +1023,12 @@ export function deriveFleetSummary(
       n.skipReason === 'package_manager',
   ).length
 
-  // Overall progress across primary nodes.
+  // Overall progress across actively participating primary nodes.
+  const trackedPrimaryNodes = primaryNodes.filter(isTrackedFleetClientNode)
   let progressPercent = 0
-  if (primaryNodes.length > 0) {
-    const sum = primaryNodes.reduce((acc, node) => {
-      switch (node.phase) {
-        case 'updated':
-          return acc + 100
-        case 'ready':
-        case 'ready_self_hold':
-        case 'waiting_idle':
-        case 'awaiting_confirmation':
-        case 'awaiting_host':
-          return acc + 85
-        case 'restarting':
-          return acc + 92
-        case 'downloading':
-          return acc + Math.round((node.progress ?? 0) * 0.8)
-        default:
-          return acc
-      }
-    }, 0)
-    progressPercent = Math.round(sum / primaryNodes.length)
+  if (trackedPrimaryNodes.length > 0) {
+    const sum = trackedPrimaryNodes.reduce((acc, node) => acc + fleetClientProgressWeight(node), 0)
+    progressPercent = Math.round(sum / trackedPrimaryNodes.length)
   }
 
   let overallPhase: FleetOverallPhase = 'idle'

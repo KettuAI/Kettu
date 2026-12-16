@@ -264,12 +264,14 @@ export function spendReset(
 }
 
 /** What reads every plan limit this window knows of, by card key, each account once. */
-export function planLimitWays(): Map<string, LimitWay[]> {
+export function planLimitWays(
+  isReachable: (hostId: string | null) => boolean = reachable,
+): Map<string, LimitWay[]> {
   const state = useAgentsStore.getState()
   const hosts = [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
   return limitWays(
     hosts.map((hostId) => ({ hostId, agents: listedAgents(agentsOn(state, hostId)) })),
-    reachable,
+    isReachable,
   )
 }
 

@@ -7,7 +7,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProviderBalance } from '@shared/agent-host'
-import { associatedProfilesSummary } from '@shared/plan-accounts'
+import {
+  associatedProfilesSummary,
+  EMPTY_REQUESTED_PLAN_LIMITS,
+  mergeRequestedPlanLimits,
+  selectPlanLimitReads,
+  type PlanLimitReadWay,
+  type RequestedPlanLimitReads,
+} from '@shared/plan-accounts'
 import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -35,7 +42,6 @@ import {
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { shownPercent } from '@renderer/lib/plan-limit'
-import { ownKey, type LimitWay } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import {
   agentsOn,
@@ -43,6 +49,7 @@ import {
   useAgentsStore,
   usePlanReadings,
 } from '@renderer/stores/agents'
+import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import {
   planLimitWays,
   readLimitsThrough,
@@ -71,6 +78,7 @@ const RINGS = 80
 /** A reading this old says on its card how long ago it was taken. */
 const STALE = 60 * 60_000
 const HOUR = 60 * 60_000
+const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
 
 /** A time ahead in one unit or two at most, rounded to the hour past one: "42m", "2h", "1d 5h". */
 function roughly(ms: number): string {
@@ -96,55 +104,70 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
   const shownHosts = useUsageHostAgents()
   const readings = usePlanReadings()
   const away = useUsageHostAway() !== null
-  // Read afresh when the page opens, unless the host is away: an account once, through one of its
-  // computers; the host asks each agent at most once a minute.
-  const [toRead] = useState(() => {
-    if (away) return new Map<string, LimitWay[]>()
-    const shownKeys = new Set(
-      usageCards(shownHosts, readings, {}, {}, Date.now()).cards.map((c) => c.key),
-    )
-    const openCodeKeys = new Set<string>()
-    for (const { hostId, agents } of shownHosts) {
-      for (const agent of agents) {
-        if (
-          agent.harnessId === 'opencode' &&
-          agent.registered !== false &&
-          !agent.disabled &&
-          (agent.state === 'ready' || agent.state === 'available')
-        ) {
-          openCodeKeys.add(ownKey(hostId, agent.id))
-        }
-      }
-    }
-    return new Map(
-      [...planLimitWays()].filter(
-        ([key]) =>
-          shownKeys.has(key) ||
-          openCodeKeys.has(key) ||
-          [...shownKeys].some((cardKey) => cardKey.startsWith(`${key}:`)),
-      ),
-    )
-  })
-  const [reads, setReads] = useState<Partial<Record<string, LimitRead>>>(() =>
-    Object.fromEntries([...toRead.keys()].map((key) => [key, 'reading' as const])),
+  const onlineHosts = useHostsStore((s) =>
+    otherHosts(s)
+      .filter((h) => h.connection.state === 'online')
+      .map((h) => h.id)
+      .join('\0'),
   )
+  // Read afresh when the page opens and reactively as async `used`, agents, or host reachability
+  // populate: each visible account once per mount, through one of its computers.
+  const [requested, setRequested] = useState<RequestedPlanLimitReads>(EMPTY_REQUESTED_PLAN_LIMITS)
+  const [reads, setReads] = useState<Partial<Record<string, LimitRead>>>({})
   const [open, setOpen] = useState(false)
+
+  const nextReads = away
+    ? EMPTY_LIMIT_WAYS
+    : selectPlanLimitReads({
+        away,
+        shownHosts,
+        readings,
+        used,
+        waysByKey: (() => {
+          const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
+          return planLimitWays((hostId) => hostId === null || online.has(hostId))
+        })(),
+        requested,
+      })
+  if (nextReads.size > 0) {
+    setRequested((was) => mergeRequestedPlanLimits(was, nextReads))
+    setReads((was) => {
+      const next = { ...was }
+      for (const key of nextReads.keys()) next[key] = 'reading'
+      return next
+    })
+  }
+
+  const dispatchedRef = useRef<Set<string>>(new Set())
+  const mountedRef = useRef(true)
   useEffect(() => {
-    for (const [key, ways] of toRead) {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useEffect(() => {
+    for (const [key, ways] of requested.entries) {
+      if (dispatchedRef.current.has(key)) continue
+      dispatchedRef.current.add(key)
       readLimitsThrough(ways).then(
-        () =>
+        () => {
+          if (!mountedRef.current) return
           setReads((was) => {
+            if (!(key in was)) return was
             const next = { ...was }
             delete next[key]
             return next
-          }),
+          })
+        },
         (error: unknown) => {
           console.warn(`Could not read the plan limits: ${errorMessage(error)}`)
+          if (!mountedRef.current) return
           setReads((was) => ({ ...was, [key]: 'failed' }))
         },
       )
     }
-  }, [toRead])
+  }, [requested.entries])
   const { cards, unreported, limitsOff } = usageCards(shownHosts, readings, used, reads, now)
   // 停留 Usage 页期间若任意卡片的重置窗口到期，立即按窗口签名去重触发补刷。
   const expiredRef = useRef<Map<string, string>>(new Map())
