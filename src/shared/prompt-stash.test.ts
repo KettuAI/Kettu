@@ -3,6 +3,7 @@ import type { SessionMentionRef } from './bot-session-mentions'
 import {
   applyRestoreRemovedStashedPrompts,
   applySwapStashedPrompt,
+  botEmptyPromptStashScopeKey,
   canTriggerPromptStashShortcut,
   countStashedMentions,
   filterStashedPromptsForScope,
@@ -11,15 +12,20 @@ import {
   hasStashableContent,
   isLongStashedPrompt,
   isPromptStashShortcutEvent,
+  matchesBotEmptyPromptStashScope,
   matchesPromptStashScope,
+  migratePromptStashScope,
   normalizePromptStashScopeKey,
   normalizeStashedPromptInput,
   parseStashedPrompts,
   partitionClearStashedPromptsForScope,
   partitionRemoveStashedPromptsByScope,
+  partitionRemoveStashedPromptsForBot,
+  planBotPromptStashReconciliation,
   PROMPT_STASH_SHORTCUT,
   PROMPT_STASH_STORAGE_KEY,
   referencedDraftSessionMentions,
+  resolveBotChatSessionId,
   resolvePromptStashEscapeAction,
   resolveRestoredDelegateTarget,
   serializeStashedPrompts,
@@ -480,6 +486,347 @@ describe('prompt-stash shared logic', () => {
           'session-1',
         ),
       ).toBeNull()
+    })
+  })
+
+  describe('Bot empty composer scope migration and orphan cleanup (#6400)', () => {
+    const REMOTE_HOST_A = '0123456789abcdef0123456789abcdef'
+    const REMOTE_HOST_B = 'fedcba9876543210fedcba9876543210'
+    const remoteBotA = `kettu-host:${REMOTE_HOST_A}:bot-1`
+    const remoteBotB = `kettu-host:${REMOTE_HOST_B}:bot-1`
+
+    it('formats and matches Bot empty draft scope keys without prefix or cross-host collisions', () => {
+      expect(botEmptyPromptStashScopeKey('bot-1')).toBe('bot:bot-1')
+      expect(botEmptyPromptStashScopeKey('bot-1', { id: 'main', kind: 'main' })).toBe('bot:bot-1')
+      expect(botEmptyPromptStashScopeKey('bot-1', { id: 'chat-7', kind: 'user' })).toBe(
+        'bot:bot-1:chat-7',
+      )
+      expect(botEmptyPromptStashScopeKey(remoteBotA, { id: 'main', kind: 'main' })).toBe(
+        `bot:${remoteBotA}`,
+      )
+      expect(botEmptyPromptStashScopeKey(remoteBotA, { id: 'chat-9', kind: 'user' })).toBe(
+        `bot:${remoteBotA}:chat-9`,
+      )
+
+      expect(matchesBotEmptyPromptStashScope('bot:bot-1', 'bot-1')).toBe(true)
+      expect(matchesBotEmptyPromptStashScope('bot:bot-1:chat-7', 'bot-1')).toBe(true)
+      expect(matchesBotEmptyPromptStashScope('bot:bot-10', 'bot-1')).toBe(false)
+      expect(matchesBotEmptyPromptStashScope('bot:bot-10:chat-7', 'bot-1')).toBe(false)
+      expect(matchesBotEmptyPromptStashScope(`bot:${remoteBotA}`, 'bot-1')).toBe(false)
+      expect(matchesBotEmptyPromptStashScope(`bot:${remoteBotA}:chat-9`, remoteBotA)).toBe(true)
+      expect(matchesBotEmptyPromptStashScope(`bot:${remoteBotB}:chat-9`, remoteBotA)).toBe(false)
+      expect(matchesBotEmptyPromptStashScope('session-1', 'bot-1')).toBe(false)
+      expect(matchesBotEmptyPromptStashScope(null, 'bot-1')).toBe(false)
+    })
+
+    it('migrates stashed entries atomically from a bot:* draft scope to the new sessionId', () => {
+      const delegateTarget: DelegateTarget = { agentId: 'codex', name: 'Codex' }
+      const fullItems: StashedPrompt[] = [
+        {
+          id: 'stash-bot-new',
+          createdAt: 400,
+          scopeKey: 'bot:bot-1:chat-2',
+          text: 'Follow up after first turn',
+          attachments: [
+            {
+              attachment: {
+                id: 'att-1',
+                type: 'image',
+                name: 'shot.png',
+                uri: null,
+                mimeType: 'image/png',
+                size: 1024,
+                sent: null,
+                thumb: null,
+                blob: null,
+              },
+              pixels: { width: 100, height: 100 },
+              scaled: null,
+            },
+          ],
+          mentions: [],
+          quotes: [],
+          sessionMentions: [],
+          artifacts: [],
+          browserAnnotations: [],
+          delegateTarget,
+        },
+        {
+          id: 'stash-other-chat',
+          createdAt: 300,
+          scopeKey: 'bot:bot-1',
+          text: 'Main chat stash stays put',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          sessionMentions: [],
+          artifacts: [],
+          browserAnnotations: [],
+          delegateTarget: null,
+        },
+        {
+          id: 'stash-bot-old',
+          createdAt: 200,
+          scopeKey: 'bot:bot-1:chat-2',
+          text: 'Earlier note',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          sessionMentions: [],
+          artifacts: [],
+          browserAnnotations: [],
+          delegateTarget: null,
+        },
+        {
+          id: 'stash-legacy',
+          createdAt: 100,
+          scopeKey: null,
+          text: 'Legacy unscoped',
+          attachments: [],
+          mentions: [],
+          quotes: [],
+          sessionMentions: [],
+          artifacts: [],
+          browserAnnotations: [],
+          delegateTarget: null,
+        },
+      ]
+
+      const migrated = migratePromptStashScope(fullItems, 'bot:bot-1:chat-2', 'sess-created-2')
+      expect(migrated.migrated).toBe(2)
+      expect(migrated.items.map((item) => [item.id, item.scopeKey])).toEqual([
+        ['stash-bot-new', 'sess-created-2'],
+        ['stash-other-chat', 'bot:bot-1'],
+        ['stash-bot-old', 'sess-created-2'],
+        ['stash-legacy', null],
+      ])
+      // Preserves attachments and re-enables scope-locked delegateTarget under the new sessionId.
+      expect(migrated.items[0]!.attachments).toEqual(fullItems[0]!.attachments)
+      expect(resolveRestoredDelegateTarget(migrated.items[0]!, 'sess-created-2')).toEqual(
+        delegateTarget,
+      )
+      expect(
+        filterStashedPromptsForScope(migrated.items, 'sess-created-2').map((i) => i.id),
+      ).toEqual(['stash-bot-new', 'stash-bot-old', 'stash-legacy'])
+      expect(
+        filterStashedPromptsForScope(migrated.items, 'bot:bot-1:chat-2').map((i) => i.id),
+      ).toEqual(['stash-legacy'])
+      // Unchanged entries keep referential identity.
+      expect(migrated.items[1]).toBe(fullItems[1])
+      expect(migrated.items[3]).toBe(fullItems[3])
+
+      // No-op guards: blank, null, same-scope, or unmatched source scopes do nothing.
+      expect(migratePromptStashScope(fullItems, '', 'sess-created-2').migrated).toBe(0)
+      expect(migratePromptStashScope(fullItems, 'bot:bot-1:chat-2', '   ').migrated).toBe(0)
+      expect(migratePromptStashScope(fullItems, null, 'sess-created-2').migrated).toBe(0)
+      expect(migratePromptStashScope(fullItems, 'bot:bot-1', 'bot:bot-1').migrated).toBe(0)
+      expect(migratePromptStashScope(fullItems, 'bot:missing', 'sess-created-2').migrated).toBe(0)
+    })
+
+    it('resolves the host-scoped sessionId from scopedBot over raw RPC fallback', () => {
+      const remoteScopedBot = {
+        mainSessionId: 'scoped-remote-main-sess',
+        chats: [
+          { id: 'main', kind: 'main', sessionId: 'scoped-remote-main-sess' },
+          { id: 'chat-5', kind: 'user', sessionId: 'scoped-remote-sub-sess' },
+        ],
+      }
+
+      expect(
+        resolveBotChatSessionId(remoteScopedBot, { id: 'main', kind: 'main' }, 'raw-rpc-sess'),
+      ).toBe('scoped-remote-main-sess')
+      expect(
+        resolveBotChatSessionId(remoteScopedBot, { id: 'chat-5', kind: 'user' }, 'raw-rpc-sess'),
+      ).toBe('scoped-remote-sub-sess')
+      // Synthetic main chat whose ID changed falls back to scopedBot.mainSessionId before raw RPC.
+      expect(
+        resolveBotChatSessionId(remoteScopedBot, { id: 'main-1', kind: 'main' }, 'raw-rpc-sess'),
+      ).toBe('scoped-remote-main-sess')
+      // Falls back to RPC sessionId only when neither matching chat nor mainSessionId exists.
+      expect(
+        resolveBotChatSessionId(
+          { mainSessionId: null, chats: [] },
+          { id: 'chat-missing', kind: 'user' },
+          'raw-rpc-sess',
+        ),
+      ).toBe('raw-rpc-sess')
+    })
+
+    it('removes all empty draft scopes and chat session scopes for a deleted Bot without touching peers', () => {
+      const entries: SampleStash[] = [
+        { id: 'b1-main', createdAt: 700, scopeKey: 'bot:bot-1', text: 'Bot 1 empty main' },
+        { id: 'b1-sub', createdAt: 600, scopeKey: 'bot:bot-1:chat-2', text: 'Bot 1 empty sub' },
+        { id: 'b1-sess', createdAt: 500, scopeKey: 'sess-b1', text: 'Bot 1 started chat' },
+        { id: 'b10-main', createdAt: 400, scopeKey: 'bot:bot-10', text: 'Bot 10 main' },
+        { id: 'b10-sub', createdAt: 350, scopeKey: 'bot:bot-10:chat-2', text: 'Bot 10 sub' },
+        { id: 'rem-a', createdAt: 300, scopeKey: `bot:${remoteBotA}`, text: 'Remote A main' },
+        {
+          id: 'rem-a-sub',
+          createdAt: 250,
+          scopeKey: `bot:${remoteBotA}:chat-1`,
+          text: 'Remote A sub',
+        },
+        { id: 'rem-b', createdAt: 200, scopeKey: `bot:${remoteBotB}`, text: 'Remote B main' },
+        { id: 'work-sess', createdAt: 150, scopeKey: 'sess-work-kept', text: 'Kept work session' },
+        { id: 'legacy', createdAt: 100, scopeKey: null, text: 'Legacy unscoped' },
+      ]
+
+      const localDelete = partitionRemoveStashedPromptsForBot(entries, 'bot-1', ['sess-b1'])
+      expect(localDelete.removed.map((e) => e.id)).toEqual(['b1-main', 'b1-sub', 'b1-sess'])
+      expect(localDelete.remaining.map((e) => e.id)).toEqual([
+        'b10-main',
+        'b10-sub',
+        'rem-a',
+        'rem-a-sub',
+        'rem-b',
+        'work-sess',
+        'legacy',
+      ])
+
+      const remoteDelete = partitionRemoveStashedPromptsForBot(localDelete.remaining, remoteBotA)
+      expect(remoteDelete.removed.map((e) => e.id)).toEqual(['rem-a', 'rem-a-sub'])
+      expect(remoteDelete.remaining.map((e) => e.id)).toEqual([
+        'b10-main',
+        'b10-sub',
+        'rem-b',
+        'work-sess',
+        'legacy',
+      ])
+    })
+
+    it('plans migrations and orphan cleanups across Bot chat lifecycle transitions', () => {
+      // 1. Empty main chat sends first message -> migrates bot:<id> to new mainSessionId.
+      expect(
+        planBotPromptStashReconciliation(
+          {
+            id: remoteBotA,
+            mainSessionId: null,
+            chats: [{ id: 'main', kind: 'main', sessionId: null, archived: false }],
+          },
+          {
+            id: remoteBotA,
+            mainSessionId: 'sess-main-1',
+            chats: [{ id: 'main', kind: 'main', sessionId: 'sess-main-1', archived: false }],
+          },
+        ),
+      ).toEqual({
+        migrations: [{ fromScope: `bot:${remoteBotA}`, toScope: 'sess-main-1' }],
+        removeScopes: [],
+      })
+
+      // 2. Empty sub-chat sends first message -> migrates bot:<id>:<chatId> to new sessionId.
+      expect(
+        planBotPromptStashReconciliation(
+          {
+            id: 'bot-1',
+            mainSessionId: 'sess-main-1',
+            chats: [
+              { id: 'main', kind: 'main', sessionId: 'sess-main-1', archived: false },
+              { id: 'chat-2', kind: 'user', sessionId: null, archived: false },
+            ],
+          },
+          {
+            id: 'bot-1',
+            mainSessionId: 'sess-main-1',
+            chats: [
+              { id: 'main', kind: 'main', sessionId: 'sess-main-1', archived: false },
+              { id: 'chat-2', kind: 'user', sessionId: 'sess-sub-2', archived: false },
+            ],
+          },
+        ),
+      ).toEqual({
+        migrations: [{ fromScope: 'bot:bot-1:chat-2', toScope: 'sess-sub-2' }],
+        removeScopes: [],
+      })
+
+      // 3. Synthetic empty main chat whose chat ID changed on first send still migrates bot:<id>.
+      expect(
+        planBotPromptStashReconciliation(
+          {
+            id: 'bot-1',
+            mainSessionId: null,
+            chats: [
+              { id: 'main-1', kind: 'main', sessionId: null, archived: false },
+              { id: 'old-main', kind: 'user', sessionId: 'sess-old', archived: true },
+            ],
+          },
+          {
+            id: 'bot-1',
+            mainSessionId: 'sess-fresh',
+            chats: [
+              { id: 'chat-fresh', kind: 'main', sessionId: 'sess-fresh', archived: false },
+              { id: 'old-main', kind: 'user', sessionId: 'sess-old', archived: true },
+            ],
+          },
+        ),
+      ).toEqual({
+        migrations: [{ fromScope: 'bot:bot-1', toScope: 'sess-fresh' }],
+        removeScopes: [],
+      })
+
+      // 4. Closing an empty sub-chat removes its orphaned bot:<id>:<chatId> scope.
+      expect(
+        planBotPromptStashReconciliation(
+          {
+            id: 'bot-1',
+            mainSessionId: 'sess-main-1',
+            chats: [
+              { id: 'main', kind: 'main', sessionId: 'sess-main-1', archived: false },
+              { id: 'chat-2', kind: 'user', sessionId: null, archived: false },
+            ],
+          },
+          {
+            id: 'bot-1',
+            mainSessionId: 'sess-main-1',
+            chats: [{ id: 'main', kind: 'main', sessionId: 'sess-main-1', archived: false }],
+          },
+        ),
+      ).toEqual({
+        migrations: [],
+        removeScopes: ['bot:bot-1:chat-2'],
+      })
+
+      // 5. Closing an empty main chat when another started chat (sess-2) takes over mainSessionId
+      //    must remove bot:<id> rather than migrating its stash into the unrelated existing sess-2.
+      expect(
+        planBotPromptStashReconciliation(
+          {
+            id: 'bot-1',
+            mainSessionId: null,
+            chats: [
+              { id: 'main', kind: 'main', sessionId: null, archived: false },
+              { id: 'chat-2', kind: 'user', sessionId: 'sess-2', archived: false },
+            ],
+          },
+          {
+            id: 'bot-1',
+            mainSessionId: 'sess-2',
+            chats: [{ id: 'chat-2', kind: 'user', sessionId: 'sess-2', archived: false }],
+          },
+        ),
+      ).toEqual({
+        migrations: [],
+        removeScopes: ['bot:bot-1'],
+      })
+
+      // 6. Sole empty chat remaining open (no-op close/archive) keeps its stash untouched.
+      expect(
+        planBotPromptStashReconciliation(
+          {
+            id: 'bot-1',
+            mainSessionId: null,
+            chats: [{ id: 'main', kind: 'main', sessionId: null, archived: false }],
+          },
+          {
+            id: 'bot-1',
+            mainSessionId: null,
+            chats: [{ id: 'main', kind: 'main', sessionId: null, archived: false }],
+          },
+        ),
+      ).toEqual({
+        migrations: [],
+        removeScopes: [],
+      })
     })
   })
 })

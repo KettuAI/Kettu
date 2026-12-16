@@ -16,11 +16,13 @@ import {
   clearStashedPromptsForScope,
   filterStashedPromptsForScope,
   hasStashableContent,
+  migratePromptStashScope,
   partitionAttachmentsForHost,
   PROMPT_STASH_STORAGE_KEY,
   reloadStashedPrompts,
   removeStashedPrompt,
   removeStashedPromptsByScope,
+  removeStashedPromptsForBot,
   resolveRestoredDelegateTarget,
   restoreRemovedStashedPrompts,
   stashedPromptsForScope,
@@ -136,6 +138,29 @@ export function clearStashedPromptEntriesForScope(scopeKey: string): void {
 /** Permanently cleans up strictly session-owned stashed entries and orphan host attachments on session delete. */
 export function removeStashedPromptsForDeletedSession(scopeKey: string): void {
   const { removed } = removeStashedPromptsByScope(scopeKey)
+  if (removed.length > 0) {
+    releaseUnusedSavedAttachments(removed.flatMap((item) => item.attachments))
+  }
+}
+
+/**
+ * Atomically migrates stashed entries from `fromScope` to `toScope` (e.g. from an empty Bot draft
+ * scope to its newly created session ID) and releases any attachments evicted by storage caps.
+ */
+export function migrateStashedPromptsScope(fromScope: string, toScope: string): number {
+  const { migrated, evicted } = migratePromptStashScope(fromScope, toScope)
+  if (evicted.length > 0) {
+    releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
+  }
+  return migrated
+}
+
+/** Permanently cleans up a deleted Bot's empty draft stashes, chat stashes, and orphan attachments. */
+export function removeStashedPromptsForDeletedBot(
+  botId: string,
+  sessionIds?: readonly (string | null | undefined)[],
+): void {
+  const { removed } = removeStashedPromptsForBot(botId, sessionIds)
   if (removed.length > 0) {
     releaseUnusedSavedAttachments(removed.flatMap((item) => item.attachments))
   }
