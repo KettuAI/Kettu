@@ -856,4 +856,227 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     expect(h.promptCalls[0]!.modelAtCall).toBe('claude-sonnet-5-5')
     h.finishPrompt(0, 'end_turn')
   })
+
+  it('reconciles Antigravity Neon (xhigh) <-> Carbon (high) thinking effort during running and idle switches (#6452)', async () => {
+    const dir = await makeTempDir('kettu-agy-effort-switch-')
+    const repoDir = path.join(dir, 'repo')
+    await writeFile(path.join(dir, 'dummy'), '')
+
+    const neonLevels: ConfigOption = {
+      id: 'thought_level',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'xhigh',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+        { value: 'xhigh', name: 'XHigh' },
+      ],
+    }
+    const carbonLevels: ConfigOption = {
+      id: 'thought_level',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'high',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+    const modelOption = (value: string): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+      ],
+    })
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    optionsStore.started('antigravity', [modelOption('gemini-4-neon'), neonLevels], repoDir, {
+      'gemini-4-neon': neonLevels,
+      'gemini-4-carbon': carbonLevels,
+    })
+
+    let currentModel = 'gemini-4-neon'
+    let currentEffort = 'xhigh'
+    let currentChoices = neonLevels.choices!
+    let staleOnSwitch = false
+    const setConfigCalls: { optionId: string; value: string | boolean }[] = []
+    const prompts: Deferred<PromptResult>[] = []
+    const makeLiveConfig = (): ConfigOption[] => [
+      modelOption(currentModel),
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        value: currentEffort,
+        choices: currentChoices,
+      },
+    ]
+
+    const connection: Partial<AgentConnection> = {
+      isClosed: false,
+      newSession: async () => ({ sessionId: 'agy-1', config: makeLiveConfig() }),
+      resumeSession: async () => ({ config: makeLiveConfig() }),
+      setConfigOption: async (_acpId, optionId, value) => {
+        setConfigCalls.push({ optionId, value })
+        if (optionId === 'model' && typeof value === 'string') {
+          currentModel = value
+          if (!staleOnSwitch) {
+            currentChoices = value === 'gemini-4-neon' ? neonLevels.choices! : carbonLevels.choices!
+          }
+        } else if (optionId === 'thought_level' && typeof value === 'string') {
+          currentEffort = value
+        }
+        return makeLiveConfig()
+      },
+      prompt: async () => {
+        const d = deferred<PromptResult>()
+        prompts.push(d)
+        return d.promise
+      },
+      cancel: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      init: { capabilities: { resumeSession: true, closeSession: true } },
+      connection,
+    }
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        name: () => 'Google Antigravity',
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({ capabilities: { steering: false }, signIn: 'signed-in', limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        authRequired: vi.fn(),
+        signedIn: vi.fn(),
+      } as unknown as AgentManager,
+      options: optionsStore,
+      projects: {
+        list: () => [],
+        find: () => null,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () => ({ startModes: {} }) as never,
+    })
+    managers.push(sessions)
+
+    const created = await sessions.create({ agentId: 'antigravity', projectPath: repoDir }, 'win-1')
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(created.id)
+      expect(snap.session.status).toBe('ready')
+    })
+
+    // 1. Start a running turn on Neon (xhigh), then switch model to Carbon while running.
+    await sessions.prompt(created.id, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+
+    await sessions.setConfigOption(created.id, 'model', 'gemini-4-carbon')
+    let snap = await sessions.open(created.id)
+    expect(snap.session.config.find((o) => o.id === 'model')?.pending?.value).toBe(
+      'gemini-4-carbon',
+    )
+    // Effort immediately clamps xhigh -> high and shows Carbon's [low, medium, high] choices.
+    expect(snap.session.config.find((o) => o.id === 'thought_level')).toMatchObject({
+      value: 'high',
+      choices: carbonLevels.choices,
+    })
+
+    // Cancelling back to Neon restores Neon's original xhigh and choices cleanly.
+    await sessions.setConfigOption(created.id, 'model', 'gemini-4-neon')
+    snap = await sessions.open(created.id)
+    expect(snap.session.config.find((o) => o.id === 'model')?.pending).toBeUndefined()
+    expect(snap.session.config.find((o) => o.id === 'thought_level')).toMatchObject({
+      value: 'xhigh',
+      choices: neonLevels.choices,
+    })
+
+    // Re-queue Carbon and finish the turn: upstream leaves stale xhigh, SessionManager clamps & syncs high.
+    await sessions.setConfigOption(created.id, 'model', 'gemini-4-carbon')
+    prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(async () => {
+      const s = await sessions.open(created.id)
+      expect(s.session.status).toBe('ready')
+      expect(s.session.config.find((o) => o.id === 'model')?.value).toBe('gemini-4-carbon')
+    })
+    snap = await sessions.open(created.id)
+    expect(snap.session.config.find((o) => o.id === 'thought_level')).toMatchObject({
+      value: 'high',
+      choices: carbonLevels.choices,
+    })
+    expect(setConfigCalls).toEqual([
+      { optionId: 'model', value: 'gemini-4-carbon' },
+      { optionId: 'thought_level', value: 'high' },
+    ])
+
+    // 2. Start a running turn on Carbon (high), switch to Neon while running -> exposes xhigh,
+    //    and queuing thought_level=xhigh applies right after model=gemini-4-neon on turn end.
+    await sessions.prompt(created.id, [{ type: 'text', text: 'turn-2' }], 'win-1')
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+
+    await sessions.setConfigOption(created.id, 'model', 'gemini-4-neon')
+    snap = await sessions.open(created.id)
+    expect(
+      snap.session.config.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value),
+    ).toEqual(['low', 'medium', 'high', 'xhigh'])
+    await sessions.setConfigOption(created.id, 'thought_level', 'xhigh')
+    snap = await sessions.open(created.id)
+    expect(snap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('xhigh')
+
+    prompts[1]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(async () => {
+      const s = await sessions.open(created.id)
+      expect(s.session.status).toBe('ready')
+      expect(s.session.config.find((o) => o.id === 'model')?.value).toBe('gemini-4-neon')
+      expect(s.session.config.find((o) => o.id === 'thought_level')?.value).toBe('xhigh')
+    })
+
+    // 3. Idle switch Neon (xhigh) -> Carbon -> Neon even when upstream returns stale effort choices.
+    staleOnSwitch = true
+    await sessions.setConfigOption(created.id, 'model', 'gemini-4-carbon')
+    snap = await sessions.open(created.id)
+    expect(snap.session.config.find((o) => o.id === 'thought_level')).toMatchObject({
+      value: 'high',
+      choices: carbonLevels.choices,
+    })
+    await sessions.setConfigOption(created.id, 'model', 'gemini-4-neon')
+    snap = await sessions.open(created.id)
+    expect(
+      snap.session.config.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value),
+    ).toEqual(['low', 'medium', 'high', 'xhigh'])
+  })
 })

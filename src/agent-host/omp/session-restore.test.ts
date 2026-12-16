@@ -491,4 +491,172 @@ describe('OMP session restore helpers (#5785)', () => {
     )
     expect(configDirRoots.sessionsDirs).toContain(path.resolve(home, '.omp-alt', 'sessions'))
   })
+
+  it('parses OMP 19.6.1 leading type:"title" headers and recovers resumeSession via model_change (#6530)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-omp-title-header-'))
+    tempDirs.push(root)
+    const home = path.join(root, 'home')
+    const cwd = path.join(root, 'project')
+    const sessionsDir = path.join(home, '.omp', 'agent', 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(cwd))
+    await mkdir(cwdDir, { recursive: true })
+    await mkdir(cwd, { recursive: true })
+
+    const sessionId = 'omp-1961-title-session'
+    const sessionFile = path.join(cwdDir, `2026-12-16T10-00-00-000Z_${sessionId}.jsonl`)
+    await writeFile(
+      sessionFile,
+      [
+        // OMP 19.6.1 writes `{"type":"title",...}` as the first JSONL record before `{"type":"session",...}`.
+        JSON.stringify({
+          type: 'title',
+          id: 'title-meta-should-be-skipped',
+          title: 'OMP 19.6.1 chat',
+          updatedAt: '2026-12-16T10:00:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: sessionId,
+          cwd,
+          timestamp: '2026-12-16T10:00:00.000Z',
+        }),
+        JSON.stringify({
+          type: 'model_change',
+          id: 'm1',
+          parentId: null,
+          timestamp: '2026-12-16T10:00:01.000Z',
+          model: 'deleted-provider/deleted-model',
+          role: 'default',
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'u1',
+          parentId: 'm1',
+          timestamp: '2026-12-16T10:00:02.000Z',
+          message: { role: 'user', content: 'Continue OMP 19.6.1 session' },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    const platform = process.platform as 'darwin' | 'linux' | 'win32'
+    const located = await findOmpSessionFile({ sessionId, cwd, env: {}, home, platform })
+    expect(located?.file).toBe(await realpath(sessionFile))
+    expect(located?.sessionId).toBe(sessionId)
+
+    const branch = await readOmpSessionBranch({
+      file: located!.file,
+      root: located!.root,
+      sessionId: located!.sessionId,
+      platform,
+    })
+    expect(branch?.leafId).toBe('u1')
+    expect(branch?.entries.some((entry) => entry.id === 'title-meta-should-be-skipped')).toBe(false)
+
+    // AcpConnection.resumeSession recovers automatically by locating the title-prefixed file,
+    // appending a fallback model_change record, and retrying session/resume natively.
+    const app = agent()
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+        agentInfo: { name: 'omp', version: '19.6.1' },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'probe-1961',
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'openai/gpt-5.4',
+            options: [
+              { value: 'openai/gpt-5.4', name: 'GPT-5.4' },
+              { value: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+            ],
+          },
+        ],
+      }))
+      .onRequest(methods.agent.session.close, () => ({}))
+      .onRequest(methods.agent.session.resume, async (ctx) => {
+        if (ctx.params.sessionId !== sessionId) {
+          throw new Error('Could not restore model deleted-provider/deleted-model')
+        }
+        const text = await readFile(sessionFile, 'utf8')
+        const records = text
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as { type: string; model?: string })
+        const lastModel = [...records].reverse().find((r) => r.type === 'model_change')?.model
+        if (!lastModel || lastModel === 'deleted-provider/deleted-model') {
+          throw new Error(
+            `Could not restore model ${lastModel ?? 'deleted-provider/deleted-model'}`,
+          )
+        }
+        return {
+          sessionId: ctx.params.sessionId,
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: lastModel,
+              options: [
+                { value: 'openai/gpt-5.4', name: 'GPT-5.4' },
+                { value: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+              ],
+            },
+          ],
+        }
+      })
+
+    const hooks: ConnectionHooks = {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    }
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      ...hooks,
+      agentId: 'omp',
+      name: 'OMP',
+      env: {},
+      home,
+      platform,
+    })
+    await connection.initialize('1.0.0')
+
+    const resumed = await connection.resumeSession(sessionId, cwd, {
+      allowDetachedModelFallback: true,
+      fallbackModel: 'anthropic/claude-sonnet-4',
+    })
+    expect(resumed.modelFallback).toEqual({
+      missingModel: 'deleted-provider/deleted-model',
+      fallbackModel: 'anthropic/claude-sonnet-4',
+    })
+    expect(resumed.config.find((o) => o.category === 'model')?.value).toBe(
+      'anthropic/claude-sonnet-4',
+    )
+
+    // Verify model_change was appended with parentId chained to the active leaf `u1`.
+    const appendedLines = (await readFile(sessionFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { type: string; parentId?: string; model?: string })
+    const lastRecord = appendedLines.at(-1)
+    expect(lastRecord).toMatchObject({
+      type: 'model_change',
+      parentId: 'u1',
+      model: 'anthropic/claude-sonnet-4',
+    })
+
+    // Missing file on resumeSession with allowDetachedModelFallback: true degrades to detached setup.
+    const detachedResume = await connection.resumeSession('missing-omp-1961-session', cwd, {
+      allowDetachedModelFallback: true,
+    })
+    expect(detachedResume.modelFallback?.detached).toBe(true)
+
+    await connection.close()
+  })
 })

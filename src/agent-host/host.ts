@@ -5004,10 +5004,15 @@ export class AgentHost {
         const candidates = status.limits.some((limit) => limit.window === notice.limit.window)
           ? status.limits
           : [...status.limits, notice.limit]
-        // 仅当最近一次失败确实仍处于 failed 状态、非断网/缺模型/需登录等非限额故障，且命中当前模型适用的限额窗口时才升级为限额拦截。
         const applies =
           failedSummary.status !== 'auth_required' &&
-          lastTurn?.reason === 'failed' &&
+          lastTurn !== null &&
+          lastTurn !== undefined &&
+          (lastTurn.reason === 'failed' ||
+            (lastTurn.reason === 'limit' &&
+              lastTurn.limit?.resetsAt == null &&
+              lastTurn.continuesAt === undefined &&
+              notice.limit.resetsAt !== null)) &&
           !isNonLimitTurnError(lastTurn.error) &&
           limitsForModel(candidates, model).some((limit) => limit.window === notice.limit.window)
         if (applies) {
@@ -9772,10 +9777,7 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.retry(sessionId, portId, switchAgent)
       },
-      'sessions.cancelContinue': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.cancelContinue(sessionId)
-      },
+      'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.resumeInterrupted(sessionId, portId, fromDevice(device))

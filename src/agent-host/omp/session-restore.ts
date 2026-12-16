@@ -188,14 +188,13 @@ async function readSessionHeaderId(filePath: string): Promise<string | null> {
       checked++
       try {
         const parsed = JSON.parse(line) as unknown
-        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-          const obj = parsed as Record<string, unknown>
-          if (obj.type === 'session' && typeof obj.id === 'string' && obj.id !== '') {
-            return obj.id
-          }
-          // Skip leading fixed-width `session_title_slot` lines; any other type means no header.
-          if (obj.type !== 'session_title_slot') return null
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+        const obj = parsed as Record<string, unknown>
+        if (obj.type === 'session' && typeof obj.id === 'string' && obj.id !== '') {
+          return obj.id
         }
+        // Skip leading metadata lines (`session_title_slot` and OMP 19.6.1 `title`); any other type means no header.
+        if (obj.type !== 'session_title_slot' && obj.type !== 'title') return null
       } catch {
         return null
       }
@@ -370,7 +369,7 @@ async function parseValidatedOmpFile(options: {
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
     const obj = parsed as RawOmpEntry
-    if (obj.type === 'session_title_slot') continue
+    if (obj.type === 'session_title_slot' || obj.type === 'title') continue
     if (obj.type === 'session') {
       if (typeof obj.id === 'string' && obj.id === sessionId) headerMatched = true
       continue

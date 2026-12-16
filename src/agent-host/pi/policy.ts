@@ -69,6 +69,8 @@ export interface PiPolicyContext {
    * `<piAgentDir>/{auth,models-store,settings}.json` via `isPiAuthPath`.
    */
   readonly piAgentDir?: string
+  /** Exact tool names auto-allowed for this session (Kettu's own MCP `autoAllow` tools + `tool_search`). */
+  readonly autoAllow?: ReadonlySet<string>
   readonly platform?: Platform
   readonly homeDir?: string
   readonly tempDirs?: readonly string[]
@@ -278,6 +280,12 @@ export function evaluatePiPermission(
   // 1. Full access mode always allows without prompting.
   if (ctx.mode === 'full-access') {
     return { action: 'allow', source: 'full_access' }
+  }
+
+  // 1b. Kettu's own auto-allowed MCP tools and `tool_search` bypass prompts even when invoked
+  // inside Pi 1.10 `codemode` (non-empty `parentToolCallId`) or enforced sessions.
+  if (payload.toolName !== '' && ctx.autoAllow?.has(payload.toolName)) {
+    return { action: 'allow', source: 'auto' }
   }
 
   // 2. Enforced sessions pinned to `default` (e.g. scope-gated routines or Bot work sessions)

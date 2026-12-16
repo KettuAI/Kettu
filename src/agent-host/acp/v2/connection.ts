@@ -25,6 +25,7 @@ import {
   type McpServer as AcpV2McpServer,
   type Stream,
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import { clampConfigThoughtLevel } from '@shared/effort'
 import {
   harnessOf,
   parseAgyInlineWarning,
@@ -702,10 +703,11 @@ export class AcpV2Connection implements AgentConnection {
     run: SessionRunState,
   ) {
     if ((this.cursor || this.agy) && SessionUpdate.isConfigOptionUpdate(update)) {
-      const next = mergeConfig(
+      const merged = mergeConfig(
         target.context().thread.session.config,
         this.mapConfig(update.configOptions),
       )
+      const next = this.agy ? clampConfigThoughtLevel(merged).config : merged
       if (this.agy) this.agyConfigs.set(sessionId, next)
       return {
         patches: [
@@ -2234,11 +2236,9 @@ export class AcpV2Connection implements AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
-    if (
-      this.agy &&
-      isAgyModelOptionId(optionId, this.knownAgyConfig(sessionId)) &&
-      !isValidAgyModelId(value)
-    ) {
+    const isAgyModelSwitch =
+      this.agy && isAgyModelOptionId(optionId, this.knownAgyConfig(sessionId))
+    if (isAgyModelSwitch && !isValidAgyModelId(value)) {
       throw new AgentRequestError(
         'agent_error',
         t('antigravity.model.invalid', { model: String(value) }),
@@ -2258,18 +2258,36 @@ export class AcpV2Connection implements AgentConnection {
         ),
       )
     } catch (error) {
-      if (
-        this.agy &&
-        isAgyModelOptionId(optionId, this.knownAgyConfig(sessionId)) &&
-        isAgyPoisonedModelError(error)
-      ) {
+      if (isAgyModelSwitch && isAgyPoisonedModelError(error)) {
         this.agyPoisonedSessions.add(sessionId)
       }
       throw error
     }
-    const mapped = this.mapConfig(response.configOptions)
+    let mapped = this.mapConfig(response.configOptions)
     if (this.agy) {
-      const merged = mergePreservedConfig(this.agyConfigs.get(sessionId) ?? [], mapped)
+      if (isAgyModelSwitch) {
+        const { config: clampedConfig, clamped } = clampConfigThoughtLevel(mapped)
+        if (clamped) {
+          try {
+            const effortRes = await this.call(() =>
+              this.connection.agent.request(methods.agent.session.setConfigOption, {
+                sessionId,
+                configId: clamped.id,
+                type: 'id' as const,
+                value: clamped.value,
+              }),
+            )
+            mapped = clampConfigThoughtLevel(this.mapConfig(effortRes.configOptions)).config
+          } catch {
+            mapped = clampedConfig
+          }
+        }
+      }
+      const prevCached = this.agyConfigs.get(sessionId) ?? []
+      const baseCached = isAgyModelSwitch
+        ? prevCached.filter((option) => option.category !== 'thought_level')
+        : prevCached
+      const merged = mergePreservedConfig(baseCached, mapped)
       this.agyConfigs.set(sessionId, merged)
       const modelOption = agyModelOptionOf(merged)
       if (modelOption && isValidAgyModelId(modelOption.value)) {
