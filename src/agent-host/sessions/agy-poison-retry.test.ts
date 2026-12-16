@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, ConfigOption, PatchBatch, ThreadEntry } from '@shared/thread'
 import type { StoredThread } from '../threads/model'
 import type { ThreadStore } from '../threads/store'
+import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import {
   AgentRequestError,
@@ -83,6 +84,12 @@ interface HarnessOptions {
   closeSession?: boolean
   recycleUnhealthy?: (agentId: AgentId, reason: string) => Promise<void>
   initialPoisoned?: boolean
+  optionsStore?: AgentOptionsStore
+  onNewSession?: (attempt: number) => {
+    sessionId?: string
+    config: ConfigOption[]
+    poisoned?: boolean
+  }
   onResume?: (attempt: number) => {
     config: ConfigOption[]
     poisoned?: boolean
@@ -108,10 +115,13 @@ function createHarness(options: HarnessOptions) {
   const targets = new Map<string, SessionTarget>()
   const patches: PatchBatch[] = []
   const promptBlocksSent: Array<readonly PromptBlock[]> = []
+  let newSessionCount = 0
   let resumeCount = 0
   let closeSessionCount = 0
   let promptCount = 0
   let currentPoisoned = options.initialPoisoned === true
+  const closedSessionIds: string[] = []
+  const poisonedSessions = new Set<string>()
 
   const connection = {
     isClosed: false,
@@ -125,7 +135,13 @@ function createHarness(options: HarnessOptions) {
       if (!target || targets.get(id) === target) targets.delete(id)
     },
     reopen: () => {},
-    newSession: async () => ({ sessionId: 'acp-agy-1', config: AGY_HEALTHY_CONFIG() }),
+    newSession: async () => {
+      newSessionCount++
+      const state = options.onNewSession?.(newSessionCount)
+      const sessionId = state?.sessionId ?? `acp-agy-${newSessionCount}`
+      if (state?.poisoned) poisonedSessions.add(sessionId)
+      return { sessionId, config: state?.config ?? AGY_HEALTHY_CONFIG() }
+    },
     resumeSession: async () => {
       resumeCount++
       const state = options.onResume?.(resumeCount) ?? {
@@ -141,7 +157,7 @@ function createHarness(options: HarnessOptions) {
       }
       return AGY_HEALTHY_CONFIG()
     },
-    isAgySessionPoisoned: () => currentPoisoned,
+    isAgySessionPoisoned: (sessionId: string) => currentPoisoned || poisonedSessions.has(sessionId),
     prompt: async (sessionId, prompt) => {
       promptCount++
       promptBlocksSent.push(prompt)
@@ -153,8 +169,10 @@ function createHarness(options: HarnessOptions) {
       })
     },
     cancel: async () => {},
-    closeSession: async () => {
+    closeSession: async (sessionId: string) => {
       closeSessionCount++
+      closedSessionIds.push(sessionId)
+      poisonedSessions.delete(sessionId)
       currentPoisoned = false
     },
     close: () => {},
@@ -315,6 +333,7 @@ function createHarness(options: HarnessOptions) {
         promptSuggestions: false,
         startedSessions: { working: 5, reports: 10, unarchived: null },
       }) as ReturnType<SessionManagerDeps['settings']>,
+    ...(options.optionsStore ? { options: options.optionsStore } : {}),
     ...(plugins ? { plugins: plugins as PluginHooks } : {}),
     ...(options.mcpGuide
       ? {
@@ -349,10 +368,13 @@ function createHarness(options: HarnessOptions) {
 
   return {
     sessions,
+    agents,
     diagnostics,
     diagnosticEvents,
     patches,
     promptBlocksSent,
+    closedSessionIds,
+    newSessionCount: () => newSessionCount,
     counts: () => ({ resumeCount, closeSessionCount, promptCount }),
     setPoisoned: (poisoned: boolean) => {
       currentPoisoned = poisoned
@@ -661,5 +683,181 @@ describe('Antigravity poisoned process eviction and bounded auto-retry (#5834)',
 
     expect(performance.now() - started).toBeLessThan(2_000)
     expect(h.counts().promptCount).toBe(1)
+  })
+})
+
+describe('Antigravity degraded mode-only session/new protection (#6524)', () => {
+  async function seededOptionsStore(): Promise<AgentOptionsStore> {
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    const healthy = AGY_HEALTHY_CONFIG()
+    store.started('antigravity', healthy, '/repo')
+    const modelOpt = healthy.find((o) => o.category === 'model')!
+    store.chose('antigravity', modelOpt, 'gemini-4-neon', healthy)
+    return store
+  }
+
+  it('retries prepare once when Antigravity returns a mode-only config and recovers without unmet model notices', async () => {
+    const optionsStore = await seededOptionsStore()
+    const recycled: string[] = []
+    const h = createHarness({
+      closeSession: false,
+      optionsStore,
+      recycleUnhealthy: async (_agentId, reason) => {
+        recycled.push(reason)
+      },
+      onNewSession: (attempt) =>
+        attempt === 1
+          ? { sessionId: 'acp-prep-1', config: AGY_OMITTED_MODEL_CONFIG(), poisoned: true }
+          : { sessionId: 'acp-prep-2', config: AGY_HEALTHY_CONFIG(), poisoned: false },
+      onPrompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+    })
+    await h.sessions.load()
+
+    const prepared = await h.sessions.prepare(
+      { agentId: 'antigravity', projectPath: '/repo' },
+      'win-1',
+    )
+    expect(h.newSessionCount()).toBe(2)
+    expect(recycled).toEqual(['empty model table on session/new'])
+    expect(prepared.acpSessionId).toBe('acp-prep-2')
+    expect(prepared.status).toBe('ready')
+    expect(prepared.prepared?.config.find((o) => o.category === 'model')?.value).toBe(
+      'gemini-4-neon',
+    )
+    expect(prepared.prepared?.notices).toEqual([])
+    expect(
+      optionsStore.get('antigravity')?.config.find((o) => o.category === 'model')?.choices,
+    ).toHaveLength(1)
+  })
+
+  it('aborts prepare cleanly when Antigravity remains mode-only after retry, preserving cached models', async () => {
+    const optionsStore = await seededOptionsStore()
+    const h = createHarness({
+      closeSession: true,
+      optionsStore,
+      onNewSession: (attempt) => ({
+        sessionId: `acp-prep-bad-${attempt}`,
+        config: AGY_OMITTED_MODEL_CONFIG(),
+        poisoned: true,
+      }),
+      onPrompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+    })
+    await h.sessions.load()
+
+    await expect(
+      h.sessions.prepare({ agentId: 'antigravity', projectPath: '/repo' }, 'win-1'),
+    ).rejects.toThrow(/plan model not specified|valid model/i)
+
+    expect(h.newSessionCount()).toBe(2)
+    expect(h.closedSessionIds).toEqual(['acp-prep-bad-1', 'acp-prep-bad-2'])
+    expect(h.sessions.list()).toEqual([])
+    expect(
+      optionsStore.get('antigravity')?.config.find((o) => o.category === 'model')?.choices,
+    ).toEqual([{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
+    expect(optionsStore.rememberedOf('antigravity')).toEqual({ model: 'gemini-4-neon' })
+  })
+
+  it('retries interactive sessions.create once on a mode-only Antigravity session/new and sends the first prompt cleanly', async () => {
+    const optionsStore = await seededOptionsStore()
+    const recycled: string[] = []
+    const promptedSessions: string[] = []
+    const h = createHarness({
+      closeSession: false,
+      optionsStore,
+      recycleUnhealthy: async (_agentId, reason) => {
+        recycled.push(reason)
+      },
+      onNewSession: (attempt) =>
+        attempt === 1
+          ? { sessionId: 'acp-create-1', config: AGY_OMITTED_MODEL_CONFIG(), poisoned: true }
+          : { sessionId: 'acp-create-2', config: AGY_HEALTHY_CONFIG(), poisoned: false },
+      onPrompt: async ({ sessionId }) => {
+        promptedSessions.push(sessionId)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await h.sessions.load()
+
+    const created = await h.sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      options: { model: 'gemini-4-neon' },
+      prompt: [{ type: 'text', text: 'Interactive recovery' }],
+    })
+
+    expect(h.newSessionCount()).toBe(2)
+    expect(recycled).toEqual(['empty model table on session/new'])
+    await vi.waitFor(() => {
+      expect(promptedSessions).toEqual(['acp-create-2'])
+      expect(h.sessions.summary(created.id).status).toBe('ready')
+    })
+    const snap = await h.sessions.snapshot(created.id)
+    expect(snap.session.queuePaused).toBe(false)
+    expect(snap.session.queue).toEqual([])
+    expect(snap.session.config.find((o) => o.category === 'model')?.value).toBe('gemini-4-neon')
+  })
+
+  it('ignores degraded mode-only Antigravity configs from optionsSeen and retry rebuilds without wiping cached models', async () => {
+    const optionsStore = await seededOptionsStore()
+    let modeOnlyRebuild = true
+    const h = createHarness({
+      closeSession: true,
+      optionsStore,
+      timings: { agyPoisonRetryBackoffMs: [] },
+      onNewSession: (attempt) => {
+        if (modeOnlyRebuild) {
+          return {
+            sessionId: `acp-degraded-${attempt}`,
+            config: AGY_OMITTED_MODEL_CONFIG(),
+            poisoned: true,
+          }
+        }
+        return {
+          sessionId: `acp-healthy-${attempt}`,
+          config: AGY_HEALTHY_CONFIG(),
+          poisoned: false,
+        }
+      },
+      onResume: () => ({ config: AGY_OMITTED_MODEL_CONFIG(), poisoned: true }),
+      onPrompt: async () => {
+        throw new AgentRequestError(
+          'agent_error',
+          'failed to construct executor: plan model not specified; you must specify a valid model',
+        )
+      },
+    })
+    await h.sessions.load()
+
+    // 1. Degraded hidden-probe optionsSeen callback must never overwrite cached models.
+    h.agents.hooks.optionsSeen('antigravity', AGY_OMITTED_MODEL_CONFIG(), '/repo')
+    expect(
+      optionsStore.get('antigravity')?.config.find((o) => o.category === 'model')?.choices,
+    ).toEqual([{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
+
+    // 2. Retry rebuild when newSession still returns mode-only discards the degraded setup and
+    //    preserves the cached model list.
+    const created = await h.sessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      options: { model: 'gemini-4-neon' },
+    })
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'Fails while degraded' }])
+    await vi.waitFor(() => {
+      expect(h.sessions.summary(created.id).lastTurn?.reason).toBe('failed')
+    })
+
+    const countBeforeRetry = h.newSessionCount()
+    await h.sessions.retry(created.id)
+    await vi.waitFor(() => {
+      expect(h.newSessionCount()).toBeGreaterThan(countBeforeRetry)
+    })
+    expect(h.closedSessionIds).toContain(`acp-degraded-${countBeforeRetry + 1}`)
+    expect(
+      optionsStore.get('antigravity')?.config.find((o) => o.category === 'model')?.choices,
+    ).toEqual([{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
+    modeOnlyRebuild = false
   })
 })
