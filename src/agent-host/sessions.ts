@@ -853,7 +853,9 @@ import {
 import { turnPhase } from '@shared/turn-phase'
 import {
   estimateSessionCostFromTurns,
+  hasReportedSessionCost,
   hasValidSessionCost,
+  isPlaceholderSessionCost,
   isSubscriptionAccount,
   resolveSessionUsageCost,
   type TurnCostSample,
@@ -23308,8 +23310,17 @@ export class SessionManager {
     for (const id of sessionIds) {
       if (seen.has(id)) continue
       seen.add(id)
-      if (this.live.has(id)) {
+      const live = this.live.get(id)
+      if (live) {
         unique.push(id)
+        // A partial live thread only keeps its tail window in memory; read full-timeline stored
+        // turn_end estimates when no confirmed reported cost exists so tokens and cost stay aligned.
+        if (
+          live.partial &&
+          !hasReportedSessionCost(live.thread.session.usage?.cost, live.record.agentId)
+        ) {
+          storedIds.push(id)
+        }
       } else if (this.records.has(id)) {
         unique.push(id)
         storedIds.push(id)
@@ -23322,30 +23333,49 @@ export class SessionManager {
       unique.map(async (sessionId) => {
         const live = this.live.get(sessionId)
         if (live) {
+          const agentId = live.record.agentId
           const raw = live.thread.session.usage
-          if (raw && hasValidSessionCost(raw.cost) && raw.cost.source !== 'estimated') {
-            return { sessionId, usage: resolveSessionUsageCost(raw, null) }
+          if (raw && hasReportedSessionCost(raw.cost, agentId)) {
+            return { sessionId, usage: resolveSessionUsageCost(raw, null, { agentId }) }
           }
-          const samples: TurnCostSample[] = []
-          let hasLegacyTurnEnd = false
-          for (const entryId of live.thread.order) {
-            const entry = live.thread.byId[entryId]
-            if (entry?.kind !== 'turn_end') continue
-            if (entry.usage) samples.push(entry.usage)
-            else hasLegacyTurnEnd = true
+          let estimated: SessionUsageCost | null = null
+          if (live.partial) {
+            const storedCost = stored[sessionId]?.cost
+            if (
+              storedCost &&
+              hasValidSessionCost(storedCost) &&
+              storedCost.source === 'estimated'
+            ) {
+              estimated = storedCost
+            }
           }
-          let estimated = estimateSessionCostFromTurns(samples)
-          if (!estimated && hasLegacyTurnEnd && turnUsageReader) {
-            const byTurn = await turnUsageReader(sessionId).catch(
-              () => ({}) as Record<string, TurnUsage>,
-            )
-            estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+          if (!estimated) {
+            const samples: TurnCostSample[] = []
+            let hasLegacyTurnEnd = false
+            for (const entryId of live.thread.order) {
+              const entry = live.thread.byId[entryId]
+              if (entry?.kind !== 'turn_end') continue
+              if (entry.usage) samples.push(entry.usage)
+              else hasLegacyTurnEnd = true
+            }
+            estimated = estimateSessionCostFromTurns(samples)
+            if (!estimated && (hasLegacyTurnEnd || live.partial) && turnUsageReader) {
+              const byTurn = await turnUsageReader(sessionId).catch(
+                () => ({}) as Record<string, TurnUsage>,
+              )
+              estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+            }
           }
-          return { sessionId, usage: resolveSessionUsageCost(raw, estimated) }
+          return { sessionId, usage: resolveSessionUsageCost(raw, estimated, { agentId }) }
         }
+        const agentId = this.records.get(sessionId)?.agentId ?? null
         const storedUsage = stored[sessionId] ?? null
-        if (storedUsage && hasValidSessionCost(storedUsage.cost)) {
-          return { sessionId, usage: resolveSessionUsageCost(storedUsage, null) }
+        if (
+          storedUsage &&
+          hasValidSessionCost(storedUsage.cost) &&
+          !isPlaceholderSessionCost(storedUsage.cost, agentId)
+        ) {
+          return { sessionId, usage: resolveSessionUsageCost(storedUsage, null, { agentId }) }
         }
         let estimated: SessionUsageCost | null = null
         if (turnUsageReader) {
@@ -23354,7 +23384,7 @@ export class SessionManager {
           )
           estimated = estimateSessionCostFromTurns(Object.values(byTurn))
         }
-        return { sessionId, usage: resolveSessionUsageCost(storedUsage, estimated) }
+        return { sessionId, usage: resolveSessionUsageCost(storedUsage, estimated, { agentId }) }
       }),
     )
   }
