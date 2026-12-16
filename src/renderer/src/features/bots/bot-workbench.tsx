@@ -22,6 +22,7 @@ import {
   Home01Icon,
   Note01Icon,
   PencilEdit01Icon,
+  Settings02Icon,
   Shield01Icon,
   SidebarRightIcon,
   SparklesIcon,
@@ -930,7 +931,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
 /**
  * Bot top bar: clickable identity on the left; on the right, + New chat (and when the Bot column
- * is collapsed, one priority status button + the column toggle in the exact top-right corner).
+ * is collapsed, one priority status button, the settings button, and the column toggle in the
+ * exact top-right corner).
  */
 export function BotTopBar({
   bot,
@@ -1040,6 +1042,23 @@ export function BotTopBar({
           <>
             <span aria-hidden className="kbw-bar-sep" />
             {showStatusButton && <BotTopBarStatusButton bot={bot} />}
+            {!columnOpen && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={t('page.settings')}
+                      className="kbw-bar-icon"
+                      onClick={toggleSettings}
+                    />
+                  }
+                >
+                  <Glyph icon={Settings02Icon} size={15} />
+                </TooltipTrigger>
+                <TooltipContent>{t('page.settings')}</TooltipContent>
+              </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger
                 render={
