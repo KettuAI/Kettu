@@ -15,10 +15,8 @@ import {
 } from 'react'
 import {
   Add01Icon,
-  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
-  ComputerIcon,
   InformationCircleIcon,
   RefreshIcon,
   Search01Icon,
@@ -29,7 +27,7 @@ import type { MarketInspectItem } from '@shared/market-inspect'
 import type { PublishableKind } from '@shared/market-publish'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import type { ThemeInstallResult } from '@shared/themes'
-import { Dropdown, EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
+import { EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
@@ -40,8 +38,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useAccountStore } from '@renderer/stores/account'
-import { useHostScope } from '@renderer/stores/host-scope'
-import { isAway, useOtherHosts } from '@renderer/stores/hosts'
+import { HostScopeContext, scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import {
   SEARCH_MAX,
   SEARCH_MIN,
@@ -51,13 +48,12 @@ import {
 import { receiveThemes } from '@renderer/stores/themes'
 import {
   openMarketplace,
-  setMarketplaceHost,
   setMarketplaceSubtab,
   setMarketplaceTab,
   type MarketplaceInstalledTab,
   type MarketplaceTab,
 } from '@renderer/stores/view'
-import { useHostName } from '@renderer/stores/window-host'
+import { useHostAway, useHostName } from '@renderer/stores/window-host'
 import { installSkill } from './actions'
 import type { SmartAddTab } from './add-dialogs'
 import {
@@ -74,6 +70,7 @@ import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { DiscoverCard, MarketCardSkeleton } from './market-card'
 import { MarketShellHeader, type MarketSpace } from './market-shell'
 import { itemKey } from './model'
+import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { MarketAway } from './parts'
 import { usePluginInstall } from './plugin-hooks'
@@ -187,53 +184,6 @@ function useDiscoverSources(): DiscoverSources {
   )
 }
 
-function HostSwitcherPill() {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const others = useOtherHosts()
-  const hostName = useHostName()
-  if (others.length === 0) return null
-  const currentAway =
-    scope.hostId !== null &&
-    isAway(others.find((host) => host.id === scope.hostId)?.connection ?? null)
-  const items = [
-    { label: t('v2.hostMenuHeading'), heading: true as const },
-    {
-      label: hostName(null),
-      icon: ComputerIcon,
-      checked: scope.hostId === null,
-      onSelect: () => setMarketplaceHost(null),
-    },
-    ...others.map((host) => ({
-      label: host.name,
-      description: isAway(host.connection) ? t('v2.hostOffline') : undefined,
-      icon: ComputerIcon,
-      checked: scope.hostId === host.id,
-      onSelect: () => setMarketplaceHost(host.id),
-    })),
-  ]
-  return (
-    <Dropdown
-      align="end"
-      items={items}
-      trigger={({ open, toggle }) => (
-        <button
-          type="button"
-          className="k-v2-host-pill"
-          aria-expanded={open}
-          aria-haspopup="menu"
-          aria-label={t('v2.switchHost')}
-          onClick={toggle}
-        >
-          <span className="k-v2-host-dot" data-away={currentAway ? '' : undefined} aria-hidden />
-          <span>{hostName(scope.hostId)}</span>
-          <Icon icon={ArrowDown01Icon} size={13} />
-        </button>
-      )}
-    />
-  )
-}
-
 export function Directory({
   tab,
   subtab,
@@ -243,6 +193,9 @@ export function Directory({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const { isMultiHost } = useMarketplaceScopeInfo()
+  const hostAway = useHostAway(scope.hostId)
+  const singleHostAway = !isMultiHost && hostAway !== null
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
   const canPublish = useCanPublishNow()
@@ -252,7 +205,7 @@ export function Directory({
     open: false,
     initialText: '',
   })
-  const [importOpen, setImportOpen] = useState(false)
+  const [importHostId, setImportHostId] = useState<string | null | undefined>(undefined)
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
   const [themeConflict, setThemeConflict] = useState<Conflict | null>(null)
@@ -568,21 +521,29 @@ export function Directory({
     scope.hostId === null ? t('redesign.add.thisComputer') : hostName(scope.hostId)
   const importAgentsText = formatSourceList(importSummary.sourceNames, locale)
 
-  const checkingUpdates = useMarketplaceStore((s) => s.checkingUpdates)
-  const lastCheckedAt = useMarketplaceStore((s) => s.lastCheckedAt)
+  const singleCheckingUpdates = useMarketplaceStore((s) => s.checkingUpdates)
+  const singleLastCheckedAt = useMarketplaceStore((s) => s.lastCheckedAt)
+  const multiUpdateCheck = useMultiHostUpdateCheck()
   const nativePlugins = useNativePluginsStore((s) => s.plugins)
   const localDesktop = scope.hostId === null && !isWeb
-  const latestCheckedAt = useMemo(() => {
-    let latest = lastCheckedAt ?? 0
+  const singleLatestCheckedAt = useMemo(() => {
+    let latest = singleLastCheckedAt ?? 0
     if (localDesktop) {
       for (const np of nativePlugins) {
         if (np.lastCheckedAt && np.lastCheckedAt > latest) latest = np.lastCheckedAt
       }
     }
     return latest > 0 ? latest : null
-  }, [lastCheckedAt, localDesktop, nativePlugins])
+  }, [singleLastCheckedAt, localDesktop, nativePlugins])
+
+  const checkingUpdates = isMultiHost ? multiUpdateCheck.checkingUpdates : singleCheckingUpdates
+  const latestCheckedAt = isMultiHost ? multiUpdateCheck.latestCheckedAt : singleLatestCheckedAt
 
   const handleCheckAllUpdates = () => {
+    if (isMultiHost) {
+      multiUpdateCheck.checkAllOnline()
+      return
+    }
     const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
     void useMarketplaceStore.getState().checkAllUpdates({
       hasSkills,
@@ -604,6 +565,7 @@ export function Directory({
         <Button
           size="sm"
           variant="secondary"
+          disabled={singleHostAway}
           icon={<Icon icon={Add01Icon} size={14} />}
           onClick={() => setSmartAddTab('github')}
         >
@@ -612,7 +574,6 @@ export function Directory({
       </>
     ) : space === 'installed' ? (
       <>
-        <HostSwitcherPill />
         <span className="mx-check-meta">
           {latestCheckedAt && !checkingUpdates && (
             <span className="mx-check-meta__ago">
@@ -622,7 +583,7 @@ export function Directory({
           <Button
             size="sm"
             variant="secondary"
-            disabled={checkingUpdates}
+            disabled={checkingUpdates || singleHostAway}
             className="mx-check-btn"
             icon={
               <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
@@ -637,6 +598,7 @@ export function Directory({
         <Button
           size="sm"
           variant="secondary"
+          disabled={singleHostAway}
           icon={<Icon icon={Add01Icon} size={14} />}
           onClick={() => setSmartAddTab('github')}
         >
@@ -647,17 +609,17 @@ export function Directory({
 
   return (
     <div className="ui-as-integrations k-mkt mx">
-      <MarketAway>
-        <MarketShellHeader
-          space={space}
-          end={barEnd}
-          onPublish={() => openPublishWizard()}
-          publishHintOpen={publishHintOpen}
-          onPublishHintOpenChange={setPublishHintOpen}
-          onPrefetchInstalled={prefetchInstalled}
-          onPrefetchYou={prefetchYou}
-        />
+      <MarketShellHeader
+        space={space}
+        end={barEnd}
+        onPublish={() => openPublishWizard()}
+        publishHintOpen={publishHintOpen}
+        onPublishHintOpenChange={setPublishHintOpen}
+        onPrefetchInstalled={prefetchInstalled}
+        onPrefetchYou={prefetchYou}
+      />
 
+      <MarketAway>
         <div ref={stageRef} className="mx-space-panel">
           {space === 'you' ? (
             <div key="you">
@@ -672,7 +634,9 @@ export function Directory({
                   query=""
                   subtab={subtab}
                   onSubtabChange={(next) => setMarketplaceSubtab(next)}
-                  onOpenImport={() => setImportOpen(true)}
+                  onOpenImport={(targetHostId) =>
+                    setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId)
+                  }
                   onOpenDiscover={() => setMarketplaceTab('all')}
                   onPublishPath={(path) => openPublishWizard({ choice: { path, draftId: null } })}
                 />
@@ -704,7 +668,7 @@ export function Directory({
               onInstallLocalItems={handleInstallLocalItems}
               onSwitchToPublishGithub={(url) => openPublishWizard({ githubUrl: url })}
               onOpenMcpPaste={(initialText) => setMcpDialog({ open: true, initialText })}
-              onOpenImport={() => setImportOpen(true)}
+              onOpenImport={() => setImportHostId(scope.hostId)}
               onPickWebTheme={
                 isWeb
                   ? () =>
@@ -732,9 +696,16 @@ export function Directory({
           </Suspense>
         )}
 
-        {importOpen && (
+        {importHostId !== undefined && (
           <Suspense fallback={null}>
-            <ImportFromAgentsDialog open onOpenChange={setImportOpen} />
+            <HostScopeContext.Provider value={scopeOfHost(importHostId)}>
+              <ImportFromAgentsDialog
+                open
+                onOpenChange={(open) => {
+                  if (!open) setImportHostId(undefined)
+                }}
+              />
+            </HostScopeContext.Provider>
           </Suspense>
         )}
 

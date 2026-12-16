@@ -102,7 +102,8 @@ export function landOnPlugin(plugin: InstalledKettuPlugin, hostId?: string | nul
   const listing =
     plugin.source.kind === 'kettu' ? itemKey({ kind: 'community', id: plugin.source.id }) : null
   if (main.kind === 'marketplace' && listing !== null && main.item === listing) return
-  const targetHost = main.kind === 'marketplace' ? main.hostId : hostId
+  const targetHost =
+    hostId !== undefined ? hostId : main.kind === 'marketplace' ? main.hostId : undefined
   show(plugin.id, tab === 'all' ? 'installed' : tab, undefined, targetHost)
 }
 

@@ -2428,7 +2428,7 @@ export function openMarketplace(options?: {
         if (alreadyHome) {
           return s.lastMarketplaceView === s.main ? s : { lastMarketplaceView: s.main }
         }
-        const home = marketplaceView(undefined, undefined, s.main.hostId, undefined)
+        const home = marketplaceView(undefined, undefined, undefined, undefined)
         return { main: home, lastMarketplaceView: home }
       }
 
@@ -2506,21 +2506,7 @@ export function setMarketplaceSubtab(subtab: MarketplaceInstalledTab): void {
   })
 }
 
-/** 在 Marketplace 顶栏显性切换目标主机（#3845），原地更新当前页作用域。 */
-export function setMarketplaceHost(hostId: string | null): void {
-  inPlace(() =>
-    useViewStore.setState((s) => {
-      if (s.main.kind !== 'marketplace') return s
-      const next: MarketplaceView = {
-        ...marketplaceView(s.main.item, s.main.tab, hostId, s.main.subtab),
-        ...(s.main.from ? { from: s.main.from } : {}),
-      }
-      return { main: next, lastMarketplaceView: next }
-    }),
-  )
-}
-
-/** 取消市场页对特定主机的钉住状态，使其重新跟随全局窗口主机（包含后台记忆的市场视图）。 */
+/** Clears any deep-linked host pin on the Marketplace view so the global sidebar host switcher takes effect. */
 export function unpinMarketplaceHost(): void {
   const { main, lastMarketplaceView } = useViewStore.getState()
   const pinMain = main.kind === 'marketplace' && main.hostId !== undefined

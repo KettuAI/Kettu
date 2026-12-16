@@ -3059,5 +3059,60 @@
       "keepCurrentHint": "Canceling keeps your currently installed version active.",
       "updateAndApprove": "Update & approve"
     }
+  },
+  "multiHost": {
+    "partialAction": "{{installed}}/{{total}} · Install elsewhere",
+    "thisComputerTag": " (This computer)",
+    "menu": {
+      "installOn": "Install {{name}} on",
+      "installAllOnline": "Install on all online computers",
+      "installAllOnlineDesc": "{{hosts}} ({{count}})"
+    },
+    "status": {
+      "thisComputer": "This computer",
+      "online": "Online",
+      "connecting": "Connecting…",
+      "offline": "Offline",
+      "offlineCannotInstall": "Offline · unavailable",
+      "installedShort": "Installed"
+    },
+    "group": {
+      "thisComputer": "This computer",
+      "remoteOnline": "Remote online",
+      "connecting": "Connecting…",
+      "offlineReadOnly": "Offline · read-only",
+      "empty": "No installed extensions on this computer yet.",
+      "emptyOffline": "No cached extensions for this computer.",
+      "emptyKind": "None in this category on this computer."
+    },
+    "detail": {
+      "heading": "Installed on computers",
+      "installHere": "Install on this computer",
+      "manage": "Manage",
+      "installedReady": "Installed · Available to all agents",
+      "installedSimple": "Installed",
+      "installedInUse": "Installed · Active on this computer",
+      "notInstalled": "Not installed",
+      "offlineLastSeen": "Offline · Last seen {{time}}",
+      "nameTaken": "Another skill named “{{name}}” is already installed"
+    },
+    "toast": {
+      "installedOnAll": "Installed {{name}} on {{host}} · Available to all agents",
+      "installedOnForAgents": "Installed {{name}} on {{host}} for {{agents}}",
+      "connectedOn": "Connected to {{name}} on {{host}}; every chosen agent can use it",
+      "workflowInstalledOn": "Installed {{name}} on {{host}} · Ready to run",
+      "workflowAddedOn": "Added {{name}} on {{host}}. Approve it to start tasks with it.",
+      "themeInstalledOn": "Installed {{name}} on {{host}}",
+      "pluginInstalledOn": "Installed {{name}} on {{host}}",
+      "batchSuccess": "Installed {{name}} on {{hosts}} ({{count}} computers)",
+      "batchPartial": "Installed {{name}} on {{succeeded}}; couldn’t install on {{failed}}",
+      "batchFailed": "Couldn’t install {{name}} on {{failed}}"
+    },
+    "remoteThemes": {
+      "empty": "No themes installed on this computer.",
+      "remove": "Remove",
+      "removed": "Removed {{name}} from {{host}}",
+      "conflict": "A theme with this name already exists on {{host}}"
+    }
   }
 }

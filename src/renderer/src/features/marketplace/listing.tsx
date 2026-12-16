@@ -24,7 +24,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { mediumAgo } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import {
   openMarketplace,
   openSession,
@@ -42,15 +42,19 @@ import {
   BeforeYouInstallBox,
   ItemFactsStrip,
   ItemHero,
+  ItemHostsSection,
   PublisherBox,
   WorksWithValue,
 } from './item-page-parts'
 import { McpDiscoverCard } from './market-card'
+import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostMcpStatus } from './multi-host'
+import { MultiHostInstallAction } from './multi-host-ui'
 import { requestQuickAgents } from './quick-agents'
 import {
   asksFirst,
   catalogEntry,
   findListing,
+  keptItemKey,
   oauthFlow,
   parseItem,
   relatedServers,
@@ -80,23 +84,17 @@ function publisherOf(listing: Listing): string | null {
   return listing.source === 'manual' ? i18n.t('marketplace:listing.addedByYou') : null
 }
 
-/** Returns to the source directory tab, preserving subtab, host scope, and scroll position. */
-function leave(
-  tab: MarketplaceTab,
-  hostId?: string | null,
-  subtab?: MarketplaceInstalledTab,
-): void {
+/** Returns to the source directory tab, preserving subtab and scroll position under the global host scope. */
+function leave(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
   backTo(
     {
       kind: 'marketplace',
       ...(tab !== 'all' ? { tab } : {}),
       ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
-      ...(hostId !== undefined ? { hostId } : {}),
     },
     () =>
       openMarketplace({
         tab,
-        hostId,
         ...(tab === 'installed' ? { subtab } : {}),
         restoreScroll: true,
       }),
@@ -116,7 +114,6 @@ export function ListingPage({
   item,
   tab,
   subtab,
-  hostId,
   from,
 }: {
   item: string
@@ -127,7 +124,7 @@ export function ListingPage({
 }) {
   const { t } = useTranslation('marketplace')
   const ref = parseItem(item)
-  const back = () => leave(tab, hostId, subtab)
+  const back = () => leave(tab, subtab)
   if (item === KETTU_ITEM) return <BuiltinServerPage tab={tab} back={back} />
   const publishedId = publishedIdOf(item)
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
@@ -166,16 +163,18 @@ export function ListingPage({
  * and once its plugin is installed, the plugin's page in its place.
  */
 function CommunityPage({ id, tab, back }: { id: string; tab: MarketplaceTab; back: () => void }) {
+  const { isMultiHost } = useMarketplaceScopeInfo()
   const workflow = useListingWorkflow(id)
   const plugin = usePluginOfListing(id)
-  if (workflow) return <WorkflowListing id={workflow.id} tab={tab} back={back} />
-  if (plugin) return <PluginHome id={plugin.id} tab={tab} back={back} />
+  if (!isMultiHost && workflow) return <WorkflowListing id={workflow.id} tab={tab} back={back} />
+  if (!isMultiHost && plugin) return <PluginHome id={plugin.id} tab={tab} back={back} />
   return <CommunityListingPage id={id} tab={tab} back={back} />
 }
 
 function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: () => void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
   const { useMarketplaceStore, useSettingsStore } = scope
   const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
   const catalog = useMarketplaceStore((s) => s.catalog)
@@ -186,7 +185,11 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const server = useMatchedServer(id, entry?.spec)
   const installing = useConnectFlow(server?.id ?? id)
   const busy = useInstalling(id)
-  const [installOpen, setInstallOpen] = useState(false)
+  const showMultiHost = isMultiHost && Boolean(entry)
+  const multi = useMultiHostMcpStatus(id, entry?.spec, showMultiHost)
+  const [dialogTarget, setDialogTarget] = useState<{ open: boolean; hostId?: string | null }>({
+    open: false,
+  })
   const backLabel = backLabelForTab(tab, t)
 
   if (!listing) {
@@ -198,7 +201,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   }
 
   const isInstalled = Boolean(server && !installing?.fresh)
-  if (isInstalled && server) {
+  if (isInstalled && server && !showMultiHost) {
     return (
       <ListingFrame back={back} label={backLabel} rise>
         <McpInstalledPage server={server} listing={listing} back={back} />
@@ -226,20 +229,27 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
       : []),
   ]
 
-  const onInstall = () => {
+  const installOnHost = (targetHostId: string | null) => {
     if (!entry) return
     if (needsDialog) {
-      setInstallOpen(true)
+      setDialogTarget({ open: true, hostId: targetHostId })
       return
     }
     void installServer(
-      scope,
+      scopeOfHost(targetHostId),
       entry,
       'all',
       {},
       {
-        changeAgents: () => requestQuickAgents({ kind: 'mcp', id: entry.id, hostId: scope.hostId }),
+        changeAgents: () => requestQuickAgents({ kind: 'mcp', id: entry.id, hostId: targetHostId }),
       },
+    )
+  }
+
+  const installAllOnline = (hostIds: (string | null)[]) => {
+    if (!entry) return
+    void runBatchHostInstall(listing.title, targetHosts, hostIds, (targetScope) =>
+      installServer(targetScope, entry, 'all', {}, { silentToast: true, silentError: true }),
     )
   }
 
@@ -266,16 +276,29 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
         description={listing.description}
         actions={
           <>
-            {entry && (
-              <Button
-                size="md"
-                variant="primary"
-                loading={busy || Boolean(installing && installing.phase !== 'failed')}
-                onClick={onInstall}
-              >
-                {t('row.install')}
-              </Button>
-            )}
+            {entry &&
+              (showMultiHost ? (
+                <MultiHostInstallAction
+                  itemName={listing.title}
+                  hosts={targetHosts}
+                  summary={multi.summary}
+                  busy={multi.busy}
+                  size="md"
+                  heroPrimary
+                  allowInstallAllOnline={!needsDialog}
+                  onInstallHost={installOnHost}
+                  onInstallAllOnline={installAllOnline}
+                />
+              ) : (
+                <Button
+                  size="md"
+                  variant="primary"
+                  loading={busy || Boolean(installing && installing.phase !== 'failed')}
+                  onClick={() => installOnHost(scope.hostId)}
+                >
+                  {t('row.install')}
+                </Button>
+              ))}
             <Dropdown
               align="end"
               items={moreItems}
@@ -294,6 +317,25 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
           </>
         }
       />
+
+      {showMultiHost && (
+        <ItemHostsSection
+          hosts={targetHosts}
+          isHostInstalled={multi.isHostInstalled}
+          isHostBusy={multi.isHostBusy}
+          onInstallHost={installOnHost}
+          onManageHost={(targetHostId) => {
+            const matchedId = multi.matchedIdForHost(targetHostId)
+            if (matchedId) {
+              openMarketplace({
+                item: keptItemKey('mcp', matchedId),
+                tab,
+                hostId: targetHostId,
+              })
+            }
+          }}
+        />
+      )}
 
       <ItemFactsStrip facts={facts} />
 
@@ -336,7 +378,13 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
       )}
 
       {entry && needsDialog && (
-        <McpInstallDialog server={entry} open={installOpen} onOpenChange={setInstallOpen} />
+        <McpInstallDialog
+          key={dialogTarget.hostId ?? 'local'}
+          server={entry}
+          initialHostId={dialogTarget.hostId}
+          open={dialogTarget.open}
+          onOpenChange={(openNext) => setDialogTarget((prev) => ({ ...prev, open: openNext }))}
+        />
       )}
     </ListingFrame>
   )

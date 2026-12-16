@@ -8,7 +8,7 @@ import { pluginItem } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { HostScopeContext, useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { setBusy as markBusy } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
@@ -23,6 +23,7 @@ const tm = i18n.getFixedT(null, 'marketplace')
 interface Waiting {
   plan: PluginPlan
   meta: PluginMeta
+  scope: HostScope
   onInstalled?: (plugin: InstalledKettuPlugin) => void
 }
 
@@ -32,22 +33,33 @@ interface Waiting {
  * is showing, and says why on a toast when it is not.
  */
 export function usePluginInstall(): PluginInstall {
-  const scope = useHostScope()
+  const defaultScope = useHostScope()
   const [waiting, setWaiting] = useState<Waiting | null>(null)
   // The sources being read, since a second tap must not start a second read.
   const reading = useRef(new Set<string>())
   const start = async (
     source: PluginSource,
-    options: { meta?: PluginMeta; onInstalled?: (plugin: InstalledKettuPlugin) => void } = {},
+    options: {
+      scope?: HostScope
+      meta?: PluginMeta
+      onInstalled?: (plugin: InstalledKettuPlugin) => void
+    } = {},
   ): Promise<boolean> => {
+    const targetScope = options.scope ?? defaultScope
     const key = sourceKey(source)
-    if (reading.current.has(key)) return false
-    reading.current.add(key)
-    const market = scope.useMarketplaceStore
+    const readKey = `${targetScope.hostId ?? ''}|${key}`
+    if (reading.current.has(readKey)) return false
+    reading.current.add(readKey)
+    const market = targetScope.useMarketplaceStore
     markBusy(market, pluginBusy(key), true)
     try {
-      const plan = await inspectPlugin(scope, source)
-      setWaiting({ plan, meta: options.meta ?? {}, onInstalled: options.onInstalled })
+      const plan = await inspectPlugin(targetScope, source)
+      setWaiting({
+        plan,
+        meta: options.meta ?? {},
+        scope: targetScope,
+        onInstalled: options.onInstalled,
+      })
       return true
     } catch (error) {
       toast(tm('plugin.toast.inspectFailed', { error: errorMessage(error) }), undefined, {
@@ -55,20 +67,22 @@ export function usePluginInstall(): PluginInstall {
       })
       return false
     } finally {
-      reading.current.delete(key)
+      reading.current.delete(readKey)
       markBusy(market, pluginBusy(key), false)
     }
   }
   return {
     start,
     dialogs: waiting && (
-      <PluginConsent
-        key={waiting.plan.token}
-        plan={waiting.plan}
-        meta={waiting.meta}
-        onInstalled={waiting.onInstalled}
-        onClose={() => setWaiting(null)}
-      />
+      <HostScopeContext.Provider value={waiting.scope}>
+        <PluginConsent
+          key={`${waiting.scope.hostId ?? 'local'}:${waiting.plan.token}`}
+          plan={waiting.plan}
+          meta={waiting.meta}
+          onInstalled={waiting.onInstalled}
+          onClose={() => setWaiting(null)}
+        />
+      </HostScopeContext.Provider>
     ),
   }
 }
