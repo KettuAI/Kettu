@@ -92,8 +92,8 @@ export function hostChainItemLabel(t: TFunction<'settings'>, item: HostRelayChai
 }
 
 /**
- * How a host is reached: over SSH at the address the user typed, through Official Relay (Pro),
- * Community Sponsored Pool, Self-hosted relay, P2P, or direct. When offline, reflects the host's
+ * How a host is reached: over SSH at the address the user typed, through Quality Relay Pool,
+ * Sponsor Relay Pool, Self-hosted relay, P2P, or direct. When offline, reflects the host's
  * configured relays instead of assuming direct only.
  */
 export function routeText(
