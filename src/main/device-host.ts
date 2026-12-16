@@ -1,4 +1,10 @@
-import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
+import {
+  app,
+  MessageChannelMain,
+  nativeImage,
+  type MessagePortMain,
+  type WebContents,
+} from 'electron'
 import {
   DEVICE_CALL_TIMEOUT_MS,
   type DeviceCall,
@@ -8,6 +14,7 @@ import type { DeviceHostToMain, MainToDeviceHost } from '@shared/host-control'
 import { electronNodeRuntime } from '@shared/node-runtime'
 import type { PortDevice } from '@shared/remote/device'
 import deviceHostPath from '../device-host/index?modulePath'
+import { compressDeviceScreenshotAnswer } from './device-screenshot'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
 import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
@@ -174,7 +181,7 @@ export class DeviceHost {
         clearTimeout(timer)
         this.trackLease(call, answer)
         this.host.touch()
-        resolve(answer)
+        resolve(compressDeviceScreenshotAnswer(call, answer, nativeImage))
       })
       if (!this.host.post({ type: 'device-host:call', callId, call })) {
         // The host is still starting; the post is retried once it reports ready.
