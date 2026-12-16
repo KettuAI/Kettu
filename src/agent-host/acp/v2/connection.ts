@@ -154,7 +154,14 @@ import {
   describeAgyForm,
   OpenAsks,
 } from '../agy-questions'
-import { OMP_ELICITATION } from '../omp-elicitation'
+import { OMP_AUTO_MODE } from '../omp-access'
+import {
+  OMP_ELICITATION,
+  askOmpInCard,
+  describeOmpForm,
+  parseOmpPlanApproval,
+  promptOmpPlanApproval,
+} from '../omp-elicitation'
 import { ownTitles } from '../own-titles'
 import { formatRpcErrorMessage } from '../rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
@@ -445,6 +452,24 @@ function v2ElapsedMs(start: number, end: number): number {
   return Math.max(0, Math.round(end - start))
 }
 
+function toV2ElicitationResponse(answer: {
+  action: string
+  content?: unknown
+}):
+  | { action: 'accept'; content?: Record<string, string | number | boolean | string[]> }
+  | { action: 'decline' }
+  | { action: 'cancel' } {
+  if (answer.action === 'accept') {
+    const content =
+      typeof answer.content === 'object' && answer.content !== null
+        ? (answer.content as Record<string, string | number | boolean | string[]>)
+        : undefined
+    return { action: 'accept' as const, ...(content ? { content } : {}) }
+  }
+  if (answer.action === 'decline') return { action: 'decline' as const }
+  return { action: 'cancel' as const }
+}
+
 interface V2HiddenCollector {
   onUpdate: (update: SessionUpdate) => void
   hadDenial: boolean
@@ -480,6 +505,7 @@ export class AcpV2Connection implements AgentConnection {
   /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
   private readonly agyPoisonedSessions = new Set<string>()
   private readonly openAsks = new OpenAsks()
+  private ompElicitationSeq = 0
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
@@ -503,6 +529,11 @@ export class AcpV2Connection implements AgentConnection {
   /** 判断当前 ACP v2 连接是否属于 Antigravity（含多账号实例）。 */
   private get agy(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'antigravity'
+  }
+
+  /** 判断当前 ACP v2 连接是否属于 OMP（含多账号实例）。 */
+  private get omp(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
   }
 
   private constructor(
@@ -613,17 +644,7 @@ export class AcpV2Connection implements AgentConnection {
               hooks.log('info', message, { sessionId }),
             ),
           )
-          if (answer) {
-            if (answer.action === 'accept') {
-              const content =
-                typeof answer.content === 'object' && answer.content !== null
-                  ? (answer.content as Record<string, string | number | boolean | string[]>)
-                  : undefined
-              return { action: 'accept' as const, ...(content ? { content } : {}) }
-            }
-            if (answer.action === 'decline') return { action: 'decline' as const }
-            return { action: 'cancel' as const }
-          }
+          if (answer) return toV2ElicitationResponse(answer)
           if (ctx.params.mode === 'form') {
             const info = describeAgyForm(ctx.params)
             const detail = `unrecognized agy form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
@@ -637,6 +658,22 @@ export class AcpV2Connection implements AgentConnection {
               throw RequestError.invalidParams(undefined, detail)
             }
             return { action: 'decline' as const }
+          }
+        }
+        if (this.omp && asked && typeof sessionId === 'string') {
+          const ompResponse = await this.handleOmpElicitation(
+            sessionId,
+            ctx.params,
+            asked,
+            ctx.signal,
+          )
+          if (ompResponse) return toV2ElicitationResponse(ompResponse)
+          if (ctx.params.mode === 'form') {
+            const info = describeOmpForm(ctx.params)
+            const detail = `unrecognized omp form elicitation (keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, { sessionId, keys: info.keys })
+            throw RequestError.invalidParams(undefined, detail)
           }
         }
         const page = requestUrlElicitation(ctx.params)
@@ -700,6 +737,37 @@ export class AcpV2Connection implements AgentConnection {
 
   private get cursor(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
+  }
+
+  private async handleOmpElicitation(
+    sessionId: string,
+    params: unknown,
+    target: SessionTarget,
+    signal: AbortSignal,
+  ) {
+    const planPrompt = parseOmpPlanApproval(params)
+    if (planPrompt) {
+      const outcome = await promptOmpPlanApproval(planPrompt, {
+        toolCallId: `omp-plan-${++this.ompElicitationSeq}`,
+        planMarkdown: null,
+        preferredMode: OMP_AUTO_MODE,
+        target,
+        signal,
+      })
+      if (outcome.approvedMode === null && outcome.note) {
+        const note = outcome.note
+        queueMicrotask(() => {
+          void this.steer(sessionId, [{ type: 'text', text: note }]).catch(() => {})
+        })
+      }
+      return outcome.response
+    }
+    return await askOmpInCard(params, {
+      toolCallId: `omp-elicit-${++this.ompElicitationSeq}`,
+      target,
+      signal,
+      agentName: this.hooks.name,
+    })
   }
 
   private mapConfig(options: Parameters<typeof mapV2Config>[0]): ConfigOption[] {

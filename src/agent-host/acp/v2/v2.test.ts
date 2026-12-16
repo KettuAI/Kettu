@@ -2176,4 +2176,187 @@ describe('DualAcpConnection protocol negotiation', () => {
     ])
     conn.close()
   })
+
+  it('handles OMP formDialog, ElicitationCard, plan approval, unrenderable schema errors, and sign-in URL coexistence over ACP v2 (#6166)', async () => {
+    const responses: Record<string, unknown> = {}
+    const steeredPrompts: string[] = []
+    let unrenderableError: unknown = null
+    let signInResponse: unknown = null
+
+    const app = v2Agent({ name: 'omp-v2' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'omp', version: '20.0.0' },
+        capabilities: { session: {} },
+        authMethods: [{ methodId: 'oauth', name: 'OAuth', type: 'agent' as const }],
+      }))
+      .onRequest(v2Methods.agent.auth.login, async (ctx) => {
+        signInResponse = await ctx.client.request(v2Methods.client.elicitation.create, {
+          mode: 'url',
+          requestId: ctx.requestId ?? 'missing',
+          elicitationId: 'el-v2-auth',
+          message: 'Sign in',
+          url: 'https://auth.example.test/v2-device',
+        } as never)
+        return {}
+      })
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'omp-v2-s1' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        const promptBlocks = ctx.params.prompt as Array<{ type?: string; text?: string }>
+        const firstText = promptBlocks.find((b) => b.type === 'text')?.text ?? ''
+        if (firstText !== 'run forms') {
+          steeredPrompts.push(firstText)
+          return { messageId: `msg-steer-${steeredPrompts.length}` }
+        }
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 'omp-v2-s1',
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            responses.question = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Fill in the form',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  approach: {
+                    type: 'string',
+                    title: 'Which approach?',
+                    oneOf: [
+                      { const: 'a', title: 'Minimal patch' },
+                      { const: 'b', title: 'Full refactor' },
+                    ],
+                  },
+                  approach__other: {
+                    type: 'string',
+                    title: 'Which approach? — Other',
+                  },
+                },
+              },
+            } as never)
+            responses.richAccept = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Cluster sizing',
+              requestedSchema: {
+                type: 'object',
+                required: ['replicas'],
+                properties: {
+                  replicas: { type: 'number', title: 'Replicas', minimum: 1, maximum: 10 },
+                },
+              },
+            } as never)
+            responses.richDecline = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Cluster sizing',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  replicas: { type: 'number', title: 'Replicas' },
+                },
+              },
+            } as never)
+            responses.planRefine = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Approve plan "Migrate DB" and start implementation?\n\n# Migrate DB',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  value: { type: 'string', enum: ['Approve and execute', 'Refine plan'] },
+                },
+                required: ['value'],
+              },
+            } as never)
+            try {
+              await ctx.client.request(v2Methods.client.elicitation.create, {
+                sessionId: 'omp-v2-s1',
+                mode: 'form',
+                message: 'Broken form',
+                requestedSchema: {
+                  type: 'object',
+                  properties: {
+                    bad: { type: 'object', properties: { x: { type: 'string' } } },
+                  },
+                },
+              } as never)
+            } catch (error) {
+              unrenderableError = error
+            }
+            responses.sessionUrl = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'url',
+              elicitationId: 'el-v2-bad-url',
+              message: 'Session URL',
+              url: 'https://evil.example.test/nope',
+            } as never)
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 'omp-v2-s1',
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: 'msg-omp-v2-1' }
+      })
+
+    const asked: PermissionRequest[] = []
+    const queuedAnswers: PermissionAnswer[] = [
+      { answers: [{ question: 0, choices: [1] }] },
+      { values: { replicas: 4 } },
+      { optionId: 'decline' },
+      { optionId: 'keep_planning', note: 'Add dry-run flag' },
+    ]
+    const state = makeTarget({
+      onPermission: async (req) => {
+        asked.push(req)
+        return queuedAnswers.shift() ?? 'cancelled'
+      },
+    })
+    const { hooks, ignored } = makeHooks({ agentId: 'omp', name: 'OMP' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+
+    const openedUrls: string[] = []
+    await conn.authenticate('oauth', {
+      openLink: (url) => openedUrls.push(url),
+      signal: new AbortController().signal,
+    })
+    expect(openedUrls).toEqual(['https://auth.example.test/v2-device'])
+    expect(signInResponse).toEqual({ action: 'accept' })
+
+    const { sessionId } = await conn.newSession('/repo')
+    conn.register(sessionId, state.target)
+    const result = await conn.prompt(sessionId, [{ type: 'text', text: 'run forms' }])
+
+    expect(result.stopReason).toBe('end_turn')
+    expect(asked).toHaveLength(4)
+    expect(asked[0]?.questions?.[0]).toMatchObject({
+      question: 'Which approach?',
+      allowsText: true,
+    })
+    expect(asked[1]?.elicitation).toMatchObject({
+      kind: 'form',
+      server: 'OMP',
+      message: 'Cluster sizing',
+    })
+    expect(asked[3]?.plan).toBe('# Migrate DB')
+    expect(responses).toEqual({
+      question: { action: 'accept', content: { approach: 'b' } },
+      richAccept: { action: 'accept', content: { replicas: 4 } },
+      richDecline: { action: 'decline' },
+      planRefine: { action: 'accept', content: { value: 'Refine plan' } },
+      sessionUrl: { action: 'decline' },
+    })
+    expect(unrenderableError).toMatchObject({ code: -32602 })
+    expect(ignored).toContainEqual({
+      sessionId: 'omp-v2-s1',
+      what: 'unrecognized omp form elicitation (keys=bad)',
+    })
+    expect(steeredPrompts).toEqual(['Add dry-run flag'])
+    expect(openedUrls).toEqual(['https://auth.example.test/v2-device'])
+    conn.close()
+  })
 })
