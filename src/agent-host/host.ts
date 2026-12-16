@@ -1766,7 +1766,15 @@ export class AgentHost {
       installPlugin: (token) => this.plugins.install(token),
       discardPlugin: (token) => this.plugins.discard(token),
       uninstallPlugin: (id) => this.plugins.uninstall(id),
-      setPluginEnabled: (id, enabled) => this.plugins.setEnabled(id, enabled),
+      setPluginEnabled: async (id, enabled) => {
+        const plugin = await this.plugins.setEnabled(id, enabled)
+        await this.pluginScripts.whenReady()
+        if (enabled) {
+          await this.pluginHost.enable(id)
+          return this.plugins.view(id)
+        }
+        return plugin
+      },
       setPluginToolAgents: (id, agents) => this.plugins.setToolAgents(id, agents),
       listSkills: () => this.settings.marketplace.skills,
       builtinSkills: () => this.marketSkills.builtinSkills().skills,
@@ -10294,6 +10302,10 @@ export class AgentHost {
       'plugins.setEnabled': async ({ pluginId, enabled }) => {
         const plugin = await this.plugins.setEnabled(pluginId, enabled)
         await this.pluginScripts.whenReady()
+        if (enabled) {
+          await this.pluginHost.enable(pluginId)
+          return this.plugins.view(pluginId)
+        }
         return plugin
       },
       'plugins.setSetting': ({ pluginId, key, value }) =>
@@ -10304,9 +10316,10 @@ export class AgentHost {
       'plugins.setToolAgents': ({ pluginId, agents }) =>
         this.plugins.setToolAgents(pluginId, agents),
       'plugins.reload': async ({ pluginId }) => {
-        const plugin = await this.plugins.reload(pluginId)
+        await this.plugins.reload(pluginId)
         await this.pluginScripts.whenReady()
-        return plugin
+        await this.pluginHost.enable(pluginId)
+        return this.plugins.view(pluginId)
       },
       'plugins.checkUpdates': async ({ pluginId }) => {
         const plugins = await this.plugins.checkUpdates(pluginId)

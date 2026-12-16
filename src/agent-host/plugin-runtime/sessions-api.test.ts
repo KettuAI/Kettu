@@ -3,7 +3,13 @@ import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import type { AgentId, ThreadEntry } from '@shared/thread'
 import { historyPage, threadTurns, type RenderedTurn } from '../carried-context'
 import type { ToolSession } from '../session-tools'
-import { PLUGIN_WORKING_LIMIT, sessionCalls, type PluginSessionsDeps } from './sessions-api'
+import {
+  PLUGIN_DAILY_START_LIMIT,
+  PLUGIN_DAILY_START_WINDOW_MS,
+  PLUGIN_WORKING_LIMIT,
+  sessionCalls,
+  type PluginSessionsDeps,
+} from './sessions-api'
 
 const paged = (all: RenderedTurn[], before: number | undefined, limit: number) => ({
   turns: historyPage(all, before, limit),
@@ -263,11 +269,13 @@ describe('sessions.start', () => {
     await expect(none.run('sessions.start', { prompt: 'x' })).rejects.toThrow('default agent')
   })
 
-  it('stops at the working limit an agent has, counted for the plugin alone without a daily cap', async () => {
+  it('stops at the working concurrency limit (3) and rolling 24-hour daily cap (10) per plugin', async () => {
+    const now = 1_700_000_000_000
     const busy = api({
+      now: () => now,
       startedBy: vi.fn(() =>
         Array.from({ length: PLUGIN_WORKING_LIMIT }, (_, index) =>
-          started(`w${index}`, { status: 'running' }),
+          started(`w${index}`, { status: 'running', createdAt: now - 1_000 }),
         ),
       ),
     })
@@ -275,14 +283,94 @@ describe('sessions.start', () => {
     expect(busy.deps.startedBy).toHaveBeenCalledWith(`plugin:${CONTEXT.pluginId}`)
     expect(busy.deps.start).not.toHaveBeenCalled()
 
-    // 已完成的历史会话不受自然日数量上限限制。
-    const finished = api({
-      startedBy: vi.fn(() => Array.from({ length: 25 }, (_, index) => started(`d${index}`))),
+    // Persisted sessions created within the last 24h count toward the daily limit of 10.
+    const atCap = api({
+      now: () => now,
+      startedBy: vi.fn(() =>
+        Array.from({ length: PLUGIN_DAILY_START_LIMIT }, (_, index) =>
+          started(`d${index}`, { createdAt: now - (index + 1) * 60_000 }),
+        ),
+      ),
     })
-    await expect(finished.run('sessions.start', { prompt: 'x' })).resolves.toMatchObject({
+    await expect(atCap.run('sessions.start', { prompt: 'x' })).rejects.toThrow(
+      /10 sessions.*24 hours/,
+    )
+    expect(atCap.deps.start).not.toHaveBeenCalled()
+
+    // Sessions older than 24 hours fall outside the rolling window and allow new starts.
+    const expired = api({
+      now: () => now,
+      startedBy: vi.fn(() =>
+        Array.from({ length: PLUGIN_DAILY_START_LIMIT + 5 }, (_, index) =>
+          started(`old${index}`, { createdAt: now - PLUGIN_DAILY_START_WINDOW_MS - index * 1_000 }),
+        ),
+      ),
+    })
+    await expect(expired.run('sessions.start', { prompt: 'x' })).resolves.toMatchObject({
       id: 'new',
     })
-    expect(finished.deps.start).toHaveBeenCalledTimes(1)
+    expect(expired.deps.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('tracks rolling 24h starts in memory across deletions, releases failed starts, and isolates per plugin', async () => {
+    let clock = 1_700_000_000_000
+    let seq = 0
+    let shouldFail = false
+    const { calls, deps } = api({
+      now: () => clock,
+      startedBy: vi.fn(() => []),
+      start: vi.fn(async () => {
+        if (shouldFail) throw new Error('agent offline')
+        return `s${++seq}`
+      }),
+    })
+    const startAs = (pluginId: string) =>
+      calls['sessions.start']!.run({ pluginId, permissions: [] }, [{ prompt: 'x' }])
+
+    // A failed start releases its reserved slot and does not burn daily quota.
+    shouldFail = true
+    await expect(startAs(CONTEXT.pluginId)).rejects.toThrow('agent offline')
+    shouldFail = false
+
+    for (let i = 0; i < PLUGIN_DAILY_START_LIMIT; i++) {
+      await expect(startAs(CONTEXT.pluginId)).resolves.toMatchObject({ id: `s${i + 1}` })
+      clock += 1_000
+    }
+    // 11th start within 24h is rejected even when startedBy() returns [] (e.g. deleted sessions).
+    await expect(startAs(CONTEXT.pluginId)).rejects.toThrow(/10 sessions.*24 hours/)
+
+    // A different plugin still has its own independent 24h allowance.
+    await expect(startAs('pffffffffffff')).resolves.toMatchObject({
+      id: `s${PLUGIN_DAILY_START_LIMIT + 1}`,
+    })
+
+    // Once the earliest start rolls past 24 hours, the original plugin can start again.
+    clock = 1_700_000_000_000 + PLUGIN_DAILY_START_WINDOW_MS + 1
+    await expect(startAs(CONTEXT.pluginId)).resolves.toMatchObject({
+      id: `s${PLUGIN_DAILY_START_LIMIT + 2}`,
+    })
+    expect(deps.start).toHaveBeenCalledTimes(PLUGIN_DAILY_START_LIMIT + 3)
+  })
+
+  it('prevents concurrent bursts of sessions.start from exceeding the daily cap', async () => {
+    let seq = 0
+    const { run } = api({
+      now: () => 1_700_000_000_000,
+      startedBy: vi.fn(() => []),
+      start: vi.fn(async () => {
+        await Promise.resolve()
+        return `c${++seq}`
+      }),
+    })
+    const results = await Promise.allSettled(
+      Array.from({ length: PLUGIN_DAILY_START_LIMIT + 4 }, () =>
+        run('sessions.start', { prompt: 'burst' }),
+      ),
+    )
+    const ok = results.filter((r) => r.status === 'fulfilled')
+    const failed = results.filter((r) => r.status === 'rejected')
+    expect(ok).toHaveLength(PLUGIN_DAILY_START_LIMIT)
+    expect(failed).toHaveLength(4)
   })
 
   it('takes no option it does not know and no blank prompt', async () => {

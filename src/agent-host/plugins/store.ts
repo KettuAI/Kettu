@@ -18,6 +18,7 @@ import {
   pluginStatusText,
   type PluginAvailableUpdate,
   type PluginContents,
+  type PluginHeldServer,
   type PluginHeldUpdate,
   type PluginItem,
   type PluginSettingValue,
@@ -50,10 +51,17 @@ export const PLUGINS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 /** A folder of a plugin's own folder that holds one version of the package. */
 export const VERSION_DIR = /^v-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
+const SHA256_HEX = /^[0-9a-f]{64}$/
 const MAX_TEXT = 4_096
 // Encoded data URL length for an icon up to MARKET_ICON_LIMITS.bytes (base64 expands 4/3 plus prefix).
 const MAX_ICON = Math.ceil(MARKET_ICON_LIMITS.bytes / 3) * 4 + 64
 const MAX_ITEMS = 500
+
+/** Canonical SHA-256 digests of an installed package's MCP servers and native declaration/files. */
+export interface PluginAccessDigests {
+  servers: Record<string, string>
+  native: string | null
+}
 
 export interface PluginRecord {
   id: string
@@ -69,6 +77,8 @@ export interface PluginRecord {
   /** The folder under the plugin's own that holds the package in place. */
   dir: string
   contents: PluginContents
+  /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
+  accessDigests?: PluginAccessDigests
   kept: { skills: string[]; servers: string[]; workflows: string[] }
   /** Its skills left out of `kept`, since a skill from elsewhere has the name. */
   skipped: PluginSkippedSkill[]
@@ -383,10 +393,57 @@ function ids(value: unknown, pluginId: string): string[] {
   )
 }
 
+function heldServersOf(value: unknown): PluginHeldServer[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, MAX_ITEMS).flatMap((raw: unknown): PluginHeldServer[] => {
+    if (
+      !isRecord(raw) ||
+      typeof raw.name !== 'string' ||
+      !PLUGIN_ITEM_NAME.test(raw.name) ||
+      (raw.type !== 'stdio' && raw.type !== 'streamable-http' && raw.type !== 'sse') ||
+      !text(raw.runs, 1_000_000) ||
+      (raw.change !== 'added' && raw.change !== 'changed')
+    ) {
+      return []
+    }
+    const digest =
+      typeof raw.digest === 'string' && SHA256_HEX.test(raw.digest) ? raw.digest : undefined
+    return [
+      {
+        name: raw.name,
+        type: raw.type,
+        runs: raw.runs,
+        change: raw.change,
+        ...(digest ? { digest } : {}),
+      },
+    ]
+  })
+}
+
+function accessDigestsOf(value: unknown): PluginAccessDigests | undefined {
+  if (!isRecord(value) || !isRecord(value.servers)) return undefined
+  const servers: Record<string, string> = {}
+  for (const [name, digest] of Object.entries(value.servers).slice(0, MAX_ITEMS)) {
+    if (!PLUGIN_ITEM_NAME.test(name) || typeof digest !== 'string' || !SHA256_HEX.test(digest)) {
+      continue
+    }
+    servers[name] = digest
+  }
+  const native =
+    typeof value.native === 'string' && SHA256_HEX.test(value.native) ? value.native : null
+  return { servers, native }
+}
+
 function heldOf(value: unknown): PluginHeldUpdate | null {
   if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
     return null
   }
+  const servers = heldServersOf(value.servers)
+  const native = value.native === true
+  const nativeDigest =
+    typeof value.nativeDigest === 'string' && SHA256_HEX.test(value.nativeDigest)
+      ? value.nativeDigest
+      : undefined
   return {
     version: nullableText(value.version),
     revision: value.revision,
@@ -403,6 +460,9 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
           ),
         }
       : {}),
+    ...(servers.length > 0 ? { servers } : {}),
+    ...(native ? { native: true } : {}),
+    ...(native && nativeDigest ? { nativeDigest } : {}),
     foundAt: value.foundAt,
   }
 }
@@ -465,6 +525,9 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       origin: nullableText(raw.origin),
       dir: raw.dir,
       contents,
+      ...(accessDigestsOf(raw.accessDigests)
+        ? { accessDigests: accessDigestsOf(raw.accessDigests) }
+        : {}),
       kept: {
         skills: ids(kept.skills, id),
         servers: ids(kept.servers, id),

@@ -286,6 +286,37 @@ describe('the plugin host over its port', () => {
     expect(client.status().find((plugin) => plugin.id === 'wild')?.state).toBe('active')
   })
 
+  it('recovers a crash-disabled plugin after unregister/register while another plugin keeps plugin-host alive', async () => {
+    const { client, add } = setup()
+    add('steady', `let calls = 0; exports.next = () => ++calls`)
+    add('wild', `exports.spin = () => { for (;;) {} }`)
+
+    await client.activate('steady', 'command:run')
+    expect(await client.call('steady', 'next', [])).toBe(1)
+
+    for (let crash = 0; crash < 3; crash++) {
+      await client.activate('wild', 'command:run')
+      expect(await code(client.call('wild', 'spin', []))).toBe('crashed')
+    }
+    expect(client.status().find((plugin) => plugin.id === 'wild')?.state).toBe('disabled')
+
+    // Disabling or reloading unregisters 'wild' (clearing client.statuses) while 'steady' keeps plugin-host alive.
+    await client.unregister('wild')
+    expect(client.status().find((plugin) => plugin.id === 'wild')).toBeUndefined()
+    expect(await client.call('steady', 'next', [])).toBe(2)
+
+    // Re-registering and enabling must clear the circuit breaker inside the still-running plugin-host.
+    add('wild', `exports.ok = () => 'recovered'`)
+    await client.enable('wild')
+    await client.activate('wild', 'command:run')
+    expect(await client.call('wild', 'ok', [])).toBe('recovered')
+    expect(client.status().find((plugin) => plugin.id === 'wild')).toMatchObject({
+      state: 'active',
+      crashes: 0,
+      reason: null,
+    })
+  })
+
   it('fails what waits when it stops', async () => {
     const { client, add, wants } = setup()
     add('slow', `exports.never = () => new Promise(() => {})`)
@@ -798,6 +829,10 @@ describe('the plugin API', () => {
     for (const [name, permission] of Object.entries(shipped)) {
       expect(api[name]?.permission, name).toBe(permission)
     }
+    expect(api['crypto.sha256']?.permission).toBeNull()
+    expect(api['crypto.hmacSha256']?.permission).toBeNull()
+    expect(api['encoding.base64Encode']?.permission).toBeNull()
+    expect(api['encoding.base64Decode']?.permission).toBeNull()
   })
 })
 
@@ -920,7 +955,7 @@ describe('the sample plugin and the published types', () => {
     const types = await readFile(path.join(folder, 'index.d.ts'), 'utf8')
     const names = (block: string): string[] => {
       const body = types.split(`export interface ${block} {`)[1]!.split('\n}\n')[0]!
-      return [...body.matchAll(/^ {2}'([A-Za-z.]+)': /gm)].map((match) => match[1]!)
+      return [...body.matchAll(/^ {2}'([A-Za-z0-9.]+)': /gm)].map((match) => match[1]!)
     }
     expect(names('KettuCalls').sort()).toEqual(Object.keys(createPluginApi(apiDeps().deps)).sort())
     expect(names('KettuEvents').sort()).toEqual(

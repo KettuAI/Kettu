@@ -7,11 +7,13 @@ import {
   Alert02Icon,
   ArrowDown01Icon,
   AtIcon,
+  CloudUploadIcon,
   GlobeIcon,
   InformationCircleIcon,
   LayoutLeftIcon,
   Link01Icon,
   LockIcon,
+  Message01Icon,
   Notification01Icon,
   PlugSocketIcon,
   Search01Icon,
@@ -22,11 +24,12 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
-import type {
-  InstalledKettuPlugin,
-  PluginContents,
-  PluginPlan,
-  PluginSource,
+import {
+  settingTitle,
+  type InstalledKettuPlugin,
+  type PluginContents,
+  type PluginPlan,
+  type PluginSource,
 } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
@@ -188,6 +191,7 @@ function AddsLines({ contents }: { contents: PluginContents }) {
     )
   }
   if (contents.settings.length > 0) {
+    const locale = currentLocale()
     lines.push(
       <Line
         key="settings"
@@ -195,7 +199,7 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         title={t('plugin.holds.settings')}
         note={contents.settings
           .slice(0, 4)
-          .map((setting) => setting.title)
+          .map((setting) => settingTitle(setting, locale))
           .join(', ')}
       />,
     )
@@ -209,6 +213,18 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={Notification01Icon}
         title={t('plugin.holds.channels', { count: channels.length })}
         note={`${names(channels.map((channel) => ({ name: languageText(channel.title, locale) })))} · ${t('plugin.holds.channelsNote')}`}
+      />,
+    )
+  }
+  const botChannels = contents.botChannels ?? []
+  if (botChannels.length > 0) {
+    const locale = currentLocale()
+    lines.push(
+      <Line
+        key="botChannels"
+        icon={Message01Icon}
+        title={t('plugin.holds.botChannels', { count: botChannels.length })}
+        note={`${names(botChannels.map((channel) => ({ name: languageText(channel.title, locale) })))} · ${t('plugin.holds.botChannelsNote')}`}
       />,
     )
   }
@@ -270,6 +286,19 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={Search01Icon}
         title={t('plugin.holds.actions', { count: actions.length })}
         note={`${names(actions.map((action) => ({ name: languageText(action.title, locale) })))} · ${t('plugin.holds.actionsNote')}`}
+      />,
+    )
+  }
+  if (contents.syncBackend) {
+    const locale = currentLocale()
+    const sb = contents.syncBackend
+    const title = languageText(sb.title, locale) || sb.id
+    lines.push(
+      <Line
+        key="syncBackend"
+        icon={CloudUploadIcon}
+        title={t('plugin.holds.syncBackend', { title })}
+        note={t('plugin.holds.syncBackendNote')}
       />,
     )
   }
@@ -525,6 +554,10 @@ export function PluginUpdateDialog({
   const addedRows = permissionRows(added)
   const unchangedRows = permissionRows(unchanged)
   const nowScript = held.script && plugin.contents.script === null
+  const addedServers = held.servers ?? []
+  const addedNative = held.native === true
+  const hasAddedDetails =
+    addedRows.length > 0 || nowScript || addedServers.length > 0 || addedNative
   const run = async (which: 'apply' | 'stay') => {
     setBusy(which)
     setError(null)
@@ -575,10 +608,45 @@ export function PluginUpdateDialog({
                 note={t('plugin.script.heading')}
               />
             )}
+            {addedServers.map((server) => {
+              const url = server.type === 'stdio' ? null : URL.parse(server.runs)
+              return (
+                <Line
+                  key={`server:${server.name}`}
+                  icon={PlugSocketIcon}
+                  risk={server.type === 'stdio' ? 'high' : undefined}
+                  tag={
+                    server.type === 'stdio' ? (
+                      <span className="k-plug-high">{t('plugin.risk.high')}</span>
+                    ) : undefined
+                  }
+                  title={t(
+                    server.change === 'changed'
+                      ? 'plugin.update.changedServer'
+                      : 'plugin.update.addedServer',
+                    { name: server.name },
+                  )}
+                  note={
+                    url
+                      ? t('plugin.holds.connectsTo', { host: url.host })
+                      : t('plugin.holds.runs', { command: server.runs })
+                  }
+                />
+              )
+            })}
+            {addedNative && (
+              <Line
+                icon={Shield01Icon}
+                risk="high"
+                tag={<span className="k-plug-high">{t('plugin.risk.high')}</span>}
+                title={t('plugin.update.native')}
+                note={t('plugin.update.nativeNote')}
+              />
+            )}
             {addedRows.map((row) => (
               <PermissionLine key={row.permission} row={row} />
             ))}
-            {addedRows.length === 0 && !nowScript && (
+            {!hasAddedDetails && (
               <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
             )}
           </Group>

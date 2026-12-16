@@ -47,6 +47,7 @@ export class PluginHost {
       modulePath: options.modulePath,
       socketName: 'plugin-host',
       env: options.env,
+      execArgv: ['--max-old-space-size=256'],
       inspector: options.inspector,
       timings: options.timings,
       initMessage: (socketPath) => ({
