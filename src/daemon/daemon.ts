@@ -697,7 +697,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       runSyncAction((service) => service.restoreWithRecoveryCode(recoveryCode)),
     'sync.handoff': (params) =>
       runSyncAction((service) => service.requestKeyHandoff(params?.targetHostId)),
-    'sync.now': () => runSyncAction((service) => service.syncNow()),
+    'sync.now': (params) =>
+      runSyncAction((service) =>
+        service.syncNow(
+          params?.acceptGenerationReset ? { acceptGenerationReset: true } : undefined,
+        ),
+      ),
     'sync.setEnabled': ({ enabled }) => runSyncAction((service) => service.setEnabled(enabled)),
     'sync.setDomain': ({ domain, enabled }) =>
       runSyncAction((service) => service.setDomainEnabled(domain, enabled)),

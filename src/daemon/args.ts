@@ -124,7 +124,7 @@ export type Command =
   | { kind: 'sync-init' }
   | { kind: 'sync-restore'; recoveryCode: string }
   | { kind: 'sync-handoff'; targetHostId: string | null }
-  | { kind: 'sync-now' }
+  | { kind: 'sync-now'; acceptReset: boolean }
   | { kind: 'sync-set-enabled'; enabled: boolean }
   | { kind: 'sync-set-domain'; domain: ConfigSyncDomainKey; enabled: boolean }
   | { kind: 'sync-set-backend'; backendId: string }
@@ -206,7 +206,7 @@ Commands:
   sync init                    Create a new 256-bit E2EE master key and run initial sync
   sync restore <code>          Restore an existing E2EE master key from a recovery code
   sync handoff [<host-id>]     Pull the E2EE master key from an online paired computer
-  sync now                     Run a bidirectional E2EE sync immediately
+  sync now [--accept-reset]    Run a bidirectional E2EE sync immediately (or accept a remote vault reset)
   sync on|off                  Enable or pause E2EE cloud sync
   sync domain <name> on|off    Enable or disable a specific sync domain
   sync backend <id>            Switch sync backend (kettu-cloud, own-relay, or plugin id)
@@ -249,6 +249,7 @@ Options:
   --name <name>                kettu relay add: optional label for the self-hosted relay
   --no-proxy <list>            kettu proxy set: comma-separated hosts/CIDRs that bypass the proxy
   --mode <mode>                kettu proxy set: proxy mode (custom, environment or off)
+  --accept-reset               kettu sync now: accept a newer remote vault generation after a vault reset
   -h, --help                   Show this help
   --version                    Show the version
 
@@ -326,6 +327,7 @@ const OPTIONS = {
   'no-proxy': { type: 'string' },
   mode: { type: 'string' },
   name: { type: 'string' },
+  'accept-reset': { type: 'boolean' },
 } as const
 
 type OptionName = keyof typeof OPTIONS
@@ -353,6 +355,7 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   'no-proxy': 'proxy-set',
   mode: 'proxy-set',
   name: 'relay-add',
+  'accept-reset': 'sync-now',
 }
 
 const RANGES: Record<string, ReportRangeName> = { hour: 'hour', today: 'today', '2d': 'twoDays' }
@@ -470,6 +473,9 @@ export function parseCommand(argv: readonly string[]): Command {
     const label = given.get('name')?.value
     return label !== undefined ? { ...command, name: label } : command
   }
+  if (command.kind === 'sync-now') {
+    return { ...command, acceptReset: given.has('accept-reset') }
+  }
   return command
 }
 
@@ -479,6 +485,7 @@ function commandName(kind: Command['kind']): string {
   if (kind === 'hosts-ssh') return 'hosts ssh'
   if (kind === 'proxy-set') return 'proxy set'
   if (kind === 'relay-add') return 'relay add'
+  if (kind === 'sync-now') return 'sync now'
   return kind
 }
 
@@ -919,7 +926,7 @@ function parseSync(rest: string[], yes: boolean): Command {
   if (action === 'now') {
     return arg1 !== undefined
       ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
-      : { kind: 'sync-now' }
+      : { kind: 'sync-now', acceptReset: false }
   }
   if (action === 'on' || action === 'off') {
     return arg1 !== undefined

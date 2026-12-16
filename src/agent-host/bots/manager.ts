@@ -56,6 +56,7 @@ import {
   isBotDefaultChat,
   botProjectBasename,
   botRequestChatSession,
+  botSyncMode,
   isBotGrantLevel,
   isBotOutsideChat,
   checkBotExtraFolderSafety,
@@ -4388,8 +4389,15 @@ export class BotManager {
       else delete next.showWorkInProjects
     }
     if (changes.syncMode !== undefined) {
-      if (changes.syncMode === 'replica') next.syncMode = 'replica'
-      else delete next.syncMode
+      if (changes.syncMode === 'replica') {
+        next.syncMode = 'replica'
+        if (current.relocatedTo) {
+          delete next.relocatedTo
+          if (changes.paused === undefined) next.paused = false
+        }
+      } else {
+        delete next.syncMode
+      }
     }
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
@@ -4630,9 +4638,18 @@ export class BotManager {
         limits,
         updatedAt: now,
       }
+      const wasRelocated = Boolean(current.relocatedTo)
       if (isBotSyncMode(item.syncMode)) {
-        if (item.syncMode === 'replica') next.syncMode = 'replica'
-        else delete next.syncMode
+        if (item.syncMode === 'replica') {
+          next.syncMode = 'replica'
+          // Replica mode reactivates former single-host copies on this host so edits resume syncing.
+          delete next.relocatedTo
+          if (wasRelocated) {
+            next.paused = false
+          }
+        } else {
+          delete next.syncMode
+        }
       }
       if (
         typeof item.homeClaimedAt === 'number' &&
@@ -4744,6 +4761,12 @@ export class BotManager {
           this.deps.sessions.markBotContextDirty?.(sessionId)
         }
       }
+      if (current.paused !== next.paused) {
+        await this.channels.syncAll()
+        if (!next.paused) {
+          this.scheduleDrainForBots([current.id])
+        }
+      }
       await this.emitBotChanged(this.bots.get(current.id) ?? next)
       return {
         status: 'updated',
@@ -4798,10 +4821,18 @@ export class BotManager {
     return { status: 'created' }
   }
 
-  /** 安全删除远端同步移除的 Bot 人设（默认保留项目工作会话，不破坏本机已有关键资源）。 */
+  /** Safely deletes a Bot removed via remote sync, protecting active single-host Bots owned locally. */
   async syncDeletePersona(botId: string): Promise<boolean> {
     await this.load()
-    if (!this.bots.has(botId)) return false
+    const bot = this.bots.get(botId)
+    if (!bot) return false
+    if (botSyncMode(bot) === 'single_host' && !bot.relocatedTo) {
+      this.deps.log(
+        'warn',
+        `Refused remote sync deletion for active single-host Bot "${bot.name}" (${bot.id}) owned by this host`,
+      )
+      return false
+    }
     await this.delete(botId, true)
     return true
   }

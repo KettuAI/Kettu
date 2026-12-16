@@ -22,7 +22,7 @@ import {
 import type { MarketServer } from '@shared/marketplace'
 import { readOnlyHostKeys } from '@shared/remote/host-admin'
 import { SyncBackendError } from './cloud-backend'
-import { InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
+import { encodeKeyHandoff, InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
 import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import {
@@ -1573,6 +1573,137 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     } finally {
       serviceA.stop()
       serviceB.stop()
+    }
+  })
+
+  it('adopts a newer vaultGeneration after recovery-code restore, key handoff, or explicit syncNow({ acceptGenerationReset: true }) (#6416)', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const dirC = await makeTempDir()
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const keyStoreC = new InMemorySyncKeyStore()
+    const adapterA = new MemoryLocalAdapter()
+    const adapterB = new MemoryLocalAdapter()
+    const adapterC = new MemoryLocalAdapter()
+    adapterB.commandsRoles.clear()
+    adapterC.commandsRoles.clear()
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      createBackend: () => backend,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b',
+      getDeviceName: () => 'Host B',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreB,
+      adapter: adapterB,
+      createBackend: () => backend,
+    })
+    let resolveHandoffDone!: () => void
+    const handoffDone = new Promise<void>((resolve) => {
+      resolveHandoffDone = resolve
+    })
+    const serviceC = new ConfigSyncService({
+      userDataPath: dirC,
+      getDeviceId: () => 'dev-c',
+      getDeviceName: () => 'Host C',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreC,
+      adapter: adapterC,
+      createBackend: () => backend,
+      listOnlinePeers: () => [{ hostId: 'host-a', name: 'Host A', platform: 'darwin' }],
+      requestRemoteKeyHandoff: async ({ accountId, targetDeviceId }) => {
+        const keyEntry = await keyStoreA.loadKey(accountId)
+        if (!keyEntry) return { ok: false, code: 'unavailable', message: 'no key' }
+        const raw = encodeKeyHandoff({
+          masterKey: keyEntry.masterKey,
+          accountId,
+          sourceDeviceId: 'dev-a',
+          targetDeviceId,
+        })
+        return {
+          ok: true,
+          masterKeyBase64: Buffer.from(keyEntry.masterKey).toString('base64'),
+          envelope: JSON.parse(raw),
+        }
+      },
+    })
+    serviceC.onChange((state) => {
+      if (state.handoff?.status === 'completed' && state.status !== 'syncing') {
+        resolveHandoffDone()
+      }
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+      await serviceC.start()
+
+      // 1. All three devices complete sync at vaultGeneration = 1.
+      const { recovery: recV1 } = await serviceA.enableFresh()
+      expect((await serviceB.restoreWithRecoveryCode(recV1.recoveryCode)).vaultGeneration).toBe(1)
+      expect((await serviceC.restoreWithRecoveryCode(recV1.recoveryCode)).vaultGeneration).toBe(1)
+
+      // 2. Devices B & C turn off sync while Device A resets the vault and generates a new v2 key.
+      await serviceB.setEnabled(false)
+      await serviceC.setEnabled(false)
+      await serviceA.resetCloudVault()
+      adapterA.commandsRoles.set('gen2-cmd', {
+        id: 'gen2-cmd',
+        kind: 'command',
+        name: 'gen2-cmd',
+        content: 'Created in vault generation 2',
+      })
+      const { recovery: recV2 } = await serviceA.enableFresh()
+      expect(recV2.fingerprint).not.toBe(recV1.fingerprint)
+
+      // 3. Device B restores using the v2 recovery code -> cleanly adopts vaultGeneration = 2.
+      const stateB = await serviceB.restoreWithRecoveryCode(recV2.recoveryCode)
+      expect(stateB.status).toBe('idle')
+      expect(stateB.vaultGeneration).toBe(2)
+      expect(stateB.error).toBeNull()
+      expect(adapterB.commandsRoles.get('gen2-cmd')?.content).toBe('Created in vault generation 2')
+
+      // 4. Device C requests key handoff from Host A -> cleanly adopts vaultGeneration = 2.
+      await serviceC.requestKeyHandoff('host-a')
+      await handoffDone
+      const stateC = await serviceC.getState()
+      expect(stateC.status).toBe('idle')
+      expect(stateC.vaultGeneration).toBe(2)
+      expect(stateC.error).toBeNull()
+      expect(adapterC.commandsRoles.get('gen2-cmd')?.content).toBe('Created in vault generation 2')
+
+      // 5. Same-key remote vault reset -> regular syncNow reports generation_mismatch, and
+      //    syncNow({ acceptGenerationReset: true }) recovers cleanly.
+      const resetOnly = await backend.reset()
+      expect(resetOnly.vaultGeneration).toBe(3)
+      const mismatchB = await serviceB.syncNow()
+      expect(mismatchB.status).toBe('generation_mismatch')
+      expect(mismatchB.vaultGeneration).toBe(2)
+
+      const recoveredB = await serviceB.syncNow({ acceptGenerationReset: true })
+      expect(recoveredB.status).toBe('idle')
+      expect(recoveredB.vaultGeneration).toBe(3)
+      expect(recoveredB.error).toBeNull()
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+      serviceC.stop()
     }
   })
 })

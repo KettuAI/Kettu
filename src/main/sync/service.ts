@@ -56,7 +56,7 @@ import {
   SafeStorageSyncKeyStore,
   type SyncKeyStore,
 } from './crypto'
-import { ConfigSyncManager, type LocalSyncAdapter } from './manager'
+import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
 import type { DesktopBotSyncContext } from './local-adapter'
 import type { LocalBotOwnerIdentity } from './provider'
 
@@ -685,7 +685,7 @@ export class ConfigSyncService {
     this.reconcilePeerListening(manager)
     await this.saveConfig()
 
-    await this.runSyncInternal(manager)
+    await this.runSyncInternal(manager, { acceptGenerationReset: true })
     return this.emitChanged()
   }
 
@@ -775,7 +775,7 @@ export class ConfigSyncService {
         this.reconcilePeerListening(manager)
         await this.saveConfig()
         this.activeHandoff = { ...this.activeHandoff, status: 'completed' }
-        await this.runSyncInternal(manager)
+        await this.runSyncInternal(manager, { acceptGenerationReset: true })
         await this.emitChanged()
       })
       .catch(async (error: unknown) => {
@@ -1006,11 +1006,11 @@ export class ConfigSyncService {
   }
 
   /** 立即触发一轮端到端加密双向同步。 */
-  async syncNow(): Promise<ConfigSyncState> {
+  async syncNow(options?: SyncRunOptions): Promise<ConfigSyncState> {
     await this.ensureLoaded()
     if (!this.config.enabled) return this.buildState()
     const manager = await this.requireManager()
-    await this.runSyncInternal(manager)
+    await this.runSyncInternal(manager, options)
     return this.emitChanged()
   }
 
@@ -1418,12 +1418,15 @@ export class ConfigSyncService {
     return manager
   }
 
-  private async runSyncInternal(manager: ConfigSyncManager): Promise<void> {
+  private async runSyncInternal(
+    manager: ConfigSyncManager,
+    options: SyncRunOptions = {},
+  ): Promise<void> {
     if (this.stopped || !this.config.enabled || this.syncing) return
     this.syncing = true
     await this.emitChanged()
     try {
-      const result = await manager.sync()
+      const result = await manager.sync(options)
       if (this.manager !== manager || this.stopped) return
       if (result.status === 'error') {
         this.lastError = result.error ?? 'Config sync failed'

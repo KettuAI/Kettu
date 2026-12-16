@@ -1490,9 +1490,14 @@ async function configSyncCli(
         return 0
       }
       case 'sync-now': {
-        const state = await callControl(socket, 'sync.now', undefined, 60_000)
+        const state = await callControl(
+          socket,
+          'sync.now',
+          command.acceptReset ? { acceptGenerationReset: true } : undefined,
+          60_000,
+        )
         out(syncStatusReport(state))
-        return state.status === 'error' ? 1 : 0
+        return state.status === 'error' || state.status === 'generation_mismatch' ? 1 : 0
       }
       case 'sync-set-enabled': {
         const state = await callControl(
