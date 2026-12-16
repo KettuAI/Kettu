@@ -594,6 +594,7 @@ export function menuGroups(
   query: string,
   contains: (text: string, query: string) => boolean,
   expanded: AgentId | null = null,
+  extraCount = 0,
 ): MenuGroup[] {
   const q = query.trim()
   const groups: MenuGroup[] = []
@@ -616,9 +617,16 @@ export function menuGroups(
       const providerReads = lists.all.filter((r) => decodeProviderModelChoice(r.value) !== null)
       const items: string[] = []
       if (official) {
-        items.push(...keys(official.main))
-        if (official.more.length > 0) items.push(moreKey(agent.agentId))
-        if (expanded === agent.agentId) items.push(...keys(moreInOrder(official.more)))
+        const orderedMore = moreInOrder(official.more)
+        const promoted = Math.min(Math.max(0, extraCount), orderedMore.length)
+        const visibleMain =
+          promoted > 0 ? [...official.main, ...orderedMore.slice(0, promoted)] : official.main
+        const remainingMore = promoted > 0 ? orderedMore.slice(promoted) : orderedMore
+        items.push(...keys(visibleMain))
+        if (remainingMore.length > 0) items.push(moreKey(agent.agentId))
+        if (expanded === agent.agentId && remainingMore.length > 0) {
+          items.push(...keys(remainingMore))
+        }
       }
       if (providerReads.length > 0) items.push(...keys(providerReads))
       groups.push({ agentId: agent.agentId, items })
