@@ -12,7 +12,7 @@ import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import type { ArtifactContentFile } from '@shared/host-control'
 import { ARTIFACT_CSP, ARTIFACT_STRICT_CSP } from './policy'
 import { respond, type ArtifactSource } from './protocol'
-import { readBody, type RuntimeRelay } from './runtime'
+import { readBody, relayMessage, type RuntimeRelay } from './runtime'
 
 const HOST = '0123456789abcdef0123456789'
 const ORIGIN = `kettu-artifact://${HOST}`
@@ -278,5 +278,53 @@ describe("the runtime's requests", () => {
       new Request(`${ORIGIN}/_kettu/v1`, { method: 'POST', body: text })
     expect(await readBody(body('x'.repeat(10)), 10)).toBe('x'.repeat(10))
     expect(await readBody(body('x'.repeat(11)), 10)).toBeNull()
+  })
+
+  it('keeps an already-received content.write running on signal abort while still cancelling other calls', async () => {
+    const cancelled: string[] = []
+    const pending = new Map<string, (answer: RuntimeAnswer) => void>()
+    const relay: RuntimeRelay = {
+      send(_artifactId, message, answer) {
+        const id = (message as { id: string }).id
+        pending.set(id, answer)
+        return () => {
+          cancelled.push(id)
+        }
+      },
+      reading: () => {},
+    }
+
+    const writeAbort = new AbortController()
+    const writePromise = relayMessage(
+      {
+        v: 1,
+        id: 'w1',
+        kind: 'call',
+        cap: 'content',
+        op: 'write',
+        args: { baseVersion: 1, text: '{}' },
+      },
+      ID,
+      relay,
+      writeAbort.signal,
+    )
+    writeAbort.abort()
+    expect(cancelled).toEqual([])
+    pending.get('w1')!({ v: 1, id: 'w1', ok: true, value: { version: 2 } })
+    const writeRes = await writePromise
+    expect(writeRes.status).toBe(200)
+    expect(await writeRes.json()).toEqual({ v: 1, id: 'w1', ok: true, value: { version: 2 } })
+
+    const readAbort = new AbortController()
+    const readPromise = relayMessage(
+      { v: 1, id: 'r1', kind: 'call', cap: 'content', op: 'read', args: { version: 1 } },
+      ID,
+      relay,
+      readAbort.signal,
+    )
+    readAbort.abort()
+    expect(cancelled).toEqual(['r1'])
+    const readRes = await readPromise
+    expect(readRes.status).toBe(499)
   })
 })
