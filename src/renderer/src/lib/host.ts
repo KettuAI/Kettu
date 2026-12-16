@@ -1,4 +1,5 @@
 import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import { filterValidAgentStatuses } from '@shared/agents'
 import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
 import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -610,6 +611,16 @@ function isProjectCall(method: string): boolean {
 
 /** A host's result as the window names folders, with the sessions it lists learned. */
 export function fromHost(hostId: string, method: string, result: unknown): unknown {
+  if (
+    method === 'agents.list' ||
+    method === 'agents.check' ||
+    method === 'agents.checkUpdates' ||
+    method === 'agents.reloadEnvironment'
+  ) {
+    const valid = filterValidAgentStatuses(result)
+    qualify(hostId, valid, 0)
+    return valid
+  }
   // A Bot's folders stay as its home host writes them, since its grants and requests name them
   // with the hosts as that host knows them; the Bots store reads them so.
   if (method.startsWith('bots.')) {
