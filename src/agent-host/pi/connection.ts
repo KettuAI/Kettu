@@ -2577,7 +2577,6 @@ export class PiConnection implements AgentConnection {
         await this.settled(session, proc, event.aborted === true)
         return
       case 'agent_end':
-      case 'turn_start':
       case 'turn_end':
         return
       case 'queue_update':
@@ -4323,6 +4322,7 @@ export class PiConnection implements AgentConnection {
 
 /** Events the mapper takes no part of and nobody needs to hear about. */
 const QUIET: ReadonlySet<string> = new Set([
+  'turn_start',
   'message_start',
   'message_update',
   'message_end',

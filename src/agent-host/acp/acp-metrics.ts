@@ -130,11 +130,17 @@ export class AcpMetrics {
     if (!state) return
     if (stopReason === 'end_turn' && !state.stepRecorded && tokens) {
       const now = this.now()
-      // When tools ran mid-turn and the agent only reported a single turn-end total, we cannot
-      // separate streaming from tool execution, so fall back to approximate end-to-end timing.
-      const streamStart = state.hadTools ? null : state.firstOutputAt
-      const endedAt = state.hadTools ? now : (state.firstToolAt ?? now)
-      this.emitMetrics(sessionId, tokens, state.sentAt, streamStart, endedAt, true)
+      // A turn-end total over a turn that ran tools spans their run time too, which cannot be
+      // told apart from the model's, so it keeps the request's counts but gives no speed.
+      this.emitMetrics(
+        sessionId,
+        tokens,
+        state.sentAt,
+        state.firstOutputAt,
+        now,
+        true,
+        !state.hadTools,
+      )
     }
     state.sentAt = null
     state.firstOutputAt = null
@@ -160,6 +166,7 @@ export class AcpMetrics {
     firstOutputAt: number | null,
     endedAt: number,
     isTurnSummary: boolean,
+    timed = true,
   ): void {
     const target = this.host.target(sessionId)
     if (!target) return
@@ -168,7 +175,7 @@ export class AcpMetrics {
     const session = ctx.thread.session
     const sentAt = latestTime(rawSentAt, session.turnStartedAt)
     const output = generatedTokens(tokens)
-    const sample = output > 0 ? timeRequest(output, sentAt, firstOutputAt, endedAt) : null
+    const sample = timed && output > 0 ? timeRequest(output, sentAt, firstOutputAt, endedAt) : null
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     const hasUsefulRequest =
       tokens.input > 0 || (tokens.cacheRead !== null && tokens.cacheRead > 0) || output > 0

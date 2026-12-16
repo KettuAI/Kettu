@@ -581,6 +581,8 @@ export interface PiMapperOptions {
 export class SessionMapper {
   private readonly calls = new Map<string, Call>()
   private reply: Reply | null = null
+  /** When Pi last sent the model a request: its `turn_start`, which comes before each one. */
+  private sentAt: number | null = null
   private contextWindow: number | null = null
   private compaction: string | null = null
   private compactions = 0
@@ -614,6 +616,9 @@ export class SessionMapper {
   event(event: PiEvent, ctx: MapperContext, before?: string | null): MapperOutput | null {
     const out = output()
     switch (event.type) {
+      case 'turn_start':
+        this.sentAt = ctx.now
+        break
       case 'message_start':
         if (event.message.role === 'assistant') this.startReply(ctx, event.message)
         break
@@ -850,18 +855,17 @@ export class SessionMapper {
     if (!tokens || !usage) return
     this.used(ctx, out, tokens.total, tokens)
     if (ctx.cancelling || message.stopReason === 'aborted' || message.stopReason === 'error') return
-    const sentAt = latestTime(reply.startedAt, ctx.thread.session.turnStartedAt)
+    // The reply's start comes with its first token; the request went out at its turn_start.
+    const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
+    this.sentAt = null
     const sample = timeRequest(tokens.output, sentAt, reply.firstOutputAt, ctx.now)
     const session = ctx.thread.session
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
+    // Without a turn_start the reply's start still dates the request, but is too late to time it.
+    const at = sentAt ?? reply.startedAt
     const duration = nonNegNum(message.durationMs)
-    const ms =
-      duration !== null
-        ? Math.round(duration)
-        : sentAt !== null && ctx.now >= sentAt
-          ? ctx.now - sentAt
-          : null
-    const lastRequest = piLastRequest(message, sentAt ?? ctx.now, ms)
+    const ms = duration !== null ? Math.round(duration) : ctx.now >= at ? ctx.now - at : null
+    const lastRequest = piLastRequest(message, at, ms)
     if (speed || lastRequest) {
       out.patches.push({
         op: 'session.update',
