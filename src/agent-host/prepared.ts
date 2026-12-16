@@ -1,7 +1,8 @@
 // What prepared sessions need beside the session manager: the record that outlives a crash, and
 // the watch on the agent's settings that replaces a prepared session when they change.
 
-import { watch, type FSWatcher } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync, statSync, watch, type FSWatcher, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { harnessOf, isAgentId, type AgentId, type HarnessId } from '@shared/thread'
@@ -165,9 +166,75 @@ export function settingsTargets(
   return [...targets.values()]
 }
 
+const MAX_SNAPSHOT_BYTES = 1024 * 1024
+
+interface AttachedWatcher {
+  watcher: FSWatcher
+  dev: number
+  ino: number
+}
+
+function runtimePlatform(): Platform {
+  if (process.platform === 'win32') return 'win32'
+  if (process.platform === 'darwin') return 'darwin'
+  return 'linux'
+}
+
+function matchesWatchName(names: readonly string[], name: string, platform: Platform): boolean {
+  if (platform === 'win32') {
+    const lower = name.toLowerCase()
+    return names.some((candidate) => candidate.toLowerCase() === lower)
+  }
+  return names.includes(name)
+}
+
+function collectTrackedFiles(targets: readonly WatchTarget[], platform: Platform): string[] {
+  const targetDirs = new Set(targets.map((target) => pathKey(path.resolve(target.dir), platform)))
+  const files = new Map<string, string>()
+  for (const target of targets) {
+    for (const name of target.names) {
+      const entry = path.join(target.dir, name)
+      const key = pathKey(path.resolve(entry), platform)
+      // Entries that only watch a nested settings directory (e.g. `.pi`, `.claude`, `.codex`,
+      // `.opencode`) exist to detect that directory appearing; track the actual settings files
+      // inside instead so lockfiles or unrelated sibling churn do not fire spurious rebuilds.
+      if (targetDirs.has(key)) continue
+      if (!files.has(key)) files.set(key, entry)
+    }
+  }
+  return [...files.values()]
+}
+
+function snapshotPath(file: string): string {
+  let info: Stats
+  try {
+    info = statSync(file)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : `err:${code ?? 'unknown'}`
+  }
+  if (info.isFile()) {
+    if (info.size <= MAX_SNAPSHOT_BYTES) {
+      try {
+        const hash = createHash('sha256').update(readFileSync(file)).digest('hex')
+        return `file:${hash}`
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing'
+      }
+    }
+    return `stat:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+  }
+  if (info.isDirectory()) {
+    return `dir:${info.dev}:${info.ino}:${info.mtimeMs}`
+  }
+  return `other:${info.size}:${info.mtimeMs}`
+}
+
 /**
- * Watches the targets and calls `changed` once, `delayMs` after the last change that counts. A
- * folder that does not exist, or cannot be watched, is skipped: its parent's watch sees it made.
+ * Watches the targets and calls `changed` once, `delayMs` after the last change that alters a
+ * tracked settings file. A folder that does not exist, or cannot be watched, is skipped until its
+ * parent's watch sees it appear, then its own watcher is attached automatically.
  */
 export function watchSettings(
   targets: readonly WatchTarget[],
@@ -175,32 +242,100 @@ export function watchSettings(
   delayMs: number,
   log: (message: string) => void,
 ): () => void {
-  const watchers: FSWatcher[] = []
+  const platform = runtimePlatform()
+  const trackedFiles = collectTrackedFiles(targets, platform)
+  const snapshotAll = (): string[] => trackedFiles.map((file) => snapshotPath(file))
+  let lastSnapshot = snapshotAll()
+
+  const active = new Map<number, AttachedWatcher>()
+  const loggedErrors = new Set<number>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let closed = false
-  for (const target of targets) {
+
+  const closeTarget = (index: number): void => {
+    const current = active.get(index)
+    if (!current) return
+    active.delete(index)
+    current.watcher.close()
+  }
+
+  const scheduleCheck = (): void => {
+    if (closed) return
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = null
+      if (closed) return
+      syncWatchers()
+      const next = snapshotAll()
+      const dirty = next.some((value, index) => value !== lastSnapshot[index])
+      if (!dirty) return
+      lastSnapshot = next
+      changed()
+    }, delayMs)
+  }
+
+  const attachTarget = (index: number, target: WatchTarget): void => {
+    let info: Stats
     try {
-      const watcher = watch(target.dir, { persistent: false }, (_event, name) => {
-        // Without a name, as some platforms report, any change counts.
-        if (closed || (name !== null && !target.names.includes(String(name)))) return
-        if (timer) clearTimeout(timer)
-        timer = setTimeout(() => {
-          timer = null
-          if (!closed) changed()
-        }, delayMs)
-      })
-      watcher.on('error', (error) => log(`Stopped watching ${target.dir}: ${error.message}`))
-      watchers.push(watcher)
+      info = statSync(target.dir)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        closeTarget(index)
+        loggedErrors.delete(index)
+        return
+      }
+      if (!loggedErrors.has(index)) {
+        loggedErrors.add(index)
+        log(`Could not watch ${target.dir}: ${(error as Error).message}`)
+      }
+      return
+    }
+    if (!info.isDirectory()) {
+      closeTarget(index)
+      return
+    }
+    const existing = active.get(index)
+    if (existing) {
+      if (info.ino === 0 || (existing.dev === info.dev && existing.ino === info.ino)) return
+      closeTarget(index)
+    }
+    try {
+      const watcher = watch(target.dir, { persistent: false }, (_event, name) => {
+        // Without a name, as some platforms report, any change checks the tracked snapshot.
+        if (closed || (name !== null && !matchesWatchName(target.names, String(name), platform))) {
+          return
+        }
+        syncWatchers()
+        scheduleCheck()
+      })
+      watcher.on('error', (error) => {
+        log(`Stopped watching ${target.dir}: ${error.message}`)
+        if (active.get(index)?.watcher === watcher) closeTarget(index)
+      })
+      loggedErrors.delete(index)
+      active.set(index, { watcher, dev: info.dev, ino: info.ino })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR' && !loggedErrors.has(index)) {
+        loggedErrors.add(index)
         log(`Could not watch ${target.dir}: ${(error as Error).message}`)
       }
     }
   }
+
+  const syncWatchers = (): void => {
+    if (closed) return
+    for (let i = 0; i < targets.length; i++) {
+      attachTarget(i, targets[i]!)
+    }
+  }
+
+  syncWatchers()
+
   return () => {
     closed = true
     if (timer) clearTimeout(timer)
-    for (const watcher of watchers) watcher.close()
+    for (const index of [...active.keys()]) closeTarget(index)
   }
 }
