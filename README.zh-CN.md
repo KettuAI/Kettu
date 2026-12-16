@@ -482,7 +482,7 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 ## 社区与支持
 
 - **反馈与交流群**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/Kettu/issues/new/choose)，加入 [Discord](https://kettu.sh/discord) / [Telegram（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信群二维码。
-- **参与共建**：参阅 [ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md)、[CONTRIBUTING.md](./CONTRIBUTING.md) 与 [SECURITY.md](./SECURITY.md)。
+- **参与共建**：欢迎向 `dev` 分支提交社区 PR（需签署 [CLA](https://github.com/KettuAI/.github/blob/main/CLA.md) 并经维护者审核）——参阅 [CONTRIBUTING.zh-CN.md](./CONTRIBUTING.zh-CN.md)（[English](./CONTRIBUTING.md)）、[ROADMAP.zh-CN.md](./ROADMAP.zh-CN.md) 与 [SECURITY.md](./SECURITY.md)。
 - **支持项目**：微信赞赏与支持者墙见 [kettu.sh/zh-CN/sponsor](https://www.kettu.sh/zh-CN/sponsor/)；模型 API 与品牌合作见 [kettu.sh/zh-CN/partners](https://www.kettu.sh/zh-CN/partners/) 或联系 [hello@kettu.sh](mailto:hello@kettu.sh)。
 
 ## Star History
@@ -497,4 +497,4 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## 许可证
 
-采用 [AGPL-3.0](./LICENSE) 开源许可（含 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION) 中的 affectUI 附加授权说明）。[`packages/plugin-api`](./packages/plugin-api) 下的插件类型定义与示例采用 [MIT 许可证](./packages/plugin-api/LICENSE)，方便插件开发者直接引用。
+采用 [AGPL-3.0](./LICENSE) 开源许可（含 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION) 中的 affectUI 附加授权说明）。[`packages/plugin-api`](./packages/plugin-api) 下的插件类型定义与示例采用 [MIT 许可证](./packages/plugin-api/LICENSE)，方便插件开发者直接引用。Kettu 名称、Logo 与官方品牌资产归 KettuAI 所有，不包含在源码许可授权范围内。

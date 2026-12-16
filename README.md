@@ -482,7 +482,7 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 ## Community & Support
 
 - **Feedback & community**: Open an [issue](https://github.com/KettuAI/Kettu/issues/new/choose), join [Discord](https://kettu.sh/discord) / [Telegram (`@KettuAI`)](https://t.me/KettuAI), or get the WeChat group QR at [kettu.sh/community](https://www.kettu.sh/community/).
-- **Contributing**: See [ROADMAP.md](./ROADMAP.md), [CONTRIBUTING.md](./CONTRIBUTING.md), and [SECURITY.md](./SECURITY.md).
+- **Contributing**: Community pull requests targeting `dev` are welcome after maintainer review and [CLA](https://github.com/KettuAI/.github/blob/main/CLA.md) signing — see [CONTRIBUTING.md](./CONTRIBUTING.md) ([中文](./CONTRIBUTING.zh-CN.md)), [ROADMAP.md](./ROADMAP.md), and [SECURITY.md](./SECURITY.md).
 - **Support Kettu**: Voluntary tips at [kettu.sh/sponsor](https://www.kettu.sh/sponsor/); Model API & brand partnerships at [kettu.sh/partners](https://www.kettu.sh/partners/) or [hello@kettu.sh](mailto:hello@kettu.sh).
 
 ## Star History
@@ -497,4 +497,4 @@ Thank you to everyone helping shape Kettu — whether through merged pull reques
 
 ## License
 
-[AGPL-3.0](./LICENSE) (with the affectUI exception in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)). The plugin API types and examples in [`packages/plugin-api`](./packages/plugin-api) are licensed under [MIT](./packages/plugin-api/LICENSE).
+[AGPL-3.0](./LICENSE) (with the affectUI exception in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)). The plugin API types and examples in [`packages/plugin-api`](./packages/plugin-api) are licensed under [MIT](./packages/plugin-api/LICENSE). The Kettu name, logo, and brand assets belong to KettuAI and are not covered by the source license.
