@@ -48,6 +48,7 @@ import {
   terminalSettings,
   validateSettingsPatch,
   withAddedAgent,
+  withAgentBinary,
   withAgentColor,
   withoutAgent,
   withOwnRelay,
@@ -5468,5 +5469,50 @@ describe('updates.channel setting', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('withAgentBinary restoring uninstalled harnesses (#6538)', () => {
+  it('clears uninstalled and restores enabled when picking a custom binary after uninstall', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({
+      agents: {
+        cline: { enabled: false, uninstalled: true, autoUpdate: false },
+      },
+    })
+
+    const restored = store.setAgentBinary('cline', '/usr/local/bin/cline')
+    expect(restored.agents.cline).toEqual({
+      binaryPath: '/usr/local/bin/cline',
+      enabled: true,
+      autoUpdate: false,
+    })
+    expect(restored.agents.cline?.uninstalled).toBeUndefined()
+    await store.flush()
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().agents.cline).toEqual({
+      binaryPath: '/usr/local/bin/cline',
+      enabled: true,
+      autoUpdate: false,
+    })
+  })
+
+  it('does not force-enable a harness that was explicitly disabled without being uninstalled', () => {
+    const disabled = mergeSettings(DEFAULT_SETTINGS, {
+      agents: { cline: { enabled: false } },
+    })
+
+    const next = withAgentBinary(disabled, 'cline', '/usr/local/bin/cline')
+    expect(next.agents.cline).toEqual({
+      enabled: false,
+      binaryPath: '/usr/local/bin/cline',
+    })
+
+    // Fresh harness entry without uninstalled flag also preserves undefined enabled.
+    const fresh = withAgentBinary(DEFAULT_SETTINGS, 'cline', '/usr/local/bin/cline')
+    expect(fresh.agents.cline).toEqual({
+      binaryPath: '/usr/local/bin/cline',
+    })
   })
 })

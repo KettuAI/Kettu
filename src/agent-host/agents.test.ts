@@ -29,7 +29,15 @@ import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { ZCODE } from './agents/zcode'
-import { buildCatalog, type AgentDefinition, type Detection } from './catalog'
+import {
+  buildCatalog,
+  detectAgent,
+  type AgentDefinition,
+  type DetectContext,
+  type Detection,
+} from './catalog'
+import { preferredProtocol } from './drivers'
+import { hostSettings, mergeSettings, withAgentBinary } from '../main/settings-schema'
 import { BUNDLED } from './harness-versions'
 import { Diagnostics } from './diagnostics'
 import type { CliVersion } from './installed-cli'
@@ -85,7 +93,7 @@ function availableBinaryDetection(program: string, args: string[] = ['acp']): De
 async function createManager(options: {
   catalog: readonly AgentDefinition[]
   settings: () => HostSettings
-  detect: (def: AgentDefinition) => Promise<Detection>
+  detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (program: string) => Promise<CliVersion>
 }) {
   const root = await tempFolder('kettu-agents-remembered-')
@@ -123,7 +131,7 @@ async function createManager(options: {
     settings: options.settings,
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
-    detect: async (def) => options.detect(def),
+    detect: async (def, ctx) => options.detect(def, ctx),
     probeCli: options.probeCli ? async (prog) => options.probeCli!(prog) : undefined,
     remember: (file) => rememberedSnapshots.push(file),
     status: (status) => emitted.push(status),
@@ -4051,6 +4059,113 @@ describe('Hosted CLI binaryPath switch without restarting running sessions (#651
       await expect(zcodeCurrent(zcodeA)).rejects.toThrow(/restart/i)
     } finally {
       await agents.stopAll()
+    }
+  })
+
+  it('re-detects and re-registers an uninstalled harness once a custom binary is chosen (#6538)', async () => {
+    const baseFile = mergeSettings(DEFAULT_SETTINGS, {
+      agents: { cline: { enabled: false, uninstalled: true, autoUpdate: false } },
+    })
+    let currentSettings = hostSettings(baseFile, 'en')
+    const seenOverrides: Array<string | null> = []
+
+    const { agents, program } = await createManager({
+      catalog: [CLINE],
+      settings: () => currentSettings,
+      detect: async (_def, ctx) => {
+        seenOverrides.push(ctx.binaryOverride ?? null)
+        return {
+          ...availableBinaryDetection(ctx.binaryOverride ?? program),
+          cli: {
+            path: ctx.binaryOverride ?? program,
+            version: '3.0.76',
+            variable: null,
+            problem: null,
+          },
+        }
+      },
+    })
+
+    try {
+      await agents.detectAll()
+      expect(seenOverrides).toEqual([])
+      expect(agents.status('cline')).toMatchObject({
+        state: 'not-installed',
+        uninstalled: true,
+        registered: false,
+      })
+
+      const prev = currentSettings
+      currentSettings = hostSettings(withAgentBinary(baseFile, 'cline', program), 'en')
+      await agents.settingsChanged(prev, currentSettings)
+
+      expect(seenOverrides).toEqual([program])
+      expect(agents.status('cline')).toMatchObject({
+        state: 'available',
+        uninstalled: false,
+        registered: true,
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('discovers a global cline CLI on PATH while keeping cline-sdk preferred for Kettu installs (#6538)', async () => {
+    const dir = await tempFolder('kettu-cline-detect-')
+    const binDir = path.join(dir, 'bin')
+    const globalCline = path.join(binDir, 'cline')
+    await mkdir(binDir, { recursive: true })
+    await writeFile(globalCline, '#!/bin/sh\necho 3.0.76\n')
+    await chmod(globalCline, 0o755)
+
+    const detectedGlobal = await detectAgent(CLINE, {
+      platform: 'darwin',
+      env: { PATH: binDir },
+      nodeRuntime: { command: process.execPath, env: {} },
+      binaryOverride: null,
+      node: { nodePath: process.execPath, nodeVersion: '22.14.0', npmPath: '/usr/bin/npm' },
+      adaptersDir: path.join(dir, 'harnesses'),
+      versions: { wanted: '3.0.74' },
+      isExecutable: async (file) => file === globalCline,
+      isDesktopApp: async () => false,
+      probeCli: async () => ({ version: '3.0.76' }),
+    })
+
+    expect(detectedGlobal.state).toBe('available')
+    if (detectedGlobal.state === 'available') {
+      expect(detectedGlobal.spec?.command).toBe(globalCline)
+      expect(detectedGlobal.spec?.args).toEqual(['--acp'])
+      expect(detectedGlobal.cli?.version).toBe('3.0.76')
+    }
+
+    // Without a global cline on PATH, Kettu's managed package install still resolves normally and
+    // retains CLINE.preferred ('cline-sdk').
+    const managedDir = path.join(dir, 'harnesses', 'cline', '3.0.74')
+    const managedEntry = path.join(managedDir, 'node_modules', 'cline', 'bin', 'cline')
+
+    const detectedManaged = await detectAgent(CLINE, {
+      platform: 'darwin',
+      env: { PATH: '' },
+      nodeRuntime: { command: process.execPath, env: {} },
+      binaryOverride: null,
+      node: { nodePath: process.execPath, nodeVersion: '22.14.0', npmPath: '/usr/bin/npm' },
+      adaptersDir: path.join(dir, 'harnesses'),
+      versions: { wanted: '3.0.74' },
+      installed: async () => [
+        { version: '3.0.74', dir: managedDir, entry: managedEntry, installedAt: 1 },
+      ],
+      isExecutable: async () => false,
+      isDesktopApp: async () => false,
+      probeCli: async () => ({ error: 'not found' }),
+    })
+
+    expect(detectedManaged.state).toBe('available')
+    if (detectedManaged.state === 'available') {
+      expect(detectedManaged.adapter?.current?.version).toBe('3.0.74')
+      expect(detectedManaged.spec?.args).toContain(managedEntry)
+      expect(preferredProtocol(CLINE, detectedManaged.spec?.version ?? null, null, null)).toBe(
+        'cline-sdk',
+      )
     }
   })
 })

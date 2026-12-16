@@ -3,6 +3,7 @@ import type { ManagedSshServer, SshVaultSnapshot } from '@shared/ssh-vault'
 import { SshExecAbortedError } from './client-pool'
 import {
   SSH_EXEC,
+  SSH_LIST_SERVERS,
   SSH_REQUEST_ACCESS,
   SSH_TOOLS,
   SshTools,
@@ -609,6 +610,212 @@ describe('SshTools approval wait and late-answer contract', () => {
     expect(droppedResults[0]?.stdout).toBe('Unpacking package...\n')
     expect(droppedResults[0]?.error).toContain('may still be running')
 
+    h.tools.disconnectAll()
+  })
+})
+
+describe('SshTools content text output for content-only MCP clients (#6543)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('lists managed SSH server details in ssh_list_servers content text while keeping structuredContent unchanged', async () => {
+    const unverifiedServer: ManagedSshServer = {
+      ...STANDARD_SERVER,
+      id: 'stage-2',
+      alias: 'stage-api-02',
+      groups: ['stage', 'api'],
+      note: 'Staging API backend\nwith extra whitespace',
+      hostKey: undefined,
+    }
+    const prodWithNote: ManagedSshServer = {
+      ...PROD_SERVER,
+      note: 'Primary web edge',
+    }
+    const customVault: SshVaultSnapshot = {
+      enabled: true,
+      servers: [prodWithNote, unverifiedServer],
+      credentials: [],
+      plainTextSecrets: false,
+    }
+    const tools = new SshTools({
+      hostName: () => 'Test Host',
+      vault: () => customVault,
+      secrets: () => ({ byId: {}, plainText: false }),
+      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'agy' }),
+      askAccess: () => null,
+      settleAccess: () => {},
+      askExec: () => null,
+      recordExecDirect: () => 'direct-1',
+      updateExec: () => {},
+      askRollout: () => Promise.resolve({ decision: 'stop' }),
+      recordAlert: () => {},
+      audit: () => {},
+      waitMs: 50,
+    })
+
+    const caller = { sessionId: 's-list' } as never
+    tools.leases.grant({
+      sessionId: 's-list',
+      agentName: 'agy',
+      servers: [prodWithNote],
+      level: 'exec',
+      durationMinutes: 0,
+      approvedByDevice: 'Test Host',
+    })
+
+    const res = await tools.call(SSH_LIST_SERVERS, {}, caller)
+    expect(res.isError).toBeUndefined()
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('Found 2 managed SSH servers.')
+    expect(text).toContain(
+      '- prod-web-01 (tier=production, groups=prod, fingerprint=verified, lease=exec (session), note=Primary web edge)',
+    )
+    expect(text).toContain(
+      '- stage-api-02 (tier=standard, groups=stage,api, fingerprint=unverified, lease=none, note=Staging API backend with extra whitespace)',
+    )
+    expect(res.structuredContent).toMatchObject({
+      message: 'Found 2 managed SSH servers.',
+      count: 2,
+    })
+    const structuredServers = (res.structuredContent as { servers: { alias: string }[] }).servers
+    expect(structuredServers.map((s) => s.alias)).toEqual(['prod-web-01', 'stage-api-02'])
+
+    const empty = await tools.call(SSH_LIST_SERVERS, { query: 'no-such-host' }, caller)
+    expect((empty.content[0] as { text: string }).text).toBe('No managed SSH servers matched.')
+    expect(empty.structuredContent).toMatchObject({
+      message: 'No managed SSH servers matched.',
+      count: 0,
+      servers: [],
+    })
+    tools.disconnectAll()
+  })
+
+  it('includes bounded per-node status, exitCode, stdout, stderr, and error in ssh_exec content text without breaking structuredContent', async () => {
+    const h = createHarness({ waitMs: 500 })
+    const caller = { sessionId: 's-exec-text' } as never
+    h.tools.leases.grant({
+      sessionId: 's-exec-text',
+      agentName: 'agy',
+      servers: [STANDARD_SERVER, PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 15,
+      approvedByDevice: 'Test Host',
+    })
+
+    // 1. Direct execution with non-zero exit, large stdout, and stderr preserves stderr while bounding stdout.
+    const bigStdout = 'line-output\n'.repeat(1_200)
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: 2,
+      stdout: bigStdout,
+      stderr: 'config syntax error on line 42\n',
+      truncated: false,
+      timedOut: false,
+      durationMs: 45,
+    })
+    const execRes = await h.tools.call(
+      SSH_EXEC,
+      { servers: ['stage-web-01'], command: 'nginx -t' },
+      caller,
+    )
+    const execText = (execRes.content[0] as { text: string }).text
+    expect(execText).toContain('stage-web-01 (failed, exit 2):')
+    expect(execText).toContain('stdout:\nline-output')
+    expect(execText).toContain('... (truncated)')
+    expect(execText).toContain('stderr:\nconfig syntax error on line 42')
+    expect(execText.length).toBeLessThan(7_000)
+
+    const structured = execRes.structuredContent as {
+      message: string
+      results: { alias: string; exitCode: number; stdout: string; stderr: string }[]
+    }
+    // structuredContent stays unchanged: single-line message and full unmodified stdout/stderr.
+    expect(structured.message).toMatch(/^0\/1 succeeded/)
+    expect(structured.results[0]?.stdout).toBe(bigStdout)
+    expect(structured.results[0]?.stderr).toBe('config syntax error on line 42\n')
+
+    // 2. Timeout includes error and partial stdout in content text.
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: null,
+      stdout: 'partial step 1\n',
+      stderr: '',
+      truncated: false,
+      timedOut: true,
+      remoteStarted: true,
+      durationMs: 10_000,
+    })
+    const timedOut = await h.tools.call(
+      SSH_EXEC,
+      { servers: ['stage-web-01'], command: 'sleep 30', timeoutSec: 10 },
+      caller,
+    )
+    const timedOutText = (timedOut.content[0] as { text: string }).text
+    expect(timedOutText).toContain('stage-web-01 (timeout):')
+    expect(timedOutText).toContain('stdout:\npartial step 1')
+    expect(timedOutText).toContain('error: Timed out after 10s.')
+
+    // 3. Canary stopped includes canary stdout in content text.
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: 'canary healthcheck green\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      durationMs: 20,
+    })
+    const canaryCall = h.tools.call(
+      SSH_EXEC,
+      { servers: ['prod-web-01', 'stage-web-01'], command: 'systemctl status app', canary: true },
+      caller,
+    )
+    await vi.waitFor(() => expect(h.execAsks).toHaveLength(1))
+    h.answerExec({ decision: 'run', canary: true, canaryAlias: 'prod-web-01' })
+    const canaryRes = await canaryCall
+    const canaryText = (canaryRes.content[0] as { text: string }).text
+    expect(canaryText).toContain('Canary finished on prod-web-01')
+    expect(canaryText).toContain('prod-web-01 (ok, exit 0):')
+    expect(canaryText).toContain('stdout:\ncanary healthcheck green')
+    expect(canaryText).toContain('stage-web-01 (skipped)')
+    expect((canaryRes.structuredContent as { message: string }).message).not.toContain(
+      'canary healthcheck green',
+    )
+
+    h.tools.disconnectAll()
+  })
+
+  it('does not duplicate node output in delayed tell notifications after result.content includes node details', async () => {
+    vi.useFakeTimers()
+    const h = createHarness({ waitMs: 50 })
+    const caller = { sessionId: 's-dedup' } as never
+    h.tools.leases.grant({
+      sessionId: 's-dedup',
+      agentName: 'agy',
+      servers: [PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 15,
+      approvedByDevice: 'Test Host',
+    })
+
+    h.execSpy.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: 'unique-marker-output-7788\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+      durationMs: 15,
+    })
+
+    const first = h.tools.call(SSH_EXEC, { servers: ['prod-web-01'], command: 'echo ok' }, caller)
+    await vi.advanceTimersByTimeAsync(50)
+    await first
+
+    h.tools.abortTurn('s-dedup')
+    h.answerExec({ decision: 'run', canary: false })
+    await vi.waitFor(() => expect(h.told).toHaveLength(1))
+
+    const notice = h.told[0]!.text
+    expect(notice.split('unique-marker-output-7788').length - 1).toBe(1)
+    expect(notice.split('prod-web-01 (ok, exit 0)').length - 1).toBe(1)
     h.tools.disconnectAll()
   })
 })
