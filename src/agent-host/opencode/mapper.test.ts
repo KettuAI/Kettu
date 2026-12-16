@@ -386,7 +386,8 @@ describe('a request', () => {
       { type: 'session.step.ended', data: { assistantMessageID: 'msg_1', tokens } },
     ])
     expect(timed.state.session.lastRequest).toMatchObject({ at: 6_000, ms: 6_000, output: 400 })
-    expect(timed.state.session.speed?.last).toMatchObject({ tokens: 400, approx: false })
+    // From when it went out to its end, the 4 s before its first token included.
+    expect(timed.state.session.speed?.last).toMatchObject({ tokens: 400, ms: 6_000, approx: false })
     expect(timed.state.session.speed!.last.firstTokenMs).toBeGreaterThanOrEqual(4_000)
   })
 

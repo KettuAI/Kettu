@@ -7,7 +7,13 @@ import { isSwarmMemberInfo, isSwarmSnapshot, type SwarmSnapshot } from '@shared/
 import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
-import type { OutputSpeed, SpeedReading, SpeedSample, SpeedTotals } from '@shared/output-speed'
+import {
+  SPEED_BASIS,
+  type OutputSpeed,
+  type SpeedReading,
+  type SpeedSample,
+  type SpeedTotals,
+} from '@shared/output-speed'
 import type { TurnCacheStep, TurnCacheTotals } from '@shared/prompt-cache'
 import {
   stripLegacyBotContextFromEntry,
@@ -178,7 +184,10 @@ const isSpeedSample = (value: unknown): value is SpeedSample =>
   isNullableFiniteNonNeg(value.firstTokenMs)
 
 const isSpeedReading = (value: unknown): value is SpeedReading =>
-  isRecord(value) && isFiniteNonNeg(value.rate) && typeof value.approx === 'boolean'
+  isRecord(value) &&
+  isFiniteNonNeg(value.rate) &&
+  typeof value.approx === 'boolean' &&
+  (value.tokens === undefined || isFiniteNonNeg(value.tokens))
 
 const isSpeedTotals = (value: unknown): value is SpeedTotals =>
   isRecord(value) &&
@@ -194,8 +203,10 @@ const isTurnSpeedTotals = (value: unknown): value is OutputSpeed['turn'] =>
   (value.since === null || (typeof value.since === 'number' && Number.isFinite(value.since))) &&
   isSpeedTotals(value)
 
+// Speed kept under an earlier meaning is dropped on load rather than shown beside new readings.
 const isOutputSpeed = (value: unknown): value is OutputSpeed =>
   isRecord(value) &&
+  value.basis === SPEED_BASIS &&
   isSpeedSample(value.last) &&
   Array.isArray(value.recent) &&
   value.recent.length > 0 &&

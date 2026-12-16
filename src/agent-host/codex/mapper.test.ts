@@ -128,7 +128,7 @@ describe('output speed', () => {
     exitCode: 0,
   }
 
-  it('times streamed output from its first delta, and hidden reasoning from the request going out', () => {
+  it('times each request from when it went out to its token usage, hidden reasoning included', () => {
     const user = { type: 'userMessage', id: 'u', content: [] }
     const { thread } = run(
       [
@@ -144,13 +144,44 @@ describe('output speed', () => {
       { turnStartedAt: 1_000 },
     )
     expect(thread.session.speed).toEqual({
-      last: { tokens: 1_000, ms: 10_000, approx: true, firstTokenMs: null },
+      basis: 'overall',
+      last: { tokens: 1_000, ms: 10_000, approx: false, firstTokenMs: 7_000 },
       recent: [
-        { rate: 150, approx: false },
-        { rate: 100, approx: true },
+        { rate: 60, approx: false, tokens: 300 },
+        { rate: 100, approx: false, tokens: 1_000 },
       ],
-      turn: { since: 1_000, tokens: 1_300, ms: 12_000, requests: 2, approx: 1 },
-      session: { tokens: 1_300, ms: 12_000, requests: 2, approx: 1 },
+      turn: { since: 1_000, tokens: 1_300, ms: 15_000, requests: 2, approx: 0 },
+      session: { tokens: 1_300, ms: 15_000, requests: 2, approx: 0 },
+    })
+  })
+
+  it('keeps a request its start when its own tools complete before its token usage (#6489)', () => {
+    const user = { type: 'userMessage', id: 'u', content: [] }
+    const reasoning = { type: 'reasoning', id: 'r', summary: [], content: [] }
+    const second = { ...command, id: 'y' }
+    const { thread } = run(
+      [
+        [...completed(user), 1_000],
+        // Hidden reasoning shows no delta; the item it starts is its first output.
+        [...started(reasoning), 3_000],
+        [...started(command), 20_000],
+        // Codex ran the call while the request was still streaming.
+        [...completed(command), 25_000],
+        usage(900, 600, 25_800),
+        // A slower call of the same request ends after its usage: the next request goes out then.
+        [...completed(second), 30_000],
+        [...started({ ...reasoning, id: 'r2' }), 31_000],
+        usage(400, 300, 34_000),
+      ],
+      { turnStartedAt: 1_000 },
+    )
+    expect(thread.session.speed).toMatchObject({
+      last: { tokens: 400, ms: 4_000, firstTokenMs: 1_000 },
+      recent: [
+        { rate: 36.3, tokens: 900 },
+        { rate: 100, tokens: 400 },
+      ],
+      turn: { tokens: 1_300, ms: 28_800, requests: 2 },
     })
   })
 

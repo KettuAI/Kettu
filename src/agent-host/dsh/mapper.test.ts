@@ -108,13 +108,14 @@ describe('dsh output speed', () => {
       { turnStartedAt: 1_000 },
     )
     expect(thread.session.speed).toEqual({
-      last: { tokens: 600, ms: 4_000, approx: true, firstTokenMs: null },
+      basis: 'overall',
+      last: { tokens: 600, ms: 4_000, approx: false, firstTokenMs: null },
       recent: [
-        { rate: 50, approx: true },
-        { rate: 150, approx: true },
+        { rate: 50, approx: false, tokens: 200 },
+        { rate: 150, approx: false, tokens: 600 },
       ],
-      turn: { since: 1_000, tokens: 800, ms: 8_000, requests: 2, approx: 2 },
-      session: { tokens: 800, ms: 8_000, requests: 2, approx: 2 },
+      turn: { since: 1_000, tokens: 800, ms: 8_000, requests: 2, approx: 0 },
+      session: { tokens: 800, ms: 8_000, requests: 2, approx: 0 },
     })
   })
 })

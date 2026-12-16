@@ -19704,6 +19704,7 @@ describe('persisted output speed and lastRequest (#3850)', () => {
     }
 
     const speedTurn1 = {
+      basis: 'overall' as const,
       last: { tokens: 200, ms: 2_000, approx: false, firstTokenMs: 300 },
       recent: [{ rate: 100, approx: false }],
       turn: { since: 1_000, tokens: 200, ms: 2_000, requests: 1, approx: 0 },
@@ -19718,6 +19719,7 @@ describe('persisted output speed and lastRequest (#3850)', () => {
       ms: 2_300,
     }
     const speedTurn2 = {
+      basis: 'overall' as const,
       last: { tokens: 300, ms: 2_000, approx: false, firstTokenMs: 250 },
       recent: [
         { rate: 100, approx: false },

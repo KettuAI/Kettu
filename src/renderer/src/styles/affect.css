@@ -11523,58 +11523,213 @@ body[data-composer-menu-open] .kettu-toasts {
   font-size: var(--text-small);
   color: var(--composer-faint);
 }
+/* The output speed popover: the turn's average, the last requests as bars and the latest request
+   split into its wait for the first token and its generating, coloured like the context popover. */
 .kettu-speed {
-  gap: calc(2px * var(--spacing-scale));
+  --speed-bar: var(--context-1);
+  --speed-wait: var(--context-4);
+  --speed-tint: color-mix(in srgb, var(--context-1) 28%, transparent);
+  --speed-average: color-mix(in srgb, var(--composer-ink) 34%, transparent);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px;
+}
+[data-theme='dark'] .kettu-speed {
+  --speed-tint: color-mix(in srgb, var(--context-1) 42%, transparent);
+}
+.kettu-speed__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 20px;
+}
+.kettu-speed__head b {
+  font-weight: var(--weight-medium);
+  color: var(--composer-strong);
+}
+.kettu-speed__info {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: -5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  color: var(--composer-faint);
+}
+.kettu-speed__info:is(:hover, :focus-visible, [data-popup-open]) {
+  background: var(--composer-chip-hover);
+  color: var(--composer-ink);
 }
 .kettu-speed__big {
-  margin-top: 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 8px;
+  line-height: 1;
   color: var(--composer-muted);
 }
 .kettu-speed__big strong {
-  margin-right: 2px;
   font-size: calc(28px * var(--type-scale-display));
   font-weight: var(--weight-semibold);
-  line-height: 1;
   letter-spacing: -0.02em;
   color: var(--composer-ink);
+}
+.kettu-speed__big em {
+  margin-right: 3px;
+  font-size: 0.64em;
+  font-style: normal;
+  font-weight: var(--weight-medium);
+  letter-spacing: 0;
+  color: var(--composer-muted);
+}
+.kettu-speed__basis {
+  margin-top: 6px;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--composer-muted);
+}
+.kettu-speed__plot {
+  position: relative;
+  height: 44px;
+  margin-top: 14px;
 }
 .kettu-speed__bars {
   display: grid;
   grid-template-rows: 100%;
   align-items: end;
-  gap: calc(3px * var(--spacing-scale));
-  height: 34px;
-  margin-top: 10px;
+  gap: calc(4px * var(--spacing-scale));
+  height: 100%;
 }
 .kettu-speed__bars i {
+  --speed-fill: var(--speed-tint);
+  height: max(3px, var(--h));
   border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--composer-ink) 12%, transparent);
+  background: var(--speed-fill);
+  transition: background-color var(--duration-fast);
 }
 .kettu-speed__bars i[data-on] {
-  background: var(--composer-ink);
+  --speed-fill: var(--speed-bar);
 }
-.kettu-speed__bars i[data-on][data-approx] {
-  background: color-mix(in srgb, var(--composer-ink) 45%, transparent);
+.kettu-speed__bars i:not([data-empty]):hover {
+  --speed-fill: color-mix(in srgb, var(--speed-bar) 62%, transparent);
+}
+/* Speed an older host timed from sending. */
+.kettu-speed__bars i[data-approx] {
+  background:
+    repeating-linear-gradient(-45deg, var(--speed-fill) 0 1.6px, transparent 1.6px 3.6px),
+    color-mix(in srgb, var(--speed-fill) 40%, transparent);
+}
+.kettu-speed__bars i[data-empty] {
+  height: 3px;
+  background: var(--composer-chip-hover);
+}
+.kettu-speed__avg {
+  position: absolute;
+  inset-inline: -2px;
+  bottom: var(--y);
+  border-top: var(--border-width) dashed var(--speed-average);
+  pointer-events: none;
 }
 .kettu-speed__caption {
-  margin-top: 2px;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 6px;
   font-size: var(--text-small);
-  color: var(--composer-muted);
+  line-height: 16px;
+  color: var(--composer-faint);
 }
-.kettu-speed__rows {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: calc(6px * var(--spacing-scale)) var(--space-4);
-  margin: 10px 0 0;
-  padding-top: 10px;
+.kettu-speed__legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.kettu-speed__legend::before {
+  content: '';
+  width: 12px;
+  border-top: var(--border-width) dashed var(--speed-average);
+}
+.kettu-speed__section {
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
 }
-.kettu-speed__rows dt {
+.kettu-speed__section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.kettu-speed__section-head > span:first-child {
+  font-weight: var(--weight-medium);
+  color: var(--composer-ink);
+}
+.kettu-speed__section-head > span:last-child {
+  font-size: var(--text-small);
+  color: var(--composer-muted);
+  white-space: nowrap;
+}
+.kettu-speed__split {
+  display: flex;
+  gap: calc(1px * var(--spacing-scale));
+  height: 6px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--composer-chip-hover);
+}
+.kettu-speed__split i {
+  flex-basis: 0;
+  min-width: 4px;
+  height: 100%;
+}
+:is(.kettu-speed__split i, .kettu-speed__swatch)[data-part='wait'] {
+  background: var(--speed-wait);
+}
+:is(.kettu-speed__split i, .kettu-speed__swatch)[data-part='generate'] {
+  background: var(--speed-bar);
+}
+.kettu-speed__parts {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 6px;
+  font-size: var(--text-small);
+  line-height: 16px;
   color: var(--composer-muted);
 }
-.kettu-speed__rows dd {
+.kettu-speed__parts > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.kettu-speed__parts b {
+  font-weight: var(--weight-medium);
+  color: var(--composer-ink);
+}
+.kettu-speed__swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.kettu-speed__foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
+  font-size: var(--text-small);
+  line-height: 16px;
+}
+.kettu-speed__foot dt {
+  color: var(--composer-muted);
+}
+.kettu-speed__foot dd {
   margin: 0;
-  text-align: right;
   color: var(--composer-ink);
 }
 /* Anchor the top-opening context popover's bottom edge to the tray so animated collapsible height

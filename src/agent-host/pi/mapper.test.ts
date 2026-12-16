@@ -137,7 +137,7 @@ describe('a reply', () => {
     ])
     expect(thread.session.usage).toMatchObject({ used: 3216, size: 1_000_000 })
     expect(thread.session.lastRequest).toEqual({
-      at: 1_040,
+      at: 1_010,
       input: 2956,
       cacheRead: 256,
       cacheWrite: 0,
@@ -612,7 +612,7 @@ describe('the usage', () => {
   it('records lastRequest cache hit metrics for live Pi replies and skips aborted or errored ones', () => {
     const thinkingRun = run(thinking)
     expect(thinkingRun.thread.session.lastRequest).toEqual({
-      at: 1_040,
+      at: 1_010,
       input: 241,
       cacheRead: 6016,
       cacheWrite: 0,

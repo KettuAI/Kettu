@@ -326,14 +326,17 @@ describe('the thread database', () => {
 
   it('persists output speed and completed lastRequest across reopen and migrates older DB rows', () => {
     const speed: OutputSpeed = {
+      basis: 'overall',
       last: { tokens: 240, ms: 2_000, approx: false, firstTokenMs: 350 },
       recent: [
-        { rate: 95.5, approx: true },
-        { rate: 120, approx: false },
+        { rate: 95.5, approx: false, tokens: 191 },
+        { rate: 120, approx: false, tokens: 240 },
       ],
       turn: { since: 10_000, tokens: 240, ms: 2_000, requests: 1, approx: 0 },
-      session: { tokens: 431, ms: 4_000, requests: 2, approx: 1 },
+      session: { tokens: 431, ms: 4_000, requests: 2, approx: 0 },
     }
+    // Speed kept before readings were timed from sending: its averages mean something else.
+    const earlierSpeed: OutputSpeed = { ...speed, basis: undefined }
     const completed: LastRequest = {
       at: 10_200,
       input: 1_200,
@@ -389,6 +392,11 @@ describe('the thread database', () => {
       } as unknown as StoredSession,
       entries: [],
     })
+    db.write('earlier', {
+      head,
+      session: { ...EMPTY_SESSION, title: 'Earlier', speed: earlierSpeed },
+      entries: [],
+    })
     db.close()
 
     const again = open(file)
@@ -396,6 +404,7 @@ describe('the thread database', () => {
     expect(restored.speed).toEqual(speed)
     expect(restored.lastRequest).toEqual(completed)
     expect(again.page('damaged', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Damaged' })
+    expect(again.page('earlier', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Earlier' })
     expect(logs.filter((entry) => entry.level !== 'info')).toEqual([])
     again.close()
 
