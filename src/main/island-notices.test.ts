@@ -363,6 +363,7 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
 class FakeHelper implements HelperProcess {
   readonly sent: MainToIsland[] = []
   private out: ((chunk: Uint8Array) => void) | null = null
+  private err: ((text: string) => void) | null = null
   private exit: ((code: number | null, signal: string | null) => void) | null = null
 
   write(line: string): void {
@@ -378,7 +379,12 @@ class FakeHelper implements HelperProcess {
   onStdout(listener: (chunk: Uint8Array) => void): void {
     this.out = listener
   }
-  onStderr(): void {}
+  onStderr(listener: (text: string) => void): void {
+    this.err = listener
+  }
+  emitStderr(text: string): void {
+    this.err?.(text)
+  }
   onExit(listener: (code: number | null, signal: string | null) => void): void {
     this.exit = listener
   }
@@ -534,6 +540,72 @@ describe('Dynamic Island quota alerts in remaining mode', () => {
       title: '5-hour limit 94% used',
       percent: 94,
     })
+
+    await bridge.stopAndWait()
+  })
+
+  it('demotes routine helper stderr status lines to debug while keeping lifecycle, warnings, and errors visible (#6507)', async () => {
+    const helper = new FakeHelper()
+    const logs = {
+      debug: [] as string[],
+      info: [] as string[],
+      warn: [] as string[],
+      error: [] as string[],
+    }
+
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      version: '0.1.78',
+      locale: () => 'en',
+      strings: () => ({}),
+      spawn: async () => helper,
+      connectLocal: () => ({
+        request: async () => [] as never,
+        close: () => {},
+      }),
+      callRemote: async () => [],
+      openRemotes: () => [],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: {
+        debug: (message) => logs.debug.push(message),
+        info: (message) => logs.info.push(message),
+        warn: (message) => logs.warn.push(message),
+        error: (message) => logs.error.push(message),
+      },
+      now: () => NOW,
+    })
+
+    bridge.firstWindowShown()
+    await Promise.resolve()
+    await Promise.resolve()
+    helper.sayReady()
+
+    helper.emitStderr(
+      [
+        'view 157: 20 rows, 0 requests, running 9, waiting 0, failed 0',
+        'view 158: 20 rows, 0 requests, running 9, waiting 0, failed 0',
+        'change 159: 1 row updated',
+        'Ready for Kettu 0.1.78',
+        'Warning: could not read notch bounds',
+        'Fatal error: unexpected nil in IslandWindow',
+      ].join('\n'),
+    )
+
+    expect(logs.debug).toEqual([
+      'helper: view 157: 20 rows, 0 requests, running 9, waiting 0, failed 0',
+      'helper: view 158: 20 rows, 0 requests, running 9, waiting 0, failed 0',
+      'helper: change 159: 1 row updated',
+    ])
+    expect(logs.info).toContain('helper: Ready for Kettu 0.1.78')
+    expect(logs.info.some((line) => line.includes('helper: view '))).toBe(false)
+    expect(logs.warn).toContain('helper: Warning: could not read notch bounds')
+    expect(logs.error).toContain('helper: Fatal error: unexpected nil in IslandWindow')
 
     await bridge.stopAndWait()
   })

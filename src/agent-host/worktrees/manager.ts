@@ -248,6 +248,14 @@ export class WorktreeManager {
     this.running.get(pathKey(path, this.deps.platform))?.abort.abort()
   }
 
+  /** Stops any running preparation for `path` and waits for it to settle cleanly. */
+  async stopAndWait(path: string): Promise<void> {
+    const running = this.running.get(pathKey(path, this.deps.platform))
+    if (!running) return
+    running.abort.abort()
+    await running.done.catch(() => undefined)
+  }
+
   isPreparing(path: string): boolean {
     return this.running.has(pathKey(path, this.deps.platform))
   }
@@ -279,7 +287,7 @@ export class WorktreeManager {
     record: WorktreeRecord,
     options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
   ): Promise<RemoveWorktreeResult> {
-    this.stop(record.path)
+    await this.stopAndWait(record.path)
     return this.deps.git.remove(projectPath, record, options)
   }
 
@@ -404,8 +412,10 @@ export class WorktreeManager {
     try {
       env = withLongPaths(await this.deps.env(), this.deps.platform)
     } catch (error) {
+      if (signal.aborted) return stopped()
       return fail({ stage: 'setup', exitCode: null, message: messageOf(error) })
     }
+    if (signal.aborted) return stopped()
     const repoPaths =
       record.repositories && record.repositories.length > 0
         ? record.repositories.map((entry) => entry.path)

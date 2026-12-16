@@ -45,6 +45,11 @@ const fake = vi.hoisted(() => {
     } | null,
     /** Number of periodic/on-demand discovery list refreshes executed. */
     listCalls: 0,
+    physicalIosCalls: 0,
+    androidCalls: 0,
+    simulatorsError: null as Error | null,
+    physicalIosError: null as Error | null,
+    androidError: null as Error | null,
     env: {} as Record<string, string>,
     /** The AVD each running emulator was started from. */
     avds: new Map<string, string>(),
@@ -94,11 +99,19 @@ vi.mock('./discovery', () => ({
   }),
   listSimulators: async () => {
     fake.listCalls += 1
+    if (fake.simulatorsError) throw fake.simulatorsError
     return fake.devices.filter((device) => device.kind === 'simulator')
   },
-  listPhysicalIos: async () =>
-    fake.devices.filter((device) => device.platform === 'ios' && device.kind === 'physical'),
-  listAndroid: async () => fake.devices.filter((device) => device.platform === 'android'),
+  listPhysicalIos: async () => {
+    fake.physicalIosCalls += 1
+    if (fake.physicalIosError) throw fake.physicalIosError
+    return fake.devices.filter((device) => device.platform === 'ios' && device.kind === 'physical')
+  },
+  listAndroid: async () => {
+    fake.androidCalls += 1
+    if (fake.androidError) throw fake.androidError
+    return fake.devices.filter((device) => device.platform === 'android')
+  },
   run: async (_file: string, args: string[]) => {
     if (args[2] === 'emu' && args[3] === 'kill') {
       fake.shutdowns.push(args[1]!)
@@ -383,6 +396,11 @@ beforeEach(async () => {
   fake.physicalProbeResult = { ok: true }
   fake.physicalActionError = null
   fake.listCalls = 0
+  fake.physicalIosCalls = 0
+  fake.androidCalls = 0
+  fake.simulatorsError = null
+  fake.physicalIosError = null
+  fake.androidError = null
   fake.env = {}
 })
 
@@ -1538,5 +1556,110 @@ describe('device list polling with remote capabilities', () => {
 
     local.close()
     remote.close()
+  })
+})
+
+describe('DeviceManager per-provider failure backoff and log deduplication (#6523)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('applies exponential backoff and log deduplication to failing providers without starving healthy ones', async () => {
+    vi.useFakeTimers()
+    const logs: string[] = []
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => ({}),
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: (message) => logs.push(message),
+    })
+    managers.push(devices)
+
+    fake.simulatorsError = new Error('CoreSimulatorService unavailable')
+    devices.setPolling(true)
+
+    // Tick 1 at t=5s: simulators fails (failure #1 -> 10s backoff, nextAttemptAt = 15s), logs once.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(1)
+    expect(fake.androidCalls).toBe(1)
+    expect(fake.physicalIosCalls).toBe(1)
+    expect(logs).toEqual(['Cannot list simulators: Error: CoreSimulatorService unavailable'])
+
+    // Tick 2 at t=10s: simulators is skipped due to backoff, while android & physicalIos keep polling.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(1)
+    expect(fake.androidCalls).toBe(2)
+    expect(fake.physicalIosCalls).toBe(2)
+    expect(logs).toHaveLength(1)
+
+    // Tick 3 at t=15s: simulators retries (failure #2 -> 20s backoff, nextAttemptAt = 35s), identical error deduplicated.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(2)
+    expect(fake.androidCalls).toBe(3)
+    expect(logs).toHaveLength(1)
+
+    // Ticks at t=20s, 25s, 30s: simulators remains backed off.
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fake.listCalls).toBe(2)
+    expect(fake.androidCalls).toBe(6)
+
+    // Tick at t=35s: simulators retries with a DIFFERENT error -> logged once, failure #3 -> 40s backoff (nextAttemptAt = 75s).
+    fake.simulatorsError = new Error('Xcode license agreement required')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(3)
+    expect(logs).toEqual([
+      'Cannot list simulators: Error: CoreSimulatorService unavailable',
+      'Cannot list simulators: Error: Xcode license agreement required',
+    ])
+
+    // Recovery at t=75s: simulators succeeds -> logs recovery and resets backoff to normal 5s polling.
+    fake.simulatorsError = null
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(fake.listCalls).toBe(4)
+    expect(logs.at(-1)).toBe('Listed simulators again after 3 failures')
+
+    // Next 5s tick polls simulators normally again.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(5)
+
+    // A later failure after recovery logs once again (dedup state was reset).
+    fake.simulatorsError = new Error('Xcode license agreement required')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(6)
+    expect(logs.at(-1)).toBe('Cannot list simulators: Error: Xcode license agreement required')
+  })
+
+  it('bypasses active backoff on explicit list() refresh and resets backoff upon recovery', async () => {
+    vi.useFakeTimers()
+    const logs: string[] = []
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => ({}),
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: (message) => logs.push(message),
+    })
+    managers.push(devices)
+
+    fake.simulatorsError = new Error('CoreSimulatorService unavailable')
+    devices.setPolling(true)
+
+    // First poll fails -> enters 10s backoff.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(1)
+
+    // Service recovers and user triggers explicit list() before backoff expires.
+    fake.simulatorsError = null
+    const listed = await devices.list()
+    expect(fake.listCalls).toBe(2)
+    expect(listed.some((device) => device.kind === 'simulator')).toBe(true)
+    expect(logs.at(-1)).toBe('Listed simulators again after 1 failure')
+
+    // Subsequent 5s poll runs without backoff.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.listCalls).toBe(3)
   })
 })

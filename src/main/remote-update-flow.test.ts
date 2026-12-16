@@ -1853,4 +1853,196 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(updater.getStatus().phase).toBe('accepted')
     expect(updater.getStatus().outcome).toBeNull()
   })
+
+  it('escalates Cmd+Q / before-quit during renderer confirmClose instead of swallowing it (#6473)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow()
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(win as never)
+      quit.setUnsaved(win.webContents as never, [{ projectPath: '/work', path: '/work/notes.md' }])
+
+      // Closing the window with unsaved edits opens the renderer confirmClose dialog.
+      const closeEvent = { preventDefault: vi.fn() }
+      win.emit('close', closeEvent)
+      expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1)
+      await flushMicrotasks()
+
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string } | undefined
+      expect(closePrompt?.reason).toBe('close')
+
+      // Triggering Cmd+Q (before-quit) while confirmClose is open must dismiss the close prompt
+      // and escalate straight to an app-wide quit prompt without closing the window prematurely.
+      const beforeQuitEvent = { preventDefault: vi.fn() }
+      mockState.appEmitter!.emit('before-quit', beforeQuitEvent)
+      expect(beforeQuitEvent.preventDefault).toHaveBeenCalledTimes(1)
+      await flushMicrotasks()
+
+      expect(mockState.sendEvent).toHaveBeenCalledWith(
+        win.webContents,
+        'app:confirm-quit-resolved',
+        closePrompt!.id,
+      )
+      expect(win.close).not.toHaveBeenCalled()
+
+      const quitPrompt = mockState.sendEvent.mock.calls.findLast(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string; unsaved: { path: string }[] } | undefined
+      expect(quitPrompt).toMatchObject({
+        reason: 'quit',
+        unsaved: [{ projectPath: '/work', path: '/work/notes.md' }],
+      })
+
+      quit.respond(quitPrompt!.id, true)
+      await flushMicrotasks()
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('queues tray quit during native confirmClose and runs quit once the native dialog settles (#6473)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow()
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      let resolveNativeClose!: (res: { response: number }) => void
+      mockState.showMessageBox.mockImplementationOnce(
+        () =>
+          new Promise<{ response: number }>((resolve) => {
+            resolveNativeClose = resolve
+          }),
+      )
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(win as never)
+      quit.setUnsaved(win.webContents as never, [{ projectPath: '/work', path: '/work/draft.md' }])
+
+      const closeEvent = { preventDefault: vi.fn() }
+      win.emit('close', closeEvent)
+      await flushMicrotasks()
+
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number } | undefined
+      // Fall back to a native dialog (cannot be dismissed programmatically).
+      quit.unhandled(closePrompt!.id, win.webContents as never)
+      await flushMicrotasks()
+      expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+      // Tray quit arrives while the native close dialog is still open -> queued, not dropped.
+      expect(quit.request('quit')).toBe(true)
+      // Duplicate quit while already queued returns false.
+      expect(quit.request('quit')).toBe(false)
+
+      // User confirms closing the window without saving -> window closes and queued quit completes
+      // without asking a second time about the already-closed window's unsaved edits.
+      resolveNativeClose({ response: 1 })
+      await flushMicrotasks()
+
+      expect(win.close).toHaveBeenCalledTimes(1)
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('still runs queued quit and preserves unsaved edits when native confirmClose is cancelled (#6473)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow()
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      let resolveNativeClose!: (res: { response: number }) => void
+      mockState.showMessageBox.mockImplementationOnce(
+        () =>
+          new Promise<{ response: number }>((resolve) => {
+            resolveNativeClose = resolve
+          }),
+      )
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(win as never)
+      quit.setUnsaved(win.webContents as never, [{ projectPath: '/work', path: '/work/keep.md' }])
+
+      win.emit('close', { preventDefault: vi.fn() })
+      await flushMicrotasks()
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number } | undefined
+      quit.unhandled(closePrompt!.id, win.webContents as never)
+      await flushMicrotasks()
+
+      expect(quit.request('quit')).toBe(true)
+
+      // User cancels the single-window close dialog -> window stays open and queued quit still asks.
+      resolveNativeClose({ response: 0 })
+      await flushMicrotasks()
+
+      expect(win.close).not.toHaveBeenCalled()
+      const quitPrompt = mockState.sendEvent.mock.calls.findLast(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string; unsaved: { path: string }[] } | undefined
+      expect(quitPrompt).toMatchObject({
+        reason: 'quit',
+        unsaved: [{ projectPath: '/work', path: '/work/keep.md' }],
+      })
+
+      quit.respond(quitPrompt!.id, true)
+      await flushMicrotasks()
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
 })
