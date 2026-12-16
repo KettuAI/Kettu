@@ -1747,6 +1747,8 @@ interface Live {
     entryId: string
     answer: { outcome: ControlOutcome; device: FromDevice | null } | null
   } | null
+  /** Who answered the latest control asks, by entry id: a device, or null for a window. */
+  asksAnswered: Map<string, FromDevice | null>
   /** When each request that waits began to, by the id `waitingIds` gives it. */
   waitingSince: Map<string, number>
   /** The tool calls its thread runs now, for the summary's activity. */
@@ -6988,15 +6990,30 @@ export class SessionManager {
     }
   }
 
-  /** Reads a GenUI card and its session's project path for Artifact promotion. */
+  /** Reads a GenUI card and its session's project path for Artifact promotion, persisting optional latest state first. */
   async genuiForPromote(
     sessionId: string,
     entryId: string,
+    state?: GenUiState,
   ): Promise<{ projectPath: string; entry: GenUiEntry }> {
     const record = this.recordOf(sessionId)
     const live = await this.revive(sessionId)
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'genui') throw notFound(t('session.waiting.genui.gone'))
+    if (state !== undefined && (entry.status === 'active' || entry.status === 'waiting')) {
+      const fallbackMarkdown = buildGenUiFallbackMarkdown(
+        entry.title,
+        entry.spec,
+        state,
+        entry.submission,
+      )
+      this.emit(live, [{ op: 'entry.update', id: entryId, changes: { state, fallbackMarkdown } }])
+      this.persist(live)
+      const updated = live.thread.byId[entryId]
+      if (updated?.kind === 'genui') {
+        return { projectPath: record.projectPath, entry: updated }
+      }
+    }
     return { projectPath: record.projectPath, entry }
   }
 
@@ -11753,6 +11770,12 @@ export class SessionManager {
     if (!live || !ask) return
     live.ask = null
     const device = outcome !== 'ended' && ask.answer?.outcome === outcome ? ask.answer.device : null
+    if (outcome !== 'ended') {
+      live.asksAnswered.set(ask.entryId, device)
+      if (live.asksAnswered.size > ANSWERS_KEPT) {
+        live.asksAnswered.delete(live.asksAnswered.keys().next().value!)
+      }
+    }
     if (live.thread.byId[ask.entryId]?.kind === 'control_ask') {
       this.emit(live, [
         {
@@ -11768,8 +11791,8 @@ export class SessionManager {
   }
 
   /**
-   * A window's or a device's Done or Skip on a step's card. The first one counts and goes to the
-   * page, whose waiting call then settles the card; a later one hears where the first was given.
+   * A window's or a device's Done or Skip on a step's card. The first one counts, settles the card
+   * at once, and goes to the page; a later one hears where the first was given.
    */
   answerControlAsk(
     sessionId: string,
@@ -11778,15 +11801,18 @@ export class SessionManager {
     device?: FromDevice,
   ): void {
     this.recordOf(sessionId)
-    const ask = this.live.get(sessionId)?.ask
-    if (!ask || ask.entryId !== entryId) throw notFound(t('session.waiting.step.gone'))
-    if (ask.answer) {
+    const live = this.live.get(sessionId)
+    const ask = live?.ask
+    const first = ask && ask.entryId === entryId ? ask.answer : null
+    if (live && (first || live.asksAnswered.has(entryId))) {
       throw new HostError('not_found', t('session.waiting.step.answered'), {
         reason: ALREADY_ANSWERED,
-        device: ask.answer.device,
+        device: first ? first.device : (live.asksAnswered.get(entryId) ?? null),
       })
     }
+    if (!ask || ask.entryId !== entryId) throw notFound(t('session.waiting.step.gone'))
     ask.answer = { outcome, device: device ?? null }
+    this.controlAskSettled(sessionId, outcome)
   }
 
   /** The user handed a surface back after taking it over: the thread says for how long. */
@@ -14309,6 +14335,7 @@ export class SessionManager {
       setups: new Map(),
       fileAccessRequests: new Map(),
       ask: null,
+      asksAnswered: new Map(),
       waitingSince: new Map(),
       activity: new ToolActivity(),
       sender: null,

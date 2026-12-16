@@ -97,7 +97,12 @@ import {
   type BrowserOriginAnswer,
   type SessionBrowserTab,
 } from '@shared/browser'
-import { isControlOutcome, isControlStep, SURFACE_ACCESS_WAIT_MS } from '@shared/control'
+import {
+  isControlOutcome,
+  isControlStep,
+  SURFACE_ACCESS_WAIT_MS,
+  type ControlOutcome,
+} from '@shared/control'
 import type { HostSyncApplyRequest } from '@shared/config-sync-bridge'
 import type {
   AgentProcess,
@@ -205,7 +210,7 @@ import {
   type SampleAgent,
   type SampleQuestion,
 } from './artifacts/runtime/sample-capability'
-import { buildGenUiStandaloneArtifactHtml } from '@shared/genui'
+import { buildGenUiStandaloneArtifactHtml, type GenUiState } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
@@ -930,6 +935,10 @@ export class AgentHost {
   private readonly browserTabs = new SessionBrowserTabs()
   /** The site each session's page last showed, from its calls' answers, which an asked step names. */
   private readonly browserSites = new Map<string, string>()
+  /** In-flight `browser_ask_user` calls per page session, to detect idle-gap answers. */
+  private readonly browserAsksInFlight = new Map<string, number>()
+  /** Pages whose ask was answered while no `browser_ask_user` waited, awaiting next ask or move-on. */
+  private readonly browserAskAnsweredPending = new Set<string>()
   /** The values of the Marketplace servers' inputs from main, held only in memory. */
   private marketKeys: MarketKeys = new Map()
   /**
@@ -1238,6 +1247,7 @@ export class AgentHost {
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
       if (!this.pluginScripts.syncing) {
+        this.memory.invalidateOverviewCache()
         this.hub.broadcast({ type: 'plugins.changed' })
       }
     },
@@ -3321,6 +3331,8 @@ export class AgentHost {
           this.computerRouter.forget(sessionId)
           this.fileAccessTools.sessionLeft(sessionId)
           this.browserSites.delete(sessionId)
+          this.browserAsksInFlight.delete(sessionId)
+          this.browserAskAnsweredPending.delete(sessionId)
         },
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)
@@ -6848,6 +6860,7 @@ export class AgentHost {
         this.pluginSecrets = held
         const external = changedIds.filter((id) => !this.pendingPluginSecrets.has(id))
         if (firstLoad) {
+          this.memory.invalidateOverviewCache()
           this.hub.broadcast({ type: 'plugins.changed' })
         } else if (external.length > 0) {
           for (const id of external) void this.plugins.secretChanged(id)
@@ -8316,8 +8329,9 @@ export class AgentHost {
   private async promoteGenUi(
     sessionId: string,
     entryId: string,
+    state?: GenUiState,
   ): Promise<{ artifactId: string; version: number }> {
-    const { projectPath, entry } = await this.sessions.genuiForPromote(sessionId, entryId)
+    const { projectPath, entry } = await this.sessions.genuiForPromote(sessionId, entryId, state)
     if (entry.artifactId) {
       try {
         const existing = await this.artifacts.get(entry.artifactId)
@@ -8367,7 +8381,10 @@ export class AgentHost {
     const left = this.browserTurns.used(caller, page, target)
     if (left) this.tellTurnEnded(page, left)
     const asking = request.tool === 'browser_ask_user'
-    if (asking) {
+    const consumingAnswered = asking && this.browserAskAnsweredPending.delete(page)
+    const isPageAction =
+      !asking && request.tool !== 'browser_targets' && request.tool !== 'browser_select_target'
+    if (asking && !consumingAnswered) {
       const { step, reason } = request.args
       this.sessions.controlAsked(page, {
         surface: 'browser',
@@ -8375,16 +8392,30 @@ export class AgentHost {
         target: this.browserSites.get(page) ?? null,
         reason: typeof reason === 'string' ? reason : '',
       })
+    } else if (isPageAction) {
+      this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
       this.settings.strictPermissions === true ||
       isExternalStarter(page) ||
       this.sessions.requiresStrictBrowserOrigins(page)
     const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
-    const answer =
-      target.kind === 'device'
-        ? await this.deviceBrowser.call(target.portId, enrichedRequest)
-        : await this.mainBrowserCall(enrichedRequest)
+    if (asking) {
+      this.browserAsksInFlight.set(page, (this.browserAsksInFlight.get(page) ?? 0) + 1)
+    }
+    let answer: BrowserCallAnswer
+    try {
+      answer =
+        target.kind === 'device'
+          ? await this.deviceBrowser.call(target.portId, enrichedRequest)
+          : await this.mainBrowserCall(enrichedRequest)
+    } finally {
+      if (asking) {
+        const leftAsks = (this.browserAsksInFlight.get(page) ?? 1) - 1
+        if (leftAsks <= 0) this.browserAsksInFlight.delete(page)
+        else this.browserAsksInFlight.set(page, leftAsks)
+      }
+    }
     if ('result' in answer) {
       const site = siteOf(answer.result.value.url)
       if (site) this.browserSites.set(page, site)
@@ -8396,7 +8427,19 @@ export class AgentHost {
       } else if (answer.error.code !== 'user_has_control') {
         // Only a wait that goes on keeps the card; anything else ended the step.
         this.sessions.controlAskSettled(page, 'ended')
+      } else if (consumingAnswered) {
+        // Fallback if the surface had no cached answer and entered `asks` anyway.
+        const { step, reason } = request.args
+        this.sessions.controlAsked(page, {
+          surface: 'browser',
+          step: isControlStep(step) ? step : 'other',
+          target: this.browserSites.get(page) ?? null,
+          reason: typeof reason === 'string' ? reason : '',
+        })
       }
+    } else if (isPageAction && 'result' in answer) {
+      // Any other browser call that succeeded means the surface left `asks`, so clear stale cards.
+      this.sessions.controlAskSettled(page, 'ended')
     }
     return answer
   }
@@ -8431,6 +8474,7 @@ export class AgentHost {
   }
 
   private tellTurnEnded(page: string, target: Exclude<BrowserTarget, { kind: 'gone' }>): void {
+    this.browserAskAnsweredPending.delete(page)
     if (target.kind === 'main')
       this.options.send({ type: 'host:browser-turn-ended', sessionId: page })
     else this.hub.send([target.portId], { type: 'browser.turnEnded', sessionId: page })
@@ -8439,6 +8483,12 @@ export class AgentHost {
   /** `host:browser-handed-back`: the user handed main's page back; the thread says for how long. */
   browserHandedBack(sessionId: string, durationMs: number): void {
     this.sessions.controlHandedBack(sessionId, 'browser', durationMs)
+  }
+
+  /** `host:browser-ask-answered` / `browser.askSettled`: the user answered via the surface with no waiter. */
+  browserAskAnswered(sessionId: string, outcome: ControlOutcome): void {
+    this.browserAskAnsweredPending.add(sessionId)
+    this.sessions.controlAskSettled(sessionId, outcome)
   }
 
   /** `host:browser-tabs`: main reported the open browser tabs for one session. */
@@ -9398,7 +9448,8 @@ export class AgentHost {
         this.sessions.submitGenUi(params, portId, fromDevice(device)),
       'genui.dismiss': ({ sessionId, entryId }, { device }) =>
         this.sessions.dismissGenUi(sessionId, entryId, fromDevice(device)),
-      'genui.promote': ({ sessionId, entryId }) => this.promoteGenUi(sessionId, entryId),
+      'genui.promote': ({ sessionId, entryId, state }) =>
+        this.promoteGenUi(sessionId, entryId, state),
       'decisions.answer': (params, { portId, device }) =>
         this.sessions.answerDecision(params, portId, fromDevice(device)),
       'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
@@ -10959,6 +11010,14 @@ export class AgentHost {
         }
         sessions.controlHandedBack(sessionId, 'browser', durationMs)
       },
+      'browser.askSettled': ({ sessionId, outcome }, ctx) => {
+        browserApp(ctx)
+        const target = this.browserTurns.targetOf(sessionId)
+        if (target?.kind !== 'device' || target.portId !== ctx.portId) {
+          throw new HostError('forbidden', 'This port does not drive the session’s browser')
+        }
+        this.browserAskAnswered(sessionId, outcome)
+      },
       'browser.tabs': ({ sessionId }) => {
         const page = sessions.browserSession(sessionId)
         return {
@@ -10972,6 +11031,9 @@ export class AgentHost {
       // 允许在普通会话与 Bot 工作会话中回应控制步骤交接，避免 bot_work 触发浏览器人工登录时被误拦。
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {
         sessions.answerControlAsk(sessionId, entryId, outcome, fromDevice(device))
+        if ((this.browserAsksInFlight.get(sessionId) ?? 0) === 0) {
+          this.browserAskAnsweredPending.add(sessionId)
+        }
         const target = this.browserTurns.targetOf(sessionId)
         if (!target || target.kind === 'main') {
           this.options.send({ type: 'host:browser-ask-answer', sessionId, outcome })

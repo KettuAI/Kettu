@@ -290,4 +290,131 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     expect(session.syncRemote({ text: 'from-agent' }, 'active')).toEqual({ text: 'from-agent' })
     session.dispose()
   })
+
+  it('commits latest draft state inside the debounce window without stale saves or echo clobbering (#6409)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    const saved: GenUiState[] = []
+    const promoted: GenUiState[] = []
+    const promoteGate = deferred<{ artifactId: string; version: number }>()
+
+    const session = coordinator.open({
+      key: 's1:promote-debounce',
+      initialState: { count: 1 },
+      status: 'active',
+      save: async (state) => {
+        saved.push(state)
+      },
+    })
+    session.attach()
+
+    // Edit inside the 400 ms debounce window and immediately promote.
+    session.replaceState({ count: 2 })
+    await vi.advanceTimersByTimeAsync(150)
+    expect(saved).toEqual([])
+
+    const resultPromise = session.commitState(async (state) => {
+      promoted.push(state)
+      return await promoteGate.promise
+    })
+    expect(coordinator.hasPendingOrInFlight('s1:promote-debounce')).toBe(true)
+    await Promise.resolve()
+    expect(promoted).toEqual([{ count: 2 }])
+
+    // The pending 400 ms debounced save must be suppressed while promote carries { count: 2 }.
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+    expect(saved).toEqual([])
+
+    // User edits again while promote is still in-flight: promote's remote echo must NOT clobber count: 3.
+    session.replaceState({ count: 3 })
+    promoteGate.resolve({ artifactId: 'art_1', version: 1 })
+    await expect(resultPromise).resolves.toEqual({ artifactId: 'art_1', version: 1 })
+
+    expect(session.syncRemote({ count: 2 }, 'active')).toBeNull()
+    expect(session.currentDraft()).toEqual({ count: 3 })
+
+    // Only the newer post-promote edit fires after its debounce window.
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    expect(saved).toEqual([{ count: 3 }])
+    session.dispose()
+  })
+
+  it('serializes commitState after an in-flight save and restores pending save on transient error (#6409)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    const firstSave = deferred<void>()
+    const events: string[] = []
+
+    const session = coordinator.open({
+      key: 's1:promote-queue',
+      initialState: { count: 1 },
+      status: 'active',
+      save: async (state) => {
+        events.push(`save:${String(state.count)}`)
+        if (state.count === 2) await firstSave.promise
+      },
+    })
+    session.attach()
+
+    // Trigger save #1 ({ count: 2 }) and hold it in flight.
+    session.replaceState({ count: 2 })
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    expect(events).toEqual(['save:2'])
+
+    // Edit to { count: 3 } while save #1 is still in flight, then promote.
+    session.replaceState({ count: 3 })
+    const failingPromote = session.commitState(async (state) => {
+      events.push(`promote:${String(state.count)}`)
+      throw new Error('artifact store unavailable')
+    })
+    const caughtPromote = failingPromote.catch((err) => err)
+
+    // Promote must wait until save #1 finishes so save #1 cannot overtake promote on the host.
+    await Promise.resolve()
+    expect(events).toEqual(['save:2'])
+
+    firstSave.resolve()
+    const err = await caughtPromote
+    expect((err as Error).message).toBe('artifact store unavailable')
+    expect(events).toEqual(['save:2', 'promote:3'])
+
+    // After promote fails, the unsaved edit { count: 3 } is re-scheduled instead of dropped.
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    expect(events).toEqual(['save:2', 'promote:3', 'save:3'])
+    session.dispose()
+  })
+
+  it('awaits already-in-flight saves in flushIfScheduled() even after pendingSave was dequeued (#6409)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    const saveGate = deferred<void>()
+    let completed = false
+
+    const session = coordinator.open({
+      key: 's1:flush-inflight',
+      initialState: { text: '' },
+      status: 'active',
+      save: async () => {
+        await saveGate.promise
+        completed = true
+      },
+    })
+    session.attach()
+
+    session.editField('text', 'draft')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+
+    let flushed = false
+    const flushPromise = session.flushIfScheduled().then(() => {
+      flushed = true
+    })
+    await Promise.resolve()
+    expect(flushed).toBe(false)
+
+    saveGate.resolve()
+    await flushPromise
+    expect(completed).toBe(true)
+    expect(flushed).toBe(true)
+    session.dispose()
+  })
 })

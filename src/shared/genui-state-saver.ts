@@ -42,8 +42,14 @@ export interface GenUiStateSession {
    * echo was absorbed or the draft is already up to date.
    */
   syncRemote(remoteState: Readonly<GenUiState>, status: GenUiStatus): GenUiState | null
-  /** Flushes any pending debounced edit immediately (idempotent). */
+  /** Flushes any pending debounced edit immediately and awaits in-flight saves (idempotent). */
   flushIfScheduled(): Promise<void>
+  /**
+   * Runs an action that carries and persists the latest draft state (such as `genui.promote`),
+   * serialized after any in-flight save, suppressing redundant debounced saves and absorbing its
+   * echo without clobbering newer edits.
+   */
+  commitState<T>(action: (state: GenUiState) => Promise<T> | T): Promise<T>
   /** Cancels pending saves and suppresses trailing flushes while `submit` or `dismiss` runs. */
   beginTerminalAction(): void
   /** Finalizes a `submit` or `dismiss` attempt; locks out trailing saves permanently on success. */
@@ -228,17 +234,15 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     function flushIfScheduled(): Promise<void> {
       clearTimer(record)
       const pending = record.pendingSave
-      if (
-        !pending ||
-        record.inTerminalAction ||
-        record.terminalSettled ||
-        isTerminalStatus(record.status)
-      ) {
+      if (record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
         return Promise.resolve()
+      }
+      if (!pending) {
+        return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve()
       }
       const handler = saveFn
       record.pendingSave = null
-      if (!handler) return Promise.resolve()
+      if (!handler) return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve()
 
       const sendState = cloneGenUiState(pending.state)
       const sendGen = pending.generation
@@ -280,6 +284,83 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       })
 
       record.queue = run.catch(() => {})
+      return run
+    }
+
+    function commitState<T>(action: (state: GenUiState) => Promise<T> | T): Promise<T> {
+      clearTimer(record)
+      const hadPendingBefore = record.pendingSave !== null
+      record.pendingSave = null
+      record.epoch++
+
+      const taskId = ++nextTaskId
+      const initialSnapshot = cloneGenUiState(record.draftState)
+      const inFlightEntry: InFlightSave = {
+        id: taskId,
+        generation: record.localGeneration,
+        state: initialSnapshot,
+        json: stableStateJson(initialSnapshot),
+      }
+      // Record synchronously so immediate remounts or remote updates see this serialized commit.
+      record.inFlightSaves.push(inFlightEntry)
+
+      const run = record.queue.then(async () => {
+        clearTimer(record)
+        const hadPendingDuring = record.pendingSave !== null
+        record.pendingSave = null
+        const commitGeneration = record.localGeneration
+        const snapshot = cloneGenUiState(record.draftState)
+        const snapshotJson = stableStateJson(snapshot)
+        inFlightEntry.generation = commitGeneration
+        inFlightEntry.state = snapshot
+        inFlightEntry.json = snapshotJson
+
+        const needsSync =
+          !record.inTerminalAction &&
+          !record.terminalSettled &&
+          !isTerminalStatus(record.status) &&
+          (hadPendingBefore || hadPendingDuring || snapshotJson !== record.lastRemoteJson)
+
+        if (needsSync) {
+          record.unackedSaves.push({
+            generation: commitGeneration,
+            state: snapshot,
+            json: snapshotJson,
+          })
+          if (record.unackedSaves.length > MAX_UNACKED_SAVES) {
+            record.unackedSaves.splice(0, record.unackedSaves.length - MAX_UNACKED_SAVES)
+          }
+        }
+        try {
+          return await action(cloneGenUiState(snapshot))
+        } catch (error) {
+          if (needsSync) {
+            removeUnackedByGeneration(record, commitGeneration)
+            if (
+              record.localGeneration === commitGeneration &&
+              record.pendingSave === null &&
+              !record.inTerminalAction &&
+              !record.terminalSettled &&
+              !isTerminalStatus(record.status) &&
+              saveFn
+            ) {
+              record.pendingSave = {
+                state: cloneGenUiState(snapshot),
+                generation: commitGeneration,
+              }
+              armTimer()
+            }
+          }
+          throw error
+        } finally {
+          removeInFlight(record, taskId)
+        }
+      })
+
+      record.queue = run.then(
+        () => undefined,
+        () => undefined,
+      )
       return run
     }
 
@@ -477,6 +558,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       replaceState,
       syncRemote,
       flushIfScheduled,
+      commitState,
       beginTerminalAction,
       endTerminalAction,
       attach,

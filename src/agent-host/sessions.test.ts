@@ -38960,3 +38960,165 @@ describe('server-side unranked mode ceiling and Pi enforcedPermissionMode (#6374
     }
   })
 })
+
+describe('control_ask immediate settlement and duplicate-click guard (#6421)', () => {
+  it('settles live.ask immediately on answerControlAsk, preserves outcome across later settlement, and reports ALREADY_ANSWERED with device on repeat clicks', async () => {
+    const repo = path.join(dir, 'repo-control-ask')
+    await mkdir(repo, { recursive: true })
+    const { sessions } = manager({}, { agents: lists(['acp-control-ask-1']) })
+    await sessions.load()
+    const created = await sessions.importSession({
+      agentId: 'claude-code',
+      acpSessionId: 'acp-control-ask-1',
+      projectPath: repo,
+    })
+    await sessions.open(created.id)
+
+    sessions.controlAsked(created.id, {
+      surface: 'browser',
+      step: 'sign_in',
+      target: 'example.com',
+      reason: 'Sign in to continue',
+    })
+    const pendingSnap = await sessions.open(created.id)
+    const askEntry = pendingSnap.entries.find((e) => e.kind === 'control_ask')
+    expect(askEntry?.kind).toBe('control_ask')
+    if (askEntry?.kind !== 'control_ask') throw new Error('expected control_ask entry')
+    expect(askEntry.outcome).toBeNull()
+    expect(sessions.summary(created.id).permissionCount).toBe(1)
+
+    // Answering via control.answerAsk must settle live.ask immediately even with no in-flight waiter.
+    const phone = { id: 'dev-phone', name: 'Phone' }
+    sessions.answerControlAsk(created.id, askEntry.id, 'done', phone)
+    expect(sessions.summary(created.id).permissionCount).toBe(0)
+    const settledSnap = await sessions.open(created.id)
+    const settledEntry = settledSnap.entries.find((e) => e.id === askEntry.id)
+    expect(settledEntry?.kind).toBe('control_ask')
+    if (settledEntry?.kind === 'control_ask') {
+      expect(settledEntry.outcome).toBe('done')
+      expect(settledEntry.device).toEqual(phone)
+    }
+
+    // A later turn-end / fallback controlAskSettled('ended') must NOT overwrite the user's 'done' outcome.
+    sessions.controlAskSettled(created.id, 'ended')
+    const afterEndSnap = await sessions.open(created.id)
+    const afterEndEntry = afterEndSnap.entries.find((e) => e.id === askEntry.id)
+    expect(afterEndEntry?.kind === 'control_ask' ? afterEndEntry.outcome : null).toBe('done')
+
+    // A repeat click from another window receives ALREADY_ANSWERED naming the answering device.
+    try {
+      sessions.answerControlAsk(created.id, askEntry.id, 'skipped')
+      expect.unreachable('expected ALREADY_ANSWERED')
+    } catch (error) {
+      expect(error).toBeInstanceOf(HostError)
+      expect((error as HostError).code).toBe('not_found')
+      expect((error as HostError).data).toEqual({
+        reason: 'already_answered',
+        device: phone,
+      })
+    }
+  })
+
+  it('settles live.ask when answered via surface pill (controlAskSettled) and reports ALREADY_ANSWERED to stale clicks', async () => {
+    const repo = path.join(dir, 'repo-control-pill')
+    await mkdir(repo, { recursive: true })
+    const { sessions } = manager({}, { agents: lists(['acp-control-ask-2']) })
+    await sessions.load()
+    const created = await sessions.importSession({
+      agentId: 'claude-code',
+      acpSessionId: 'acp-control-ask-2',
+      projectPath: repo,
+    })
+    await sessions.open(created.id)
+
+    sessions.controlAsked(created.id, {
+      surface: 'browser',
+      step: 'code',
+      target: 'example.com',
+      reason: 'Enter verification code',
+    })
+    const pendingSnap = await sessions.open(created.id)
+    const askEntry = pendingSnap.entries.find((e) => e.kind === 'control_ask')
+    if (askEntry?.kind !== 'control_ask') throw new Error('expected control_ask entry')
+
+    sessions.controlAskSettled(created.id, 'skipped')
+    expect(sessions.summary(created.id).permissionCount).toBe(0)
+    const settledSnap = await sessions.open(created.id)
+    const settledEntry = settledSnap.entries.find((e) => e.id === askEntry.id)
+    expect(settledEntry?.kind === 'control_ask' ? settledEntry.outcome : null).toBe('skipped')
+
+    try {
+      sessions.answerControlAsk(created.id, askEntry.id, 'done')
+      expect.unreachable('expected ALREADY_ANSWERED')
+    } catch (error) {
+      expect(error).toBeInstanceOf(HostError)
+      expect((error as HostError).data).toEqual({
+        reason: 'already_answered',
+        device: null,
+      })
+    }
+  })
+})
+
+describe('genuiForPromote optional state persistence (#6409)', () => {
+  it('persists optional latest draft state before returning the GenUI entry for promotion and preserves backward compatibility when omitted', async () => {
+    const repo = path.join(dir, 'repo-genui-promote')
+    await mkdir(repo, { recursive: true })
+    const { sessions } = manager({}, { agents: lists(['acp-genui-promote-1']) })
+    await sessions.load()
+    const created = await sessions.importSession({
+      agentId: 'claude-code',
+      acpSessionId: 'acp-genui-promote-1',
+      projectPath: repo,
+    })
+    await sessions.open(created.id)
+
+    const added = sessions.genuiCreated(
+      created.id,
+      {
+        mode: 'html',
+        title: 'Counter',
+        interaction: 'passive',
+        html: '<div>counter</div>',
+        state: { count: 1, note: 'initial' },
+        fallbackMarkdown: 'Counter: 1',
+      },
+      60_000,
+    )
+    expect(added).not.toBeNull()
+    const entryId = added!.entryId
+
+    // Omitting state preserves backward compatibility and returns existing entry state.
+    const unchanged = await sessions.genuiForPromote(created.id, entryId)
+    expect(unchanged.entry.state).toEqual({ count: 1, note: 'initial' })
+
+    // Passing latest draft state updates entry.state and fallbackMarkdown atomically before snapshot.
+    const promoted = await sessions.genuiForPromote(created.id, entryId, {
+      count: 42,
+      note: 'edited inside debounce window',
+    })
+    expect(promoted.entry.state).toEqual({
+      count: 42,
+      note: 'edited inside debounce window',
+    })
+    expect(promoted.entry.fallbackMarkdown).toContain('edited inside debounce window')
+
+    const snap = await sessions.open(created.id)
+    const persisted = snap.entries.find((e) => e.id === entryId)
+    expect(persisted?.kind === 'genui' ? persisted.state : null).toEqual({
+      count: 42,
+      note: 'edited inside debounce window',
+    })
+
+    // Terminal (dismissed) cards do not allow overwriting their settled state during promote.
+    await sessions.dismissGenUi(created.id, entryId)
+    const afterDismiss = await sessions.genuiForPromote(created.id, entryId, {
+      count: 999,
+      note: 'ignored',
+    })
+    expect(afterDismiss.entry.state).toEqual({
+      count: 42,
+      note: 'edited inside debounce window',
+    })
+  })
+})
