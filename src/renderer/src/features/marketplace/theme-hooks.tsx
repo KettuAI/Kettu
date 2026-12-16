@@ -1,6 +1,6 @@
 // Shared theme helpers and install/update/use hook for Marketplace theme cards and detail pages.
 
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { MarketThemePart, MarketThemeSummary } from '@shared/market-publish'
 import {
@@ -14,9 +14,17 @@ import { useReason } from '@renderer/features/settings/theme-reason'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
-import { useHostScope } from '@renderer/stores/host-scope'
+import {
+  getInstalledThemesForHost,
+  installMarketplaceThemeOnHost,
+  replaceThemeOnHost,
+  scopeOfHost,
+  subscribeHostThemes,
+  useHostScope,
+} from '@renderer/stores/host-scope'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import { useThemesStore } from '@renderer/stores/themes'
 import { updateFor } from './model'
 
 const SHAPE_TOKEN = /^(?:radius(?:$|[-])|hairline$|border-width|elevation-|blur-)/
@@ -66,13 +74,21 @@ export function themePartsOf(theme: Theme, hasCss?: boolean): MarketThemePart[] 
   return parts
 }
 
-/** Finds an installed theme that came from a Marketplace listing id. */
-export function useInstalledListingTheme(listingId: string | null): InstalledTheme | undefined {
-  return useThemesStore((s) =>
-    listingId
-      ? s.state.installed.find((item) => item.marketplace?.listingId === listingId)
-      : undefined,
+/** Reactive installed themes list for a specific host (`null` = this computer). */
+export function useInstalledThemesForHost(hostId: string | null): readonly InstalledTheme[] {
+  return useSyncExternalStore(
+    (onStoreChange) => subscribeHostThemes(hostId, onStoreChange),
+    () => getInstalledThemesForHost(hostId),
+    () => getInstalledThemesForHost(hostId),
   )
+}
+
+/** Finds an installed theme that came from a Marketplace listing id on the active host scope. */
+export function useInstalledListingTheme(listingId: string | null): InstalledTheme | undefined {
+  const { hostId } = useHostScope()
+  const list = useInstalledThemesForHost(hostId)
+  if (!listingId) return undefined
+  return list.find((item) => item.marketplace?.listingId === listingId)
 }
 
 /** Total failing contrast pairs declared on a Marketplace theme summary. */
@@ -92,24 +108,21 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
   const failed = useThemesStore((s) => s.state.failed)
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[listingId])
   const [busy, setBusy] = useState<'install' | 'update' | 'use' | null>(null)
-  const [conflict, setConflict] = useState<Conflict | null>(null)
+  const [conflict, setConflict] = useState<{ hostId: string | null; data: Conflict } | null>(null)
   const [replaceOpen, setReplaceOpen] = useState(false)
 
-  const inUse = Boolean(installed && chosen === installed.id && !failed)
+  const isLocal = scope.hostId === null
+  const inUse = Boolean(isLocal && installed && chosen === installed.id && !failed)
   const updateVersion =
     installed?.marketplace && !cloudOff ? updateFor(standing, installed.marketplace.version) : null
 
-  const refreshAfter = async () => {
-    receiveThemes(await window.kettu.themes.get())
-    void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-  }
-
   const handleInstallResult = async (
+    targetHostId: string | null,
     result: ThemeMarketplaceInstallResult,
     mode: 'install' | 'update',
   ) => {
     if (result.status === 'conflict') {
-      setConflict(result)
+      setConflict({ hostId: targetHostId, data: result })
       setReplaceOpen(true)
       return
     }
@@ -120,22 +133,32 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
       return
     }
     if (result.status === 'installed') {
-      await refreshAfter()
+      void scopeOfHost(targetHostId).useMarketplaceStore.getState().loadCommunityInstalled(true)
+      const remoteHost = targetHostId !== null ? resolveHostLabel(targetHostId) : null
       toast(
-        t(mode === 'update' ? 'themes.toast.updated' : 'themes.toast.installed', { name }),
+        mode === 'update'
+          ? t('themes.toast.updated', { name })
+          : remoteHost
+            ? t('multiHost.toast.themeInstalledOn', { name, host: remoteHost })
+            : t('themes.toast.installed', { name }),
         undefined,
         { tone: 'success' },
       )
     }
   }
 
-  const install = async (options?: { update?: boolean; use?: boolean }) => {
+  const installOnHost = async (
+    targetHostId: string | null,
+    options?: { update?: boolean; use?: boolean },
+  ) => {
     if (busy) return
     const mode = options?.update ? 'update' : 'install'
     setBusy(mode)
     try {
-      const result = await window.kettu.themes.installMarketplace(listingId, options)
-      await handleInstallResult(result, mode)
+      const effectiveOptions =
+        targetHostId === null ? options : { ...options, use: options?.use ?? false }
+      const result = await installMarketplaceThemeOnHost(targetHostId, listingId, effectiveOptions)
+      await handleInstallResult(targetHostId, result, mode)
     } catch (error) {
       toast(t('themes.installFailed', { name, reason: errorMessage(error) }), undefined, {
         tone: 'warning',
@@ -145,17 +168,29 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     }
   }
 
+  const install = async (options?: { update?: boolean; use?: boolean }) => {
+    await installOnHost(scope.hostId, options)
+  }
+
   const replace = async (token: string) => {
+    const targetHostId = conflict?.hostId ?? scope.hostId
     setBusy('install')
     try {
-      const result = await window.kettu.themes.replace(token)
+      const result = await replaceThemeOnHost(targetHostId, token)
       if (result.status === 'failed') {
         toast(t('themes.installFailed', { name, reason: reason(result.error) }), undefined, {
           tone: 'warning',
         })
       } else if (result.status === 'installed') {
-        await refreshAfter()
-        toast(t('themes.toast.installed', { name }), undefined, { tone: 'success' })
+        void scopeOfHost(targetHostId).useMarketplaceStore.getState().loadCommunityInstalled(true)
+        const remoteHost = targetHostId !== null ? resolveHostLabel(targetHostId) : null
+        toast(
+          remoteHost
+            ? t('multiHost.toast.themeInstalledOn', { name, host: remoteHost })
+            : t('themes.toast.installed', { name }),
+          undefined,
+          { tone: 'success' },
+        )
       }
     } catch (error) {
       toast(t('themes.installFailed', { name, reason: errorMessage(error) }), undefined, {
@@ -167,7 +202,7 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
   }
 
   const useTheme = async () => {
-    if (!installed || busy) return
+    if (!isLocal || !installed || busy) return
     setBusy('use')
     try {
       await useSettingsStore.getState().update({ appearance: { colorTheme: installed.id } })
@@ -185,10 +220,11 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     cloudOff,
     busy,
     install,
+    installOnHost,
     useTheme,
     conflictDialog: (
       <ReplaceDialog
-        conflict={conflict}
+        conflict={conflict?.data ?? null}
         open={replaceOpen}
         onOpenChange={setReplaceOpen}
         onReplace={(token) => void replace(token)}

@@ -5,6 +5,7 @@
 // - QuickAgentsHost: listens for "Change agents" clicks from one-click install toasts.
 
 import { useEffect, useState, type FormEvent } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   ArrowDown01Icon,
   ComputerIcon,
@@ -28,7 +29,14 @@ import {
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
-import { hostScope, LOCAL_SCOPE, useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { menuAgents } from '@renderer/stores/agents'
+import {
+  hostScope,
+  HostScopeContext,
+  LOCAL_SCOPE,
+  useHostScope,
+  type HostScope,
+} from '@renderer/stores/host-scope'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
 import { openNewSession } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
@@ -43,7 +51,7 @@ import {
   type AgentChoice,
 } from './actions'
 import { AgentsDialog, SkillAgentsDialog } from './dialogs'
-import { useChoosableAgents, useConnection } from './hooks'
+import { useConnection } from './hooks'
 import { AgentPicker, InputLabel } from './install'
 import { oauthFlow } from './model'
 import { subscribeQuickAgents, type QuickAgentsTarget } from './quick-agents'
@@ -73,24 +81,28 @@ export function QuickAgentsHost() {
 
   if (target?.kind === 'skill' && skill) {
     return (
-      <SkillAgentsDialog
-        skill={skill}
-        open
-        onOpenChange={(open) => {
-          if (!open) setTarget(null)
-        }}
-      />
+      <HostScopeContext.Provider value={activeScope}>
+        <SkillAgentsDialog
+          skill={skill}
+          open
+          onOpenChange={(open) => {
+            if (!open) setTarget(null)
+          }}
+        />
+      </HostScopeContext.Provider>
     )
   }
   if (target?.kind === 'mcp' && server) {
     return (
-      <AgentsDialog
-        server={server}
-        open
-        onOpenChange={(open) => {
-          if (!open) setTarget(null)
-        }}
-      />
+      <HostScopeContext.Provider value={activeScope}>
+        <AgentsDialog
+          server={server}
+          open
+          onOpenChange={(open) => {
+            if (!open) setTarget(null)
+          }}
+        />
+      </HostScopeContext.Provider>
     )
   }
   return null
@@ -135,31 +147,49 @@ export function McpInstallDialog({
   server,
   open,
   onOpenChange,
+  initialHostId,
 }: {
   server: CatalogServer
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialHostId?: string | null
 }) {
   return (
     <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="k-mcp-dialog">
-        {open && <McpInstallBody server={server} onClose={() => onOpenChange(false)} />}
+        {open && (
+          <McpInstallBody
+            server={server}
+            initialHostId={initialHostId}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
       </SettingsDialogContent>
     </Dialog>
   )
 }
 
-function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: () => void }) {
+function McpInstallBody({
+  server,
+  initialHostId,
+  onClose,
+}: {
+  server: CatalogServer
+  initialHostId?: string | null
+  onClose: () => void
+}) {
   const { t } = useTranslation(['marketplace', 'common'])
   const currentScope = useHostScope()
   const fieldLabels = useTextFieldLabels()
   const others = useOtherHosts()
   const hostName = useHostName()
 
-  const [targetHostId, setTargetHostId] = useState<string | null>(currentScope.hostId)
+  const [targetHostId, setTargetHostId] = useState<string | null>(
+    initialHostId !== undefined ? initialHostId : currentScope.hostId,
+  )
   const targetScope: HostScope = targetHostId === null ? LOCAL_SCOPE : hostScope(targetHostId)
 
-  const agentsList = useChoosableAgents()
+  const agentsList = targetScope.useAgentsStore(useShallow((s) => menuAgents(s.order, s.byId)))
   const [mode, setMode] = useState<'all' | 'some'>('all')
   const [pickedAgents, setPickedAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
@@ -412,11 +442,13 @@ function McpInstallBody({ server, onClose }: { server: CatalogServer; onClose: (
           </div>
           {mode === 'some' && (
             <div className="mx-field">
-              <AgentPicker
-                value={pickedAgents}
-                onChange={setPickedAgents}
-                label={t('redesign.install.whoCanUse')}
-              />
+              <HostScopeContext.Provider value={targetScope}>
+                <AgentPicker
+                  value={pickedAgents}
+                  onChange={setPickedAgents}
+                  label={t('redesign.install.whoCanUse')}
+                />
+              </HostScopeContext.Provider>
             </div>
           )}
         </div>

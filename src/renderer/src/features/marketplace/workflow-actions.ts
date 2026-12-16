@@ -14,6 +14,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
@@ -113,6 +114,7 @@ export async function addCommunityWorkflow(
     stay?: boolean
     approve?: boolean
     silentSuccess?: boolean
+    silentError?: boolean
   } = {},
 ): Promise<Extract<BatchUpdateOutcome, 'updated' | 'failed' | 'skipped'>> {
   const busy = busyKey('community', listing.id)
@@ -150,12 +152,17 @@ export async function addCommunityWorkflow(
       currentLocale(),
     )
     if (!how.silentSuccess) {
+      const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
       toast(
         how.update
           ? tm('toast.workflowUpdated', { name: displayName, version })
           : how.approve && entry.approval === 'approved'
-            ? tm('toast.workflowInstalledApproved', { name: displayName })
-            : tm('toast.workflowAdded', { name: displayName }),
+            ? remoteHost
+              ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: remoteHost })
+              : tm('toast.workflowInstalledApproved', { name: displayName })
+            : remoteHost
+              ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: remoteHost })
+              : tm('toast.workflowAdded', { name: displayName }),
         undefined,
         { tone: 'success' },
       )
@@ -164,22 +171,25 @@ export async function addCommunityWorkflow(
       openMarketplace({
         item: itemKey({ kind: 'workflow', id: entry.id }),
         tab: how.tab ?? 'workflow',
+        ...(scope.hostId !== null ? { hostId: scope.hostId } : {}),
       })
     }
     return 'updated'
   } catch (error) {
-    const retryHow = how.silentSuccess ? { ...how, silentSuccess: false } : how
-    toast(
-      tm(how.update ? 'toast.updateFailed' : 'toast.installFailed', {
-        name: communityName(listing, currentLocale()),
-        error: errorMessage(error),
-      }),
-      {
-        label: i18n.t('common:actions.retry'),
-        onClick: () => void addCommunityWorkflow(scope, listing, retryHow),
-      },
-      { tone: 'warning' },
-    )
+    if (!how.silentError) {
+      const retryHow = how.silentSuccess ? { ...how, silentSuccess: false } : how
+      toast(
+        tm(how.update ? 'toast.updateFailed' : 'toast.installFailed', {
+          name: communityName(listing, currentLocale()),
+          error: errorMessage(error),
+        }),
+        {
+          label: i18n.t('common:actions.retry'),
+          onClick: () => void addCommunityWorkflow(scope, listing, retryHow),
+        },
+        { tone: 'warning' },
+      )
+    }
     return 'failed'
   } finally {
     setBusy(market, busy, false)
