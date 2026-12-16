@@ -604,6 +604,8 @@ describe('createValidators', () => {
       'plugins.applyUpdate',
       'plugins.declineUpdate',
       'plugins.rollBack',
+      'plugins.logs',
+      'plugins.clearLogs',
     ] as const) {
       expect(posix[method]({ pluginId })).toEqual({ pluginId })
       rejects(() => posix[method]({ pluginId: '../p0123456789ab' }))

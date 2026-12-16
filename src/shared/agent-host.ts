@@ -235,6 +235,7 @@ import type {
 } from './plugin-views'
 import type {
   InstalledKettuPlugin,
+  PluginLogEntry,
   PluginPlan,
   PluginResource,
   PluginSource,
@@ -2789,6 +2790,13 @@ export interface HostContract {
   }
   // Validated artifact templates provided by enabled plugins.
   'plugins.templates': { params: void; result: { templates: PluginTemplateSummary[] } }
+  // Recent redacted runtime and lifecycle log entries buffered in memory for one plugin.
+  'plugins.logs': {
+    params: { pluginId: string }
+    result: { logs: PluginLogEntry[]; limit: number }
+  }
+  // Clears the in-memory runtime log buffer for one plugin.
+  'plugins.clearLogs': { params: { pluginId: string }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -4750,6 +4758,8 @@ export const HOST_METHODS = [
   'links.preview',
   'plugins.resources',
   'plugins.templates',
+  'plugins.logs',
+  'plugins.clearLogs',
   'commands.list',
   'roles.list',
   'roles.listEditable',

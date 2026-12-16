@@ -53,7 +53,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { ConfirmDialog } from './dialogs'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
-import { useNativePlugin } from './native-plugin-hooks'
+import { useNativePlugin, useNativePluginsStore } from './native-plugin-hooks'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { PluginSide } from './plugin-ui'
 import { KindTag } from './rows'
@@ -581,7 +581,7 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
   const handleCheckUpdates = async (): Promise<void> => {
     setBusy('check')
     try {
-      const list = await window.kettu.nativePlugins.checkUpdates(plugin.id)
+      const list = await useNativePluginsStore.getState().checkUpdates(plugin.id)
       const updated = list.find((item) => item.id === plugin.id)
       if (updated?.updateAvailable && updated.latestVersion) {
         toast(
@@ -802,8 +802,11 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
                 align="end"
                 items={[
                   {
-                    label: t('nativePlugins.checkUpdates'),
-                    icon: Download04Icon,
+                    label:
+                      busy === 'check' || Boolean(plugin.checkingUpdate)
+                        ? t('updates.checking')
+                        : t('nativePlugins.checkUpdates'),
+                    icon: ArrowReloadHorizontalIcon,
                     disabled: busy !== null || Boolean(plugin.checkingUpdate),
                     onSelect: () => void handleCheckUpdates(),
                   },

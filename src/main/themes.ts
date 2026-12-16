@@ -632,10 +632,14 @@ async function checkMarketplaceThemeFiles(
   return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
 }
 
-function mapMarketFailure(failure: MarketFailure): ThemeMarketplaceInstallError {
+function mapMarketFailure(failure: MarketFailure, signedIn = true): ThemeMarketplaceInstallError {
   if (failure.code === 'taken_down') return { code: 'taken-down' }
-  if (failure.code === 'not_found' || failure.status === 404) return { code: 'not-found' }
-  if (failure.code === 'signed_out') return { code: 'signed-out' }
+  if (failure.code === 'signed_out' || failure.code === 'unauthorized' || failure.status === 401) {
+    return { code: 'signed-out' }
+  }
+  if (failure.code === 'not_found' || failure.status === 404) {
+    return signedIn ? { code: 'not-found' } : { code: 'signed-out' }
+  }
   return { code: 'unreachable' }
 }
 
@@ -1177,6 +1181,8 @@ export interface ThemeMarketClient {
     call: Extract<MarketCall, { kind: K }>,
   ): Promise<MarketCallAnswer>
   cloudEnabled(): boolean
+  /** Whether a Kettu account is currently signed in (optional; defaults to true when omitted). */
+  signedIn?(): boolean
 }
 
 export interface ThemeStoreDeps {
@@ -1598,6 +1604,8 @@ export class ThemeStore {
       return { status: 'failed', error: { code: 'cloud-off' } }
     }
 
+    const signedIn = market.signedIn ? market.signedIn() : true
+
     const ask = async <K extends MarketCall['kind']>(
       call: Extract<MarketCall, { kind: K }>,
     ): Promise<
@@ -1605,7 +1613,7 @@ export class ThemeStore {
     > => {
       try {
         const answer = await market.call(call)
-        if ('error' in answer) return { ok: false, error: mapMarketFailure(answer.error) }
+        if ('error' in answer) return { ok: false, error: mapMarketFailure(answer.error, signedIn) }
         return { ok: true, value: answer.result as MarketResults[K] }
       } catch {
         return { ok: false, error: { code: 'unreachable' } }
@@ -1615,12 +1623,10 @@ export class ThemeStore {
     const listingRes = await ask({ kind: 'listing', id: listingId })
     if (!listingRes.ok) return { status: 'failed', error: listingRes.error }
     const listing: MarketListing = listingRes.value
-    if (
-      listing.id !== listingId ||
-      listing.kind !== 'theme' ||
-      (listing.visibility === 'private' && !listing.mine) ||
-      !VERSION.test(listing.version)
-    ) {
+    if (listing.visibility === 'private' && !listing.mine) {
+      return { status: 'failed', error: { code: signedIn ? 'not-found' : 'signed-out' } }
+    }
+    if (listing.id !== listingId || listing.kind !== 'theme' || !VERSION.test(listing.version)) {
       return { status: 'failed', error: { code: 'not-found' } }
     }
 
@@ -1713,14 +1719,16 @@ export class ThemeStore {
       shouldChoose,
       select,
     )
-    void market
-      .call({
-        kind: 'install',
-        id: listing.id,
-        version: listing.version,
-        reason: isUpdate ? 'update' : 'install',
-      })
-      .catch(() => {})
+    if (signedIn) {
+      void market
+        .call({
+          kind: 'install',
+          id: listing.id,
+          version: listing.version,
+          reason: isUpdate ? 'update' : 'install',
+        })
+        .catch(() => {})
+    }
     return result
   }
 

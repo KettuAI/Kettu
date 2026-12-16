@@ -21,7 +21,9 @@ import type { MarketListing } from '@shared/market-publish'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -217,10 +219,18 @@ export function PluginControls({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const cloudOff = useCloudOffHere()
   const [removing, setRemoving] = useState(false)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
   const rollBackTo = plugin.previous?.version
+  const handleCheckUpdates = () => {
+    if (plugin.source.kind === 'kettu' && cloudOff) {
+      toast(t('updates.cloudOff'), undefined, { tone: 'warning' })
+      return
+    }
+    void checkPluginUpdate(scope, plugin)
+  }
   return (
     <>
       <PluginStateMark plugin={plugin} />
@@ -241,10 +251,10 @@ export function PluginControls({
                 onSelect: () => void reloadPlugin(scope, plugin),
               }
             : {
-                label: t('plugin.menu.checkUpdates'),
+                label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
                 icon: ArrowReloadHorizontalIcon,
                 disabled: busy,
-                onSelect: () => void checkPluginUpdate(scope, plugin),
+                onSelect: handleCheckUpdates,
               },
           ...(plugin.previous
             ? [

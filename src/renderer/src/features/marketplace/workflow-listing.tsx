@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
+  ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   CommandLineIcon,
   ComputerIcon,
@@ -15,7 +16,6 @@ import {
   MoreHorizontalIcon,
   PencilEdit02Icon,
   PlugSocketIcon,
-  RefreshIcon,
   Shield01Icon,
   SparklesIcon,
   Tick02Icon,
@@ -44,6 +44,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
 import { PlaceAction } from '@renderer/features/settings/places'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { splitName } from '@renderer/features/session/composer/levels'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -64,6 +65,7 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
+import { checkCommunityListingUpdate } from './detail-update-check'
 import { useChoosableAgents } from './hooks'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
@@ -291,7 +293,7 @@ function HeadUpdate({
   return <WorkflowUpdateButton entry={entry} name={name} tab={tab} version={update} />
 }
 
-/** Check for update on a GitHub workflow, and Delete on any of the user's. */
+/** Check for updates (Marketplace or GitHub), publish, and remove on a user's workflow. */
 function WorkflowMenu({
   entry,
   name,
@@ -303,6 +305,7 @@ function WorkflowMenu({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const cloudOff = useCloudOffHere()
   const [removing, setRemoving] = useState(false)
   const [checking, setChecking] = useState(false)
   const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
@@ -312,34 +315,52 @@ function WorkflowMenu({
   if (entry.origin?.kind === 'plugin') return <FromPluginOrigin origin={entry.origin} />
   const canPublish = !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
   const check = async () => {
-    setChecking(true)
-    try {
-      const { changed } = await scope.request('workflows.update', { workflowId: entry.id })
-      await retryWorkflows(scope)
-      toast(changed ? t('workflow.update.changed', { name }) : t('workflow.update.same', { name }))
-    } catch (error) {
-      toast(t('workflow.update.failed', { name, error: errorMessage(error) }), undefined, {
-        tone: 'warning',
-      })
-    } finally {
-      setChecking(false)
+    if (checking) return
+    if (entry.origin?.kind === 'community') {
+      setChecking(true)
+      try {
+        await checkCommunityListingUpdate({
+          scope,
+          listingId: entry.origin.listingId,
+          installedVersion: entry.origin.version,
+          name,
+          cloudOff,
+        })
+      } finally {
+        setChecking(false)
+      }
+      return
     }
+    if (entry.origin?.kind === 'github') {
+      setChecking(true)
+      try {
+        const { changed } = await scope.request('workflows.update', { workflowId: entry.id })
+        await retryWorkflows(scope)
+        toast(
+          changed ? t('workflow.update.changed', { name }) : t('workflow.update.same', { name }),
+        )
+      } catch (error) {
+        toast(t('workflow.update.failed', { name, error: errorMessage(error) }), undefined, {
+          tone: 'warning',
+        })
+      } finally {
+        setChecking(false)
+      }
+      return
+    }
+    toast(t('updates.notFromMarketplace'))
   }
   return (
     <>
       <Dropdown
         align="end"
         items={[
-          ...(entry.origin?.kind === 'github'
-            ? [
-                {
-                  label: checking ? t('workflow.update.checking') : t('workflow.update.check'),
-                  icon: RefreshIcon,
-                  disabled: checking,
-                  onSelect: () => void check(),
-                },
-              ]
-            : []),
+          {
+            label: checking ? t('updates.checking') : t('updates.check'),
+            icon: ArrowReloadHorizontalIcon,
+            disabled: checking,
+            onSelect: () => void check(),
+          },
           ...(canPublish
             ? [
                 {
@@ -354,7 +375,7 @@ function WorkflowMenu({
             label: t('workflow.remove.menu'),
             icon: Delete02Icon,
             danger: true,
-            divider: entry.origin?.kind === 'github' || canPublish,
+            divider: true,
             onSelect: () => setRemoving(true),
           },
         ]}

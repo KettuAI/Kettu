@@ -589,7 +589,11 @@ async function start(): Promise<void> {
       initialTweaks: themeTweaks,
       sourcesFile: themeSourcesFile,
       pluginFile: pluginThemesFile,
-      market: { call: callMarket, cloudEnabled: cloudOn },
+      market: {
+        call: callMarket,
+        cloudEnabled: cloudOn,
+        signedIn: () => accountRef?.status().state === 'signed-in',
+      },
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
         if (!themes.isSafeMode() && state.chosen !== trackedThemeId) {

@@ -20,6 +20,7 @@ import {
   type PluginCrashReason,
   type PluginDeadline,
   type PluginHookReply,
+  type PluginLogSource,
 } from '@shared/plugin-host'
 import type { Engine } from './engine'
 
@@ -47,7 +48,7 @@ export interface EnvironmentOptions {
   engine: Engine
   /** Answers a host function the script calls; a rejection reaches the script as an error. */
   callHost(name: string, args: unknown[]): unknown
-  log(level: LogLevel, text: string): void
+  log(level: LogLevel, text: string, source?: PluginLogSource): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
   limits?: Partial<EnvironmentLimits>
@@ -358,7 +359,7 @@ export class PluginEnvironment {
       const id = this.nextCall++
       const timer = setTimeout(() => {
         this.calls.delete(id)
-        this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`)
+        this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`, 'host')
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }, answerMs)
       this.calls.set(id, { resolve, reject, timer, maxChars })
@@ -393,7 +394,11 @@ export class PluginEnvironment {
         part.dispose()
       } catch (error) {
         // The engine's instance is dropped with it either way.
-        this.options.log('debug', `Could not release the engine cleanly: ${errorText(error)}`)
+        this.options.log(
+          'debug',
+          `Could not release the engine cleanly: ${errorText(error)}`,
+          'host',
+        )
       }
     }
   }
@@ -507,7 +512,7 @@ export class PluginEnvironment {
       this.hostCalls--
       if (this.disposed) return
       const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
-      if (failed !== null) this.options.log('error', failed)
+      if (failed !== null) this.options.log('error', failed, 'host')
     }
     Promise.resolve()
       .then(() => this.options.callHost(name, args))
@@ -543,7 +548,7 @@ export class PluginEnvironment {
       setTimeout(() => {
         this.timers.delete(id)
         const failed = this.dispatch(this.limits.callMs, ['timer', id])
-        if (failed !== null) this.options.log('error', failed)
+        if (failed !== null) this.options.log('error', failed, 'host')
       }, delay),
     )
   }
@@ -557,6 +562,7 @@ export class PluginEnvironment {
     this.options.log(
       LOG_LEVELS.includes(level) ? (level as LogLevel) : 'info',
       text.length > PLUGIN_LOG_LINE_CHARS ? `${text.slice(0, PLUGIN_LOG_LINE_CHARS)}...` : text,
+      'plugin',
     )
   }
 }

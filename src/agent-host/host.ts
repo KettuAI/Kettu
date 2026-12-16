@@ -59,8 +59,13 @@ import {
 } from '@shared/plugin-remote'
 import type { PluginSyncBackendCall } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
-import type { AgentToPluginHost, PluginDeadline } from '@shared/plugin-host'
+import {
+  PLUGIN_LOG_BUFFER_LIMIT,
+  type AgentToPluginHost,
+  type PluginDeadline,
+} from '@shared/plugin-host'
 import { pluginText, type InstalledKettuPlugin } from '@shared/plugins'
+import { createRedactor, type Redactor } from '@shared/log/redact'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
 import { parseReportRequest } from '@shared/report'
@@ -1251,6 +1256,7 @@ export class AgentHost {
         this.hub.broadcast({ type: 'plugins.changed' })
       }
     },
+    redact: (_pluginId, text) => this.redactPluginLog(text),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   private readonly pluginScripts = new InstalledScripts(this.pluginHost, (pluginId, error) =>
@@ -1289,6 +1295,7 @@ export class AgentHost {
   private pluginSyncSeq = 0
   private lastPluginTools = ''
   private pluginSecretsLoaded = false
+  private pluginLogRedactor: Redactor | null = null
   private readonly pendingPluginSecrets = new Map<string, number>()
   /** Kettu's own events as the plugins that name them hear of them. */
   private readonly pluginHooks = new PluginHooks({
@@ -7387,12 +7394,33 @@ export class AgentHost {
     ]
   }
 
+  /** Redacts secret values, common credential shapes, and the home directory in plugin logs. */
+  private redactPluginLog(text: string): string {
+    if (!this.pluginLogRedactor) {
+      this.pluginLogRedactor = createRedactor({
+        home: os.homedir(),
+        platform: this.options.platform,
+        secrets: () => this.allPluginSecretValues(),
+      })
+    }
+    return this.pluginLogRedactor(text)
+  }
+
+  private *allPluginSecretValues(): Iterable<string> {
+    for (const map of Object.values(this.pluginSecrets)) {
+      for (const value of Object.values(map)) {
+        if (value) yield value
+      }
+    }
+  }
+
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
   private async pluginRemoved(pluginId: string): Promise<void> {
     this.pluginStorage.forget(pluginId)
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
     this.pluginFiles.clear(pluginId)
+    this.pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
     await this.memory
       .onPluginUninstalled(pluginId)
@@ -10359,6 +10387,13 @@ export class AgentHost {
           files: template.files.map((file) => file.path),
         })),
       }),
+      'plugins.logs': ({ pluginId }) => ({
+        logs: this.pluginHost.logs(pluginId),
+        limit: PLUGIN_LOG_BUFFER_LIMIT,
+      }),
+      'plugins.clearLogs': ({ pluginId }) => {
+        this.pluginHost.clearLogs(pluginId)
+      },
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
       'roles.listEditable': async () => ({

@@ -12,6 +12,12 @@ import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
 import type { PluginSyncBackendDecl } from './plugin-sync'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
+export {
+  PLUGIN_LOG_BUFFER_LIMIT,
+  type PluginLogEntry,
+  type PluginLogLevel,
+  type PluginLogSource,
+} from './plugin-host'
 
 export const PLUGIN_NAMESPACE = 'sh.kettu'
 /** The only version of the `sh.kettu` entry this app reads. */

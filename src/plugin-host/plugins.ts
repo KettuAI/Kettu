@@ -11,6 +11,7 @@ import {
   type PluginCrashReason,
   type PluginDeadline,
   type PluginHookReply,
+  type PluginLogSource,
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
@@ -26,7 +27,7 @@ export interface PluginManagerOptions {
   forward(pluginId: string, name: string, args: unknown[]): Promise<unknown>
   /** The text of a plugin's script. */
   readScript(scriptPath: string): Promise<string>
-  log(pluginId: string, level: LogLevel, text: string): void
+  log(pluginId: string, level: LogLevel, text: string, source?: PluginLogSource): void
   /** Called whenever a plugin's status changed. */
   onStatus?(plugins: PluginStatus[]): void
   now?(): number
@@ -177,7 +178,8 @@ export class PluginManager {
   private async load(plugin: PluginScript, entry: Entry): Promise<PluginEnvironment> {
     const { id } = plugin
     const generation = entry.generation
-    const log = (level: LogLevel, text: string): void => this.options.log(id, level, text)
+    const log = (level: LogLevel, text: string, source: PluginLogSource = 'plugin'): void =>
+      this.options.log(id, level, text, source)
     let source: string
     try {
       source = await this.options.readScript(plugin.scriptPath)
@@ -204,7 +206,7 @@ export class PluginManager {
         source,
       )
     } catch (error) {
-      log('error', (error as Error).message)
+      log('error', (error as Error).message, 'host')
       throw error
     }
     if (entry.generation !== generation || entry.disabled) {
@@ -212,7 +214,7 @@ export class PluginManager {
       throw failure('not_active', 'The plugin was unloaded while it loaded')
     }
     entry.environment = environment
-    log('info', 'Loaded')
+    log('info', 'Loaded', 'host')
     this.changed()
     return environment
   }
@@ -231,9 +233,10 @@ export class PluginManager {
         id,
         'error',
         `It ${what}; disabled after ${entry.crashes.length} crashes in a minute`,
+        'host',
       )
     } else {
-      this.options.log(id, 'error', `It ${what} and was stopped`)
+      this.options.log(id, 'error', `It ${what} and was stopped`, 'host')
     }
     this.changed()
   }

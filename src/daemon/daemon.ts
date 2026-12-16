@@ -1220,7 +1220,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       initialTweaks: daemonThemeTweaks,
       sourcesFile,
       pluginFile: pluginThemesFile,
-      market: { call: daemonMarketCall, cloudEnabled: () => settings.get().cloud.enabled },
+      market: {
+        call: daemonMarketCall,
+        cloudEnabled: () => settings.get().cloud.enabled,
+        signedIn: () => account?.status().state === 'signed-in',
+      },
       // The daemon has no window to show a theme in; each device shows the one it chose.
       select: () => {},
       changed: () => admin?.themesChanged(themes.hostThemes()),

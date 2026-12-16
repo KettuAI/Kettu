@@ -4,6 +4,7 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
+  ArrowReloadHorizontalIcon,
   Delete02Icon,
   File01Icon,
   File02Icon,
@@ -30,6 +31,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { bytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
@@ -47,6 +49,7 @@ import {
   type AgentChoice,
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
+import { checkInstalledSkillUpdate } from './detail-update-check'
 import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
 import { AgentPicker } from './install'
 import { backLabelForTab, type NeedItem } from './item-page-model'
@@ -675,11 +678,27 @@ export function KeptSkillControls({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const cloudOff = useCloudOffHere()
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
   const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
   const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const handleCheckUpdates = async () => {
+    if (checkingUpdates) return
+    setCheckingUpdates(true)
+    try {
+      await checkInstalledSkillUpdate({
+        scope,
+        skill,
+        name: displayTitle(skill.name),
+        cloudOff,
+      })
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
   return (
     <>
       {!compact && (
@@ -698,6 +717,16 @@ export function KeptSkillControls({
       <Dropdown
         align="end"
         items={[
+          ...(fromPlugin
+            ? []
+            : [
+                {
+                  label: checkingUpdates ? t('updates.checking') : t('updates.check'),
+                  icon: ArrowReloadHorizontalIcon,
+                  disabled: checkingUpdates,
+                  onSelect: () => void handleCheckUpdates(),
+                },
+              ]),
           {
             label: t('listing.chooseAgents'),
             icon: UserMultiple02Icon,
