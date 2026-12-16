@@ -1458,4 +1458,121 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       svc.stop()
     }
   })
+
+  it('drains in-flight sync before replacing manager in ConfigSyncService and prevents stale writes', async () => {
+    const backendPrimary = new FakeCloudVaultBackend()
+    const backendAlternate = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const adapterA = new MemoryLocalAdapter()
+    const adapterB = new MemoryLocalAdapter()
+    adapterB.commandsRoles.clear()
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => backendPrimary,
+    })
+    await serviceA.start()
+    const { recovery } = await serviceA.enableFresh()
+
+    let pauseList = false
+    let markListEntered!: () => void
+    const listEntered = new Promise<void>((resolve) => {
+      markListEntered = resolve
+    })
+    let releaseList!: () => void
+    const listRelease = new Promise<void>((resolve) => {
+      releaseList = resolve
+    })
+    const events: string[] = []
+    let createdBackends = 0
+
+    const gatingPrimaryBackend: SyncStorageBackend = {
+      id: backendPrimary.id,
+      status: () => backendPrimary.status(),
+      list: async (params) => {
+        if (pauseList) {
+          pauseList = false
+          events.push('old-sync:list-enter')
+          markListEntered()
+          await listRelease
+          events.push('old-sync:list-exit')
+        }
+        return backendPrimary.list(params)
+      },
+      get: (domain, itemId) => backendPrimary.get(domain, itemId),
+      put: (params) => backendPrimary.put(params),
+      delete: (params) => backendPrimary.delete(params),
+      reset: () => backendPrimary.reset(),
+    }
+
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b',
+      getDeviceName: () => 'Host B',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      listPluginBackends: () => [
+        {
+          id: 'plugin-alt',
+          name: 'Alternate Backend',
+          kind: 'plugin',
+          requiresPro: false,
+        },
+      ],
+      createBackend: (backendId) => {
+        createdBackends += 1
+        events.push(`create-backend:${backendId}:${createdBackends}`)
+        return backendId === 'plugin-alt' ? backendAlternate : gatingPrimaryBackend
+      },
+    })
+
+    try {
+      await serviceB.start()
+      await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      // Publish a new command from Host A, then trigger a sync on Host B that pauses inside list().
+      adapterA.commandsRoles.set('late-cmd', {
+        id: 'late-cmd',
+        kind: 'command',
+        name: 'late-cmd',
+        content: 'Should not be applied by a disposed manager',
+      })
+      await serviceA.syncNow()
+
+      events.length = 0
+      pauseList = true
+      const inflightSync = serviceB.syncNow()
+      await listEntered
+
+      // Replace the active manager via setBackend() while old manager is mid-sync.
+      const replacePromise = serviceB.setBackend('plugin-alt')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      // Replacement manager must not be instantiated until the old manager finishes draining.
+      expect(events).toEqual(['old-sync:list-enter'])
+
+      releaseList()
+      await Promise.all([inflightSync, replacePromise])
+
+      // Old manager drained cleanly before the new backend/manager was constructed, and did not
+      // apply stale remote data after disposal.
+      expect(events[0]).toBe('old-sync:list-enter')
+      expect(events[1]).toBe('old-sync:list-exit')
+      expect(events[2]).toMatch(/^create-backend:plugin-alt:/)
+      expect(adapterB.commandsRoles.has('late-cmd')).toBe(false)
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
 })

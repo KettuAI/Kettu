@@ -4498,6 +4498,7 @@ export class AgentHost {
           this.projects.pin(record, patch.pinnedAt !== null)
         }
       },
+      onProviderRemoved: (providerId) => this.agentProviders.handleProviderRemoved(providerId),
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })

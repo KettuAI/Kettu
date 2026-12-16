@@ -1,9 +1,16 @@
 import { X509Certificate, createHash, generateKeyPairSync, sign } from 'node:crypto'
+import https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import tls from 'node:tls'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeRelayBytes } from '@shared/remote/relay'
-import { PinMismatch, certificatePin, openRelaySocket, relayRequest } from './relay-net'
+import {
+  PinMismatch,
+  certificatePin,
+  createPinnedRelayFetch,
+  openRelaySocket,
+  relayRequest,
+} from './relay-net'
 
 // A self-signed P-256 certificate, made here so the test holds no key: DER by hand.
 function der(tag: number, ...parts: Buffer[]): Buffer {
@@ -125,5 +132,85 @@ describe('a relay at an IP address, reached by its pin', () => {
       relayRequest(`https://127.0.0.1:${s.port}/v1/ping`, { timeoutMs: 5000 }),
     ).rejects.toThrow()
     expect(Buffer.concat(s.received).length).toBe(0)
+  })
+
+  it('rejects pre-aborted signals in createPinnedRelayFetch without opening a request or emitting unhandled errors', async () => {
+    const requestSpy = vi.spyOn(https, 'request')
+    try {
+      const pinnedFetch = createPinnedRelayFetch(pin)
+
+      const defaultController = new AbortController()
+      defaultController.abort()
+      await expect(
+        pinnedFetch('https://relay.invalid/v1/sync/status', {
+          signal: defaultController.signal,
+        }),
+      ).rejects.toBe(defaultController.signal.reason)
+
+      const customReason = new Error('sync cancelled before start')
+      const customController = new AbortController()
+      customController.abort(customReason)
+      await expect(
+        pinnedFetch('https://relay.invalid/v1/sync/status', {
+          signal: customController.signal,
+        }),
+      ).rejects.toBe(customReason)
+
+      const reasonlessSignal = {
+        aborted: true,
+        reason: undefined,
+      } as unknown as AbortSignal
+      await expect(
+        pinnedFetch('https://relay.invalid/v1/sync/status', {
+          signal: reasonlessSignal,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+
+      expect(requestSpy).not.toHaveBeenCalled()
+    } finally {
+      requestSpy.mockRestore()
+    }
+  })
+
+  it('aborts in-flight createPinnedRelayFetch requests cleanly and cleans up the abort listener', async () => {
+    const silentServer = tls.createServer(credentials, (socket) => {
+      sockets.add(socket)
+      socket.on('error', () => {})
+    })
+    servers.push(silentServer)
+    await new Promise<void>((done) => silentServer.listen(0, '127.0.0.1', done))
+    const port = (silentServer.address() as AddressInfo).port
+
+    const pinnedFetch = createPinnedRelayFetch(pin)
+    const controller = new AbortController()
+    const removeListenerSpy = vi.spyOn(controller.signal, 'removeEventListener')
+    const abortReason = new Error('aborted while waiting for relay')
+
+    const pending = pinnedFetch(`https://127.0.0.1:${port}/v1/sync/status`, {
+      signal: controller.signal,
+    })
+    await new Promise((done) => setTimeout(done, 50))
+    controller.abort(abortReason)
+
+    await expect(pending).rejects.toBe(abortReason)
+    expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
+
+  it('supports pinned HTTPS success, pin mismatch rejection, and unpinned native fetch fallback', async () => {
+    expect(createPinnedRelayFetch(null)).toBe(fetch)
+
+    const s = await server(credentials)
+    const pinnedFetch = createPinnedRelayFetch(pin)
+    const okRes = await pinnedFetch(`https://127.0.0.1:${s.port}/v1/sync/status`, {
+      method: 'POST',
+      body: new Uint8Array([1, 2, 3]),
+    })
+    expect(okRes.status).toBe(204)
+
+    const wrongPin = encodeRelayBytes(createHash('sha256').update('wrong-pin').digest())
+    const wrongFetch = createPinnedRelayFetch(wrongPin)
+    await expect(wrongFetch(`https://127.0.0.1:${s.port}/v1/sync/status`)).rejects.toBeInstanceOf(
+      PinMismatch,
+    )
   })
 })
