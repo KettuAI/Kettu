@@ -2,7 +2,7 @@
 // and multi-folder `@` file mentions. Single-folder projects resolve to a single root and keep
 // zero behavioral or visual changes.
 
-import type { Project } from '@shared/agent-host'
+import type { Project, SessionSummary } from '@shared/agent-host'
 import type { FileMatch, FileSearch } from '@shared/files'
 import { hostPath } from '@renderer/lib/host-paths'
 import { findProjectForPath, isFolderMissing, projectFolders } from '@renderer/stores/projects'
@@ -70,6 +70,35 @@ export function resolveWorkspaceRoots(
       isPrimary: sameRepoPath(folder, owner.path),
     }
   })
+}
+
+/**
+ * Resolves all active workspace root paths for a session (primary working folder first), combining
+ * registered project folders with the session's own directory/worktree snapshot so remote and
+ * multi-repo worktree sessions resolve file links even before `projects.list` hydrates.
+ */
+export function sessionWorkspaceRoots(
+  primary: string,
+  summary: Pick<SessionSummary, 'folders' | 'worktree'>,
+  projects: readonly Project[],
+): string[] {
+  const roots: string[] = primary ? [primary] : []
+  const seen = new Set(roots)
+  const add = (candidate: string | null | undefined): void => {
+    if (!candidate || seen.has(candidate)) return
+    seen.add(candidate)
+    roots.push(candidate)
+  }
+  if (primary) {
+    for (const root of resolveWorkspaceRoots(primary, projects)) add(root.path)
+  }
+  if (summary.worktree) {
+    add(summary.worktree.path)
+    for (const repo of summary.worktree.repositories ?? []) add(repo.path)
+  } else {
+    for (const folder of summary.folders ?? []) add(folder)
+  }
+  return roots
 }
 
 /** Encodes a file tab id for a file living under a secondary workspace root. */

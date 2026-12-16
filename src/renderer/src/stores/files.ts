@@ -381,8 +381,10 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
       },
     )
     .catch((error: unknown) => {
-      // A failed refresh keeps the list it had.
+      // A failed refresh keeps the list it had, reusing the snapshot when the error is unchanged.
       const before = useFilesStore.getState().byProject[projectPath]
+      const nextError = errorMessage(error)
+      if (before && before.error === nextError) return before
       return {
         paths: before?.paths ?? [],
         folders: before?.folders ?? [],
@@ -395,7 +397,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         ...(before?.normalizedIgnored && { normalizedIgnored: before.normalizedIgnored }),
         ...(before?.normalizedFolders && { normalizedFolders: before.normalizedFolders }),
         truncated: before?.truncated ?? false,
-        error: errorMessage(error),
+        error: nextError,
       }
     })
     .then((files) => {
@@ -418,6 +420,8 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
             }
             delete byProject[oldest]
             staleLists.delete(oldest)
+            clearPendingLinkCheck(oldest)
+            lastLinkCheckAt.delete(oldest)
             if (oldest in folderReads) {
               if (folderReads === s.folderReads) folderReads = { ...s.folderReads }
               delete folderReads[oldest]
@@ -515,15 +519,17 @@ async function readFoldersAgain(projectPath: string, ignoredFolders: string[]): 
   })
 }
 
-/** Lists the project's files unless they are already known. */
+/** Lists the project's files unless they are already known without an error. */
 export function ensureFiles(projectPath: string): void {
-  if (!useFilesStore.getState().byProject[projectPath]) void loadFiles(projectPath)
+  const current = useFilesStore.getState().byProject[projectPath]
+  if (!current || current.error !== null) void loadFiles(projectPath)
 }
 
-/** Lists the project's files unless they are known and nothing changed on disk since. */
+/** Lists the project's files unless they are known, healthy, and nothing changed on disk since. */
 export function ensureFreshFiles(projectPath: string): void {
+  const current = useFilesStore.getState().byProject[projectPath]
   const stale = staleLists.has(projectPath)
-  if (!useFilesStore.getState().byProject[projectPath] || stale) {
+  if (!current || current.error !== null || stale) {
     void loadFiles(projectPath, stale ? { queue: true } : undefined)
   }
 }
@@ -535,7 +541,8 @@ export function ensureFreshFiles(projectPath: string): void {
 export function keepFilesFresh(projectPath: string): () => void {
   const count = activeSessions.get(projectPath) ?? 0
   activeSessions.set(projectPath, count + 1)
-  if (!useFilesStore.getState().byProject[projectPath]) void loadFiles(projectPath)
+  const current = useFilesStore.getState().byProject[projectPath]
+  if (!current || current.error !== null) void loadFiles(projectPath)
   else if (staleLists.has(projectPath)) refreshFiles(projectPath)
   return () => {
     const next = (activeSessions.get(projectPath) ?? 1) - 1
@@ -545,13 +552,27 @@ export function keepFilesFresh(projectPath: string): () => void {
 }
 
 const LINK_CHECK_COOLDOWN_MS = 1_500
+const ERROR_RETRY_KEY = '\0error'
 const checkedLinkMisses = new WeakMap<ProjectFiles, Set<string>>()
 const lastLinkCheckAt = new Map<string, number>()
+const pendingLinkChecks = new Map<string, Set<string>>()
+const linkCheckTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function clearPendingLinkCheck(projectPath: string): void {
+  const timer = linkCheckTimers.get(projectPath)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    linkCheckTimers.delete(projectPath)
+  }
+  pendingLinkChecks.delete(projectPath)
+}
 
 /**
  * Triggers a bounded refresh when an unresolved local Markdown link in a reply is not yet in
  * `byProject[projectPath]` (for example a workbook created mid-turn before `filesChanged` fires).
- * Tracks checked misses per `ProjectFiles` snapshot so truly missing links never loop.
+ * Tracks checked misses per `ProjectFiles` snapshot so truly missing links never loop, allows a
+ * single bounded retry per error snapshot, and defers misses arriving during the cooldown window
+ * into one trailing check instead of dropping them.
  */
 export function ensureLinkChecked(projectPath: string, relativePath: string): void {
   if (!projectPath || !relativePath) return
@@ -560,20 +581,73 @@ export function ensureLinkChecked(projectPath: string, relativePath: string): vo
     ensureFiles(projectPath)
     return
   }
-  if (current.error !== null) return
+  const missKey = current.error !== null ? ERROR_RETRY_KEY : relativePath
   let misses = checkedLinkMisses.get(current)
-  if (misses?.has(relativePath)) return
+  if (misses?.has(missKey)) return
+  const now = Date.now()
+  const elapsed = now - (lastLinkCheckAt.get(projectPath) ?? 0)
+  if (!staleLists.has(projectPath) && elapsed < LINK_CHECK_COOLDOWN_MS) {
+    let pending = pendingLinkChecks.get(projectPath)
+    if (!pending) {
+      pending = new Set()
+      pendingLinkChecks.set(projectPath, pending)
+    }
+    pending.add(relativePath)
+    if (!linkCheckTimers.has(projectPath)) {
+      linkCheckTimers.set(
+        projectPath,
+        setTimeout(
+          () => {
+            linkCheckTimers.delete(projectPath)
+            const queued = pendingLinkChecks.get(projectPath)
+            pendingLinkChecks.delete(projectPath)
+            if (!queued || queued.size === 0) return
+            const latest = useFilesStore.getState().byProject[projectPath]
+            if (!latest) {
+              ensureFiles(projectPath)
+              return
+            }
+            const latestMisses = checkedLinkMisses.get(latest)
+            if (latest.error !== null && latestMisses?.has(ERROR_RETRY_KEY)) return
+            let needsRefresh = false
+            for (const path of queued) {
+              if (latestMisses?.has(path)) continue
+              if (
+                latest.error === null &&
+                (latest.known.has(path) ||
+                  latest.knownFolders.has(path) ||
+                  latest.ignored.includes(path))
+              ) {
+                continue
+              }
+              needsRefresh = true
+              break
+            }
+            if (!needsRefresh) return
+            const recorded = latestMisses ?? new Set<string>()
+            if (!latestMisses) checkedLinkMisses.set(latest, recorded)
+            if (latest.error !== null) recorded.add(ERROR_RETRY_KEY)
+            else for (const path of queued) recorded.add(path)
+            lastLinkCheckAt.set(projectPath, Date.now())
+            void loadFiles(projectPath, { queue: true })
+          },
+          Math.max(0, LINK_CHECK_COOLDOWN_MS - elapsed),
+        ),
+      )
+    }
+    return
+  }
   if (!misses) {
     misses = new Set()
     checkedLinkMisses.set(current, misses)
   }
-  misses.add(relativePath)
-  const now = Date.now()
-  if (
-    !staleLists.has(projectPath) &&
-    now - (lastLinkCheckAt.get(projectPath) ?? 0) < LINK_CHECK_COOLDOWN_MS
-  ) {
-    return
+  misses.add(missKey)
+  const queued = pendingLinkChecks.get(projectPath)
+  if (queued) {
+    if (current.error === null) {
+      for (const path of queued) misses.add(path)
+    }
+    clearPendingLinkCheck(projectPath)
   }
   lastLinkCheckAt.set(projectPath, now)
   void loadFiles(projectPath, { queue: true })
@@ -608,7 +682,8 @@ export function watchFiles(projectPath: string): () => void {
     }
     unwatching.delete(projectPath)
   }
-  if (!useFilesStore.getState().byProject[projectPath]) void loadFiles(projectPath)
+  const current = useFilesStore.getState().byProject[projectPath]
+  if (!current || current.error !== null) void loadFiles(projectPath)
   else if (startedHostWatch || staleLists.has(projectPath)) refreshFiles(projectPath)
   return () => {
     const count = (watchers.get(projectPath) ?? 1) - 1
@@ -640,12 +715,24 @@ export function rewatchFiles(hostId: string | null = null): void {
     if (hostOfPath(projectPath) === hostId) {
       watchOnHost(projectPath)
       refreshFiles(projectPath)
+      if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
+        void loadFiles(projectPath)
+      }
       refreshed.add(projectPath)
     }
   }
   for (const projectPath of activeSessions.keys()) {
     if (!refreshed.has(projectPath) && hostOfPath(projectPath) === hostId) {
       refreshFiles(projectPath)
+      if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
+        void loadFiles(projectPath)
+      }
+      refreshed.add(projectPath)
+    }
+  }
+  for (const projectPath of Object.keys(useFilesStore.getState().byProject)) {
+    if (!refreshed.has(projectPath) && hostOfPath(projectPath) === hostId) {
+      staleLists.add(projectPath)
     }
   }
 }
@@ -728,10 +815,17 @@ function panelIn(projectPath: string, fromPanel = false): string | null {
   const view = focusedPane(state.layout).view
   const panel = panelOf(view, state.projectPath, projects)
   if (!panel) return null
-  return paneProjectPath(view, state.projectPath, projects) === projectPath ||
+  if (
+    paneProjectPath(view, state.projectPath, projects) === projectPath ||
     panelProjects.get(panel) === projectPath
-    ? panel
-    : null
+  ) {
+    return panel
+  }
+  if (view.kind === 'session') {
+    const summary = useSessionsStore.getState().byId[view.sessionId]
+    if (summary && sessionFolder(summary) === projectPath) return panel
+  }
+  return null
 }
 
 const filesOf = (projectPath: string): OpenFile[] =>
