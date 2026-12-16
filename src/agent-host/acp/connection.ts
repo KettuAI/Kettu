@@ -268,6 +268,7 @@ import {
   agyStore,
   agyStoreFile,
   followsSubagents,
+  isActiveSubagentUpdate,
   PARENT_SESSION_META,
   type AgyStore,
 } from './agy-subagents'
@@ -666,6 +667,8 @@ function authMethod(method: AuthMethod): AuthMethodInfo {
 const PENDING_SESSIONS = 32
 const PENDING_UPDATES = 2_000
 const PENDING_TTL_MS = 60_000
+/** Cooldown before retrying self-heal when `prepareSubagent` did not re-attach a child. */
+const SUBAGENT_HEAL_RETRY_MS = 2_000
 // OpenCode marks a subagent's updates, which it sends on the session the subagent runs under.
 const CHILD_SESSION_META = 'opencode/child-session'
 const CHILD_SESSIONS = 1_000
@@ -1020,6 +1023,10 @@ export class AcpConnection implements AgentConnection {
   private agySwarm: AgySwarm | null = null
   /** 已通过 `loadSubagent` 挂入父 agy 进程的子代理会话 ID 集合。 */
   private readonly loadedSubagents = new Set<string>()
+  /** Unloaded agy subagents currently undergoing self-heal re-attachment from live updates. */
+  private readonly healingSubagents = new Set<string>()
+  /** Backoff timestamps avoiding tight retry loops when self-heal cannot re-attach a child. */
+  private readonly healRetryAfter = new Map<string, number>()
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
   private readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
   /** Skill names discovered on disk for each agy working directory, to tag skills as stackable. */
@@ -2127,9 +2134,13 @@ export class AcpConnection implements AgentConnection {
   /** 清理属于指定父会话的已加载子代理标记（父进程重启、关闭或忘记会话时调用）。 */
   private clearLoadedSubagentsOf(parentId: string): void {
     this.loadedSubagents.delete(parentId)
+    this.healingSubagents.delete(parentId)
+    this.healRetryAfter.delete(parentId)
     for (const childId of [...this.loadedSubagents]) {
       if (this.agyRootOf(childId) === parentId || this.subagentParents.get(childId) === parentId) {
         this.loadedSubagents.delete(childId)
+        this.healingSubagents.delete(childId)
+        this.healRetryAfter.delete(childId)
       }
     }
   }
@@ -2426,6 +2437,69 @@ export class AcpConnection implements AgentConnection {
       this.pending.set(sessionId, entry)
     }
     if (entry.updates.length < PENDING_UPDATES) entry.updates.push(update)
+    if (this.agy && isActiveSubagentUpdate(update)) {
+      this.maybeHealUnloadedSubagent(sessionId)
+    }
+  }
+
+  /**
+   * Re-attaches an unloaded agy subagent when live streaming updates keep arriving on the same
+   * connection, preventing updates from sitting in `pending` until `PENDING_TTL_MS` drops them.
+   */
+  private maybeHealUnloadedSubagent(childId: string): void {
+    if (this.isClosed || this.healingSubagents.has(childId) || this.unregistered.has(childId)) {
+      return
+    }
+    if (this.subagents?.isKilled(childId)) return
+    const now = Date.now()
+    const retryAfter = this.healRetryAfter.get(childId)
+    if (retryAfter !== undefined && now < retryAfter) return
+
+    let parentId = this.subagents?.parentOf(childId) ?? this.subagentParents.get(childId) ?? null
+    let parentTarget = parentId ? this.targets.get(parentId) : undefined
+    const rootId = parentId ? this.agyRootOf(parentId) : null
+    if (parentId && !parentTarget && rootId && rootId !== parentId) {
+      parentTarget = this.targets.get(rootId)
+    }
+    if (!parentTarget) {
+      for (const [candidateId, target] of this.targets) {
+        if (target.hasSubagent?.(childId)) {
+          parentId ??= candidateId
+          parentTarget = target
+          break
+        }
+      }
+    }
+    if (!parentId || !parentTarget?.prepareSubagent) return
+
+    const targetParentId = parentId
+    const prepare = parentTarget.prepareSubagent
+    const needsParentHeal =
+      rootId !== null && targetParentId !== rootId && !this.targets.has(targetParentId)
+    this.healingSubagents.add(childId)
+    void (async () => {
+      try {
+        if (needsParentHeal) {
+          await prepare(targetParentId)
+        }
+        await prepare(childId)
+        if (this.isClosed || this.unregistered.has(childId)) return
+        if (!this.targets.has(childId)) {
+          this.healRetryAfter.set(childId, Date.now() + SUBAGENT_HEAL_RETRY_MS)
+          return
+        }
+        this.healRetryAfter.delete(childId)
+        this.subagents?.reviveFromLiveUpdate(childId, targetParentId)
+      } catch (error) {
+        this.healRetryAfter.set(childId, Date.now() + SUBAGENT_HEAL_RETRY_MS)
+        this.hooks.log(
+          'warn',
+          `Could not re-attach unloaded agy sub-agent ${childId}: ${(error as Error).message}`,
+        )
+      } finally {
+        this.healingSubagents.delete(childId)
+      }
+    })()
   }
 
   /** Adds a model call's tokens that a chunk of a turn in flight carries, never a replayed one's. */
@@ -2481,11 +2555,16 @@ export class AcpConnection implements AgentConnection {
   register(sessionId: string, target: SessionTarget): void {
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
+    this.healRetryAfter.delete(sessionId)
     const early = this.pending.get(sessionId)
     if (!early) return
     this.pending.delete(sessionId)
+    const replaying = target.context().replaying
     for (const update of early.updates) {
       this.applyUpdate(sessionId, update, target)
+      this.subagents?.noted(sessionId, update, replaying)
+      this.agySwarm?.noted(sessionId, update, replaying)
+      this.agyMetrics?.onUpdate(sessionId, update, replaying)
     }
   }
 
@@ -2494,6 +2573,8 @@ export class AcpConnection implements AgentConnection {
     this.targets.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)
+    this.healingSubagents.delete(sessionId)
+    this.healRetryAfter.delete(sessionId)
     this.prompting.delete(sessionId)
     this.cancelPromptConfigWaiters(sessionId)
     this.cancelTraces.delete(sessionId)
@@ -2567,6 +2648,8 @@ export class AcpConnection implements AgentConnection {
     this.ompWait?.stop()
     this.agySwarm?.stop()
     this.loadedSubagents.clear()
+    this.healingSubagents.clear()
+    this.healRetryAfter.clear()
     this.agyWindows.clear()
     this.agySuggestions.clear()
     this.agyPendingCompact.clear()
@@ -2803,6 +2886,7 @@ export class AcpConnection implements AgentConnection {
             {
               target: (id) => this.targets.get(id),
               prompting: (id) => this.prompting.has(id),
+              waitingBackground: (id) => this.agyWait?.isWaiting(id) === true,
               hasStored: (childId, parentId) =>
                 this.targets.get(parentId)?.hasSubagent?.(childId) === true,
               prepareLive: async (childId, parentId) => {

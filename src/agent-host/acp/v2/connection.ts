@@ -132,6 +132,14 @@ import {
   mapReportedAuthStatus,
   mapTokenTotals,
 } from '../mapper'
+import {
+  AGY_ELICITATION,
+  askInCard,
+  asksQuestions,
+  describeAgyForm,
+  OpenAsks,
+} from '../agy-questions'
+import { OMP_ELICITATION } from '../omp-elicitation'
 import { ownTitles } from '../own-titles'
 import { formatRpcErrorMessage } from '../rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
@@ -159,6 +167,16 @@ const V2_CLIENT_CAPABILITIES = {
   _meta: { [DELEGATED_SIGN_IN]: true },
 }
 
+const V2_AGY_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  elicitation: AGY_ELICITATION,
+}
+
+const V2_OMP_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  elicitation: OMP_ELICITATION,
+}
+
 const V2_GOOSE_CLIENT_CAPABILITIES = {
   ...V2_CLIENT_CAPABILITIES,
   _meta: { ...V2_CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
@@ -175,6 +193,8 @@ const V2_CURSOR_CLIENT_CAPABILITIES = {
 /** Client capabilities advertised during an ACP v2 `initialize` handshake for `agentId`. */
 export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
   const harness = agentId ? harnessOf(agentId) : undefined
+  if (harness === 'antigravity') return V2_AGY_CLIENT_CAPABILITIES
+  if (harness === 'omp') return V2_OMP_CLIENT_CAPABILITIES
   if (harness === 'goose') return V2_GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return V2_CURSOR_CLIENT_CAPABILITIES
   return V2_CLIENT_CAPABILITIES
@@ -431,6 +451,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyConfigs = new Map<string, ConfigOption[]>()
   /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
   private readonly agyPoisonedSessions = new Set<string>()
+  private readonly openAsks = new OpenAsks()
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
@@ -556,10 +577,43 @@ export class AcpV2Connection implements AgentConnection {
         return { outcome: { outcome: 'selected' as const, optionId: picked.optionId } }
       })
       .onRequest(methods.client.elicitation.create, async (ctx) => {
+        const sessionId = (ctx.params as { sessionId?: unknown }).sessionId
+        const asked = typeof sessionId === 'string' ? this.targets.get(sessionId) : undefined
+        if (this.agy && asksQuestions(this.version) && asked && typeof sessionId === 'string') {
+          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+            askInCard(ctx.params, asked, signal, (message) =>
+              hooks.log('info', message, { sessionId }),
+            ),
+          )
+          if (answer) {
+            if (answer.action === 'accept') {
+              const content =
+                typeof answer.content === 'object' && answer.content !== null
+                  ? (answer.content as Record<string, string | number | boolean | string[]>)
+                  : undefined
+              return { action: 'accept' as const, ...(content ? { content } : {}) }
+            }
+            if (answer.action === 'decline') return { action: 'decline' as const }
+            return { action: 'cancel' as const }
+          }
+          if (ctx.params.mode === 'form') {
+            const info = describeAgyForm(ctx.params)
+            const detail = `unrecognized agy form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, {
+              sessionId,
+              toolCallId: info.toolCallId,
+              keys: info.keys,
+            })
+            if (info.toolCallId !== null) {
+              throw RequestError.invalidParams(undefined, detail)
+            }
+            return { action: 'decline' as const }
+          }
+        }
         const page = requestUrlElicitation(ctx.params)
         const signIn = page ? this.signInRequests.get(page.requestId) : undefined
         if (!page || !signIn) {
-          const sessionId = (ctx.params as { sessionId?: unknown }).sessionId
           hooks.ignored(
             typeof sessionId === 'string' ? sessionId : null,
             `elicitation/create (${String(ctx.params.mode)}) outside a sign-in`,
@@ -758,6 +812,11 @@ export class AcpV2Connection implements AgentConnection {
         update.status === 'cancelled'
       ) {
         run.cancelableTools.delete(update.toolCallId)
+        this.openAsks.ended(sessionId, {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: update.toolCallId,
+          status: update.status === 'cancelled' ? 'failed' : update.status,
+        })
       }
     } else if (SessionUpdate.isTerminalUpdate(update)) {
       if (update.capabilities !== undefined) {

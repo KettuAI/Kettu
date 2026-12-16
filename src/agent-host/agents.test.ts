@@ -3622,4 +3622,165 @@ describe('Pre-init Claude Code terminal authMethods fallback (#6100)', () => {
       await agents.stopAll()
     }
   })
+
+  it('defers Antigravity readConfig and readOptions while active turns or subagents run and flushes once idle (#6392)', async () => {
+    const root = await tempFolder('kettu-agy-options-busy-')
+    const program = path.join(root, 'agy')
+    await writeFile(program, '#!/bin/sh\n', 'utf8')
+    let savedOptions: AgentOptionsFile = { version: 1, agents: {} }
+    const optionsFile = {
+      load: async () => savedOptions,
+      save: (next: AgentOptionsFile) => {
+        savedOptions = next
+      },
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+    const optionsStore = new AgentOptionsStore({
+      file: optionsFile,
+      changed: () => {},
+      now: () => Date.now(),
+    })
+    await optionsStore.load()
+
+    let hiddenSessionOpens = 0
+    let activeTurns = 1
+    let liveCount = 1
+    const modelConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+    ]
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '1.0.0',
+      env: new EnvironmentService({
+        platform: 'darwin',
+        nodeRuntime: { command: process.execPath, env: {} },
+        baseEnv: { HOME: root, PATH: '/usr/local/bin:/usr/bin' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => ({
+          pid: 4242,
+          startedAt: Date.now(),
+          exited: new Promise(() => {}),
+          hasExited: false,
+          kill: async () => {},
+          stop: async () => ({ code: 0, signal: null, output: '', stderr: '' }),
+          transport: {
+            kind: 'messages',
+            stream: {
+              readable: new ReadableStream(),
+              writable: new WritableStream(),
+            },
+            close: () => {},
+          },
+        }),
+      },
+      drivers: {
+        acp: {
+          kind: 'process' as const,
+          connect: () =>
+            ({
+              closed: new Promise<void>(() => {}),
+              unpromptedSessions: true,
+              hiddenSessions: true,
+              initialize: async () => ({
+                name: 'Antigravity ACP Server',
+                version: '1.5.31',
+                authMethods: [],
+                capabilities: {
+                  loadSession: true,
+                  listSessions: false,
+                  resumeSession: true,
+                  closeSession: true,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  steering: true,
+                  mcpHttp: false,
+                  mcpSse: false,
+                  mcpStdio: false,
+                  prompt: { image: false, audio: false, embeddedContext: false },
+                },
+              }),
+              newSession: async () => {
+                hiddenSessionOpens += 1
+                return { sessionId: `hidden-${hiddenSessionOpens}`, config: modelConfig }
+              },
+              removeHidden: async () => {},
+              close: () => {},
+              isClosed: false,
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => makeSettings({ agents: { antigravity: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.5.31' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => liveCount,
+      busySessions: () => activeTurns,
+      activeTurnSessions: () => activeTurns,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: (id) => optionsStore.known(id),
+      optionsSeen: (id, config, folder) => {
+        optionsStore.started(id, config, folder)
+      },
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.detectAll()
+      await agents.ensureReady('antigravity')
+
+      // While an active turn/subagent is running, neither readConfig nor readOptions spawns a
+      // temporary hidden agy acp session in the shared appDataDir.
+      expect(await agents.readConfig('antigravity', root)).toBeNull()
+      await agents.readOptions('antigravity', root)
+      expect(hiddenSessionOpens).toBe(0)
+
+      // Once active turns settle to idle, sessionActivityChanged flushes the deferred refresh.
+      activeTurns = 0
+      liveCount = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(hiddenSessionOpens).toBe(1))
+      expect(optionsStore.get('antigravity')?.config[0]?.value).toBe('gemini-4-neon')
+    } finally {
+      await agents.stopAll()
+    }
+  })
 })
