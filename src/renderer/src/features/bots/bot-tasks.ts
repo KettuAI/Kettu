@@ -74,6 +74,16 @@ export function isMissingSessionFailure(request: BotRequest): boolean {
   return SESSION_LOST_RE.test(err)
 }
 
+/** 判断该任务是否具有可直接跳转的底层工作会话。 */
+export function hasUsableBotSession(request: BotRequest): boolean {
+  return Boolean(request.sessionId) && !isMissingSessionFailure(request)
+}
+
+/** 判断事件目标是否位于行内交互控件（按钮、链接或菜单项）之中，避免冒泡触发整行点击。 */
+export function isInteractiveRowTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('button, a, [role="menuitem"]'))
+}
+
 /** The groups of the Tasks view, each in the order it shows them. */
 export interface BotTaskLists {
   /** Waiting for the user's answer. */
