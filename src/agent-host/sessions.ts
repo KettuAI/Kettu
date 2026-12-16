@@ -384,6 +384,7 @@ import {
   type ProjectMcpEntry,
   type QueuedPrompt,
   type SessionProviderView,
+  type SessionUsage,
   type SessionUsageCost,
   type SideChatEntry,
   type SideChatImage,
@@ -16954,6 +16955,10 @@ export class SessionManager {
             if (child.record.acpSessionId) {
               this.syncAntigravitySubagentUsage(root ?? child, { child, retryIfEmpty: true })
             }
+          } else if (harnessOf(child.record.agentId) === 'pi') {
+            if (child.record.acpSessionId) {
+              this.syncPiSubagentUsage(child)
+            }
           }
           // Flush and either drain queued direct messages for active Swarm workers or schedule unload.
           queueMicrotask(() => {
@@ -20596,7 +20601,7 @@ export class SessionManager {
     const { connection } = runtime
     if (!connection.loadStandaloneSubagent) return null
     if (this.live.has(record.id)) return null
-    const temp = this.makeLive(record, this.records.has(record.id), 'starting')
+    const temp = this.makeLive(record, this.records.has(record.id), 'closed')
     if (priorPage) {
       // Preserve completed subagent metadata (stopReason, stateKnown, description, model, usage)
       // persisted before the subagent was ever opened, and rewrite the lifecycle-only stored rows.
@@ -20685,6 +20690,7 @@ export class SessionManager {
       }
       if (this.live.get(record.id) === temp) {
         this.dropLive(temp)
+        this.touch(record.id)
       }
     }
   }
@@ -35495,6 +35501,72 @@ export class SessionManager {
       })
   }
 
+  /**
+   * 异步采集已进入终态的本地 Pi 子代理 `.jsonl` 累计用量，使未点开查看正文的子代理也能在
+   * 同组会话用量面板显示准确 Token 与费用（幂等替换，绝不重复累加）。
+   */
+  private syncPiSubagentUsage(child: Live): void {
+    if (this.stopped || harnessOf(child.record.agentId) !== 'pi' || !child.record.acpSessionId) {
+      return
+    }
+    const connection =
+      child.connection ?? this.deps.agents.runtime(child.record.agentId)?.connection
+    if (!connection?.readSubagentUsage) return
+    const sessionId = child.id
+    const acpSessionId = child.record.acpSessionId
+    const cwd = workDir(child.record)
+    void (async () => {
+      try {
+        let computed = await connection.readSubagentUsage!(acpSessionId, cwd)
+        if (!computed && !this.stopped) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 400)
+            timer.unref?.()
+          })
+          if (this.stopped) return
+          computed = await connection.readSubagentUsage!(acpSessionId, cwd)
+        }
+        if (!computed || this.stopped) return
+        await this.applyPiSubagentUsage(sessionId, computed)
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not sync Pi subagent usage for ${sessionId}: ${logText(error)}`,
+        )
+      }
+    })()
+  }
+
+  private async applyPiSubagentUsage(sessionId: string, computed: SessionUsage): Promise<void> {
+    if (this.stopped) return
+    const live = this.live.get(sessionId)
+    if (live) {
+      const next = mergePiSubagentUsage(live.thread.session.usage, computed)
+      if (!next) return
+      this.update(live, { usage: next })
+      this.persist(live)
+      if (!live.childRunning && this.deps.threads) {
+        this.checkpoint(live, { final: true })
+      }
+      return
+    }
+    const record = this.records.get(sessionId)
+    if (!record || !this.deps.threads) return
+    const stored = await this.readPage(record, (store) =>
+      store.page(record.id, null, null, 'refs', true),
+    )
+    if (!stored || this.stopped || this.live.has(sessionId) || !this.records.has(sessionId)) return
+    const next = mergePiSubagentUsage(stored.session.usage, computed)
+    if (!next) return
+    await this.deps.threads
+      .write(record.id, {
+        head: stored.head,
+        session: { ...stored.session, usage: next },
+        entries: [],
+      })
+      .catch(() => {})
+  }
+
   /** Stops the fork asked for the session's suggestion; true when one was running. */
   private stopSuggesting(sessionId: string): boolean {
     const live = this.live.get(sessionId)
@@ -46690,6 +46762,30 @@ export function sameSummaryValue(a: unknown, b: unknown): boolean {
     countB++
   }
   return countA === countB
+}
+
+/**
+ * Merges cumulative `.jsonl` usage collected for a Pi subagent into its existing `SessionUsage`,
+ * returning `null` when nothing changed so repeated terminal syncs are strictly idempotent.
+ */
+function mergePiSubagentUsage(
+  existing: SessionUsage | null | undefined,
+  computed: SessionUsage,
+): SessionUsage | null {
+  const next: SessionUsage = {
+    used: computed.used > 0 ? computed.used : (existing?.used ?? 0),
+    size: computed.size > 0 ? computed.size : (existing?.size ?? 0),
+    cost: computed.cost ?? existing?.cost ?? null,
+    tokens: computed.tokens ?? existing?.tokens ?? null,
+    ...(existing?.cache ? { cache: existing.cache } : {}),
+    ...(computed.pending
+      ? { pending: true }
+      : existing?.pending && !(computed.used > 0)
+        ? { pending: true }
+        : {}),
+  }
+  if (existing && sameSummaryValue(existing, next)) return null
+  return next
 }
 
 /** Decouples fields that may be mutated in place on a record or live session before caching. */

@@ -20,6 +20,7 @@ import type {
   PendingPermission,
   PendingQuestion,
   QuestionAnswer,
+  SessionUsage,
   SideChatStep,
   StopReason,
   TokenTotals,
@@ -796,6 +797,11 @@ export interface AgentConnection {
    * 若该子代理已在父进程就绪则直接幂等返回。
    */
   ensureSubagentLoaded?(childId: string, parentId: string, quiet?: boolean): Promise<void>
+  /**
+   * Reads cumulative `{ used, size, tokens, cost }` usage for a subagent directly from its
+   * persisted session file without loading its full transcript into memory.
+   */
+  readSubagentUsage?(sessionId: string, cwd: string | null): Promise<SessionUsage | null>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
   /**

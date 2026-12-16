@@ -6,7 +6,12 @@ import {
   type SessionUsageItem,
 } from '@shared/agent-host'
 import type { SessionUsage, SessionUsageCost } from '@shared/thread'
-import { rollupSessionCosts, type CurrencyAmount, type SessionCostRollup } from '@shared/turn-usage'
+import {
+  isUsageExemptWorkflowContainer,
+  rollupSessionCosts,
+  type CurrencyAmount,
+  type SessionCostRollup,
+} from '@shared/turn-usage'
 import { hostAt } from '@renderer/lib/host'
 import { childSummaries, hostOfSession } from '@renderer/stores/sessions'
 
@@ -467,6 +472,17 @@ export function rollupFamilyUsage(
   const settledCosts: (SessionUsageCost | null | undefined)[] = []
   let missingBoth = 0
 
+  const subagentChildrenByParent = new Map<string, Pick<SessionFamilyMember, 'summary'>[]>()
+  for (const member of members) {
+    if (member.summary.origin !== 'subagent' || !member.summary.parentId) continue
+    let list = subagentChildrenByParent.get(member.summary.parentId)
+    if (!list) {
+      list = []
+      subagentChildrenByParent.set(member.summary.parentId, list)
+    }
+    list.push(member)
+  }
+
   for (const member of members) {
     const entry = usageById[member.summary.id] ?? { loadState: 'ready', usage: null }
     if (entry.loadState === 'loading') {
@@ -482,6 +498,9 @@ export function rollupFamilyUsage(
     }
 
     const usage = entry.usage
+    if (isUsageExemptWorkflowContainer(member.summary, usage, subagentChildrenByParent)) {
+      continue
+    }
     const tokOk = hasKnownTokens(usage)
     const costOk = hasKnownCost(usage)
 

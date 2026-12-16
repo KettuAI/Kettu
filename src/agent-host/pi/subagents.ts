@@ -5,7 +5,7 @@
 import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { cutToolOutput, type ThreadEntry, type ToolEntry } from '@shared/thread'
+import { cutToolOutput, type SessionUsage, type ThreadEntry, type ToolEntry } from '@shared/thread'
 import {
   addEntry,
   toLf,
@@ -15,7 +15,7 @@ import {
   type SubagentState,
 } from '../session-updates'
 import { readPiSessionEntries } from './branches'
-import { activeBranch, blockText, isMachineSubagentTitle } from './mapper'
+import { activeBranch, blockText, isMachineSubagentTitle, PiStoredUsageAccumulator } from './mapper'
 import { SUBAGENT_NOTIFY_CUSTOM_TYPE, type PiEntry, type PiUiRequest } from './protocol'
 import { validateSubagentSessionFile } from './session-files'
 
@@ -2075,6 +2075,21 @@ export function prepareSubagentBranchEntries(
   )
   const model = extractModelFromEntries(own) ?? extractModelFromEntries(branch)
   return { entries: own, skippedParentCount, model }
+}
+
+/**
+ * Summarizes cumulative token/cost usage across a Pi subagent's active branch entries (after fork
+ * prefix deduplication) without building thread entries in memory.
+ */
+export function summarizeSubagentUsage(
+  entries: readonly PiEntry[],
+  fallbackModel?: string | null,
+): SessionUsage | null {
+  const accumulator = new PiStoredUsageAccumulator(fallbackModel)
+  for (const entry of entries) {
+    accumulator.observeEntry(entry)
+  }
+  return accumulator.usage(0)
 }
 
 /** Reads the latest provider/model (and thinking level) declared in a list of Pi entries. */

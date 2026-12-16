@@ -4,6 +4,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
+import { CANVAS_FILE } from '@shared/canvas-doc'
 import {
   type ArtifactTypeInfo,
   type ArtifactTypeName,
@@ -36,7 +37,7 @@ import {
 } from '@shared/sharing'
 import { NotSignedIn } from '../account'
 import { AccountNetworkError } from '../account/service'
-import { overviewOf } from '../artifacts/overview'
+import { canvasExportOf, type CanvasExportPlan } from '../artifacts/overview'
 import { isInside } from '../artifacts/protocol'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
@@ -973,21 +974,39 @@ export class Sharing {
       if (!isInside(this.deps.contentDir, file.file)) {
         throw new SharingError('failed', 'The artifact file is not in the artifacts folder.')
       }
+    }
+    let canvasExport: CanvasExportPlan | null = null
+    if (!found.type) {
       try {
-        const bytes = isHtmlPath(file.path)
-          ? Buffer.from(withMeta(await readFile(file.file, 'utf8')), 'utf8')
-          : await readFile(file.file)
-        files.push({ path: file.path, bytes })
+        canvasExport = await canvasExportOf(found.files, found.title)
+      } catch (error) {
+        throw new SharingError('failed', `Could not read the canvas: ${(error as Error).message}`)
+      }
+    }
+    for (const file of found.files) {
+      const outPath =
+        canvasExport?.remappedIndexPath && file.path === ARTIFACT_ENTRY
+          ? canvasExport.remappedIndexPath
+          : file.path
+      try {
+        const bytes =
+          canvasExport?.canvasJson !== null &&
+          canvasExport?.canvasJson !== undefined &&
+          file.path === CANVAS_FILE
+            ? Buffer.from(canvasExport.canvasJson, 'utf8')
+            : isHtmlPath(outPath)
+              ? Buffer.from(withMeta(await readFile(file.file, 'utf8')), 'utf8')
+              : await readFile(file.file)
+        files.push({ path: outPath, bytes })
       } catch (error) {
         throw new SharingError('failed', `Could not read the artifact: ${(error as Error).message}`)
       }
     }
-    try {
-      const overview = await overviewOf(found.files, found.title)
-      if (overview)
-        files.push({ path: ARTIFACT_ENTRY, bytes: Buffer.from(withMeta(overview), 'utf8') })
-    } catch (error) {
-      throw new SharingError('failed', `Could not read the canvas: ${(error as Error).message}`)
+    if (canvasExport) {
+      files.push({
+        path: ARTIFACT_ENTRY,
+        bytes: Buffer.from(withMeta(canvasExport.overview), 'utf8'),
+      })
     }
     return {
       files,
