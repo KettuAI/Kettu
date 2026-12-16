@@ -39289,3 +39289,257 @@ describe('genuiForPromote optional state persistence (#6409)', () => {
     })
   })
 })
+
+describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
+  it('closes active bot_work and subagent sessions while stopping active routine/task turns without deleting routine/task histories', async () => {
+    const repo = path.join(dir, 'repo-remove-project')
+    await mkdir(repo, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    const cancelled: string[] = []
+    const closedSessions: string[] = []
+    const removedThreadIds: string[] = []
+    let acpSeq = 0
+
+    const makeMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'dontAsk', name: "Don't ask" },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    })
+    const connection = {
+      newSession: vi.fn(async () => ({
+        sessionId: `acp-rm-${++acpSeq}`,
+        config: [makeMode('default')],
+      })),
+      setConfigOption: vi.fn(async (_sessionId: string, _optionId: string, value: string) => [
+        makeMode(value),
+      ]),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: vi.fn(async (acpSessionId: string) => {
+        cancelled.push(acpSessionId)
+      }),
+      closeSession: vi.fn(async (acpSessionId: string) => {
+        closedSessions.push(acpSessionId)
+      }),
+      deleteSession: vi.fn(async () => {}),
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+
+    // Seed historical (non-live) routine and task records in the same project.
+    const histRoutine: SessionRecord = {
+      id: 'hist-routine-1',
+      agentId: 'claude-code',
+      acpSessionId: 'acp-hist-routine',
+      projectPath: repo,
+      title: 'Past nightly run',
+      createdAt: 10,
+      updatedAt: 20,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'routine',
+      routine: { routineId: 'r-hist', runId: 'run-hist', trigger: 'manual', scheduledFor: null },
+      description: null,
+      branch: null,
+    }
+    const histTask: SessionRecord = {
+      id: 'hist-task-1',
+      agentId: 'claude-code',
+      acpSessionId: 'acp-hist-task',
+      projectPath: repo,
+      title: 'Past workflow step',
+      createdAt: 11,
+      updatedAt: 21,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'task',
+      task: { taskId: 't-hist', stepId: 'step-hist', roundId: 'round-hist' },
+      description: null,
+      branch: null,
+    }
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: [histRoutine, histTask] })
+    await store.flush()
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: (id: string) => id === 'claude-code',
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => true,
+          status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+          runtime: () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+          ensureReady: async () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+        },
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+          remove: async (ids: string[]) => {
+            removedThreadIds.push(...ids)
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Live bot_work session + native subagent child, both with active turns/permissions.
+    const botWork = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Run background fix',
+      title: 'Bot work',
+      level: 'read',
+      bot: { botId: 'bot_rm1', requestId: 'req_rm1', role: 'work', visibility: 'project' },
+    })
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1))
+    const botWorkTarget = targets.get('acp-rm-1')!
+    expect(botWorkTarget).toBeDefined()
+    botWorkTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-bot-sub-1',
+          title: 'Bot subagent',
+          description: 'subagent',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    const botSub = sessions
+      .list()
+      .find((s) => s.origin === 'subagent' && s.parentId === botWork.sessionId)!
+    const botSubTarget = targets.get('acp-bot-sub-1')!
+    expect(botSub).toBeDefined()
+    expect(botSubTarget).toBeDefined()
+
+    const makePermReq = (id: string) => ({
+      toolEntryId: id,
+      toolCallId: id,
+      options: [
+        { id: 'allow-once', name: 'Allow', kind: 'allow_once' as const },
+        { id: 'reject-once', name: 'Deny', kind: 'reject_once' as const },
+      ],
+      output: {
+        patches: [
+          {
+            op: 'entry.add' as const,
+            entry: {
+              id,
+              kind: 'tool' as const,
+              title: id,
+              toolKind: 'execute' as const,
+              status: 'in_progress' as const,
+              locations: [],
+              content: [],
+              permission: null,
+              permissionResult: null,
+            },
+          },
+        ],
+        effects: [],
+      },
+    })
+
+    const botPerm = botWorkTarget.requestPermission(
+      makePermReq('perm-bot'),
+      new AbortController().signal,
+    )
+    const botSubPerm = botSubTarget.requestPermission(
+      makePermReq('perm-sub'),
+      new AbortController().signal,
+    )
+
+    // 2. Live routine run with an active turn and pending permission.
+    const liveRoutine = await sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'Check build',
+      mode: 'default',
+      scope: { level: 'read', web: false },
+      routine: { routineId: 'r-live', runId: 'run-live', trigger: 'manual', scheduledFor: null },
+    })
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2))
+    const routineTarget = targets.get('acp-rm-2')!
+    expect(routineTarget).toBeDefined()
+    const routinePerm = routineTarget.requestPermission(
+      makePermReq('perm-routine'),
+      new AbortController().signal,
+    )
+
+    // 3. Live workflow task step with an active turn.
+    const liveTask = await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      title: 'Live step',
+      prompt: 'Execute step',
+      task: { taskId: 't-live', stepId: 'step-live', roundId: 'round-live' },
+    })
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(3))
+
+    await sessions.removeProject(repo)
+
+    // All pending permissions (bot_work, subagent, live routine) were cancelled cleanly.
+    expect(await botPerm).toBe('cancelled')
+    expect(await botSubPerm).toBe('cancelled')
+    expect(await routinePerm).toBe('cancelled')
+
+    // Running turns on bot_work, live routine, and live task were cancelled & closed cleanly.
+    expect(cancelled).toContain('acp-rm-1')
+    expect(cancelled).toContain('acp-rm-2')
+    expect(cancelled).toContain('acp-rm-3')
+    expect(closedSessions).toContain('acp-rm-1')
+    expect(closedSessions).toContain('acp-rm-2')
+    expect(closedSessions).toContain('acp-rm-3')
+    expect(closedSessions).not.toContain('acp-bot-sub-1')
+    expect(targets.size).toBe(0)
+
+    // bot_work and its subagent were removed from the index and their threads deleted.
+    expect(sessions.has(botWork.sessionId)).toBe(false)
+    expect(sessions.has(botSub.id)).toBe(false)
+    expect(removedThreadIds).toContain(botWork.sessionId)
+    expect(removedThreadIds).toContain(botSub.id)
+
+    // Routine and task sessions (both live-then-stopped and historical) keep their records & threads.
+    expect(sessions.has(liveRoutine.id)).toBe(true)
+    expect(sessions.has(liveTask.id)).toBe(true)
+    expect(sessions.has(histRoutine.id)).toBe(true)
+    expect(sessions.has(histTask.id)).toBe(true)
+    expect(removedThreadIds).not.toContain(liveRoutine.id)
+    expect(removedThreadIds).not.toContain(liveTask.id)
+    expect(removedThreadIds).not.toContain(histRoutine.id)
+    expect(removedThreadIds).not.toContain(histTask.id)
+  })
+})

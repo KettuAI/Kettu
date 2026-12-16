@@ -543,7 +543,7 @@ export class PiConnection implements AgentConnection {
   readonly closed: Promise<void>
   private resolveClosed!: () => void
   private done = false
-  private readonly cli: string
+  private cli: string
   private readonly version: string | null
   /** Kettu's extension, once `initialize` wrote it for a pi that takes MCP servers from one. */
   private extension: string | null = null
@@ -1630,6 +1630,7 @@ export class PiConnection implements AgentConnection {
   private async launch(session: Session, start: Start): Promise<Proc> {
     const { spec, env } = this.context
     const command = (await this.context.currentCli?.(this.cli)) ?? this.cli
+    this.cli = command
     const args = [...spec.args, '--no-themes']
     const extra: Record<string, string> = {}
     let permissionNonce: string | null = null

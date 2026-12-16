@@ -46,7 +46,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
-import { getEnv, type Env } from '../find-command'
+import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
@@ -788,7 +788,15 @@ export class ClaudeConnection implements AgentConnection {
 
   /** The agent's environment with its own variables, as Claude Code gets it. */
   private get env(): Env {
-    return { ...this.context.env, ...this.context.spec.env }
+    const merged: Env = { ...this.context.env, ...this.context.spec.env }
+    const platform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    if (this.cli && getEnv(merged, CLI_VARIABLE, platform) !== undefined) {
+      deleteEnv(merged, CLI_VARIABLE, platform)
+      merged[CLI_VARIABLE] = this.cli
+    }
+    return merged
   }
 
   /** Where Claude Code keeps its Plan mode plans: `plans` in its configuration folder. */
@@ -1490,6 +1498,13 @@ export class ClaudeConnection implements AgentConnection {
           ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
+    const cliPlatform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    if (getEnv(env as Env, CLI_VARIABLE, cliPlatform) !== undefined) {
+      deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
+      env[CLI_VARIABLE] = cli
+    }
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null

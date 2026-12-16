@@ -3784,3 +3784,273 @@ describe('Pre-init Claude Code terminal authMethods fallback (#6100)', () => {
     }
   })
 })
+
+describe('Hosted CLI binaryPath switch without restarting running sessions (#6514)', () => {
+  it('switches Claude Code, Pi, and ZCode currentCli when binaryPath changes while the old executable stays on disk (#6514)', async () => {
+    const root = await tempFolder('kettu-binary-path-switch-')
+    const makeBin = async (name: string) => {
+      const file = path.join(root, name)
+      await writeFile(file, '#!/bin/sh\nexit 0\n', 'utf8')
+      await chmod(file, 0o755)
+      return file
+    }
+    const claudeA = await makeBin('claude-a')
+    const claudeB = await makeBin('claude-b')
+    const sdkV1 = await makeBin('sdk-v1.mjs')
+    const sdkV2 = await makeBin('sdk-v2.mjs')
+    const piA = await makeBin('pi-a')
+    const piB = await makeBin('pi-b')
+    const zcodeA = await makeBin('zcode-a')
+    const zcodeB = await makeBin('zcode-b')
+
+    let currentSettings = makeSettings({
+      agents: {
+        'claude-code': { enabled: true, binaryPath: claudeA },
+        pi: { enabled: true, binaryPath: piA },
+        zcode: { enabled: true, binaryPath: zcodeA },
+      },
+    })
+    let claudeSdkPath = sdkV1
+    let zcodeUseScriptRunner = false
+    const capturedCurrentCli = new Map<string, (started: string) => Promise<string>>()
+
+    const makeHostedDriver = (id: string) => ({
+      kind: 'hosted' as const,
+      connect: (ctx: { currentCli?: (started: string) => Promise<string> }) => {
+        if (ctx.currentCli) capturedCurrentCli.set(id, ctx.currentCli)
+        return {
+          closed: new Promise<void>(() => {}),
+          initialize: async (): Promise<AgentInit> => ({
+            name: id,
+            version: '1.0.0',
+            capabilities: {
+              loadSession: false,
+              listSessions: false,
+              resumeSession: false,
+              closeSession: false,
+              deleteSession: false,
+              forkSession: false,
+              forkAtMessage: false,
+              ownTitles: null,
+              logout: false,
+              steering: false,
+              mcpHttp: false,
+              mcpSse: false,
+              mcpStdio: false,
+              prompt: { image: false, audio: false, embeddedContext: false },
+            },
+            authMethods: [],
+            raw: null,
+          }),
+          close: () => {},
+          isClosed: false,
+        } as unknown as AgentConnection
+      },
+    })
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE, PI, ZCODE],
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '1.0.0',
+      env: new EnvironmentService({
+        platform: 'darwin',
+        nodeRuntime: { command: process.execPath, env: {} },
+        baseEnv: { HOME: root, PATH: '/usr/local/bin:/usr/bin' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('hosted harnesses should not use process launcher')
+        },
+      },
+      drivers: {
+        'claude-sdk': makeHostedDriver('claude-code'),
+        'pi-rpc': makeHostedDriver('pi'),
+        'zcode-cli': makeHostedDriver('zcode'),
+      },
+      settings: () => currentSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async (def, ctx): Promise<Detection> => {
+        const chosen = ctx.binaryOverride
+        if (def.id === 'claude-code') {
+          const cliPath = chosen ?? claudeA
+          if (!(await ctx.isExecutable(cliPath))) {
+            return {
+              state: 'not-installed',
+              detail: `Cannot run ${cliPath}`,
+              reason: { kind: 'cannot-run', why: 'unusable' },
+            }
+          }
+          return {
+            state: 'available',
+            spec: {
+              command: claudeSdkPath,
+              args: [],
+              env: { CLAUDE_CODE_EXECUTABLE: cliPath },
+              shell: false,
+              display: { command: claudeSdkPath, args: [], env: {} },
+              cli: cliPath,
+            },
+            adapter: null,
+            cli: { path: cliPath, version: '2.1.300', variable: null, problem: null },
+          }
+        }
+        if (def.id === 'pi') {
+          const bin = chosen ?? piA
+          return {
+            state: 'available',
+            spec: {
+              command: bin,
+              args: ['--mode', 'rpc'],
+              env: {},
+              shell: false,
+              display: { command: bin, args: ['--mode', 'rpc'], env: {} },
+            },
+            adapter: null,
+            cli: { path: bin, version: '1.8.0', variable: null, problem: null },
+          }
+        }
+        if (def.id === 'zcode') {
+          if (zcodeUseScriptRunner) {
+            return {
+              state: 'available',
+              spec: {
+                command: process.execPath,
+                args: ['/opt/zcode/zcode.cjs'],
+                env: { ELECTRON_RUN_AS_NODE: '1' },
+                shell: false,
+                display: { command: process.execPath, args: ['/opt/zcode/zcode.cjs'], env: {} },
+              },
+              adapter: null,
+              cli: {
+                path: '/opt/zcode/zcode.cjs',
+                version: '1.0.0',
+                variable: null,
+                problem: null,
+              },
+            }
+          }
+          const bin = chosen ?? zcodeA
+          return {
+            state: 'available',
+            spec: {
+              command: bin,
+              args: [],
+              env: {},
+              shell: false,
+              display: { command: bin, args: [], env: {} },
+            },
+            adapter: null,
+            cli: { path: bin, version: '1.0.0', variable: null, problem: null },
+          }
+        }
+        throw new Error(`Unexpected harness ${def.id}`)
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.detectAll()
+      await agents.ensureReady('claude-code')
+      await agents.ensureReady('pi')
+      await agents.ensureReady('zcode')
+
+      const claudeCurrent = capturedCurrentCli.get('claude-code')!
+      const piCurrent = capturedCurrentCli.get('pi')!
+      const zcodeCurrent = capturedCurrentCli.get('zcode')!
+      expect(await claudeCurrent(claudeA)).toBe(claudeA)
+      expect(await piCurrent(piA)).toBe(piA)
+      expect(await zcodeCurrent(zcodeA)).toBe(zcodeA)
+
+      // Switch binaryPath A -> B for all 3 harnesses while A remains executable on disk.
+      const prev1 = currentSettings
+      currentSettings = makeSettings({
+        agents: {
+          'claude-code': { enabled: true, binaryPath: claudeB },
+          pi: { enabled: true, binaryPath: piB },
+          zcode: { enabled: true, binaryPath: zcodeB },
+        },
+      })
+      await agents.settingsChanged(prev1, currentSettings)
+
+      expect(await claudeCurrent(claudeA)).toBe(claudeB)
+      expect(await piCurrent(piA)).toBe(piB)
+      expect(await zcodeCurrent(zcodeA)).toBe(zcodeB)
+
+      // Clearing binaryPath switches back to auto-detected A even while B remains executable.
+      const prev2 = currentSettings
+      currentSettings = makeSettings({
+        agents: {
+          'claude-code': { enabled: true },
+          pi: { enabled: true },
+          zcode: { enabled: true },
+        },
+      })
+      await agents.settingsChanged(prev2, currentSettings)
+      expect(await claudeCurrent(claudeB)).toBe(claudeA)
+      expect(await piCurrent(piB)).toBe(piA)
+      expect(await zcodeCurrent(zcodeB)).toBe(zcodeA)
+
+      // A background SDK update that leaves Claude's CLI path unchanged still allows starting A.
+      claudeSdkPath = sdkV2
+      const prev3 = currentSettings
+      currentSettings = makeSettings({
+        locale: 'en',
+        agents: {
+          'claude-code': { enabled: true },
+          pi: { enabled: true },
+          zcode: { enabled: true },
+        },
+      })
+      await agents.settingsChanged(prev3, currentSettings)
+      expect(await claudeCurrent(claudeA)).toBe(claudeA)
+
+      // Changing Claude's binaryPath to a non-existent path rejects instead of silently reusing A.
+      claudeSdkPath = sdkV1
+      const prev4 = currentSettings
+      const missingPath = path.join(root, 'missing-claude')
+      currentSettings = makeSettings({
+        locale: 'en',
+        agents: {
+          'claude-code': { enabled: true, binaryPath: missingPath },
+          pi: { enabled: true },
+          zcode: { enabled: true },
+        },
+      })
+      await agents.settingsChanged(prev4, currentSettings)
+      await expect(claudeCurrent(claudeA)).rejects.toThrow(/Cannot run/)
+
+      // Switching ZCode from standalone binary to script runner (args/env changed) asks for restart.
+      zcodeUseScriptRunner = true
+      const prev5 = currentSettings
+      currentSettings = makeSettings({
+        locale: 'en',
+        agents: {
+          'claude-code': { enabled: true },
+          pi: { enabled: true },
+          zcode: { enabled: true, binaryPath: '/opt/zcode/zcode.cjs' },
+        },
+      })
+      await agents.settingsChanged(prev5, currentSettings)
+      await expect(zcodeCurrent(zcodeA)).rejects.toThrow(/restart/i)
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})

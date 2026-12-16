@@ -181,6 +181,7 @@ export class ZCodeConnection implements AgentConnection {
   readonly unpromptedSessions = true
   private resolveClosed!: () => void
   private _isClosed = false
+  private cli: string
   private readonly platform: Platform
   private readonly home: string
   private readonly cacheFile: string | null
@@ -188,6 +189,7 @@ export class ZCodeConnection implements AgentConnection {
   private readonly targets = new Map<string, SessionTarget>()
 
   constructor(private readonly context: HostedContext) {
+    this.cli = context.spec.command
     this.platform = context.platform ?? (process.platform as Platform)
     this.home =
       context.home ??
@@ -222,9 +224,8 @@ export class ZCodeConnection implements AgentConnection {
   }
 
   private async resolveProgram(): Promise<{ command: string; baseArgs: readonly string[] }> {
-    const command = this.context.currentCli
-      ? await this.context.currentCli(this.context.spec.command)
-      : this.context.spec.command
+    const command = this.context.currentCli ? await this.context.currentCli(this.cli) : this.cli
+    this.cli = command
     // 若 spec.command 是 node / Electron runner（例如运行 zcode.cjs / zcode.mjs），保留其入口参数。
     return { command, baseArgs: this.context.spec.args }
   }
