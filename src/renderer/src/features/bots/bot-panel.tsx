@@ -1688,13 +1688,13 @@ function TaskRow({
   const syncedAt = useBotLastSync(bot.id).at
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
-  const targetHostInfo = useHostInfo(request.targetHostId)
+  const targetHostInfo = useHostInfo(request.targetHostId ?? botHome)
   const fallbackTargetPlatform = useBotsStore((s) =>
-    request.targetPlatform
+    request.targetPlatform || (s.targetsHome ?? null) !== botHome
       ? ''
       : (s.targets.find((target) => target.hostId === request.targetHostId)?.platform ?? ''),
   )
-  const targetPlatform = request.targetPlatform || targetHostInfo.platform || fallbackTargetPlatform
+  const targetPlatform = request.targetPlatform || fallbackTargetPlatform || targetHostInfo.platform
   const status = request.status
   const busy = actions.busy === request.id
   const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null

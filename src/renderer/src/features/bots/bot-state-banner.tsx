@@ -80,7 +80,12 @@ export function BotStateBanner({
   )
   const here = useHostInfo(null)
   const relocatedHost = useOtherHost(bot.relocatedTo?.hostId ?? null)
-  const relocatedPlatform = relocatedHost?.platform ?? ''
+  const hasActiveLocalCopy = useBotsStore((s) => {
+    const local = s.byId[rawId]
+    return Boolean(local && (s.homes[rawId] ?? null) === null && !local.relocatedTo)
+  })
+  const relocatedPlatform =
+    relocatedHost?.platform ?? (home !== null && hasActiveLocalCopy ? here.platform : '')
   const isHostOffline = offline ?? Boolean(home && isAway(home.connection))
 
   const handleTakeover = async () => {
