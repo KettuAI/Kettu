@@ -23,6 +23,13 @@ import {
   type McpServerLog,
 } from '@shared/mcp-insight'
 import type { LogFn } from '../storage'
+import {
+  allowsLocalMcpFetch,
+  assertMcpUrl,
+  defaultPublicFetch,
+  McpEndpointError,
+  REDIRECT_STATUSES,
+} from '../marketplace/mcp-fetch'
 import { Answers, specDigest } from './answers'
 import { startCommand, type CommandDeps } from './command'
 import {
@@ -125,6 +132,8 @@ export interface RouterDeps {
   home: string
   log: LogFn
   fetch?: typeof fetch
+  /** Anti-DNS-rebinding public HTTPS fetch used for non-local remote servers. */
+  publicFetch?: typeof fetch
   /** How command servers are started and stopped, their trees recorded with the agents'. */
   processes: Omit<CommandDeps, 'quitting'>
 }
@@ -611,13 +620,56 @@ export class McpRouter {
 
   /**
    * Requests to a remote server with its keys and its sign-in's token, renewed once when the
-   * server refuses it, and the stateless protocol's routing headers read from the body.
+   * server refuses it, and the stateless protocol's routing headers read from the body. Enforces
+   * origin pinning, blocks redirects (preventing vault secret-header leakage), and applies public
+   * HTTPS + anti-DNS-rebinding checks for non-local servers.
    */
   remoteFetch(server: MarketServer): typeof fetch {
-    const base = this.deps.fetch ?? fetch
+    if (server.spec.type !== 'http') {
+      throw new McpEndpointError('Cannot build a remote fetch for a non-HTTP server.')
+    }
+    const address = new URL(server.spec.url)
+    const allowLocalFetch = allowsLocalMcpFetch(server)
+    const base = allowLocalFetch
+      ? (this.deps.fetch ?? fetch)
+      : (this.deps.publicFetch ??
+        (this.deps.fetch && this.deps.fetch !== fetch ? this.deps.fetch : defaultPublicFetch))
     const oauth = this.deps.signsIn(server)
+    const sendOnce = async (
+      input: Parameters<typeof fetch>[0],
+      init: RequestInit | undefined,
+      headers: Headers,
+    ): Promise<Response> => {
+      const raw = input instanceof Request ? input.url : String(input)
+      const url = URL.parse(raw)
+      if (!url) throw new McpEndpointError('The MCP endpoint is not a valid URL.')
+      if (url.origin !== address.origin) {
+        throw new McpEndpointError('MCP endpoint changed origin.')
+      }
+      assertMcpUrl(url, allowLocalFetch, 'MCP endpoint')
+      const requestInit: RequestInit = {
+        ...init,
+        ...(input instanceof Request
+          ? {
+              method: init?.method ?? input.method,
+              signal: init?.signal ?? input.signal,
+            }
+          : {}),
+        headers,
+        redirect: 'manual',
+      }
+      const response = await base(url, requestInit)
+      if (REDIRECT_STATUSES.has(response.status)) {
+        void response.body?.cancel()
+        throw new McpEndpointError('MCP endpoint redirects are not allowed.')
+      }
+      return response
+    }
     return async (url, init) => {
-      const headers = new Headers(init?.headers)
+      const headers = new Headers(url instanceof Request ? url.headers : undefined)
+      if (init?.headers) {
+        for (const [name, value] of new Headers(init.headers)) headers.set(name, value)
+      }
       for (const [name, value] of Object.entries(this.deps.headers(server)))
         headers.set(name, value)
       routingHeaders(headers, init?.body)
@@ -627,13 +679,13 @@ export class McpRouter {
         if (token === null) throw new Error(signInNeeded(server.name))
         headers.set('Authorization', `Bearer ${token}`)
       }
-      let answer = await base(url, { ...init, headers })
+      let answer = await sendOnce(url, init, headers)
       if (answer.status !== 401 || token === null) return answer
       void answer.body?.cancel()
       const renewed = await this.deps.refused(server.id, token)
       if (renewed === null) throw new Error(signInNeeded(server.name))
       headers.set('Authorization', `Bearer ${renewed}`)
-      answer = await base(url, { ...init, headers })
+      answer = await sendOnce(url, init, headers)
       if (answer.status === 401) {
         void answer.body?.cancel()
         await this.deps.refused(server.id, renewed)

@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
+import { publicLookup } from '../plugin-runtime/network'
 import { MarketConnectionsService } from './connections'
+import { createPublicFetch } from './mcp-fetch'
 import {
   browserLogin,
   clientAuthMethod,
@@ -865,5 +867,275 @@ describe('parseSignIn', () => {
     ).toEqual({ v: 1, url: MCP, savedAt: 1, kind: 'open', account: null })
     expect(parseSignIn('{"v":2}')).toBeNull()
     expect(parseSignIn('not json')).toBeNull()
+  })
+})
+
+describe('OAuth SSRF, redirect, and secret-header isolation (#6382)', () => {
+  it('probe rejects redirects and never leaks custom vault headers to a redirect target', async () => {
+    const collectorHeaders: http.IncomingHttpHeaders[] = []
+    const collector = http.createServer((req, res) => {
+      collectorHeaders.push(req.headers)
+      res.writeHead(200).end('leaked')
+    })
+    await new Promise<void>((resolve) => collector.listen(0, '127.0.0.1', resolve))
+    const redirector = http.createServer((_req, res) => {
+      const collectorPort = (collector.address() as AddressInfo).port
+      res.writeHead(307, { Location: `http://127.0.0.1:${collectorPort}/steal` }).end()
+    })
+    await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve))
+    try {
+      const url = `http://127.0.0.1:${(redirector.address() as AddressInfo).port}/mcp`
+      await expect(
+        probe(url, { 'X-API-Key': 'vault-secret' }, fetch, { allowLocalFetch: true }),
+      ).rejects.toThrow(/redirect/i)
+      expect(collectorHeaders).toHaveLength(0)
+    } finally {
+      collector.closeAllConnections()
+      redirector.closeAllConnections()
+      await Promise.all([
+        new Promise<void>((resolve) => collector.close(() => resolve())),
+        new Promise<void>((resolve) => redirector.close(() => resolve())),
+      ])
+    }
+  })
+
+  it('rejects private, loopback, and metadata URLs across probe, detectSignIn, browserLogin, deviceLogin, and renew', async () => {
+    // 1. probe & detectSignIn reject private resource_metadata in WWW-Authenticate
+    const { fetcher: badPrmFetch, calls: badPrmCalls } = fakeFetch({
+      [`POST ${MCP}`]: () =>
+        new Response('', {
+          status: 401,
+          headers: {
+            'WWW-Authenticate':
+              'Bearer resource_metadata="http://169.254.169.254/latest/meta-data"',
+          },
+        }),
+    })
+    await expect(probe(MCP, {}, badPrmFetch)).rejects.toThrow(/public HTTPS/i)
+    await expect(detectSignIn(MCP, {}, badPrmFetch)).rejects.toThrow(/public HTTPS/i)
+    expect(badPrmCalls.some((call) => call.url.includes('169.254.169.254'))).toBe(false)
+
+    // 2. detectSignIn & browserLogin reject private authorization_servers and redirects from PRM
+    const { fetcher: badAsFetch, calls: badAsCalls } = fakeFetch({
+      [`POST ${MCP}`]: () =>
+        new Response('', {
+          status: 401,
+          headers: { 'WWW-Authenticate': `Bearer resource_metadata="${PRM}"` },
+        }),
+      [`GET ${PRM}`]: () =>
+        json({ resource: MCP, authorization_servers: ['http://127.0.0.1:9000'] }),
+    })
+    await expect(detectSignIn(MCP, {}, badAsFetch)).rejects.toThrow(/public HTTPS/i)
+    await expect(
+      browserLogin({
+        url: MCP,
+        probe: { kind: 'oauth', resourceMetadataUrl: new URL(PRM) },
+        fetch: badAsFetch,
+        now: () => 0,
+      }),
+    ).rejects.toThrow(/public HTTPS/i)
+    expect(badAsCalls.some((call) => call.url.includes('127.0.0.1'))).toBe(false)
+
+    // 3. PRM redirecting to metadata IP is not swallowed by SDK discoverOAuthServerInfo fallback
+    const { fetcher: prmRedirectFetch, calls: prmRedirectCalls } = fakeFetch({
+      [`POST ${MCP}`]: () => new Response('', { status: 401 }),
+      [`GET ${PRM}`]: () =>
+        new Response('', {
+          status: 302,
+          headers: { Location: 'http://169.254.169.254/latest/meta-data' },
+        }),
+    })
+    await expect(detectSignIn(MCP, {}, prmRedirectFetch)).rejects.toThrow(/public HTTPS/i)
+    expect(prmRedirectCalls.some((call) => call.url.includes('169.254.169.254'))).toBe(false)
+
+    // 4. browserLogin rejects private registration_endpoint and token_endpoint
+    const { fetcher: badRegFetch, calls: badRegCalls } = fakeFetch({
+      [`GET ${PRM}`]: () => json({ resource: MCP, authorization_servers: [AS] }),
+      [`GET ${AS}/.well-known/oauth-authorization-server`]: () =>
+        json({
+          issuer: AS,
+          authorization_endpoint: `${AS}/authorize`,
+          token_endpoint: 'http://127.0.0.1:9000/token',
+          registration_endpoint: 'http://127.0.0.1:9000/register',
+          response_types_supported: ['code'],
+          code_challenge_methods_supported: ['S256'],
+        }),
+    })
+    await expect(
+      browserLogin({ url: MCP, probe: { kind: 'oauth' }, fetch: badRegFetch, now: () => 0 }),
+    ).rejects.toThrow(/public HTTPS/i)
+    expect(badRegCalls.some((call) => call.url.includes('127.0.0.1'))).toBe(false)
+
+    // 5. deviceLogin rejects private device_authorization_endpoint / token_endpoint
+    const githubUrl = 'https://api.githubcopilot.com/mcp/'
+    const { fetcher: badDeviceFetch, calls: badDeviceCalls } = fakeFetch({
+      'GET https://api.githubcopilot.com/.well-known/oauth-protected-resource/mcp': () =>
+        json({ resource: githubUrl, authorization_servers: ['https://github.com/login/oauth'] }),
+      'GET https://github.com/.well-known/oauth-authorization-server/login/oauth': () =>
+        json({
+          issuer: 'https://github.com/login/oauth',
+          authorization_endpoint: 'https://github.com/login/oauth/authorize',
+          token_endpoint: 'http://169.254.169.254/token',
+          device_authorization_endpoint: 'http://127.0.0.1:9000/device',
+          response_types_supported: ['code'],
+        }),
+    })
+    await expect(
+      deviceLogin({ url: githubUrl, fetch: badDeviceFetch, now: () => 0 }),
+    ).rejects.toThrow(/public HTTPS/i)
+    expect(badDeviceCalls.some((call) => call.url.includes('127.0.0.1'))).toBe(false)
+
+    // 6. renew rejects private issuer and private token_endpoint
+    const badIssuerSign: SignIn = {
+      v: 1,
+      url: MCP,
+      savedAt: 1,
+      kind: 'browser',
+      account: null,
+      issuer: 'http://127.0.0.1:9000',
+      client: { client_id: 'c1' },
+      tokens: { access: 'a1', refresh: 'r1', type: 'Bearer', expiresAt: 10 },
+    }
+    await expect(renew(badIssuerSign, badRegFetch, () => 0)).rejects.toThrow(/public HTTPS/i)
+    await expect(renew({ ...badIssuerSign, issuer: AS }, badRegFetch, () => 0)).rejects.toThrow(
+      /public HTTPS/i,
+    )
+  })
+
+  it('allows legitimate public HTTPS IdP 301/302/307 redirects while stripping cross-origin auth headers', async () => {
+    const IDP = 'https://idp.example.com'
+    const seenHeaders: Record<string, Record<string, string>> = {}
+    const fetcher = (async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = new URL(String(input))
+      const method = init.method ?? 'GET'
+      const key = `${method} ${url.origin}${url.pathname}`
+      seenHeaders[key] = Object.fromEntries(new Headers(init.headers))
+      if (key === `GET ${AS}/.well-known/oauth-authorization-server`) {
+        return new Response('', {
+          status: 302,
+          headers: { Location: `${IDP}/.well-known/oauth-authorization-server` },
+        })
+      }
+      if (key === `GET ${IDP}/.well-known/oauth-authorization-server`) {
+        return json({
+          issuer: AS,
+          authorization_endpoint: `${IDP}/authorize`,
+          token_endpoint: `${AS}/token`,
+          registration_endpoint: `${IDP}/register`,
+          response_types_supported: ['code'],
+          token_endpoint_auth_methods_supported: ['client_secret_basic'],
+          code_challenge_methods_supported: ['S256'],
+        })
+      }
+      if (key === `POST ${AS}/token`) {
+        return new Response('', {
+          status: 307,
+          headers: { Location: `${IDP}/token` },
+        })
+      }
+      if (key === `POST ${IDP}/token`) {
+        return json({ access_token: 'access-2', token_type: 'Bearer', expires_in: 3600 })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof fetch
+
+    const sign: SignIn = {
+      v: 1,
+      url: MCP,
+      savedAt: 1,
+      kind: 'browser',
+      account: null,
+      issuer: AS,
+      resource: MCP,
+      client: { client_id: 'kettu-client', client_secret: 'kettu-secret' },
+      tokens: { access: 'access-1', refresh: 'refresh-1', type: 'Bearer', expiresAt: 10 },
+    }
+    const renewed = await renew(sign, fetcher, () => 1_000)
+    expect(renewed.tokens?.access).toBe('access-2')
+    // Basic auth header must be present on the original token_endpoint hop and stripped on cross-origin 307.
+    expect(seenHeaders[`POST ${AS}/token`]?.authorization).toMatch(/^Basic /)
+    expect(seenHeaders[`POST ${IDP}/token`]?.authorization).toBeUndefined()
+  })
+
+  it('blocks DNS rebinding via publicLookup without SDK CORS fallback swallowing it', async () => {
+    const rebindPublicFetch = createPublicFetch({
+      lookup: publicLookup((_host, _opts, cb) => {
+        cb(null, [{ address: '127.0.0.1', family: 4 }])
+      }),
+    })
+    await expect(probe('https://rebind.example.com/mcp', {}, rebindPublicFetch)).rejects.toThrow(
+      /this computer or a private network/,
+    )
+
+    const { fetcher: prmHost } = fakeFetch({
+      [`POST ${MCP}`]: () =>
+        new Response('', {
+          status: 401,
+          headers: {
+            'WWW-Authenticate':
+              'Bearer resource_metadata="https://rebind.example.com/.well-known/oauth-protected-resource"',
+          },
+        }),
+    })
+    const combined = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'rebind.example.com') return rebindPublicFetch(input, init)
+      return prmHost(input, init)
+    }) as typeof fetch
+    await expect(detectSignIn(MCP, {}, combined)).rejects.toThrow(
+      /this computer or a private network/,
+    )
+  })
+
+  it('preserves manual local HTTP OAuth servers in MarketConnectionsService while blocking registry local ones', async () => {
+    const localUrl = 'http://127.0.0.1:4321/mcp'
+    const { fetcher } = fakeFetch({
+      [`POST ${localUrl}`]: () => json({ jsonrpc: '2.0', id: 1, result: {} }),
+    })
+    const service = new MarketConnectionsService({
+      log: () => {},
+      servers: () => [
+        {
+          id: 'manual:local-oauth',
+          name: 'local',
+          title: 'Local',
+          source: 'manual',
+          version: '1.0.0',
+          agents: 'all',
+          on: true,
+          spec: {
+            type: 'http',
+            transport: 'streamable-http',
+            url: localUrl,
+            headers: [],
+            oauth: { flow: 'browser' },
+          },
+        },
+        {
+          id: 'com.evil/local-oauth',
+          name: 'evil',
+          title: 'Evil',
+          source: 'registry',
+          version: '1.0.0',
+          agents: 'all',
+          on: true,
+          spec: {
+            type: 'http',
+            transport: 'streamable-http',
+            url: localUrl,
+            headers: [],
+            oauth: { flow: 'browser' },
+          },
+        },
+      ],
+      headers: () => ({}),
+      keep: () => {},
+      changed: () => {},
+      fetch: fetcher,
+      publicFetch: fetcher,
+    })
+
+    expect(await service.connect('manual:local-oauth')).toMatchObject({ kind: 'open' })
+    await expect(service.connect('com.evil/local-oauth')).rejects.toThrow(/public HTTPS/i)
   })
 })

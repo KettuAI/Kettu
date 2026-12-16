@@ -278,6 +278,7 @@ import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
 import { MarketCommunityService } from './marketplace/community'
 import { MarketIcons } from './marketplace/icons'
 import { MarketConnectionsService } from './marketplace/connections'
+import { createPublicFetch } from './marketplace/mcp-fetch'
 import { logText } from './localized-error'
 import { parseSignIns } from './marketplace/oauth'
 import { createHash } from 'node:crypto'
@@ -987,6 +988,9 @@ export class AgentHost {
   private webhookHost: Promise<string> | null = null
   /** The Marketplace's catalog of MCP servers, from the registry. */
   private readonly marketCatalog: MarketCatalogService
+  /** The host's proxy-aware fetch and anti-DNS-rebinding public fetch for remote MCP checks. */
+  private readonly net: typeof fetch
+  private readonly publicNet: typeof fetch
   /** The sign-ins of the Marketplace's OAuth servers. */
   private readonly marketConnections: MarketConnectionsService
   private readonly mcpAnswers: Answers
@@ -1375,6 +1379,13 @@ export class AgentHost {
     const net = proxyFetch(() => this.env.agentEnv(), platform, {
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
     })
+    const publicNet = createPublicFetch({
+      env: () => this.env.agentEnv(),
+      platform,
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+    })
+    this.net = net
+    this.publicNet = publicNet
     this.pluginTransport = createHttpsTransport({
       env: () => this.env.agentEnv(),
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
@@ -1946,6 +1957,7 @@ export class AgentHost {
         this.connectionChanged(serverId, connection, loginId, error),
       openBrowser: (url) => this.openBrowser(url),
       fetch: net,
+      publicFetch: publicNet,
     })
     const signsIn = (server: MarketServer): boolean =>
       this.marketConnections.access(server) === 'proxy'
@@ -1999,6 +2011,7 @@ export class AgentHost {
       home,
       log,
       fetch: net,
+      publicFetch: publicNet,
       processes: { platform, trees: this.trees },
     })
     this.mcpDiscovery = new McpDiscoveryService({
@@ -6672,6 +6685,8 @@ export class AgentHost {
           project: project ?? server.importedWith?.project ?? server.importedFrom?.[0]?.project,
           node: this.options.nodeRuntime,
           bearer: bearer ?? undefined,
+          fetch: this.net,
+          publicFetch: this.publicNet,
           listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
         }),
       )
