@@ -196,6 +196,22 @@ export function isDefaultAgent(id: AgentId): id is HarnessId {
   return !id.includes('~')
 }
 
+/**
+ * Whether an `agents.list` or `agent.status` payload carries a usable non-empty agent ID.
+ * Unknown harness IDs from newer remote hosts stay allowed so clients degrade gracefully.
+ */
+export function hasValidAgentId<T extends { id: AgentId }>(value: unknown): value is T {
+  if (typeof value !== 'object' || value === null) return false
+  const { id } = value as { id?: unknown }
+  return typeof id === 'string' && id.trim().length > 0
+}
+
+/** Filters malformed or empty-ID entries out of an `agents.list` response. */
+export function filterValidAgentStatuses<T extends { id: AgentId }>(value: unknown): T[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is T => hasValidAgentId<T>(item))
+}
+
 /** The id an added agent gets from its name, unique among `taken`. */
 export function addedAgentId(harness: HarnessId, name: string, taken: readonly string[]): AgentId {
   const base =

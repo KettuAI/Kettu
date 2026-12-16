@@ -8,6 +8,7 @@ import type {
   AgentTask,
   EnvironmentInfo,
 } from '@shared/agent-host'
+import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import {
   awaitsPackage,
   hasProgram,
@@ -22,14 +23,7 @@ import {
   type AgentId,
   type HarnessId,
 } from '@shared/thread'
-import {
-  errorMessage,
-  filterValidAgentStatuses,
-  host,
-  hostAt,
-  isValidAgentStatus,
-  type HostRequest,
-} from '@renderer/lib/host'
+import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { newestReadings, type PlanReading } from '@renderer/lib/plan-readings'
 import { useSettingsStore } from '@renderer/stores/settings'
 
@@ -112,7 +106,7 @@ export function createAgentsStore(
     updated: {},
     taskErrors: {},
     setAll(statuses) {
-      const valid = filterValidAgentStatuses(statuses)
+      const valid = filterValidAgentStatuses<AgentStatus>(statuses)
       set({ ...listOf(valid), loaded: true })
       options?.onStatuses?.(valid)
     },
@@ -123,7 +117,7 @@ export function createAgentsStore(
       }))
     },
     setOne(status) {
-      if (!isValidAgentStatus(status)) return
+      if (!hasValidAgentId<AgentStatus>(status)) return
       set((state) => ({
         byId: { ...state.byId, [status.id]: status },
         // An agent added since takes its place beside its harness's other agents.
@@ -229,7 +223,7 @@ export function createAgentsStore(
 export const useAgentsStore = createAgentsStore(host)
 
 function listOf(statuses: AgentStatus[]): HostAgents {
-  const valid = filterValidAgentStatuses(statuses)
+  const valid = filterValidAgentStatuses<AgentStatus>(statuses)
   return {
     byId: Object.fromEntries(valid.map((s) => [s.id, s])),
     order: sortAgentIds(valid.map((s) => s.id)),
@@ -357,7 +351,7 @@ export function markHostAgentUpdated(hostId: string, agentId: AgentId): void {
 }
 
 export function hostAgentChanged(hostId: string, status: AgentStatus): void {
-  if (!isValidAgentStatus(status)) return
+  if (!hasValidAgentId<AgentStatus>(status)) return
   useAgentsStore.setState((state) => {
     const prevAgents = state.hosts[hostId] ?? NO_AGENTS
     const nextAgents: HostAgents = {

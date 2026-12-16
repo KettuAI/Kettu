@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import { PortRequestError } from '@shared/port-rpc'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
 import {
@@ -10,7 +11,6 @@ import {
   botWorkspaceHost,
   dispatchShowOnHosts,
   errorLogSummary,
-  filterValidAgentStatuses,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
@@ -21,7 +21,6 @@ import {
   hasBotOnHost,
   hintArtifactHost,
   hostOfBotKey,
-  isValidAgentStatus,
   isWindowRevokedError,
   learnArtifactHost,
   learnBotHost,
@@ -2214,8 +2213,8 @@ describe('fromHost and fromHostEvent fast qualification paths', () => {
 
       expect(filtered.map((item) => item.id)).toEqual(['codex', 'future-agent~work'])
       expect(filterValidAgentStatuses(null)).toEqual([])
-      expect(isValidAgentStatus({ id: 'future-agent' })).toBe(true)
-      expect(isValidAgentStatus({ id: '' })).toBe(false)
+      expect(hasValidAgentId({ id: 'future-agent' })).toBe(true)
+      expect(hasValidAgentId({ id: '' })).toBe(false)
 
       setHostAgents(HOST_A, [
         { id: '', name: 'Bad' } as never,

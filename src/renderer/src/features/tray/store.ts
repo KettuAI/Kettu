@@ -4,6 +4,7 @@
 
 import { create } from 'zustand'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { IslandState } from '@shared/island'
 import type { Locale } from '@shared/locale'
 import type { PortConnectionState } from '@shared/port-rpc'
@@ -87,12 +88,6 @@ function hasUsageWidget(settings: SettingsFile | null): boolean {
   return Array.isArray(widgets) && widgets.some((w) => w.kind === 'usage')
 }
 
-function hasValidAgentId(status: unknown): status is AgentStatus {
-  if (typeof status !== 'object' || status === null) return false
-  const { id } = status as { id?: unknown }
-  return typeof id === 'string' && id.trim().length > 0
-}
-
 export function trayController(
   api: TrayPanelApi,
   store: TrayStore = useTrayStore,
@@ -172,7 +167,7 @@ export function trayController(
       const events = held
       held = null
       store.setState({
-        agents: Array.isArray(agents) ? agents.filter(hasValidAgentId) : [],
+        agents: filterValidAgentStatuses<AgentStatus>(agents),
         routines: Object.fromEntries(list.routines.map((routine) => [routine.id, routine])),
       })
       for (const event of events) apply(event)

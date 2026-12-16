@@ -1,5 +1,5 @@
 import type { HostEvent } from '@shared/agent-host'
-import type { AgentId } from '@shared/agents'
+import { hasValidAgentId, type AgentId } from '@shared/agents'
 import { botChats } from '@shared/bots'
 import { FrontSessionsTracker } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
@@ -25,7 +25,6 @@ import {
   fromLocalHostEvent,
   host,
   hostAt,
-  isValidAgentStatus,
   learnSessionHosts,
   reloadAppWindow,
   sessionHost,
@@ -334,7 +333,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveAutoFixWatch(hostId, event.watch)
       return
     case 'agent.status':
-      if (!isValidAgentStatus(event.status)) return
+      if (!hasValidAgentId(event.status)) return
       if (hostId === null) useAgentsStore.getState().setOne(event.status)
       else {
         hostAgentChanged(hostId, event.status)
