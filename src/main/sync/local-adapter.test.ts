@@ -3476,4 +3476,173 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
       await devB.dispose()
     }
   })
+
+  it('clears relocatedTo and relocation pause when a taken-over single-host Bot switches to replica mode and resumes outbound sync (#6401)', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'rep-dev-a',
+      deviceName: 'Mac A',
+      hostId: 'host-rep-a',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'rep-dev-b',
+      deviceName: 'Mac B',
+      hostId: 'host-rep-b',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+
+    try {
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setDomainEnabled('botPersonas', true)
+
+      // 1. Device A creates a default single_host Bot and syncs to vault.
+      const botA = await devA.bots.create({
+        name: 'Shared Bot',
+        handle: 'shared-bot',
+        agentId: 'claude-code',
+        description: 'Initially single host',
+        roleMarkdown: '# V1',
+      })
+      const { recovery } = await devA.service.enableFresh()
+
+      // 2. Device B restores and explicitly takes over the Bot, then Device A syncs and gets relocated.
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      await devB.service.takeoverBot(botA.id)
+      await devA.service.syncNow()
+
+      const relocatedOnA = await getBotOrNull(devA.bots, botA.id)
+      expect(relocatedOnA?.paused).toBe(true)
+      expect(relocatedOnA?.relocatedTo?.hostId).toBe('host-rep-b')
+      expect(await devA.bots.exportPersonasForSync()).toEqual([])
+
+      // 3. Device B switches the Bot to replica mode and adds a Bot memory, then syncs.
+      await devB.bots.update(botA.id, { syncMode: 'replica', description: 'Now replica' })
+      await devB.memory!.syncUpsert(
+        { layer: 'bot', botId: botA.id },
+        {
+          id: 'replica-mem',
+          title: 'Replica memory',
+          description: 'Synced after switching to replica',
+          body: 'Should apply once Device A reactivates.',
+          source: { agentId: null, sessionId: null },
+          updatedAt: Date.now(),
+        },
+      )
+      await devB.service.syncNow()
+
+      // 4. Device A syncs: relocatedTo and relocation-induced pause are cleared immediately.
+      await devA.service.syncNow()
+      const reactivatedOnA = await getBotOrNull(devA.bots, botA.id)
+      expect(reactivatedOnA?.syncMode).toBe('replica')
+      expect(reactivatedOnA?.relocatedTo).toBeUndefined()
+      expect(reactivatedOnA?.paused).toBe(false)
+      expect(reactivatedOnA?.description).toBe('Now replica')
+      expect((await devA.bots.exportPersonasForSync()).map((p) => p.bot.id)).toEqual([botA.id])
+      expect((await devA.memory!.list({ layer: 'bot', botId: botA.id })).map((m) => m.id)).toEqual([
+        'replica-mem',
+      ])
+
+      // 5. Device A edits the Bot persona and ROLE.md -> exports and syncs cleanly back to Device B.
+      await devA.bots.update(botA.id, {
+        name: 'Shared Bot Edited on A',
+        roleMarkdown: '# Edited on Device A',
+      })
+      await devA.service.syncNow()
+      await devB.service.syncNow()
+
+      const updatedOnB = await getBotOrNull(devB.bots, botA.id)
+      expect(updatedOnB?.name).toBe('Shared Bot Edited on A')
+      expect(updatedOnB?.roleMarkdown).toBe('# Edited on Device A')
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('blocks remote sync tombstones from wiping an active single-host Bot on its Home Host across adapter and BotManager (#6391)', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'own-dev-a',
+      deviceName: 'Mac A',
+      hostId: 'host-own-a',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'own-dev-b',
+      deviceName: 'Mac B',
+      hostId: 'host-own-b',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+
+    try {
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setDomainEnabled('botPersonas', true)
+
+      const botA = await devA.bots.create({
+        name: 'Home Single Bot',
+        handle: 'home-single',
+        agentId: 'claude-code',
+        roleMarkdown: '# Home only',
+      })
+      const { recovery } = await devA.service.enableFresh()
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      // 1. Direct adapter applyRemoteChanges delete for an active local single_host Bot is deferred.
+      const directApply = await devA.adapter.applyRemoteChanges({
+        settings: {},
+        upserts: [],
+        deletes: [{ domain: 'optional', itemId: `bot-persona:${botA.id}` }],
+      })
+      expect(directApply.deletes).toContainEqual({
+        domain: 'optional',
+        itemId: `bot-persona:${botA.id}`,
+        status: 'deferred',
+        reason: 'single_host_local_owner',
+      })
+      expect(await getBotOrNull(devA.bots, botA.id)).not.toBeNull()
+
+      // 2. Direct BotManager.syncDeletePersona also refuses deleting an active single_host Bot.
+      expect(await devA.bots.syncDeletePersona(botA.id)).toBe(false)
+      expect(await getBotOrNull(devA.bots, botA.id)).not.toBeNull()
+
+      // 3. Even if a stale non-home tombstone exists in the cloud vault, Home Host sync keeps the
+      //    Bot intact and re-publishes it to heal the vault.
+      const wireId = encodeSyncItemId(`bot-persona:${botA.id}`)
+      await vault.delete({
+        domain: 'optional',
+        itemId: wireId,
+        vaultGeneration: vault.vaultGeneration,
+      })
+      expect(vault.store.get(`optional\0${wireId}`)?.deleted).toBe(true)
+
+      await devA.service.syncNow()
+      expect(await getBotOrNull(devA.bots, botA.id)).not.toBeNull()
+      expect(vault.store.get(`optional\0${wireId}`)?.deleted).toBe(false)
+
+      // 4. Once Device B takes over ownership, Device A's copy becomes relocated and deleting it on
+      //    the new Home Host (Device B) cleanly cleans up the relocated stub on Device A.
+      await devB.service.takeoverBot(botA.id)
+      await devA.service.syncNow()
+      expect((await getBotOrNull(devA.bots, botA.id))?.relocatedTo?.hostId).toBe('host-own-b')
+
+      await devB.bots.delete(botA.id, true)
+      await devB.service.syncNow()
+      await devA.service.syncNow()
+      expect(await getBotOrNull(devA.bots, botA.id)).toBeNull()
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
 })

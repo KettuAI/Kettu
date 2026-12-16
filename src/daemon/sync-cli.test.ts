@@ -63,7 +63,11 @@ describe('kettu sync CLI parsing', () => {
     expect(parseCommand(['sync'])).toEqual({ kind: 'sync-status' })
     expect(parseCommand(['sync', 'status'])).toEqual({ kind: 'sync-status' })
     expect(parseCommand(['sync', 'init'])).toEqual({ kind: 'sync-init' })
-    expect(parseCommand(['sync', 'now'])).toEqual({ kind: 'sync-now' })
+    expect(parseCommand(['sync', 'now'])).toEqual({ kind: 'sync-now', acceptReset: false })
+    expect(parseCommand(['sync', 'now', '--accept-reset'])).toEqual({
+      kind: 'sync-now',
+      acceptReset: true,
+    })
     expect(parseCommand(['sync', 'on'])).toEqual({ kind: 'sync-set-enabled', enabled: true })
     expect(parseCommand(['sync', 'off'])).toEqual({ kind: 'sync-set-enabled', enabled: false })
     expect(parseCommand(['sync', 'restore', 'ABCD-EFGH-1234'])).toEqual({
@@ -121,6 +125,7 @@ describe('kettu sync CLI parsing', () => {
     expect(parseCommand(['sync', 'auto-trust', 'yes']).kind).toBe('usage')
     expect(parseCommand(['sync', 'gate']).kind).toBe('usage')
     expect(parseCommand(['sync', 'status', '-y']).kind).toBe('usage')
+    expect(parseCommand(['sync', 'status', '--accept-reset']).kind).toBe('usage')
   })
 })
 
@@ -170,5 +175,15 @@ describe('kettu sync CLI report formatting', () => {
       }),
     )
     expect(disabledReport).toContain('own-relay (unavailable: missing_access_key)')
+
+    const mismatchReport = syncStatusReport(
+      makeState({
+        status: 'generation_mismatch',
+        vaultGeneration: 1,
+        error: 'Vault generation mismatch: local=1, remote=2',
+      }),
+    )
+    expect(mismatchReport).toContain('Cloud sync: on (generation_mismatch)')
+    expect(mismatchReport).toContain('kettu sync now --accept-reset')
   })
 })

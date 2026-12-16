@@ -169,6 +169,8 @@ interface PersistedItemState {
   pendingApplyReason?: string
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
+  /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
+  conflictHold?: boolean
   /**
    * AES-256-GCM ciphertext (base64) holding a pending `secrets` item value at rest so `state.json`
    * never persists plaintext secret payloads.
@@ -239,6 +241,39 @@ export interface SyncRunResult {
 
 function itemKey(domain: ConfigSyncDomain, itemId: string): string {
   return `${domain}\0${itemId}`
+}
+
+interface LocalBotOwnerScope {
+  deviceId: string
+  hostId?: string | null
+}
+
+function isRemoteOwnedSingleHostBot(value: unknown, self: LocalBotOwnerScope): boolean {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Partial<PortableBotPersonaItem>
+  if (rec.kind !== 'bot_persona') return false
+  if (rec.syncMode === 'replica') return false
+  if (rec.homeHostId && self.hostId) {
+    return rec.homeHostId !== self.hostId
+  }
+  if (rec.homeDeviceId) {
+    return rec.homeDeviceId !== self.deviceId
+  }
+  return false
+}
+
+function isSelfOwnedSingleHostBot(value: unknown, self: LocalBotOwnerScope): boolean {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Partial<PortableBotPersonaItem>
+  if (rec.kind !== 'bot_persona') return false
+  if (rec.syncMode === 'replica') return false
+  if (rec.homeHostId && self.hostId) {
+    return rec.homeHostId === self.hostId
+  }
+  if (rec.homeDeviceId) {
+    return rec.homeDeviceId === self.deviceId
+  }
+  return false
 }
 
 /** 匹配带冒号前缀的逻辑键或其超长哈希截断传输键（`_h1_<stem>-...` / `_h1_<stem>_...`）。 */
@@ -360,6 +395,7 @@ export class ConfigSyncManager {
   private runState: SyncStateKind = 'idle'
   private lastError: string | null = null
   private keyInitialized = false
+  private localHostId: string | null = null
   private peerUnsubscribe: (() => void) | null = null
   private operationQueue: Promise<void> = Promise.resolve()
   private activeOperations = 0
@@ -742,11 +778,23 @@ export class ConfigSyncManager {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
       const masterKey = decodeRecoveryCode(code)
+      const prevKey = await this.options.keyStore.loadKey(this.options.accountId).catch(() => null)
+      const prevFingerprint = prevKey ? masterKeyFingerprint(prevKey.masterKey) : null
+      const nextFingerprint = masterKeyFingerprint(masterKey)
       await this.options.keyStore.saveKey(this.options.accountId, masterKey)
       this.keyInitialized = true
-      this.hydrateEncryptedSecretState(masterKey)
-      if (this.runState === 'locked') this.runState = 'idle'
-      return { fingerprint: masterKeyFingerprint(masterKey) }
+      if (prevFingerprint !== nextFingerprint && this.state.vaultGeneration > 0) {
+        // Rotating to a different master key invalidates prior-generation vault metadata.
+        this.resetLocalMetadataForGeneration(this.state, 0)
+        await this.saveState(masterKey)
+      } else {
+        this.hydrateEncryptedSecretState(masterKey)
+      }
+      if (this.runState === 'locked' || this.runState === 'generation_mismatch') {
+        this.runState = 'idle'
+        this.lastError = null
+      }
+      return { fingerprint: nextFingerprint }
     })
   }
 
@@ -778,10 +826,22 @@ export class ConfigSyncManager {
         now: this.now(),
         seenNonces: this.seenHandoffNonces,
       })
+      const prevKey = await this.options.keyStore.loadKey(this.options.accountId).catch(() => null)
+      const prevFingerprint = prevKey ? masterKeyFingerprint(prevKey.masterKey) : null
+      const nextFingerprint = masterKeyFingerprint(masterKey)
       await this.options.keyStore.saveKey(this.options.accountId, masterKey)
       this.keyInitialized = true
-      this.hydrateEncryptedSecretState(masterKey)
-      if (this.runState === 'locked') this.runState = 'idle'
+      if (prevFingerprint !== nextFingerprint && this.state.vaultGeneration > 0) {
+        // Rotating to a different master key invalidates prior-generation vault metadata.
+        this.resetLocalMetadataForGeneration(this.state, 0)
+        await this.saveState(masterKey)
+      } else {
+        this.hydrateEncryptedSecretState(masterKey)
+      }
+      if (this.runState === 'locked' || this.runState === 'generation_mismatch') {
+        this.runState = 'idle'
+        this.lastError = null
+      }
       return { fingerprint: envelope.keyFingerprint }
     })
   }
@@ -849,6 +909,27 @@ export class ConfigSyncManager {
     return state.conflicts.some(
       (conflict) => !conflict.resolved && conflict.domain === domain && conflict.itemId === itemId,
     )
+  }
+
+  private latestUnresolvedConflict(
+    domain: ConfigSyncDomain,
+    itemId: string,
+    state: PersistedSyncState = this.state,
+  ): PersistedConflictCopy | undefined {
+    for (let i = state.conflicts.length - 1; i >= 0; i--) {
+      const conflict = state.conflicts[i]!
+      if (!conflict.resolved && conflict.domain === domain && conflict.itemId === itemId) {
+        return conflict
+      }
+    }
+    return undefined
+  }
+
+  private localBotOwner(overrideHostId?: string | null): LocalBotOwnerScope {
+    return {
+      deviceId: this.options.deviceId,
+      hostId: overrideHostId !== undefined ? overrideHostId : this.localHostId,
+    }
   }
 
   /** 判断指定同步域及可选子域条目当前是否处于开启状态。 */
@@ -925,6 +1006,8 @@ export class ConfigSyncManager {
         !entry.record.deleted &&
         !entry.gated &&
         !entry.pendingApply &&
+        !entry.conflictHold &&
+        !this.hasUnresolvedConflict(entry.record.domain, entry.record.itemId) &&
         this.isItemEnabled(entry.record.domain, entry.record.itemId, entry.record.value)
       ) {
         objectCount += 1
@@ -1082,24 +1165,62 @@ export class ConfigSyncManager {
         const key = itemKey(conflict.domain, conflict.itemId)
         const now = this.now()
         const nextLamport = this.state.lamport + 1
+        const stillConflicted = this.state.conflicts.some(
+          (c) =>
+            c.id !== conflict.id &&
+            !c.resolved &&
+            c.domain === conflict.domain &&
+            c.itemId === conflict.itemId,
+        )
         let nextItemState: PersistedItemState
         if (chosenValue === null || chosenValue === undefined) {
           const prev = this.state.items[key]
-          const needsUpload = choice !== 'remote' && Boolean(prev?.etag)
-          batch.deletes.push({ domain: conflict.domain, itemId: conflict.itemId })
-          nextItemState = {
-            etag: prev?.etag ?? null,
-            revision: prev?.revision ?? 0,
-            ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-            ...(needsUpload ? { pendingUpload: true } : {}),
-            record: createTombstoneRecord({
-              domain: conflict.domain,
-              itemId: conflict.itemId,
-              lamport: nextLamport,
-              deletedAt: now,
-              deviceId: this.options.deviceId,
-              baseChecksum: choice === 'remote' ? null : (prev?.record.checksum ?? null),
-            }),
+          const remoteOwnedSingleHost =
+            choice === 'local' &&
+            conflict.domain === 'optional' &&
+            isRemoteOwnedSingleHostBot(conflict.remoteValue, this.localBotOwner())
+          if (remoteOwnedSingleHost && conflict.remoteValue) {
+            // Never upload a cloud DELETE from a non-Home Host for another host's single-host Bot.
+            const remoteChecksum = computeSyncChecksum(conflict.remoteValue)
+            nextItemState = {
+              etag: prev?.etag ?? null,
+              revision: prev?.revision ?? 0,
+              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+              ...(stillConflicted ? { conflictHold: true } : {}),
+              pendingApply: 'deferred',
+              pendingApplyReason: 'single_host_remote_owner',
+              record: createActiveRecord({
+                domain: conflict.domain,
+                itemId: conflict.itemId,
+                value: conflict.remoteValue,
+                lamport: nextLamport,
+                updatedAt: conflict.remoteUpdatedAt,
+                deviceId: conflict.remoteDeviceId || 'remote',
+                baseChecksum: remoteChecksum,
+              }),
+            }
+          } else {
+            const needsUpload = choice !== 'remote' && Boolean(prev?.etag)
+            const remoteBaseChecksum =
+              conflict.remoteChecksum && conflict.remoteChecksum !== 'deleted'
+                ? conflict.remoteChecksum
+                : (prev?.record.checksum ?? null)
+            batch.deletes.push({ domain: conflict.domain, itemId: conflict.itemId })
+            nextItemState = {
+              etag: prev?.etag ?? null,
+              revision: prev?.revision ?? 0,
+              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+              ...(stillConflicted ? { conflictHold: true } : {}),
+              ...(needsUpload ? { pendingUpload: true } : {}),
+              record: createTombstoneRecord({
+                domain: conflict.domain,
+                itemId: conflict.itemId,
+                lamport: nextLamport,
+                deletedAt: now,
+                deviceId: this.options.deviceId,
+                baseChecksum: choice === 'remote' ? null : remoteBaseChecksum,
+              }),
+            }
           }
         } else {
           const prev = this.state.items[key]
@@ -1113,6 +1234,7 @@ export class ConfigSyncManager {
             etag: prev?.etag ?? null,
             revision: prev?.revision ?? 0,
             ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+            ...(stillConflicted ? { conflictHold: true } : {}),
             ...(choice !== 'remote' ? { pendingUpload: true } : {}),
             record: createActiveRecord({
               domain: conflict.domain,
@@ -1126,7 +1248,10 @@ export class ConfigSyncManager {
             }),
           }
         }
-        const applyResult = await this.options.adapter.applyRemoteChanges(batch)
+        const applyResult =
+          batch.upserts.length > 0 || batch.deletes.length > 0
+            ? await this.options.adapter.applyRemoteChanges(batch)
+            : undefined
         this.state.lamport = nextLamport
         this.state.items[key] = nextItemState
         this.recordApplyOutcomes(batch.upserts, applyResult)
@@ -1210,8 +1335,17 @@ export class ConfigSyncManager {
       item.revision = 0
       item.remoteItemId = undefined
       item.record.baseChecksum = null
-      if (!item.record.deleted && !item.gated && !item.pendingApply) item.pendingUpload = true
-      else delete item.pendingUpload
+      if (
+        !item.record.deleted &&
+        !item.gated &&
+        !item.pendingApply &&
+        !item.conflictHold &&
+        !this.hasUnresolvedConflict(item.record.domain, item.record.itemId, state)
+      ) {
+        item.pendingUpload = true
+      } else {
+        delete item.pendingUpload
+      }
     }
   }
 
@@ -1322,6 +1456,10 @@ export class ConfigSyncManager {
         this.runState = 'idle'
         return this.disabledSyncResult()
       }
+      if (rawLocal.optional?.botOwner?.hostId) {
+        this.localHostId = rawLocal.optional.botOwner.hostId
+      }
+      const selfOwner = this.localBotOwner(rawLocal.optional?.botOwner?.hostId)
       const exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
       const unavailableScopes = new Set<SyncUnavailableScope>(exportedLocal.unavailableScopes ?? [])
       const now = this.now()
@@ -1331,11 +1469,17 @@ export class ConfigSyncManager {
         : this.reconcileLocalSettings(exportedLocal.settings, now, draftState)
       const dirtyItemKeys = isBootstrapSync
         ? new Set<string>()
-        : this.reconcileLocalCollections(exportedLocal, now, draftState)
+        : this.reconcileLocalCollections(exportedLocal, now, draftState, selfOwner)
 
       // 清理过期 90 天墓碑
       const allRecords: Record<string, CollectionItemRecord> = {}
       for (const [k, entry] of Object.entries(draftState.items)) {
+        if (
+          entry.conflictHold ||
+          this.hasUnresolvedConflict(entry.record.domain, entry.record.itemId, draftState)
+        ) {
+          continue
+        }
         allRecords[k] = entry.record
       }
       const { prunedIds } = pruneExpiredTombstones(allRecords, now)
@@ -1356,6 +1500,7 @@ export class ConfigSyncManager {
       if (listRes.vaultGeneration > 0 && listRes.vaultGeneration !== draftState.vaultGeneration) {
         if (!options.acceptGenerationReset) {
           this.runState = 'generation_mismatch'
+          this.lastError = `Vault generation mismatch: local=${draftState.vaultGeneration}, remote=${listRes.vaultGeneration}`
           return {
             status: 'generation_mismatch',
             vaultGeneration: draftState.vaultGeneration,
@@ -1366,12 +1511,14 @@ export class ConfigSyncManager {
             conflicts: [],
             pendingApprovals: this.gate.listPending(),
             backupCreated: null,
+            error: this.lastError,
           }
         }
         this.resetLocalMetadataForGeneration(draftState, listRes.vaultGeneration)
       }
 
       const applyBatch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
+      const preDeleteEntries = new Map<string, PersistedItemState>()
       const newConflicts: SyncConflictCopy[] = []
       const pendingGateRemovals: Array<{
         domain: Exclude<ConfigSyncDomain, 'settings'>
@@ -1492,12 +1639,87 @@ export class ConfigSyncManager {
             deviceId: meta.deviceId ?? 'remote',
             baseChecksum: existingState?.record.baseChecksum ?? null,
           })
+          if (
+            existingState?.conflictHold ||
+            this.hasUnresolvedConflict(meta.domain, logicalItemId, draftState)
+          ) {
+            // Hold conflicted items until explicit user resolution; refresh remote side metadata only.
+            const unresolved = this.latestUnresolvedConflict(meta.domain, logicalItemId, draftState)
+            if (unresolved) {
+              unresolved.remoteValue = null
+              unresolved.remoteChecksum = 'deleted'
+              unresolved.remoteUpdatedAt = remoteTomb.updatedAt
+              unresolved.remoteDeviceId = remoteTomb.deviceId
+              delete unresolved.encryptedValues
+            }
+            draftState.items[key] = {
+              etag: fetched.etag ?? meta.etag ?? null,
+              revision: fetched.revision,
+              remoteItemId: meta.itemId,
+              conflictHold: true,
+              record: existingState?.record ?? remoteTomb,
+            }
+            dirtyItemKeys.delete(key)
+            pulledCount += 1
+            continue
+          }
+          const localLiveBot =
+            meta.domain === 'optional' ? exportedLocal.optional[logicalItemId] : undefined
+          const existingOwnedBySelf = Boolean(
+            existingState &&
+            !existingState.record.deleted &&
+            isSelfOwnedSingleHostBot(existingState.record.value, selfOwner),
+          )
+          const existingOwnedByRemote = Boolean(
+            existingState &&
+            !existingState.record.deleted &&
+            isRemoteOwnedSingleHostBot(existingState.record.value, selfOwner),
+          )
+          const protectLocalSingleHostBot =
+            meta.domain === 'optional' &&
+            localLiveBot !== undefined &&
+            (existingOwnedBySelf ||
+              (!existingOwnedByRemote && isSelfOwnedSingleHostBot(localLiveBot, selfOwner)))
+          if (protectLocalSingleHostBot) {
+            // Protect a Home Host's active single-host Bot from non-home DELETE tombstones and heal the vault.
+            draftState.lamport = Math.max(draftState.lamport + 1, remoteTomb.lamport + 1)
+            const preservedRecord =
+              existingState && !existingState.record.deleted
+                ? {
+                    ...structuredClone(existingState.record),
+                    lamport: draftState.lamport,
+                    baseChecksum: null,
+                  }
+                : createActiveRecord({
+                    domain: meta.domain,
+                    itemId: logicalItemId,
+                    value: localLiveBot,
+                    lamport: draftState.lamport,
+                    updatedAt: now,
+                    deviceId: this.options.deviceId,
+                    baseChecksum: null,
+                  })
+            draftState.items[key] = {
+              etag: null,
+              revision: fetched.revision,
+              remoteItemId: meta.itemId,
+              pendingUpload: true,
+              record: preservedRecord,
+            }
+            dirtyItemKeys.add(key)
+            pulledCount += 1
+            continue
+          }
           const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteTomb, { now })
           const localLiveWon = mergeRes.winner === 'local' && !mergeRes.record.deleted
+          if (mergeRes.winner === 'remote' && existingState && !existingState.record.deleted) {
+            preDeleteEntries.set(key, structuredClone(existingState))
+          }
           draftState.items[key] = {
             etag: fetched.etag ?? meta.etag ?? null,
             revision: fetched.revision,
             remoteItemId: meta.itemId,
+            ...(mergeRes.conflict ? { conflictHold: true } : {}),
             ...(localLiveWon ? { pendingUpload: true } : {}),
             record: mergeRes.record,
           }
@@ -1571,15 +1793,49 @@ export class ConfigSyncManager {
         })
         draftState.lamport = Math.max(draftState.lamport, remoteRecord.lamport)
 
-        const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteRecord, { now })
-        if (mergeRes.conflict) {
-          draftState.conflicts.push(mergeRes.conflict)
-          newConflicts.push(mergeRes.conflict)
+        if (
+          existingState?.conflictHold ||
+          this.hasUnresolvedConflict(meta.domain, logicalItemId, draftState)
+        ) {
+          // Keep existing unresolved conflict intact while tracking latest remote revision and ETag.
+          const unresolved = this.latestUnresolvedConflict(meta.domain, logicalItemId, draftState)
+          if (unresolved) {
+            unresolved.remoteValue = structuredClone(sanitizedRemoteValue)
+            unresolved.remoteChecksum = remoteRecord.checksum ?? ''
+            unresolved.remoteUpdatedAt = remoteRecord.updatedAt
+            unresolved.remoteDeviceId = remoteRecord.deviceId
+            delete unresolved.encryptedValues
+          }
           draftState.items[key] = {
             etag: fetched.etag,
             revision: fetched.revision,
             remoteItemId: meta.itemId,
-            record: mergeRes.record,
+            conflictHold: true,
+            record: existingState?.record ?? remoteRecord,
+          }
+          dirtyItemKeys.delete(key)
+          pulledCount += 1
+          continue
+        }
+
+        const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteRecord, { now })
+        if (mergeRes.conflict) {
+          draftState.conflicts.push(mergeRes.conflict)
+          newConflicts.push(mergeRes.conflict)
+          // For local-delete vs remote-modify conflicts, keep the local tombstone in state.items under
+          // conflictHold rather than storing an unapplied active record that could trigger a silent DELETE.
+          const heldRecord = existingState?.record.deleted
+            ? {
+                ...structuredClone(existingState.record),
+                lamport: mergeRes.record.lamport,
+              }
+            : mergeRes.record
+          draftState.items[key] = {
+            etag: fetched.etag,
+            revision: fetched.revision,
+            remoteItemId: meta.itemId,
+            conflictHold: true,
+            record: heldRecord,
           }
           // 冲突期间暂停推送该条目，等待用户决策避免静默覆盖
           dirtyItemKeys.delete(key)
@@ -1698,7 +1954,21 @@ export class ConfigSyncManager {
             entry.pendingApplyReason === 'backup_only' ||
             entry.pendingApplyReason === 'unmapped_bot')
         ) {
-          continue
+          let retryUnmappedBotMemory = false
+          if (
+            entry.pendingApplyReason === 'unmapped_bot' &&
+            entry.record.domain === 'memory' &&
+            entry.record.itemId.startsWith('bot:')
+          ) {
+            const secondColon = entry.record.itemId.indexOf(':', 4)
+            if (secondColon > 4) {
+              const botPersonaId = `bot-persona:${entry.record.itemId.slice(4, secondColon)}`
+              retryUnmappedBotMemory =
+                batchUpsertKeys.has(itemKey('optional', botPersonaId)) ||
+                Object.hasOwn(exportedLocal.optional, botPersonaId)
+            }
+          }
+          if (!retryUnmappedBotMemory) continue
         }
         const domain = entry.record.domain
         if (domain === 'settings') {
@@ -1754,6 +2024,25 @@ export class ConfigSyncManager {
         }
         const applyResult = await this.options.adapter.applyRemoteChanges(applyBatch)
         this.recordApplyOutcomes(applyBatch.upserts, applyResult, draftState)
+        for (const outcome of applyResult?.deletes ?? []) {
+          if (outcome.status === 'applied') continue
+          const key = itemKey(outcome.domain, outcome.itemId)
+          const preserved = preDeleteEntries.get(key)
+          if (preserved && outcome.reason === 'single_host_local_owner') {
+            draftState.lamport += 1
+            draftState.items[key] = {
+              ...preserved,
+              etag: null,
+              pendingUpload: true,
+              record: {
+                ...preserved.record,
+                lamport: draftState.lamport,
+                baseChecksum: null,
+              },
+            }
+            dirtyItemKeys.add(key)
+          }
+        }
       } else if (pendingRetryUpserts.length > 0) {
         if (this.disposed) {
           this.runState = 'idle'
@@ -1815,7 +2104,12 @@ export class ConfigSyncManager {
         for (const g of this.reconcileLocalSettings(postBootstrapExported.settings, now)) {
           dirtyGroups.add(g)
         }
-        for (const k of this.reconcileLocalCollections(postBootstrapExported, now)) {
+        for (const k of this.reconcileLocalCollections(
+          postBootstrapExported,
+          now,
+          this.state,
+          this.localBotOwner(postBootstrapRaw.optional?.botOwner?.hostId),
+        )) {
           dirtyItemKeys.add(k)
         }
       }
@@ -1885,6 +2179,9 @@ export class ConfigSyncManager {
         const entry = this.state.items[key]
         if (!entry) continue
         const domain = entry.record.domain
+        if (entry.conflictHold || this.hasUnresolvedConflict(domain, entry.record.itemId)) {
+          continue
+        }
         if (
           domain === 'settings' ||
           !this.isItemEnabled(domain, entry.record.itemId, entry.record.value)
@@ -2163,6 +2460,7 @@ export class ConfigSyncManager {
     exported: ExportedSyncItems,
     now: number,
     state: PersistedSyncState = this.state,
+    selfOwner: LocalBotOwnerScope = this.localBotOwner(),
   ): Set<string> {
     const dirtyKeys = new Set<string>()
     const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
@@ -2179,6 +2477,9 @@ export class ConfigSyncManager {
         seenItemIds.add(itemId)
         const key = itemKey(domain, itemId)
         const existing = state.items[key]
+        if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
+          continue
+        }
         const checksum = computeSyncChecksum(value)
 
         if (!existing) {
@@ -2255,8 +2556,21 @@ export class ConfigSyncManager {
         if (
           entry.gated ||
           entry.pendingApply ||
-          state.stagedExecutables[`${domain}:${entry.record.itemId}`]
+          entry.conflictHold ||
+          state.stagedExecutables[`${domain}:${entry.record.itemId}`] ||
+          this.hasUnresolvedConflict(domain, entry.record.itemId, state)
         ) {
+          continue
+        }
+        if (
+          domain === 'optional' &&
+          !entry.record.deleted &&
+          isRemoteOwnedSingleHostBot(entry.record.value, selfOwner)
+        ) {
+          // A non-Home Host must never emit a DELETE tombstone for another host's single-host Bot.
+          entry.pendingApply = 'deferred'
+          entry.pendingApplyReason = 'single_host_remote_owner'
+          delete entry.pendingUpload
           continue
         }
         if (!entry.record.deleted) {
@@ -2582,6 +2896,7 @@ export class ConfigSyncManager {
         entry.record = merged.record
         if (merged.conflict) {
           delete entry.pendingUpload
+          entry.conflictHold = true
           this.state.conflicts.push(merged.conflict)
           return { status: 'conflict', conflict: merged.conflict }
         }

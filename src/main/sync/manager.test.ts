@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -37,9 +38,12 @@ import { SyncBackupStore } from './merge'
 import {
   applyPortableSettings,
   type ExportedSyncItems,
+  type LocalBotOwnerIdentity,
+  type LocalBotPersonaInput,
   type LocalHostsNetworkInput,
   type LocalSecretsVaultInput,
   type LocalSyncInput,
+  type PortableBotPersonaItem,
   type PortableClientPrefsItem,
   type PortableHostsNetworkItem,
   type PortableMemoryItem,
@@ -290,6 +294,8 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
   >()
   mcpServers = new Map<string, MarketServer>()
   plugins = new Map<string, InstalledKettuPlugin>()
+  botOwner: LocalBotOwnerIdentity | undefined = undefined
+  botPersonas = new Map<string, LocalBotPersonaInput>()
   routines = new Map<string, Routine>()
   memories = new Map<string, HostSyncMemoryEntry>()
   secretsVault: LocalSecretsVaultInput | undefined = undefined
@@ -310,6 +316,10 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       mcp: { servers: [...this.mcpServers.values()].map((s) => structuredClone(s)) },
       plugins: [...this.plugins.values()].map((p) => structuredClone(p)),
       optional: {
+        ...(this.botOwner ? { botOwner: structuredClone(this.botOwner) } : {}),
+        ...(this.botPersonas.size > 0
+          ? { botPersonas: [...this.botPersonas.values()].map((b) => structuredClone(b)) }
+          : {}),
         routines: [...this.routines.values()].map((r) => structuredClone(r)),
       },
       ...(this.memories.size > 0
@@ -417,9 +427,34 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           secretsSet: [],
         })
       } else if (u.domain === 'optional') {
-        const val = u.value as { kind: string } & Routine
+        const val = u.value as { kind: string }
         if (val.kind === 'routine') {
-          this.routines.set(u.itemId, val)
+          this.routines.set(u.itemId, val as unknown as Routine)
+        } else if (val.kind === 'bot_persona') {
+          const persona = val as PortableBotPersonaItem
+          const existing = this.botPersonas.get(u.itemId)
+          const bot: Bot = {
+            id: persona.id,
+            name: persona.name,
+            handle: persona.handle,
+            description: persona.description,
+            avatar: structuredClone(persona.avatar),
+            agentId: persona.agentId,
+            model: persona.model,
+            effort: persona.effort,
+            grants: existing?.bot.grants ?? [],
+            limits: structuredClone(persona.limits),
+            paused: existing?.bot.paused ?? false,
+            mainSessionId: existing?.bot.mainSessionId ?? null,
+            chats: existing?.bot.chats ?? [],
+            ...(persona.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
+            ...(persona.homeClaimedAt !== undefined
+              ? { homeClaimedAt: persona.homeClaimedAt }
+              : {}),
+            createdAt: existing?.bot.createdAt ?? 1000,
+            updatedAt: 2000,
+          }
+          this.botPersonas.set(u.itemId, { bot, roleMarkdown: persona.roleMarkdown })
         }
       } else if (u.domain === 'memory') {
         const val = u.value as PortableMemoryItem
@@ -491,7 +526,10 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       if (d.domain === 'commands-roles') this.commandsRoles.delete(d.itemId)
       if (d.domain === 'mcp') this.mcpServers.delete(d.itemId)
       if (d.domain === 'plugins') this.plugins.delete(d.itemId)
-      if (d.domain === 'optional') this.routines.delete(d.itemId)
+      if (d.domain === 'optional') {
+        this.routines.delete(d.itemId)
+        this.botPersonas.delete(d.itemId)
+      }
       if (d.domain === 'memory') this.memories.delete(d.itemId)
       if (d.domain === 'secrets' && this.secretsVault) {
         if (d.itemId.startsWith('provider-key:') && this.secretsVault.providerKeys) {
@@ -2814,5 +2852,351 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(conflictApplyIdx).toBeGreaterThan(wfApplyIdx)
     expect(adapterB.workflows.has('wf-gated')).toBe(true)
     expect(adapterB.commandsRoles.get('command:shared')?.content).toBe('v2-from-a')
+  })
+
+  it('holds unresolved delete-vs-modify conflicts across subsequent serial syncs without emitting silent DELETEs and protects single-host Bots (#6391)', async () => {
+    const dirA = await makeTempDir('kettu-sync-6391-a-')
+    const dirB = await makeTempDir('kettu-sync-6391-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_900_000_000
+
+    const makeBotInput = (
+      id: string,
+      name: string,
+      syncMode?: 'single_host' | 'replica',
+    ): LocalBotPersonaInput => ({
+      bot: {
+        id,
+        name,
+        handle: id,
+        description: `${name} desc`,
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: { ...DEFAULT_BOT_LIMITS },
+        paused: false,
+        mainSessionId: null,
+        chats: [],
+        ...(syncMode === 'replica' ? { syncMode: 'replica' } : {}),
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      roleMarkdown: `# ${name}`,
+    })
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.botOwner = { hostId: 'host-a', hostName: 'Mac A', deviceId: 'dev-a' }
+    adapterA.botPersonas.set(
+      'bot-persona:bot-legacy12',
+      makeBotInput('bot-legacy12', 'Legacy Bot V1', 'replica'),
+    )
+    adapterA.tasksBoard.set('project:p1', {
+      kind: 'project_meta',
+      key: 'p1',
+      name: 'Project One V1',
+    })
+    adapterA.tasksBoard.set('project:p2', {
+      kind: 'project_meta',
+      key: 'p2',
+      name: 'Project Two V1',
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    adapterB.botOwner = { hostId: 'host-b', hostName: 'Mac B', deviceId: 'dev-b' }
+
+    const deleteCallsB: Array<{ domain: ConfigSyncDomain; itemId: string }> = []
+    const trackedBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: async (params) => {
+        deleteCallsB.push({ domain: params.domain, itemId: params.itemId })
+        return vault.delete(params)
+      },
+      reset: () => vault.reset(),
+    }
+
+    const enabledDomains: ConfigSyncDomain[] = ['settings', 'optional', 'tasks-board']
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-6391',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains,
+      optionalDomains: { botPersonas: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-6391',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: trackedBackendB,
+      adapter: adapterB,
+      enabledDomains,
+      optionalDomains: { botPersonas: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. Baseline sync: both Device A and Device B hold active tracked records for all 3 items.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.botPersonas.has('bot-persona:bot-legacy12')).toBe(true)
+    expect(adapterB.tasksBoard.has('project:p1')).toBe(true)
+    expect(adapterB.tasksBoard.has('project:p2')).toBe(true)
+
+    // 2. Device B deletes all 3 items locally (without syncing yet), while Device A modifies them
+    //    and converts bot-legacy12 into a single_host Bot owned by Device A.
+    adapterB.botPersonas.delete('bot-persona:bot-legacy12')
+    adapterB.tasksBoard.delete('project:p1')
+    adapterB.tasksBoard.delete('project:p2')
+
+    adapterA.botPersonas.set(
+      'bot-persona:bot-legacy12',
+      makeBotInput('bot-legacy12', 'Legacy Bot Now Single Host', 'single_host'),
+    )
+    adapterA.tasksBoard.set('project:p1', {
+      kind: 'project_meta',
+      key: 'p1',
+      name: 'Project One V2',
+    })
+    adapterA.tasksBoard.set('project:p2', {
+      kind: 'project_meta',
+      key: 'p2',
+      name: 'Project Two V2',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // 3. Device B Sync #1: produces unresolved delete-vs-modify conflicts for all 3 items.
+    const syncB1 = await managerB.sync()
+    expect(syncB1.status).toBe('ok')
+    expect(syncB1.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+    const conflicts1 = await managerB.listConflicts()
+    expect(conflicts1.map((c) => c.itemId).sort()).toEqual([
+      'bot-persona:bot-legacy12',
+      'project:p1',
+      'project:p2',
+    ])
+    expect(conflicts1.every((c) => c.localChecksum === 'deleted')).toBe(true)
+
+    // Verify persisted state holds conflictHold=true with local deleted=true (not bare deleted=false).
+    const stateAfterSync1 = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      items: Record<string, { conflictHold?: boolean; record: { deleted: boolean } }>
+    }
+    expect(stateAfterSync1.items['optional\0bot-persona:bot-legacy12']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['optional\0bot-persona:bot-legacy12']?.record.deleted).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p1']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p1']?.record.deleted).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p2']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p2']?.record.deleted).toBe(true)
+
+    // 4. Device B Sync #2 and #3 (serial, triggered by an unrelated settings edit):
+    //    must NEVER emit DELETE tombstones while conflicts remain unresolved.
+    adapterB.settings = { appearance: { theme: 'dark' } }
+    const syncB2 = await managerB.sync()
+    expect(syncB2.status).toBe('ok')
+    expect(syncB2.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+
+    // Another remote edit to project:p1 while still unresolved refreshes the existing conflict
+    // without creating duplicates, auto-applying locally, or emitting DELETEs.
+    adapterA.tasksBoard.set('project:p1', {
+      kind: 'project_meta',
+      key: 'p1',
+      name: 'Project One V3',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+    const syncB3 = await managerB.sync()
+    expect(syncB3.status).toBe('ok')
+    expect(syncB3.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+    const conflictsAfterV3 = await managerB.listConflicts()
+    expect(conflictsAfterV3).toHaveLength(3)
+    expect(
+      (conflictsAfterV3.find((c) => c.itemId === 'project:p1')?.remoteValue as { name?: string })
+        ?.name,
+    ).toBe('Project One V3')
+    expect(adapterB.tasksBoard.has('project:p1')).toBe(false)
+
+    // Cloud vault items are all still alive.
+    expect(
+      (await vault.get('optional', encodeSyncItemId('bot-persona:bot-legacy12')))?.deleted,
+    ).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p1')))?.deleted).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p2')))?.deleted).toBe(false)
+
+    // 5. Legacy pre-fix state.json upgrade check: even if state.json has a bare deleted=false entry
+    //    without conflictHold alongside an unresolved conflict, reloading and syncing emits 0 DELETEs.
+    const rawState = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      items: Record<string, { conflictHold?: boolean; record: { deleted: boolean } }>
+    }
+    delete rawState.items['tasks-board\0project:p2']!.conflictHold
+    rawState.items['tasks-board\0project:p2']!.record.deleted = false
+    await writeFile(join(dirB, 'state.json'), `${JSON.stringify(rawState, null, 2)}\n`, 'utf8')
+
+    const reloadedB = new ConfigSyncManager({
+      accountId: 'acc-6391',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: trackedBackendB,
+      adapter: adapterB,
+      enabledDomains,
+      optionalDomains: { botPersonas: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const syncAfterReload = await reloadedB.sync()
+    expect(syncAfterReload.status).toBe('ok')
+    expect(syncAfterReload.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+
+    // 6. Explicit user conflict resolution works cleanly for 'remote', 'local', and remote-owned Bot.
+    const p1Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'project:p1')!
+    const p2Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'project:p2')!
+    const botConflict = (await reloadedB.listConflicts()).find(
+      (c) => c.itemId === 'bot-persona:bot-legacy12',
+    )!
+    await reloadedB.resolveConflict(p1Conflict.id, 'remote')
+    expect(adapterB.tasksBoard.get('project:p1')?.name).toBe('Project One V3')
+
+    // Resolving a remote-owned single_host Bot conflict with 'local' keeps it absent on Device B
+    // without uploading a DELETE tombstone to wipe Device A's Bot.
+    await reloadedB.resolveConflict(botConflict.id, 'local')
+    expect(adapterB.botPersonas.has('bot-persona:bot-legacy12')).toBe(false)
+    expect((await reloadedB.listRemoteBotBackups()).some((b) => b.id === 'bot-legacy12')).toBe(true)
+
+    await reloadedB.resolveConflict(p2Conflict.id, 'local')
+    const syncAfterResolve = await reloadedB.sync()
+    expect(syncAfterResolve.status).toBe('ok')
+    expect(syncAfterResolve.deleted).toBe(1)
+    expect(deleteCallsB).toEqual([
+      { domain: 'tasks-board', itemId: encodeSyncItemId('project:p2') },
+    ])
+    expect(
+      (await vault.get('optional', encodeSyncItemId('bot-persona:bot-legacy12')))?.deleted,
+    ).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p1')))?.deleted).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p2')))?.deleted).toBe(true)
+
+    // 7. Home Host protection: if an older/rogue non-home client writes a DELETE tombstone for
+    //    Device A's active single_host Bot, Device A refuses to delete it and heals the vault.
+    const botWireId = encodeSyncItemId('bot-persona:bot-legacy12')
+    const rogueDel = await vault.delete({
+      domain: 'optional',
+      itemId: botWireId,
+      vaultGeneration: vault.vaultGeneration,
+    })
+    expect(rogueDel.ok).toBe(true)
+    expect((await vault.get('optional', botWireId))?.deleted).toBe(true)
+
+    const healSyncA = await managerA.sync()
+    expect(healSyncA.status).toBe('ok')
+    expect(adapterA.botPersonas.has('bot-persona:bot-legacy12')).toBe(true)
+    expect((await vault.get('optional', botWireId))?.deleted).toBe(false)
+  })
+
+  it('resets stale local vaultGeneration metadata when importing a rotated master key via recovery code or key handoff (#6416)', async () => {
+    const dirA = await makeTempDir('kettu-sync-6416-a-')
+    const dirB = await makeTempDir('kettu-sync-6416-b-')
+    const dirC = await makeTempDir('kettu-sync-6416-c-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const keyStoreC = new InMemorySyncKeyStore()
+    let clock = 1_700_950_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:v1', {
+      id: 'v1',
+      kind: 'command',
+      name: 'v1',
+      content: 'generation 1 command',
+    })
+    const adapterB = new InMemoryHostAdapter()
+    const adapterC = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-6416',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-6416',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerC = new ConfigSyncManager({
+      accountId: 'acc-6416',
+      deviceId: 'dev-c',
+      dataDir: dirC,
+      keyStore: keyStoreC,
+      backend: vault,
+      adapter: adapterC,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    // 1. All three devices sync at vaultGeneration = 1.
+    const { recoveryCode: codeV1 } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(codeV1)
+    await managerC.importRecoveryCode(codeV1)
+    expect((await managerA.sync()).vaultGeneration).toBe(1)
+    expect((await managerB.sync()).vaultGeneration).toBe(1)
+    expect((await managerC.sync()).vaultGeneration).toBe(1)
+
+    // 2. Device A resets the vault with a rotated master key (vaultGeneration = 2) and publishes v2 data.
+    const resetRes = await managerA.resetVault({ rotateKey: true })
+    expect(resetRes.vaultGeneration).toBe(2)
+    expect(resetRes.recoveryCode).toBeTruthy()
+    adapterA.commandsRoles.set('command:v2', {
+      id: 'v2',
+      kind: 'command',
+      name: 'v2',
+      content: 'generation 2 command',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // 3. Device B imports the rotated recovery code and syncs without hitting generation_mismatch.
+    await managerB.importRecoveryCode(resetRes.recoveryCode!)
+    const syncB = await managerB.sync()
+    expect(syncB.status).toBe('ok')
+    expect(syncB.vaultGeneration).toBe(2)
+    expect(adapterB.commandsRoles.get('command:v2')?.content).toBe('generation 2 command')
+
+    // 4. Device C accepts a key handoff from Device A and syncs without hitting generation_mismatch.
+    const handoffEnvelope = await managerA.createKeyHandoff('dev-c')
+    await managerC.acceptKeyHandoff(handoffEnvelope)
+    const syncC = await managerC.sync()
+    expect(syncC.status).toBe('ok')
+    expect(syncC.vaultGeneration).toBe(2)
+    expect(adapterC.commandsRoles.get('command:v2')?.content).toBe('generation 2 command')
   })
 })

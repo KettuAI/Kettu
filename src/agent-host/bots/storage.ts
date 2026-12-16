@@ -1163,8 +1163,9 @@ function parseBotJson(raw: unknown): Bot | null {
   const idleDismissedAt = isTime(o.idleDismissedAt) ? o.idleDismissedAt : undefined
   const roleChangedAt = isTime(o.roleChangedAt) ? o.roleChangedAt : undefined
   const homeClaimedAt = isTime(o.homeClaimedAt) ? o.homeClaimedAt : undefined
-  const relocatedTo = normalizeBotRelocation(o.relocatedTo)
   const syncMode = isBotSyncMode(o.syncMode) ? o.syncMode : undefined
+  const rawRelocatedTo = normalizeBotRelocation(o.relocatedTo)
+  const relocatedTo = syncMode === 'replica' ? undefined : rawRelocatedTo
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
   const mainSessionId =
@@ -1186,7 +1187,7 @@ function parseBotJson(raw: unknown): Bot | null {
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
-    paused: o.paused === true,
+    paused: syncMode === 'replica' && rawRelocatedTo ? false : o.paused === true,
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
