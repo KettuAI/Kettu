@@ -348,6 +348,19 @@ function isReleased(request: BotRequest): boolean {
   )
 }
 
+/** Extracts the turn failure error from a session status update, or null when not failed. */
+function updateTurnFailureError(update: {
+  status: string
+  error?: string | null
+  lastTurnReason?: StopReason | 'failed' | 'limit' | null
+}): string | null {
+  if (typeof update.error === 'string' && update.error.trim() !== '') return update.error
+  if (update.lastTurnReason === 'limit') return 'Plan limit reached.'
+  if (update.lastTurnReason === 'failed') return 'Turn failed.'
+  if (update.status === 'failed') return 'Session failed.'
+  return null
+}
+
 /** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
 export const DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY = 2
 
@@ -13807,10 +13820,13 @@ export class BotManager {
         ) {
           this.mainTurnArmed.add(mainBotId)
         }
-        // A turn that ends while its subagents still run is not the end of the Bot's answer.
+        // A turn that ends while its subagents still run is not the end of the Bot's answer,
+        // unless the active turn itself failed.
+        const turnFailure = updateTurnFailureError(update)
+        const turnFailed = turnFailure !== null
         const turnEnded =
-          update.status === 'failed' || (update.status === 'ready' && update.workPending !== true)
-        const turnFailed = update.status === 'failed' || Boolean(update.error)
+          update.status === 'failed' ||
+          (update.status === 'ready' && (turnFailed || update.workPending !== true))
         const wasArmed = turnEnded && this.mainTurnArmed.has(mainBotId)
         const endedTurn = wasArmed ? this.shiftMainTurn(mainBotId) : null
         if (turnEnded) {
@@ -13851,7 +13867,7 @@ export class BotManager {
               endedTurn,
               turnFailed ? 'failed' : 'ready',
               reply,
-              update.error ?? null,
+              turnFailure ?? update.error ?? null,
             )
           }
         }
@@ -13902,8 +13918,10 @@ export class BotManager {
       await this.emitBotChanged(this.bots.get(botId) ?? next)
       return
     }
+    const turnFailed = updateTurnFailureError(update) !== null
     const turnEnded =
-      update.status === 'failed' || (update.status === 'ready' && update.workPending !== true)
+      update.status === 'failed' ||
+      (update.status === 'ready' && (turnFailed || update.workPending !== true))
     if (
       update.status === 'running' ||
       update.status === 'starting' ||
@@ -14604,12 +14622,12 @@ export class BotManager {
     }
     const cutAt = request.cutAt
     if (cutAt === undefined) return { kind: 'settle' }
+    const failed = updateTurnFailureError(update) !== null
     const working =
       update.status === 'running' ||
       update.status === 'starting' ||
       update.status === 'awaiting_permission' ||
-      update.workPending === true
-    const failed = update.status === 'failed' || Boolean(update.error)
+      (!failed && update.workPending === true)
     const sessionInterrupted = update.interrupted ?? null
     if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
     if (!failed && this.hasOpenFolderWork(request.id)) return { kind: 'settle' }
@@ -14763,12 +14781,13 @@ export class BotManager {
         await this.applySessionState(request, state)
         return
       }
+      const stateFailed = updateTurnFailureError(state) !== null
       const activeInState =
         state.status === 'running' ||
         state.status === 'starting' ||
         state.status === 'awaiting_permission' ||
         state.permissionCount > 0 ||
-        state.workPending === true
+        (!stateFailed && state.workPending === true)
 
       const rework = this.pendingRework.get(request.id)
       if (rework) {
@@ -14803,8 +14822,7 @@ export class BotManager {
         if (
           state.status === 'running' ||
           state.status === 'starting' ||
-          state.status === 'failed' ||
-          Boolean(state.error) ||
+          stateFailed ||
           settledIdle
         ) {
           await this.applySessionState(request, state)
@@ -14838,7 +14856,7 @@ export class BotManager {
           (state.lastTurnReason === 'cancelled' ||
             state.lastTurnEndedAt !== null ||
             state.status === 'closed')
-        if (state.status === 'failed' || Boolean(state.error) || settledIdle) {
+        if (stateFailed || settledIdle) {
           await this.applySessionState(request, state)
         }
       }
@@ -14979,12 +14997,12 @@ export class BotManager {
       interrupted?: SessionInterrupted | null
     },
   ): Promise<boolean> {
+    const failed = updateTurnFailureError(update) !== null
     const working =
       update.status === 'running' ||
       update.status === 'starting' ||
       update.status === 'awaiting_permission' ||
-      update.workPending === true
-    const failed = update.status === 'failed' || Boolean(update.error)
+      (!failed && update.workPending === true)
     const sessionInterrupted = update.interrupted ?? null
     if (request.cutAt !== undefined) {
       const cutAt = request.cutAt
@@ -15708,6 +15726,7 @@ export class BotManager {
     ) {
       return
     }
+    const turnFailure = updateTurnFailureError(update)
     if (!wasTerminalOrArchived && isReleased(request)) {
       // Work that gave its slot up stays put while its session still waits on the card.
       const stillWaiting =
@@ -15715,7 +15734,7 @@ export class BotManager {
         update.status === 'running' ||
         update.status === 'starting' ||
         update.permissionCount > 0 ||
-        update.workPending === true
+        (turnFailure === null && update.workPending === true)
       if (stillWaiting) {
         if (request.branch !== prevBranch || request.archivedAt !== prevArchivedAt) {
           request.updatedAt = this.now()
@@ -15739,7 +15758,7 @@ export class BotManager {
         update.status === 'starting' ||
         update.status === 'awaiting_permission' ||
         update.permissionCount > 0 ||
-        update.workPending === true
+        (turnFailure === null && update.workPending === true)
       const enteredWakeTurn =
         update.status === 'running' ||
         update.status === 'starting' ||
@@ -15800,15 +15819,14 @@ export class BotManager {
         update.status !== 'running' &&
         update.status !== 'starting' &&
         update.status !== 'awaiting_permission' &&
-        update.workPending !== true &&
-        !this.hasOpenFolderWork(request.id)
+        (turnFailure !== null ||
+          (update.workPending !== true && !this.hasOpenFolderWork(request.id)))
       // Cut off twice, still carrying an unresolved restart interruption, or idle without a
       // finished turn: keep waiting for the user instead of falsely delivering unfinished work.
       const interruptedIdle =
         request.status === 'waiting_user' &&
         idle &&
-        update.status !== 'failed' &&
-        !update.error &&
+        turnFailure === null &&
         (((request.interruptions ?? 0) > 1 &&
           !(
             update.interrupted == null &&
@@ -15881,17 +15899,17 @@ export class BotManager {
             request.escalatedEntryId = null
             request.escalatedSessionId = null
           }
-          if (update.workPending || this.hasOpenFolderWork(request.id)) {
+          if (turnFailure !== null) {
+            request.status = 'failed'
+            request.error = turnFailure
+            request.summary = null
+            request.endedAt = this.now()
+          } else if (update.workPending || this.hasOpenFolderWork(request.id)) {
             // Its turn ended but what it started still runs: the work is not done yet.
             request.status = 'running'
           } else if (update.interrupted != null) {
             // Unresolved restart interruption while idle: wait for explicit user recovery.
             request.status = 'waiting_user'
-          } else if (update.error) {
-            request.status = 'failed'
-            request.error = update.error
-            request.summary = null
-            request.endedAt = this.now()
           } else if (update.lastTurnReason === 'cancelled') {
             request.status = 'cancelled'
             request.error = null
@@ -17366,13 +17384,14 @@ export class BotManager {
       this.drainAfter(parent)
       return
     }
+    const stateFailure = state ? updateTurnFailureError(state) : null
     if (
       state
         ? state.status === 'running' ||
           state.status === 'starting' ||
           state.status === 'awaiting_permission' ||
           state.permissionCount > 0 ||
-          state.workPending === true ||
+          (stateFailure === null && state.workPending === true) ||
           state.interrupted != null
         : parent.sessionId !== null &&
           (this.deps.sessions.isSessionRunning(parent.sessionId) ||
@@ -17384,9 +17403,9 @@ export class BotManager {
     const now = this.now()
     delete parent.cutAt
     delete parent.reconnectedAt
-    if (state && (state.status === 'failed' || Boolean(state.error))) {
+    if (stateFailure !== null) {
       parent.status = 'failed'
-      parent.error = state.error ?? 'Session failed.'
+      parent.error = stateFailure
       parent.summary = null
       parent.endedAt = now
     } else if (state?.lastTurnReason === 'cancelled') {

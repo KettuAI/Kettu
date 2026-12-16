@@ -738,4 +738,83 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       },
     ])
   })
+
+  it('settles bot_work to failed on turn_failed even when workPending is true, while preserving normal queued turns (#6528, #6051)', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Run checks' })
+
+    // 1. Normal end_turn with workPending=true must stay running (#6051 invariant).
+    const normalReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Normal queued follow-up',
+      prompt: 'Run first turn',
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: normalReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: true,
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === normalReq.id)?.status).toBe(
+      'running',
+    )
+
+    // 2. turn_failed with workPending=true (even when lastTurnEndedAt is null) must settle to failed (#6528).
+    const failedReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Failed with queued follow-up',
+      prompt: 'Run failing turn',
+    })
+    clock += 1_000
+    await manager.onLocalSessionUpdate({
+      sessionId: failedReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      error: 'Upstream stream error',
+      lastTurnEndedAt: null,
+      lastTurnReason: 'failed',
+      workPending: true,
+    })
+    const settled = (await manager.workOf(bot.id)).find((r) => r.id === failedReq.id)!
+    expect(settled.status).toBe('failed')
+    expect(settled.error).toBe('Upstream stream error')
+    expect(settled.endedAt).not.toBeNull()
+
+    // 3. Reconciling a running request whose workState reports workPending=true + failed also settles it.
+    const reconciledReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Reconcile failed with pending',
+      prompt: 'Run second failing turn',
+    })
+    fake.runningSessions.delete(reconciledReq.sessionId!)
+    fake.workStates.set(reconciledReq.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      lastTurnReason: 'failed',
+      workPending: true,
+    })
+    const reconciled = (await manager.workOf(bot.id)).find((r) => r.id === reconciledReq.id)!
+    expect(reconciled.status).toBe('failed')
+    expect(reconciled.error).toBe('Turn failed.')
+    expect(reconciled.endedAt).not.toBeNull()
+  })
 })
