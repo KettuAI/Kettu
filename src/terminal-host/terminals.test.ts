@@ -547,10 +547,127 @@ describe('code blocks the user runs from a reply', () => {
 
   it('refuses a block of several lines where the shell takes no bracketed paste', async () => {
     const { manager, ptys } = host()
-    const answer = await replyRun(manager, ptys, { command: 'sudo true\npnpm dev' })
+    const pending = manager.agentCall({ ...REPLY, command: 'sudo true\npnpm dev' })
+    await vi.advanceTimersByTimeAsync(0)
+    ptys[0]!.emit('% ')
+    await vi.advanceTimersByTimeAsync(500)
+    // Still waiting for DECSET 2004h before READY_LIMIT_MS expires; nothing written prematurely.
+    expect(ptys[0]!.written).toEqual([])
+    await vi.advanceTimersByTimeAsync(2600)
+    const answer = await pending
     expect(answer).toMatchObject({ error: { code: 'failed' } })
     expect(ptys[0]!.written).toEqual([])
     expect(await manager.list()).toEqual([])
+  })
+
+  it('waits past early startup quiet gaps until DECSET 2004h arrives before pasting multi-line commands (#6415)', async () => {
+    const warnings: string[] = []
+    const ptys: FakePty[] = []
+    const projects = new ProjectRegistry('win32', async (p) => p)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.0.0',
+      env: {},
+      projects,
+      findOnPath: async () => null,
+      loadPty: async () => () => {
+        const pty = new FakePty()
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+      warn: (msg) => warnings.push(msg),
+    })
+
+    // 1) "Put in terminal" (run: false) survives early pwsh startup pauses before ESC[?2004h.
+    await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      cols: 80,
+      rows: 24,
+      command: { text: "Write-Output 'first'\nWrite-Output 'second'", run: false },
+    })
+    ptys[0]!.emit('PowerShell 7.7.1\r\n')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(ptys[0]!.written).toEqual([])
+    expect(warnings).toEqual([])
+
+    // PSReadLine later enables bracketed paste and draws the prompt.
+    ptys[0]!.emit('\x1b[?2004hPS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(ptys[0]!.written).toEqual([
+      "\x1b[200~Write-Output 'first'\rWrite-Output 'second'\x1b[201~",
+    ])
+    expect(warnings).toEqual([])
+
+    // Subsequent output must never re-inject the command.
+    ptys[0]!.emit(' ')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(ptys[0]!.written).toHaveLength(1)
+
+    // 2) If DECSET 2004h never arrives before READY_LIMIT_MS, refuse safely at deadline.
+    await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      cols: 80,
+      rows: 24,
+      command: { text: 'echo one\necho two', run: false },
+    })
+    ptys[1]!.emit('Microsoft Windows [Version 10.0]\r\nC:\\work\\app>')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(ptys[1]!.written).toEqual([])
+    expect(warnings).toEqual([])
+    await vi.advanceTimersByTimeAsync(2700)
+    expect(ptys[1]!.written).toEqual([])
+    expect(warnings).toEqual(['Not typing a multi-line command: the shell has no bracketed paste'])
+
+    // 3) Closing or restarting a terminal while waiting for DECSET 2004h cancels cleanly.
+    const toKill = await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      cols: 80,
+      rows: 24,
+      command: { text: 'line one\nline two', run: false },
+    })
+    ptys[2]!.emit('PowerShell 7.7.1\r\n')
+    await vi.advanceTimersByTimeAsync(300)
+    manager.kill(toKill.id)
+    ptys[2]!.emit('\x1b[?2004hPS> ')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(ptys[2]!.written).toEqual([])
+
+    const toRestart = await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      cols: 80,
+      rows: 24,
+      command: { text: 'line a\nline b', run: false },
+    })
+    ptys[3]!.emit('PowerShell 7.7.1\r\n')
+    await vi.advanceTimersByTimeAsync(300)
+    await manager.restart(toRestart.id)
+    ptys[3]!.emit('\x1b[?2004hPS> ')
+    ptys[4]!.emit('\x1b[?2004hPS> ')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(ptys[3]!.written).toEqual([])
+    expect(ptys[4]!.written).toEqual([])
+  })
+
+  it('keeps multi-line replyRun pending past early quiet gaps until DECSET 2004h enables (#6415)', async () => {
+    const { manager, ptys } = host()
+    const pending = manager.agentCall({ ...REPLY, command: 'sudo true\npnpm dev\n' })
+    await vi.advanceTimersByTimeAsync(0)
+    ptys[0]!.emit('Loading profile...\r\n')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(ptys[0]!.written).toEqual([])
+
+    ptys[0]!.emit('\x1b[?2004h% ')
+    await vi.advanceTimersByTimeAsync(200)
+    const answer = await pending
+    expect(answer).toMatchObject({ result: { kind: 'terminal' } })
+    expect(ptys[0]!.written).toEqual(['\x1b[200~sudo true\rpnpm dev\x1b[201~\r'])
   })
 
   it('refuses a block holding control or invisible characters', async () => {
@@ -614,10 +731,15 @@ describe('用户一键运行的项目自定义脚本终端', () => {
     )
     expect(ptys[0]!.written).toEqual(['\x1b[200~pnpm typecheck\rpnpm test\x1b[201~\r'])
 
-    const rejected = await scriptRun(manager, ptys, {
+    const rejectedPending = manager.agentCall({
+      ...SCRIPT,
       name: 'Check',
       command: 'pnpm typecheck\npnpm test',
     })
+    await vi.advanceTimersByTimeAsync(0)
+    ptys[1]!.emit('% ')
+    await vi.advanceTimersByTimeAsync(3100)
+    const rejected = await rejectedPending
     expect(rejected).toMatchObject({ error: { code: 'failed' } })
     expect(ptys[1]!.written).toEqual([])
     expect(await manager.list()).toHaveLength(1)

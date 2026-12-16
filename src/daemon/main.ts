@@ -55,7 +55,7 @@ import {
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
-import { downloadVerifiedPackage } from './package-download'
+import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
 import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
@@ -1311,6 +1311,7 @@ async function run(
             sources,
             userAgent: ua,
             fetch: fetchFn,
+            resumeDir: path.join(data, RESUME_CACHE_DIR_NAME),
             onLog: (message) => out(`${message}\n`),
           }),
         install: (script, args, env) =>

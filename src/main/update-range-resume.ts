@@ -1,9 +1,19 @@
 // Shared HTTP Range resume primitives and partial-file cache management used by both the
 // desktop updater (`electron-updater` / link-mode DMG) and the daemon package downloader.
 
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { constants as fsConstants, type Stats } from 'node:fs'
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  unlink,
+  type FileHandle,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { compareVersions } from './update-state'
 
@@ -70,6 +80,174 @@ const CONTENT_RANGE_RE = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i
 const POSITIVE_INT_RE = /^\d+$/
 const VERSION_IN_URL_RE = /\/v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\//
 const VERSION_IN_NAME_RE = /(\d+\.\d+\.\d+)/
+const MAX_PART_META_BYTES = 64 * 1024
+
+const O_NOFOLLOW_FLAG =
+  process.platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+    ? fsConstants.O_NOFOLLOW
+    : 0
+
+/** Raised when a resume directory or `.part`/`.meta.json` entry fails symlink, ownership, or permission checks. */
+export class UnsafeResumePathError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnsafeResumePathError'
+  }
+}
+
+export interface ResumeSecurityOptions {
+  /** Override expected POSIX UID for ownership verification (defaults to `process.getuid()`). */
+  expectedUid?: number
+}
+
+function resolveExpectedPosixUid(options?: ResumeSecurityOptions): number | undefined {
+  if (process.platform === 'win32') return undefined
+  if (options?.expectedUid !== undefined) return options.expectedUid
+  return typeof process.getuid === 'function' ? process.getuid() : undefined
+}
+
+function isNoFollowErrno(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'ELOOP' || code === 'EMLINK'
+}
+
+async function unlinkIfExists(target: string): Promise<void> {
+  try {
+    await unlink(target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+}
+
+/**
+ * Ensures `resumeDir` exists as a non-symlink directory owned by the current user and not
+ * group- or world-writable on POSIX. Existing owner-only-writable directories with permissive read
+ * bits (e.g. `0755`) are tightened to owner-only permissions (`mode & 0o700`).
+ */
+export async function ensurePrivateResumeDir(
+  resumeDir: string,
+  options?: ResumeSecurityOptions,
+): Promise<void> {
+  const expectedUid = resolveExpectedPosixUid(options)
+  let st: Stats | null = null
+  try {
+    st = await lstat(resumeDir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+
+  if (!st) {
+    await mkdir(resumeDir, { recursive: true, mode: 0o700 })
+    st = await lstat(resumeDir)
+  }
+
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new UnsafeResumePathError(
+      `Unsafe resume directory (must be a non-symlink directory): ${resumeDir}`,
+    )
+  }
+
+  if (process.platform !== 'win32') {
+    if (expectedUid !== undefined && st.uid !== expectedUid) {
+      throw new UnsafeResumePathError(`Unsafe resume directory (unexpected owner): ${resumeDir}`)
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new UnsafeResumePathError(
+        `Unsafe resume directory (group/world-writable mode ${(st.mode & 0o777).toString(8)}): ${resumeDir}`,
+      )
+    }
+    if ((st.mode & 0o077) !== 0) {
+      await chmod(resumeDir, st.mode & 0o700)
+      const verified = await lstat(resumeDir)
+      if (
+        verified.isSymbolicLink() ||
+        !verified.isDirectory() ||
+        (expectedUid !== undefined && verified.uid !== expectedUid) ||
+        (verified.mode & 0o077) !== 0
+      ) {
+        throw new UnsafeResumePathError(
+          `Unsafe resume directory after permission tighten: ${resumeDir}`,
+        )
+      }
+    }
+  }
+}
+
+/**
+ * Inspects an existing resume file using `lstat`. Returns `null` on `ENOENT`, and throws
+ * `UnsafeResumePathError` if the path is a symlink, not a regular file, or owned by another user.
+ */
+export async function statSafeResumeFile(
+  filePath: string,
+  options?: ResumeSecurityOptions,
+): Promise<Stats | null> {
+  let st: Stats
+  try {
+    st = await lstat(filePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new UnsafeResumePathError(`Refusing non-regular or symlink resume path: ${filePath}`)
+  }
+  const expectedUid = resolveExpectedPosixUid(options)
+  if (expectedUid !== undefined && st.uid !== expectedUid) {
+    throw new UnsafeResumePathError(`Refusing resume path owned by unexpected user: ${filePath}`)
+  }
+  return st
+}
+
+async function verifyOpenedRegularFile(
+  handle: FileHandle,
+  filePath: string,
+  options?: ResumeSecurityOptions,
+): Promise<Stats> {
+  const st = await handle.stat()
+  const expectedUid = resolveExpectedPosixUid(options)
+  if (!st.isFile() || (expectedUid !== undefined && st.uid !== expectedUid)) {
+    await handle.close().catch(() => undefined)
+    throw new UnsafeResumePathError(`Refusing unsafe opened resume file: ${filePath}`)
+  }
+  return st
+}
+
+/**
+ * Safely opens a `.part` file for appending or truncating without following symlinks (`O_NOFOLLOW`
+ * on POSIX plus pre-open `lstat` and post-open `fstat` ownership/regular-file checks before any
+ * truncation occurs).
+ */
+export async function openResumePartForWrite(
+  partPath: string,
+  mode: 'append' | 'truncate',
+  options?: ResumeSecurityOptions,
+): Promise<FileHandle> {
+  await statSafeResumeFile(partPath, options)
+  const flags =
+    mode === 'append'
+      ? fsConstants.O_RDWR | O_NOFOLLOW_FLAG
+      : fsConstants.O_WRONLY | fsConstants.O_CREAT | O_NOFOLLOW_FLAG
+  let handle: FileHandle
+  try {
+    handle = await open(partPath, flags, 0o600)
+  } catch (error) {
+    if (isNoFollowErrno(error)) {
+      throw new UnsafeResumePathError(`Refusing symlink resume part file: ${partPath}`)
+    }
+    throw error
+  }
+  try {
+    await verifyOpenedRegularFile(handle, partPath, options)
+    if (mode === 'truncate') {
+      await handle.truncate(0)
+    }
+    return handle
+  } catch (error) {
+    await handle.close().catch(() => undefined)
+    throw error
+  }
+}
 
 /** Parses an RFC 9110 `Content-Range: bytes <start>-<end>/<total|*>` header. */
 export function parseContentRange(header: string | null | undefined): ParsedContentRange | null {
@@ -241,17 +419,36 @@ export function extractVersionHint(fileName: string, url?: string): string {
   return VERSION_IN_NAME_RE.exec(fileName)?.[1] ?? ''
 }
 
-/** Computes a streaming cryptographic digest of a file on disk. */
+/** Computes a streaming cryptographic digest of a regular, non-symlink file on disk. */
 export async function hashFile(
   filePath: string,
   algorithm: HashAlgorithm,
   encoding: HashEncoding,
+  options?: ResumeSecurityOptions,
 ): Promise<string> {
-  const hash = createHash(algorithm)
-  for await (const chunk of createReadStream(filePath, { highWaterMark: 1024 * 1024 })) {
-    hash.update(chunk as Buffer)
+  await statSafeResumeFile(filePath, options)
+  let handle: FileHandle
+  try {
+    handle = await open(filePath, fsConstants.O_RDONLY | O_NOFOLLOW_FLAG)
+  } catch (error) {
+    if (isNoFollowErrno(error)) {
+      throw new UnsafeResumePathError(`Refusing symlink resume file during hash: ${filePath}`)
+    }
+    throw error
   }
-  return hash.digest(encoding)
+  try {
+    await verifyOpenedRegularFile(handle, filePath, options)
+    const hash = createHash(algorithm)
+    for await (const chunk of handle.createReadStream({
+      highWaterMark: 1024 * 1024,
+      autoClose: false,
+    })) {
+      hash.update(chunk as Buffer)
+    }
+    return hash.digest(encoding)
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
 }
 
 function isPartResumeMeta(value: unknown): value is PartResumeMeta {
@@ -276,37 +473,87 @@ function isPartResumeMeta(value: unknown): value is PartResumeMeta {
   )
 }
 
-export async function readPartMeta(metaPath: string): Promise<PartResumeMeta | null> {
+export async function readPartMeta(
+  metaPath: string,
+  options?: ResumeSecurityOptions,
+): Promise<PartResumeMeta | null> {
+  const existing = await statSafeResumeFile(metaPath, options)
+  if (!existing) return null
+  if (existing.size > MAX_PART_META_BYTES) return null
+
+  let handle: FileHandle
   try {
-    const raw = await readFile(metaPath, 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    return isPartResumeMeta(parsed) ? parsed : null
-  } catch {
-    return null
+    handle = await open(metaPath, fsConstants.O_RDONLY | O_NOFOLLOW_FLAG)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    if (isNoFollowErrno(error)) {
+      throw new UnsafeResumePathError(`Refusing symlink resume metadata file: ${metaPath}`)
+    }
+    throw error
+  }
+  try {
+    const st = await verifyOpenedRegularFile(handle, metaPath, options)
+    if (st.size > MAX_PART_META_BYTES) return null
+    const raw = await handle.readFile('utf8')
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return isPartResumeMeta(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  } finally {
+    await handle.close().catch(() => undefined)
   }
 }
 
-export async function writePartMeta(metaPath: string, meta: PartResumeMeta): Promise<void> {
-  const tempPath = `${metaPath}.${process.pid}.${Date.now()}.tmp`
-  await writeFile(tempPath, `${JSON.stringify(meta)}\n`, { mode: 0o600 })
-  await rename(tempPath, metaPath)
+export async function writePartMeta(
+  metaPath: string,
+  meta: PartResumeMeta,
+  options?: ResumeSecurityOptions,
+): Promise<void> {
+  await statSafeResumeFile(metaPath, options)
+  const tempPath = `${metaPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  let handle: FileHandle | null = null
+  try {
+    handle = await open(
+      tempPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW_FLAG,
+      0o600,
+    )
+    await handle.writeFile(`${JSON.stringify(meta)}\n`, 'utf8')
+    await handle.close()
+    handle = null
+    await statSafeResumeFile(metaPath, options)
+    await rename(tempPath, metaPath)
+  } catch (error) {
+    if (handle) {
+      await handle.close().catch(() => undefined)
+    }
+    await unlinkIfExists(tempPath).catch(() => undefined)
+    if (isNoFollowErrno(error)) {
+      throw new UnsafeResumePathError(`Refusing symlink resume metadata temp path: ${tempPath}`)
+    }
+    throw error
+  }
 }
 
 export async function removePartEntry(partPath: string, metaPath: string): Promise<void> {
-  await Promise.all([
-    rm(partPath, { force: true }).catch(() => undefined),
-    rm(metaPath, { force: true }).catch(() => undefined),
-  ])
+  await Promise.all([unlinkIfExists(partPath), unlinkIfExists(metaPath)])
 }
 
 /** Moves a verified file into place, falling back to copy+remove across devices. */
-export async function moveFile(source: string, destination: string): Promise<void> {
+export async function moveFile(
+  source: string,
+  destination: string,
+  options?: ResumeSecurityOptions,
+): Promise<void> {
   try {
     await rename(source, destination)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+    await statSafeResumeFile(source, options)
     await copyFile(source, destination)
-    await rm(source, { force: true }).catch(() => undefined)
+    await unlinkIfExists(source).catch(() => undefined)
   }
 }
 
@@ -324,14 +571,32 @@ export async function cleanupStaleParts(
     currentVersion?: string
     currentExpectedHash?: string
     maxVersion?: string
+    expectedUid?: number
   },
 ): Promise<void> {
   const ttlMs = options.ttlMs ?? DEFAULT_PART_TTL_MS
+  const security: ResumeSecurityOptions | undefined =
+    options.expectedUid !== undefined ? { expectedUid: options.expectedUid } : undefined
+
+  let dirStat: Stats
+  try {
+    dirStat = await lstat(resumeDir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new UnsafeResumePathError(
+      `Unsafe resume directory (must be a non-symlink directory): ${resumeDir}`,
+    )
+  }
+
   let entries: string[]
   try {
     entries = await readdir(resumeDir)
-  } catch {
-    return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
   }
 
   const bases = new Set<string>()
@@ -341,14 +606,14 @@ export async function cleanupStaleParts(
     } else if (name.endsWith(PART_EXT)) {
       bases.add(name.slice(0, -PART_EXT.length))
     } else if (name.endsWith('.tmp')) {
-      await rm(path.join(resumeDir, name), { force: true }).catch(() => undefined)
+      await unlinkIfExists(path.join(resumeDir, name))
     }
   }
 
   for (const base of bases) {
     const partPath = path.join(resumeDir, `${base}${PART_EXT}`)
     const metaPath = path.join(resumeDir, `${base}${PART_META_EXT}`)
-    const meta = await readPartMeta(metaPath)
+    const meta = await readPartMeta(metaPath, security)
     if (!meta) {
       await removePartEntry(partPath, metaPath)
       continue
@@ -373,8 +638,8 @@ export async function cleanupStaleParts(
       continue
     }
 
-    const partStat = await stat(partPath).catch(() => null)
-    if (!partStat || !partStat.isFile()) {
+    const partStat = await statSafeResumeFile(partPath, security)
+    if (!partStat) {
       await removePartEntry(partPath, metaPath)
     }
   }
@@ -390,6 +655,7 @@ export interface PreparedResumePart {
 
 /**
  * Prepares the resumable `.part` state for a target update artifact:
+ * - enforces private ownership/non-symlink checks on `resumeDir` and target files;
  * - cleans expired, orphaned, and cross-version `.part` entries;
  * - validates existing `.part` size against metadata and `maxBytes`;
  * - if all bytes are already on disk, verifies its full cryptographic hash immediately so an
@@ -406,10 +672,18 @@ export async function prepareResumePart(
     maxBytes: number
     now: number
     ttlMs?: number
+    expectedUid?: number
   },
 ): Promise<PreparedResumePart> {
-  await mkdir(resumeDir, { recursive: true })
+  const security: ResumeSecurityOptions | undefined =
+    spec.expectedUid !== undefined ? { expectedUid: spec.expectedUid } : undefined
+
+  await ensurePrivateResumeDir(resumeDir, security)
   const { partPath, metaPath, baseName } = partFilePaths(resumeDir, spec)
+  // Refuse pre-existing symlinks or non-regular files at the target paths before any cleanup.
+  await statSafeResumeFile(partPath, security)
+  await statSafeResumeFile(metaPath, security)
+
   await cleanupStaleParts(resumeDir, {
     now: spec.now,
     ttlMs: spec.ttlMs,
@@ -417,11 +691,12 @@ export async function prepareResumePart(
     currentFileName: spec.fileName,
     currentVersion: spec.version,
     currentExpectedHash: spec.expectedHash,
+    expectedUid: spec.expectedUid,
   })
 
-  const meta = await readPartMeta(metaPath)
-  const partStat = await stat(partPath).catch(() => null)
-  if (!meta || !partStat || !partStat.isFile() || partStat.size <= 0) {
+  const meta = await readPartMeta(metaPath, security)
+  const partStat = await statSafeResumeFile(partPath, security)
+  if (!meta || !partStat || partStat.size <= 0) {
     await removePartEntry(partPath, metaPath)
     return { partPath, metaPath, offset: 0, meta: null, alreadyVerified: false }
   }
@@ -443,7 +718,13 @@ export async function prepareResumePart(
   }
 
   if (meta.totalLength !== null && partStat.size === meta.totalLength) {
-    const actual = await hashFile(partPath, spec.hashAlgorithm, spec.hashEncoding).catch(() => null)
+    let actual: string | null
+    try {
+      actual = await hashFile(partPath, spec.hashAlgorithm, spec.hashEncoding, security)
+    } catch (error) {
+      if (error instanceof UnsafeResumePathError) throw error
+      actual = null
+    }
     if (actual === spec.expectedHash) {
       return { partPath, metaPath, offset: partStat.size, meta, alreadyVerified: true }
     }
