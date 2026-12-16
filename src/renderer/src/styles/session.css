@@ -2746,6 +2746,28 @@
 .ks-settings-line__undo {
   flex: none;
 }
+/* A line that opens something opens it from anywhere on its text, not only from Open: the
+   button's hit area stretches over the line, which ends where its content does, and the
+   line's other buttons stay above it. */
+.ks-settings-line:has(.ks-settings-line__open) {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
+.ks-settings-line__open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+/* A pressed button's scale would make it the hit area's containing block, shrinking the area
+   under the pointer so the press never lands as a click. */
+.ks-settings-line__open:active {
+  scale: none;
+}
+.ks-settings-line:has(.ks-settings-line__open) > button:not(.ks-settings-line__open) {
+  position: relative;
+  z-index: 1;
+}
 .ks-settings-line__rows {
   display: flex;
   flex-direction: column;

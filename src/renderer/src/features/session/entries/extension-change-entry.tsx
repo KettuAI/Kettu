@@ -566,7 +566,7 @@ function InstallLine({
           <Button
             variant="quiet"
             size="xs"
-            className="ks-settings-line__undo"
+            className="ks-settings-line__undo ks-settings-line__open"
             onClick={() => openMarketplace({ ...openTarget, hostId })}
           >
             {t('extensionChange.open')}
@@ -707,7 +707,7 @@ function SwitchLine({
           <Button
             variant="quiet"
             size="xs"
-            className="ks-settings-line__undo"
+            className="ks-settings-line__undo ks-settings-line__open"
             onClick={() => openMarketplace({ ...openTarget, hostId })}
           >
             {t('extensionChange.open')}

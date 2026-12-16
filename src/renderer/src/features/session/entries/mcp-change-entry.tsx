@@ -399,7 +399,7 @@ function AddLine({
           <Button
             variant="quiet"
             size="xs"
-            className="ks-settings-line__undo"
+            className="ks-settings-line__undo ks-settings-line__open"
             onClick={() => openServer(hostId, server.serverId)}
           >
             {t('mcpChange.open')}
