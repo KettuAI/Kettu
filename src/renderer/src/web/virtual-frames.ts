@@ -11,6 +11,7 @@ import type { ArtifactOpenResult } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import { portErrorCode } from '@shared/port-rpc'
 import type { HostLink } from '@shared/remote/link'
+import { waitForFrameRuntimeWrites } from './runtime-relay'
 import { assembleHtml, assembleViewerHtml, MAX_INLINE_ASSET_BYTES, toDataUrl } from './sandbox-html'
 
 const FRAME_PATH = '/frame/'
@@ -217,6 +218,7 @@ export function createVirtualFrames(link: HostLink): {
     if (!parsed || parsed.origin !== location.origin || !parsed.pathname.startsWith(FRAME_PATH)) {
       return
     }
+    await waitForFrameRuntimeWrites(url)
     const token = parsed.pathname.slice(FRAME_PATH.length, -1)
     openFrames.delete(token)
     frameSecurity.delete(url)

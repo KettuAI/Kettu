@@ -76,9 +76,10 @@ export function relayMessage(
   signal: AbortSignal,
 ): Promise<Response> | Response {
   const header = messageHeader(message)
-  const { kind, cap } = (typeof message === 'object' && message !== null ? message : {}) as {
+  const { kind, cap, op } = (typeof message === 'object' && message !== null ? message : {}) as {
     kind?: unknown
     cap?: unknown
+    op?: unknown
   }
   if (!isCapabilityKind(kind)) return json(errorAnswer(header, 'invalid', 'Unknown kind.'), 400)
   // Closing a stream's request is its cancel; a cancel message has nothing left to end here.
@@ -92,20 +93,30 @@ export function relayMessage(
   }
   if (CAPABILITIES_READING.has(cap)) relay.reading(artifactId)
   if (kind === 'stream') return streamed(message, artifactId, relay, signal, header)
+  const isContentWrite = kind === 'call' && cap === 'content' && op === 'write'
   return new Promise<Response>((resolve) => {
+    let settled = false
     let cancel = (): void => {}
+    const finish = (response: Response): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(response)
+    }
     const timer = setTimeout(() => {
       cancel()
-      resolve(json(errorAnswer(header, 'failed', 'Kettu took too long to answer.')))
+      finish(json(errorAnswer(header, 'failed', 'Kettu took too long to answer.')))
     }, ANSWER_WAIT_MS)
     cancel = relay.send(artifactId, message, (answer) => {
       if (!isLastAnswer(answer)) return
-      clearTimeout(timer)
-      resolve(json(stamped(header, answer)))
+      finish(json(stamped(header, answer)))
     })
     signal.addEventListener('abort', () => {
-      clearTimeout(timer)
+      // Once a viewer's content.write body has been received, let it finish committing even if
+      // the iframe unmounts before the response returns.
+      if (isContentWrite) return
       cancel()
+      finish(new Response(null, { status: 499 }))
     })
   })
 }

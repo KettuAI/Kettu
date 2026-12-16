@@ -15,9 +15,13 @@ export const BOOK_TRACKED = 100
 export const BOOK_TEXT_CHARS = 120
 /** The most characters the formula bar hands or a selection reports of a cell's input. */
 export const BOOK_INPUT_CHARS = SHEET_LIMITS.formula
+/** The most characters of each side of a kept workbook diff span. */
+export const BOOK_KEPT_CHARS = 16_000
 
+const MAX_OFFSET = 64 * 1024 * 1024
 const MAX_PX = 100_000
 const KEY = /^[A-Za-z0-9_-]{1,64}$/
+const KEPT_HASH = /^[0-9a-f]{16}$/
 
 /** Where a range lies in the frame's viewport, in CSS pixels. */
 export interface BookBox {
@@ -55,6 +59,23 @@ export interface BookSelection {
 }
 
 export type BookSaveState = 'editing' | 'saving' | 'saved' | 'failed' | 'conflict' | 'refused'
+
+/**
+ * A workbook edit span that has not finished saving yet, for the window to keep across unmounts
+ * and restore if a background flush failed or could not complete.
+ */
+export interface BookKept {
+  /** The base version the diff span applies to. */
+  version: number
+  /** Character offset in canonical workbook JSON where the changed span starts. */
+  at: number
+  was: string
+  now: string
+  /** 16-hex-char fingerprint of the full target workbook text, used to detect landed flushes. */
+  hash: string
+  /** True when kept as a safety net for an unmount flush that should auto-save if still pending. */
+  autoSave?: boolean
+}
 
 export const BOOK_FORMATS = [
   'bold',
@@ -94,7 +115,17 @@ export type BookReport =
     }
   /** Cells clicked in comment mode: their sheet, range, the first cell's text and where they lie. */
   | { t: 'pick'; sheet: number; range: string; text: string; box: BookBox }
-  | { t: 'save'; state: BookSaveState; version: number | null; undo: boolean }
+  | {
+      t: 'save'
+      state: BookSaveState
+      version: number | null
+      undo: boolean
+      /**
+       * What changed and has not saved yet, for the window to keep across unmounts; null once
+       * nothing waits. Older viewers leave it out.
+       */
+      kept?: BookKept | null
+    }
   /**
    * The pointer resting on a changed cell: the cell, where it lies, what names it (its row's and
    * column's labels) and its text as shown before and now; `cell` null once it leaves.
@@ -124,6 +155,8 @@ export interface BookState {
   select: { range: string; seq: number } | null
   /** The version the tinted cells are compared with when one is hovered; null for none. */
   before?: number | null
+  /** What an earlier frame edited and has not confirmed saved yet, to verify or restore. */
+  kept?: BookKept | null
 }
 
 export type BookDrive =
@@ -228,6 +261,26 @@ const SAVE_STATES: readonly BookSaveState[] = [
   'refused',
 ]
 
+/** What the sheet viewer says changed in the workbook, or null when malformed or too large. */
+export function parseBookKept(value: unknown): BookKept | null {
+  if (!isRecord(value)) return null
+  const { version, at, was, now, hash, autoSave } = value
+  if (!Number.isSafeInteger(version) || (version as number) < 1) return null
+  if (!Number.isSafeInteger(at) || (at as number) < 0 || (at as number) > MAX_OFFSET) return null
+  if (typeof was !== 'string' || typeof now !== 'string') return null
+  if (was.length > BOOK_KEPT_CHARS || now.length > BOOK_KEPT_CHARS) return null
+  if (typeof hash !== 'string' || !KEPT_HASH.test(hash)) return null
+  if (autoSave !== undefined && typeof autoSave !== 'boolean') return null
+  return {
+    version: version as number,
+    at: at as number,
+    was,
+    now,
+    hash,
+    ...(autoSave !== undefined && { autoSave }),
+  }
+}
+
 /** A report of the sheet viewer's, or null for anything else. */
 export function parseBookReport(value: unknown): BookReport | null {
   if (!isRecord(value)) return null
@@ -278,7 +331,14 @@ export function parseBookReport(value: unknown): BookReport | null {
       if (version !== null && (!Number.isSafeInteger(version) || (version as number) < 1)) {
         return null
       }
-      return { t: 'save', state, version: version as number | null, undo: value.undo }
+      const save = {
+        t: 'save',
+        state,
+        version: version as number | null,
+        undo: value.undo,
+      } as const
+      if (value.kept === undefined) return save
+      return { ...save, kept: value.kept === null ? null : parseBookKept(value.kept) }
     }
     case 'hover': {
       if (value.cell === null) return { t: 'hover', cell: null }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { RUNTIME_VERSION } from '../artifact-capabilities'
 import { DOC_DIAGRAM_CHARS, DOC_TEXT_CHARS } from './document-sheet'
+import { BOOK_KEPT_CHARS } from './workbook-sheet'
 import { MAX_MULTI_SELECT, SNIPPET_CHARS, parseSelectMessage } from './page-messages'
 
 const keyMessage = (extra: Record<string, unknown>) => ({
@@ -333,5 +334,61 @@ describe('document viewer diagram and image preview reports', () => {
     expect(
       parseSelectMessage(keyMessage({ doc: { t: 'image', src: 'images/a.png', alt: 42 } })),
     ).toBeNull()
+  })
+})
+
+describe('sheet viewer save reports with kept spans', () => {
+  const validKept = {
+    version: 3,
+    at: 42,
+    was: '10',
+    now: '99',
+    hash: '0123456789abcdef',
+    autoSave: true,
+  }
+
+  it('accepts valid kept spans, null kept, and omitted kept on book save reports', () => {
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          book: { t: 'save', state: 'editing', version: null, undo: false, kept: validKept },
+        }),
+      )?.book,
+    ).toEqual({ t: 'save', state: 'editing', version: null, undo: false, kept: validKept })
+
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          book: { t: 'save', state: 'saved', version: 4, undo: true, kept: null },
+        }),
+      )?.book,
+    ).toEqual({ t: 'save', state: 'saved', version: 4, undo: true, kept: null })
+
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          book: { t: 'save', state: 'saving', version: null, undo: false },
+        }),
+      )?.book,
+    ).toEqual({ t: 'save', state: 'saving', version: null, undo: false })
+  })
+
+  it('drops malformed or oversized kept spans to null without dropping the save report', () => {
+    for (const bad of [
+      { ...validKept, version: 0 },
+      { ...validKept, at: -1 },
+      { ...validKept, hash: 'not-a-hash' },
+      { ...validKept, now: 'x'.repeat(BOOK_KEPT_CHARS + 1) },
+      { ...validKept, autoSave: 'yes' },
+      'invalid',
+    ]) {
+      expect(
+        parseSelectMessage(
+          keyMessage({
+            book: { t: 'save', state: 'editing', version: null, undo: false, kept: bad },
+          }),
+        )?.book,
+      ).toEqual({ t: 'save', state: 'editing', version: null, undo: false, kept: null })
+    }
   })
 })
