@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef } from 'react'
 import { ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -20,6 +21,7 @@ import {
   reloadStashedPrompts,
   removeStashedPrompt,
   removeStashedPromptsByScope,
+  resolveRestoredDelegateTarget,
   restoreRemovedStashedPrompts,
   stashedPromptsForScope,
   stashPrompt,
@@ -36,9 +38,11 @@ import {
   savedAttachmentsOf,
 } from './attachments'
 import { draftBrowserAnnotations, setDraftBrowserAnnotations } from './browser-annotations'
+import { draftDelegateTarget, setDraftDelegateTarget } from './delegation'
 import { draftQuotes, referencedDraftQuotes, setDraftQuotes } from './draft-quotes'
 import { flushDraft, hasMessage } from './drafts'
 import { draftMentions, setDraftMentions } from './plugin-mentions'
+import { draftSessionMentions, setDraftSessionMentions } from './session-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
 
 const STASH_UNDO_WINDOW_MS = 6_000
@@ -248,16 +252,20 @@ export function usePromptStash({
     const savedAttachments = savedAttachmentsOf(held)
     const mentions = draftMentions(box.draft)
     const quotes = referencedDraftQuotes(text, draftQuotes(box.draft))
+    const sessionMentions = referencedDraftSessionMentions(text, draftSessionMentions(box.draft))
     const artifacts = draftArtifactAttachments(box.draft)
     const browserAnnotations = draftBrowserAnnotations(box.draft)
+    const delegateTarget = draftDelegateTarget(box.draft)
     return {
       scopeKey: box.draft,
       text,
       attachments: savedAttachments,
       mentions,
       quotes,
+      sessionMentions,
       artifacts,
       browserAnnotations,
+      delegateTarget,
     }
   }, [box, t])
 
@@ -286,8 +294,10 @@ export function usePromptStash({
       const { compatible, otherHost } = partitionAttachmentsForHost(restored.attachments, hostId)
       setDraftQuotes(box.draft, restored.quotes)
       setDraftMentions(box.draft, restored.mentions)
+      setDraftSessionMentions(box.draft, restored.sessionMentions)
       setDraftArtifactAttachments(box.draft, restored.artifacts)
       setDraftBrowserAnnotations(box.draft, restored.browserAnnotations)
+      setDraftDelegateTarget(box.draft, resolveRestoredDelegateTarget(restored, scopeKey))
       restoreSavedAttachments(box.draft, compatible, hostId)
       box.update(restored.text, restored.text.length)
       box.setError(null)

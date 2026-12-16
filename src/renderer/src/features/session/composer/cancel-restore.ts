@@ -1,9 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
-import {
-  serializeSessionMentionsPrompt,
-  type SessionMentionRef,
-} from '@shared/bot-session-mentions'
+import type { SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import {
   decideRestorePlacement,
@@ -22,6 +19,7 @@ import {
   type UserThreadEntry,
 } from '@shared/composer-restore'
 import type { PluginMentionRef } from '@shared/plugin-refs'
+import { referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { stripLegacyBotContext, type UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -50,12 +48,14 @@ import {
   setDraftBrowserAnnotations,
   splitBrowserAnnotationsPrompt,
 } from './browser-annotations'
+import { restoreDraftDelegateTarget } from './delegation'
 import { referencedDraftQuotes, setDraftQuotes } from './draft-quotes'
 import {
   flushDraft,
   readDraft,
   writeDraft,
   type AttachedArtifact,
+  type DelegateTarget,
   type DraftQuote,
   type SavedAttachment,
 } from './drafts'
@@ -70,6 +70,7 @@ export interface ComposerRestoreExtras {
   sessionMentions: readonly SessionMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
+  delegateTarget: DelegateTarget | null
 }
 
 type TrackedSessionState = SessionCancelRestoreState<SavedAttachment, ComposerRestoreExtras>
@@ -82,6 +83,7 @@ const EMPTY_EXTRAS: ComposerRestoreExtras = {
   sessionMentions: [],
   artifacts: [],
   browserAnnotations: [],
+  delegateTarget: null,
 }
 
 interface StoppingEntry {
@@ -223,6 +225,7 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
       sessionMentions: [],
       artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
       browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
+      delegateTarget: null,
     },
   }
 }
@@ -283,9 +286,10 @@ export function trackComposerSend(
       extras: {
         mentions: input.taken.mentions,
         quotes,
-        sessionMentions: input.taken.sessionMentions,
+        sessionMentions: referencedDraftSessionMentions(text, input.taken.sessionMentions),
         artifacts: input.taken.artifacts,
         browserAnnotations: input.taken.browserAnnotations,
+        delegateTarget: input.taken.delegateTarget,
       },
     },
     queuedItemId: input.queuedItemId ?? null,
@@ -343,6 +347,7 @@ export function trackNewSessionSend(
         sessionMentions: [],
         artifacts: input.heldArtifacts,
         browserAnnotations: input.heldBrowserAnnotations,
+        delegateTarget: null,
       },
     }
   } else {
@@ -365,6 +370,7 @@ export function trackNewSessionSend(
         sessionMentions: [],
         artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
         browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
+        delegateTarget: null,
       },
     }
   }
@@ -407,6 +413,9 @@ function applyRestoreToComposer(
   setDraftSessionMentions(sessionId, extras.sessionMentions)
   setDraftArtifactAttachments(sessionId, extras.artifacts)
   setDraftBrowserAnnotations(sessionId, extras.browserAnnotations)
+  if (extras.delegateTarget) {
+    restoreDraftDelegateTarget(sessionId, extras.delegateTarget)
+  }
   writeDraft(sessionId, payload.text)
   if (cloneHandle) {
     attachClonedRestoreToDraft(
@@ -427,18 +436,16 @@ async function applyStashPreservingDraft(
 ): Promise<void> {
   const extras = payload.extras ?? EMPTY_EXTRAS
   const cloned = cloneHandle ? await cloneHandle.promise : { restored: [], skipped: 0 }
-  const stashText =
-    extras.sessionMentions.length > 0
-      ? serializeSessionMentionsPrompt(payload.text, extras.sessionMentions)
-      : payload.text
   const { entry, evicted, persisted } = stashPrompt({
     scopeKey: sessionId,
-    text: stashText,
+    text: payload.text,
     attachments: cloned.restored,
     mentions: extras.mentions,
-    quotes: referencedDraftQuotes(stashText, extras.quotes),
+    quotes: referencedDraftQuotes(payload.text, extras.quotes),
+    sessionMentions: referencedDraftSessionMentions(payload.text, extras.sessionMentions),
     artifacts: extras.artifacts,
     browserAnnotations: extras.browserAnnotations,
+    delegateTarget: extras.delegateTarget,
   })
   if (evicted.length > 0) {
     releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
