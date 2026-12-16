@@ -35,6 +35,8 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { RequestStatusBadge } from './bot-job'
+import './bot-cards.css'
 
 export const BotDispatchEntry = memo(function BotDispatchEntry({
   sessionId,
@@ -75,19 +77,22 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
     summaryEffort: workSummary?.effort,
     config: workConfig,
   })
-
-  const badgeTone =
+  const canRetry =
+    entry.status === 'waiting_host' ||
+    entry.status === 'failed' ||
+    entry.status === 'approval_timeout'
+  const canStop =
+    entry.status === 'waiting_host' ||
+    entry.status === 'approval_timeout' ||
+    entry.status === 'queued' ||
+    entry.status === 'running' ||
     entry.status === 'waiting_user'
-      ? 'bg-(--attention-dot)/15 text-(--attention)'
-      : entry.status === 'running'
-        ? 'bg-(--info-tint) text-(--info)'
-        : entry.status === 'waiting_host' || entry.status === 'approval_timeout'
-          ? 'bg-(--warning-tint) text-(--warning)'
-          : entry.status === 'delivered'
-            ? 'bg-(--success-tint) text-(--success)'
-            : entry.status === 'failed'
-              ? 'bg-(--danger-tint) text-(--danger)'
-              : 'bg-(--bg-subtle) text-tertiary'
+  const hasBody =
+    entry.status === 'waiting_host' ||
+    Boolean(entry.error) ||
+    Boolean(entry.summary) ||
+    Boolean(entry.repliedAt)
+  const hasActions = Boolean(entry.sessionId) || canRetry || canStop
 
   const handleRetry = async () => {
     setBusy(true)
@@ -114,23 +119,20 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   return (
     <div
       data-entry-id={entry.id}
-      className={cn(
-        'my-1.5 flex flex-col gap-2 rounded-xl border bg-(--bg-surface) p-3 shadow-(--elevation-card)',
-        entry.status === 'waiting_user'
-          ? 'border-(--attention-dot)/50'
-          : entry.status === 'waiting_host'
-            ? 'border-(--warning)/40'
-            : 'border-(--border-default)',
-        animation,
-      )}
+      data-attn={entry.status === 'waiting_user' ? '' : undefined}
+      className={cn('ks-botcard', animation)}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-1.5 text-caption text-tertiary">
+      <div className="ks-botrow">
+        <span className="ks-botrow__mk">
+          <AgentMark agent={entry.agentId} size={16} hostId={entry.targetHostId} />
+        </span>
+        <div className="ks-botrow__main">
+          <span className="ks-botrow__title">{entry.title}</span>
+          <span className="ks-botrow__meta">
             <SourceKindBadge kind={entry.sourceKind} label={entry.sourceLabel ?? undefined} />
             {showHost && (
               <>
-                <span className="inline-flex items-center gap-1 font-medium text-secondary">
+                <span className="ks-botrow__shrink inline-flex items-center gap-1">
                   {entry.targetHostId === null ? (
                     <Glyph
                       icon={entry.targetPlatform === 'darwin' ? LaptopIcon : ComputerIcon}
@@ -139,138 +141,137 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
                   ) : (
                     <HostIcon platform={entry.targetPlatform} className="size-3" />
                   )}
-                  {targetHostName}
+                  <span className="truncate">{targetHostName}</span>
                 </span>
-                <span>/</span>
+                <span className="ks-botsep">/</span>
               </>
             )}
-            <span className="font-medium text-primary">{entry.projectName}</span>
-            <span>·</span>
-            <span className="inline-flex items-center gap-1">
-              <AgentMark agent={entry.agentId} size={12} hostId={entry.targetHostId} />
-              <span>
-                {agentName(entry.agentId, entry.targetHostId)}
-                {entry.model ? ` · ${entry.model}` : ''}
-                {effectiveEffort ? ` · ${effectiveEffort}` : ''}
-              </span>
+            <span className="ks-botrow__shrink">{entry.projectName}</span>
+            <span className="ks-botsep">·</span>
+            <span className="ks-botrow__shrink">
+              {agentName(entry.agentId, entry.targetHostId)}
+              {entry.model ? ` · ${entry.model}` : ''}
+              {effectiveEffort ? ` · ${effectiveEffort}` : ''}
             </span>
             {entry.branch && (
               <>
-                <span>·</span>
-                <span className="inline-flex items-center gap-0.5 font-mono">
+                <span className="ks-botsep">·</span>
+                <span className="ks-botchip" title={entry.branch}>
                   <Glyph icon={GitBranchIcon} size={11} />
-                  {entry.branch}
+                  <span className="truncate">{entry.branch}</span>
                 </span>
               </>
             )}
-            {entry.sourceLabel && (
+            {entry.sourceLabel && entry.sourceKind !== 'channel' && (
               <>
-                <span>·</span>
-                <span className="truncate text-tertiary">{entry.sourceLabel}</span>
+                <span className="ks-botsep">·</span>
+                <span className="ks-botrow__shrink">{entry.sourceLabel}</span>
               </>
             )}
-          </div>
-          <p className="text-small font-medium text-primary">{entry.title}</p>
+          </span>
         </div>
-
-        <span
-          className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium', badgeTone)}
-        >
-          {t(`requestStatus.${entry.status}`)}
+        <span className="ks-botrow__end">
+          <RequestStatusBadge status={entry.status} />
         </span>
       </div>
 
-      {entry.status === 'waiting_host' && (
-        <div className="flex items-center gap-1.5 rounded-lg bg-(--warning-tint) px-2.5 py-1.5 text-caption text-(--warning)">
-          <Glyph icon={WifiDisconnected01Icon} size={13} className="shrink-0" />
-          <span>{t('work.offlineSavedNote')}</span>
+      {hasBody && (
+        <div className="ks-botcard__body">
+          {entry.status === 'waiting_host' && (
+            <div className="ks-botcard__alert" data-tone="warning">
+              <Glyph icon={WifiDisconnected01Icon} size={13} />
+              <span>{t('work.offlineSavedNote')}</span>
+            </div>
+          )}
+
+          {entry.error && (
+            <p className="ks-botcard__alert" data-tone="danger">
+              {entry.error}
+            </p>
+          )}
+
+          {entry.summary && entry.status !== 'waiting_host' && (
+            <p className="ks-botcard__summary">{entry.summary}</p>
+          )}
+
+          {entry.repliedAt && (
+            <div className="ks-botdl__note">
+              <Glyph icon={Tick02Icon} size={13} />
+              <span>{t('work.repliedExternal')}</span>
+            </div>
+          )}
         </div>
       )}
 
-      {entry.error && (
-        <p className="rounded-lg bg-(--danger-tint) px-2.5 py-1.5 text-caption text-danger">
-          {entry.error}
-        </p>
-      )}
-
-      {entry.summary && entry.status !== 'waiting_host' && (
-        <p className="line-clamp-3 text-caption leading-relaxed text-secondary">{entry.summary}</p>
-      )}
-
-      {entry.repliedAt && (
-        <div className="inline-flex items-center gap-1 text-[11px] text-(--success)">
-          <Glyph icon={Tick02Icon} size={11} />
-          <span>{t('work.repliedExternal')}</span>
+      {hasActions && (
+        <div className="ks-botdl__acts">
+          {entry.sessionId && (
+            <Button
+              type="button"
+              variant={entry.status === 'waiting_user' ? 'default' : 'outline'}
+              size="dialog"
+              onClick={() =>
+                openSession(entry.sessionId!, onHost(entry.targetHostId, entry.projectPath))
+              }
+            >
+              {t('work.openSession')}
+              <Glyph icon={ArrowRight01Icon} size={12} />
+            </Button>
+          )}
+          {entry.sessionId && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="dialog"
+              disabled={busy}
+              onClick={() => setCopyOpen(true)}
+            >
+              <Glyph icon={Copy01Icon} size={13} />
+              {t('work.copyAsMySession')}
+            </Button>
+          )}
+          {(entry.status === 'waiting_host' || entry.status === 'failed') && (
+            <Button
+              type="button"
+              variant="default"
+              size="dialog"
+              disabled={busy}
+              onClick={() => void handleRetry()}
+            >
+              <Glyph icon={PlayIcon} size={13} />
+              {t('work.dispatchNow')}
+            </Button>
+          )}
+          {entry.status === 'approval_timeout' && (
+            <Button
+              type="button"
+              variant="default"
+              size="dialog"
+              disabled={busy}
+              onClick={() => void handleRetry()}
+            >
+              <Glyph icon={PlayIcon} size={13} />
+              {t('tasks.restart')}
+            </Button>
+          )}
+          {canStop && (
+            <>
+              <span className="grow" />
+              <Button
+                type="button"
+                variant="destructive-tint"
+                size="dialog"
+                disabled={busy}
+                onClick={() => void handleCancel()}
+              >
+                <Glyph icon={StopIcon} size={13} />
+                {t('work.stop')}
+              </Button>
+            </>
+          )}
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-        {entry.sessionId && (
-          <Button
-            type="button"
-            variant={entry.status === 'waiting_user' ? 'default' : 'outline'}
-            size="xs"
-            onClick={() =>
-              openSession(entry.sessionId!, onHost(entry.targetHostId, entry.projectPath))
-            }
-          >
-            {t('work.openSession')}
-            <Glyph icon={ArrowRight01Icon} size={12} />
-          </Button>
-        )}
-        {entry.sessionId && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={busy}
-            onClick={() => setCopyOpen(true)}
-          >
-            <Glyph icon={Copy01Icon} size={12} />
-            {t('work.copyAsMySession')}
-          </Button>
-        )}
-        {(entry.status === 'waiting_host' || entry.status === 'failed') && (
-          <Button
-            type="button"
-            variant="default"
-            size="xs"
-            disabled={busy}
-            onClick={() => void handleRetry()}
-          >
-            <Glyph icon={PlayIcon} size={12} />
-            {t('work.dispatchNow')}
-          </Button>
-        )}
-        {entry.status === 'approval_timeout' && (
-          <Button
-            type="button"
-            variant="default"
-            size="xs"
-            disabled={busy}
-            onClick={() => void handleRetry()}
-          >
-            <Glyph icon={PlayIcon} size={12} />
-            {t('tasks.restart')}
-          </Button>
-        )}
-        {(entry.status === 'waiting_host' ||
-          entry.status === 'approval_timeout' ||
-          entry.status === 'queued' ||
-          entry.status === 'running' ||
-          entry.status === 'waiting_user') && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={busy}
-            onClick={() => void handleCancel()}
-          >
-            <Glyph icon={StopIcon} size={12} />
-            {t('work.stop')}
-          </Button>
-        )}
-      </div>
       {entry.sessionId && (
         <CopyWorkSessionDialog
           open={copyOpen}

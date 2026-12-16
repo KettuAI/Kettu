@@ -14,6 +14,7 @@ import {
   Tick02Icon,
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { botTargetAccessMigrationLevel, grantLevelRank } from '@shared/bot-grants'
@@ -39,7 +40,6 @@ import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useAnswering } from './use-answering'
-import './bot-cards.css'
 
 export const BotTargetAccessEntry = memo(function BotTargetAccessEntry({
   sessionId,
@@ -429,12 +429,16 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
         : rawLevel
     const level = t(`grants.levels.${displayLevel}`)
     return (
-      <div
-        data-entry-id={entry.id}
-        className={cn('ks-botevent', className)}
-        data-tone={outcome.decision === 'allow_permanent' ? 'ok' : undefined}
-      >
-        <Icon icon={Tick02Icon} size={14} />
+      <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
+        <HugeiconsIcon
+          icon={Tick02Icon}
+          strokeWidth={1.9}
+          aria-hidden
+          className={cn(
+            'size-3.5 shrink-0',
+            outcome.decision === 'allow_permanent' && 'ks-settings-line__done',
+          )}
+        />
         <span className="min-w-0 truncate">
           <Trans
             t={t}
@@ -462,8 +466,13 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
         ? t('targetAccess.notDoneExpired', { host: hostName })
         : t('targetAccess.notDoneEnded', { host: hostName })
   return (
-    <div data-entry-id={entry.id} className={cn('ks-botevent', className)}>
-      <Icon icon={CancelCircleIcon} size={14} />
+    <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
+      <HugeiconsIcon
+        icon={CancelCircleIcon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3.5 shrink-0"
+      />
       <span className="min-w-0 truncate">{text}</span>
     </div>
   )
