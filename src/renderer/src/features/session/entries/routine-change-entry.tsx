@@ -26,6 +26,7 @@ import { onHost } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { openRoutine } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -58,6 +59,7 @@ export const RoutineChangeEntry = memo(function RoutineChangeEntry({
 
 type Field =
   | 'name'
+  | 'bot'
   | 'schedule'
   | 'project'
   | 'agent'
@@ -72,6 +74,7 @@ type Field =
 const FIELDS: Record<RoutineAction, readonly Field[]> = {
   create: [
     'name',
+    'bot',
     'schedule',
     'project',
     'agent',
@@ -83,6 +86,7 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
   ],
   update: [
     'name',
+    'bot',
     'enabled',
     'schedule',
     'project',
@@ -93,8 +97,8 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
     'allowSubsessions',
     'timeLimit',
   ],
-  delete: ['name', 'schedule', 'project', 'agent'],
-  run: ['name', 'scope', 'readRoots', 'permissionMode', 'allowSubsessions'],
+  delete: ['name', 'bot', 'schedule', 'project', 'agent'],
+  run: ['name', 'bot', 'scope', 'readRoots', 'permissionMode', 'allowSubsessions'],
 }
 
 /** Words for a Routine's settings, in the window's language, for the session's host. */
@@ -102,14 +106,27 @@ function useWords(hostId: string | null) {
   const { t } = useTranslation('session')
   const { t: tr } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
+  const botsById = useBotsStore((s) => s.byId)
+  const botDisplay = (routine: RoutineCardFields): { label: string; name: string } | null => {
+    if (!routine.botId) return null
+    const live = hostId === null ? botsById[routine.botId] : undefined
+    const name = routine.botName ?? live?.name ?? routine.botId
+    const handle = routine.botHandle ?? live?.handle ?? null
+    return { name, label: handle ? `${name} (@${handle})` : name }
+  }
   return (field: Field, routine: RoutineCardFields): string => {
     switch (field) {
       case 'name':
         return routine.name
+      case 'bot':
+        return botDisplay(routine)?.label ?? t('routineChange.noBot')
       case 'schedule':
         return scheduleWords(routine.schedule)
       case 'project': {
-        if (routine.projectPath === null) return tr('routine.noProject')
+        if (routine.projectPath === null) {
+          const bot = botDisplay(routine)
+          return bot ? t('routineChange.botWorkspace', { bot: bot.name }) : tr('routine.noProject')
+        }
         const path = onHost(hostId, routine.projectPath)
         return findProjectForPath(projects, path)?.name ?? basename(routine.projectPath)
       }
@@ -155,6 +172,7 @@ function useLabels(): Record<Field | 'prompt', string> {
   const { t: tr } = useTranslation('routines')
   return {
     name: t('routineChange.name'),
+    bot: t('routineChange.bot'),
     enabled: t('routineChange.state'),
     schedule: tr('routine.schedule'),
     project: tr('routine.project'),
@@ -210,6 +228,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
   const rows: { field: Field; from: string | null; to: string; danger?: boolean }[] = []
   for (const field of FIELDS[entry.action]) {
     if (!before) {
+      if (field === 'bot' && !routine.botId) continue
       if (field === 'readRoots' && (!routine.readRoots || routine.readRoots.length === 0)) continue
       if (field === 'permissionMode' && !routine.permissionMode) continue
       if (field === 'allowSubsessions' && !routine.allowSubsessions) continue

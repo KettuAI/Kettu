@@ -549,6 +549,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
               save({
                 agentId,
                 options: routineOptions(entry, next, agentId),
+                ...(routine.inheritBotAgent ? { inheritBotAgent: false } : {}),
               })
             }}
             onValues={(optionId, value) => {
@@ -562,6 +563,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
                   },
                   routine.agentId,
                 ),
+                ...(routine.inheritBotAgent ? { inheritBotAgent: false } : {}),
               })
             }}
             timeLimit={routine.timeLimitMinutes}
@@ -578,7 +580,12 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             allowSubsessions={routine.allowSubsessions === true}
             onAllowSubsessions={(allowSubsessions) => save({ allowSubsessions })}
             botId={routine.botId ?? null}
-            onBotId={(botId) => save({ botId })}
+            onBotId={(botId) =>
+              save({
+                botId,
+                ...(botId === null && routine.inheritBotAgent ? { inheritBotAgent: false } : {}),
+              })
+            }
             schedule={routine.trigger.schedule}
             savedSchedule={routine.trigger.schedule}
             done={routine.state === 'done'}

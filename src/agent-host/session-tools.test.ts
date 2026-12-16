@@ -2768,6 +2768,145 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
     expect(botDispatch).not.toHaveBeenCalled()
   })
 
+  it('routes Bot workspace Routine start_session and list_targets through Bot grants/dispatch while blocking cross-project hops from project Bot Routines (#6588)', async () => {
+    const startTool = sessionToolsForRole({
+      origin: 'routine',
+      isDerived: false,
+      routineAllowSubsessions: true,
+      isBotRoutine: true,
+    }).find((tool) => tool.name === 'start_session')
+    expect(startTool?.inputSchema.properties).toHaveProperty('visibility')
+    expect(startTool?.inputSchema.properties).toHaveProperty('after')
+
+    const botRoutineWorkspace = {
+      ...session('rt-ws', '/bots/b1/workspace'),
+      origin: 'routine' as const,
+      botId: 'bot-1',
+      routineAllowSubsessions: true,
+    }
+    const botRoutineProject = {
+      ...session('rt-proj', '/Users/dev/app'),
+      origin: 'routine' as const,
+      botId: 'bot-1',
+      routineAllowSubsessions: true,
+    }
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (params) => ({
+      requestId: 'req-rt-1',
+      sessionId: 'bw-child-1',
+      status: 'running',
+      targetHostName: 'This computer',
+      projectName: params.projectPath || 'Ops',
+      branch: 'kettu/fix',
+      error: null,
+    }))
+    const botTargets = vi.fn<NonNullable<SessionToolsDeps['botTargets']>>(async () => [
+      {
+        hostId: null,
+        name: 'MacBook',
+        platform: 'darwin',
+        online: true,
+        self: true,
+        load: null,
+        projects: [{ path: '/Users/dev/app', name: 'app' }],
+        agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+      },
+    ])
+    const start = vi.fn(async () => 'plain-local')
+    const byId = new Map([
+      [botRoutineWorkspace.id, botRoutineWorkspace],
+      [botRoutineProject.id, botRoutineProject],
+    ])
+    const t = new SessionTools({
+      list: () => [],
+      info: (id: string) => byId.get(id) ?? null,
+      messages: async () => [],
+      agentOf: () => 'claude-code',
+      start,
+      send: async () => ({ delivered: 'started' }),
+      botIdOfSession: (id: string) => byId.get(id)?.botId ?? null,
+      botFolderWork: (id: string) => id === botRoutineWorkspace.id,
+      botTargets,
+      botDispatch,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'MacBook',
+            platform: 'darwin',
+            online: true,
+            self: true,
+            projects: [
+              { path: '/Users/dev/app', name: 'app' },
+              { path: '/Users/dev/secret', name: 'secret' },
+            ],
+            agents: [],
+          },
+        ],
+        resolveProject: (host: { projects: { path: string; name: string }[] }, raw: string) => {
+          const hit = host.projects.find((p) => p.name === raw || p.path === raw)
+          return { path: hit?.path ?? raw, name: hit?.name ?? raw }
+        },
+      },
+    } as unknown as SessionToolsDeps)
+
+    // 1. list_targets inside Bot routine returns ONLY Bot-granted targets (never /Users/dev/secret).
+    const listed = await t.call(
+      { sessionId: 'rt-ws', project: '/bots/b1/workspace' },
+      'list_targets',
+      {},
+    )
+    expect(listed.isError).toBeUndefined()
+    expect(botTargets).toHaveBeenCalledWith('bot-1', 'rt-ws')
+    const targetText = (listed.content[0] as { text: string }).text
+    expect(targetText).toContain('/Users/dev/app')
+    expect(targetText).not.toContain('/Users/dev/secret')
+
+    // 2. Bot workspace routine dispatches granted project work via botDispatch with fromFolderWork: true.
+    const dispatched = await t.call(
+      { sessionId: 'rt-ws', project: '/bots/b1/workspace' },
+      'start_session',
+      { project: 'app', prompt: 'Fix failing test' },
+    )
+    expect(dispatched.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        hostId: null,
+        projectPath: '/Users/dev/app',
+        sourceSessionId: 'rt-ws',
+        fromFolderWork: true,
+      }),
+    )
+
+    // 3. Even without project, Bot workspace routine stays routed through botDispatch so Bot limits apply.
+    botDispatch.mockClear()
+    const wsChild = await t.call(
+      { sessionId: 'rt-ws', project: '/bots/b1/workspace' },
+      'start_session',
+      { prompt: 'Run workspace checklist' },
+    )
+    expect(wsChild.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        workspace: true,
+        fromFolderWork: true,
+      }),
+    )
+    expect(start).not.toHaveBeenCalled()
+
+    // 4. Bot project routine (not in Bot workspace) cannot hop to another project.
+    botDispatch.mockClear()
+    const refused = await t.call(
+      { sessionId: 'rt-proj', project: '/Users/dev/app' },
+      'start_session',
+      { project: '/Users/dev/secret', prompt: 'Escape project' },
+    )
+    expect(refused.isError).toBe(true)
+    expect(refused.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(botDispatch).not.toHaveBeenCalled()
+  })
+
   it('routes non-project bot_main start_session to Bot workspace locally and blocks silent remote first-project fallback (#5016)', async () => {
     const botMain = { ...session('bot-main-ops', null), origin: 'bot_main' as const }
     const localHost = {

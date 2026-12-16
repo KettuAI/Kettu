@@ -18245,7 +18245,7 @@ export class SessionManager {
     if (params.signal?.aborted) throw routineStartCancelled()
     const projectPath = await projects.resolveDirectory(params.projectPath)
     if (params.signal?.aborted) throw routineStartCancelled()
-    if (!scratch.contains(projectPath)) {
+    if (!scratch.contains(projectPath) && params.registerProject !== false) {
       await projects.add(projectPath)
       if (params.signal?.aborted) throw routineStartCancelled()
     }
@@ -18271,7 +18271,8 @@ export class SessionManager {
       }
     }
     const now = this.now()
-    const projectOwner = this.projectOwnerOf(projectPath)
+    const projectOwner =
+      params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const resolvedProvider = this.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -43580,7 +43581,9 @@ export class SessionManager {
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
       // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
-      if (!owner && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
+      const isBotNonProject =
+        record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
+      if (!owner && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       } else if (
         owner &&
@@ -43599,7 +43602,12 @@ export class SessionManager {
             (record.projectOwner !== undefined &&
               samePath(project.path, record.projectOwner, platform)),
         )
-      if (!listed && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
+      if (
+        !listed &&
+        !this.isScratchRecord(record) &&
+        record.origin !== 'bot_work' &&
+        !(record.origin === 'routine' && record.bot !== undefined)
+      ) {
         await this.deps.projects.add(projectPath)
       }
     }

@@ -1580,6 +1580,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const inheritBotAgent = optionalFlag(o, 'inheritBotAgent')
   const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
     name,
@@ -1592,6 +1593,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
       : {
           botId: o.botId === null || o.botId === '' ? null : string(o, 'botId', ID_CHARS),
         }),
+    ...(inheritBotAgent === undefined ? {} : { inheritBotAgent }),
     options: routineOptions(o.options),
     trigger: routineTrigger(o.trigger),
     scope: routineScope(o.scope),
@@ -1616,6 +1618,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'projectPath',
     'readRoots',
     'botId',
+    'inheritBotAgent',
     'options',
     'trigger',
     'scope',
@@ -1646,6 +1649,9 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.readRoots !== undefined) changes.readRoots = routineReadRoots(o.readRoots, platform)
   if (o.botId !== undefined) {
     changes.botId = o.botId === null || o.botId === '' ? null : string(o, 'botId', ID_CHARS)
+  }
+  if (o.inheritBotAgent !== undefined) {
+    changes.inheritBotAgent = flag(o, 'inheritBotAgent')
   }
   if (o.options !== undefined) changes.options = routineOptions(o.options)
   if (o.trigger !== undefined) changes.trigger = routineTrigger(o.trigger)

@@ -1382,8 +1382,9 @@ export function sessionToolsForRole(params: {
   origin: ToolSessionOrigin | null
   isDerived: boolean
   routineAllowSubsessions?: boolean
+  isBotRoutine?: boolean
 }): Tool[] {
-  const { origin, isDerived, routineAllowSubsessions } = params
+  const { origin, isDerived, routineAllowSubsessions, isBotRoutine } = params
   // Leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
   if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
     return SESSION_TOOLS.filter((tool) => CHILD_SESSION_TOOL_NAMES.has(tool.name))
@@ -1394,13 +1395,15 @@ export function sessionToolsForRole(params: {
       (tool) => tool.name !== 'start_session' && !BOT_MAIN_ONLY_TOOLS.has(tool.name),
     )
   }
+  const botRoutineDispatch =
+    origin === 'routine' && routineAllowSubsessions === true && isBotRoutine === true
   // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
-  if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work') {
+  if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work' && !botRoutineDispatch) {
     return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
       tool.name === 'start_session' ? START_OUTSIDE_BOTS : tool,
     )
   }
-  if (origin === 'bot_work') {
+  if (origin === 'bot_work' || botRoutineDispatch) {
     return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name))
   }
   return SESSION_TOOLS
@@ -2668,7 +2671,9 @@ export class SessionTools {
     const callerInfo = this.deps.info(caller.sessionId)
     // A Bot's sessions see only the computers, projects and folders it is granted.
     const botMainId =
-      (callerInfo?.origin === 'bot_main' || callerInfo?.origin === 'bot_work') &&
+      (callerInfo?.origin === 'bot_main' ||
+        callerInfo?.origin === 'bot_work' ||
+        callerInfo?.origin === 'routine') &&
       this.deps.botIdOfSession &&
       this.deps.botTargets
         ? this.deps.botIdOfSession(caller.sessionId)
@@ -3244,7 +3249,9 @@ export class SessionTools {
       (projectFilter === undefined && caller.external !== undefined && caller.project === '') ||
       (projectFilter === undefined &&
         !caller.external &&
-        this.deps.info(caller.sessionId)?.origin === 'bot_main')
+        (this.deps.info(caller.sessionId)?.origin === 'bot_main' ||
+          (this.deps.info(caller.sessionId)?.origin === 'routine' &&
+            this.deps.botFolderWork?.(caller.sessionId) === true)))
     ) {
       source = this.deps.listAll ? this.deps.listAll() : this.deps.list(caller.project)
       showProject = true
@@ -4296,8 +4303,10 @@ export class SessionTools {
       callerInfo?.origin === 'bot_main' && this.deps.botDispatch && this.deps.botIdOfSession
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
+    const isBotRoutineFolder =
+      callerInfo?.origin === 'routine' && callerInfo.routineAllowSubsessions === true
     const botFolderId =
-      callerInfo?.origin === 'bot_work' &&
+      (callerInfo?.origin === 'bot_work' || isBotRoutineFolder) &&
       this.deps.botDispatch &&
       this.deps.botIdOfSession &&
       this.deps.botFolderWork?.(caller.sessionId) === true
@@ -4308,11 +4317,14 @@ export class SessionTools {
       botMainId === null && botFolderId === null,
       caller,
     )
-    // Work in the Bot's own folder goes to a project through the same path as the main chat.
+    // Work in the Bot's own folder goes to a project through the same path as the main chat;
+    // a Bot workspace Routine always routes through botDispatch so Bot grants and limits apply.
     const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
     const botDispatchId =
       botMainId ??
-      (botFolderId !== null && (remoteHost !== null || hasExplicitProject) ? botFolderId : null)
+      (botFolderId !== null && (isBotRoutineFolder || remoteHost !== null || hasExplicitProject)
+        ? botFolderId
+        : null)
 
     if (repositories && explicitWorktreeFalse) {
       throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
@@ -4353,8 +4365,12 @@ export class SessionTools {
     const effectiveWorktree = useWorktree || repositories !== undefined
 
     // A started session may not start another, which rules out loops across hosts; a Bot work
-    // session may start only a local sub-session in its own project.
-    if (callerInfo?.origin === 'bot_work') {
+    // session (or Bot-bound Routine in a project) may start only a local sub-session in that project.
+    const isProjectBotRoutine =
+      callerInfo?.origin === 'routine' &&
+      this.deps.botIdOfSession?.(caller.sessionId) !== null &&
+      this.deps.botIdOfSession?.(caller.sessionId) !== undefined
+    if (callerInfo?.origin === 'bot_work' || isProjectBotRoutine) {
       if (remoteHost !== null || projectParam !== undefined) {
         throw new SessionToolError(
           'not_allowed',

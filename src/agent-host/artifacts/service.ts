@@ -1176,8 +1176,12 @@ export class ArtifactService {
     if (STEP_TOOL_NAMES.includes(name) && this.workflowTools?.isStep(sessionId) === true) {
       return true
     }
-    const { origin } = this.sessionRoleOf(sessionId)
-    if (origin === 'bot_main' || origin === 'bot_work') {
+    const { origin, routineAllowSubsessions, isBotRoutine } = this.sessionRoleOf(sessionId)
+    if (
+      origin === 'bot_main' ||
+      origin === 'bot_work' ||
+      (origin === 'routine' && isBotRoutine === true && routineAllowSubsessions === true)
+    ) {
       if (isBotToolName(name) || isSessionToolName(name)) return true
     }
     return false
@@ -1367,6 +1371,7 @@ export class ArtifactService {
     origin: ToolSessionOrigin | null
     isDerived: boolean
     routineAllowSubsessions?: boolean
+    isBotRoutine?: boolean
   } {
     if (!sessionId) return { origin: null, isDerived: false }
     const info =
@@ -1376,7 +1381,10 @@ export class ArtifactService {
       origin: info.origin ?? 'user',
       isDerived: info.startedBy !== null,
       ...(info.origin === 'routine'
-        ? { routineAllowSubsessions: info.routineAllowSubsessions === true }
+        ? {
+            routineAllowSubsessions: info.routineAllowSubsessions === true,
+            isBotRoutine: info.botId !== null && info.botId !== undefined,
+          }
         : {}),
     }
   }

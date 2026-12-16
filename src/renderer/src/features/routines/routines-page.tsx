@@ -30,9 +30,15 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { RoutineView } from '@shared/routines'
+import {
+  countRoutinesByOwnership,
+  filterRoutinesByOwnership,
+  type RoutineOwnershipFilter,
+  type RoutineView,
+} from '@shared/routines'
 import { Dropdown, Icon, SectionHead } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
@@ -100,6 +106,7 @@ export default function RoutinesPage() {
   const [active, setActive] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [markingAll, setMarkingAll] = useState(false)
+  const [ownerFilter, setOwnerFilter] = useState<RoutineOwnershipFilter>('all')
 
   useEffect(() => {
     if (!useRoutinesStore.getState().loaded) void useRoutinesStore.getState().load()
@@ -125,17 +132,27 @@ export default function RoutinesPage() {
   const rowHost = (routine: RoutineView): string | null =>
     namesHosts && hostId === undefined ? hostName(routineHost(routine.id)) : null
 
+  const ownerCounts = useMemo(() => countRoutinesByOwnership(routines), [routines])
+  const filteredRoutines = useMemo(
+    () => filterRoutinesByOwnership(routines, ownerFilter),
+    [routines, ownerFilter],
+  )
+
   // On first, those that need the user leading, then Off, which the rows' dimming tells apart.
-  const on = useMemo(() => onRoutines(routines), [routines])
-  const off = useMemo(() => offRoutines(routines), [routines])
+  const on = useMemo(() => onRoutines(filteredRoutines), [filteredRoutines])
+  const off = useMemo(() => offRoutines(filteredRoutines), [filteredRoutines])
   const all = useMemo(() => [...on, ...off], [on, off])
   const unreadIds = useMemo(
-    () => all.filter((routine) => routineUnseenKind(routine) !== null).map((routine) => routine.id),
-    [all],
+    () =>
+      routines
+        .filter((routine) => routineUnseenKind(routine) !== null)
+        .map((routine) => routine.id),
+    [routines],
   )
   const tabStop = active && all.some((routine) => routine.id === active) ? active : all[0]?.id
   // With nothing to list, the empty state holds the one New routine; with a notice, the header.
-  const empty = loaded && all.length === 0 && !problem && !loadError && !away
+  const empty = loaded && routines.length === 0 && !problem && !loadError && !away
+  const filterEmpty = loaded && routines.length > 0 && all.length === 0 && !away
 
   const target = useRoutinesStore((s) => (deleting ? s.byId[deleting] : undefined))
 
@@ -224,6 +241,19 @@ export default function RoutinesPage() {
     body = <LoadingGroup />
   } else if (empty) {
     body = <Examples />
+  } else if (filterEmpty) {
+    body = (
+      <div className="ui-sg-card k-rpage__filter-empty">
+        <b>
+          {t(
+            ownerFilter === 'bot' ? 'page.filterEmptyBotTitle' : 'page.filterEmptyStandaloneTitle',
+          )}
+        </b>
+        <p>
+          {t(ownerFilter === 'bot' ? 'page.filterEmptyBotHint' : 'page.filterEmptyStandaloneHint')}
+        </p>
+      </div>
+    )
   } else if (all.length > 0) {
     body = (
       <div onKeyDown={moveRowFocus}>
@@ -291,8 +321,28 @@ export default function RoutinesPage() {
         <WindowHostAway read={read.read} className="mt-4" />
         {notices.length > 0 && <div className="k-rpage__notices">{notices}</div>}
         <AwayContent away={away}>
+          {loaded && routines.length > 0 && (
+            <div className="k-rpage__filter">
+              <SegmentedControl<RoutineOwnershipFilter>
+                size="sm"
+                variant="tray"
+                aria-label={t('page.filterLabel')}
+                value={ownerFilter}
+                onChange={setOwnerFilter}
+                options={[
+                  { value: 'all', label: t('page.filterAll'), count: ownerCounts.all },
+                  {
+                    value: 'standalone',
+                    label: t('page.filterStandalone'),
+                    count: ownerCounts.standalone,
+                  },
+                  { value: 'bot', label: t('page.filterBot'), count: ownerCounts.bot },
+                ]}
+              />
+            </div>
+          )}
           {body}
-          {loaded && all.length > 0 && (
+          {loaded && routines.length > 0 && (
             <p className="ui-sg-hint k-rpage__foot">{t('page.footnote')}</p>
           )}
         </AwayContent>
@@ -362,14 +412,19 @@ function RoutineRow({
   const project = routineProject(routine, projects)
   const name = routine.name
   const schedule = scheduleWords(routine.trigger.schedule)
-  const agent = agentName(routine.agentId, routineOn)
   // A routine run by a Bot names the Bot; only this computer's Bots run routines.
   const bot = useBotsStore((s) =>
     routineOn === null && routine.botId ? s.byId[routine.botId] : undefined,
   )
+  const effectiveAgentId = bot && routine.inheritBotAgent ? bot.agentId : routine.agentId
+  const agent = agentName(effectiveAgentId, routineOn)
   const projectName =
     project?.name ??
-    (routine.projectPath === null ? t('routine.noProject') : basename(routine.projectPath))
+    (routine.projectPath === null
+      ? bot
+        ? t('routine.botWorkspace', { name: bot.name })
+        : t('routine.noProject')
+      : basename(routine.projectPath))
   const cell = lastRunCell(routine)
   const activeRun = routine.activeRun
   const stopping = !!activeRun && stoppingRunId === activeRun.id
@@ -630,16 +685,30 @@ function RoutineRow({
               <Icon icon={Calendar03Icon} size={12} />
               <span>{schedule}</span>
             </span>
+            {routine.botId && (
+              <>
+                <span aria-hidden className="k-rrow__sep">
+                  ·
+                </span>
+                <span className="k-rrow__meta-item k-rrow__bot">
+                  {bot ? (
+                    <>
+                      <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />
+                      <span className="k-rrow__bot-name">{bot.name}</span>
+                      <span className="k-rrow__bot-handle">@{bot.handle}</span>
+                    </>
+                  ) : (
+                    <span>{t('row.missingBot')}</span>
+                  )}
+                </span>
+              </>
+            )}
             <span aria-hidden className="k-rrow__sep">
               ·
             </span>
             <span className="k-rrow__meta-item k-rrow__agent">
-              {bot ? (
-                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />
-              ) : (
-                <AgentMark agent={routine.agentId} size={13} hostId={routineOn} />
-              )}
-              <span id={`${id}-agent`}>{bot ? bot.name : agent}</span>
+              <AgentMark agent={effectiveAgentId} size={13} hostId={routineOn} />
+              <span id={`${id}-agent`}>{agent}</span>
             </span>
             {!hasActiveBadge && (
               <>
