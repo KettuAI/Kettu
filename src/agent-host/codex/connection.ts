@@ -255,6 +255,8 @@ const CLOSING_WAIT_MS = 10_000
 const CLOSING_RETRY_MS = 200
 const ALREADY_ARCHIVED = /already archived/i
 const NOT_ARCHIVED = /not archived|already unarchived/i
+const THREAD_ARCHIVED =
+  /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
 const UNSUPPORTED_RPC_METHOD =
   /\bmethod not found\b|\bunknown method\b|\bunhandled method\b|\bnot supported(?:\s+yet)?\b|\bunsupported\b|\bnot implemented\b/i
 const INVALID_TURN_REF =
@@ -266,6 +268,15 @@ function isUnsupportedRpcError(error: unknown): boolean {
     error instanceof AgentRequestError &&
     error.kind === 'agent_error' &&
     (error.code === METHOD_NOT_FOUND || UNSUPPORTED_RPC_METHOD.test(error.message))
+  )
+}
+
+function isArchivedThreadError(error: unknown): boolean {
+  return (
+    error instanceof AgentRequestError &&
+    error.kind === 'agent_error' &&
+    !NOT_ARCHIVED.test(error.message) &&
+    THREAD_ARCHIVED.test(error.message)
   )
 }
 
@@ -647,6 +658,10 @@ function developerInstructions(
 interface Prompting {
   turnId: string | null
   cancel: boolean
+  /** Turn id for which `turn/interrupt` has already been dispatched for this prompt. */
+  interruptedTurnId: string | null
+  /** True when settled as cancelled before dispatching an outbound turn RPC. */
+  cancelledBeforeDispatch: boolean
   resolve(result: PromptResult): void
   reject(error: Error): void
 }
@@ -676,6 +691,8 @@ interface ThreadRecord {
   mapper: ThreadMapper
   running: Running | null
   prompting: Prompting | null
+  /** Turns already settled locally after a failed deferred interrupt, so late notifications are ignored. */
+  abandonedTurnIds: Set<string>
   /** Active autonomous turn started by Codex without a Kettu prompt (for example, `/goal`). */
   agentTurnId: string | null
   /** MCP server names injected dynamically via per-thread config (not in `config.toml`). */
@@ -754,6 +771,7 @@ function threadRecord(
     additionalDirectories: [...(fields.additionalDirectories ?? [])],
     running: null,
     prompting: null,
+    abandonedTurnIds: new Set(),
     agentTurnId: null,
     dynamicMcpServers: new Set(),
     usage: null,
@@ -1637,15 +1655,54 @@ export class CodexConnection implements AgentConnection {
     return record
   }
 
-  /** `thread/resume`, again once a thread app-server still unloads has closed, for up to 10 s. */
+  /**
+   * `thread/resume`, retrying once via `thread/unarchive` if Codex reports the thread is still
+   * archived, and retrying while app-server finishes closing the thread for up to 10 s.
+   */
   private async resumeThread(
     params: { threadId: string } & Record<string, unknown>,
   ): Promise<ThreadResponse> {
     const until = Date.now() + CLOSING_WAIT_MS
+    let unarchiveAttempted = false
     for (;;) {
       try {
         return await this.call<ThreadResponse>('thread/resume', params)
       } catch (error) {
+        if (
+          !unarchiveAttempted &&
+          !this.isClosed &&
+          !this.threadUnarchiveUnsupported &&
+          isArchivedThreadError(error)
+        ) {
+          unarchiveAttempted = true
+          this.hooks.log(
+            'warn',
+            `Codex thread/resume reported archived thread ${params.threadId}; unarchiving and retrying once`,
+          )
+          try {
+            await this.callThreadLifecycle('thread/unarchive', params.threadId)
+          } catch (unarchiveError) {
+            if (isUnsupportedRpcError(unarchiveError)) {
+              this.threadUnarchiveUnsupported = true
+              this.hooks.log(
+                'warn',
+                `Codex does not support thread/unarchive: ${(unarchiveError as Error).message}`,
+              )
+              throw error
+            }
+            if (!(
+              unarchiveError instanceof AgentRequestError &&
+              NOT_ARCHIVED.test(unarchiveError.message)
+            )) {
+              this.hooks.log(
+                'warn',
+                `Codex thread/unarchive retry failed for ${params.threadId}: ${(unarchiveError as Error).message}`,
+              )
+              throw unarchiveError
+            }
+          }
+          continue
+        }
         const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
         if (!closing || this.isClosed || Date.now() >= until) throw error
         await this.closedOrAfter(params.threadId, CLOSING_RETRY_MS)
@@ -3007,6 +3064,8 @@ export class CodexConnection implements AgentConnection {
 
   private turnStarted(threadId: string, turn: Turn): void {
     const record = this.thread(threadId)
+    const rootTurnId = turn.rootTurnId ?? turn.id
+    if (record.abandonedTurnIds.has(rootTurnId) || record.abandonedTurnIds.has(turn.id)) return
     record.running = { id: turn.id, usage: null, error: null }
     record.lastCompletedTurnId = null
     record.plan = null
@@ -3014,9 +3073,8 @@ export class CodexConnection implements AgentConnection {
     if (prompting) {
       if (prompting.turnId === null) {
         // The turn a review runs in has the one it started as its root, which is the one that ends.
-        const turnId = turn.rootTurnId ?? turn.id
-        prompting.turnId = turnId
-        if (prompting.cancel) void this.interrupt(threadId, turnId)
+        prompting.turnId = rootTurnId
+        if (prompting.cancel) this.dispatchDeferredInterrupt(record, prompting, rootTurnId)
       }
     } else if (
       !record.hidden &&
@@ -3143,6 +3201,10 @@ export class CodexConnection implements AgentConnection {
 
   private turnCompleted(threadId: string, turn: Turn): void {
     const record = this.thread(threadId)
+    if (record.abandonedTurnIds.delete(turn.id)) {
+      if (record.running?.id === turn.id) record.running = null
+      return
+    }
     const running = record.running?.id === turn.id ? record.running : null
     record.running = null
     record.activeTurnSandbox = null
@@ -3465,8 +3527,9 @@ export class CodexConnection implements AgentConnection {
     }
     const command = options?.interSession ? null : parseCommand(prompt)
     if (command) return this.runCommand(record, command)
-    return this.runTurn(record, async () => {
+    return this.runTurn(record, async (prompting) => {
       await this.listModels()
+      if (this.cancelPendingTurn(record, prompting)) return null
       const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
       record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : mode.sandbox.type
       record.deferredModeSync = false
@@ -3476,6 +3539,40 @@ export class CodexConnection implements AgentConnection {
       )
       sent?.(response.turn.id)
       return response.turn.id
+    })
+  }
+
+  private cancelPendingTurn(record: ThreadRecord, prompting: Prompting): boolean {
+    if (!prompting.cancel) return false
+    prompting.cancelledBeforeDispatch = true
+    if (record.prompting === prompting) {
+      record.prompting = null
+      record.activeTurnSandbox = null
+    }
+    prompting.resolve(stopped('cancelled'))
+    return true
+  }
+
+  private dispatchDeferredInterrupt(
+    record: ThreadRecord,
+    prompting: Prompting,
+    turnId: string,
+  ): void {
+    if (prompting.interruptedTurnId === turnId) return
+    prompting.interruptedTurnId = turnId
+    void this.interrupt(record.id, turnId).catch((error) => {
+      const detail = error instanceof Error ? error.message : String(error)
+      this.hooks.log(
+        'warn',
+        `Codex deferred turn/interrupt failed for ${record.id}/${turnId}: ${detail}`,
+      )
+      if (record.prompting === prompting) {
+        record.abandonedTurnIds.add(turnId)
+        record.prompting = null
+        record.activeTurnSandbox = null
+        if (record.running?.id === turnId) record.running = null
+        prompting.resolve(stopped('cancelled'))
+      }
     })
   }
 
@@ -3489,12 +3586,21 @@ export class CodexConnection implements AgentConnection {
   ): Promise<PromptResult> {
     record.lastCompletedTurnId = null
     const done = new Promise<PromptResult>((resolve, reject) => {
-      record.prompting = { turnId: null, cancel: false, resolve, reject }
+      record.prompting = {
+        turnId: null,
+        cancel: false,
+        interruptedTurnId: null,
+        cancelledBeforeDispatch: false,
+        resolve,
+        reject,
+      }
     })
     const prompting = record.prompting!
     try {
       const turnId = await start(prompting)
+      if (prompting.cancelledBeforeDispatch) return done
       record.prompted = true
+      if (record.prompting !== prompting) return done
       if (turnId !== null && prompting.turnId === null) {
         prompting.turnId = turnId
         if (record.agentTurnId === turnId) {
@@ -3504,7 +3610,7 @@ export class CodexConnection implements AgentConnection {
             target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'joined' }] })
           }
         }
-        if (prompting.cancel) void this.interrupt(record.id, turnId)
+        if (prompting.cancel) this.dispatchDeferredInterrupt(record, prompting, turnId)
       }
     } catch (error) {
       if (record.prompting === prompting) {
@@ -3616,7 +3722,17 @@ export class CodexConnection implements AgentConnection {
     // A review's own turn runs inside the one it started, which is the one to stop.
     const turnId = record.prompting?.turnId ?? record.running?.id ?? record.agentTurnId ?? null
     if (turnId) {
-      await this.interrupt(sessionId, turnId)
+      const prompting = record.prompting
+      if (prompting?.turnId === turnId) {
+        if (prompting.interruptedTurnId === turnId) return
+        prompting.interruptedTurnId = turnId
+      }
+      try {
+        await this.interrupt(sessionId, turnId)
+      } catch (error) {
+        if (prompting?.interruptedTurnId === turnId) prompting.interruptedTurnId = null
+        throw error
+      }
       return
     }
     // A cancel before the turn has its id goes once it does.
@@ -3823,7 +3939,9 @@ export class CodexConnection implements AgentConnection {
   ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
       await this.listModels()
+      if (this.cancelPendingTurn(record, prompting)) return null
       await this.call('thread/settings/update', this.settingsParams(record))
+      if (this.cancelPendingTurn(record, prompting)) return null
       return start(prompting)
     })
   }
@@ -3872,11 +3990,7 @@ export class CodexConnection implements AgentConnection {
     return this.commandTurn(record, async (prompting) => {
       await this.call<ThreadGoalSetResponse>('thread/goal/set', { threadId: record.id, ...goal })
       if (await this.goalStarted(record, prompting)) return null
-      if (prompting.cancel) {
-        record.prompting = null
-        prompting.resolve(stopped('cancelled'))
-        return null
-      }
+      if (this.cancelPendingTurn(record, prompting)) return null
       const response = await this.call<{ turn: Turn }>(
         'turn/start',
         this.turnParams(record, [{ type: 'text', text: GOAL_CONTINUATION, text_elements: [] }]),

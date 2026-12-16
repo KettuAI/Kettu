@@ -45,6 +45,7 @@ import {
   NAVIGATE_COMMAND,
   NAVIGATE_READY_STATUS,
   NAVIGATE_STATUS,
+  NAVIGATE_VARIABLE,
   PERMISSION_AUTO_ALLOW_VARIABLE,
   PERMISSION_ENFORCED_VARIABLE,
   PERMISSION_GATE_VARIABLE,
@@ -53,7 +54,11 @@ import {
   PERMISSION_TITLE,
   PLAN_CHECK_TITLE,
   PROJECT_TRUST_VARIABLE,
+  PROVIDERS_VARIABLE,
+  SCOPE_VARIABLE,
+  SERVERS_VARIABLE,
 } from './extension'
+import { PiRpc } from './rpc'
 import { PI_SESSION_ALLOW_OPTION_ID } from './policy'
 import { scopeAnswer } from '../routines/scope'
 import stored from './fixtures/entries.json'
@@ -5431,5 +5436,355 @@ describe('Pi process lifecycle races (#6336)', () => {
     expect(session.proc).toBeNull()
     await vi.waitFor(() => expect(spawned.at(-1)!.exitCode).not.toBeNull())
     launchSpy.mockRestore()
+  })
+})
+
+describe('Pi custom provider fail-closed enforcement (#6425)', () => {
+  const secretKey = 'sk-secret-provider-token-do-not-log'
+  const customProviderSpec = (model = 'custom-model') => ({
+    env: {},
+    effortLevels: ['low', 'high', 'max'],
+    piProvider: {
+      providerKey: 'kettu_demo',
+      name: 'Demo Relay',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: secretKey,
+      api: 'openai-completions' as const,
+      model,
+      models: [
+        {
+          id: model,
+          name: 'Custom Model',
+          reasoning: true,
+          input: ['text', 'image'] as ('text' | 'image')[],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 32_000,
+        },
+      ],
+    },
+  })
+
+  it('fails closed on missing target model, set_model rejection, or post-refresh mismatch across new, resume, restart, and fork', async () => {
+    type FailureMode = 'missing' | 'reject' | 'mismatch' | 'ok'
+    let mode: FailureMode = 'missing'
+    const customModel = {
+      provider: 'kettu_demo',
+      id: 'custom-model',
+      name: 'Custom Model',
+      contextWindow: 128_000,
+    }
+    const { connection, cwd, spawned, logs } = await connect({
+      script: (pi) => {
+        if (mode === 'missing') {
+          pi.models = MODELS
+        } else {
+          pi.models = [...MODELS, customModel]
+        }
+        pi.handlers.set_model = (command) => {
+          if (mode === 'reject') throw new Error('provider key rejected')
+          if (mode === 'mismatch') {
+            // Leave pi.state.model on native MODELS[0] even though set_model resolved.
+            return customModel
+          }
+          const found = [...MODELS, customModel].find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+      },
+    })
+
+    // 1. Target missing from get_available_models -> newSession fails closed, no prompt sent.
+    mode = 'missing'
+    await expect(
+      connection.newSession(cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('set_model')).toHaveLength(0)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // 2. set_model RPC rejected -> newSession fails closed, no prompt sent.
+    mode = 'reject'
+    await expect(
+      connection.newSession(cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('set_model')).toHaveLength(1)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // 3. set_model resolves but post-refresh get_state stays on native model -> fails closed.
+    mode = 'mismatch'
+    await expect(
+      connection.newSession(cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('set_model')).toHaveLength(1)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // 4. Open validly on custom provider, then verify cold restart, resume, and fork all fail closed.
+    mode = 'ok'
+    const opened = await connection.newSession(cwd, { providerLaunch: customProviderSpec() })
+    const validProc = spawned.at(-1)!
+    validProc.runs.push([{ type: 'agent_settled', aborted: false }])
+    expect(
+      (await connection.prompt(opened.sessionId, [{ type: 'text', text: 'ok' }])).stopReason,
+    ).toBe('end_turn')
+    expect(validProc.sent('prompt')).toHaveLength(1)
+
+    // Cold process restart during prompt() with failing custom provider -> 0 outbound prompt RPCs.
+    validProc.exit(0)
+    await tick()
+    mode = 'mismatch'
+    await expect(
+      connection.prompt(opened.sessionId, [{ type: 'text', text: 'must not send on native' }]),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // resumeSession and forkSession with failing custom provider also fail closed.
+    mode = 'missing'
+    await expect(
+      connection.resumeSession(opened.sessionId, cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    mode = 'reject'
+    await expect(
+      connection.forkSession(opened.sessionId, cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // Logging hygiene: API key never appears in diagnostic logs.
+    expect(logs.join('\n')).not.toContain(secretKey)
+  })
+
+  it('skips redundant set_model when already active on target and propagates START_TIMEOUT_MS into refresh()', async () => {
+    const customModel = {
+      provider: 'kettu_demo',
+      id: 'custom-model',
+      name: 'Custom Model',
+      contextWindow: 128_000,
+    }
+    let startActive = true
+    const { connection, cwd, spawned } = await connect({
+      script: (pi) => {
+        pi.models = [...MODELS, customModel]
+        if (startActive) {
+          pi.state = { ...pi.state, model: customModel }
+        }
+        pi.handlers.set_model = (command) => {
+          const found = [...MODELS, customModel].find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error('not found')
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+      },
+    })
+
+    // Already active on custom model -> zero set_model calls, prompt succeeds once.
+    const active = await connection.newSession(cwd, { providerLaunch: customProviderSpec() })
+    expect(spawned[0]!.sent('set_model')).toHaveLength(0)
+    spawned[0]!.runs.push([{ type: 'agent_settled', aborted: false }])
+    expect(
+      (await connection.prompt(active.sessionId, [{ type: 'text', text: 'hi' }])).stopReason,
+    ).toBe('end_turn')
+    expect(spawned[0]!.sent('prompt')).toHaveLength(1)
+
+    // When switching from native model, refresh() passes a bounded timeout to get_state.
+    startActive = false
+    const rpcSpy = vi.spyOn(PiRpc.prototype, 'request')
+    try {
+      const switched = await connection.newSession(cwd, { providerLaunch: customProviderSpec() })
+      expect(spawned[1]!.sent('set_model')).toHaveLength(1)
+      const getStateTimeouts = rpcSpy.mock.calls
+        .filter(([cmd]) => cmd.type === 'get_state')
+        .map(([, timeoutMs]) => timeoutMs)
+      expect(getStateTimeouts.length).toBeGreaterThanOrEqual(2)
+      for (const timeoutMs of getStateTimeouts) {
+        expect(typeof timeoutMs).toBe('number')
+        expect(timeoutMs).toBeGreaterThan(0)
+      }
+      await connection.closeSession(switched.sessionId)
+    } finally {
+      rpcSpy.mockRestore()
+    }
+    await connection.closeSession(active.sessionId)
+  })
+
+  it('loads minimal provider extension for hidden suggest/titles/side sessions and fails closed on Pi < 1.0.0', async () => {
+    const customModel = {
+      provider: 'kettu_demo',
+      id: 'custom-model',
+      name: 'Custom Model',
+      contextWindow: 128_000,
+    }
+    const { connection, cwd, spawned } = await connect({
+      script: (pi) => {
+        pi.models = [...MODELS, customModel]
+        pi.handlers.set_model = (command) => {
+          const found = [...MODELS, customModel].find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error('not found')
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+      },
+    })
+
+    for (const hidden of ['suggest', 'titles', 'side'] as const) {
+      const opened = await connection.newSession(cwd, {
+        hidden,
+        providerLaunch: customProviderSpec(),
+      })
+      const proc = spawned.at(-1)!
+      if (hidden === 'suggest' || hidden === 'titles') {
+        expect(proc.options.args).toContain('--no-extensions')
+      } else {
+        expect(proc.options.args).not.toContain('--no-extensions')
+      }
+      expect(proc.options.args).toContain('-e')
+      expect(proc.options.env?.[PROVIDERS_VARIABLE]).toContain('kettu_demo')
+      expect(proc.options.env?.[SCOPE_VARIABLE]).toBeUndefined()
+      expect(proc.options.env?.[NAVIGATE_VARIABLE]).toBeUndefined()
+      expect(proc.options.env?.[PERMISSION_GATE_VARIABLE]).toBeUndefined()
+      expect(proc.options.env?.[SERVERS_VARIABLE]).toBeUndefined()
+      expect(proc.sent('set_model')).toHaveLength(1)
+      await connection.closeSession(opened.sessionId)
+    }
+
+    // Pi < 1.0.0 cannot load Kettu's extension -> fails closed before spawning Pi.
+    const legacy = await connect({ version: '0.81.0' })
+    await expect(
+      legacy.connection.newSession(legacy.cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(legacy.spawned).toHaveLength(0)
+
+    // Native Pi session on Pi < 1.0.0 without custom provider remains unaffected.
+    const native = await legacy.connection.newSession(legacy.cwd)
+    expect(native.sessionId).toBeTruthy()
+    expect(legacy.spawned).toHaveLength(1)
+    await legacy.connection.closeSession(native.sessionId)
+  })
+})
+
+describe('Pi cancellation during ready() preparation (#6426)', () => {
+  it('cancels before dispatching prompt or slash command when paused in fileOf, launch, or handshake while keeping shared startup alive', async () => {
+    const { connection, cwd, spawned } = await connect()
+
+    const opened = await connection.newSession(cwd)
+    type InternalPi = {
+      fileOf: (id: string, dir: string | null) => Promise<string | null>
+      launch: (session: unknown, start: unknown) => Promise<unknown>
+      handshake: (session: unknown, proc: unknown, start: unknown) => Promise<void>
+    }
+    const internal = connection as unknown as InternalPi
+
+    // 1. Stop during fileOf() while a concurrent setConfigOption() shares session.starting.
+    spawned[0]!.exit(0)
+    await tick()
+    const origFileOf = internal.fileOf.bind(connection)
+    let fileOfStarted!: () => void
+    const fileOfWaiting = new Promise<void>((resolve) => {
+      fileOfStarted = resolve
+    })
+    let releaseFileOf!: () => void
+    const fileOfGate = new Promise<void>((resolve) => {
+      releaseFileOf = resolve
+    })
+    const fileOfSpy = vi.spyOn(internal, 'fileOf').mockImplementation(async (id, dir) => {
+      fileOfStarted()
+      await fileOfGate
+      return await origFileOf(id, dir)
+    })
+
+    const prompt1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'stop in fileOf' }])
+    const config1 = connection.setConfigOption(opened.sessionId, 'thought_level', 'low')
+    await fileOfWaiting
+    await connection.cancel(opened.sessionId)
+    await connection.cancel(opened.sessionId) // Repeated Stop is idempotent.
+
+    expect((await prompt1).stopReason).toBe('cancelled')
+    releaseFileOf()
+    const configResult = await config1
+    expect(configResult.find((o) => o.id === 'thought_level')?.value).toBe('low')
+    expect(spawned).toHaveLength(2)
+    expect(spawned[1]!.sent('prompt')).toHaveLength(0)
+    expect(spawned[1]!.sent('abort')).toHaveLength(0)
+    fileOfSpy.mockRestore()
+
+    // 2. Stop during launch() for a slash command -> 0 compact RPCs dispatched.
+    spawned[1]!.exit(0)
+    await tick()
+    const origLaunch = internal.launch.bind(connection)
+    let launchStarted!: () => void
+    const launchWaiting = new Promise<void>((resolve) => {
+      launchStarted = resolve
+    })
+    let releaseLaunch!: () => void
+    const launchGate = new Promise<void>((resolve) => {
+      releaseLaunch = resolve
+    })
+    const launchSpy = vi.spyOn(internal, 'launch').mockImplementation(async (s, start) => {
+      launchStarted()
+      await launchGate
+      return await origLaunch(s, start)
+    })
+
+    const cmdPrompt = connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
+    await launchWaiting
+    await connection.cancel(opened.sessionId)
+    expect((await cmdPrompt).stopReason).toBe('cancelled')
+    releaseLaunch()
+    await vi.waitFor(() => expect(spawned).toHaveLength(3))
+    await tick()
+    expect(spawned[2]!.sent('compact')).toHaveLength(0)
+    expect(spawned[2]!.sent('prompt')).toHaveLength(0)
+    expect(spawned[2]!.sent('abort')).toHaveLength(0)
+    launchSpy.mockRestore()
+
+    // 3. Stop during handshake() -> 0 prompt/abort RPCs, and next prompt succeeds cleanly.
+    spawned[2]!.exit(0)
+    await tick()
+    const origHandshake = internal.handshake.bind(connection)
+    let handshakeEntered!: () => void
+    const handshakeWait = new Promise<void>((resolve) => {
+      handshakeEntered = resolve
+    })
+    let releaseHandshake!: () => void
+    const handshakeGate = new Promise<void>((resolve) => {
+      releaseHandshake = resolve
+    })
+    const handshakeSpy = vi
+      .spyOn(internal, 'handshake')
+      .mockImplementation(async (s, proc, start) => {
+        handshakeEntered()
+        await handshakeGate
+        return await origHandshake(s, proc, start)
+      })
+
+    const prompt3 = connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'stop in handshake' },
+    ])
+    await handshakeWait
+    await connection.cancel(opened.sessionId)
+    expect((await prompt3).stopReason).toBe('cancelled')
+    releaseHandshake()
+    await tick()
+    await vi.waitFor(() => expect(spawned).toHaveLength(4))
+    expect(spawned[3]!.sent('prompt')).toHaveLength(0)
+    expect(spawned[3]!.sent('abort')).toHaveLength(0)
+    handshakeSpy.mockRestore()
+
+    // Next turn on the same session runs cleanly.
+    spawned[3]!.runs.push([{ type: 'agent_settled', aborted: false }])
+    const followUp = await connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'next turn' },
+    ])
+    expect(followUp.stopReason).toBe('end_turn')
+    expect(spawned[3]!.sent('prompt')).toHaveLength(1)
+
+    await connection.closeSession(opened.sessionId)
   })
 })

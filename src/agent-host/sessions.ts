@@ -10637,6 +10637,7 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     if (record.origin !== 'bot_main') throw invalidParams(t('session.botWork.notBotWork'))
     if (record.archivedAt === undefined) return
+    await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
     delete record.archivedAt
     this.syncRecordWaitingDecision(record)
     this.syncSessionBusy(record.id)
@@ -42981,14 +42982,18 @@ export class SessionManager {
       if (!archived) return
       record = archived
     }
-    await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
-      if (await this.deps.restoreBotChat?.(record.id)) return
+      if (await this.deps.restoreBotChat?.(record.id)) {
+        if (record.archivedAt !== undefined) await this.restoreBotChat(record.id)
+        return
+      }
+      await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
       await this.detachBotMainRecordToScratch(record, { unarchive: true })
       return
     }
+    await this.syncUpstreamArchive(this.activeArchiveTree(record), false)
     // The sidebar lists only active projects, so restore or re-add the owning project if needed.
     const { projectPath } = record
     const { projects, platform } = this.deps
@@ -43318,8 +43323,9 @@ export class SessionManager {
           } catch (error) {
             this.deps.diagnostics.log(
               'warn',
-              `session/${archive ? 'archive' : 'unarchive'} skipped for ${item.id}: ${(error as Error).message}`,
+              `session/${archive ? 'archive skipped' : 'unarchive failed'} for ${item.id}: ${(error as Error).message}`,
             )
+            if (!archive) throw agentError(error)
             continue
           }
         }

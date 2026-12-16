@@ -142,6 +142,7 @@ function manager(
     plugins?: SessionManagerDeps['plugins']
     memory?: SessionManagerDeps['memory']
     botMainContext?: SessionManagerDeps['botMainContext']
+    restoreBotChat?: SessionManagerDeps['restoreBotChat']
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
     botWorkSuperseded?: SessionManagerDeps['botWorkSuperseded']
     botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
@@ -229,6 +230,7 @@ function manager(
     ...(extra.plugins ? { plugins: extra.plugins } : {}),
     ...(extra.memory ? { memory: extra.memory } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
+    ...(extra.restoreBotChat ? { restoreBotChat: extra.restoreBotChat } : {}),
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
     ...(extra.botWorkSuperseded ? { botWorkSuperseded: extra.botWorkSuperseded } : {}),
     ...(extra.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
@@ -35961,6 +35963,140 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
     } finally {
       connection.close()
       db.close()
+    }
+  })
+
+  it('syncs Codex thread/unarchive on restoreBotChat() and surfaces Codex ensureReady/unarchive errors instead of clearing archivedAt (#6369)', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'codex' as const, init, connection }
+    let readyRuntime: typeof runtime | null = runtime
+    let ensureReadyError: Error | null = null
+    try {
+      const store = sessionsFile(dir, log)
+      store.save({
+        version: 1,
+        sessions: [
+          {
+            id: 'bot-codex-1',
+            agentId: 'codex',
+            acpSessionId: 'thread-bot-1',
+            projectPath: '/bot-workspace',
+            title: 'Archived bot chat',
+            createdAt: 1,
+            updatedAt: 2,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'bot_main',
+            bot: {
+              botId: 'bot-alpha',
+              role: 'main',
+              homeHostId: null,
+            },
+            description: null,
+            branch: null,
+            archivedAt: 100,
+          },
+          {
+            id: 'bot-codex-2',
+            agentId: 'codex',
+            acpSessionId: 'thread-bot-2',
+            projectPath: '/bot-workspace',
+            title: 'Restored via unarchive list',
+            createdAt: 3,
+            updatedAt: 4,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'bot_main',
+            bot: {
+              botId: 'bot-alpha',
+              role: 'main',
+              homeHostId: null,
+            },
+            description: null,
+            branch: null,
+            archivedAt: 200,
+          },
+        ],
+      })
+      await store.flush()
+
+      const sessionsBox: { current: SessionManager | null } = { current: null }
+      const { sessions } = manager(
+        {},
+        {
+          restoreBotChat: async (sessionId) => {
+            if (sessionId !== 'bot-codex-2') return false
+            await sessionsBox.current!.restoreBotChat(sessionId)
+            return true
+          },
+          agents: {
+            has: () => true,
+            name: () => 'Codex',
+            isDisabled: () => false,
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => readyRuntime,
+            ensureReady: async () => {
+              if (ensureReadyError) throw ensureReadyError
+              return runtime
+            },
+          },
+        },
+      )
+      sessionsBox.current = sessions
+      await sessions.load()
+
+      // 1. When Codex runtime is cold and ensureReady() fails, restoreBotChat() rejects and preserves archivedAt.
+      readyRuntime = null
+      ensureReadyError = new HostError('agent_unavailable', 'Codex failed to start')
+      await expect(sessions.restoreBotChat('bot-codex-1')).rejects.toBeInstanceOf(HostError)
+      expect(sessions.summary('bot-codex-1').archivedAt).toBe(100)
+      expect(server.sent('thread/unarchive')).toEqual([])
+
+      // 2. When ensureReady() succeeds but thread/unarchive rejects, restoreBotChat() rejects and preserves archivedAt.
+      ensureReadyError = null
+      server.on('thread/unarchive', () => {
+        throw new FakeRpcError(-32600, 'thread thread-bot-1 already has an active writer')
+      })
+      await expect(sessions.restoreBotChat('bot-codex-1')).rejects.toBeInstanceOf(HostError)
+      expect(sessions.summary('bot-codex-1').archivedAt).toBe(100)
+
+      // 3. When thread/unarchive succeeds, restoreBotChat() syncs upstream and clears archivedAt.
+      server.on('thread/unarchive', (params) => threadResponse(String(params.threadId)))
+      await sessions.restoreBotChat('bot-codex-1')
+      expect(sessions.summary('bot-codex-1').archivedAt).toBeNull()
+      expect(server.sent('thread/unarchive')).toEqual([
+        { threadId: 'thread-bot-1' },
+        { threadId: 'thread-bot-1' },
+      ])
+
+      // 4. Restoring a bot_main session from the archived list via unarchive() -> restoreBotChat()
+      //    calls thread/unarchive exactly once and clears archivedAt.
+      readyRuntime = runtime
+      await sessions.unarchive('bot-codex-2')
+      expect(sessions.summary('bot-codex-2').archivedAt).toBeNull()
+      expect(
+        server
+          .sent('thread/unarchive')
+          .filter((params) => (params as { threadId: string }).threadId === 'thread-bot-2'),
+      ).toEqual([{ threadId: 'thread-bot-2' }])
+
+      // 5. Same ensureReady() failure guard applies to sessions.unarchive() for cold Codex sessions.
+      await sessions.archive('bot-codex-2')
+      expect(sessions.summary('bot-codex-2').archivedAt).not.toBeNull()
+      readyRuntime = null
+      ensureReadyError = new HostError('agent_unavailable', 'Codex unreachable')
+      await expect(sessions.unarchive('bot-codex-2')).rejects.toBeInstanceOf(HostError)
+      expect(sessions.summary('bot-codex-2').archivedAt).not.toBeNull()
+    } finally {
+      connection.close()
     }
   })
 

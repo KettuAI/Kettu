@@ -346,6 +346,12 @@ interface PendingSteer {
   acked: boolean
 }
 
+/** Per-prompt cancellation handle while a prompt waits for `ready()` before dispatching RPCs. */
+interface PendingPrompt {
+  cancelled: boolean
+  cancel(): void
+}
+
 function hasStructuredContent(content: readonly UserContent[]): boolean {
   return content.some((item) => item.type !== 'text' || item.command !== undefined)
 }
@@ -380,6 +386,8 @@ interface Session {
   levels: string[]
   scope: ReadonlySet<string> | null
   turn: Turn | null
+  /** Per-prompt cancellation token while awaiting `ready()` before creating `turn` or `busy`. */
+  pendingPrompt: PendingPrompt | null
   /** One of Kettu's own commands for pi runs, which a stop ends as it does a turn. */
   busy: boolean
   /** A parent session context compaction is currently in progress. */
@@ -793,6 +801,7 @@ export class PiConnection implements AgentConnection {
       levels: [],
       scope: null,
       turn: null,
+      pendingPrompt: null,
       busy: false,
       compacting: false,
       switching: false,
@@ -913,7 +922,7 @@ export class PiConnection implements AgentConnection {
     options: SessionOptions,
   ): Promise<Session> {
     const existing = this.sessions.get(sessionId)
-    if (existing?.turn || existing?.switching) {
+    if (existing?.turn || existing?.busy || existing?.switching || existing?.pendingPrompt) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     if (existing) {
@@ -982,7 +991,11 @@ export class PiConnection implements AgentConnection {
     const existing = this.sessions.get(sessionId)
     if (
       existing &&
-      (existing.turn || existing.busy || existing.switching || existing.dialogs.size > 0)
+      (existing.turn ||
+        existing.busy ||
+        existing.switching ||
+        existing.pendingPrompt ||
+        existing.dialogs.size > 0)
     ) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
@@ -990,7 +1003,13 @@ export class PiConnection implements AgentConnection {
       existing && existing.proc && !existing.proc.stopping
         ? existing
         : await this.attachSession(sessionId, cwd, options)
-    if (session.turn || session.busy || session.switching || session.dialogs.size > 0) {
+    if (
+      session.turn ||
+      session.busy ||
+      session.switching ||
+      session.pendingPrompt ||
+      session.dialogs.size > 0
+    ) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     session.switching = true
@@ -1256,7 +1275,7 @@ export class PiConnection implements AgentConnection {
   ): Promise<RewoundSession> {
     this.assertOpen()
     const existing = this.sessions.get(sessionId)
-    if (existing?.turn || existing?.switching) {
+    if (existing?.turn || existing?.busy || existing?.switching || existing?.pendingPrompt) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     const preferredLeaf = this.selectedLeaves.get(sessionId)
@@ -1614,6 +1633,26 @@ export class PiConnection implements AgentConnection {
     const args = [...spec.args, '--no-themes']
     const extra: Record<string, string> = {}
     let permissionNonce: string | null = null
+    const piProvider = session.options.providerLaunch?.piProvider
+    if (piProvider) {
+      if (!this.since(EXTENSION_SINCE)) {
+        this.hooks.log(
+          'warn',
+          `Pi custom provider requires extension support >= ${EXTENSION_SINCE} (${piProvider.providerKey}/${piProvider.model || piProvider.models[0]?.id || 'unset'})`,
+        )
+        throw new AgentRequestError(
+          'agent_error',
+          t('pi.provider.requiresExtension', { version: EXTENSION_SINCE }),
+        )
+      }
+      if (!this.extension) {
+        this.hooks.log(
+          'warn',
+          `Pi custom provider extension unavailable (${piProvider.providerKey}/${piProvider.model || piProvider.models[0]?.id || 'unset'})`,
+        )
+        throw new AgentRequestError('agent_error', t('pi.provider.extensionUnavailable'))
+      }
+    }
     if (session.options.enforcePermissions) {
       if (!this.extension || !this.since(EXTENSION_SINCE)) {
         throw new AgentRequestError(
@@ -1655,14 +1694,18 @@ export class PiConnection implements AgentConnection {
       extra[NAVIGATE_VARIABLE] = '1'
       const servers = piServers(session.options.mcpServers ?? [])
       if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
-      if (session.options.providerLaunch?.piProvider) {
-        extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+      if (piProvider) {
+        extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
       }
     } else if (session.options.hidden === 'suggest' || session.options.hidden === 'titles') {
       // Ephemeral suggestion forks and lightweight title/summary sessions do not invoke tools or
-      // extensions: skip Kettu's extension and disable user/project extensions to avoid cold-loading
-      // them and bloating context.
+      // user/project extensions; when bound to a custom provider, load only Kettu's extension for
+      // provider registration so requests never fall back to Pi's native default provider.
       args.push('--no-extensions')
+      if (piProvider && this.extension) {
+        args.push('-e', this.extension)
+        extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
+      }
     } else {
       if (this.extension && session.options.hidden !== 'side') {
         args.push('-e', this.extension)
@@ -1683,9 +1726,12 @@ export class PiConnection implements AgentConnection {
         }
         const servers = piServers(session.options.mcpServers ?? [])
         if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
-        if (session.options.providerLaunch?.piProvider) {
-          extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+        if (piProvider) {
+          extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
         }
+      } else if (this.extension && session.options.hidden === 'side' && piProvider) {
+        args.push('-e', this.extension)
+        extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
       }
     }
     for (const root of session.options.skillRoots ?? []) args.push('--skill', root)
@@ -1786,27 +1832,91 @@ export class PiConnection implements AgentConnection {
     }
     this.took(session, state)
     const piProvider = session.options.providerLaunch?.piProvider
-    const wantedModelId = piProvider?.model || piProvider?.models[0]?.id
-    if (piProvider && wantedModelId) {
+    if (piProvider) {
+      const providerLabel = piProvider.name || piProvider.providerKey
+      const wantedModelId = piProvider.model || piProvider.models[0]?.id
+      if (!wantedModelId) {
+        this.hooks.log(
+          'warn',
+          `Pi custom provider has no target model configured (${piProvider.providerKey})`,
+        )
+        throw new AgentRequestError(
+          'agent_error',
+          t('pi.provider.noModel', { provider: providerLabel }),
+        )
+      }
+      const matchesTarget = (model: PiModel | null): boolean =>
+        model !== null && model.provider === piProvider.providerKey && model.id === wantedModelId
       const target = session.models.find(
         (m) => m.provider === piProvider.providerKey && m.id === wantedModelId,
       )
-      if (target) {
-        await proc.rpc
-          .request(
+      if (matchesTarget(session.model)) {
+        if (
+          session.model &&
+          session.model.contextWindow === undefined &&
+          target?.contextWindow !== undefined
+        ) {
+          session.model = { ...session.model, contextWindow: target.contextWindow }
+          session.mapper.setContextWindow(target.contextWindow)
+        }
+      } else {
+        if (!target) {
+          this.hooks.log(
+            'warn',
+            `Pi custom provider model missing during handshake (${piProvider.providerKey}/${wantedModelId})`,
+          )
+          throw new AgentRequestError(
+            'agent_error',
+            t('pi.provider.modelUnavailable', {
+              provider: providerLabel,
+              model: wantedModelId,
+            }),
+          )
+        }
+        try {
+          await proc.rpc.request(
             { type: 'set_model', provider: target.provider, modelId: target.id },
             START_TIMEOUT_MS,
           )
-          .then(async () => {
-            session.model = target
-            session.mapper.setContextWindow(target.contextWindow)
-            await this.refresh(session, proc).catch(() => {})
-            if (!session.model) {
-              session.model = target
-              session.mapper.setContextWindow(target.contextWindow)
-            }
-          })
-          .catch(() => {})
+          await this.refresh(session, proc, START_TIMEOUT_MS)
+        } catch (error) {
+          if (error instanceof PiClosed) throw error
+          const reason = error instanceof Error ? error.message : String(error)
+          this.hooks.log(
+            'warn',
+            `Pi custom provider activation failed (${piProvider.providerKey}/${wantedModelId}): ${reason}`,
+          )
+          throw new AgentRequestError(
+            'agent_error',
+            t('pi.provider.activationFailed', {
+              provider: providerLabel,
+              model: wantedModelId,
+              reason,
+            }),
+          )
+        }
+        if (!matchesTarget(session.model)) {
+          const actual = session.model ? `${session.model.provider}/${session.model.id}` : 'none'
+          this.hooks.log(
+            'warn',
+            `Pi custom provider model mismatch after handshake (wanted=${piProvider.providerKey}/${wantedModelId}, actual=${actual})`,
+          )
+          throw new AgentRequestError(
+            'agent_error',
+            t('pi.provider.mismatch', {
+              provider: providerLabel,
+              model: wantedModelId,
+            }),
+          )
+        }
+        if (
+          session.model &&
+          session.model.contextWindow === undefined &&
+          target.contextWindow !== undefined
+        ) {
+          session.model = { ...session.model, contextWindow: target.contextWindow }
+          session.mapper.setContextWindow(target.contextWindow)
+        }
       }
     }
   }
@@ -2078,21 +2188,61 @@ export class PiConnection implements AgentConnection {
     return turn
   }
 
+  private beginPendingPrompt(session: Session): {
+    pending: PendingPrompt
+    cancelled: Promise<null>
+  } {
+    let resolveCancelled!: () => void
+    const cancelled = new Promise<null>((resolve) => {
+      resolveCancelled = () => resolve(null)
+    })
+    const pending: PendingPrompt = {
+      cancelled: false,
+      cancel: () => {
+        if (pending.cancelled) return
+        pending.cancelled = true
+        if (session.pendingPrompt === pending) session.pendingPrompt = null
+        resolveCancelled()
+      },
+    }
+    session.pendingPrompt = pending
+    return { pending, cancelled }
+  }
+
   async prompt(
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
   ): Promise<PromptResult> {
     const session = this.requireSession(sessionId)
-    if (session.turn || session.switching) {
+    if (session.turn || session.busy || session.switching || session.pendingPrompt) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
-    const proc = await this.ready(session)
-    if (session.turn || session.switching) {
+    const { pending, cancelled } = this.beginPendingPrompt(session)
+    let proc: Proc | null
+    try {
+      const ready = this.ready(session)
+      // Avoid unhandled rejections if cancellation settles before a shared startup fails.
+      ready.catch(() => {})
+      proc = await Promise.race([ready, cancelled])
+    } catch (error) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
+      throw error
+    }
+    if (pending.cancelled || !proc) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    if (session.turn || session.busy || session.switching) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     const { message, images } = promptMessage(prompt)
     const command = images.length === 0 ? parseCommand(message) : null
+    // Hand off synchronously to `runCommand` (sets `session.busy = true`) or `run` (sets `session.turn`)
+    // with no await gap so `cancel()` always sees either `pendingPrompt`, `busy`, or `turn`.
+    if (session.pendingPrompt === pending) session.pendingPrompt = null
     if (command) return this.runCommand(session, proc, command)
     const result = await this.run(session, proc, message, images, sent)
     if (result.stopReason !== 'cancelled') this.selectedLeaves.delete(session.id)
@@ -2159,16 +2309,52 @@ export class PiConnection implements AgentConnection {
     prompt: string | readonly PromptBlock[],
   ): Promise<CollectedTurn> {
     const session = this.requireSession(sessionId)
-    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    if (session.turn || session.busy || session.switching || session.pendingPrompt) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
     const startedAt = performance.now()
     const hadWarmProc = Boolean(session.proc && !session.proc.stopping && session.proc.used)
-    const proc = await this.ready(session)
-    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    const { pending, cancelled } = this.beginPendingPrompt(session)
+    let proc: Proc | null
+    try {
+      const ready = this.ready(session)
+      ready.catch(() => {})
+      proc = await Promise.race([ready, cancelled])
+    } catch (error) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      if (pending.cancelled) {
+        return {
+          texts: [],
+          tokens: null,
+          model: session.model ? `${session.model.provider}/${session.model.id}` : null,
+          models: [],
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+          coldStartMs: 0,
+        }
+      }
+      throw error
+    }
+    if (pending.cancelled || !proc) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      return {
+        texts: [],
+        tokens: null,
+        model: session.model ? `${session.model.provider}/${session.model.id}` : null,
+        models: [],
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        coldStartMs: 0,
+      }
+    }
+    if (session.turn || session.busy || session.switching) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
     const coldStartMs = hadWarmProc ? 0 : (proc.coldStartMs ?? 0)
     const texts: string[] = []
     session.collected = texts
     const { message, images } =
       typeof prompt === 'string' ? { message: prompt, images: [] } : promptMessage(prompt)
+    if (session.pendingPrompt === pending) session.pendingPrompt = null
     let result: PromptResult
     try {
       result = await this.run(session, proc, message, images)
@@ -2240,8 +2426,13 @@ export class PiConnection implements AgentConnection {
 
   async cancel(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
-    const proc = session?.proc
-    if (!session || !proc || (!session.turn && !session.busy)) return
+    if (!session) return
+    if (session.pendingPrompt) {
+      session.pendingPrompt.cancel()
+      return
+    }
+    const proc = session.proc
+    if (!proc || (!session.turn && !session.busy)) return
     proc.cancelling = true
     // Settle pending extension UI permission dialogs and clear UI state before clear_queue/abort
     // so Pi never tears down with dangling blocked extension UI handles (e.g. UV_HANDLE_CLOSING).
@@ -2325,12 +2516,12 @@ export class PiConnection implements AgentConnection {
   }
 
   /** Reads the model, the level pi settled on and the levels the model takes. */
-  private async refresh(session: Session, proc: Proc): Promise<void> {
+  private async refresh(session: Session, proc: Proc, timeoutMs?: number): Promise<void> {
     const previousModel = session.model
     const [state, levels] = await Promise.all([
-      proc.rpc.request<PiState>({ type: 'get_state' }),
+      proc.rpc.request<PiState>({ type: 'get_state' }, timeoutMs),
       proc.rpc
-        .request<{ levels?: string[] }>({ type: 'get_available_thinking_levels' })
+        .request<{ levels?: string[] }>({ type: 'get_available_thinking_levels' }, timeoutMs)
         .catch(() => null),
     ])
     const nextModel = hasModel(state.model) ? state.model : null
