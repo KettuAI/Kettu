@@ -26,6 +26,7 @@ import {
 } from '@shared/marketplace'
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
+import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import { applyListEdit, type ListEdit } from '@shared/settings'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -48,6 +49,13 @@ const t = i18n.getFixedT(null, 'marketplace')
 
 /** Which agents a server goes to. */
 export type AgentChoice = MarketServer['agents']
+
+export type ItemUpdateOutcome = Extract<BatchUpdateOutcome, 'updated' | 'failed' | 'skipped'>
+
+export interface UpdateActionOptions {
+  /** Suppresses the per-item success toast when a batch summary toast reports the outcome. */
+  silentSuccess?: boolean
+}
 
 /** Where a catalog server comes from: the Kettu Marketplace by its id, else the registry. */
 function sourceOf(server: CatalogServer): MarketServer['source'] {
@@ -471,18 +479,22 @@ export async function importExternalSkillAction(
 }
 
 /** 将 catalog 或 github 来源的技能更新至上游最新版本，保留既有开关与 Agent 分配。 */
-export async function updateManagedSkill(scope: HostScope, kept: MarketSkill): Promise<void> {
-  if (kept.source === 'kettu') return updateCommunitySkill(scope, kept)
+export async function updateManagedSkill(
+  scope: HostScope,
+  kept: MarketSkill,
+  options?: UpdateActionOptions,
+): Promise<ItemUpdateOutcome> {
+  if (kept.source === 'kettu') return updateCommunitySkill(scope, kept, options)
   const source: SkillSource | null =
     kept.source === 'catalog'
       ? { kind: 'catalog', id: kept.id }
       : kept.source === 'github'
         ? { kind: 'github', url: githubSkillUpdateUrl(kept) }
         : null
-  if (!source) return
+  if (!source) return 'skipped'
   const busy = busyKey('skill', kept.id)
   const market = scope.useMarketplaceStore
-  if (market.getState().busy.includes(busy)) return
+  if (market.getState().busy.includes(busy)) return 'skipped'
   setBusy(market, busy, true)
   try {
     if (kept.source === 'catalog') {
@@ -491,26 +503,36 @@ export async function updateManagedSkill(scope: HostScope, kept: MarketSkill): P
     }
     const fresh = await scope.request('market.addSkill', { source })
     const current = keptSkills(scope).find((s) => s.id === kept.id)
-    if (current) {
-      await editSkills(scope, { put: [{ ...fresh, agents: current.agents, on: current.on }] })
+    if (!current) {
+      market.setState((s) => {
+        const next = { ...s.skillUpdates }
+        delete next[kept.id]
+        return { skillUpdates: next }
+      })
+      return 'skipped'
     }
+    await editSkills(scope, { put: [{ ...fresh, agents: current.agents, on: current.on }] })
     market.setState((s) => {
       const next = { ...s.skillUpdates }
       delete next[kept.id]
       return { skillUpdates: next }
     })
-    toast(
-      t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
-      undefined,
-      {
-        tone: 'success',
-      },
-    )
+    if (!options?.silentSuccess) {
+      toast(
+        t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
+        undefined,
+        {
+          tone: 'success',
+        },
+      )
+    }
+    return 'updated'
   } catch (e) {
     warnRetry(
       t('toast.updateFailed', { name: kept.name, error: errorMessage(e) }),
       () => void updateManagedSkill(scope, kept),
     )
+    return 'failed'
   } finally {
     setBusy(market, busy, false)
   }
@@ -748,28 +770,38 @@ function communityChanged(scope: HostScope): void {
 }
 
 /** Updates a skill from the Kettu Marketplace to its listing's version, keeping its choices. */
-export async function updateCommunitySkill(scope: HostScope, kept: MarketSkill): Promise<void> {
+export async function updateCommunitySkill(
+  scope: HostScope,
+  kept: MarketSkill,
+  options?: UpdateActionOptions,
+): Promise<ItemUpdateOutcome> {
   const listing = listingIdOf(kept.id)
-  if (!listing) return
+  if (!listing) return 'skipped'
   const busy = busyKey('community', listing)
   const market = scope.useMarketplaceStore
-  if (market.getState().busy.includes(busy)) return
+  if (market.getState().busy.includes(busy)) return 'skipped'
   setBusy(market, busy, true)
   try {
     const skill = await scope.request('market.addSkill', { source: { kind: 'kettu', id: listing } })
     const current = keptSkills(scope).find((s) => s.id === kept.id)
-    if (current) {
-      await editSkills(scope, { put: [{ ...skill, agents: current.agents, on: current.on }] })
+    if (!current) {
+      communityChanged(scope)
+      return 'skipped'
     }
+    await editSkills(scope, { put: [{ ...skill, agents: current.agents, on: current.on }] })
     communityChanged(scope)
-    toast(t('toast.updated', { name: skill.name, version: skill.version ?? '' }), undefined, {
-      tone: 'success',
-    })
+    if (!options?.silentSuccess) {
+      toast(t('toast.updated', { name: skill.name, version: skill.version ?? '' }), undefined, {
+        tone: 'success',
+      })
+    }
+    return 'updated'
   } catch (e) {
     warnRetry(
       t('toast.updateFailed', { name: kept.name, error: errorMessage(e) }),
       () => void updateCommunitySkill(scope, kept),
     )
+    return 'failed'
   } finally {
     setBusy(market, busy, false)
   }
@@ -781,21 +813,25 @@ export async function updateCommunityServer(
   kept: MarketServer,
   server: CatalogServer,
   values: Record<string, string> = {},
-): Promise<void> {
+  options?: UpdateActionOptions,
+): Promise<ItemUpdateOutcome> {
   try {
     const current = keptServers(scope).find((s) => s.id === kept.id)
-    if (current) {
-      await editServers(scope, {
-        put: [{ ...current, title: server.title, version: server.version, spec: server.spec }],
+    if (!current) return 'skipped'
+    await editServers(scope, {
+      put: [{ ...current, title: server.title, version: server.version, spec: server.spec }],
+    })
+    communityChanged(scope)
+    if (!(await storeValues(scope, kept.id, server.title, values))) return 'failed'
+    if (!options?.silentSuccess) {
+      toast(t('toast.updated', { name: server.title, version: server.version }), undefined, {
+        tone: 'success',
       })
     }
-    communityChanged(scope)
-    if (!(await storeValues(scope, kept.id, server.title, values))) return
-    toast(t('toast.updated', { name: server.title, version: server.version }), undefined, {
-      tone: 'success',
-    })
+    return 'updated'
   } catch (e) {
     warn(t('toast.updateFailed', { name: kept.title, error: errorMessage(e) }))
+    return 'failed'
   }
 }
 

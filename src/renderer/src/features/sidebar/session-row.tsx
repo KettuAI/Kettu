@@ -22,6 +22,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import { subagentRunning } from '@shared/session-groups'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import { pinSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -194,7 +195,12 @@ export const SessionRow = memo(function SessionRow({
   const hasChildren = children.length > 0 || hasSwarmRows
   const swarmActive = swarmMembers.some((member) => member.working || member.needsYou)
   const childActive = children.some((c) => c.running || c.permissionCount > 0)
-  const expanded = hasChildren && (userExpanded ?? (swarmActive || childActive))
+  const { expanded, shouldLatch } = resolveParentRowExpansion({
+    hasChildren,
+    userExpanded,
+    childActive,
+    swarmActive,
+  })
   const nestedCount = children.length + swarmMembers.length
   // A sub-agent has no row, so its parent's stands for it while it shows; expanded Swarm member
   // rows highlight themselves instead of their coordinator.
@@ -236,14 +242,17 @@ export const SessionRow = memo(function SessionRow({
   // A row picked alone shows it, though its menu still acts on it alone.
   const marked = useSessionSelection((s) => s.ids.includes(summary.id))
 
-  // A parent expands by itself the first time a sub-session needs attention, then stays as left.
+  // A parent expands by itself the first time a sub-session or Swarm member becomes active,
+  // then stays as left instead of flickering as members alternate between working and idle.
   useEffect(() => {
-    if (childActive && userExpanded === undefined) {
-      useViewStore.setState((s) => ({
-        expandedParents: { ...s.expandedParents, [summary.id]: true },
-      }))
+    if (shouldLatch) {
+      useViewStore.setState((s) =>
+        s.expandedParents[summary.id] === undefined
+          ? { expandedParents: { ...s.expandedParents, [summary.id]: true } }
+          : s,
+      )
     }
-  }, [childActive, userExpanded, summary.id])
+  }, [shouldLatch, summary.id])
 
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({

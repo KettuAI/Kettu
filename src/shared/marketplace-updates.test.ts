@@ -4,6 +4,10 @@ import {
   communityUpdateVersion,
   deriveMarketplaceUpdateSummary,
   deriveSidebarMarketplaceSignal,
+  executeBatchUpdates,
+  mapThemeMarketplaceUpdateOutcome,
+  selectBatchUpdateSummaryToast,
+  summarizeBatchUpdateOutcomes,
 } from './marketplace-updates'
 import type { NativePluginRecord } from './native-plugins'
 import type { InstalledKettuPlugin } from './plugins'
@@ -356,5 +360,105 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
     expect(summary.byKind.plugins).toEqual({ attention: 2, updates: 1 })
     expect(summary.byKind.workflows).toEqual({ attention: 2, updates: 0 })
     expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 4 })
+  })
+})
+
+describe('batch update outcome aggregation', () => {
+  it('maps Marketplace theme install results to batch update outcomes', () => {
+    expect(mapThemeMarketplaceUpdateOutcome('installed')).toBe('updated')
+    expect(mapThemeMarketplaceUpdateOutcome('conflict')).toBe('needs-review')
+    expect(mapThemeMarketplaceUpdateOutcome('failed')).toBe('failed')
+  })
+
+  it('never emits a success summary toast when all updates fail or are skipped', async () => {
+    const errors: string[] = []
+    const result = await executeBatchUpdates(
+      [
+        { name: 'Skill A', run: async () => 'failed' },
+        { name: 'Skill B', run: async () => 'skipped' },
+        {
+          name: 'Theme C',
+          run: async () => mapThemeMarketplaceUpdateOutcome('failed'),
+        },
+        {
+          name: 'Plugin D',
+          run: async () => {
+            throw new Error('network down')
+          },
+        },
+      ],
+      (item, err) => errors.push(`${item.name}: ${(err as Error).message}`),
+    )
+
+    expect(errors).toEqual(['Plugin D: network down'])
+    expect(result.counts).toEqual({
+      updated: 0,
+      deferred: 0,
+      needsReview: 0,
+      failed: 3,
+      skipped: 1,
+    })
+    expect(result.toast).toBeNull()
+  })
+
+  it('emits a warning review toast instead of success when only theme conflicts occur', async () => {
+    const result = await executeBatchUpdates([
+      {
+        name: 'Nord Theme',
+        run: async () => mapThemeMarketplaceUpdateOutcome('conflict'),
+      },
+      {
+        name: 'Failed Skill',
+        run: async () => 'failed',
+      },
+    ])
+
+    expect(result.counts).toEqual({
+      updated: 0,
+      deferred: 0,
+      needsReview: 1,
+      failed: 1,
+      skipped: 0,
+    })
+    expect(result.toast).toEqual({ kind: 'reviewOnly', count: 1, tone: 'warning' })
+  })
+
+  it('counts only truly updated items in mixed batches covering success, failure, skipped, and conflict', async () => {
+    const result = await executeBatchUpdates([
+      { name: 'Skill OK', run: async () => 'updated' },
+      { name: 'Theme OK', run: async () => mapThemeMarketplaceUpdateOutcome('installed') },
+      { name: 'Skill Busy', run: async () => 'skipped' },
+      { name: 'MCP Failed', run: async () => 'failed' },
+      { name: 'Theme Conflict', run: async () => mapThemeMarketplaceUpdateOutcome('conflict') },
+    ])
+
+    expect(result.counts).toEqual({
+      updated: 2,
+      deferred: 0,
+      needsReview: 1,
+      failed: 1,
+      skipped: 1,
+    })
+    expect(result.toast).toEqual({
+      kind: 'updatedAndReview',
+      updated: 2,
+      review: 1,
+      tone: 'success',
+    })
+  })
+
+  it('selects updatedAll, deferredOnly, and updatedAndDeferred accurately', () => {
+    expect(
+      selectBatchUpdateSummaryToast(summarizeBatchUpdateOutcomes(['updated', 'updated'])),
+    ).toEqual({ kind: 'updatedAll', count: 2, tone: 'success' })
+    expect(selectBatchUpdateSummaryToast(summarizeBatchUpdateOutcomes(['deferred']))).toEqual({
+      kind: 'deferredOnly',
+      count: 1,
+      tone: 'success',
+    })
+    expect(
+      selectBatchUpdateSummaryToast(summarizeBatchUpdateOutcomes(['updated', 'deferred'])),
+    ).toEqual({ kind: 'updatedAndDeferred', updated: 1, deferred: 1, tone: 'success' })
+    expect(selectBatchUpdateSummaryToast(summarizeBatchUpdateOutcomes(['skipped']))).toBeNull()
   })
 })
