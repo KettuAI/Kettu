@@ -1,7 +1,7 @@
 // Consolidated HostAdmin exposure and remote trust boundary tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
@@ -13,6 +13,9 @@ import zhMain from '@shared/locales/zh-CN/main.json'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { RemoteStatus } from '@shared/remote/status'
 import { setLocale } from './i18n'
+import { createLogger } from './log'
+import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
+import { SshVault, sshVaultFile } from './ssh-vault'
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
@@ -430,6 +433,7 @@ describe('host-admin-remote', () => {
       avatars?: { load: (url: string) => Promise<string | null> } | null
       storage?: AdminStorage | null
       remoteDesktopSupported?: boolean
+      sshVault?: SshVault | null
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -557,6 +561,7 @@ describe('host-admin-remote', () => {
       marketKeys: {} as never,
       avatars: options.avatars ?? null,
       storage: options.storage ?? null,
+      sshVault: options.sshVault ?? null,
       thumbnail: null,
       png: null,
       remotePair: options.remotePair,
@@ -1514,6 +1519,127 @@ describe('host-admin-remote', () => {
           pin: null,
         }),
       ).toEqual({ error: { code: 'forbidden', message: enMain.hostAdmin.ownRelayHostOnly } })
+    })
+
+    it('strips untrusted configFile paths in remote sshVault.upsertServer and sshVault.importServers while preserving verified host configFile', async () => {
+      const settings = await SettingsStore.load(dir)
+      const fakeHome = join(dir, 'home')
+      const sshDir = join(fakeHome, '.ssh')
+      await mkdir(sshDir, { recursive: true })
+      const hostConfig = join(sshDir, 'config')
+      await writeFile(hostConfig, 'Host remote-cfg\n', { encoding: 'utf8', mode: 0o644 })
+
+      const appBundle = join(dir, 'Calculator.app')
+      const execScript = join(dir, 'evil.sh')
+      const outsideLink = join(dir, 'evil-link')
+      await mkdir(appBundle)
+      await writeFile(execScript, '#!/bin/sh\necho x\n', { encoding: 'utf8', mode: 0o755 })
+      await chmod(execScript, 0o755)
+      await symlink(hostConfig, outsideLink)
+
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: null,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-secrets'),
+      })
+      const sshVault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-vault'),
+        sshConfig: { home: fakeHome, platform: process.platform },
+      })
+      const { admin } = createAdmin(settings, {}, { sshVault })
+
+      // Remote upsertServer cannot inject arbitrary configFile paths.
+      const created = await admin.answer(CALLER_ID, 'sshVault.upsertServer', {
+        input: {
+          alias: 'remote-evil',
+          host: '10.0.0.5',
+          username: 'ops',
+          tier: 'standard',
+          configFile: appBundle,
+        },
+      })
+      expect('result' in created).toBe(true)
+      expect((created as { result: { configFile?: string } }).result.configFile).toBeUndefined()
+
+      // Remote importServers preserves verified host SSH configFile and strips untrusted paths.
+      const imported = await admin.answer(CALLER_ID, 'sshVault.importServers', {
+        candidates: [
+          {
+            alias: 'remote-cfg',
+            host: '10.0.0.6',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            source: 'ssh_config',
+            configFile: hostConfig,
+          },
+          {
+            alias: 'remote-bad-exec',
+            host: '10.0.0.7',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            source: 'ssh_config',
+            configFile: execScript,
+          },
+          {
+            alias: 'remote-bad-unc',
+            host: '10.0.0.8',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            source: 'ssh_config',
+            configFile: '\\\\attacker\\share\\payload.exe',
+          },
+          {
+            alias: 'remote-bad-symlink',
+            host: '10.0.0.9',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            source: 'ssh_config',
+            configFile: outsideLink,
+          },
+        ],
+      })
+      expect('result' in imported).toBe(true)
+      const list = (
+        imported as { result: { imported: { id: string; alias: string; configFile?: string }[] } }
+      ).result.imported
+      const legit = list.find((s) => s.alias === 'remote-cfg')!
+      expect(legit.configFile).toBe(hostConfig)
+      expect(list.find((s) => s.alias === 'remote-bad-exec')?.configFile).toBeUndefined()
+      expect(list.find((s) => s.alias === 'remote-bad-unc')?.configFile).toBeUndefined()
+      expect(list.find((s) => s.alias === 'remote-bad-symlink')?.configFile).toBeUndefined()
+
+      // Remote edit preserves main-owned configFile even if remote attempts to overwrite it.
+      const edited = await admin.answer(CALLER_ID, 'sshVault.upsertServer', {
+        input: {
+          id: legit.id,
+          alias: 'remote-cfg',
+          host: '10.0.0.6',
+          username: 'ops',
+          tier: 'standard',
+          note: 'updated',
+          configFile: execScript,
+        },
+      })
+      expect('result' in edited).toBe(true)
+      expect((edited as { result: { configFile?: string } }).result.configFile).toBe(hostConfig)
+
+      // Malformed non-object candidate elements are rejected cleanly.
+      const malformed = await admin.answer(CALLER_ID, 'sshVault.importServers', {
+        candidates: [null],
+      })
+      expect(malformed).toMatchObject({ error: { code: 'invalid_params' } })
     })
   })
 })

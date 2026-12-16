@@ -8,78 +8,14 @@ import path from 'node:path'
 import { shell } from 'electron'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
-import { getEnv, type Env } from '../agent-host/find-command'
+import type { Env } from '../agent-host/find-command'
+import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { t } from './i18n'
 
+export { isBlockedExecutablePath } from './executable-path'
+
 const OPEN_FILE_MAX_CHARS = 4_096
-const WINDOWS_DRIVE_PATH = /^[a-z]:[\\/]/i
 const POSIX_EXEC_MASK = 0o111
-
-// File extensions whose default OS handler executes code, launches an installer/app bundle, or
-// redirects to an arbitrary target instead of opening a document in a viewer or editor.
-const BLOCKED_EXTENSIONS = new Set([
-  // Windows executables, scripts, installers, shortcuts, and registry/control handlers
-  '.exe',
-  '.com',
-  '.bat',
-  '.cmd',
-  '.msi',
-  '.msp',
-  '.msu',
-  '.scr',
-  '.pif',
-  '.vbs',
-  '.vbe',
-  '.jse',
-  '.wsf',
-  '.wsh',
-  '.hta',
-  '.cpl',
-  '.msc',
-  '.reg',
-  '.lnk',
-  '.ps1',
-  '.psm1',
-  '.psd1',
-  '.appref-ms',
-  '.inf',
-  '.scf',
-  '.gadget',
-  '.application',
-  // macOS app bundles, launchers, installers, scripts, and internet location shortcuts
-  '.app',
-  '.command',
-  '.tool',
-  '.action',
-  '.workflow',
-  '.pkg',
-  '.mpkg',
-  '.osx',
-  '.terminal',
-  '.scpt',
-  '.scptd',
-  '.applescript',
-  '.inetloc',
-  '.webloc',
-  // Unix/Linux/cross-platform shell scripts, launchers, and binaries
-  '.sh',
-  '.bash',
-  '.zsh',
-  '.ksh',
-  '.csh',
-  '.tcsh',
-  '.fish',
-  '.desktop',
-  '.appimage',
-  '.run',
-  '.bin',
-  '.jar',
-  '.jnlp',
-  '.url',
-])
-
-// On Windows, .js defaults to Windows Script Host (wscript.exe), which executes the file directly.
-const WINDOWS_EXTRA_BLOCKED_EXTENSIONS = new Set(['.js'])
 
 export interface OpenLocalFileOptions {
   platform?: Platform
@@ -93,11 +29,6 @@ function pathApiFor(platform: Platform): path.PlatformPath {
   return platform === 'win32' ? path.win32 : path.posix
 }
 
-function isLocalAbsolutePath(value: string, platform: Platform): boolean {
-  if (platform === 'win32') return WINDOWS_DRIVE_PATH.test(value)
-  return value.startsWith('/') && !value.startsWith('//')
-}
-
 function isMissingError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code
   return code === 'ENOENT' || code === 'ENOTDIR'
@@ -105,38 +36,6 @@ function isMissingError(error: unknown): boolean {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function normalizedExtension(file: string, platform: Platform): string {
-  const cleaned = platform === 'win32' ? file.trimEnd().replace(/\.+$/, '') : file
-  return pathApiFor(platform).extname(cleaned).toLowerCase()
-}
-
-function pathextSet(env: Env): Set<string> {
-  const value = getEnv(env, 'PATHEXT', 'win32')
-  if (!value) return new Set()
-  const extensions = new Set<string>()
-  for (const raw of value.split(';')) {
-    const ext = raw.trim().toLowerCase()
-    if (ext.startsWith('.') && ext.length > 1) extensions.add(ext)
-  }
-  return extensions
-}
-
-/** Whether opening `file` via the OS default handler carries an execution risk on `platform`. */
-export function isBlockedExecutablePath(
-  file: string,
-  platform: Platform,
-  env: Env = process.env,
-): boolean {
-  const ext = normalizedExtension(file, platform)
-  if (ext === '') return false
-  if (BLOCKED_EXTENSIONS.has(ext)) return true
-  if (platform === 'win32') {
-    if (WINDOWS_EXTRA_BLOCKED_EXTENSIONS.has(ext)) return true
-    if (pathextSet(env).has(ext)) return true
-  }
-  return false
 }
 
 /** Validates an untrusted path argument and ensures it is a local absolute path. */
