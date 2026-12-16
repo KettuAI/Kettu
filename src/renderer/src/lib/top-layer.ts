@@ -232,6 +232,16 @@ export function getActivePageElevatedRects(): RectBox[] {
   return rects
 }
 
+export function hasActiveModalTopLayer(excludeId?: string | null): boolean {
+  for (const [id, entry] of registeredEntries) {
+    if (id === excludeId) continue
+    if (entry.tier !== 'modal' && entry.tier !== 'protected-modal') continue
+    if (!coordinator.isActive(id)) continue
+    if (entry.element.isConnected && isPopoverOpen(entry.element)) return true
+  }
+  return false
+}
+
 export function subscribeTopLayerChange(listener: () => void): () => void {
   const unsubCoordinator = coordinator.subscribe(listener)
   geometryListeners.add(listener)

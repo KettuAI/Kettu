@@ -866,44 +866,62 @@ export function resolveToastAnchorLayout({
 
 export const PROTECTED_SUPPRESSED_ATTR = 'data-protected-suppressed'
 
-export const HARD_SUPPRESSION_SELECTOR = `[inert], [data-closed], [aria-hidden="true"], [${PROTECTED_SUPPRESSED_ATTR}]`
+// Ancestor markers that unconditionally suppress an elevated surface: native `inert`,
+// closing `[data-closed]`, explicit `aria-hidden="true"` outside any Base UI inert subtree,
+// or `[data-protected-suppressed]` (e.g. launch cover).
+export const HARD_SUPPRESSION_SELECTOR = `[inert], [data-closed], [aria-hidden="true"]:not([data-base-ui-inert], [data-base-ui-inert] *), [${PROTECTED_SUPPRESSED_ATTR}]`
 
+// Base UI's FloatingFocusManager marks siblings outside its portal with `data-base-ui-inert` and,
+// for modal dialogs, context menus, and external-input comboboxes, sets `aria-hidden="true"` on
+// either that same ancestor or an inner descendant (when `[aria-live]` or the trigger stays open).
+export const BASE_UI_ARIA_HIDDEN_SELECTOR =
+  '[aria-hidden="true"][data-base-ui-inert], [data-base-ui-inert] [aria-hidden="true"]'
+
+// Fallback for in-DOM modal dialogs (such as panel-scoped AlertDialogs) that do not register in
+// the coordinated Top Layer.
+export const IN_DOM_MODAL_SELECTOR =
+  '[role="alertdialog"]:not([hidden]):not([data-closed]), [role="dialog"][aria-modal="true"]:not([hidden]):not([data-closed])'
+
+// Exclude `data-base-ui-inert` so non-modal Popover / Menu / Select toggles do not trigger
+// elevated surface geometry sync or settle loops.
 export const SUPPRESSION_OBSERVED_ATTRS = [
   'inert',
-  'data-base-ui-inert',
   'data-closed',
   'aria-hidden',
   PROTECTED_SUPPRESSED_ATTR,
 ] as const
 
-// Base UI focus-managed overlays rendered inside an ElevatedInlineSurface's own shadow root
-// (Popover, Menu, Select, Combobox, Dialog) mark `#root` with `data-base-ui-inert`.
-// Tooltips and hover cards do not invoke FloatingFocusManager and are excluded.
-export const OWN_BASE_UI_OVERLAY_SELECTOR =
-  '[data-overlay-layer]:not([hidden]):not([data-slot="tooltip-content"]):not([data-slot="hover-card-content"])'
-
 export interface PlaceholderSuppressionSignals {
   /** False when the flow placeholder is detached from the document. */
   connected: boolean
-  /** True when an ancestor carries native `inert`, `[data-closed]`, `aria-hidden="true"`, or `[data-protected-suppressed]`. */
+  /**
+   * True when an ancestor carries native `inert`, `[data-closed]`, an explicit non-Base-UI
+   * `aria-hidden="true"`, or `[data-protected-suppressed]`.
+   */
   hardSuppressed: boolean
-  /** True when an ancestor carries Base UI's `[data-base-ui-inert]` marker. */
-  baseUiInert: boolean
-  /** True when this surface's own top-layer shadow root hosts an active focus-managed overlay. */
-  hasOwnOverlay: boolean
+  /**
+   * True when Base UI's FloatingFocusManager applied `aria-hidden="true"` within a
+   * `[data-base-ui-inert]` subtree (modal dialogs, context menus, or external-input comboboxes).
+   */
+  baseUiAriaHidden: boolean
+  /**
+   * True when an external modal dialog (other than this surface's owning modal) is currently open
+   * in the coordinated Top Layer or in the DOM.
+   */
+  hasActiveExternalModal: boolean
 }
 
 /**
  * Decides whether an ElevatedInlineSurface should suppress (hide) its Top Layer.
- * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, modal
- * `aria-hidden="true"`, or `[data-protected-suppressed]`) always hide the surface. Base UI's
- * `data-base-ui-inert` alone is ignored while this surface itself hosts an open overlay in its
- * own shadow root, preventing a card from hiding itself and its own Popover when Base UI marks
- * `#root` inert.
+ * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, explicit
+ * non-Base-UI `aria-hidden="true"`, or `[data-protected-suppressed]`) always hide the surface.
+ * Non-modal Base UI overlays (Popover, DropdownMenu, Select, Combobox, ContextMenu) stack above
+ * `elevated-inline` in the coordinated Top Layer and keep background elevated cards visible;
+ * Base UI's `aria-hidden` suppresses only while an external modal dialog is active.
  */
 export function shouldSuppressElevatedPlaceholder(signals: PlaceholderSuppressionSignals): boolean {
   if (!signals.connected) return true
   if (signals.hardSuppressed) return true
-  if (signals.baseUiInert) return !signals.hasOwnOverlay
+  if (signals.baseUiAriaHidden) return signals.hasActiveExternalModal
   return false
 }

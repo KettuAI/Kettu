@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BASE_UI_ARIA_HIDDEN_SELECTOR,
   buildBuiltinRootFallbackCss,
   computeClippedViewportRect,
   createToastFloorStore,
@@ -8,8 +9,8 @@ import {
   HOST_RESET_INLINE_CSS,
   HOST_RESET_OVERLAY_CSS,
   HOST_RESET_SLOT_CSS,
+  IN_DOM_MODAL_SELECTOR,
   isTrustedBuiltinStylesheet,
-  OWN_BASE_UI_OVERLAY_SELECTOR,
   PROTECTED_MIRRORED_ATTRS,
   PROTECTED_ROOT_CLASS,
   PROTECTED_SUPPRESSED_ATTR,
@@ -21,6 +22,7 @@ import {
   SUPPRESSION_OBSERVED_ATTRS,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
+import { activateTopLayer, deactivateTopLayer, hasActiveModalTopLayer } from './top-layer'
 
 // Exercises display:none, opacity:0, content spoofing, full-window overlay, color:transparent, and token poisoning.
 export const ADVERSARIAL_THEME_CSS = `
@@ -657,82 +659,205 @@ describe('createToastFloorStore', () => {
   })
 })
 
-describe('shouldSuppressElevatedPlaceholder (#5760)', () => {
-  it('does not self-hide when Base UI marks #root inert for a Popover mounted inside the surface itself', () => {
-    expect(
-      shouldSuppressElevatedPlaceholder({
-        connected: true,
-        hardSuppressed: false,
-        baseUiInert: true,
-        hasOwnOverlay: true,
-      }),
-    ).toBe(false)
-  })
+function splitTopLevelSelectors(selectorList: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < selectorList.length; i++) {
+    const ch = selectorList[i]
+    if (ch === '(') depth++
+    else if (ch === ')') depth--
+    else if (ch === ',' && depth === 0) {
+      parts.push(selectorList.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(selectorList.slice(start).trim())
+  return parts.filter(Boolean)
+}
 
-  it('still suppresses when another external overlay marks #root data-base-ui-inert', () => {
-    expect(
-      shouldSuppressElevatedPlaceholder({
-        connected: true,
-        hardSuppressed: false,
-        baseUiInert: true,
-        hasOwnOverlay: false,
-      }),
-    ).toBe(true)
-  })
-
-  it('always suppresses on hard signals (modal aria-hidden, native inert, closed ancestor, detached) even if own overlay is open', () => {
-    expect(
-      shouldSuppressElevatedPlaceholder({
-        connected: true,
-        hardSuppressed: true,
-        baseUiInert: true,
-        hasOwnOverlay: true,
-      }),
-    ).toBe(true)
-
-    expect(
-      shouldSuppressElevatedPlaceholder({
-        connected: false,
-        hardSuppressed: false,
-        baseUiInert: false,
-        hasOwnOverlay: true,
-      }),
-    ).toBe(true)
-  })
-
+describe('shouldSuppressElevatedPlaceholder (#5760, #6127, #6500)', () => {
   it('remains visible when connected with no suppression markers', () => {
     expect(
       shouldSuppressElevatedPlaceholder({
         connected: true,
         hardSuppressed: false,
-        baseUiInert: false,
-        hasOwnOverlay: false,
+        baseUiAriaHidden: false,
+        hasActiveExternalModal: false,
       }),
     ).toBe(false)
   })
 
-  it('matches focus-managed overlays while excluding tooltips, hover cards, and hidden layers', () => {
-    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain('[data-overlay-layer]')
-    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([hidden])')
-    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="tooltip-content"])')
-    expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="hover-card-content"])')
+  it('keeps elevated surfaces visible when non-modal Popover, DropdownMenu, Select, or Combobox marks #root inert', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiAriaHidden: false,
+        hasActiveExternalModal: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiAriaHidden: false,
+        hasActiveExternalModal: true,
+      }),
+    ).toBe(false)
   })
 
-  it('keeps hard suppression selector and observed attributes in sync (#6500)', () => {
+  it('keeps elevated surfaces visible when ContextMenu or external-input Combobox sets Base UI aria-hidden without a modal', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiAriaHidden: true,
+        hasActiveExternalModal: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('suppresses when an external modal Dialog or AlertDialog is active alongside Base UI aria-hidden', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: false,
+        baseUiAriaHidden: true,
+        hasActiveExternalModal: true,
+      }),
+    ).toBe(true)
+  })
+
+  it('always suppresses on detached placeholders or hard signals (inert, data-closed, explicit aria-hidden, data-protected-suppressed)', () => {
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: false,
+        hardSuppressed: false,
+        baseUiAriaHidden: false,
+        hasActiveExternalModal: false,
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: true,
+        baseUiAriaHidden: false,
+        hasActiveExternalModal: false,
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldSuppressElevatedPlaceholder({
+        connected: true,
+        hardSuppressed: true,
+        baseUiAriaHidden: true,
+        hasActiveExternalModal: false,
+      }),
+    ).toBe(true)
+  })
+
+  it('keeps hard suppression, Base UI aria-hidden, in-DOM modal selectors, and observed attributes in sync (#6127, #6500)', () => {
     expect(PROTECTED_SUPPRESSED_ATTR).toBe('data-protected-suppressed')
     expect(HARD_SUPPRESSION_SELECTOR).toBe(
-      '[inert], [data-closed], [aria-hidden="true"], [data-protected-suppressed]',
+      '[inert], [data-closed], [aria-hidden="true"]:not([data-base-ui-inert], [data-base-ui-inert] *), [data-protected-suppressed]',
     )
+    expect(BASE_UI_ARIA_HIDDEN_SELECTOR).toBe(
+      '[aria-hidden="true"][data-base-ui-inert], [data-base-ui-inert] [aria-hidden="true"]',
+    )
+    expect(IN_DOM_MODAL_SELECTOR).toBe(
+      '[role="alertdialog"]:not([hidden]):not([data-closed]), [role="dialog"][aria-modal="true"]:not([hidden]):not([data-closed])',
+    )
+
     expect(SUPPRESSION_OBSERVED_ATTRS).toContain('inert')
-    expect(SUPPRESSION_OBSERVED_ATTRS).toContain('data-base-ui-inert')
+    expect(SUPPRESSION_OBSERVED_ATTRS).not.toContain('data-base-ui-inert')
     expect(SUPPRESSION_OBSERVED_ATTRS).toContain('data-closed')
     expect(SUPPRESSION_OBSERVED_ATTRS).toContain('aria-hidden')
     expect(SUPPRESSION_OBSERVED_ATTRS).toContain(PROTECTED_SUPPRESSED_ATTR)
     expect(new Set(SUPPRESSION_OBSERVED_ATTRS).size).toBe(SUPPRESSION_OBSERVED_ATTRS.length)
-    for (const part of HARD_SUPPRESSION_SELECTOR.split(',')) {
-      const match = /^\[([a-z0-9-]+)(?:=.*)?\]$/i.exec(part.trim())
+
+    for (const part of splitTopLevelSelectors(HARD_SUPPRESSION_SELECTOR)) {
+      const match = /^\[([a-z0-9-]+)(?:=[^\]]*)?\](?::not\(.*\))?$/i.exec(part)
       expect(match).not.toBeNull()
       expect(SUPPRESSION_OBSERVED_ATTRS).toContain(match![1])
+    }
+  })
+})
+
+describe('hasActiveModalTopLayer', () => {
+  function createFakePopoverElement(connected = true) {
+    let open = false
+    return {
+      get isConnected() {
+        return connected
+      },
+      setConnected(next: boolean) {
+        connected = next
+      },
+      matches(selector: string) {
+        return selector === ':popover-open' && open
+      },
+      showPopover() {
+        open = true
+      },
+      hidePopover() {
+        open = false
+      },
+    }
+  }
+
+  it('reports active modal and protected-modal top layers while ignoring non-modal tiers, excluded owners, and closed/detached nodes', () => {
+    const elevated = createFakePopoverElement()
+    const popover = createFakePopoverElement()
+    const toast = createFakePopoverElement()
+    const modal = createFakePopoverElement()
+    const protectedModal = createFakePopoverElement()
+
+    try {
+      activateTopLayer({
+        id: 'test-elevated',
+        element: elevated as unknown as HTMLElement,
+        tier: 'elevated-inline',
+      })
+      activateTopLayer({
+        id: 'test-popover',
+        element: popover as unknown as HTMLElement,
+        tier: 'popover',
+      })
+      activateTopLayer({
+        id: 'test-toast',
+        element: toast as unknown as HTMLElement,
+        tier: 'toast',
+      })
+      expect(hasActiveModalTopLayer()).toBe(false)
+
+      activateTopLayer({
+        id: 'test-modal',
+        element: modal as unknown as HTMLElement,
+        tier: 'modal',
+      })
+      expect(hasActiveModalTopLayer()).toBe(true)
+      expect(hasActiveModalTopLayer('test-modal')).toBe(false)
+
+      activateTopLayer({
+        id: 'test-protected-modal',
+        element: protectedModal as unknown as HTMLElement,
+        tier: 'protected-modal',
+      })
+      expect(hasActiveModalTopLayer('test-modal')).toBe(true)
+
+      protectedModal.hidePopover()
+      expect(hasActiveModalTopLayer('test-modal')).toBe(false)
+
+      modal.setConnected(false)
+      expect(hasActiveModalTopLayer()).toBe(false)
+    } finally {
+      deactivateTopLayer('test-protected-modal')
+      deactivateTopLayer('test-modal')
+      deactivateTopLayer('test-toast')
+      deactivateTopLayer('test-popover')
+      deactivateTopLayer('test-elevated')
     }
   })
 })
