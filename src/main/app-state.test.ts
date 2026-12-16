@@ -73,6 +73,25 @@ describe('AppStateStore local rollout and beta fields', () => {
     await store2.flush()
   })
 
+  it('persists and reloads dismissedBrowserExtensionUpdate', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-ext-'))
+    tempDirs.push(dir)
+
+    const store1 = await AppStateStore.load(dir)
+    expect(store1.get().dismissedBrowserExtensionUpdate).toBeNull()
+    store1.update({ dismissedBrowserExtensionUpdate: '0.1.3' })
+    await store1.flush()
+
+    const store2 = await AppStateStore.load(dir)
+    expect(store2.get().dismissedBrowserExtensionUpdate).toBe('0.1.3')
+    store2.update({ dismissedBrowserExtensionUpdate: null })
+    await store2.flush()
+
+    const store3 = await AppStateStore.load(dir)
+    expect(store3.get().dismissedBrowserExtensionUpdate).toBeNull()
+    await store3.flush()
+  })
+
   it('drops malformed versionActiveMinutes and regenerates invalid rolloutSeed safely', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-malformed-'))
     tempDirs.push(dir)

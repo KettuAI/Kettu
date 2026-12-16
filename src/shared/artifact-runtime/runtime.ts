@@ -41,6 +41,8 @@ const ANCHOR_SYNC_MIN_MS = 16
 const SCROLL_KEPT_MS = 10_000
 /** Delay before revoking temporary download Blob URLs in opaque-origin direct web frames. */
 const DOWNLOAD_URL_REVOKE_MS = 60_000
+/** Maximum UTF-8 body size for `fetch(..., { keepalive: true })` (under Chromium's 64 KiB cap). */
+const KEEPALIVE_MAX_BYTES = 60 * 1024
 
 type Message = Record<string, unknown> & { v: typeof RUNTIME_VERSION; id: string; kind: string }
 // Read from the transport as it came, so every field is checked where it is used.
@@ -99,6 +101,11 @@ export function start(config: RuntimeConfig): void {
     else queued.push(message)
   }
 
+  function utf8Length(text: string): number {
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).byteLength
+    return text.length * 3
+  }
+
   /** Sends one message and resolves with its one answer. */
   function request(message: Message): Promise<Answer> {
     if (config.transport === 'port') {
@@ -110,11 +117,26 @@ export function start(config: RuntimeConfig): void {
         viaPort(message)
       })
     }
-    return fetch(RUNTIME_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: stringify(message),
-    }).then((response) => response.json() as Promise<Answer>)
+    const body = stringify(message)
+    const keepalive =
+      message.kind === 'call' &&
+      message.cap === 'content' &&
+      message.op === 'write' &&
+      utf8Length(body) <= KEEPALIVE_MAX_BYTES
+    const send = (useKeepalive: boolean): Promise<Answer> =>
+      fetch(RUNTIME_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        ...(useKeepalive && { keepalive: true }),
+      }).then((response) => response.json() as Promise<Answer>)
+    if (!keepalive) return send(false)
+    return send(true).catch((error: unknown) => {
+      // Fall back when a browser refuses keepalive (for example concurrent keepalive quota) while
+      // the page is still alive.
+      if (error instanceof TypeError) return send(false)
+      throw error
+    })
   }
 
   /** Sends a message whose answers arrive one by one until `done` or an error. */

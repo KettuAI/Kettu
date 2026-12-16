@@ -8,6 +8,7 @@ import {
   type BotChannelView,
   type BotView,
 } from '@shared/bots'
+import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -39,9 +40,9 @@ export function ReplyRow({
         <span className="kbp-it__t">{t('work.replyWaiting', { chat: reply.chatTitle })}</span>
         <span className="kbp-it__d">{t('work.replyWaitingMeta', { chat: reply.chatTitle })}</span>
         <div className="kbp-ask__acts">
-          <button type="button" className="kbp-btn" data-variant="primary" onClick={open}>
+          <Button type="button" size="xs" onClick={open}>
             {t('tasks.handleInChat')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -86,24 +87,18 @@ export function GroupRow({
           </span>
         )}
         <div className="kbp-ask__acts">
-          <button
-            type="button"
-            className="kbp-btn"
-            data-variant="primary"
-            disabled={busy}
-            onClick={() => void reply(true)}
-          >
+          <Button type="button" size="xs" disabled={busy} onClick={() => void reply(true)}>
             {t('channel.join')}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-btn"
-            data-variant="ghost"
+            variant="ghost"
+            size="xs"
             disabled={busy}
             onClick={() => void reply(false)}
           >
             {t('channel.decline')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

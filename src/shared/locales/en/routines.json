@@ -26,7 +26,15 @@
       "status": "Status",
       "name": "Name"
     },
-    "footnote": "Routines only run while Kettu is open. A routine pauses when its agent is within 10% of a plan limit."
+    "footnote": "Routines only run while Kettu is open. A routine pauses when its agent is within 10% of a plan limit.",
+    "filterLabel": "Filter routines by owner",
+    "filterAll": "All",
+    "filterStandalone": "Standalone",
+    "filterBot": "Bot routines",
+    "filterEmptyStandaloneTitle": "No standalone routines",
+    "filterEmptyStandaloneHint": "Standalone routines run without a Bot. Click New routine to create one.",
+    "filterEmptyBotTitle": "No Bot routines",
+    "filterEmptyBotHint": "Create a Bot routine inside a Bot’s Settings › Who can reach it, or assign an existing routine to a Bot."
   },
   "examples": {
     "heading": "Start from an example",
@@ -98,7 +106,8 @@
     "unseenResult_other": "{{count}} new results",
     "unseenFailed_one": "1 failed",
     "unseenFailed_other": "{{count}} failed",
-    "onHost": "{{host}} · {{line}}"
+    "onHost": "{{host}} · {{line}}",
+    "missingBot": "Removed Bot"
   },
   "signal": {
     "name": "Routines, {{signal}}",
@@ -256,6 +265,7 @@
     "project": "Project",
     "projectDescription": "Where its runs work.",
     "noProject": "No project",
+    "botWorkspace": "{{name}}’s workspace",
     "agent": "Agent and model",
     "agentDescription": "The agent its runs start, with the model and options they use.",
     "permissions": "Permissions",
@@ -397,6 +407,7 @@
     "interrupted": "Interrupted",
     "skippedOverlap": "Skipped: the last run was still working.",
     "skippedLimit": "Skipped: near the plan limit.",
+    "skippedReason": "Skipped: {{reason}}",
     "skippedTimes": "Skipped ×{{count}}",
     "duration": "Worked for {{duration}}",
     "working": "Working for {{duration}}",

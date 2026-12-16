@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
+import type { RoutineView } from '@shared/routines'
 import type {
   AgentId,
   Attachment,
@@ -39,6 +40,8 @@ vi.mock('@renderer/lib/host', () => ({
   isWindowRevokedError: () => false,
   sessionHost: () => null,
   learnSessionHosts: () => {},
+  routineHost: () => null,
+  learnRoutineHost: () => true,
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -3161,6 +3164,592 @@ describe('renderer store async synchronization races', () => {
       const custom = await botMem.refreshBotMemory('bot-1', customFetch)
       expect(customFetch).toHaveBeenCalledTimes(1)
       expect(custom.map((item) => item.id)).toEqual(['m-custom'])
+    })
+  })
+
+  describe('threads store rewatchAll generation & focusSession error recovery (#6481)', () => {
+    it('starts a new-generation snapshot on rewatchAll instead of coalescing onto an older in-flight request', async () => {
+      const threadsMod = await import('./threads')
+
+      const open1 = deferred<SessionSnapshot>()
+      const watch1 = deferred<undefined>()
+      const snap2 = deferred<SessionSnapshot>()
+      const openOther = deferred<SessionSnapshot>()
+      let snapshotCalls = 0
+      let watchCalls = 0
+
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        const id = params?.sessionId ?? ''
+        if (method === 'sessions.watch') {
+          if (id === 'S-rewatch') {
+            watchCalls++
+            // First watch is from focusSession; second is from rewatchAll.
+            return watchCalls === 1 ? Promise.resolve(undefined) : watch1.promise
+          }
+          return Promise.resolve(undefined)
+        }
+        if (method === 'sessions.open') {
+          if (id === 'S-rewatch') return open1.promise
+          if (id === 'S-untouched') return openOther.promise
+        }
+        if (method === 'sessions.snapshot' && id === 'S-rewatch') {
+          snapshotCalls++
+          return snap2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Start initial opens for both sessions and leave them pending.
+      const firstFocus = threadsMod.focusSession('S-rewatch')
+      const otherFocus = threadsMod.focusSession('S-untouched')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-rewatch']?.status).toBe('loading')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-untouched']?.status).toBe('loading')
+
+      // Trigger rewatchAll scoped only to S-rewatch while open1 is still in flight.
+      threadsMod.rewatchAll((id) => id === 'S-rewatch')
+      watch1.resolve(undefined)
+      await flushMicrotasks()
+
+      // Must issue a fresh sessions.snapshot for the bumped generation rather than reusing open1.
+      expect(snapshotCalls).toBe(1)
+
+      // Late resolution of the pre-rewatch open1 must be discarded without clearing snap2.
+      open1.resolve(makeSnapshot('S-rewatch', 1, 'stale-v1'))
+      await firstFocus
+      await flushMicrotasks()
+      expect(threadsMod.useThreadsStore.getState().replicas['S-rewatch']?.status).toBe('loading')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-rewatch']?.state).toBeNull()
+
+      // Newer generation snapshot populates the replica.
+      snap2.resolve(makeSnapshot('S-rewatch', 2, 'fresh-v2'))
+      await flushMicrotasks()
+      const rewatched = threadsMod.useThreadsStore.getState().replicas['S-rewatch']
+      expect(rewatched?.status).toBe('ready')
+      expect(rewatched?.seq).toBe(2)
+      expect(rewatched?.state?.session.title).toBe('fresh-v2')
+
+      // Excluded session S-untouched was unaffected by the filtered rewatchAll.
+      openOther.resolve(makeSnapshot('S-untouched', 1, 'other-v1'))
+      await otherFocus
+      await flushMicrotasks()
+      const untouched = threadsMod.useThreadsStore.getState().replicas['S-untouched']
+      expect(untouched?.status).toBe('ready')
+      expect(untouched?.state?.session.title).toBe('other-v1')
+    })
+
+    it('discards stale pre-rewatch snapshot rejections both before and after the new snapshot resolves', async () => {
+      const threadsMod = await import('./threads')
+
+      const open1 = deferred<SessionSnapshot>()
+      const snap2 = deferred<SessionSnapshot>()
+      const gapSnap = deferred<SessionSnapshot>()
+      const rewatchSnap = deferred<SessionSnapshot>()
+      let snapCalls = 0
+
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        const id = params?.sessionId ?? ''
+        if (method === 'sessions.watch') return Promise.resolve(undefined)
+        if (method === 'sessions.open' && id === 'S-a') return open1.promise
+        if (method === 'sessions.open' && id === 'S-b') {
+          return Promise.resolve(makeSnapshot('S-b', 1, 'initial-b'))
+        }
+        if (method === 'sessions.snapshot' && id === 'S-a') return snap2.promise
+        if (method === 'sessions.snapshot' && id === 'S-b') {
+          snapCalls++
+          return snapCalls === 1 ? gapSnap.promise : rewatchSnap.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Case 1: old open1 rejects BEFORE rewatchAll's snap2 resolves -> must stay loading, not error.
+      const focusA = threadsMod.focusSession('S-a')
+      threadsMod.rewatchAll((id) => id === 'S-a')
+      await flushMicrotasks()
+
+      open1.reject(new Error('old connection closed'))
+      await focusA
+      await flushMicrotasks()
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.status).toBe('loading')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.error).toBeNull()
+
+      snap2.resolve(makeSnapshot('S-a', 2, 'recovered-a'))
+      await flushMicrotasks()
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.status).toBe('ready')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-a']?.state?.session.title).toBe(
+        'recovered-a',
+      )
+
+      // Case 2: gap refetch in flight -> rewatchAll starts newer snapshot that resolves first ->
+      // late rejection of the older gap refetch must not overwrite the ready replica.
+      await threadsMod.focusSession('S-b')
+      threadsMod.receiveBatch({ sessionId: 'S-b', seq: 5, patches: [] })
+      await flushMicrotasks()
+      expect(snapCalls).toBe(1)
+
+      threadsMod.rewatchAll((id) => id === 'S-b')
+      await flushMicrotasks()
+      expect(snapCalls).toBe(2)
+
+      rewatchSnap.resolve(makeSnapshot('S-b', 6, 'fresh-b'))
+      await flushMicrotasks()
+      gapSnap.reject(new Error('stale gap refetch failed'))
+      await flushMicrotasks()
+
+      const replicaB = threadsMod.useThreadsStore.getState().replicas['S-b']
+      expect(replicaB?.status).toBe('ready')
+      expect(replicaB?.error).toBeNull()
+      expect(replicaB?.seq).toBe(6)
+      expect(replicaB?.state?.session.title).toBe('fresh-b')
+    })
+
+    it('resets error status to loading in focusSession for both empty and previously loaded replicas', async () => {
+      const threadsMod = await import('./threads')
+
+      const retryOpen = deferred<SessionSnapshot>()
+      const retrySnap = deferred<SessionSnapshot>()
+      const snapshotParams: Array<{ sessionId?: string; from?: number }> = []
+      let openErrCalls = 0
+      let loadedSnapCalls = 0
+
+      hostMock.mockImplementation(
+        (method: string, params?: { sessionId?: string; from?: number }) => {
+          const id = params?.sessionId ?? ''
+          if (method === 'sessions.watch') return Promise.resolve(undefined)
+          if (method === 'sessions.open') {
+            if (id === 'S-empty-err') {
+              openErrCalls++
+              return openErrCalls === 1
+                ? Promise.reject(new Error('host offline'))
+                : retryOpen.promise
+            }
+            if (id === 'S-loaded-err') {
+              return Promise.resolve({
+                ...makeSnapshot('S-loaded-err', 1, 'loaded-v1'),
+                older: 500,
+              })
+            }
+            return Promise.resolve(makeSnapshot(id, 1))
+          }
+          if (method === 'sessions.snapshot' && id === 'S-loaded-err') {
+            snapshotParams.push(params ?? {})
+            loadedSnapCalls++
+            return loadedSnapCalls === 1
+              ? Promise.reject(new Error('snapshot timeout'))
+              : retrySnap.promise
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      // 1. Initial open fails -> replica enters status: 'error' with state: null.
+      await threadsMod.focusSession('S-empty-err')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-empty-err']).toMatchObject({
+        status: 'error',
+        error: 'host offline',
+        state: null,
+      })
+
+      // Switch away and back while the retry open is pending -> must immediately reset to loading.
+      await threadsMod.focusSession('S-other')
+      const emptyRetry = threadsMod.focusSession('S-empty-err')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-empty-err']).toMatchObject({
+        status: 'loading',
+        error: null,
+        state: null,
+      })
+
+      retryOpen.resolve(makeSnapshot('S-empty-err', 2, 'recovered-empty'))
+      await emptyRetry
+      expect(threadsMod.useThreadsStore.getState().replicas['S-empty-err']).toMatchObject({
+        status: 'ready',
+        error: null,
+        seq: 2,
+      })
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-empty-err']?.state?.session.title,
+      ).toBe('recovered-empty')
+
+      // 2. Loaded replica fails on rewatch snapshot -> enters status: 'error' while retaining state/older.
+      await threadsMod.focusSession('S-loaded-err')
+      threadsMod.rewatchAll((id) => id === 'S-loaded-err')
+      await flushMicrotasks()
+      const erroredLoaded = threadsMod.useThreadsStore.getState().replicas['S-loaded-err']
+      expect(erroredLoaded?.status).toBe('error')
+      expect(erroredLoaded?.error).toBe('snapshot timeout')
+      expect(erroredLoaded?.older).toBe(500)
+      expect(erroredLoaded?.state?.session.title).toBe('loaded-v1')
+
+      // Focusing again resets status to loading and clears error while preserving loaded state/older.
+      const loadedRetry = threadsMod.focusSession('S-loaded-err')
+      expect(loadedSnapCalls).toBe(2)
+      const loadingLoaded = threadsMod.useThreadsStore.getState().replicas['S-loaded-err']
+      expect(loadingLoaded?.status).toBe('loading')
+      expect(loadingLoaded?.error).toBeNull()
+      expect(loadingLoaded?.older).toBe(500)
+      expect(loadingLoaded?.state?.session.title).toBe('loaded-v1')
+      expect(snapshotParams.at(-1)).toEqual({ sessionId: 'S-loaded-err', from: 500 })
+
+      retrySnap.resolve({ ...makeSnapshot('S-loaded-err', 2, 'loaded-v2'), older: 500 })
+      await loadedRetry
+      const readyLoaded = threadsMod.useThreadsStore.getState().replicas['S-loaded-err']
+      expect(readyLoaded?.status).toBe('ready')
+      expect(readyLoaded?.error).toBeNull()
+      expect(readyLoaded?.seq).toBe(2)
+      expect(readyLoaded?.state?.session.title).toBe('loaded-v2')
+    })
+  })
+
+  describe('routines draft saver and editingDrafts races (#6337)', () => {
+    const makeRoutine = (overrides: Partial<RoutineView> = {}): RoutineView => ({
+      id: 'r-000000000001',
+      name: 'Daily check',
+      prompt: 'Check status',
+      agentId: 'claude-code',
+      projectPath: '/project',
+      options: [],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      checkedThrough: 1000,
+      state: 'on',
+      nextRunAt: null,
+      pause: null,
+      activeRun: null,
+      lastRun: null,
+      unseen: { failed: 0, ended: 0 },
+      runs: 0,
+      sessions: 0,
+      ...overrides,
+    })
+
+    it('preserves editingDrafts across failed saves, remounts while saving, and stale completions', async () => {
+      const routinesMod = await import('./routines')
+      const base = makeRoutine()
+      routinesMod.useRoutinesStore.setState({
+        byId: { [base.id]: base },
+        order: [base.id],
+        editingDrafts: {},
+      })
+
+      const call1 = deferred<RoutineView>()
+      const call2 = deferred<RoutineView>()
+      const call3 = deferred<RoutineView>()
+      let updateCount = 0
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'routines.update') {
+          updateCount++
+          if (updateCount === 1) return call1.promise
+          if (updateCount === 2) return call2.promise
+          return call3.promise
+        }
+        return Promise.resolve(params)
+      })
+
+      // 1. Failed prompt save keeps both local draft and store editingDrafts intact.
+      const saver1 = routinesMod.acquireRoutineDraftSaver(base.id)
+      const unsub1 = saver1.subscribe(() => {})
+      saver1.edit('prompt', 'Draft B')
+      const failedSave = saver1.commit('prompt')
+      call1.reject(new Error('host unreachable'))
+      expect(await failedSave).toBe('failed')
+
+      expect(saver1.getState().prompt.draft).toBe('Draft B')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+        prompt: 'Draft B',
+      })
+
+      // Unmount and remount: draft survives in editingDrafts.
+      unsub1()
+      const saver2 = routinesMod.acquireRoutineDraftSaver(base.id)
+      const unsub2 = saver2.subscribe(() => {})
+      expect(saver2.getState().prompt.draft).toBe('Draft B')
+
+      // 2. Retry starts RPC #2; unmount and remount before RPC #2 settles reuses the same saver.
+      const retryB = saver2.commit('prompt')
+      unsub2()
+      const saver3 = routinesMod.acquireRoutineDraftSaver(base.id)
+      expect(saver3).toBe(saver2)
+      const unsub3 = saver3.subscribe(() => {})
+
+      // Edit B -> C while save B is still in flight; late resolution of B must not wipe C.
+      saver3.edit('prompt', 'Draft C')
+      call2.resolve(makeRoutine({ prompt: 'Draft B', updatedAt: 2000 }))
+      expect(await retryB).toBe('stale')
+      expect(routinesMod.useRoutinesStore.getState().byId[base.id]?.prompt).toBe('Draft B')
+      expect(saver3.getState().prompt.draft).toBe('Draft C')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+        prompt: 'Draft C',
+      })
+
+      // Committing C saves cleanly and clears editingDrafts.
+      const saveC = saver3.commit('prompt')
+      call3.resolve(makeRoutine({ prompt: 'Draft C', updatedAt: 3000 }))
+      expect(await saveC).toBe('saved')
+      expect(routinesMod.useRoutinesStore.getState().byId[base.id]?.prompt).toBe('Draft C')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+
+      // 3. Routine removal disposes live draft state and clears editingDrafts.
+      saver3.edit('name', 'Unsaved Rename')
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+        name: 'Unsaved Rename',
+      })
+      routinesMod.useRoutinesStore.getState().removed(base.id, null)
+      expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+      unsub3()
+    })
+  })
+
+  describe('remote reply file links and file index recovery (#5602)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+
+    it('resolves remote host platform from useHostsStore for parseFileRef, previewImagePath, and agentFileRef', async () => {
+      const hostsMod = await import('./hosts')
+      const refsMod = await import('@renderer/features/files/file-refs')
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            name: 'MacA',
+            systemName: 'MacA',
+            platform: 'linux',
+            version: '0.1.79',
+            model: 'Mac',
+          },
+          hosts: [
+            {
+              id: REMOTE_HOST,
+              publicKey: 'pk',
+              name: 'MacB',
+              platform: 'darwin',
+              version: '0.1.79',
+              addresses: [],
+              deviceName: 'MacA',
+              addedAt: 1,
+              lastOnlineAt: 1,
+              removed: false,
+              connection: { state: 'online', peer: true, terminal: true },
+            },
+          ],
+          plainTextKey: false,
+          keyFailed: false,
+        },
+        kept: [],
+      })
+
+      const remoteRoot = `kettu-host:${REMOTE_HOST}:/var/folders/ab/work`
+      expect(
+        refsMod.parseFileRef(
+          '/private/var/folders/ab/work/batch2_skc_review.html',
+          remoteRoot,
+          true,
+        ),
+      ).toEqual({
+        path: 'batch2_skc_review.html',
+        line: null,
+        absolute: true,
+        explicitRelative: false,
+        trailingSlash: false,
+      })
+
+      expect(
+        refsMod.parseFileRef(
+          '/Users/Dev/Project/batch2_skc_review.html',
+          `kettu-host:${REMOTE_HOST}:/Users/dev/project`,
+          true,
+        ),
+      ).toEqual({
+        path: 'batch2_skc_review.html',
+        line: null,
+        absolute: true,
+        explicitRelative: false,
+        trailingSlash: false,
+      })
+
+      expect(
+        refsMod.previewImagePath('/private/tmp/work/img/qa-1.jpg', {
+          projectPath: `kettu-host:${REMOTE_HOST}:/tmp/work`,
+          path: 'docs/report.md',
+        }),
+      ).toBe('img/qa-1.jpg')
+
+      expect(
+        refsMod.agentFileRef('/private/var/folders/agent/plan.md', '/var/folders/agent', 'darwin'),
+      ).toEqual({
+        path: '/var/folders/agent/plan.md',
+        line: null,
+      })
+    })
+
+    it('recovers from transient remote files.list errors without retry loops and defers cooldown misses', async () => {
+      const filesMod = await import('./files')
+      const remoteProject = `kettu-host:${REMOTE_HOST}:/Users/dev/work`
+      let listCalls = 0
+      let mode: 'offline' | 'initial' | 'with-html' = 'offline'
+
+      hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+        if (method === 'files.list' && params?.projectPath === remoteProject) {
+          listCalls++
+          if (mode === 'offline') return Promise.reject(new Error('Host offline'))
+          if (mode === 'initial') {
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              truncated: false,
+            })
+          }
+          return Promise.resolve({
+            paths: ['README.md', 'batch2_skc_review.html'],
+            folders: [],
+            ignored: [],
+            ignoredFolders: [],
+            truncated: false,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Initial mount while remote host is offline stores an error snapshot.
+      const stop = filesMod.keepFilesFresh(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+      const firstErrSnapshot = filesMod.useFilesStore.getState().byProject[remoteProject]
+      expect(firstErrSnapshot?.error).toBe('Host offline')
+
+      // Repeated identical errors reuse the same snapshot and ensureLinkChecked retries at most once.
+      vi.advanceTimersByTime(2_000)
+      filesMod.ensureLinkChecked(remoteProject, 'batch2_skc_review.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+      expect(filesMod.useFilesStore.getState().byProject[remoteProject]).toBe(firstErrSnapshot)
+
+      vi.advanceTimersByTime(2_000)
+      filesMod.ensureLinkChecked(remoteProject, 'other.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+
+      // 2. Once the remote host comes back, keepFilesFresh / ensureFreshFiles recover automatically.
+      mode = 'initial'
+      filesMod.ensureFreshFiles(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(3)
+      expect(filesMod.useFilesStore.getState().byProject[remoteProject]?.error).toBeNull()
+      expect(
+        filesMod.useFilesStore.getState().byProject[remoteProject]?.known.has('README.md'),
+      ).toBe(true)
+
+      // 3. A newly generated link arriving during the 1.5s cooldown is deferred instead of dropped.
+      vi.advanceTimersByTime(2_000)
+      filesMod.ensureLinkChecked(remoteProject, 'missing-first.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(4)
+
+      mode = 'with-html'
+      vi.advanceTimersByTime(300)
+      filesMod.ensureLinkChecked(remoteProject, 'batch2_skc_review.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(4)
+
+      vi.advanceTimersByTime(1_300)
+      await flushMicrotasks()
+      expect(listCalls).toBe(5)
+      expect(
+        filesMod.useFilesStore
+          .getState()
+          .byProject[remoteProject]?.known.has('batch2_skc_review.html'),
+      ).toBe(true)
+
+      stop()
+    })
+
+    it('marks non-active cached remote projects stale on rewatchFiles so revisiting reloads newly created files', async () => {
+      const filesMod = await import('./files')
+      const remoteProject = `kettu-host:${REMOTE_HOST}:/Users/dev/project-b`
+      let listCalls = 0
+      let includeGenerated = false
+
+      hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+        if (method === 'files.list' && params?.projectPath === remoteProject) {
+          listCalls++
+          return Promise.resolve({
+            paths: includeGenerated ? ['README.md', 'batch2_skc_review.html'] : ['README.md'],
+            folders: [],
+            ignored: [],
+            ignoredFolders: [],
+            truncated: false,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Load and leave the remote session (no longer in activeSessions).
+      const stopFirst = filesMod.keepFilesFresh(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+      stopFirst()
+
+      // Remote host reconnects / resyncs while this project is not mounted.
+      includeGenerated = true
+      filesMod.rewatchFiles(REMOTE_HOST)
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+
+      // Revisiting the session must detect the stale marker and refresh immediately.
+      const stopSecond = filesMod.keepFilesFresh(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+      expect(
+        filesMod.useFilesStore
+          .getState()
+          .byProject[remoteProject]?.known.has('batch2_skc_review.html'),
+      ).toBe(true)
+      stopSecond()
+    })
+
+    it('sessionWorkspaceRoots includes session folders and multi-repo worktree roots without leaking main checkout', async () => {
+      const { sessionWorkspaceRoots } = await import('@renderer/features/files/multi-root')
+      const remotePrimary = `kettu-host:${REMOTE_HOST}:/Users/dev/a`
+      const remoteSecondary = `kettu-host:${REMOTE_HOST}:/Users/dev/b`
+      expect(
+        sessionWorkspaceRoots(
+          remotePrimary,
+          { folders: [remotePrimary, remoteSecondary], worktree: undefined },
+          [],
+        ),
+      ).toEqual([remotePrimary, remoteSecondary])
+
+      const wtRoot = `kettu-host:${REMOTE_HOST}:/Users/dev/.kettu/worktrees/w1`
+      const wtRepoA = `${wtRoot}/repo-a`
+      const wtRepoB = `${wtRoot}/repo-b`
+      expect(
+        sessionWorkspaceRoots(
+          wtRepoA,
+          {
+            folders: [remotePrimary, remoteSecondary],
+            worktree: {
+              path: wtRoot,
+              cwd: wtRepoA,
+              branch: 'feat',
+              base: 'dev',
+              baseOid: 'abc123',
+              state: 'ready',
+              repositories: [
+                { repo: remotePrimary, path: wtRepoA, base: 'dev', baseOid: 'abc123' },
+                { repo: remoteSecondary, path: wtRepoB, base: 'dev', baseOid: 'def456' },
+              ],
+            },
+          },
+          [],
+        ),
+      ).toEqual([wtRepoA, wtRoot, wtRepoB])
     })
   })
 })

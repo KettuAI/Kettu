@@ -3,6 +3,7 @@
 
 import type { AgentStatus, AgentTask } from './agent-host'
 import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
+import { browserExtensionDismissId } from './browser-extension-updates'
 import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
 import {
@@ -828,6 +829,8 @@ export function deriveFleetCombinedView(
     dismissedTaskIds?: readonly string[]
     batchActive: boolean
     pendingConfirmKeys?: readonly string[]
+    /** Optional active local offline browser extension update folded into fleet dismissal keys. */
+    browserExtension?: { version: string; dismissed: boolean } | null
   },
 ): FleetCombinedView {
   const manualRemoteClients = clients.skippedNodes.filter(
@@ -964,6 +967,9 @@ export function deriveFleetCombinedView(
     if (item) {
       activeDismissSet.add(fleetHarnessDismissId(item.hostId, item.agentId, item.to))
     }
+  }
+  if (options.browserExtension && !options.browserExtension.dismissed) {
+    activeDismissSet.add(browserExtensionDismissId(options.browserExtension.version))
   }
   const activeDismissIds = [...activeDismissSet].sort()
   const dismissKey =

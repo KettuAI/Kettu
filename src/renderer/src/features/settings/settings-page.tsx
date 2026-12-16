@@ -17,11 +17,9 @@ import {
 import { useTranslation } from 'react-i18next'
 import { popupOpen } from '@renderer/app/shortcuts'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
-import { css as shellCss, Icon } from '@renderer/components/affect/app-shell'
-import { css as generalCss } from '@renderer/components/affect/settings-general'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
-import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
@@ -60,6 +58,7 @@ import {
 import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
 import { useSettingsNavGlide } from './settings-glide'
+import { SETTINGS_CORE_STYLES } from './settings-styles'
 import { webClusters } from './web-sections'
 import { useClientParts, useSettingsSections, type ClientParts } from './pages'
 
@@ -81,9 +80,7 @@ export default function SettingsPage() {
 }
 
 const SETTINGS_MODAL_STYLES: readonly PersistentStyleSheet[] = [
-  { id: 'ui-app-shell', css: shellCss },
-  { id: 'ui-settings-general', css: generalCss },
-  { id: 'ui-settings-security', css: securityCss },
+  ...SETTINGS_CORE_STYLES,
   { id: 'ui-settings-models', css: modelsCss },
   { id: 'ui-settings-preferences', css: prefsCss },
 ]
@@ -547,6 +544,7 @@ function NavRow({
             role="img"
             aria-label={section.mark}
             title={section.mark}
+            data-tone={section.markTone}
             className="kettu-settings__dot"
           />
         )

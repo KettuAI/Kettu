@@ -943,4 +943,70 @@ describe('main host-bridge', () => {
       if (!answer.ok) expect(answer.message).not.toContain('[object Object]')
     }
   })
+
+  it('routes ownBotWork send_session through sessions.toolSend while keeping sessions.botSend for user sessions', async () => {
+    const hosts: HostStatus[] = [
+      {
+        id: 'devbox',
+        name: 'DevBox',
+        platform: 'linux',
+        connection: { state: 'online', features: [] },
+      } as unknown as HostStatus,
+    ]
+    const openHostIds = new Set(['devbox'])
+    const calls: Array<{ method: string; payload: unknown }> = []
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      calls.push({ method, payload })
+      return { delivered: 'sent' }
+    })
+    const from = {
+      sessionId: 'bot-main',
+      title: 'Issue #6594',
+      hostId: 'home-host',
+      hostName: 'Home Mac',
+      bot: {
+        id: 'bot-1',
+        name: 'Dev Bot',
+        avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+        level: 'commands' as const,
+      },
+    }
+
+    const ownRes = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'send_session',
+        hostId: 'devbox',
+        sessionId: 'remote-work-1',
+        text: 'Follow up',
+        from,
+        ownBotWork: true,
+      },
+    })
+    expect(ownRes).toEqual({ ok: true, data: { delivered: 'sent' } })
+    expect(calls[0]).toEqual({
+      method: 'sessions.toolSend',
+      payload: { sessionId: 'remote-work-1', text: 'Follow up', from },
+    })
+
+    const userRes = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'send_session',
+        hostId: 'devbox',
+        sessionId: 'remote-user-1',
+        text: 'Check status',
+        from,
+      },
+    })
+    expect(userRes).toEqual({ ok: true, data: { delivered: 'sent' } })
+    expect(calls[1]).toEqual({
+      method: 'sessions.botSend',
+      payload: { sessionId: 'remote-user-1', text: 'Check status', from },
+    })
+  })
 })

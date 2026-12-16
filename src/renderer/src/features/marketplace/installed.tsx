@@ -31,21 +31,33 @@ import {
 } from '@shared/native-plugins'
 import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
+import { themeVariant, type InstalledTheme } from '@shared/themes'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { BrandIcon } from '@renderer/components/brand'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
+import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { AwayContent } from '@renderer/features/shell/window-host-away'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { useHostScope } from '@renderer/stores/host-scope'
+import {
+  HostScopeContext,
+  installMarketplaceThemeOnHost,
+  removeThemeOnHost,
+  scopeOfHost,
+  useHostScope,
+} from '@renderer/stores/host-scope'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import { busyKey } from '@renderer/stores/marketplace'
-import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, useViewStore, type MarketplaceInstalledTab } from '@renderer/stores/view'
 import {
   setServerOn,
@@ -80,6 +92,11 @@ import {
   updateFor,
   type Listing,
 } from './model'
+import {
+  MarketplaceScopeContext,
+  useMarketplaceScopeInfo,
+  useMultiHostInstalledCounts,
+} from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
 import {
@@ -96,6 +113,7 @@ import { usePublishedStore } from './published-hooks'
 import { missingWords, pluginDescription, pluginTitle } from './plugin-model'
 import { KETTU_ITEM } from './published-keys'
 import { SkeletonRows } from './rows'
+import { useInstalledThemesForHost } from './theme-hooks'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog, WorkflowUpdateReviewDialog } from './update-dialogs'
@@ -225,20 +243,210 @@ function RestrictedAgentsIndicator({ agents }: { agents: 'all' | AgentId[] }) {
   )
 }
 
-export function InstalledView({
+export interface InstalledViewProps {
+  query: string
+  subtab: MarketplaceInstalledTab
+  onSubtabChange: (next: MarketplaceInstalledTab) => void
+  onOpenImport: (hostId?: string | null) => void
+  onOpenDiscover: () => void
+  onPublishPath?: (path: string) => void
+}
+
+export function InstalledView(props: InstalledViewProps) {
+  const { isMultiHost } = useMarketplaceScopeInfo()
+  if (isMultiHost) return <MultiHostInstalledView {...props} />
+  return <HostInstalledView {...props} />
+}
+
+/**
+ * Multi-host Installed view ("All computers" / "Online computers"):
+ * renders one unified kind-filter chip bar and groups installed extensions by computer
+ * (this computer first, then each visible paired host).
+ */
+function MultiHostInstalledView({
   query,
   subtab,
   onSubtabChange,
   onOpenImport,
   onOpenDiscover,
   onPublishPath,
-}: {
-  query: string
-  subtab: MarketplaceInstalledTab
-  onSubtabChange: (next: MarketplaceInstalledTab) => void
-  onOpenImport: () => void
-  onOpenDiscover: () => void
-  onPublishPath?: (path: string) => void
+}: InstalledViewProps) {
+  const { t } = useTranslation(['marketplace', 'common'])
+  const { targetHosts } = useMarketplaceScopeInfo()
+  const filter = subtabToFilter(subtab)
+  const { byHost, totals } = useMultiHostInstalledCounts(true)
+  const hasLocal = targetHosts.some((host) => host.id === null)
+  const themesChipCount = totals.themes + (hasLocal ? 1 : 0)
+
+  const chips: {
+    id: InstalledKindFilter
+    label: string
+    count: number
+    targetSubtab: MarketplaceInstalledTab
+  }[] = [
+    {
+      id: 'all',
+      label: t('marketplace:page.tabs.all'),
+      count: totals.all,
+      targetSubtab: 'overview',
+    },
+    {
+      id: 'plugins',
+      label: t('marketplace:page.tabs.plugins'),
+      count: totals.plugins,
+      targetSubtab: 'plugins',
+    },
+    {
+      id: 'skills',
+      label: t('marketplace:page.tabs.skills'),
+      count: totals.skills,
+      targetSubtab: 'skills',
+    },
+    {
+      id: 'mcp',
+      label: t('marketplace:redesign.adds.servers'),
+      count: totals.mcp,
+      targetSubtab: 'mcp',
+    },
+    {
+      id: 'workflows',
+      label: t('marketplace:page.tabs.workflow'),
+      count: totals.workflows,
+      targetSubtab: 'workflows',
+    },
+    {
+      id: 'themes',
+      label: t('marketplace:page.tabs.themes'),
+      count: themesChipCount,
+      targetSubtab: 'themes',
+    },
+  ]
+
+  return (
+    <div className="mx-installed">
+      <div
+        className="mx-chips mx-chips--installed"
+        role="group"
+        aria-label={t('marketplace:v2.installedFilter')}
+      >
+        {chips.map((chip) => {
+          const kindStats = chip.id !== 'all' ? totals.attentionByKind[chip.id] : null
+          const dotTone =
+            kindStats && kindStats.attention > 0
+              ? 'attention'
+              : kindStats && kindStats.updates > 0
+                ? 'updates'
+                : null
+          return (
+            <button
+              key={chip.id}
+              type="button"
+              className="mx-chip"
+              aria-pressed={filter === chip.id}
+              disabled={chip.id !== 'all' && chip.count === 0}
+              onClick={() => onSubtabChange(chip.targetSubtab)}
+            >
+              {dotTone && (
+                <span
+                  className={
+                    dotTone === 'attention'
+                      ? 'mx-chip__dot mx-chip__dot--attention'
+                      : 'mx-chip__dot mx-chip__dot--updates'
+                  }
+                  aria-hidden="true"
+                />
+              )}
+              <span>{chip.label}</span>
+              <small>{chip.count}</small>
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="mx-host-groups">
+        {targetHosts.map((host) => {
+          const hostCounts = byHost.get(host.id)
+          const groupCount = (() => {
+            if (!hostCounts) return 0
+            switch (filter) {
+              case 'plugins':
+                return hostCounts.plugins
+              case 'skills':
+                return hostCounts.skills
+              case 'mcp':
+                return hostCounts.mcp
+              case 'workflows':
+                return hostCounts.workflows
+              case 'themes':
+                return hostCounts.themes + (host.id === null ? 1 : 0)
+              default:
+                return hostCounts.all
+            }
+          })()
+          const statusTag = !host.remote
+            ? t('marketplace:multiHost.group.thisComputer')
+            : host.away
+              ? t('marketplace:multiHost.group.offlineReadOnly')
+              : host.connecting
+                ? t('marketplace:multiHost.group.connecting')
+                : t('marketplace:multiHost.group.remoteOnline')
+
+          return (
+            <section key={host.id ?? 'local'} className="mx-host-group">
+              <div className="mx-host-group__head">
+                <span className="mx-host-group__icon" aria-hidden="true">
+                  <HostIcon platform={host.platform} className="size-[15px]" />
+                </span>
+                <h2>{host.name}</h2>
+                <span className="mx-host-tag" data-tone={host.away ? 'away' : undefined}>
+                  {statusTag}
+                </span>
+                <small className="mx-host-group__count">{groupCount}</small>
+              </div>
+              <HostScopeContext.Provider value={scopeOfHost(host.id)}>
+                <AgentMarkHost.Provider value={host.id}>
+                  <MarketplaceScopeContext.Provider
+                    value={{
+                      pinnedHostId: host.id,
+                      targetHosts: [host],
+                      isMultiHost: false,
+                    }}
+                  >
+                    <AwayContent away={host.away}>
+                      <HostInstalledView
+                        query={query}
+                        subtab={subtab}
+                        embeddedHost
+                        hostAway={host.away}
+                        onSubtabChange={onSubtabChange}
+                        onOpenImport={() => onOpenImport(host.id)}
+                        onOpenDiscover={onOpenDiscover}
+                        onPublishPath={host.id === null ? onPublishPath : undefined}
+                      />
+                    </AwayContent>
+                  </MarketplaceScopeContext.Provider>
+                </AgentMarkHost.Provider>
+              </HostScopeContext.Provider>
+            </section>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function HostInstalledView({
+  query,
+  subtab,
+  onSubtabChange,
+  onOpenImport,
+  onOpenDiscover,
+  onPublishPath,
+  embeddedHost = false,
+  hostAway = false,
+}: InstalledViewProps & {
+  embeddedHost?: boolean
+  hostAway?: boolean
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
@@ -250,6 +458,10 @@ export function InstalledView({
   const agentName = useAgentName()
   const pluginPublisher = usePluginPublisher()
   const themeReason = useReason()
+  const pinHost = useMemo(
+    () => (embeddedHost ? { hostId: scope.hostId } : {}),
+    [embeddedHost, scope.hostId],
+  )
 
   const publishedMatch = useMemo(() => {
     const paths = new Set<string>()
@@ -266,15 +478,17 @@ export function InstalledView({
   }, [published])
 
   useEffect(() => {
+    if (hostAway) return
     void loadMcp()
-  }, [loadMcp])
+  }, [loadMcp, hostAway])
   useEffect(() => {
+    if (hostAway) return
     const store = useMarketplaceStore.getState()
     store.visitAuxiliary({ installed: true })
     if (!store.skills && !store.skillsLoading) void store.loadSkills(false, true)
     if (!store.terminal) void store.loadTerminal()
     if (!store.discovery && !store.discoveryLoading) void store.loadDiscovery()
-  }, [useMarketplaceStore])
+  }, [useMarketplaceStore, hostAway])
 
   const filter = subtabToFilter(subtab)
   const servers = useKeptServers(query)
@@ -348,10 +562,11 @@ export function InstalledView({
     () => allWorkflows.filter((entry) => workflowMatches(entry, query, locale)),
     [allWorkflows, query, locale],
   )
-  const themesState = useThemesStore((s) => s.state)
+  const localThemesState = useThemesStore((s) => s.state)
+  const hostThemes = useInstalledThemesForHost(scope.hostId)
   const cloudOff = useCloudOffHere()
-  const installedThemes = themesState.installed
-  const failedTheme = scope.hostId === null ? themesState.failed : null
+  const installedThemes = scope.hostId === null ? localThemesState.installed : hostThemes
+  const failedTheme = scope.hostId === null ? localThemesState.failed : null
 
   const [reviewServerId, setReviewServerId] = useState<string | null>(null)
   const [updatePluginId, setUpdatePluginId] = useState<string | null>(null)
@@ -463,7 +678,7 @@ export function InstalledView({
             if (page.state === 'listed' && page.server && !asksFirst(page.server.spec)) {
               return updateCommunityServer(scope, server, page.server, {}, { silentSuccess: true })
             }
-            openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed' })
+            openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed', ...pinHost })
             return 'needs-review'
           },
         })
@@ -506,7 +721,7 @@ export function InstalledView({
         })
       }
     }
-    if (!cloudOff && scope.hostId === null) {
+    if (!cloudOff) {
       for (const theme of installedThemes) {
         const listingId = theme.marketplace?.listingId
         if (!listingId) continue
@@ -520,12 +735,11 @@ export function InstalledView({
             kind: 'themes',
             name: theme.theme.name,
             run: async () => {
-              const result = await window.kettu.themes.installMarketplace(listingId, {
+              const result = await installMarketplaceThemeOnHost(scope.hostId, listingId, {
                 update: true,
               })
               const outcome = mapThemeMarketplaceUpdateOutcome(result.status)
               if (result.status === 'installed') {
-                receiveThemes(await window.kettu.themes.get())
                 void useMarketplaceStore.getState().loadCommunityInstalled(true)
               } else if (result.status === 'failed') {
                 toast(
@@ -556,6 +770,7 @@ export function InstalledView({
     cloudOff,
     communityInstalled,
     scope,
+    pinHost,
     useMarketplaceStore,
     locale,
     themeReason,
@@ -569,7 +784,7 @@ export function InstalledView({
       const check = mcpChecks[server.id]
       const conn = connections?.[server.id]
       const openServer = () =>
-        openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed' })
+        openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed', ...pinHost })
       if (server.on) {
         const needsSignIn =
           check?.state === 'needs-sign-in' ||
@@ -639,7 +854,7 @@ export function InstalledView({
     for (const plugin of installedPlugins ?? []) {
       const title = pluginTitle(plugin.contents, locale)
       const state = pluginState(plugin)
-      const openPlugin = () => openPluginPage(plugin.id)
+      const openPlugin = () => openPluginPage(plugin.id, pinHost)
       if (state === 'needsSetup') {
         const missing = missingSettings(plugin)
         rows.push({
@@ -659,7 +874,7 @@ export function InstalledView({
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => openPluginPage(plugin.id, { setup: true })}
+              onClick={() => openPluginPage(plugin.id, { setup: true, ...pinHost })}
             >
               {t('marketplace:plugin.row.setUp')}
             </Button>
@@ -759,7 +974,11 @@ export function InstalledView({
       const wfState = workflowState(entry)
       const name = workflowName(entry, locale)
       const openWorkflow = () =>
-        openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' })
+        openMarketplace({
+          item: itemKey({ kind: 'workflow', id: entry.id }),
+          tab: 'installed',
+          ...pinHost,
+        })
       if (wfState !== 'ready') {
         rows.push({
           key: `wf-state:${entry.id}`,
@@ -878,6 +1097,7 @@ export function InstalledView({
     locale,
     agentName,
     scope,
+    pinHost,
     t,
   ])
 
@@ -887,8 +1107,9 @@ export function InstalledView({
   const workflowsCount = filteredWorkflows.length
   const themesCount = useMemo(() => {
     const q = query.trim()
-    if (!q) return 1 + installedThemes.length
-    const builtInMatch = matchesText(['Kettu'], q) ? 1 : 0
+    const hasBuiltIn = scope.hostId === null
+    if (!q) return (hasBuiltIn ? 1 : 0) + installedThemes.length
+    const builtInMatch = hasBuiltIn && matchesText(['Kettu'], q) ? 1 : 0
     return (
       builtInMatch +
       installedThemes.filter((item) =>
@@ -904,7 +1125,7 @@ export function InstalledView({
         ),
       ).length
     )
-  }, [installedThemes, query])
+  }, [installedThemes, query, scope.hostId])
   const extensionsCount = pluginsCount + skillsCount + mcpCount + workflowsCount
   const totalCount = extensionsCount + installedThemes.length
 
@@ -992,10 +1213,10 @@ export function InstalledView({
   }
 
   const loadingInitial =
-    filter !== 'themes' && pluginsLoading && !workflowsLoaded && totalCount === 0
+    !hostAway && filter !== 'themes' && pluginsLoading && !workflowsLoaded && totalCount === 0
 
   if (loadingInitial) {
-    return <SkeletonRows rows={4} />
+    return <SkeletonRows rows={embeddedHost ? 2 : 4} />
   }
 
   const reviewServer = reviewServerId
@@ -1083,7 +1304,7 @@ export function InstalledView({
       query,
     )
 
-  if (filter !== 'themes' && totalCount === 0 && !query.trim()) {
+  if (!embeddedHost && filter !== 'themes' && totalCount === 0 && !query.trim()) {
     return (
       <div className="mx-installed">
         <div
@@ -1112,7 +1333,7 @@ export function InstalledView({
           <p>{t('marketplace:redesign.empty.body')}</p>
           <div className="mx-empty__acts">
             {importSummary.total > 0 && (
-              <Button size="md" variant="primary" onClick={onOpenImport}>
+              <Button size="md" variant="primary" onClick={() => onOpenImport(scope.hostId)}>
                 {t('marketplace:redesign.empty.importFromAgents', { count: importSummary.total })}
               </Button>
             )}
@@ -1159,6 +1380,32 @@ export function InstalledView({
         ? t('marketplace:redesign.installed.updateAll')
         : t('marketplace:updates.updateKind', { kind: activeFilterLabel })
   const importSources = formatSourceList(importSummary.sourceNames, locale)
+
+  const hasVisibleEmbeddedContent =
+    attentionRows.length > 0 ||
+    visibleUpdates.length > 0 ||
+    importSummary.total > 0 ||
+    ((filter === 'all' || filter === 'plugins') && pluginsCount > 0) ||
+    ((filter === 'all' || filter === 'skills') && skillsCount > 0) ||
+    ((filter === 'all' || filter === 'mcp') && mcpCount > 0) ||
+    ((filter === 'all' || filter === 'workflows') && workflowsCount > 0) ||
+    (filter === 'themes' && (scope.hostId === null || installedThemes.length > 0)) ||
+    (filter === 'all' && installedThemes.length > 0)
+
+  if (embeddedHost && !hasVisibleEmbeddedContent) {
+    return (
+      <div className="mx-installed">
+        <div className="mx-host-group__empty">
+          {hostAway
+            ? t('marketplace:multiHost.group.emptyOffline')
+            : filter === 'all'
+              ? t('marketplace:multiHost.group.empty')
+              : t('marketplace:multiHost.group.emptyKind')}
+        </div>
+        {showBuiltIn && !hostAway && <BuiltIntoKettuSection summary={builtInSummary} pinHost />}
+      </div>
+    )
+  }
 
   return (
     <div className="mx-installed">
@@ -1241,50 +1488,52 @@ export function InstalledView({
             {' · '}
             {t('marketplace:redesign.installed.moreInAgentsNote')}
           </span>
-          <Button size="sm" variant="secondary" onClick={onOpenImport}>
+          <Button size="sm" variant="secondary" onClick={() => onOpenImport(scope.hostId)}>
             {t('marketplace:mcp.review')}
           </Button>
         </div>
       )}
 
-      <div
-        className="mx-chips mx-chips--installed"
-        role="group"
-        aria-label={t('marketplace:v2.installedFilter')}
-      >
-        {chips.map((chip) => {
-          const kindStats = chip.id !== 'all' ? attentionSummary.byKind[chip.id] : null
-          const dotTone =
-            kindStats && kindStats.attention > 0
-              ? 'attention'
-              : kindStats && kindStats.updates > 0
-                ? 'updates'
-                : null
-          return (
-            <button
-              key={chip.id}
-              type="button"
-              className="mx-chip"
-              aria-pressed={filter === chip.id}
-              disabled={chip.id !== 'all' && chip.count === 0}
-              onClick={() => onSubtabChange(chip.targetSubtab)}
-            >
-              {dotTone && (
-                <span
-                  className={
-                    dotTone === 'attention'
-                      ? 'mx-chip__dot mx-chip__dot--attention'
-                      : 'mx-chip__dot mx-chip__dot--updates'
-                  }
-                  aria-hidden="true"
-                />
-              )}
-              <span>{chip.label}</span>
-              <small>{chip.count}</small>
-            </button>
-          )
-        })}
-      </div>
+      {!embeddedHost && (
+        <div
+          className="mx-chips mx-chips--installed"
+          role="group"
+          aria-label={t('marketplace:v2.installedFilter')}
+        >
+          {chips.map((chip) => {
+            const kindStats = chip.id !== 'all' ? attentionSummary.byKind[chip.id] : null
+            const dotTone =
+              kindStats && kindStats.attention > 0
+                ? 'attention'
+                : kindStats && kindStats.updates > 0
+                  ? 'updates'
+                  : null
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                className="mx-chip"
+                aria-pressed={filter === chip.id}
+                disabled={chip.id !== 'all' && chip.count === 0}
+                onClick={() => onSubtabChange(chip.targetSubtab)}
+              >
+                {dotTone && (
+                  <span
+                    className={
+                      dotTone === 'attention'
+                        ? 'mx-chip__dot mx-chip__dot--attention'
+                        : 'mx-chip__dot mx-chip__dot--updates'
+                    }
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{chip.label}</span>
+                <small>{chip.count}</small>
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       {(filter === 'all' || filter === 'plugins') && pluginsCount > 0 && (
         <section className="mx-group">
@@ -1309,6 +1558,7 @@ export function InstalledView({
               <InstalledPluginRow
                 key={plugin.id}
                 plugin={plugin}
+                pinHost={embeddedHost}
                 onReviewHeld={(id) => setUpdatePluginId(id)}
                 isPublished={
                   plugin.source.kind === 'local' &&
@@ -1352,6 +1602,7 @@ export function InstalledView({
               <InstalledSkillRow
                 key={skill.id}
                 skill={skill}
+                pinHost={embeddedHost}
                 isPublished={
                   skill.source === 'local' &&
                   Boolean(
@@ -1386,7 +1637,12 @@ export function InstalledView({
           </div>
           <div className="mx-list">
             {servers.map(({ server, listing }) => (
-              <InstalledMcpRow key={server.id} server={server} listing={listing} />
+              <InstalledMcpRow
+                key={server.id}
+                server={server}
+                listing={listing}
+                pinHost={embeddedHost}
+              />
             ))}
           </div>
         </section>
@@ -1418,6 +1674,7 @@ export function InstalledView({
                 <InstalledWorkflowRow
                   key={entry.id}
                   entry={entry}
+                  pinHost={embeddedHost}
                   onReviewUpdate={(inspected) => setReviewWorkflow(inspected)}
                   isPublished={Boolean(
                     (wfFolder && publishedMatch.paths.has(wfFolder)) ||
@@ -1431,20 +1688,29 @@ export function InstalledView({
         </section>
       )}
 
-      {filter === 'themes' && (
-        <InstalledThemesSection query={query} onPublishPath={onPublishPath} />
-      )}
+      {filter === 'themes' &&
+        (scope.hostId === null ? (
+          <InstalledThemesSection query={query} onPublishPath={onPublishPath} />
+        ) : (
+          <RemoteInstalledThemesSection themes={installedThemes} />
+        ))}
 
-      {filter === 'all' && installedThemes.length > 0 && (
-        <InstalledThemesSection
-          query={query}
-          compact
-          onOpenAllThemes={() => onSubtabChange('themes')}
-          onPublishPath={onPublishPath}
-        />
-      )}
+      {filter === 'all' &&
+        installedThemes.length > 0 &&
+        (scope.hostId === null ? (
+          <InstalledThemesSection
+            query={query}
+            compact
+            onOpenAllThemes={() => onSubtabChange('themes')}
+            onPublishPath={onPublishPath}
+          />
+        ) : (
+          <RemoteInstalledThemesSection themes={installedThemes} />
+        ))}
 
-      {showBuiltIn && <BuiltIntoKettuSection summary={builtInSummary} />}
+      {showBuiltIn && (!embeddedHost || !hostAway) && (
+        <BuiltIntoKettuSection summary={builtInSummary} pinHost={embeddedHost} />
+      )}
 
       {reviewServer && (
         <McpToolChangesDialog
@@ -1488,10 +1754,166 @@ export function InstalledView({
   )
 }
 
-/** Built-in Kettu MCP server and skills entry shown in Installed, including empty state. */
-function BuiltIntoKettuSection({ summary }: { summary: string }) {
+/** Remote computer's installed themes list (read from remote host-admin, never mixing local window themes). */
+function RemoteInstalledThemesSection({ themes }: { themes: readonly InstalledTheme[] }) {
   const { t } = useTranslation('marketplace')
-  const open = () => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })
+  const scope = useHostScope()
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
+  const themeReason = useReason()
+
+  if (themes.length === 0) {
+    return <div className="mx-host-group__empty">{t('multiHost.remoteThemes.empty')}</div>
+  }
+
+  const handleUpdate = async (item: InstalledTheme) => {
+    const listingId = item.marketplace?.listingId
+    if (!listingId || busyId !== null) return
+    setBusyId(item.id)
+    try {
+      const result = await installMarketplaceThemeOnHost(scope.hostId, listingId, { update: true })
+      if (result.status === 'installed') {
+        void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+        toast(t('themes.toast.updated', { name: item.theme.name }), undefined, { tone: 'success' })
+      } else if (result.status === 'failed') {
+        toast(
+          t('toast.updateFailed', { name: item.theme.name, error: themeReason(result.error) }),
+          undefined,
+          { tone: 'warning' },
+        )
+      }
+    } catch (error) {
+      toast(
+        t('toast.updateFailed', { name: item.theme.name, error: errorMessage(error) }),
+        undefined,
+        { tone: 'warning' },
+      )
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleRemove = async (item: InstalledTheme) => {
+    if (busyId !== null || scope.hostId === null) return
+    setBusyId(item.id)
+    try {
+      await removeThemeOnHost(scope.hostId, item.id)
+      toast(
+        t('multiHost.remoteThemes.removed', {
+          name: item.theme.name,
+          host: resolveHostLabel(scope.hostId),
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    } catch (error) {
+      toast(
+        t('toast.changeFailed', { name: item.theme.name, error: errorMessage(error) }),
+        undefined,
+        { tone: 'warning' },
+      )
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <section className="mx-group">
+      <div className="mx-group__head">
+        <h3>
+          {t('page.tabs.themes')}
+          <small>{themes.length}</small>
+        </h3>
+      </div>
+      <div className="mx-list">
+        {themes.map((item) => {
+          const listingId = item.marketplace?.listingId
+          const standing = listingId ? communityInstalled?.standings[listingId] : undefined
+          const nextVer = item.marketplace ? updateFor(standing, item.marketplace.version) : null
+          const lightPreview = themeVariant(item.theme, 'light')?.colors
+          const darkPreview = themeVariant(item.theme, 'dark')?.colors
+          const subtitle = item.theme.author || item.marketplace?.handle || t('kind.theme')
+          const openListing = listingId
+            ? () =>
+                openMarketplace({
+                  item: itemKey({ kind: 'community', id: listingId }),
+                  tab: 'installed',
+                  hostId: scope.hostId,
+                })
+            : undefined
+          return (
+            <div key={item.id} className="mx-row">
+              <span aria-hidden className="mx-theme-tile">
+                <ThemePreview
+                  light={lightPreview}
+                  dark={darkPreview}
+                  compact
+                  className="mx-theme-tile__swatch"
+                />
+              </span>
+              {openListing ? (
+                <button type="button" className="mx-row__btn" onClick={openListing}>
+                  <span className="mx-row__text">
+                    <b>{item.theme.name}</b>
+                    <small>{subtitle}</small>
+                  </span>
+                </button>
+              ) : (
+                <div className="mx-row__btn">
+                  <span className="mx-row__text">
+                    <b>{item.theme.name}</b>
+                    <small>{subtitle}</small>
+                  </span>
+                </div>
+              )}
+              <div className="mx-row__end">
+                {nextVer && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={busyId === item.id}
+                    disabled={busyId !== null}
+                    onClick={() => void handleUpdate(item)}
+                  >
+                    {t('themes.update')}
+                  </Button>
+                )}
+                {!item.plugin && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={busyId === item.id}
+                    disabled={busyId !== null}
+                    onClick={() => void handleRemove(item)}
+                  >
+                    {t('multiHost.remoteThemes.remove')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+/** Built-in Kettu MCP server and skills entry shown in Installed, including empty state. */
+function BuiltIntoKettuSection({
+  summary,
+  pinHost = false,
+}: {
+  summary: string
+  pinHost?: boolean
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const open = () =>
+    openMarketplace({
+      item: KETTU_ITEM,
+      tab: 'installed',
+      ...(pinHost ? { hostId: scope.hostId } : {}),
+    })
   return (
     <section className="mx-group">
       <h3>{t('redesign.installed.builtIntoKettu')}</h3>
@@ -1522,11 +1944,13 @@ function BuiltIntoKettuSection({ summary }: { summary: string }) {
 
 function InstalledPluginRow({
   plugin,
+  pinHost = false,
   onReviewHeld,
   isPublished,
   onPublish,
 }: {
   plugin: InstalledKettuPlugin
+  pinHost?: boolean
   onReviewHeld: (pluginId: string) => void
   isPublished?: boolean
   onPublish?: (path: string) => void
@@ -1538,7 +1962,7 @@ function InstalledPluginRow({
   const desc = pluginDescription(plugin.contents, locale)
   const state = pluginState(plugin)
   const busy = useBusy(pluginBusy(plugin.id))
-  const open = () => openPluginPage(plugin.id)
+  const open = () => openPluginPage(plugin.id, pinHost ? { hostId: scope.hostId } : {})
   const localPath = plugin.source.kind === 'local' ? plugin.source.path : null
 
   const warnLabel =
@@ -1849,10 +2273,12 @@ function InstalledNativePluginRow({
 
 function InstalledSkillRow({
   skill,
+  pinHost = false,
   isPublished,
   onPublish,
 }: {
   skill: MarketSkill
+  pinHost?: boolean
   isPublished?: boolean
   onPublish?: (path: string) => void
 }) {
@@ -1870,7 +2296,12 @@ function InstalledSkillRow({
   const communityVer = listingId ? updateFor(standing, skill.version) : null
   const hasUpdate = hasSkillUpdate || Boolean(communityVer)
   const busy = useBusy(busyKey('skill', skill.id))
-  const open = () => openMarketplace({ item: keptItemKey('skill', skill.id), tab: 'installed' })
+  const open = () =>
+    openMarketplace({
+      item: keptItemKey('skill', skill.id),
+      tab: 'installed',
+      ...(pinHost ? { hostId: scope.hostId } : {}),
+    })
   const line = !skill.on
     ? t('installed.off')
     : skill.description || (skill.source === 'local' ? t('skill.source.local') : t('kind.skill'))
@@ -1934,7 +2365,15 @@ function InstalledSkillRow({
   )
 }
 
-function InstalledMcpRow({ server, listing }: { server: MarketServer; listing: Listing }) {
+function InstalledMcpRow({
+  server,
+  listing,
+  pinHost = false,
+}: {
+  server: MarketServer
+  listing: Listing
+  pinHost?: boolean
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const check = useMcpState(server)
@@ -1947,7 +2386,12 @@ function InstalledMcpRow({ server, listing }: { server: MarketServer; listing: L
   )
   const nextVer = listingId ? updateFor(standing, server.version) : null
   const [updatingMcp, setUpdatingMcp] = useState(false)
-  const open = () => openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed' })
+  const open = () =>
+    openMarketplace({
+      item: keptItemKey('mcp', server.id),
+      tab: 'installed',
+      ...(pinHost ? { hostId: scope.hostId } : {}),
+    })
 
   const handleUpdateMcp = async () => {
     if (!listingId || updatingMcp) return
@@ -2055,11 +2499,13 @@ function InstalledMcpRow({ server, listing }: { server: MarketServer; listing: L
 
 function InstalledWorkflowRow({
   entry,
+  pinHost = false,
   onReviewUpdate,
   isPublished,
   onPublish,
 }: {
   entry: WireWorkflowEntry
+  pinHost?: boolean
   onReviewUpdate: (inspected: InspectedWorkflowUpdate) => void
   isPublished?: boolean
   onPublish?: (path: string) => void
@@ -2075,7 +2521,11 @@ function InstalledWorkflowRow({
   const busy = useBusy(origin ? busyKey('community', origin.listingId) : '')
   const [inspecting, setInspecting] = useState(false)
   const open = () =>
-    openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' })
+    openMarketplace({
+      item: itemKey({ kind: 'workflow', id: entry.id }),
+      tab: 'installed',
+      ...(pinHost ? { hostId: scope.hostId } : {}),
+    })
   const warnLabel = state !== 'ready' ? t(`workflow.state.${state}`) : null
   const plainLine = !entry.enabled ? t('installed.off') : t('redesign.installed.workflowMenu')
   const verTransition =

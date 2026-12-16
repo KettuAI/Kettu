@@ -2060,10 +2060,16 @@ export interface RoutineCardFields {
   name: string
   prompt: string
   schedule: Schedule
-  /** Null for the Routine's own folder. */
+  /** Null for the Routine's own folder (or the owning Bot's workspace when `botId` is set). */
   projectPath: string | null
   /** 允许定时任务在项目目录外只读与搜索的额外文件夹路径。 */
   readRoots?: string[]
+  /** Owning Bot ID when bound to a Bot; null or omitted for standalone routines. */
+  botId?: string | null
+  /** Owning Bot display name snapshot for confirmation cards. */
+  botName?: string | null
+  /** Owning Bot handle snapshot (without leading @) for confirmation cards. */
+  botHandle?: string | null
   agentId: AgentId
   /** The model's and effort's names in the agent's menus; null for the agent's own. */
   model: string | null
@@ -4979,6 +4985,11 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
             item.length <= ROUTINE_PATH_CHARS &&
             !item.includes('\0'),
         ))) &&
+    (value.botId === undefined || value.botId === null || typeof value.botId === 'string') &&
+    (value.botName === undefined || value.botName === null || typeof value.botName === 'string') &&
+    (value.botHandle === undefined ||
+      value.botHandle === null ||
+      typeof value.botHandle === 'string') &&
     isAgentId(value.agentId) &&
     (value.model === null || typeof value.model === 'string') &&
     (value.effort === null || typeof value.effort === 'string') &&

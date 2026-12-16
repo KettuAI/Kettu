@@ -1151,6 +1151,21 @@ describe('isThreadEntry', () => {
     expect(
       isThreadEntry({ ...routine, routine: { ...routine.routine, timeLimitMinutes: 7 } }),
     ).toBe(false)
+    expect(
+      isThreadEntry({
+        ...routine,
+        routine: {
+          ...routine.routine,
+          botId: 'bot-1',
+          botName: 'Ops Bot',
+          botHandle: 'ops',
+        },
+      }),
+    ).toBe(true)
+    expect(isThreadEntry({ ...routine, routine: { ...routine.routine, botId: 42 } })).toBe(false)
+    expect(isThreadEntry({ ...routine, routine: { ...routine.routine, botHandle: 12 } })).toBe(
+      false,
+    )
     const settings = valid.find((entry) => entry.kind === 'settings_change')!
     const row = settings.items[0]!
     expect(isThreadEntry({ ...settings, asked: 'yes' })).toBe(false)

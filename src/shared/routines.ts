@@ -77,6 +77,11 @@ export interface Routine {
   readRoots?: string[]
   /** Optional Bot ID that owns scheduled runs of this routine (uses Bot role, memory and alerts). */
   botId?: string | null
+  /**
+   * When bound to a Bot (`botId`), dynamically inherits the Bot's current agent, model, and effort
+   * at runtime instead of pinning routine-level overrides.
+   */
+  inheritBotAgent?: boolean
   options: RoutineOption[] // model, model_config and thought_level values
   trigger: { kind: 'schedule'; schedule: Schedule }
   scope: PermissionScope
@@ -162,7 +167,7 @@ export interface RoutineRun {
   scheduledFor: number | null
   count: number // scheduled times it stands for: more than 1 for a catch-up or merged skips
   status: RunStatus
-  reason: 'overlap' | 'plan_limit' | null // why it was skipped
+  reason: 'overlap' | 'plan_limit' | 'bot_limit' | 'bot_unavailable' | null // why it was skipped
   sessionId: string | null // null for a skip, and once the session is deleted or removed
   startedAt: number | null
   endedAt: number | null
@@ -349,7 +354,11 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
     time(run.scheduledFor) &&
     typeof run.count === 'number' &&
     isRunStatus(run.status) &&
-    (run.reason === null || run.reason === 'overlap' || run.reason === 'plan_limit') &&
+    (run.reason === null ||
+      run.reason === 'overlap' ||
+      run.reason === 'plan_limit' ||
+      run.reason === 'bot_limit' ||
+      run.reason === 'bot_unavailable') &&
     (run.sessionId === null || typeof run.sessionId === 'string') &&
     time(run.startedAt) &&
     time(run.endedAt) &&
@@ -366,4 +375,28 @@ export function isRoutineRun(value: unknown): value is RoutineRun {
     run.changedFiles.every((path) => typeof path === 'string') &&
     typeof run.seen === 'boolean'
   )
+}
+
+/** Ownership filter on the global Routines overview page. */
+export type RoutineOwnershipFilter = 'all' | 'standalone' | 'bot'
+
+/** Filters a list of routines by whether they belong to a Bot or run standalone. */
+export function filterRoutinesByOwnership<T extends Pick<Routine, 'botId'>>(
+  routines: readonly T[],
+  filter: RoutineOwnershipFilter,
+): T[] {
+  if (filter === 'all') return [...routines]
+  if (filter === 'bot') return routines.filter((r) => typeof r.botId === 'string' && r.botId !== '')
+  return routines.filter((r) => !r.botId)
+}
+
+/** Counts total, standalone, and Bot-owned routines for filter tabs. */
+export function countRoutinesByOwnership(
+  routines: readonly Pick<Routine, 'botId'>[],
+): Record<RoutineOwnershipFilter, number> {
+  let bot = 0
+  for (const routine of routines) {
+    if (typeof routine.botId === 'string' && routine.botId !== '') bot++
+  }
+  return { all: routines.length, standalone: routines.length - bot, bot }
 }

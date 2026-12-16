@@ -242,6 +242,17 @@
     "ssh_list_ports": "List remote SSH ports",
     "ssh_forward_port": "Forward remote SSH port",
     "ssh_stop_forward": "Manage SSH port forwards",
+    "list_bots": "List Bots",
+    "get_bot": "Inspect Bot",
+    "create_bot": "Create Bot",
+    "update_bot": "Update Bot",
+    "delete_bot": "Delete Bot",
+    "request_bot_target_access": "Request Bot access",
+    "read_bot_work": "Read Bot work",
+    "answer_work_request": "Answer work request",
+    "escalate_work_request": "Escalate work request",
+    "handoff_to_bot": "Hand off to Bot",
+    "open_bot_chat": "Open Bot chat",
     "register_project": "Register folder as project"
   },
   "agyTool": {
@@ -2985,6 +2996,9 @@
     "whoOther_run": "{{agent}} wants to run a routine on {{computer}} now",
     "rows": "The routine’s settings",
     "name": "Name",
+    "bot": "Bot",
+    "noBot": "None (standalone)",
+    "botWorkspace": "{{bot}}’s workspace",
     "state": "State",
     "on": "On",
     "off": "Off",
@@ -3345,6 +3359,8 @@
     "actionFailed": "That didn't go through"
   },
   "channelReply": {
+    "title": "Send reply to “{{place}}”",
+    "sendAs": "As {{name}}",
     "waiting": "Reply waiting for you to send · <b>{{place}}</b>",
     "took": "Took {{time}}",
     "audience": "Everyone in the group can see it · Sent as “{{name}}”",

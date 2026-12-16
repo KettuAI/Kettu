@@ -4,14 +4,11 @@
 import { useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
-  ComputerIcon,
   Edit02Icon,
   FolderOpenIcon,
-  LaptopIcon,
   MagicWand01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { useShallow } from 'zustand/react/shallow'
 import {
   BOT_EXAMPLES,
   BOT_HANDLE_RE,
@@ -30,17 +27,21 @@ import {
 } from '@shared/bots'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { DropdownMenu, DropdownMenuTrigger } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
+import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
+import { HostMenuContent } from '@renderer/features/session/new-session/host-menu'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { GroupNote } from '@renderer/features/settings/rows'
 import { TopBar } from '@renderer/features/shell/top-bar'
-import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { back } from '@renderer/app/history'
 import { DEFAULT_BOT_AVATAR, resolveExampleIdentity } from '@renderer/lib/bot-ui-state'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
-import { isAway, otherHosts, useHostsStore, useResolvedHostLabel } from '@renderer/stores/hosts'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import {
   openBot,
   openBotEditor,
@@ -87,10 +88,8 @@ export default function NewBotPage({
   const targets = useBotTargets(home)
   const servers = useSshServers(home)
   const agents = useBotAgentChoices(home)
-  const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
-  const others = useHostsStore(
-    useShallow((s) => otherHosts(s).filter((h) => !isAway(h.connection))),
-  )
+  const pairedHosts = useOtherHosts()
+  const chosenHome = useHostInfo(home)
 
   const start = example ? BOT_EXAMPLES.find((e) => e.id === example) : undefined
   const [name, setName] = useState(
@@ -127,14 +126,7 @@ export default function NewBotPage({
 
   const shownHandle = (handle.trim() || slugifyBotHandle(name)).toLowerCase()
   const handleOk = BOT_HANDLE_RE.test(shownHandle)
-  const homeName = useResolvedHostLabel(
-    null,
-    targets.find((h) => h.hostId === null)?.name ??
-      (home === null
-        ? (selfName ?? t('thisComputer'))
-        : (others.find((h) => h.id === home)?.name ?? '')),
-    home,
-  )
+  const homeName = chosenHome.name || t('thisComputer')
   const displayName = name.trim() || t('create.namePlaceholder')
   const places = grants.flatMap((grant, index) =>
     isBotPlaceGrant(grant) ? [{ grant, index }] : [],
@@ -238,18 +230,13 @@ export default function NewBotPage({
     }
   }
 
-  const homes: { id: string | null; name: string; platform?: string }[] = [
-    { id: null, name: home === null ? homeName : (selfName ?? t('thisComputer')) },
-    ...others.map((h) => ({ id: h.id, name: h.name, platform: h.platform })),
-  ]
-
   return (
     <div className="kbn-page">
       <BotSettingsStyles />
       <TopBar>{null}</TopBar>
       <div className="kbn-scroll">
         <form
-          className="kbn kettu-sd"
+          className="ui-as kettu-settings ui-sg ui-ss kbn"
           onSubmit={(e) => {
             e.preventDefault()
             void create()
@@ -333,30 +320,32 @@ export default function NewBotPage({
                 <span className="kbn-ident__dot" aria-hidden>
                   ·
                 </span>
-                <Dropdown
-                  items={homes.map((h) => ({
-                    label: h.name,
-                    icon: h.id === null ? LaptopIcon : ComputerIcon,
-                    checked: h.id === home,
-                    onSelect: () => {
-                      if (h.id !== home) openBotEditor(null, { replace: true, hostId: h.id })
-                    },
-                  }))}
-                  title={t('create.chooseHome')}
-                  trigger={({ open, toggle }) => (
-                    <button
-                      type="button"
-                      className="kbn-ident__home"
-                      aria-haspopup="menu"
-                      aria-expanded={open}
-                      onClick={toggle}
+                {pairedHosts.length === 0 && home === null ? (
+                  <span className="kbs-home">
+                    <HostIcon platform={chosenHome.platform} className="size-3.5" />
+                    {t('create.livesOn', { host: homeName })}
+                  </span>
+                ) : (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={<button type="button" className="kbn-ident__home" />}
                     >
-                      <Icon icon={home === null ? LaptopIcon : ComputerIcon} size={14} />
+                      <HostIcon platform={chosenHome.platform} className="size-3.5" />
                       {t('create.livesOn', { host: homeName })}
                       <Icon icon={ArrowDown01Icon} size={12} />
-                    </button>
-                  )}
-                />
+                    </DropdownMenuTrigger>
+                    <HostMenuContent
+                      hostId={home}
+                      title={t('create.chooseHome')}
+                      side="bottom"
+                      align="start"
+                      sideOffset={6}
+                      onChoose={(next) => {
+                        if (next !== home) openBotEditor(null, { replace: true, hostId: next })
+                      }}
+                    />
+                  </DropdownMenu>
+                )}
                 <span className="kbn-ident__dot" aria-hidden>
                   ·
                 </span>

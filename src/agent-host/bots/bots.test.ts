@@ -8137,6 +8137,212 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     const recorded = (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-rt-wt')
     expect(recorded).toMatchObject({ worktree: true, branch: 'kettu/fix-lint' })
   })
+
+  it('inherits Bot agent/model/effort, enforces maxDaily/maxConcurrent/timeLimitMinutes guardrails, and runs Bot workspace coordinator mode (#6588)', async () => {
+    const sessions = makeFakeSessionBridge()
+    const userDataDir = path.join(tmpDir, 'userdata-rt-6588')
+    const homeDir = path.join(tmpDir, 'home-rt-6588')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+    const clock = Date.UTC(2026, 11, 17, 10, 0, 0)
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      projects: () => [
+        { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/ungranted', name: 'ungranted', missing: false, lastOpenedAt: 1 },
+      ],
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    managers.push(manager)
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Ops Coordinator',
+      handle: 'ops-coord',
+      agentId: 'claude-code',
+      model: 'claude-sonnet-4',
+      effort: 'high',
+      roleMarkdown: '# Ops Coordinator\nTriage issues and dispatch project fixes.',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: {
+        maxDaily: 2,
+        maxConcurrent: 1,
+        timeLimitMinutes: 30,
+        maxUnattendedRounds: null,
+      },
+    })
+
+    const baseRoutine = {
+      id: 'r-001122334455',
+      name: 'Hourly triage',
+      prompt: 'Check open issues and dispatch fixes.',
+      agentId: 'claude-code' as const,
+      projectPath: null as string | null,
+      botId: bot.id,
+      inheritBotAgent: true,
+      options: [] as { id: string; value: string | boolean }[],
+      trigger: {
+        kind: 'schedule' as const,
+        schedule: { kind: 'every' as const, minutes: 60, from: clock },
+      },
+      scope: { level: 'commands' as const, web: true },
+      allowSubsessions: true,
+      timeLimitMinutes: 120 as const,
+      keptRunSessions: 50 as const,
+      enabled: true,
+      createdAt: clock,
+      updatedAt: clock,
+      checkedThrough: clock,
+    }
+
+    // 1. Dynamic inheritance + Bot workspace mode + stricter Bot time limit (min(120, 30) = 30).
+    const first = await manager.prepareRoutineRun(bot.id, baseRoutine)
+    expect(first.ok).toBe(true)
+    if (!first.ok) throw new Error('expected ok')
+    expect(first.agentId).toBe('claude-code')
+    expect(first.model).toBe('claude-sonnet-4')
+    expect(first.effort).toBe('high')
+    expect(first.options).toEqual({ model: 'claude-sonnet-4', thought_level: 'high' })
+    expect(first.workspace).toBe(true)
+    expect(first.worktree).toBe(false)
+    expect(first.registerProject).toBe(false)
+    expect(first.workspaceDir).toBeTruthy()
+    expect(first.timeLimitMinutes).toBe(30)
+    expect(first.botTimeLimitMinutes).toBe(30)
+    expect(first.prompt).toContain('Workspace mode')
+
+    // 2. Updating the Bot's agent/model/effort flows immediately to inheritBotAgent routines,
+    // while explicit routine overrides stay pinned.
+    await manager.update(bot.id, {
+      agentId: 'codex',
+      model: 'gpt-5-codex',
+      effort: 'medium',
+    })
+    const afterUpdate = await manager.prepareRoutineRun(bot.id, baseRoutine)
+    expect(afterUpdate.ok).toBe(true)
+    if (!afterUpdate.ok) throw new Error('expected ok')
+    expect(afterUpdate.agentId).toBe('codex')
+    expect(afterUpdate.model).toBe('gpt-5-codex')
+    expect(afterUpdate.effort).toBe('medium')
+    expect(afterUpdate.options).toEqual({ model: 'gpt-5-codex', thought_level: 'medium' })
+    expect(manager.resolveRoutineAgent(bot.id, baseRoutine)).toEqual({
+      agentId: 'codex',
+      model: 'gpt-5-codex',
+    })
+
+    const explicitRoutine = {
+      ...baseRoutine,
+      id: 'r-aabbccddeeff',
+      inheritBotAgent: false,
+      agentId: 'claude-code' as const,
+      options: [{ id: 'model', value: 'claude-opus-4' }],
+      timeLimitMinutes: 15 as const,
+    }
+    const explicitPrep = await manager.prepareRoutineRun(bot.id, explicitRoutine)
+    expect(explicitPrep.ok).toBe(true)
+    if (!explicitPrep.ok) throw new Error('expected ok')
+    expect(explicitPrep.agentId).toBe('claude-code')
+    expect(explicitPrep.model).toBe('claude-opus-4')
+    expect(explicitPrep.options).toEqual({ model: 'claude-opus-4' })
+    // Routine time limit (15) is stricter than Bot limit (30).
+    expect(explicitPrep.timeLimitMinutes).toBe(15)
+
+    // 3. Record workspace routine run -> marks folder work session and occupies concurrency slot.
+    const run1 = {
+      id: 'run-coord-1',
+      routineId: baseRoutine.id,
+      status: 'running',
+      endedAt: null,
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['run']
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: baseRoutine,
+      run: run1,
+      sessionId: 'sess-coord-1',
+      projectPath: afterUpdate.workspaceDir!,
+      scope: afterUpdate.scope,
+      agentId: afterUpdate.agentId,
+      model: afterUpdate.model,
+      effort: afterUpdate.effort,
+      workspace: true,
+      worktree: false,
+      bot: afterUpdate.bot,
+    })
+    expect(manager.isFolderWorkSession('sess-coord-1')).toBe(true)
+
+    // 4. Concurrency guardrail (maxConcurrent: 1) skips overlapping Bot routine run with clear reason.
+    const blockedConcurrent = await manager.prepareRoutineRun(bot.id, baseRoutine)
+    expect(blockedConcurrent).toMatchObject({
+      ok: false,
+      skipReason: 'bot_limit',
+    })
+    if (blockedConcurrent.ok) throw new Error('expected skipped')
+    expect(blockedConcurrent.reason).toContain('concurrent session limit (1)')
+
+    // 5. Coordinator routine in Bot workspace can dispatch authorized project work (with worktree),
+    // while unauthorized projects remain blocked.
+    await manager.update(bot.id, {
+      limits: {
+        maxDaily: 2,
+        maxConcurrent: 2,
+        timeLimitMinutes: 30,
+        maxUnattendedRounds: null,
+      },
+    })
+    const dispatched = await manager.dispatch({
+      botId: bot.id,
+      parentSessionId: 'sess-coord-1',
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix issue #10',
+      prompt: 'Fix the regression and run tests',
+    })
+    expect(dispatched.worktree).toBe(true)
+    expect(dispatched.parentRequestId).toBe(afterUpdate.bot.requestId)
+    expect(dispatched.source.kind).toBe('routine')
+
+    await expect(
+      manager.dispatch({
+        botId: bot.id,
+        parentSessionId: 'sess-coord-1',
+        targetHostId: null,
+        projectPath: '/Users/dev/ungranted',
+        title: 'Unauthorized',
+        prompt: 'Should fail',
+      }),
+    ).rejects.toThrow(/grant|authorized/i)
+
+    // 6. Completing parent routine updates ONLY the parent routine request (not its child dispatch).
+    await manager.notifyRoutineRunEnded(bot.id, baseRoutine, {
+      ...run1,
+      status: 'succeeded',
+      endedAt: clock + 5_000,
+      output: 'Dispatched 1 fix',
+    } as Parameters<BotManager['notifyRoutineRunEnded']>[2])
+    const work = await manager.workOf(bot.id)
+    expect(work.find((r) => r.id === afterUpdate.bot.requestId)?.status).toBe('delivered')
+    expect(work.find((r) => r.id === dispatched.id)?.status).toBe('running')
+
+    // 7. Daily guardrail (maxDaily: 2, now reached by parent routine + child dispatch) skips next run.
+    const blockedDaily = await manager.prepareRoutineRun(bot.id, baseRoutine)
+    expect(blockedDaily).toMatchObject({
+      ok: false,
+      skipReason: 'bot_limit',
+    })
+    if (blockedDaily.ok) throw new Error('expected daily limit skip')
+    expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
+  })
 })
 
 describe('Peer Bot-to-Bot handoff, provenance and 30-day idle dismissal (#3905)', () => {

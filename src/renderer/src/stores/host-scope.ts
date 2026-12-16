@@ -39,6 +39,11 @@ import {
 } from '@shared/settings'
 import { filterValidAgentStatuses } from '@shared/agents'
 import { sortAgentIds, type AgentId, type HarnessId } from '@shared/thread'
+import type {
+  InstalledTheme,
+  ThemeInstallResult,
+  ThemeMarketplaceInstallResult,
+} from '@shared/themes'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
 import { host, hostAt, type HostRequest } from '@renderer/lib/host'
@@ -65,6 +70,7 @@ import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
+import { receiveThemes, useThemesStore } from './themes'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -225,6 +231,11 @@ export function useHostScope(): HostScope {
   return useContext(HostScopeContext)
 }
 
+interface HostThemesState {
+  installed: InstalledTheme[]
+  loaded: boolean
+}
+
 interface OtherScope {
   scope: HostScope
   part: UseBoundStore<StoreApi<{ part: HostSettingsPart | null }>>
@@ -233,6 +244,8 @@ interface OtherScope {
   usage: UseBoundStore<StoreApi<{ status: UsageStatus | null }>>
   info: UseBoundStore<StoreApi<{ info: HostInfo | null }>>
   diagnostics: UseBoundStore<StoreApi<DiagnosticsStore>>
+  themes: UseBoundStore<StoreApi<HostThemesState>>
+  themesLoading: { active: boolean }
   adminListeners: Set<(event: HostAdminEvent) => void>
 }
 
@@ -281,6 +294,127 @@ export function subscribeHostInfo(
 /** The scope of another host this computer connects to, made the first time it is asked for. */
 export function hostScope(hostId: string): HostScope {
   return ensureScope(hostId).scope
+}
+
+/** The scope for `hostId`, or `LOCAL_SCOPE` for this computer (`null`). */
+export function scopeOfHost(hostId: string | null): HostScope {
+  return hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+}
+
+const EMPTY_THEMES: readonly InstalledTheme[] = []
+
+/** Reads cached installed themes for `hostId` without triggering remote loads during render. */
+export function getInstalledThemesForHost(hostId: string | null): readonly InstalledTheme[] {
+  if (hostId === null) return useThemesStore.getState().state.installed
+  return scopes.get(hostId)?.themes.getState().installed ?? EMPTY_THEMES
+}
+
+/** Subscribes to changes in installed themes on `hostId`. */
+export function subscribeHostThemes(hostId: string | null, listener: () => void): () => void {
+  if (hostId === null) {
+    return useThemesStore.subscribe((next, prev) => {
+      if (
+        next.state.installed !== prev.state.installed ||
+        next.state.chosen !== prev.state.chosen
+      ) {
+        listener()
+      }
+    })
+  }
+  const other = ensureScope(hostId)
+  return other.themes.subscribe(() => listener())
+}
+
+/** Loads a host's installed themes list once (deduplicating concurrent reads). */
+export async function loadHostThemes(hostId: string | null, force = false): Promise<void> {
+  if (hostId === null) {
+    try {
+      receiveThemes(await window.kettu.themes.get())
+    } catch {
+      // Local themes are already bootstrapped at startup.
+    }
+    return
+  }
+  const other = ensureScope(hostId)
+  if (other.themesLoading.active) return
+  if (!force && other.themes.getState().loaded) return
+  other.themesLoading.active = true
+  try {
+    const res = await adminCall(hostId)('themes.get')
+    other.themes.setState({ installed: res.installed, loaded: true })
+  } catch {
+    // Older hosts or transient disconnects leave cached themes intact.
+  } finally {
+    other.themesLoading.active = false
+  }
+}
+
+/** Installs or updates a Marketplace theme listing on `hostId` (local or paired remote host). */
+export async function installMarketplaceThemeOnHost(
+  hostId: string | null,
+  listingId: string,
+  options?: { update?: boolean; use?: boolean },
+): Promise<ThemeMarketplaceInstallResult> {
+  if (hostId === null) {
+    const result = await window.kettu.themes.installMarketplace(listingId, options)
+    if (result.status === 'installed') {
+      receiveThemes(await window.kettu.themes.get())
+    }
+    return result
+  }
+  const other = ensureScope(hostId)
+  const answer = await adminCall(hostId)('themes.installMarketplace', {
+    listingId,
+    ...(options?.update !== undefined ? { update: options.update } : {}),
+    ...(options?.use !== undefined ? { use: options.use } : {}),
+  })
+  if (answer.status === 'installed') {
+    try {
+      const res = await adminCall(hostId)('themes.get')
+      other.themes.setState({ installed: res.installed, loaded: true })
+    } catch {
+      // themes.changed event also keeps the remote themes list fresh.
+    }
+  }
+  return answer
+}
+
+/** Replaces a conflicting theme installation token on `hostId`. */
+export async function replaceThemeOnHost(
+  hostId: string | null,
+  token: string,
+): Promise<ThemeInstallResult> {
+  if (hostId === null) {
+    const result = await window.kettu.themes.replace(token)
+    if (result.status === 'installed') {
+      receiveThemes(await window.kettu.themes.get())
+    }
+    return result
+  }
+  const other = ensureScope(hostId)
+  const answer = await adminCall(hostId)('themes.replace', { token })
+  if (answer.status === 'installed') {
+    try {
+      const res = await adminCall(hostId)('themes.get')
+      other.themes.setState({ installed: res.installed, loaded: true })
+    } catch {
+      // themes.changed event also keeps the remote themes list fresh.
+    }
+  }
+  return answer
+}
+
+/** Removes an installed theme by id from `hostId`. */
+export async function removeThemeOnHost(hostId: string | null, id: string): Promise<void> {
+  if (hostId === null) {
+    await window.kettu.themes.remove(id)
+    receiveThemes(await window.kettu.themes.get())
+    return
+  }
+  const other = ensureScope(hostId)
+  await adminCall(hostId)('themes.remove', { id })
+  const res = await adminCall(hostId)('themes.get')
+  other.themes.setState({ installed: res.installed, loaded: true })
 }
 
 /**
@@ -419,6 +553,8 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
     other.scope.sharing.useSharingStore.setState({ status: event.status })
   } else if (event.type === 'diagnostics.changed') {
     other.diagnostics.setState({ status: event.status })
+  } else if (event.type === 'themes.changed') {
+    other.themes.setState({ installed: event.themes.installed, loaded: true })
   } else if (event.type === 'sshVault.changed') {
     receiveSshVault(other.scope.hostId, event.snapshot)
   }
@@ -542,6 +678,8 @@ function createScope(hostId: string): OtherScope {
   const usage = create<{ status: UsageStatus | null }>()(() => ({ status: null }))
   const info = create<{ info: HostInfo | null }>()(() => ({ info: null }))
   const diagnostics = create<DiagnosticsStore>()(() => ({ status: null }))
+  const themes = create<HostThemesState>()(() => ({ installed: [], loaded: false }))
+  const themesLoading = { active: false }
   const adminListeners = new Set<(event: HostAdminEvent) => void>()
   const listen = <T extends HostAdminEvent['type']>(
     type: T,
@@ -863,7 +1001,18 @@ function createScope(hostId: string): OtherScope {
     ),
     useMcpStore: createMcpStore(request),
   }
-  return { scope, part, remote, remoteSync, usage, info, diagnostics, adminListeners }
+  return {
+    scope,
+    part,
+    remote,
+    remoteSync,
+    usage,
+    info,
+    diagnostics,
+    themes,
+    themesLoading,
+    adminListeners,
+  }
 }
 
 /** Which host Settings' host sections show; null for this computer. */

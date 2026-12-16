@@ -13,6 +13,7 @@ import {
 import type { ArtifactOpenResult } from '@shared/ipc'
 import { portErrorCode } from '@shared/port-rpc'
 import type { HostLink } from '@shared/remote/link'
+import { waitForFrameRuntimeWrites } from './runtime-relay'
 
 const FRAME_PATH = '/frame/'
 
@@ -32,9 +33,14 @@ export async function openFrame(link: HostLink, id: string): Promise<ArtifactOpe
 }
 
 /** `artifact:close`: the host stops serving the frame at `url`. */
-export async function closeFrame(link: HostLink, url: string): Promise<void> {
+export async function closeFrame(
+  link: HostLink,
+  url: string,
+  origin: string = location.origin,
+): Promise<void> {
   const parsed = URL.parse(url)
-  if (!parsed || parsed.origin !== location.origin) return
+  if (!parsed || parsed.origin !== origin) return
+  await waitForFrameRuntimeWrites(url)
   await link.request('artifacts.closeFrame', { path: parsed.pathname })
 }
 

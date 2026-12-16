@@ -1,6 +1,6 @@
 // Marketplace theme cards: drawn from MarketThemeSummary without downloading the package.
 
-import type { KeyboardEvent } from 'react'
+import { useState, type KeyboardEvent } from 'react'
 import { Alert02Icon, CheckmarkBadge01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
@@ -10,10 +10,13 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
+import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { useInstallsLabel } from './hooks'
 import { itemKey } from './model'
+import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostThemeStatus } from './multi-host'
+import { MultiHostInstallAction } from './multi-host-ui'
 import { themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
 
 const CARD_PARTS_SHOWN = 4
@@ -95,9 +98,28 @@ export function ThemeDiscoverCard({
       : null
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
 
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const [batchBusy, setBatchBusy] = useState(false)
   const action = useMarketplaceThemeAction(item.id, name)
+  const multi = useMultiHostThemeStatus(item.id, isMultiHost)
   const summary = item.theme
   const installed = action.installed
+
+  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
+    if (batchBusy) return
+    setBatchBusy(true)
+    void runBatchHostInstall(name, targetHosts, hostIds, async (targetScope) => {
+      const res = await installMarketplaceThemeOnHost(targetScope.hostId, item.id, {
+        use: targetScope.hostId === null,
+      })
+      if (res.status === 'installed') {
+        void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+        return true
+      }
+      return false
+    }).finally(() => setBatchBusy(false))
+  }
 
   const lightPreview =
     summary?.preview.light ??
@@ -199,7 +221,19 @@ export function ThemeDiscoverCard({
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
-            {action.inUse ? (
+            {isMultiHost ? (
+              <MultiHostInstallAction
+                itemName={name}
+                hosts={targetHosts}
+                summary={multi.summary}
+                busy={batchBusy || action.busy !== null}
+                allowInstallAllOnline={!action.cloudOff}
+                onInstallHost={(targetHostId) =>
+                  void action.installOnHost(targetHostId, { use: targetHostId === null })
+                }
+                onInstallAllOnline={handleMultiInstallAll}
+              />
+            ) : action.inUse ? (
               <span className="mx-done">
                 <Icon icon={Tick02Icon} size={14} />
                 {t('themes.inUse')}
@@ -215,15 +249,22 @@ export function ThemeDiscoverCard({
                 {t('themes.update')}
               </Button>
             ) : action.installed ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={action.busy === 'use'}
-                aria-label={t('row.action', { action: t('themes.use'), name })}
-                onClick={() => void action.useTheme()}
-              >
-                {t('themes.use')}
-              </Button>
+              scope.hostId === null ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={action.busy === 'use'}
+                  aria-label={t('row.action', { action: t('themes.use'), name })}
+                  onClick={() => void action.useTheme()}
+                >
+                  {t('themes.use')}
+                </Button>
+              ) : (
+                <span className="mx-done">
+                  <Icon icon={Tick02Icon} size={14} />
+                  {t('listing.installed')}
+                </span>
+              )
             ) : (
               <Button
                 size="sm"
@@ -231,7 +272,7 @@ export function ThemeDiscoverCard({
                 disabled={action.cloudOff}
                 loading={action.busy === 'install'}
                 aria-label={t('row.action', { action: t('row.install'), name })}
-                onClick={() => void action.install({ use: true })}
+                onClick={() => void action.install({ use: scope.hostId === null })}
               >
                 {t('row.install')}
               </Button>

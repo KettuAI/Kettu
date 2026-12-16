@@ -31,10 +31,10 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
-import { CONFIRM, ControlError, SetButton } from '../controls'
+import { CONFIRM, ControlError, IconAction, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PlaceAction } from '../places'
-import { Notice, PendingCard } from '../rows'
+import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
 import { RoleEditorPage } from './role-editor'
 import {
   ROLE_EDITOR_ITEM_NEW,
@@ -59,15 +59,11 @@ function renderRoleMetaPills(
   const configParts = [agentLabel || agent, model, effort].filter(Boolean)
   return (
     <div className="kro-row__meta">
-      <span className={configParts.length > 0 ? 'kro-pill' : 'kro-pill kro-pill--muted'}>
-        {configParts.length > 0 ? configParts.join(' · ') : labels.followCurrent}
-      </span>
+      <Pill>{configParts.length > 0 ? configParts.join(' · ') : labels.followCurrent}</Pill>
       {role.needs.skills.length > 0 && (
-        <span className="kro-pill">{labels.needsSkills(role.needs.skills.join(', '))}</span>
+        <Pill>{labels.needsSkills(role.needs.skills.join(', '))}</Pill>
       )}
-      {role.needs.mcp.length > 0 && (
-        <span className="kro-pill">{labels.needsMcp(role.needs.mcp.join(', '))}</span>
-      )}
+      {role.needs.mcp.length > 0 && <Pill>{labels.needsMcp(role.needs.mcp.join(', '))}</Pill>}
     </div>
   )
 }
@@ -246,31 +242,30 @@ export function useRolesSection(): SectionDef {
   const pluginRoles = roles.filter((r) => r.origin.kind === 'plugin')
 
   const hero = (
-    <header className="kro-head">
-      <div className="kro-head__row">
-        <h1 className="ui-as-page-title">{t('sections.roles')}</h1>
-        <span className="kro-head__end">
-          {!isWeb && hostId === null && rolesDir && (
-            <SetButton
-              variant="secondary"
-              icon={<Icon icon={Folder01Icon} size={14} />}
-              onClick={() => void scope.api.showItem(rolesDir)}
-            >
-              {t('roles.actions.openFolder')}
-            </SetButton>
-          )}
+    <div className="kro-head">
+      <PageHeader id="settings-roles" title={t('sections.roles')}>
+        {t('pages.roles', onHost)}
+      </PageHeader>
+      <div className="kro-head__actions">
+        {!isWeb && hostId === null && rolesDir && (
           <SetButton
-            variant="primary"
-            disabled={loading || unavailable}
-            icon={<Icon icon={Add01Icon} size={14} />}
-            onClick={() => openSettingsItem('roles', ROLE_EDITOR_ITEM_NEW)}
+            variant="secondary"
+            icon={<Icon icon={Folder01Icon} size={14} />}
+            onClick={() => void scope.api.showItem(rolesDir)}
           >
-            {t('roles.actions.new')}
+            {t('roles.actions.openFolder')}
           </SetButton>
-        </span>
+        )}
+        <SetButton
+          variant="primary"
+          disabled={loading || unavailable}
+          icon={<Icon icon={Add01Icon} size={14} />}
+          onClick={() => openSettingsItem('roles', ROLE_EDITOR_ITEM_NEW)}
+        >
+          {t('roles.actions.new')}
+        </SetButton>
       </div>
-      <p className="kro-head__sub">{t('pages.roles', onHost)}</p>
-    </header>
+    </div>
   )
 
   const base: Pick<SectionDef, 'id' | 'title' | 'description' | 'icon' | 'hero' | 'itemPage'> = {
@@ -365,57 +360,58 @@ export function useRolesSection(): SectionDef {
       render: () =>
         userRoles.length === 0 ? (
           <div className="kro-empty">
-            <p className="kro-empty__text">{t('roles.custom.empty')}</p>
+            <EmptyRow title={t('roles.custom.empty')} />
             <div className="kro-empty__templates">
               <span className="kro-empty__tpl-label">{t('roles.custom.templates')}</span>
               {ROLE_STARTER_TEMPLATES.map((tpl) => (
-                <button
+                <SetButton
                   key={tpl.key}
-                  type="button"
-                  className="kro-tpl-btn"
+                  variant="secondary"
+                  size="md"
+                  icon={<Icon icon={Add01Icon} size={14} />}
                   onClick={() => openSettingsItem('roles', roleTemplateItem(tpl.key))}
                 >
-                  <Icon icon={Add01Icon} size={12} />
-                  <span>{t(tpl.titleKey)}</span>
-                </button>
+                  {t(tpl.titleKey)}
+                </SetButton>
               ))}
             </div>
           </div>
         ) : (
           <div className="kro-list">
             {userRoles.map((role) => (
-              <div key={role.ref} className="kro-row" data-item-row={roleEditItem(role.slug)}>
-                <div className="kro-row__main">
-                  <span className="kro-row__icon" aria-hidden="true">
-                    <Icon icon={UserStar01Icon} size={16} />
-                  </span>
-                  <div className="kro-row__body">
-                    <div className="kro-row__title-line">
-                      <span className="kro-row__title">{role.title}</span>
-                      <code className="kro-row__slug">{role.slug}</code>
-                    </div>
-                    {role.description && <p className="kro-row__desc">{role.description}</p>}
-                    {renderRoleMetaPills(role, hostId, metaLabels)}
-                  </div>
-                </div>
-                <div className="kro-row__actions">
+              <div key={role.ref} className="k-row" data-item-row={roleEditItem(role.slug)}>
+                <RowLine
+                  text={
+                    <Thing
+                      mark={<Icon icon={UserStar01Icon} size={16} />}
+                      name={
+                        <>
+                          <span className="k-name">{role.title}</span>
+                          <code className="k-code">{role.slug}</code>
+                        </>
+                      }
+                    >
+                      {role.description && <ItemLine wrap>{role.description}</ItemLine>}
+                      {renderRoleMetaPills(role, hostId, metaLabels)}
+                    </Thing>
+                  }
+                >
                   <SetButton
                     variant="secondary"
-                    size="sm"
-                    icon={<Icon icon={PencilEdit02Icon} size={13} />}
+                    size="md"
+                    icon={<Icon icon={PencilEdit02Icon} size={14} />}
                     onClick={() => openSettingsItem('roles', roleEditItem(role.slug))}
                   >
                     {t('roles.actions.edit')}
                   </SetButton>
                   {!isWeb && hostId === null && role.file && <PlaceAction path={role.file} icon />}
-                  <SetButton
-                    variant="ghost"
-                    size="sm"
-                    aria-label={t('roles.actions.deleteAria', { title: role.title })}
-                    icon={<Icon icon={Delete02Icon} size={14} />}
+                  <IconAction
+                    label={t('roles.actions.deleteAria', { title: role.title })}
+                    icon={Delete02Icon}
+                    danger
                     onClick={() => setDeleteTarget({ hostId, role })}
                   />
-                </div>
+                </RowLine>
               </div>
             ))}
           </div>
@@ -428,37 +424,37 @@ export function useRolesSection(): SectionDef {
       layout: 'custom',
       render: () =>
         pluginRoles.length === 0 ? (
-          <div className="kro-quiet-empty">{t('roles.plugins.empty')}</div>
+          <EmptyRow title={t('roles.plugins.empty')} />
         ) : (
           <div className="kro-list">
             {pluginRoles.map((role) => (
-              <div key={role.ref} className="kro-row" data-item-row={roleCopyItem(role.ref)}>
-                <div className="kro-row__main">
-                  <span className="kro-row__icon kro-row__icon--plugin" aria-hidden="true">
-                    <Icon icon={UserStar01Icon} size={16} />
-                  </span>
-                  <div className="kro-row__body">
-                    <div className="kro-row__title-line">
-                      <span className="kro-row__title">{role.title}</span>
-                      {role.origin.kind === 'plugin' && (
-                        <span className="kro-row__origin">{role.origin.title}</span>
-                      )}
-                      <code className="kro-row__slug">{role.ref}</code>
-                    </div>
-                    {role.description && <p className="kro-row__desc">{role.description}</p>}
-                    {renderRoleMetaPills(role, hostId, metaLabels)}
-                  </div>
-                </div>
-                <div className="kro-row__actions">
+              <div key={role.ref} className="k-row" data-item-row={roleCopyItem(role.ref)}>
+                <RowLine
+                  text={
+                    <Thing
+                      mark={<Icon icon={UserStar01Icon} size={16} />}
+                      name={
+                        <>
+                          <span className="k-name">{role.title}</span>
+                          {role.origin.kind === 'plugin' && <Pill>{role.origin.title}</Pill>}
+                          <code className="k-code">{role.ref}</code>
+                        </>
+                      }
+                    >
+                      {role.description && <ItemLine wrap>{role.description}</ItemLine>}
+                      {renderRoleMetaPills(role, hostId, metaLabels)}
+                    </Thing>
+                  }
+                >
                   <SetButton
                     variant="secondary"
-                    size="sm"
-                    icon={<Icon icon={Copy01Icon} size={13} />}
+                    size="md"
+                    icon={<Icon icon={Copy01Icon} size={14} />}
                     onClick={() => openSettingsItem('roles', roleCopyItem(role.ref))}
                   >
                     {t('roles.actions.copyAsCustom')}
                   </SetButton>
-                </div>
+                </RowLine>
               </div>
             ))}
           </div>

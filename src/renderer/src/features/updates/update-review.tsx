@@ -7,6 +7,10 @@ import { Button } from '@renderer/components/ui/button'
 import { PopoverTitle } from '@renderer/components/ui/popover'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
+import {
+  dismissBrowserExtensionUpdate,
+  openBrowserExtensionUpdateDialog,
+} from '@renderer/stores/browser-extension-updates'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
@@ -14,6 +18,7 @@ import {
   harnessRowNote,
   versionsText,
   type BatchItem,
+  type BrowserExtensionItem,
   type HarnessItem,
   type UpdateItem,
 } from './card-model'
@@ -24,7 +29,7 @@ import {
   unskipHarnessUpdate,
 } from './harness-updates'
 import { CARD_BUTTON } from './update-actions'
-import { AppAction, UpdateMark } from './update-parts'
+import { AppAction, BrowserExtensionMark, UpdateMark } from './update-parts'
 
 /**
  * Every update, one row each, each acting on its own; the batch's rows say where they are.
@@ -36,6 +41,8 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
   const app = items.find((item) => item.kind === 'app')
   const latest = app?.notice.version ?? current
   const harnesses = items.filter((item): item is HarnessItem => item.kind === 'harness')
+  const browserExtension =
+    items.find((item): item is BrowserExtensionItem => item.kind === 'browser-extension') ?? null
   const pending = harnesses.filter((item) => !item.skipped && !item.waiting && !item.queued)
   const offerOf = (agentId: AgentId) => harnesses.find((item) => item.offer.agentId === agentId)
   const inBatch = (agentId: AgentId) => batch.some((item) => item.agentId === agentId)
@@ -98,18 +105,23 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
           .map((item) => (
             <HarnessRow key={item.offer.agentId} item={item} />
           ))}
+        {browserExtension && <BrowserExtensionRow item={browserExtension} />}
       </ul>
-      {harnesses.length + batch.length > 0 && (
+      {(harnesses.length + batch.length > 0 || browserExtension) && (
         <div className="flex items-center gap-2 bg-subtle px-3 py-2.25 shadow-[inset_0_var(--hairline)_0_var(--border-subtle)]">
-          <span className="flex-1 text-caption text-tertiary">{t('review.note')}</span>
-          <Button
-            size="xs"
-            disabled={pending.length === 0}
-            onClick={() => void requestHarnessUpdates(pending.map((item) => item.offer.agentId))}
-            className={CARD_BUTTON}
-          >
-            {t('review.updateAll')}
-          </Button>
+          <span className="flex-1 text-caption text-tertiary">
+            {browserExtension ? t('browserExtension.reviewFooterNote') : t('review.note')}
+          </span>
+          {harnesses.length + batch.length > 0 && (
+            <Button
+              size="xs"
+              disabled={pending.length === 0}
+              onClick={() => void requestHarnessUpdates(pending.map((item) => item.offer.agentId))}
+              className={CARD_BUTTON}
+            >
+              {t('review.updateAll')}
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -118,6 +130,7 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
 
 function Row({
   agentId,
+  mark,
   name,
   versions,
   note,
@@ -125,7 +138,8 @@ function Row({
   action,
   faded,
 }: {
-  agentId: AgentId | null
+  agentId?: AgentId | null
+  mark?: ReactNode
   name: string
   versions: string
   note: string
@@ -136,7 +150,7 @@ function Row({
   return (
     <li className="group/row flex items-center gap-2.5 px-3 py-2.25 not-last:shadow-[inset_0_calc(var(--hairline)*-1)_0_var(--border-subtle)]">
       <span className={cn('flex shrink-0', faded && 'opacity-45 grayscale')}>
-        <UpdateMark agentId={agentId} size={20} />
+        {mark ?? <UpdateMark agentId={agentId ?? null} size={20} />}
       </span>
       <div className="min-w-0 flex-1">
         <div
@@ -289,6 +303,57 @@ function HarnessRow({ item }: { item: HarnessItem }) {
       name={offer.name}
       versions={versionsText(offer)}
       note={harnessRowNote(item)}
+      action={action}
+      faded={item.skipped}
+    />
+  )
+}
+
+function BrowserExtensionRow({ item }: { item: BrowserExtensionItem }) {
+  const { t } = useTranslation(['updates', 'sidebar'])
+  const { offer } = item
+  const browsers = offer.browsers.join(t('sidebar:footer.listSeparator'))
+  const note = item.skipped
+    ? t('updates:review.skipped')
+    : t('updates:browserExtension.reviewNote', { browsers })
+  const action = item.skipped ? (
+    <Button
+      size="xs"
+      variant="ghost"
+      onClick={() => void dismissBrowserExtensionUpdate(null)}
+      className={CARD_BUTTON}
+    >
+      {t('updates:review.undo')}
+    </Button>
+  ) : (
+    <>
+      <Button
+        size="xs"
+        variant="ghost"
+        onClick={() => void dismissBrowserExtensionUpdate(offer.version)}
+        className={cn(
+          CARD_BUTTON,
+          'opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 no-hover:opacity-100',
+        )}
+      >
+        {t('updates:review.skip')}
+      </Button>
+      <Button
+        size="xs"
+        variant="secondary"
+        onClick={() => openBrowserExtensionUpdateDialog(offer.primaryTarget)}
+        className={CARD_BUTTON}
+      >
+        {t('updates:app.update')}
+      </Button>
+    </>
+  )
+  return (
+    <Row
+      mark={<BrowserExtensionMark size={20} />}
+      name={t('updates:browserExtension.name')}
+      versions={offer.versionsText}
+      note={note}
       action={action}
       faded={item.skipped}
     />

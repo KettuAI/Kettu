@@ -303,7 +303,7 @@ function BotsSectionHeader({
               />
             }
           >
-            <Glyph icon={UnfoldMoreIcon} size={13.5} />
+            <Glyph icon={UnfoldMoreIcon} size={14} />
           </DropdownMenuTrigger>
           {sizeMounted && <DropdownMenuContent align="start">{sizeMenuItems}</DropdownMenuContent>}
         </DropdownMenu>
@@ -877,7 +877,7 @@ function BotRowSub({
   if (away && homeName) {
     return (
       <span className="kettu-bot-row__sub" data-unread={unread ? '' : undefined}>
-        <span className="kettu-bot-row__tag" data-tone="attention">
+        <span className="kettu-bot-row__tag" data-tone="warning">
           {t('sidebar.line.offline', { host: homeName })}
         </span>
       </span>

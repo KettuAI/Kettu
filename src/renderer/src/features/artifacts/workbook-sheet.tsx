@@ -26,12 +26,21 @@ import {
   BOOK_TRACKED,
   type BookBox,
   type BookFormat,
+  type BookKept,
   type BookReport,
+  type BookSaveState,
   type BookState,
   type BookTrack,
 } from '@shared/artifact-runtime/workbook-sheet'
 import { cellName, parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-sheet'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
+import {
+  dropPendingSheet,
+  dropUnsaved,
+  keepPendingSheet,
+  keepUnsaved,
+  useArtifactUnsavedStore,
+} from '@renderer/stores/artifact-unsaved'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
@@ -162,7 +171,15 @@ export function WorkbookSheet({
   const [save, setSave] = useState<Save | null>(null)
   const [select, setSelect] = useState<BookState['select']>(null)
   const [hover, setHover] = useState<Hover | null>(null)
+  const pendingKeptRef = useRef<BookKept | null>(null)
+  const saveStateRef = useRef<BookSaveState | null>(null)
   useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
+  // A change edited in an earlier frame that failed or was flushed on unmount, to verify or restore.
+  const kept = useArtifactUnsavedStore((s) => {
+    const failed = s.byId[id]?.sheet
+    if (failed?.kind === 'sheet') return failed.kept
+    return s.pendingSheets[id] ?? null
+  })
   const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
   const selectedRange = layout?.selection?.range ?? null
   const sheetName = sheets[sheet] ?? null
@@ -266,9 +283,24 @@ export function WorkbookSheet({
       marks,
       select,
       before: marking ? walk.from : null,
+      kept,
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-book', channel: link.channel, state })
-  }, [link, sheet, latest, mode, version, track, marks, select, marking, walk?.from])
+  }, [link, sheet, latest, mode, version, track, marks, select, marking, walk?.from, kept])
+
+  // Keep any in-progress edit diff as an unmount/reload safety net in case the iframe's flush
+  // cannot complete before teardown (for example large workbooks or offline failures).
+  useEffect(() => {
+    pendingKeptRef.current = null
+    saveStateRef.current = null
+    return () => {
+      const pending = pendingKeptRef.current
+      const currentState = saveStateRef.current
+      if (pending && (currentState === 'editing' || currentState === 'saving')) {
+        keepPendingSheet(id, { ...pending, autoSave: true })
+      }
+    }
+  }, [id, reloads])
 
   const onReport = useRef<(report: BookReport) => void>(() => {})
   useEffect(() => {
@@ -296,6 +328,22 @@ export function WorkbookSheet({
         }
         case 'save':
           setSave(report)
+          saveStateRef.current = report.state
+          if (report.state === 'saved' || report.kept === null) {
+            pendingKeptRef.current = null
+            dropUnsaved(id, 'sheet')
+          } else if (
+            report.state === 'failed' ||
+            report.state === 'conflict' ||
+            report.state === 'refused'
+          ) {
+            const unsaved = report.kept ?? pendingKeptRef.current
+            pendingKeptRef.current = unsaved
+            dropPendingSheet(id)
+            if (unsaved) keepUnsaved(id, { kind: 'sheet', kept: { ...unsaved, autoSave: false } })
+          } else if (report.kept) {
+            pendingKeptRef.current = report.kept
+          }
           return
         case 'hover':
           setHover(report.cell === null ? null : report)

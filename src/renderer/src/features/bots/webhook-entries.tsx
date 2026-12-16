@@ -5,7 +5,7 @@
 import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   Add01Icon,
-  ArrowRight01Icon,
+  ArrowLeft01Icon,
   Copy01Icon,
   InformationCircleIcon,
   RefreshIcon,
@@ -43,15 +43,23 @@ import {
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import {
+  CONFIRM,
+  ControlError,
   DangerButton,
   Pill,
   SetButton,
+  SetInput,
   SettingSelect,
   SettingSwitch,
 } from '@renderer/features/settings/controls'
-import { EmptyRow, RowGroup } from '@renderer/features/settings/rows'
 import {
-  DIALOG_FIELD,
+  EmptyRow,
+  ItemLine,
+  ItemPageHeader,
+  ItemRow,
+  RowGroup,
+} from '@renderer/features/settings/rows'
+import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
   SettingsDialogContent,
@@ -71,7 +79,7 @@ import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { closeBotManage, openSession } from '@renderer/stores/view'
-import { Crumb, Fact, PlainRow, Section } from './channel-entries'
+import { Fact, PlainRow, Section } from './channel-entries'
 import { grantedProjects, projectKey } from './channel-view'
 
 const LEVELS = ['read', 'write', 'commands', 'full'] as const
@@ -178,42 +186,37 @@ export function WebhookRows({
         </PlainRow>
       )}
       {hooks.map((hook) => (
-        <PlainRow
-          key={hook.id}
-          lead={<Icon icon={WebhookIcon} size={16} />}
-          name={hook.name}
-          line={
-            off
-              ? t('collab.privateEntry')
-              : [
-                  t('manage.webhookWhen', { instruction: hook.instruction }),
-                  ...(hook.callbackUrl ? [t('manage.webhookCalledBack')] : []),
-                ].join(' · ')
-          }
-          dim={off}
-        >
-          <span className="kbm-pair">
-            {off ? <Fact>{t('collab.entryOff')}</Fact> : <HookState hook={hook} />}
-            <button
-              type="button"
-              className="kbc-chev"
-              aria-label={t('manage.webhookOpen', { name: hook.name })}
-              onClick={() => onOpen(hook.id)}
-            >
-              <Icon icon={ArrowRight01Icon} size={14} />
-            </button>
-          </span>
-        </PlainRow>
+        <div key={hook.id} className="k-row">
+          <ItemRow
+            item={`hook:${hook.id}`}
+            label={t('manage.webhookOpen', { name: hook.name })}
+            tile={<Icon icon={WebhookIcon} size={16} />}
+            name={hook.name}
+            right={off ? <Fact>{t('collab.entryOff')}</Fact> : <HookState hook={hook} />}
+            onOpen={() => onOpen(hook.id)}
+          >
+            <ItemLine>
+              {off
+                ? t('collab.privateEntry')
+                : [
+                    t('manage.webhookWhen', { instruction: hook.instruction }),
+                    ...(hook.callbackUrl ? [t('manage.webhookCalledBack')] : []),
+                  ].join(' · ')}
+            </ItemLine>
+          </ItemRow>
+        </div>
       ))}
       {bot.webhookBaseUrl ? (
         <div className="k-row kbg-add">
           <button type="button" className="kbg-add__row" onClick={onNew}>
             <Icon icon={Add01Icon} size={15} />
-            {t('manage.webhookAdd')}
+            <span>{t('manage.webhookAdd')}</span>
+            {bot.webhookSource === 'own-relay' && (
+              <Pill tone="primary" className="ml-auto">
+                {t('manage.webhookSelfHostedRelay')}
+              </Pill>
+            )}
           </button>
-          {bot.webhookSource === 'own-relay' ? (
-            <Pill tone="primary">{t('manage.webhookSelfHostedRelay')}</Pill>
-          ) : null}
         </div>
       ) : bot.webhookUnavailable === 'own_relay_upgrade_required' ? (
         <div className="k-row">
@@ -267,10 +270,12 @@ function blurOnEnter(event: ReactKeyboardEvent<HTMLInputElement>) {
 function ProjectSelect({
   bot,
   value,
+  fullWidth,
   onChange,
 }: {
   bot: BotView
   value: BotChannelProject | null
+  fullWidth?: boolean
   onChange: (project: BotChannelProject | null) => void
 }) {
   const { t } = useTranslation('bots')
@@ -279,7 +284,8 @@ function ProjectSelect({
     <SettingSelect
       label={t('manage.webhookProject')}
       value={value ? projectKey(value) : ''}
-      className="kbm-select"
+      fullWidth={fullWidth}
+      className={fullWidth ? undefined : 'kbm-select'}
       options={[
         { value: '', label: t('manage.webhookProjectNone', { name: bot.name }) },
         ...projects.map((project) => ({ value: projectKey(project), label: project.name })),
@@ -289,13 +295,22 @@ function ProjectSelect({
   )
 }
 
-function LevelSelect({ value, onChange }: { value: Level; onChange: (level: Level) => void }) {
+function LevelSelect({
+  value,
+  fullWidth,
+  onChange,
+}: {
+  value: Level
+  fullWidth?: boolean
+  onChange: (level: Level) => void
+}) {
   const { t } = useTranslation('bots')
   return (
     <SettingSelect
       label={t('manage.webhookLevel')}
       value={value}
-      className="kbm-select"
+      fullWidth={fullWidth}
+      className={fullWidth ? undefined : 'kbm-select'}
       options={LEVELS.map((level) => ({ value: level, label: t(`manage.channelMax.${level}`) }))}
       onChange={onChange}
     />
@@ -304,9 +319,11 @@ function LevelSelect({ value, onChange }: { value: Level; onChange: (level: Leve
 
 function AuthModeSelect({
   value,
+  fullWidth,
   onChange,
 }: {
   value: BotWebhookAuthMode
+  fullWidth?: boolean
   onChange: (mode: BotWebhookAuthMode) => void
 }) {
   const { t } = useTranslation('bots')
@@ -314,7 +331,8 @@ function AuthModeSelect({
     <SettingSelect
       label={t('manage.webhookAuthMode')}
       value={value}
-      className="kbm-select"
+      fullWidth={fullWidth}
+      className={fullWidth ? undefined : 'kbm-select'}
       options={BOT_WEBHOOK_AUTH_MODES.map((mode) => ({
         value: mode,
         label: t(`manage.webhookAuthModes.${mode}`),
@@ -357,7 +375,10 @@ export function WebhookPage({
   if (!hook) {
     return (
       <>
-        <Crumb label={entries} onBack={onBack} />
+        <button type="button" onClick={onBack} className="k-back">
+          <Icon icon={ArrowLeft01Icon} size={14} />
+          {entries}
+        </button>
         <RowGroup>
           <div className="k-row">
             <EmptyRow title={t('manage.webhookGone')} />
@@ -423,12 +444,12 @@ export function WebhookPage({
 
   return (
     <>
-      <Crumb label={entries} here={hook.name} onBack={onBack} />
-      <div className="kbc-hero">
-        <span className="kbc-hero__icon" aria-hidden>
-          <Icon icon={WebhookIcon} size={20} />
-        </span>
-        <div className="kbc-hero__main">
+      <ItemPageHeader
+        back={entries}
+        onBack={onBack}
+        item={`hook:${hook.id}`}
+        icon={<Icon icon={WebhookIcon} size={24} />}
+        title={
           <input
             className="kbh-name"
             value={name}
@@ -440,24 +461,23 @@ export function WebhookPage({
             onBlur={saveName}
             onKeyDown={blurOnEnter}
           />
-          <div className="kbc-hero__line">
-            <HookState hook={hook} />
-            <span aria-hidden>·</span>
-            <span>
-              {deliveries[0]
-                ? t('manage.webhookLastCall', { when: callTime(deliveries[0].at) })
-                : t('manage.webhookNoCalls')}
-            </span>
-          </div>
-        </div>
-        <div className="kbc-hero__end">
+        }
+        actions={
           <SettingSwitch
             label={t('manage.webhookEnabled', { name: hook.name })}
             checked={hook.enabled}
             onChange={(enabled) => void save({ enabled })}
           />
-        </div>
-      </div>
+        }
+      >
+        <HookState hook={hook} />
+        <span aria-hidden>·</span>
+        <span>
+          {deliveries[0]
+            ? t('manage.webhookLastCall', { when: callTime(deliveries[0].at) })
+            : t('manage.webhookNoCalls')}
+        </span>
+      </ItemPageHeader>
 
       <div className="k-groups">
         <Section label={t('manage.webhookAddressTitle')}>
@@ -496,9 +516,9 @@ export function WebhookPage({
               </PlainRow>
             ) : (
               <div className="k-row">
-                <div className="ui-sg-row kettu-sd">
-                  <input
-                    className={`${DIALOG_MONO_FIELD} kbh-callback`}
+                <div className="ui-sg-row">
+                  <SetInput
+                    className="kbh-callback k-mono"
                     value={authHeader}
                     maxLength={BOT_WEBHOOK_AUTH_HEADER_CHARS}
                     placeholder={t('manage.webhookAuthHeaderPlaceholder')}
@@ -618,9 +638,9 @@ export function WebhookPage({
             </PlainRow>
           ) : (
             <div className="k-row">
-              <div className="ui-sg-row kettu-sd">
-                <input
-                  className={`${DIALOG_MONO_FIELD} kbh-callback`}
+              <div className="ui-sg-row">
+                <SetInput
+                  className="kbh-callback k-mono"
                   value={callback}
                   type="url"
                   maxLength={BOT_WEBHOOK_URL_CHARS}
@@ -680,7 +700,7 @@ export function WebhookPage({
       </div>
 
       <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t(confirm === 'remove' ? 'manage.webhookRemoveTitle' : 'manage.webhookRotateTitle', {
@@ -736,33 +756,44 @@ function DeliveryRow({ delivery, when }: { delivery: BotWebhookDelivery; when: s
   if (delivery.callback === 'sent') what += ` · ${t('manage.webhookCallbackSent')}`
   if (delivery.callback === 'failed') what += ` · ${t('manage.webhookCallbackFailed')}`
   const sessionId = request?.sessionId ?? null
-  return (
-    <PlainRow
-      lead={
-        <span
-          className="kbh-code"
-          data-tone={code >= 500 || code === 401 ? 'bad' : code >= 400 ? 'warn' : undefined}
-        >
-          {code}
-        </span>
-      }
-      name={what}
-      line={when}
+  const badge = (
+    <span
+      className="kbh-code"
+      data-tone={code >= 500 || code === 401 ? 'bad' : code >= 400 ? 'warn' : undefined}
     >
-      {request && sessionId && (
-        <button
-          type="button"
-          className="kbc-chev"
-          aria-label={t('manage.webhookOpenSession')}
-          onClick={() => {
+      {code}
+    </span>
+  )
+  if (request && sessionId) {
+    return (
+      <div className="k-row kbh-delivery">
+        <ItemRow
+          item={`delivery:${delivery.id}`}
+          label={t('manage.webhookOpenSession')}
+          tile={badge}
+          name={what}
+          onOpen={() => {
             closeBotManage()
             openSession(sessionId, onHost(request.targetHostId, request.projectPath))
           }}
         >
-          <Icon icon={ArrowRight01Icon} size={14} />
-        </button>
-      )}
-    </PlainRow>
+          <ItemLine>{when}</ItemLine>
+        </ItemRow>
+      </div>
+    )
+  }
+  return (
+    <div className="k-row kbh-delivery">
+      <div className="ui-sg-row kbg-row">
+        <span className="kbg-row__lead" aria-hidden>
+          {badge}
+        </span>
+        <span className="ui-sg-label">
+          <b>{what}</b>
+          <small>{when}</small>
+        </span>
+      </div>
+    </div>
   )
 }
 
@@ -898,99 +929,94 @@ export function NewWebhookPage({
 
   return (
     <>
-      <Crumb label={t('manage.pages.entries')} here={t('manage.webhookNew')} onBack={onBack} />
+      <ItemPageHeader
+        back={t('manage.pages.entries')}
+        onBack={onBack}
+        item="hook:new"
+        icon={<Icon icon={WebhookIcon} size={24} />}
+        title={t('manage.webhookNew')}
+        subtitle={t('manage.webhookFormSub', { name: bot.name })}
+      />
       <div className="k-groups">
-        <Section
-          label={t('manage.webhookNew')}
-          description={t('manage.webhookFormSub', { name: bot.name })}
-        >
-          <div className="k-row">
-            <div className="kettu-sd kbh-form">
-              <SettingsField label={t('manage.webhookName')} htmlFor={ids.name}>
-                <input
-                  id={ids.name}
-                  className={DIALOG_FIELD}
-                  value={name}
-                  maxLength={BOT_WEBHOOK_NAME_CHARS}
-                  placeholder={t('manage.webhookNamePlaceholder')}
-                  autoFocus
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </SettingsField>
-              <SettingsField
-                label={t('manage.webhookInstruction')}
-                htmlFor={ids.instruction}
-                hint={t('manage.webhookInstructionHint')}
-              >
-                <textarea
-                  id={ids.instruction}
-                  className={`${DIALOG_FIELD} kbm-hook-instruction`}
-                  value={instruction}
-                  maxLength={BOT_WEBHOOK_INSTRUCTION_CHARS}
-                  placeholder={t('manage.webhookInstructionPlaceholder')}
-                  onChange={(e) => setInstruction(e.target.value)}
-                />
-              </SettingsField>
-              <SettingsField
-                label={t('manage.webhookProjectOptional')}
-                hint={t('manage.webhookProjectNewHint', { name: bot.name })}
-              >
-                <span className="kbh-form__control">
-                  <ProjectSelect bot={bot} value={project} onChange={setProject} />
-                </span>
-              </SettingsField>
-              <SettingsField label={t('manage.webhookLevel')} hint={t('manage.webhookLevelHint')}>
-                <span className="kbh-form__control">
-                  <LevelSelect value={level} onChange={setLevel} />
-                </span>
-              </SettingsField>
-              <SettingsField
-                label={t('manage.webhookAuthMode')}
-                hint={t(`manage.webhookAuthModeDesc.${authMode}`)}
-              >
-                <span className="kbh-form__control">
-                  <AuthModeSelect value={authMode} onChange={setAuthMode} />
-                </span>
-              </SettingsField>
-              {authMode === 'token' && (
-                <SettingsField
-                  label={t('manage.webhookAuthHeaderOptional')}
-                  htmlFor={ids.authHeader}
-                  hint={t('manage.webhookAuthHeaderHint')}
-                >
-                  <input
-                    id={ids.authHeader}
-                    className={DIALOG_MONO_FIELD}
-                    value={authHeader}
-                    maxLength={BOT_WEBHOOK_AUTH_HEADER_CHARS}
-                    placeholder={t('manage.webhookAuthHeaderPlaceholder')}
-                    onChange={(e) => setAuthHeader(e.target.value)}
+        <section aria-label={t('manage.webhookNew')} className="k-group">
+          <RowGroup>
+            <div className="k-row">
+              <div className="kbh-form">
+                <div className="kbh-field">
+                  <label htmlFor={ids.name}>{t('manage.webhookName')}</label>
+                  <SetInput
+                    id={ids.name}
+                    className="k-input--full"
+                    value={name}
+                    maxLength={BOT_WEBHOOK_NAME_CHARS}
+                    placeholder={t('manage.webhookNamePlaceholder')}
+                    autoFocus
+                    onChange={(e) => setName(e.target.value)}
                   />
-                </SettingsField>
-              )}
-              <SettingsField
-                label={t('manage.webhookCallbackOptional')}
-                htmlFor={ids.callback}
-                hint={t('manage.webhookCallbackHint')}
-              >
-                <input
-                  id={ids.callback}
-                  className={DIALOG_MONO_FIELD}
-                  value={callback}
-                  type="url"
-                  maxLength={BOT_WEBHOOK_URL_CHARS}
-                  placeholder="https://"
-                  onChange={(e) => setCallback(e.target.value)}
-                />
-              </SettingsField>
-              {error && (
-                <p role="alert" className="kettu-sd__error">
-                  {error}
-                </p>
-              )}
+                </div>
+                <div className="kbh-field">
+                  <label htmlFor={ids.instruction}>{t('manage.webhookInstruction')}</label>
+                  <textarea
+                    id={ids.instruction}
+                    className="ui-sg-input k-input k-input--full kbh-textarea"
+                    value={instruction}
+                    maxLength={BOT_WEBHOOK_INSTRUCTION_CHARS}
+                    placeholder={t('manage.webhookInstructionPlaceholder')}
+                    onChange={(e) => setInstruction(e.target.value)}
+                  />
+                  <span className="kbh-field__hint">{t('manage.webhookInstructionHint')}</span>
+                </div>
+                <div className="kbh-field">
+                  <span className="kbh-field__label">{t('manage.webhookProjectOptional')}</span>
+                  <ProjectSelect bot={bot} value={project} fullWidth onChange={setProject} />
+                  <span className="kbh-field__hint">
+                    {t('manage.webhookProjectNewHint', { name: bot.name })}
+                  </span>
+                </div>
+                <div className="kbh-field">
+                  <span className="kbh-field__label">{t('manage.webhookLevel')}</span>
+                  <LevelSelect value={level} fullWidth onChange={setLevel} />
+                  <span className="kbh-field__hint">{t('manage.webhookLevelHint')}</span>
+                </div>
+                <div className="kbh-field">
+                  <span className="kbh-field__label">{t('manage.webhookAuthMode')}</span>
+                  <AuthModeSelect value={authMode} fullWidth onChange={setAuthMode} />
+                  <span className="kbh-field__hint">
+                    {t(`manage.webhookAuthModeDesc.${authMode}`)}
+                  </span>
+                </div>
+                {authMode === 'token' && (
+                  <div className="kbh-field">
+                    <label htmlFor={ids.authHeader}>{t('manage.webhookAuthHeaderOptional')}</label>
+                    <SetInput
+                      id={ids.authHeader}
+                      className="k-input--full k-mono"
+                      value={authHeader}
+                      maxLength={BOT_WEBHOOK_AUTH_HEADER_CHARS}
+                      placeholder={t('manage.webhookAuthHeaderPlaceholder')}
+                      onChange={(e) => setAuthHeader(e.target.value)}
+                    />
+                    <span className="kbh-field__hint">{t('manage.webhookAuthHeaderHint')}</span>
+                  </div>
+                )}
+                <div className="kbh-field">
+                  <label htmlFor={ids.callback}>{t('manage.webhookCallbackOptional')}</label>
+                  <SetInput
+                    id={ids.callback}
+                    className="k-input--full k-mono"
+                    value={callback}
+                    type="url"
+                    maxLength={BOT_WEBHOOK_URL_CHARS}
+                    placeholder="https://"
+                    onChange={(e) => setCallback(e.target.value)}
+                  />
+                  <span className="kbh-field__hint">{t('manage.webhookCallbackHint')}</span>
+                </div>
+                <ControlError error={error} wrap />
+              </div>
             </div>
-          </div>
-        </Section>
+          </RowGroup>
+        </section>
       </div>
       <footer className="kbn__foot kbh-foot">
         <span className="kbn__note">

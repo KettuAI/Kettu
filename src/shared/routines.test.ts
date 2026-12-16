@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest'
+import {
+  countRoutinesByOwnership,
+  filterRoutinesByOwnership,
+  isRoutineRun,
+  type RoutineRun,
+} from './routines'
+
+function makeRun(overrides: Partial<RoutineRun> = {}): RoutineRun {
+  return {
+    id: 'run-1',
+    routineId: 'r-0123456789ab',
+    trigger: 'schedule',
+    scheduledFor: 1_700_000_000_000,
+    count: 1,
+    status: 'skipped',
+    reason: 'bot_limit',
+    sessionId: null,
+    startedAt: null,
+    endedAt: 1_700_000_001_000,
+    workingMs: 0,
+    stopReason: null,
+    error: { message: 'Bot reached daily limit' },
+    output: null,
+    usage: null,
+    changedFiles: [],
+    seen: false,
+    ...overrides,
+  }
+}
+
+describe('shared routines ownership helpers and validation', () => {
+  it('filters and counts routines by standalone vs Bot ownership', () => {
+    const items = [
+      { id: 'r-1', botId: null },
+      { id: 'r-2' },
+      { id: 'r-3', botId: 'bot-a' },
+      { id: 'r-4', botId: 'bot-b' },
+      { id: 'r-5', botId: '' },
+    ]
+    expect(countRoutinesByOwnership(items)).toEqual({ all: 5, standalone: 3, bot: 2 })
+    expect(filterRoutinesByOwnership(items, 'all').map((r) => r.id)).toEqual([
+      'r-1',
+      'r-2',
+      'r-3',
+      'r-4',
+      'r-5',
+    ])
+    expect(filterRoutinesByOwnership(items, 'standalone').map((r) => r.id)).toEqual([
+      'r-1',
+      'r-2',
+      'r-5',
+    ])
+    expect(filterRoutinesByOwnership(items, 'bot').map((r) => r.id)).toEqual(['r-3', 'r-4'])
+  })
+
+  it('accepts bot_limit and bot_unavailable skip reasons in isRoutineRun', () => {
+    expect(isRoutineRun(makeRun({ reason: 'bot_limit' }))).toBe(true)
+    expect(isRoutineRun(makeRun({ reason: 'bot_unavailable' }))).toBe(true)
+    expect(isRoutineRun(makeRun({ reason: 'overlap' }))).toBe(true)
+    expect(isRoutineRun(makeRun({ reason: 'plan_limit' }))).toBe(true)
+    expect(isRoutineRun(makeRun({ reason: null }))).toBe(true)
+    expect(isRoutineRun({ ...makeRun(), reason: 'unknown_reason' })).toBe(false)
+  })
+})

@@ -13,8 +13,8 @@ import {
   type BotAvatarMimeType,
   type BotAvatarPalette,
 } from '@shared/bots'
-import { Button } from '@renderer/components/ui/button'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { Segmented, SetButton, SetInput } from '@renderer/features/settings/controls'
 import { BotAvatar, BotPresetGlyph } from './bot-avatar'
 import './bot-editor.css'
 
@@ -154,40 +154,30 @@ export function AvatarPicker({
           <b>{t('avatar.title')}</b>
           <small>{t('avatar.subtitle')}</small>
         </span>
-        <div className="kbe-seg" role="tablist" aria-label={t('avatar.title')}>
-          {(
-            [
-              ['preset', t('avatar.tabPresets')],
-              ['monogram', t('avatar.tabMonogram')],
-              ['upload', t('avatar.tabUpload')],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              data-active={tab === id ? 'true' : undefined}
-              onClick={() => {
-                setTab(id)
-                if (id === 'preset') {
-                  onUploadReady(null)
-                  onChange({ kind: 'preset', preset: currentPreset, palette: currentPalette })
-                } else if (id === 'monogram') {
-                  onUploadReady(null)
-                  onChange({
-                    kind: 'monogram',
-                    text: currentText || 'B',
-                    palette: currentPalette,
-                  })
-                }
-              }}
-              className="kbe-seg__opt"
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segmented<Tab>
+          label={t('avatar.title')}
+          size="md"
+          value={tab}
+          options={[
+            { value: 'preset', label: t('avatar.tabPresets') },
+            { value: 'monogram', label: t('avatar.tabMonogram') },
+            { value: 'upload', label: t('avatar.tabUpload') },
+          ]}
+          onChange={(id) => {
+            setTab(id)
+            if (id === 'preset') {
+              onUploadReady(null)
+              onChange({ kind: 'preset', preset: currentPreset, palette: currentPalette })
+            } else if (id === 'monogram') {
+              onUploadReady(null)
+              onChange({
+                kind: 'monogram',
+                text: currentText || 'B',
+                palette: currentPalette,
+              })
+            }
+          }}
+        />
       </div>
 
       <div className="kbe-subblock">
@@ -231,7 +221,7 @@ export function AvatarPicker({
                 imageDataUrl={pendingUpload?.previewUrl ?? null}
                 size={40}
               />
-              <input
+              <SetInput
                 type="text"
                 maxLength={2}
                 aria-label={t('avatar.monogramLabel')}
@@ -273,15 +263,13 @@ export function AvatarPicker({
                 className="hidden"
                 onChange={(e) => void handleFile(e)}
               />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
+              <SetButton
+                variant="secondary"
+                icon={<Icon icon={ImageUploadIcon} size={14} />}
                 onClick={() => inputRef.current?.click()}
               >
-                <Glyph icon={ImageUploadIcon} size={14} />
                 {t('avatar.uploadButton')}
-              </Button>
+              </SetButton>
             </div>
             {uploadError && <p className="text-caption text-danger">{uploadError}</p>}
           </div>

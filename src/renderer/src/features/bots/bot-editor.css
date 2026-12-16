@@ -16,7 +16,7 @@
 }
 
 .kbe-row + .kbe-subblock {
-  box-shadow: inset 0 0.5px 0 var(--border-subtle);
+  box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
 }
 
 .kbe-row--attached + .kbe-subblock {
@@ -34,64 +34,18 @@
   font-size: var(--ui-size);
   line-height: 19px;
   font-weight: var(--weight-medium);
-  color: var(--shell-strong);
+  color: var(--text-primary);
 }
 
 .kbe-label small {
   font-size: var(--text-small);
   line-height: 16.5px;
-  color: var(--shell-muted);
+  color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 
 .kbe-subblock {
   padding: 12px 16px 14px;
-}
-
-/* ---------- Tray segmented control ---------- */
-
-.kbe-seg {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: calc(1px * var(--spacing-scale));
-  padding: 2px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--bg-hover);
-  box-shadow: inset 0 0 0 0.5px var(--border-subtle);
-}
-
-.kbe-seg__opt {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: calc(5px * var(--spacing-scale));
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius);
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-  color: var(--shell-muted);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-sm) ease,
-    color var(--duration-xs) ease,
-    box-shadow var(--duration-sm) ease;
-}
-
-.kbe-seg__opt:hover:not([data-active='true']) {
-  color: var(--shell-ink);
-}
-
-.kbe-seg__opt:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.kbe-seg__opt[data-active='true'] {
-  background: var(--bg-raised);
-  color: var(--shell-strong);
-  box-shadow: var(--shell-card-shadow);
 }
 
 /* ---------- Avatar picker ---------- */
@@ -129,7 +83,7 @@
 }
 
 .kbe-origami-btn:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 1px;
 }
 
@@ -144,20 +98,20 @@
   border-radius: calc(var(--radius) * 11 / 6);
   box-shadow:
     var(--elevation-control),
-    inset 0 0 0 0.5px var(--border-default);
+    inset 0 0 0 var(--hairline) var(--border-default);
 }
 
 .kbe-origami-btn__name {
   font-size: var(--text-caption);
   line-height: 14px;
-  font-weight: 450;
-  color: var(--shell-muted);
+  font-weight: var(--weight-normal);
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 
 .kbe-origami-btn[data-active='true'] .kbe-origami-btn__name {
   color: var(--control-on);
-  font-weight: 550;
+  font-weight: var(--weight-medium);
 }
 
 .kbe-monogram-bar {
@@ -174,28 +128,22 @@
   gap: var(--space-3);
 }
 
-.kbe-monogram-input {
+:is(.kettu-settings, .kettu-sd) .k-input.kbe-monogram-input,
+.kbe-monogram-input.ui-sg-input {
   width: 72px;
   height: 32px;
-  border: 0;
-  border-radius: calc(var(--radius) * 4 / 3);
-  outline: none;
-  background: var(--shell-card);
-  box-shadow:
-    inset 0 0 0 0.5px var(--shell-line-strong),
-    var(--elevation-control);
   text-align: center;
-  font-size: 13.5px;
+  font-size: var(--ui-size);
   font-weight: var(--weight-semibold);
   text-transform: uppercase;
-  color: var(--shell-strong);
-  transition: box-shadow var(--duration-sm) ease;
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-control);
 }
 
-.kbe-monogram-input:focus {
-  box-shadow:
-    inset 0 0 0 0.5px var(--border-strong),
-    0 0 0 3px var(--shell-accent-soft);
+:is(.kettu-settings, .kettu-sd) .k-input.kbe-monogram-input:focus,
+.kbe-monogram-input.ui-sg-input:focus {
+  box-shadow: inset 0 0 0 var(--border-width) var(--border-strong);
 }
 
 .kbe-palette-row {
@@ -219,14 +167,14 @@
 }
 
 .kbe-swatch:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 
 .kbe-swatch[data-active='true'] {
   transform: scale(1.12);
   box-shadow:
-    0 0 0 2px var(--shell-card),
+    0 0 0 2px var(--bg-surface),
     0 0 0 3.5px var(--control-on);
 }
 
@@ -246,10 +194,32 @@
 .kbe-upload-meta b {
   font-size: calc(12.5px * var(--type-scale-small));
   font-weight: var(--weight-medium);
-  color: var(--shell-strong);
+  color: var(--text-primary);
 }
 
 .kbe-upload-meta small {
   font-size: calc(11.5px * var(--type-scale-caption));
-  color: var(--shell-muted);
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kbe-origami-btn,
+  .kbe-swatch {
+    transition: none;
+  }
+  .kbe-origami-btn:active,
+  .kbe-swatch:hover,
+  .kbe-swatch[data-active='true'] {
+    transform: none;
+  }
+}
+
+:root[data-reduce-motion='always'] .kbe-origami-btn,
+:root[data-reduce-motion='always'] .kbe-swatch {
+  transition: none;
+}
+:root[data-reduce-motion='always'] .kbe-origami-btn:active,
+:root[data-reduce-motion='always'] .kbe-swatch:hover,
+:root[data-reduce-motion='always'] .kbe-swatch[data-active='true'] {
+  transform: none;
 }

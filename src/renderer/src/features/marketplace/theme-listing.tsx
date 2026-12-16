@@ -59,7 +59,7 @@ import { basename, dirname, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { receiveThemes } from '@renderer/stores/themes'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { formatPublisherLabel } from './discover-model'
@@ -70,9 +70,12 @@ import {
   BeforeYouInstallBox,
   ItemFactsStrip,
   ItemHero,
+  ItemHostsSection,
   PublisherBox,
   type FactItem,
 } from './item-page-parts'
+import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostThemeStatus } from './multi-host'
+import { MultiHostInstallAction } from './multi-host-ui'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
 import { summaryContrastTotal, themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
@@ -110,12 +113,16 @@ export function ThemeListingPage({
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
   const locale = i18n.language
   const appDark = useDark()
   const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const showMultiHost = !preview && isMultiHost
+  const multi = useMultiHostThemeStatus(listing.id, showMultiHost)
 
   const localizedName = communityName(listing, locale)
   const localizedDescription = communityDescription(listing, locale)
@@ -283,8 +290,10 @@ export function ThemeListingPage({
     }
   }
 
+  const localInstalled = !showMultiHost && scope.hostId === null ? installed : undefined
+
   const overflowItems: MenuItem[] = [
-    ...(installed
+    ...(localInstalled
       ? [
           {
             label: checkingUpdates
@@ -321,12 +330,27 @@ export function ThemeListingPage({
             label: t('marketplace:redesign.item.reportProblem'),
             icon: Flag02Icon,
             disabled: preview,
-            divider: Boolean(installed),
+            divider: Boolean(localInstalled),
             onSelect: () => setReporting(true),
           },
         ]
       : []),
   ]
+
+  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
+    if (batchBusy) return
+    setBatchBusy(true)
+    void runBatchHostInstall(localizedName, targetHosts, hostIds, async (targetScope) => {
+      const res = await installMarketplaceThemeOnHost(targetScope.hostId, listing.id, {
+        use: targetScope.hostId === null,
+      })
+      if (res.status === 'installed') {
+        void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+        return true
+      }
+      return false
+    }).finally(() => setBatchBusy(false))
+  }
 
   return (
     <>
@@ -349,48 +373,69 @@ export function ThemeListingPage({
           <>
             {preview ? (
               <Button disabled>{t('marketplace:themes.installAndUse')}</Button>
+            ) : showMultiHost ? (
+              <MultiHostInstallAction
+                itemName={localizedName}
+                hosts={targetHosts}
+                summary={multi.summary}
+                busy={batchBusy || action.busy !== null}
+                size="md"
+                heroPrimary
+                allowInstallAllOnline={!action.cloudOff}
+                onInstallHost={(targetHostId) =>
+                  void action.installOnHost(targetHostId, { use: targetHostId === null })
+                }
+                onInstallAllOnline={handleMultiInstallAll}
+              />
             ) : installed ? (
-              <>
-                {action.updateVersion && (
+              scope.hostId === null ? (
+                <>
+                  {action.updateVersion && (
+                    <Button
+                      size="md"
+                      variant="primary"
+                      loading={action.busy === 'update'}
+                      onClick={() => void action.install({ update: true })}
+                    >
+                      {t('marketplace:community.update', { version: action.updateVersion })}
+                    </Button>
+                  )}
+                  {action.inUse ? (
+                    <span className="mx-done mx-done--hero">
+                      <Icon icon={Tick02Icon} size={14} />
+                      {t('marketplace:themes.inUse')}
+                    </span>
+                  ) : (
+                    <Button
+                      size="md"
+                      variant={action.updateVersion ? 'secondary' : 'primary'}
+                      loading={action.busy === 'use'}
+                      onClick={() => void action.useTheme()}
+                    >
+                      {t('marketplace:themes.use')}
+                    </Button>
+                  )}
                   <Button
                     size="md"
-                    variant="primary"
-                    loading={action.busy === 'update'}
-                    onClick={() => void action.install({ update: true })}
+                    variant="secondary"
+                    onClick={() =>
+                      openMarketplace({
+                        item: itemKey({ kind: 'theme', id: installed.id }),
+                        tab: 'installed',
+                        subtab: 'themes',
+                      })
+                    }
                   >
-                    {t('marketplace:community.update', { version: action.updateVersion })}
+                    {t('marketplace:themes.configure')}
                   </Button>
-                )}
-                {action.inUse ? (
-                  <span className="mx-done mx-done--hero">
-                    <Icon icon={Tick02Icon} size={14} />
-                    {t('marketplace:themes.inUse')}
-                  </span>
-                ) : (
-                  <Button
-                    size="md"
-                    variant={action.updateVersion ? 'secondary' : 'primary'}
-                    loading={action.busy === 'use'}
-                    onClick={() => void action.useTheme()}
-                  >
-                    {t('marketplace:themes.use')}
-                  </Button>
-                )}
-                <Button
-                  size="md"
-                  variant="secondary"
-                  onClick={() =>
-                    openMarketplace({
-                      item: itemKey({ kind: 'theme', id: installed.id }),
-                      tab: 'installed',
-                      subtab: 'themes',
-                    })
-                  }
-                >
-                  {t('marketplace:themes.configure')}
-                </Button>
-              </>
-            ) : (
+                </>
+              ) : (
+                <span className="mx-done mx-done--hero">
+                  <Icon icon={Tick02Icon} size={14} />
+                  {t('marketplace:listing.installed')}
+                </span>
+              )
+            ) : scope.hostId === null ? (
               <>
                 <Button
                   size="md"
@@ -410,6 +455,16 @@ export function ThemeListingPage({
                   {t('marketplace:row.install')}
                 </Button>
               </>
+            ) : (
+              <Button
+                size="md"
+                variant="primary"
+                disabled={action.cloudOff}
+                loading={action.busy === 'install'}
+                onClick={() => void action.install({ use: false })}
+              >
+                {t('marketplace:row.install')}
+              </Button>
             )}
             {overflowItems.length > 0 && (
               <Dropdown
@@ -431,6 +486,39 @@ export function ThemeListingPage({
           </>
         }
       />
+
+      {showMultiHost && (
+        <ItemHostsSection
+          hosts={targetHosts}
+          isHostInstalled={multi.isHostInstalled}
+          isHostBusy={() => batchBusy || action.busy !== null}
+          installedSubtitle={(hostId) =>
+            hostId === null && multi.localInUse
+              ? t('marketplace:multiHost.detail.installedInUse')
+              : t('marketplace:multiHost.detail.installedSimple')
+          }
+          onInstallHost={(targetHostId) =>
+            void action.installOnHost(targetHostId, { use: targetHostId === null })
+          }
+          onManageHost={(targetHostId) => {
+            const themeId = multi.themeIdForHost(targetHostId)
+            if (targetHostId === null && themeId) {
+              openMarketplace({
+                item: itemKey({ kind: 'theme', id: themeId }),
+                tab: 'installed',
+                subtab: 'themes',
+                hostId: null,
+              })
+            } else {
+              openMarketplace({
+                tab: 'installed',
+                subtab: 'themes',
+                hostId: targetHostId,
+              })
+            }
+          }}
+        />
+      )}
 
       <ItemFactsStrip facts={facts} />
 

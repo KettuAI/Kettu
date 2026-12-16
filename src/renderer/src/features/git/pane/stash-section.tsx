@@ -166,7 +166,7 @@ export function StashSection({
               <button
                 type="button"
                 data-stash-toggle=""
-                className="flex h-6.5 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 text-left text-small font-medium text-secondary outline-none transition-colors duration-(--duration-fast) hover:bg-hover hover:text-primary focus-visible:focus-ring"
+                className="mr-auto inline-flex h-6.5 min-w-0 flex-[0_1_auto] items-center gap-1.5 rounded-lg pr-2 pl-1.5 text-left text-small font-medium text-secondary transition-[background-color,color,transform,scale] duration-(--duration-xs) outline-none select-none hover:bg-hover hover:text-primary active:bg-selected focus-visible:focus-ring motion-safe:active:scale-[0.985] motion-reduce:transition-none"
               />
             }
           >

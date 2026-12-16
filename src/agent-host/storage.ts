@@ -920,6 +920,9 @@ function routineOf(value: unknown): Routine | null {
     }
     if (value.readRoots.length > 0) readRoots = [...value.readRoots]
   }
+  if (value.inheritBotAgent !== undefined && typeof value.inheritBotAgent !== 'boolean') {
+    return null
+  }
   return {
     id,
     name,
@@ -928,6 +931,9 @@ function routineOf(value: unknown): Routine | null {
     projectPath: value.projectPath as string | null,
     ...(readRoots ? { readRoots } : {}),
     ...(typeof value.botId === 'string' && value.botId.length > 0 ? { botId: value.botId } : {}),
+    ...(typeof value.botId === 'string' && value.botId.length > 0 && value.inheritBotAgent === true
+      ? { inheritBotAgent: true }
+      : {}),
     options,
     trigger: { kind: 'schedule', schedule: value.trigger.schedule },
     scope: value.scope,

@@ -1460,4 +1460,121 @@ describe('RoutinesManager', () => {
     })
     expect(legacyOnce.nextRunAt).toBe(Date.parse('2026-12-15T10:00:00Z'))
   })
+
+  it('applies Bot workspace directory, inherited options, bot_limit skips, and stricter Bot timeLimitMinutes (#6588)', async () => {
+    const routineA: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-coord-a',
+      name: 'Bot triage A',
+      botId: 'bot-ops',
+      inheritBotAgent: true,
+      projectPath: null,
+      options: [],
+      allowSubsessions: true,
+      timeLimitMinutes: 120,
+    }
+    const routineB: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-coord-b',
+      name: 'Bot triage B',
+      botId: 'bot-ops',
+      inheritBotAgent: true,
+      projectPath: null,
+      options: [],
+      timeLimitMinutes: 60,
+    }
+    let activeForBot = 0
+    const recorded: Parameters<RoutineBotBridge['recordRun']>[0][] = []
+    const bots: RoutineBotBridge = {
+      resolveAgent: () => ({ agentId: 'codex', model: 'gpt-5-codex' }),
+      prepareRun: async (_botId, routine) => {
+        if (activeForBot >= 1) {
+          return {
+            ok: false,
+            reason: 'Bot "Ops" reached its concurrent session limit (1).',
+            skipReason: 'bot_limit',
+          }
+        }
+        return {
+          ok: true,
+          scope: routine.scope,
+          prompt: `<bot>${routine.prompt}</bot>`,
+          agentId: 'codex',
+          options: { model: 'gpt-5-codex', thought_level: 'high' },
+          model: 'gpt-5-codex',
+          effort: 'high',
+          worktree: false,
+          workspace: true,
+          workspaceDir: '/bot-space/bot-ops',
+          registerProject: false,
+          timeLimitMinutes: 15,
+          botTimeLimitMinutes: 15,
+          bot: {
+            botId: 'bot-ops',
+            role: 'work',
+            requestId: `req-${routine.id}`,
+            homeHostId: null,
+            botName: 'Ops',
+            botHandle: 'ops',
+            sourceKind: 'routine',
+          },
+        }
+      },
+      recordRun: async (params) => {
+        activeForBot++
+        recorded.push(params)
+      },
+      notifyRunEnded: async (_botId, _routine, run) => {
+        if (run.status !== 'skipped') activeForBot = Math.max(0, activeForBot - 1)
+      },
+    }
+    const h = setup({
+      initialRoutines: [routineA, routineB],
+      bots,
+      timings: { minuteMs: 5 },
+      onCancel: (sid, mgr) => mgr.hooks.turnEnded(sid, { ...ENDED, stopReason: 'cancelled' }),
+    })
+    await h.manager.load()
+
+    // Concurrent launches for the same Bot are serialized so maxConcurrent=1 skips the second run cleanly.
+    await Promise.all([h.manager.runNow(routineA.id), h.manager.runNow(routineB.id)])
+    await settle()
+
+    expect(h.createdRuns).toHaveLength(1)
+    expect(h.createdRuns[0]).toMatchObject({
+      agentId: 'codex',
+      projectPath: '/bot-space/bot-ops',
+      options: { model: 'gpt-5-codex', thought_level: 'high' },
+      worktree: false,
+      registerProject: false,
+      allowSubsessions: true,
+    })
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0]).toMatchObject({
+      workspace: true,
+      agentId: 'codex',
+      model: 'gpt-5-codex',
+      effort: 'high',
+    })
+
+    const runsB = await h.manager.runsOf(routineB.id)
+    expect(runsB.runs[0]).toMatchObject({
+      status: 'skipped',
+      reason: 'bot_limit',
+      error: { message: 'Bot "Ops" reached its concurrent session limit (1).' },
+    })
+
+    // Stricter Bot time limit (15 * 5ms = 75ms) times out routineA well before its own 120 * 5ms = 600ms limit.
+    const sessionId = [...h.live][0]!
+    h.manager.hooks.turnStarted(sessionId)
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    await settle()
+    const runsA = await h.manager.runsOf(routineA.id)
+    expect(runsA.runs[0]?.status).toBe('timed_out')
+
+    // Clearing botId clears inheritBotAgent as well.
+    const unbound = await h.manager.update(routineA.id, { botId: null })
+    expect(unbound.botId).toBeUndefined()
+    expect(unbound.inheritBotAgent).toBeUndefined()
+  })
 })

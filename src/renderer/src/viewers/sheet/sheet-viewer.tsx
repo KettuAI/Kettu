@@ -20,7 +20,9 @@ import {
   type CellAt,
   type Workbook,
 } from '@shared/artifact-sheet'
-import type { BookSaveState, BookState } from '@shared/artifact-runtime/workbook-sheet'
+import { createSheetSaveController, SHEET_SAVE_AFTER_MS } from '@shared/artifact-sheet-saver'
+import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
+import type { BookKept, BookSaveState, BookState } from '@shared/artifact-runtime/workbook-sheet'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -28,18 +30,18 @@ import { normalizeCssColor } from '@renderer/lib/css-color'
 import { cn } from '@renderer/lib/utils'
 import { markReady } from '../common/boot'
 import { useContent } from '../common/use-content'
-import { useSource, type Loaded } from '../common/use-source'
+import { useSource } from '../common/use-source'
 import { SheetChartView } from './chart'
 import type { Grid, GridEvents, ShownChart } from './grid'
 import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './metrics'
 import { report, useDrive, type BookAsk } from './use-drive'
 
-/** How long edits rest before they are saved as a version. */
-const SAVE_AFTER_MS = 900
 /** The longest a print waits for the formula engine's results. */
 const SETTLE_MS = 5_000
 /** How long a page in a frame waits for the window to drive it before it shows its own tabs. */
 const DRIVE_WAIT_MS = 800
+/** Maximum UTF-8 bytes for a save report so a kept span never exceeds MESSAGE_BYTES. */
+const REPORT_BYTES = MESSAGE_BYTES - 2_048
 
 function bookOf(text: string | null | undefined): Workbook | null | 'invalid' {
   if (text === null || text === undefined) return null
@@ -108,6 +110,7 @@ function Loading() {
 function useGrid(
   container: React.RefObject<HTMLDivElement | null>,
   events: React.RefObject<GridEvents>,
+  onBeforeDispose?: () => void,
 ): Grid | null {
   const dark = useDark()
   const [grid, setGrid] = useState<Grid | null>(null)
@@ -133,9 +136,10 @@ function useGrid(
       })
     return () => {
       live = false
+      onBeforeDispose?.()
       made?.dispose()
     }
-  }, [container, events])
+  }, [container, events, onBeforeDispose])
   useEffect(() => grid?.setDark(dark), [grid, dark])
   return grid
 }
@@ -252,6 +256,39 @@ function changedTint(): string {
   )
 }
 
+function sendSaveReport(
+  state: BookSaveState,
+  version: number | null,
+  undo: boolean,
+  kept?: BookKept | null,
+): void {
+  if (kept !== undefined && kept !== null) {
+    const payload = { t: 'save', state, version, undo, kept } as const
+    if (new TextEncoder().encode(JSON.stringify(payload)).length <= REPORT_BYTES) {
+      report(payload)
+      return
+    }
+    report({ t: 'save', state, version, undo })
+    return
+  }
+  report({
+    t: 'save',
+    state,
+    version,
+    undo,
+    ...(kept === null && { kept: null }),
+  })
+}
+
+function sameWorkbookText(a: string, b: string): boolean {
+  if (a === b) return true
+  const bookA = bookOf(a)
+  const bookB = bookOf(b)
+  return (
+    !!bookA && bookA !== 'invalid' && !!bookB && bookB !== 'invalid' && sameWorkbook(bookA, bookB)
+  )
+}
+
 function DrivenBook({
   config,
   state,
@@ -270,90 +307,65 @@ function DrivenBook({
     released: () => {},
     hovered: () => {},
   })
-  const grid = useGrid(container, events)
+  const [saver] = useState(() =>
+    createSheetSaveController({
+      delayMs: SHEET_SAVE_AFTER_MS,
+      readSnapshot: () => null,
+      write: async () => ({ ok: false, code: 'failed' }),
+      sameText: sameWorkbookText,
+      onSaveState: sendSaveReport,
+    }),
+  )
+  // Flush pending edits before `useGrid` disposes the Univer workbook on unmount.
+  const flushBeforeDispose = useCallback(() => {
+    void saver.flushUrgent()
+  }, [saver])
+  const grid = useGrid(container, events, flushBeforeDispose)
   const stateRef = useRef(state)
-  useLayoutEffect(() => {
-    stateRef.current = state
-  })
-
-  // The version the grid shows, and the text it was loaded from or last saved as.
-  const shown = useRef<Loaded | null>(null)
-  const run = useRef<{
-    timer: number
-    busy: boolean
-    again: boolean
-    before: Loaded | null
-    state: BookSaveState | null
-    version: number | null
-  }>({ timer: 0, busy: false, again: false, before: null, state: null, version: null })
-  // An edit made while a save ran is saved once it is done.
-  const saveAgain = useRef(() => {})
 
   const sendLayout = useRef(0)
   const layout = useCallback(() => {
-    if (!grid || !shown.current) return
+    const shown = saver.shown()
+    if (!grid || !shown) return
     cancelAnimationFrame(sendLayout.current)
     sendLayout.current = requestAnimationFrame(() => {
       const el = container.current
-      if (!el || !shown.current) return
+      const current = saver.shown()
+      if (!el || !current) return
       const now = stateRef.current
       report({
         t: 'layout',
-        version: shown.current.version,
+        version: current.version,
         sheets: grid.sheetNames(),
         sheet: grid.sheetIndex(),
         selection: grid.selection(),
         places: now.track.map(({ key, range }) => ({ key, box: grid.boxOf(range, el) })),
       })
     })
-  }, [grid])
-
-  const saved = useCallback((next: BookSaveState, version: number | null, undo: boolean) => {
-    run.current.state = next
-    report({ t: 'save', state: next, version, undo })
-  }, [])
-
-  const save = useCallback(async () => {
-    const r = run.current
-    clearTimeout(r.timer)
-    if (!grid || !shown.current) return
-    if (r.busy) {
-      r.again = true
-      return
-    }
-    const book = grid.snapshot()
-    if (!book) return
-    const text = workbookText(book)
-    const then = bookOf(shown.current.text)
-    if (text === shown.current.text || (then && then !== 'invalid' && sameWorkbook(then, book))) {
-      if (r.state === 'editing') saved(r.version ? 'saved' : 'editing', r.version, !!r.before)
-      return
-    }
-    r.busy = true
-    r.before ??= shown.current
-    saved('saving', null, false)
-    const base = shown.current.version
-    const result = await source.write(base, text)
-    r.busy = false
-    if (result.ok) {
-      shown.current = { version: result.version, text }
-      r.version = result.version
-      saved('saved', result.version, true)
-      if (r.again) {
-        r.again = false
-        saveAgain.current()
-      }
-    } else {
-      saved(
-        result.code === 'conflict' ? 'conflict' : result.code === 'invalid' ? 'refused' : 'failed',
-        null,
-        false,
-      )
-    }
-  }, [grid, source, saved])
-  useEffect(() => {
-    saveAgain.current = () => void save()
-  }, [save])
+  }, [grid, saver])
+  useLayoutEffect(() => {
+    stateRef.current = state
+    saver.setHandlers({
+      readSnapshot: (baselineText) => {
+        const book = grid?.snapshot()
+        if (!book) return null
+        const text = workbookText(book)
+        const then = bookOf(baselineText)
+        const unchanged =
+          text === baselineText || (!!then && then !== 'invalid' && sameWorkbook(then, book))
+        return { text, unchanged }
+      },
+      write: (baseVersion, text) => source.write(baseVersion, text),
+      readLatest: () => source.latest(),
+      onRestored: (loaded) => {
+        const book = bookOf(loaded.text)
+        if (grid && book && book !== 'invalid') {
+          grid.load(book, stateRef.current.sheet, null)
+          layout()
+        }
+      },
+    })
+  })
 
   // A changed cell the pointer rests on, told to the window with its text before and now.
   const hovered = useRef<string | null>(null)
@@ -402,11 +414,7 @@ function DrivenBook({
         layout()
       },
       edited: () => {
-        if (stateRef.current.mode !== 'edit') return
-        const r = run.current
-        if (r.state !== 'editing') saved('editing', null, false)
-        clearTimeout(r.timer)
-        r.timer = window.setTimeout(() => void save(), SAVE_AFTER_MS)
+        saver.markEdited(stateRef.current.mode === 'edit')
         layout()
       },
       released: () => {
@@ -425,63 +433,81 @@ function DrivenBook({
         })
       },
     }
-  }, [grid, layout, save, saved, hover])
+  }, [grid, layout, saver, hover])
 
   // A version to show: the first, one the window asks for, or one an agent wrote while this page
-  // was open. A version this page wrote itself is already shown.
+  // was open. A version this page wrote itself is already shown; switching away flushes first.
   useEffect(() => {
     if (!grid || !source.loaded || parsed === null || parsed === 'invalid') return
     const loaded = source.loaded
-    if (shown.current && shown.current.version === loaded.version) return
-    if (shown.current && shown.current.text === loaded.text) {
-      shown.current = loaded
-      return
-    }
-    const keep = shown.current ? { selection: grid.selection()?.range ?? null } : null
-    shown.current = loaded
+    const hadShown = saver.shown() !== null
+    const action = saver.syncLoaded(loaded)
+    if (action !== 'load') return
+    const keep = hadShown ? { selection: grid.selection()?.range ?? null } : null
     grid.load(parsed, stateRef.current.sheet, keep)
     grid.setEditable(stateRef.current.mode === 'edit' && loaded.version === source.head)
     layout()
-  }, [grid, source.loaded, source.head, parsed, layout])
+  }, [grid, saver, source.loaded, source.head, parsed, layout])
+
+  // Leaving Edit saves any pending debounced edits immediately.
+  const prevMode = useRef(state.mode)
+  useEffect(() => {
+    if (prevMode.current === 'edit' && state.mode !== 'edit') {
+      void saver.flushIfScheduled()
+    }
+    prevMode.current = state.mode
+  }, [state.mode, saver])
+
+  // What an earlier frame edited and could not confirm saved: verify or restore once loaded.
+  const keptAsked = state.kept ?? null
+  const restoredKey = useRef<string | null>(null)
+  useEffect(() => {
+    if (!keptAsked || !grid || source.head === null) return
+    const current = saver.shown()
+    if (!current) return
+    const key = `${keptAsked.version}:${keptAsked.hash}:${keptAsked.autoSave ? '1' : '0'}`
+    if (restoredKey.current === key) return
+    const outcome = saver.restoreKept(keptAsked, {
+      canEdit: state.mode === 'edit',
+      isHead: current.version === source.head,
+      applyWorkbook: (text) => {
+        const book = bookOf(text)
+        if (!book || book === 'invalid') return false
+        grid.load(book, stateRef.current.sheet, null)
+        layout()
+        return true
+      },
+    })
+    if (outcome !== 'deferred') restoredKey.current = key
+  }, [keptAsked, grid, saver, source.loaded, source.head, state.mode, layout])
 
   // The window's state: the sheet, the mode, the cells to find, tint and land on.
   useEffect(() => {
-    if (!grid || !shown.current) return
+    const current = saver.shown()
+    if (!grid || !current) return
     grid.showSheet(state.sheet)
-    grid.setEditable(state.mode === 'edit' && shown.current.version === source.head)
+    grid.setEditable(state.mode === 'edit' && current.version === source.head)
     grid.mark(state.marks, changedTint())
     layout()
-  }, [grid, state.sheet, state.mode, state.marks, state.track, source.head, layout])
+  }, [grid, saver, state.sheet, state.mode, state.marks, state.track, source.head, layout])
   const selectSeq = useRef(0)
   useEffect(() => {
-    if (!grid || !shown.current || !state.select || selectSeq.current === state.select.seq) return
+    if (!grid || !saver.shown() || !state.select || selectSeq.current === state.select.seq) return
     selectSeq.current = state.select.seq
     grid.select(state.select.range)
     layout()
-  }, [grid, state.select, source.loaded, layout])
+  }, [grid, saver, state.select, source.loaded, layout])
 
   useEffect(() => {
     asksRef.current = (ask) => {
       if (!grid) return
       switch (ask.do) {
         case 'retry':
-          void save()
+          void saver.retry()
           return
-        case 'undo': {
-          const before = run.current.before
-          if (!before || !shown.current) return
-          void source.write(shown.current.version, before.text).then((result) => {
-            if (!result.ok) return saved('failed', null, false)
-            const book = bookOf(before.text)
-            run.current.before = null
-            run.current.version = result.version
-            shown.current = { version: result.version, text: before.text }
-            if (book && book !== 'invalid') grid.load(book, stateRef.current.sheet, null)
-            saved('saved', result.version, false)
-            layout()
-          })
+        case 'undo':
+          void saver.undo()
           return
-        }
         case 'add-sheet':
           if (stateRef.current.mode !== 'edit') return
           grid.addSheet()
@@ -506,13 +532,18 @@ function DrivenBook({
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [layout])
-  useEffect(
-    () => () => {
-      clearTimeout(run.current.timer)
+  useEffect(() => {
+    saver.attach()
+    const onPageHide = () => {
+      void saver.flushUrgent()
+    }
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      saver.dispose()
       cancelAnimationFrame(sendLayout.current)
-    },
-    [],
-  )
+    }
+  }, [saver])
 
   return (
     <div className="relative h-full">

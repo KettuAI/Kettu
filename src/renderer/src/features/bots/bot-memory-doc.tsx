@@ -32,6 +32,7 @@ import {
   isValidExternalMemoryUrl,
 } from '@shared/plugin-memory'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,9 +43,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Badge } from '@renderer/components/ui/badge'
+import { Button } from '@renderer/components/ui/button'
+import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Markdown } from '@renderer/features/session/markdown'
+import { CONFIRM } from '@renderer/features/settings/controls'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import {
   backendDisplayName,
@@ -357,38 +362,40 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     >
       <div className="kbmd-page">
         <div className="kbmd-topbar">
-          <button type="button" className="kbs-back kbmd-back" onClick={goBack}>
-            <Glyph icon={ArrowLeft01Icon} size={15} />
+          <button type="button" className="kbmd-back" onClick={goBack}>
+            <Glyph icon={ArrowLeft01Icon} size={14} />
             <span>
               {target.from === 'settings' ? t('memory.backToBrain') : t('manage.backToChat')}
             </span>
           </button>
           <div className="kbmd-topbar__acts">
             {hasExternalUrl && (
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="sm"
                 onClick={() => openExternalMemoryUrl(entry?.externalUrl)}
               >
                 <span>{t('settings:memory.entry.openExternally')}</span>
-                <Glyph icon={ArrowUpRight01Icon} size={12} />
-              </button>
+                <Glyph icon={ArrowUpRight01Icon} size={13} data-icon="inline-end" />
+              </Button>
             )}
             {entry && (
               <>
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <button
+                      <Button
                         type="button"
-                        className="kbm-tool-btn kbm-tool-btn--icon"
+                        variant="ghost"
+                        size="icon-sm"
+                        className={copied ? 'text-success' : undefined}
                         aria-label={t('memory.copy')}
                         onClick={() => void copyDoc()}
                       />
                     }
                   >
-                    <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+                    <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={15} />
                   </TooltipTrigger>
                   <TooltipContent>{copied ? t('memory.copied') : t('memory.copy')}</TooltipContent>
                 </Tooltip>
@@ -396,15 +403,17 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
                   <Tooltip>
                     <TooltipTrigger
                       render={
-                        <button
+                        <Button
                           type="button"
-                          className="kbm-tool-btn kbm-tool-btn--icon kbm-tool-btn--danger"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="hover:bg-danger-tint hover:text-danger"
                           aria-label={t('memory.delete')}
                           onClick={() => setRemoving(true)}
                         />
                       }
                     >
-                      <Glyph icon={Delete02Icon} size={14} />
+                      <Glyph icon={Delete02Icon} size={15} />
                     </TooltipTrigger>
                     <TooltipContent>{t('memory.delete')}</TooltipContent>
                   </Tooltip>
@@ -414,20 +423,20 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
             )}
             {!isReadOnly && !degraded && (
               <>
-                <button type="button" className="kbp-btn" data-variant="ghost" onClick={goBack}>
+                <Button type="button" variant="ghost" size="sm" onClick={goBack}>
                   {t('work.cancel')}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="kbp-btn"
-                  data-variant="primary"
-                  data-size="md"
+                  size="sm"
                   disabled={!ready || busy || missing}
                   onClick={() => void submit()}
                 >
                   <span>{target.mode === 'edit' ? t('memory.save') : t('memory.remember')}</span>
-                  <span className="kbmd-keyhint">{modLabel}↵</span>
-                </button>
+                  <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_14%,transparent)] px-1 text-key text-[color-mix(in_srgb,var(--primary-foreground)_70%,transparent)] shadow-none">
+                    {modLabel}↵
+                  </Kbd>
+                </Button>
               </>
             )}
           </div>
@@ -446,10 +455,9 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
               <span className="kbp-empty-card__detail">{botStatus.error}</span>
             )}
             <div className="kbp-empty-card__acts">
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="primary"
+                size="sm"
                 onClick={() =>
                   botStatus.state === 'missing'
                     ? openMemoryPluginsInMarketplace(home)
@@ -461,16 +469,16 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
                 {botStatus.state === 'missing'
                   ? t('settings:memory.providers.browsePlugins')
                   : t('settings:memory.degraded.openPluginSettings')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="sm"
                 disabled={resetting}
                 onClick={() => void switchBotLayerToBuiltin()}
               >
                 {t('settings:memory.degraded.switchToBuiltin')}
-              </button>
+              </Button>
             </div>
           </div>
         ) : missing ? (
@@ -480,24 +488,26 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
         ) : (
           <article className="kbmd-sheet">
             <div className="kbmd-layer-row">
-              <span className="kbmd-layer-pill">
+              <Badge variant="neutral" className="gap-1.25 font-medium">
                 <Glyph icon={RoboticIcon} size={12} />
                 <span>{t('memory.docLayerBadge', { name: bot.name })}</span>
-              </span>
+              </Badge>
               {isExternal && (
-                <button type="button" className="kbmd-source-pill" onClick={openProviderSource}>
+                <Badge
+                  variant="outline"
+                  className="max-w-55 cursor-pointer gap-1.25 font-medium text-secondary hover:border-strong hover:bg-hover hover:text-primary"
+                  render={<button type="button" onClick={openProviderSource} />}
+                >
                   <span
                     className="ks-dot"
                     data-tone={backendDotTone(botStatus.state)}
                     aria-hidden
                   />
-                  <span>{providerName}</span>
+                  <span className="truncate">{providerName}</span>
                   <Glyph icon={ArrowUpRight01Icon} size={11} />
-                </button>
+                </Badge>
               )}
-              {isReadOnly && (
-                <span className="kbmd-ro-pill">{t('settings:memory.entry.readOnly')}</span>
-              )}
+              {isReadOnly && <Badge variant="neutral">{t('settings:memory.entry.readOnly')}</Badge>}
               <span className="kbmd-layer-hint">
                 {t('memory.docLayerHint', { name: bot.name })}
               </span>
@@ -583,26 +593,18 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
             {!isReadOnly && (
               <div className="kbmd-editor-head">
                 <span>{t('memory.bodyLabel')}</span>
-                <div className="kbmd-mode-seg" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'edit'}
-                    data-active={mode === 'edit' ? '' : undefined}
-                    onClick={() => setMode('edit')}
-                  >
-                    {t('memory.docModeEdit')}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'preview'}
-                    data-active={mode === 'preview' ? '' : undefined}
-                    onClick={() => setMode('preview')}
-                  >
-                    {t('memory.docModePreview')}
-                  </button>
-                </div>
+                <SegmentedControl<BotMemoryDocViewMode>
+                  variant="tray"
+                  size="sm"
+                  kind="tabs"
+                  aria-label={t('memory.bodyLabel')}
+                  value={mode}
+                  onChange={setMode}
+                  options={[
+                    { value: 'edit', label: t('memory.docModeEdit') },
+                    { value: 'preview', label: t('memory.docModePreview') },
+                  ]}
+                />
               </div>
             )}
 
@@ -625,7 +627,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
                 {body.trim() ? (
                   <Markdown
                     markdown={body}
-                    className="text-[13.5px] leading-[1.75] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                    className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
                   />
                 ) : (
                   <span className="text-tertiary">{t('memory.noBody')}</span>
@@ -645,7 +647,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
 
       {canDelete && (
         <AlertDialog open={removing} onOpenChange={setRemoving}>
-          <AlertDialogContent className="data-[size=default]:sm:max-w-105">
+          <AlertDialogContent className={CONFIRM}>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {entry ? t('memory.deleteConfirmTitle', { title: entry.title }) : ''}

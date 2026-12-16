@@ -379,11 +379,18 @@ export class FrameLink {
   }
 
   private closePort(): void {
-    this.detachRuntime?.()
+    const port = this.port
+    const detach = this.detachRuntime
     this.detachRuntime = null
-    this.port?.close()
     this.port = null
     this.portFrame = null
+    if (port) port.onmessage = null
+    if (detach) {
+      // The runtime relay owns draining and closing the port so pagehide content.write calls land.
+      detach()
+    } else {
+      port?.close()
+    }
   }
 
   private connect(): void {

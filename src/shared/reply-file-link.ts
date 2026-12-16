@@ -316,49 +316,115 @@ function parentFolderOf(path: string): string {
   return slash < 0 ? '' : path.slice(0, slash)
 }
 
+const caseFoldedSetCache = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string>>()
+const caseFoldedListCache = new WeakMap<readonly string[], ReadonlyMap<string, string>>()
+
+function isCaseInsensitivePlatform(platform?: Platform): boolean {
+  return platform === 'darwin' || platform === 'win32'
+}
+
+function foldCaseKey(value: string): string {
+  return (hasNonAscii(value) ? value.normalize('NFC') : value).toLowerCase()
+}
+
+function caseFoldedSetMap(set: ReadonlySet<string>): ReadonlyMap<string, string> {
+  const cached = caseFoldedSetCache.get(set)
+  if (cached) return cached
+  const map = new Map<string, string>()
+  for (const entry of set) {
+    const key = foldCaseKey(entry)
+    if (!map.has(key)) map.set(key, entry)
+  }
+  caseFoldedSetCache.set(set, map)
+  return map
+}
+
+function caseFoldedListMap(list: readonly string[]): ReadonlyMap<string, string> {
+  const cached = caseFoldedListCache.get(list)
+  if (cached) return cached
+  const map = new Map<string, string>()
+  for (const entry of list) {
+    const key = foldCaseKey(entry)
+    if (!map.has(key)) map.set(key, entry)
+  }
+  caseFoldedListCache.set(list, map)
+  return map
+}
+
 function lookupSet(
   set: ReadonlySet<string> | undefined,
   normalizedMap: ReadonlyMap<string, string> | undefined,
   target: string,
+  caseInsensitive: boolean,
 ): string | null {
   if (!set) return null
   if (set.has(target)) return target
-  if (!hasNonAscii(target)) return null
-  const nfc = target.normalize('NFC')
-  if (nfc !== target && set.has(nfc)) return nfc
-  return normalizedMap?.get(nfc) ?? null
+  if (hasNonAscii(target)) {
+    const nfc = target.normalize('NFC')
+    if (nfc !== target && set.has(nfc)) return nfc
+    const normalized = normalizedMap?.get(nfc)
+    if (normalized !== undefined) return normalized
+  }
+  if (!caseInsensitive) return null
+  return caseFoldedSetMap(set).get(foldCaseKey(target)) ?? null
 }
 
 function lookupList(
   list: readonly string[] | undefined,
   normalizedMap: ReadonlyMap<string, string> | undefined,
   target: string,
+  caseInsensitive: boolean,
 ): string | null {
   if (!list || list.length === 0) return null
   if (list.includes(target)) return target
-  if (!hasNonAscii(target)) return null
-  const nfc = target.normalize('NFC')
-  if (nfc !== target && list.includes(nfc)) return nfc
-  return normalizedMap?.get(nfc) ?? null
+  if (hasNonAscii(target)) {
+    const nfc = target.normalize('NFC')
+    if (nfc !== target && list.includes(nfc)) return nfc
+    const normalized = normalizedMap?.get(nfc)
+    if (normalized !== undefined) return normalized
+  }
+  if (!caseInsensitive) return null
+  return caseFoldedListMap(list).get(foldCaseKey(target)) ?? null
+}
+
+function findReadFolder(
+  folderReads: Readonly<Record<string, ReplyFolderRead>>,
+  parent: string,
+  caseInsensitive: boolean,
+): ReplyFolderRead | undefined {
+  const direct =
+    folderReads[parent] ?? (hasNonAscii(parent) ? folderReads[parent.normalize('NFC')] : undefined)
+  if (direct || !caseInsensitive) return direct
+  const foldedParent = foldCaseKey(parent)
+  for (const [key, read] of Object.entries(folderReads)) {
+    if (foldCaseKey(key) === foldedParent) return read
+  }
+  return undefined
 }
 
 function lookupReadFolderEntry(
   folderReads: Readonly<Record<string, ReplyFolderRead>> | undefined,
   target: string,
   kind: 'file' | 'folder',
+  caseInsensitive: boolean,
 ): string | null {
   if (!folderReads) return null
   const parent = parentFolderOf(target)
-  const read =
-    folderReads[parent] ?? (hasNonAscii(parent) ? folderReads[parent.normalize('NFC')] : undefined)
+  const read = findReadFolder(folderReads, parent, caseInsensitive)
   if (!read || read.status !== 'read') return null
   const entries = kind === 'file' ? read.files : read.folders
   if (!entries || entries.length === 0) return null
   if (entries.includes(target)) return target
-  if (!hasNonAscii(target)) return null
-  const nfc = target.normalize('NFC')
+  if (hasNonAscii(target)) {
+    const nfc = target.normalize('NFC')
+    for (const entry of entries) {
+      if (entry.normalize('NFC') === nfc) return entry
+    }
+  }
+  if (!caseInsensitive) return null
+  const foldedTarget = foldCaseKey(target)
   for (const entry of entries) {
-    if (entry.normalize('NFC') === nfc) return entry
+    if (foldCaseKey(entry) === foldedTarget) return entry
   }
   return null
 }
@@ -366,14 +432,20 @@ function lookupReadFolderEntry(
 function isInsideIgnoredFolder(
   ignoredFolders: readonly string[] | undefined,
   target: string,
+  caseInsensitive: boolean,
 ): boolean {
   if (!ignoredFolders || ignoredFolders.length === 0) return false
   const nonAsciiTarget = hasNonAscii(target)
   const nfcTarget = nonAsciiTarget ? target.normalize('NFC') : target
+  const foldedTarget = caseInsensitive ? nfcTarget.toLowerCase() : null
   for (const folder of ignoredFolders) {
     if (target.startsWith(`${folder}/`)) return true
     if (nonAsciiTarget || hasNonAscii(folder)) {
       if (nfcTarget.startsWith(`${folder.normalize('NFC')}/`)) return true
+    }
+    if (foldedTarget !== null) {
+      const foldedFolder = foldCaseKey(folder)
+      if (foldedTarget.startsWith(`${foldedFolder}/`)) return true
     }
   }
   return false
@@ -400,17 +472,19 @@ export function classifyReplyProjectRef(
   folderReads: Readonly<Record<string, ReplyFolderRead>> | undefined,
   link: boolean,
   allowUnindexed = true,
+  platform?: Platform,
 ): ClassifiedReplyFileRef | null {
+  const caseInsensitive = isCaseInsensitivePlatform(platform)
   const matchKnownFile = (): string | null =>
-    lookupSet(files?.known, files?.normalizedKnown, ref.path) ??
-    lookupList(files?.ignored, files?.normalizedIgnored, ref.path) ??
-    lookupReadFolderEntry(folderReads, ref.path, 'file')
+    lookupSet(files?.known, files?.normalizedKnown, ref.path, caseInsensitive) ??
+    lookupList(files?.ignored, files?.normalizedIgnored, ref.path, caseInsensitive) ??
+    lookupReadFolderEntry(folderReads, ref.path, 'file', caseInsensitive)
 
   const matchKnownFolder = (): string | null =>
-    lookupSet(files?.knownFolders, files?.normalizedFolders, ref.path) ??
-    lookupReadFolderEntry(folderReads, ref.path, 'folder')
+    lookupSet(files?.knownFolders, files?.normalizedFolders, ref.path, caseInsensitive) ??
+    lookupReadFolderEntry(folderReads, ref.path, 'folder', caseInsensitive)
 
-  const insideIgnored = isInsideIgnoredFolder(files?.ignoredFolders, ref.path)
+  const insideIgnored = isInsideIgnoredFolder(files?.ignoredFolders, ref.path, caseInsensitive)
   const canAssumeUnindexed =
     link &&
     allowUnindexed &&

@@ -676,6 +676,8 @@ export class SessionDispatcher {
     report: boolean
     /** Set when a Bot writes into one of the user's sessions there, at most at its level. */
     bot?: FromBot
+    /** True when `bot` only attributes a follow-up to the Bot's own `bot_work` session. */
+    ownBotWork?: boolean
   }): Promise<RemoteToolDelivery> {
     await this.load()
     if (!params.targetHost.hostId) {
@@ -720,6 +722,7 @@ export class SessionDispatcher {
         text: params.text,
         from,
         now: params.now,
+        ...(params.ownBotWork ? { ownBotWork: true } : {}),
       })
 
       if (params.report) {
