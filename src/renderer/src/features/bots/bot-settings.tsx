@@ -1851,6 +1851,7 @@ function ComputerSection({
         >
           <Dropdown
             align="end"
+            className="kbn-sync-menu"
             title={t('syncMode.title')}
             items={[
               {
