@@ -95,12 +95,18 @@ export interface PromptCacheDrop {
 }
 
 /**
- * The shortest time a provider documents keeping a prompt cache after its last use, or null.
- * Checked on 2026-10-24: OpenAI keeps it at least 30 minutes for GPT-5.5 and later, and 5 to 10
- * minutes of inactivity for earlier models; Anthropic 5 minutes unless a request asks for an hour.
+ * The retention window used to estimate prompt cache expiry when the agent does not report an
+ * explicit TTL, or null. Checked on 2026-10-24: OpenAI keeps it at least 30 minutes for GPT-5.5
+ * and later, and 5 to 10 minutes of inactivity for earlier models; Anthropic 5 minutes unless a
+ * request asks for an hour. Google Gemini relies on server-managed implicit caching with no fixed
+ * TTL, so we apply a conservative 60-minute expiry ceiling (returned with `estimate: true`, so
+ * the composer tray's `authoritativeExpiry()` does not show a fake stopwatch while sidebar
+ * dimming, hover cards, and expired-cache notices treat >60m idle Gemini sessions as probably
+ * expired).
  */
 function documentedTtl(provider: string | null, model: string | null): number | null {
   if (provider === 'anthropic') return 5 * MINUTE
+  if (provider === 'google') return HOUR
   if (provider !== 'openai') return null
   return model !== null && isGpt55OrLater(model) ? 30 * MINUTE : 5 * MINUTE
 }
@@ -123,6 +129,15 @@ function isClaudeModel(model: string): boolean {
 /** Built-in Claude Code model aliases (e.g. "default", "opus", "sonnet[1m]"). */
 function isClaudeCodeAlias(model: string): boolean {
   return /^(?:default|opus|sonnet|haiku|fable|opusplan)(?:\[[^\]]*\])?$/i.test(model)
+}
+
+function isGeminiModel(model: string): boolean {
+  return /^(?:[^/]+\/)?gemini-/i.test(model)
+}
+
+/** Built-in Gemini CLI model aliases (e.g. "auto", "auto-gemini-3", "pro", "flash", "flash-lite"). */
+function isGeminiCliAlias(model: string): boolean {
+  return /^(?:auto(?:-gemini-[\d.]+)?|pro|flash(?:-lite)?)$/i.test(model)
 }
 
 export interface CacheExpiry {
@@ -189,8 +204,13 @@ export function endingWindow(ttl: number): number {
  * documented minimum when the transcript has no explicit ephemeral TTL. codex-acp reports a model
  * provider other than OpenAI as a gateway account, and Bedrock as an external one, so Codex is
  * OpenAI only on a ChatGPT account or an OpenAI API key. Antigravity runs Claude models on
- * Anthropic's prompt cache; Gemini uses implicit server-managed caching with no fixed TTL.
- * OpenCode and Pi name the provider in the model (`provider/model`).
+ * Anthropic's prompt cache and Gemini models on Google's implicit cache, which uses a conservative
+ * 60-minute expiry ceiling (returned with `estimate: true`, so the composer tray's
+ * `authoritativeExpiry()` does not show a fake stopwatch while sidebar dimming, hover cards, and
+ * expired-cache notices treat >60m idle Gemini sessions as probably expired). Gemini CLI maps to
+ * Google's implicit cache unless routed through a gateway account. OpenCode and Pi name the
+ * provider in the model (`provider/model`), normalizing Google/Vertex/Gemini prefixes to `'google'`
+ * only for Gemini models so non-Gemini models on those providers are not misclassified.
  */
 function providerOf(
   agentId: AgentId,
@@ -206,13 +226,28 @@ function providerOf(
     return account?.kind === 'account' || account?.kind === 'api_key' ? 'openai' : null
   }
   if (harness === 'antigravity') {
-    return model !== null && isClaudeModel(model) ? 'anthropic' : null
+    if (model !== null && isClaudeModel(model)) return 'anthropic'
+    if (model !== null && isGeminiModel(model)) return 'google'
+    return null
+  }
+  if (harness === 'gemini') {
+    if (account?.kind === 'gateway') return null
+    return model === null || isGeminiModel(model) || isGeminiCliAlias(model) ? 'google' : null
   }
   if ((harness !== 'opencode' && harness !== 'pi') || model === null) return null
   const slash = model.indexOf('/')
   if (slash <= 0) return null
   const provider = model.slice(0, slash).toLowerCase()
-  return provider === 'openai-codex' ? 'openai' : provider
+  if (provider === 'openai-codex') return 'openai'
+  if (
+    provider === 'google' ||
+    provider === 'google-vertex' ||
+    provider === 'google-gemini-cli' ||
+    provider === 'gemini'
+  ) {
+    return isGeminiModel(model) ? 'google' : null
+  }
+  return provider
 }
 
 /**
