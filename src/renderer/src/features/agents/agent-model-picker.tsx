@@ -2106,15 +2106,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     })
   }
 
-  const shownAnyRated =
-    !isRolesView &&
-    !cardBody &&
-    !reading &&
-    (useGroupedMenu
-      ? groupedModels
-      : basePicker.models.concat(!shownLists.hasFavorites ? basePicker.more : [])
-    ).some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined)
-
   const idleCaption: string | undefined = (() => {
     if (isRolesView) {
       if (!roles || roles.length === 0) return t('agentPicker.rolesEmptyCaption')
@@ -2184,9 +2175,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           cardKey={viewed}
           cardEnter={cardEnter}
           cardBody={cardBody}
-          fillList={
-            !isRolesView && (useGroupedMenu ? !groupedSplit.hasFavorites : !shownLists.hasFavorites)
-          }
+          fillList={!isRolesView}
           order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView}
           triggerMorphKey={triggerMorphKey}
@@ -2298,7 +2287,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               }}
             />
           }
-          head={(row, pointing) => (
+          head={(row, pointing, anyRated) => (
             <UnifiedHead
               isRoles={isRolesView}
               roleCount={roles?.length ?? 0}
@@ -2308,7 +2297,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               }}
               status={shownStatus}
               tag={shownTag}
-              showCols={shownAnyRated}
+              showCols={!isRolesView && !cardBody && !reading && Boolean(anyRated)}
               source={row ? rowSources.get(row.id) : undefined}
               aboutRow={pointing}
               hasProvider={hasBoundProviders}

@@ -10,6 +10,7 @@ function runUntilSettled(
   moreCount: number,
   measure: (promoted: number) => {
     spareHeight: number
+    moreHeight?: number
     popHeight: number
     baselineHeight: number
     cardOverflow: boolean
@@ -143,6 +144,101 @@ describe('nextModelPickerFillState', () => {
 
     // 3 * 44 = 132 <= 160 fits; 4 * 44 = 176 overshoots.
     expect(result.state).toEqual({ sig: 'open1:omp', count: 3, phase: 'done' })
+    expect(result.steps).toBeLessThanOrEqual(4)
+  })
+
+  it('reclaims More models row height when all remaining models fit without it', () => {
+    // 135px spare + 30px More row = 165px >= 4 * 40px, so all 4 overflow models promote directly.
+    const rowHeight = 40
+    const moreRowHeight = 30
+    const initialSpare = 135
+
+    const result = runUntilSettled(4, (promoted) => {
+      const remaining = 4 - promoted
+      const moreVisible = remaining > 0
+      const used = promoted * rowHeight - (moreVisible ? 0 : moreRowHeight)
+      return {
+        spareHeight: Math.max(0, initialSpare - used),
+        moreHeight: moreVisible ? moreRowHeight : 0,
+        popHeight: 386,
+        baselineHeight: 386,
+        cardOverflow: used > initialSpare,
+        rowHeight,
+      }
+    })
+
+    expect(result.state).toEqual({ sig: 'open1:omp', count: 4, phase: 'done' })
+    expect(result.steps).toBe(2)
+  })
+
+  it('keeps More models when remaining models still exceed spare plus reclaimed More row height', () => {
+    // 50px spare + 30px More row = 80px < 3 * 40px; only 1 fits while keeping More models visible.
+    const rowHeight = 40
+    const moreRowHeight = 30
+    const initialSpare = 50
+
+    const result = runUntilSettled(3, (promoted) => {
+      const remaining = 3 - promoted
+      const moreVisible = remaining > 0
+      const used = promoted * rowHeight - (moreVisible ? 0 : moreRowHeight)
+      return {
+        spareHeight: Math.max(0, initialSpare - used),
+        moreHeight: moreVisible ? moreRowHeight : 0,
+        popHeight: 386,
+        baselineHeight: 386,
+        cardOverflow: used > initialSpare,
+        rowHeight,
+      }
+    })
+
+    expect(result.state).toEqual({ sig: 'open1:omp', count: 1, phase: 'done' })
+    expect(result.steps).toBe(2)
+  })
+
+  it('reclaims More models height for a single remaining model', () => {
+    // 14px spare + 30px More row = 44px >= 40px row.
+    const rowHeight = 40
+    const moreRowHeight = 30
+    const initialSpare = 14
+
+    const result = runUntilSettled(1, (promoted) => {
+      const moreVisible = promoted === 0
+      const used = promoted * rowHeight - (moreVisible ? 0 : moreRowHeight)
+      return {
+        spareHeight: Math.max(0, initialSpare - used),
+        moreHeight: moreVisible ? moreRowHeight : 0,
+        popHeight: 386,
+        baselineHeight: 386,
+        cardOverflow: used > initialSpare,
+        rowHeight,
+      }
+    })
+
+    expect(result.state).toEqual({ sig: 'open1:omp', count: 1, phase: 'done' })
+    expect(result.steps).toBe(2)
+  })
+
+  it('shrinks cleanly if reclaiming More models overshoots due to taller promoted rows', () => {
+    // Initial rowHeight estimate is 36px (54 + 30 = 84 >= 72), but promoted rows are 46px (92 - 30 = 62 > 54).
+    const initialSpare = 54
+    const moreRowHeight = 30
+    const actualRowHeight = 46
+
+    const result = runUntilSettled(2, (promoted) => {
+      const remaining = 2 - promoted
+      const moreVisible = remaining > 0
+      const used = promoted * actualRowHeight - (moreVisible ? 0 : moreRowHeight)
+      return {
+        spareHeight: Math.max(0, initialSpare - used),
+        moreHeight: moreVisible ? moreRowHeight : 0,
+        popHeight: 386,
+        baselineHeight: 386,
+        cardOverflow: used > initialSpare,
+        rowHeight: promoted === 0 ? 36 : actualRowHeight,
+      }
+    })
+
+    expect(result.state).toEqual({ sig: 'open1:omp', count: 1, phase: 'done' })
     expect(result.steps).toBeLessThanOrEqual(4)
   })
 })

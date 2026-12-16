@@ -15,7 +15,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  MODEL_PICKER_MAX_PROMOTIONS,
   nextModelPickerFillState,
   type ModelPickerFillState,
 } from "@shared/model-picker-fill";
@@ -229,8 +228,9 @@ export type ModelPickerProps = {
   /** Kettu: a column at the menu's left, such as the agents whose models it lists */
   rail?: ReactNode;
   /** Kettu: the card's heading in place of "Model" and the strength columns; as a function it gets
-   * the pointed row (in the list or More models), else the chosen one, and whether a row is pointed */
-  head?: ReactNode | ((row: PickerModel | undefined, pointing: boolean) => ReactNode);
+   * the pointed row (in the list or More models), else the chosen one, whether a row is pointed,
+   * and whether any visible row carries ratings */
+  head?: ReactNode | ((row: PickerModel | undefined, pointing: boolean, anyRated?: boolean) => ReactNode);
   /** Kettu: the models are being read; the list holds placeholders and the last row says this */
   busy?: string;
   /** Kettu: what the last row says while no row or control is pointed at */
@@ -427,6 +427,50 @@ function flySideFor(menuLeft: number, menuRight: number, start: number, end: num
   const right = end - 12 - (menuRight + 6);
   const left = menuLeft - 6 - (start + 12);
   return right >= width || right >= left ? "right" : "left";
+}
+
+/** Measures card chrome height excluding the dynamic list, More row, and spring spacer. */
+function measureCardChromeHeight(
+  card: HTMLElement | null,
+  list: HTMLElement | null,
+  more: HTMLElement | null,
+  spring: HTMLElement | null,
+): number {
+  if (!card) return 0;
+  let total = 0;
+  for (let child = card.firstElementChild; child; child = child.nextElementSibling) {
+    if (child === list || child === more || child === spring) continue;
+    if (child instanceof HTMLElement) total += child.offsetHeight;
+  }
+  return total;
+}
+
+/** Estimates rendered height of the next candidate overflow row, avoiding single tall-note outliers. */
+function measureFillRowHeight(
+  list: HTMLElement | null,
+  nextMore: PickerModel | undefined,
+  anyRated: boolean,
+): number | undefined {
+  if (!list) return undefined;
+  let minAll = Infinity;
+  let matchHeight: number | undefined;
+  const nextHasDesc = Boolean(nextMore?.description || nextMore?.note);
+  for (let el = list.firstElementChild; el; el = el.nextElementSibling) {
+    if (!(el instanceof HTMLElement) || !el.classList.contains("ui-mdpc__option")) continue;
+    const h = el.offsetHeight;
+    if (h <= 0) continue;
+    const hasNote = el.querySelector(".kmp-optnote") !== null;
+    const hasDesc = el.querySelector(".ui-mdpc__desc") !== null;
+    if (!hasNote && h < minAll) minAll = h;
+    if (!hasNote && hasDesc === nextHasDesc) matchHeight = h;
+  }
+  if (matchHeight !== undefined) return matchHeight;
+  if (!nextHasDesc && !anyRated && Number.isFinite(minAll)) return Math.min(minAll, 32);
+  if (Number.isFinite(minAll)) return minAll;
+  const last = list.lastElementChild;
+  return last instanceof HTMLElement && last.classList.contains("ui-mdpc__option") && last.offsetHeight > 0
+    ? last.offsetHeight
+    : undefined;
 }
 
 type OptionProps = {
@@ -720,6 +764,7 @@ export function ModelPicker({
   const listRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const springRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
   const listFillRef = useRef<HTMLSpanElement>(null);
   const listFillShownRef = useRef(false);
   const flyListRef = useRef<HTMLDivElement>(null);
@@ -733,6 +778,8 @@ export function ModelPicker({
   const [innerEffort, setInnerEffort] = useState<ModelEffort>(defaultEffort);
   const [innerOpen, setInnerOpen] = useState(defaultOpen);
   const [openGen, setOpenGen] = useState(0);
+  const [fillLayoutGen, setFillLayoutGen] = useState(0);
+  const [room, setRoom] = useState<number | null>(null);
   const chosenId = value ?? innerValue;
   const isThinking = thinking ?? innerThinking;
   const isSearching = webSearch ?? innerSearch;
@@ -743,7 +790,7 @@ export function ModelPicker({
   // Kettu: fill-the-list-first promotes leading More models into the main list while the open menu keeps its height
   const modelIds = models.map((m) => m.id).join("\n");
   const moreIds = more.map((m) => m.id).join("\n");
-  const fillSig = `${openGen}:${cardKey ?? ""}:${fillList ? 1 : 0}:${busy ? 1 : 0}:${cardBody ? 1 : 0}:${modelIds}:${moreIds}`;
+  const fillSig = `${openGen}:${cardKey ?? ""}:${fillList ? 1 : 0}:${busy ? 1 : 0}:${cardBody ? 1 : 0}:${room ?? 0}:${fillLayoutGen}:${modelIds}:${moreIds}`;
   const [fillState, setFillState] = useState<ModelPickerFillState>({
     sig: "",
     count: 0,
@@ -774,24 +821,41 @@ export function ModelPicker({
   /** Kettu: also `toggle:<id>`, `action:<id>` and `effort` */
   const [hint, setHint] = useState<string | null>(null);
 
-  const lit = visibleModels[pointing ? active : chosenIndex] ?? chosen;
+  // Sync open/close state before layout effects run so controlled opens avoid a double fill pass.
+  const [prevOpen, setPrevOpen] = useState(isOpen);
+  if (prevOpen !== isOpen) {
+    setPrevOpen(isOpen);
+    if (isOpen) {
+      setOpenGen((g) => g + 1);
+      setActive(startIndex);
+      setPointing(false);
+    } else {
+      setHint(null);
+      setFlyOpen(false);
+      setFlyPointing(false);
+      setQuery("");
+    }
+  }
+  if (flyOpen && remainingMore.length === 0) {
+    setFlyOpen(false);
+    setFlyPointing(false);
+    setQuery("");
+  }
+
+  const safeActive =
+    visibleModels.length === 0
+      ? 0
+      : pointing
+        ? Math.min(active, visibleModels.length - 1)
+        : chosenIndex >= 0
+          ? chosenIndex
+          : Math.min(active, visibleModels.length - 1);
+  const lit = visibleModels[pointing ? safeActive : chosenIndex] ?? chosen;
 
   /* ---------- Opening and closing ---------- */
 
-  const wasOpen = useRef(isOpen);
   const setOpen = (next: boolean, focus?: "list" | "trigger") => {
     if (next !== isOpen) {
-      wasOpen.current = next;
-      if (next) {
-        setOpenGen((g) => g + 1);
-        setActive(startIndex);
-        setPointing(false);
-      } else {
-        setHint(null);
-        setFlyOpen(false);
-        setFlyPointing(false);
-        setQuery("");
-      }
       setInnerOpen(next);
       onOpenChange?.(next);
     }
@@ -799,20 +863,6 @@ export function ModelPicker({
     if (focus === "list") requestAnimationFrame(() => listRef.current?.focus({ preventScroll: true }));
     if (focus === "trigger") triggerRef.current?.focus({ preventScroll: true });
   };
-  // The parent may open the menu itself – start on the chosen row
-  useEffect(() => {
-    if (isOpen && !wasOpen.current) {
-      setOpenGen((g) => g + 1);
-      setActive(startIndex);
-      setPointing(false);
-    } else if (!isOpen && wasOpen.current) {
-      setHint(null);
-      setFlyOpen(false);
-      setFlyPointing(false);
-      setQuery("");
-    }
-    wasOpen.current = isOpen;
-  }, [isOpen, startIndex]);
 
   // Kettu: another list or card, as another agent's models, starts on its chosen row with More models shut
   const cardIdentity = `${cardKey ?? ""}\0${modelIds}`;
@@ -855,10 +905,11 @@ export function ModelPicker({
   } | null>(null);
   const openMinHeightRef = useRef(0);
   const baselineHeightRef = useRef(0);
+  const fillPhaseRef = useRef<ModelPickerFillState["phase"]>("done");
+  const settledBudgetRef = useRef<{ pop: number; card: number; chrome: number } | null>(null);
   const [shift, setShift] = useState(0);
   // Kettu: the side the menu opens on, and the height it may take when neither side has room for all of it
   const [placedSide, setPlacedSide] = useState(side);
-  const [room, setRoom] = useState<number | null>(null);
   const [lift, setLift] = useState(0);
   // Kettu: a switch's effect shows while the menu is open and the switch is on, and stays a moment to fade out
   const glowId = isOpen ? toggles?.find((t) => t.effect && t.on)?.id : undefined;
@@ -904,79 +955,6 @@ export function ModelPicker({
     },
     [layerId],
   );
-
-  // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
-  const hasRail = Boolean(rail);
-  useLayoutEffect(() => {
-    const pop = popRef.current;
-    if (!isOpen) {
-      openMinHeightRef.current = 0;
-      baselineHeightRef.current = 0;
-      if (pop) pop.style.minHeight = "";
-      return;
-    }
-    if (!pop) return;
-    const card = cardRef.current;
-    const list = listRef.current;
-    const cardOverflow = Boolean(
-      (card && card.scrollHeight > card.clientHeight + 1) ||
-        (list && list.scrollHeight > list.clientHeight + 1),
-    );
-
-    if (!fillList || busy || cardBody || more.length === 0) {
-      if (hasRail) {
-        const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
-        openMinHeightRef.current = nextMin;
-        pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
-      }
-      return;
-    }
-
-    if (fillState.sig !== fillSig) {
-      const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
-      if (hasRail) {
-        openMinHeightRef.current = base;
-        pop.style.minHeight = `min(${base}px, var(--ui-mdpc-room, ${base}px))`;
-      }
-      baselineHeightRef.current = pop.offsetHeight;
-    }
-
-    const lastRow = listRef.current?.lastElementChild;
-    const rowHeight =
-      lastRow instanceof HTMLElement && lastRow.classList.contains("ui-mdpc__option") && lastRow.offsetHeight > 0
-        ? lastRow.offsetHeight
-        : undefined;
-    const springHeight = springRef.current?.offsetHeight ?? 0;
-    const moreHeight = moreRef.current?.offsetHeight ?? 0;
-    const eliminatesMore =
-      remainingMore.length === 1 ||
-      (rowHeight !== undefined &&
-        remainingMore.length > 1 &&
-        remainingMore.length <= MODEL_PICKER_MAX_PROMOTIONS - promoted &&
-        Math.floor((springHeight + moreHeight) / rowHeight) >= remainingMore.length);
-    const spareHeight = springHeight + (eliminatesMore ? moreHeight : 0);
-
-    const next = nextModelPickerFillState({
-      state: fillState,
-      sig: fillSig,
-      promoted,
-      remainingMoreCount: remainingMore.length,
-      spareHeight,
-      popHeight: pop.offsetHeight,
-      baselineHeight: baselineHeightRef.current,
-      cardOverflow,
-      rowHeight,
-    });
-    if (next) {
-      setFillState(next);
-      return;
-    }
-    if (hasRail) {
-      const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
-      openMinHeightRef.current = nextMin;
-      pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
-    }
-  }, [isOpen, hasRail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.phase]);
 
   useLayoutEffect(() => {
     if (!isOpen) return;
@@ -1062,6 +1040,143 @@ export function ModelPicker({
     };
   }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds]);
 
+  // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
+  const hasRail = Boolean(rail);
+  const nextOverflowModel = remainingMore[0];
+  useLayoutEffect(() => {
+    const pop = popRef.current;
+    if (!isOpen) {
+      openMinHeightRef.current = 0;
+      baselineHeightRef.current = 0;
+      settledBudgetRef.current = null;
+      fillPhaseRef.current = "done";
+      if (pop) pop.style.minHeight = "";
+      return;
+    }
+    if (!pop) return;
+    const card = cardRef.current;
+    const list = listRef.current;
+    const cardOverflow = Boolean(
+      (card && card.scrollHeight > card.clientHeight + 1) ||
+        (list && list.scrollHeight > list.clientHeight + 1),
+    );
+
+    if (!fillList || busy || cardBody || more.length === 0) {
+      settledBudgetRef.current = null;
+      fillPhaseRef.current = "done";
+      if (hasRail) {
+        const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
+        openMinHeightRef.current = nextMin;
+        pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
+      }
+      return;
+    }
+
+    if (fillState.sig !== fillSig) {
+      settledBudgetRef.current = null;
+      const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
+      if (hasRail) {
+        openMinHeightRef.current = base;
+        pop.style.minHeight = `min(${base}px, var(--ui-mdpc-room, ${base}px))`;
+      }
+      baselineHeightRef.current = pop.offsetHeight;
+    }
+
+    const rowHeight = measureFillRowHeight(list, nextOverflowModel, anyRated);
+    const springHeight = springRef.current?.offsetHeight ?? 0;
+    const moreHeight = moreRef.current?.offsetHeight ?? 0;
+
+    const next = nextModelPickerFillState({
+      state: fillState,
+      sig: fillSig,
+      promoted,
+      remainingMoreCount: remainingMore.length,
+      spareHeight: springHeight,
+      moreHeight,
+      popHeight: pop.offsetHeight,
+      baselineHeight: baselineHeightRef.current,
+      cardOverflow,
+      rowHeight,
+    });
+    if (next) {
+      fillPhaseRef.current = next.phase;
+      setFillState(next);
+      return;
+    }
+    fillPhaseRef.current = "done";
+    settledBudgetRef.current = {
+      pop: pop.clientHeight,
+      card: card?.clientHeight ?? 0,
+      chrome: measureCardChromeHeight(card, list, moreRef.current, springRef.current),
+    };
+    if (hasRail) {
+      const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
+      openMinHeightRef.current = nextMin;
+      pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
+    }
+  }, [
+    isOpen,
+    hasRail,
+    fillList,
+    busy,
+    cardBody,
+    more.length,
+    fillSig,
+    fillState,
+    promoted,
+    remainingMore.length,
+    anyRated,
+    nextOverflowModel,
+  ]);
+
+  const hasCustomSettings = Boolean(
+    effortSlot ||
+      ownEffort ||
+      effortUnavailable ||
+      (selects?.length ?? 0) > 0 ||
+      (toggles?.length ?? 0) > 0 ||
+      (actions?.length ?? 0) > 0,
+  );
+
+  // Re-measure fill capacity if rail, viewport clamp, or bottom settings height changes after settling.
+  useEffect(() => {
+    if (!isOpen || !fillList || busy || cardBody || more.length === 0) return;
+    if (typeof ResizeObserver === "undefined") return;
+    const pop = popRef.current;
+    const card = cardRef.current;
+    if (!pop || !card) return;
+    let rafId = 0;
+    const check = () => {
+      rafId = 0;
+      if (fillPhaseRef.current !== "done") return;
+      const settled = settledBudgetRef.current;
+      if (!settled) return;
+      const nextPop = pop.clientHeight;
+      const nextCard = card.clientHeight;
+      const nextChrome = measureCardChromeHeight(card, listRef.current, moreRef.current, springRef.current);
+      if (
+        Math.abs(nextPop - settled.pop) >= 2 ||
+        Math.abs(nextCard - settled.card) >= 2 ||
+        Math.abs(nextChrome - settled.chrome) >= 2
+      ) {
+        settledBudgetRef.current = null;
+        setFillLayoutGen((g) => g + 1);
+      }
+    };
+    const schedule = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(check);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(pop);
+    observer.observe(card);
+    if (settingsRef.current) observer.observe(settingsRef.current);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [isOpen, fillList, busy, cardBody, more.length, cardKey, hasCustomSettings]);
+
   // Kettu: glide the trigger to its new width when a pick changes what it shows
   const lastTriggerWidthRef = useRef(0);
   const morphingRef = useRef(false);
@@ -1137,7 +1252,7 @@ export function ModelPicker({
       listFillShownRef.current = false;
       return;
     }
-    const row = listRef.current?.querySelector<HTMLElement>(`[data-opt-index="${active}"]`);
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-opt-index="${safeActive}"]`);
     if (!row) {
       fill.style.opacity = "0";
       listFillShownRef.current = false;
@@ -1149,7 +1264,7 @@ export function ModelPicker({
     fill.style.height = `${row.offsetHeight}px`;
     fill.style.opacity = "1";
     listFillShownRef.current = true;
-  }, [isOpen, pointing, active, cardKey, visibleModels.length]);
+  }, [isOpen, pointing, safeActive, cardKey, visibleModels.length, promoted]);
 
   // Kettu: glide one shared fill layer behind the hovered/keyboard-active row in More models
   useLayoutEffect(() => {
@@ -1255,7 +1370,7 @@ export function ModelPicker({
         : Math.max(0, start + 12 - (box.left - 6 - width)),
     );
     setFlyTop(Math.max(0, Math.min(row.offsetTop - 4, pop.offsetHeight - fly.offsetHeight)));
-  }, [flyOpen, query]);
+  }, [flyOpen, query, promoted]);
   const onFlyKey = (e: KeyboardEvent) => {
     const n = shownMore.length;
     if (e.key === "Escape") {
@@ -1297,12 +1412,12 @@ export function ModelPicker({
   // A long list scrolls – the row the arrows are on stays in view
   useEffect(() => {
     const list = listRef.current;
-    const row = list?.querySelector<HTMLElement>(`[data-opt-index="${active}"]`) ?? undefined;
+    const row = list?.querySelector<HTMLElement>(`[data-opt-index="${safeActive}"]`) ?? undefined;
     if (!isOpen || !list || !row) return;
     if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
-  }, [active, isOpen, cardKey]);
+  }, [safeActive, isOpen, cardKey]);
 
   /* ---------- Keyboard ---------- */
 
@@ -1327,14 +1442,14 @@ export function ModelPicker({
       setPointing(true);
     };
     if (e.key === "ArrowDown") {
-      move(pointing ? active + 1 : chosenIndex >= 0 ? chosenIndex + 1 : 0);
+      move(pointing ? safeActive + 1 : chosenIndex >= 0 ? chosenIndex + 1 : 0);
     } else if (e.key === "ArrowUp") {
-      move(pointing ? active - 1 : chosenIndex >= 0 ? chosenIndex - 1 : n - 1);
+      move(pointing ? safeActive - 1 : chosenIndex >= 0 ? chosenIndex - 1 : n - 1);
     } else if (e.key === "Home") move(0);
     else if (e.key === "End") move(n - 1);
     else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      pick(pointing ? active : chosenIndex >= 0 ? chosenIndex : 0);
+      pick(pointing ? safeActive : chosenIndex >= 0 ? chosenIndex : 0);
     }
   };
   // The fill sits under the chosen level – the levels are as wide as their words, so it is measured
@@ -1474,15 +1589,7 @@ export function ModelPicker({
   }
 
   // Ids by position – a model id may hold spaces or slashes, which an element id can't
-  const activeId = visibleModels[active] ? `${uid}-opt-${active}` : undefined;
-  const hasCustomSettings = Boolean(
-    effortSlot ||
-      ownEffort ||
-      effortUnavailable ||
-      (selects?.length ?? 0) > 0 ||
-      (toggles?.length ?? 0) > 0 ||
-      (actions?.length ?? 0) > 0,
-  );
+  const activeId = visibleModels[safeActive] ? `${uid}-opt-${safeActive}` : undefined;
   const toggleButtons = (toggles ?? []).map((t) => (
     <button
       key={t.id}
@@ -1656,7 +1763,7 @@ export function ModelPicker({
             return (
             <div className="ui-mdpc__head">
               {typeof head === "function"
-                ? head(flyRow ?? lit, !!flyRow || pointing)
+                ? head(flyRow ?? lit, !!flyRow || pointing, anyRated)
                 : (head ?? <span>{labels.model}</span>)}
               {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
               {!head && anyRated && (
@@ -1711,7 +1818,7 @@ export function ModelPicker({
                       index={i}
                       optionId={`${uid}-opt-${i}`}
                       selected={i === chosenIndex}
-                      active={i === active}
+                      active={i === safeActive}
                       lit={m.id === lit?.id}
                       labels={labels}
                       onPoint={onPoint}
@@ -1747,12 +1854,12 @@ export function ModelPicker({
                   </button>
                 </div>
               )}
-              {rail && <div ref={springRef} className="ui-mdpc__spring" aria-hidden="true" />}
+              {(rail || fillList) && <div ref={springRef} className="ui-mdpc__spring" aria-hidden="true" />}
 
               {toggles || selects || effortSlot || efforts || effortUnavailable ? (
                 hasCustomSettings ? (
                   // Kettu: the agent's effort, segmented settings and switches in the same rows, and actions after them
-                  <div className="ui-mdpc__settings">
+                  <div ref={settingsRef} className="ui-mdpc__settings">
                     {effortSlot ? (
                       <div
                         className="ui-mdpc__effort-slot"
@@ -1865,7 +1972,7 @@ export function ModelPicker({
                   </div>
                 ) : null
               ) : (
-                <div className="ui-mdpc__settings">
+                <div ref={settingsRef} className="ui-mdpc__settings">
                   <button
                     type="button"
                     role="switch"
