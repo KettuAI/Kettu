@@ -415,12 +415,13 @@ export class RemoteBrowser {
         error: { ...answer.error, message: unmapped(answer.error.message, mappings) as string },
       }
     }
-    const { text, value, image } = answer.result
+    const { text, value, image, imageMimeType } = answer.result
     return {
       result: {
         text: `${unmapped(text, mappings) as string}${remapNote}`,
         value: unmapped(value, mappings) as Record<string, unknown>,
         ...(image ? { image } : {}),
+        ...(imageMimeType ? { imageMimeType } : {}),
       },
     }
   }

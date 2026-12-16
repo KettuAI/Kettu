@@ -34,6 +34,8 @@ export const SETTLE_MAX_MS = 5_000
 export const MAX_PAGE_HEIGHT = 8_000
 /** A screenshot's longer side, in pixels. */
 export const MAX_SHOT_SIDE = 2_000
+/** JPEG quality (0-100) for `browser_take_screenshot` captures. */
+export const SCREENSHOT_JPEG_QUALITY = 85
 export const MAX_CONSOLE = 200
 export const MAX_REQUESTS = 300
 /** The longest JSON value browser_evaluate returns. */
@@ -2530,7 +2532,8 @@ export class BrowserCdp {
     const scale = clip && longest > MAX_SHOT_SIDE ? MAX_SHOT_SIDE / longest : 1
     const capture = (): Promise<{ data: string }> =>
       this.send<{ data: string }>(sessionId, 'Page.captureScreenshot', {
-        format: 'png',
+        format: 'jpeg',
+        quality: SCREENSHOT_JPEG_QUALITY,
         fromSurface: true,
         ...(clip
           ? {
@@ -2555,6 +2558,7 @@ export class BrowserCdp {
       text: `Took a screenshot of ${what} at ${contents.getURL() || 'about:blank'}.`,
       value: { url: contents.getURL(), title: contents.getTitle() },
       image: captured.data,
+      imageMimeType: 'image/jpeg',
     }
   }
 
