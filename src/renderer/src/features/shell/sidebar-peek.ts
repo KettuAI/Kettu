@@ -1,5 +1,9 @@
 import { useLayoutEffect, type RefObject } from 'react'
 import { useSessionDragStore } from '@renderer/features/split/session-drag-model'
+import {
+  isEventInsideProtectedContainers,
+  isNodeInsideProtectedContainers,
+} from '@renderer/lib/protected-surface'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
@@ -116,6 +120,14 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
     }
     const leave = (event: Event): void => {
       if ((event as PointerEvent).pointerType === 'touch') return
+      if (
+        isNodeInsideProtectedContainers(
+          (event as PointerEvent).relatedTarget as Node | null,
+          regions,
+        )
+      ) {
+        return
+      }
       over = false
       clearTimeout(openTimer)
       settle()
@@ -124,6 +136,51 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
       region.addEventListener('pointerenter', enter)
       region.addEventListener('pointerleave', leave)
     }
+
+    // While peeking, elevated protected surfaces inside the sidebar render in shadow hosts on
+    // <html> outside `.ui-as-side`. Track pointer moves at window level so leaving an elevated
+    // card onto the main pane or outside the window still closes the peek, while re-entering it
+    // during `closing` cancels the fade-out.
+    let peekTracking = false
+    const onWindowPointerOver = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return
+      const peek = useViewStore.getState().sidebarPeek
+      if (peek === null) return
+      if (isEventInsideProtectedContainers(event, regions)) {
+        over = true
+        clearTimeout(closeTimer)
+        if (peek === 'closing') show()
+        return
+      }
+      if (over) {
+        over = false
+        clearTimeout(openTimer)
+        settle()
+      }
+    }
+    const onWindowPointerLeave = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return
+      if (useViewStore.getState().sidebarPeek === null) return
+      if (event.type === 'pointerout' && event.relatedTarget !== null) return
+      over = false
+      clearTimeout(openTimer)
+      settle()
+    }
+    const syncPeekPointerTracking = (active: boolean): void => {
+      if (active === peekTracking) return
+      peekTracking = active
+      if (active) {
+        window.addEventListener('pointerover', onWindowPointerOver, true)
+        window.addEventListener('pointerout', onWindowPointerLeave, true)
+        document.documentElement.addEventListener('pointerleave', onWindowPointerLeave)
+      } else {
+        window.removeEventListener('pointerover', onWindowPointerOver, true)
+        window.removeEventListener('pointerout', onWindowPointerLeave, true)
+        document.documentElement.removeEventListener('pointerleave', onWindowPointerLeave)
+      }
+    }
+    syncPeekPointerTracking(useViewStore.getState().sidebarPeek !== null)
+
     // Before the page's own handlers, so Escape that closes a menu or dialog leaves the sidebar.
     const escape = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && useViewStore.getState().sidebarPeek === 'open' && !held())
@@ -135,8 +192,7 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
     // swallowing the click, unless a menu, dialog, or hover card is actively holding it open.
     const pointerDownOutside = (event: PointerEvent): void => {
       if (useViewStore.getState().sidebarPeek !== 'open' || held()) return
-      const target = event.target as Node | null
-      if (target && regions.some((region) => region.contains(target))) return
+      if (isEventInsideProtectedContainers(event, regions)) return
       hide()
     }
     window.addEventListener('pointerdown', pointerDownOutside, true)
@@ -146,6 +202,7 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
 
     const stops = [
       useViewStore.subscribe((state, previous) => {
+        syncPeekPointerTracking(state.sidebarPeek !== null)
         // Shown for good, which puts the floating one away too.
         if (!state.sidebarCollapsed && previous.sidebarCollapsed) return drop()
         if (state.sidebarPeek !== 'open') return
@@ -166,6 +223,7 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
       }),
     ]
     return () => {
+      syncPeekPointerTracking(false)
       for (const region of regions) {
         region.removeEventListener('pointerenter', enter)
         region.removeEventListener('pointerleave', leave)

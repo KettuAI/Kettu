@@ -1,4 +1,5 @@
 import {
+  getProtectedOverlayRoots,
   onProtectedOverlayChange,
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
@@ -47,22 +48,25 @@ function isUnpositionedOverlay(overlay: Element, root: ParentNode): boolean {
     if (depth > 0 && isDocumentContainer(current, root)) break
     const style = (current as Partial<HTMLElement>).style
     if (style?.opacity === '0') return true
-    current = current.parentElement
+    current = current.parentElement ?? null
   }
   return false
 }
 
 /** Whether any open overlay layer currently overlaps the browser page area. */
-export function covers(area: Element, root: ParentNode = document): boolean {
+export function covers(
+  area: Element,
+  root: ParentNode | undefined = typeof document === 'undefined' ? undefined : document,
+): boolean {
+  if (!root) return false
   const bounds = area.getBoundingClientRect()
   if (bounds.width <= 0 || bounds.height <= 0) return false
-  const candidates =
-    root === document
-      ? [
-          ...root.querySelectorAll(OVERLAY_SELECTOR),
-          ...queryProtectedOverlayLayers(OVERLAY_SELECTOR),
-        ]
-      : [...root.querySelectorAll(OVERLAY_SELECTOR)]
+  const doc = typeof document === 'undefined' ? null : document
+  const includeProtected =
+    doc !== null ? root === doc || root === doc.body : (root as Partial<Document>).nodeType === 9
+  const candidates = includeProtected
+    ? [...root.querySelectorAll(OVERLAY_SELECTOR), ...queryProtectedOverlayLayers(OVERLAY_SELECTOR)]
+    : [...root.querySelectorAll(OVERLAY_SELECTOR)]
   for (const overlay of candidates) {
     if (overlay.closest('[data-closed]')) continue
     if (isUnpositionedOverlay(overlay, root)) continue
@@ -81,11 +85,11 @@ function collectPositionTargets(overlays: Iterable<Element>, root: ParentNode): 
   const targets = new Set<Element>()
   for (const overlay of overlays) {
     targets.add(overlay)
-    let ancestor = overlay.parentElement
+    let ancestor = overlay.parentElement ?? null
     for (let depth = 0; depth < MAX_ANCESTOR_DEPTH && ancestor; depth++) {
       if (isDocumentContainer(ancestor, root)) break
       targets.add(ancestor)
-      ancestor = ancestor.parentElement
+      ancestor = ancestor.parentElement ?? null
     }
   }
   return targets
@@ -113,7 +117,7 @@ function isCompactOverlayWrapper(element: Element): boolean {
   return false
 }
 
-function sameElements(a: ReadonlySet<Element>, b: ReadonlySet<Element>): boolean {
+function sameNodes<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): boolean {
   if (a.size !== b.size) return false
   for (const item of a) if (!b.has(item)) return false
   return true
@@ -146,7 +150,12 @@ export function observeOverlayGeometry(
   let trackedOverlays = new Set<Element>()
   let trackedPositioners = new Set<Element>()
   const observingBodyPortals = Boolean(doc?.body && root === doc.body)
-  let trackedPortals = new Set<Element>()
+  const includeProtectedOverlays =
+    observingBodyPortals ||
+    (doc !== null
+      ? root === doc || root === doc.documentElement
+      : (root as Partial<Document>).nodeType === 9)
+  let trackedPortals = new Set<Node>()
 
   const resizeObserver = ResizeObserverCtor ? new ResizeObserverCtor(() => onChange()) : null
   const positionObserver = MutationObserverCtor ? new MutationObserverCtor(() => onChange()) : null
@@ -178,28 +187,46 @@ export function observeOverlayGeometry(
     : null
 
   const syncPortalContainers = (): void => {
-    if (!portalObserver || !observingBodyPortals || !doc?.body) return
-    const rawCandidates = new Set<Element>()
-    for (const child of doc.body.children) {
-      if (isPortalContainer(child)) rawCandidates.add(child)
+    if (!portalObserver) return
+    const rawCandidates = new Set<Node>()
+    if (observingBodyPortals && doc?.body) {
+      for (const child of doc.body.children) {
+        if (isPortalContainer(child)) rawCandidates.add(child)
+      }
+      // Also observe each active inline overlay (or its compact popup wrapper, never #root/layout
+      // containers) so nested sub-overlays such as .ui-mdpc__fly and .ui-pmc__side are caught.
+      for (const overlay of trackedOverlays) {
+        const parent = overlay.parentElement
+        const local =
+          parent && !isDocumentContainer(parent, root) && isCompactOverlayWrapper(parent)
+            ? parent
+            : overlay
+        rawCandidates.add(local)
+      }
+    } else {
+      rawCandidates.add(root as Node)
     }
-    // Also observe each active inline overlay (or its compact popup wrapper, never #root/layout
-    // containers) so nested sub-overlays such as .ui-mdpc__fly and .ui-pmc__side are caught.
-    for (const overlay of trackedOverlays) {
-      const parent = overlay.parentElement
-      const local =
-        parent && !isDocumentContainer(parent, root) && isCompactOverlayWrapper(parent)
-          ? parent
-          : overlay
-      rawCandidates.add(local)
+    if (includeProtectedOverlays) {
+      for (const protectedRoot of getProtectedOverlayRoots()) {
+        rawCandidates.add(protectedRoot as Node)
+      }
     }
     const candidateList = [...rawCandidates]
-    const nextPortals = new Set<Element>()
+    const nextPortals = new Set<Node>()
     for (const candidate of candidateList) {
-      if (candidateList.some((other) => other !== candidate && other.contains(candidate))) continue
+      if (
+        candidateList.some(
+          (other) =>
+            other !== candidate &&
+            typeof other.contains === 'function' &&
+            other.contains(candidate),
+        )
+      ) {
+        continue
+      }
       nextPortals.add(candidate)
     }
-    if (sameElements(trackedPortals, nextPortals)) return
+    if (sameNodes(trackedPortals, nextPortals)) return
     portalObserver.disconnect()
     for (const container of nextPortals) {
       portalObserver.observe(container, {
@@ -214,6 +241,11 @@ export function observeOverlayGeometry(
 
   sync = (): void => {
     const nextOverlays = new Set<Element>(root.querySelectorAll(OVERLAY_SELECTOR))
+    if (includeProtectedOverlays) {
+      for (const overlay of queryProtectedOverlayLayers(OVERLAY_SELECTOR)) {
+        nextOverlays.add(overlay)
+      }
+    }
     if (resizeObserver) {
       for (const prev of trackedOverlays) {
         if (!nextOverlays.has(prev)) resizeObserver.unobserve(prev)
@@ -226,7 +258,7 @@ export function observeOverlayGeometry(
 
     if (positionObserver) {
       const nextPositioners = collectPositionTargets(nextOverlays, root)
-      if (!sameElements(trackedPositioners, nextPositioners)) {
+      if (!sameNodes(trackedPositioners, nextPositioners)) {
         positionObserver.disconnect()
         for (const target of nextPositioners) {
           positionObserver.observe(target, {
@@ -238,9 +270,7 @@ export function observeOverlayGeometry(
       }
     }
 
-    if (observingBodyPortals) {
-      syncPortalContainers()
-    }
+    syncPortalContainers()
   }
 
   sync()
@@ -254,13 +284,6 @@ export function observeOverlayGeometry(
       onChange()
     })
     bodyObserver.observe(doc.body, { childList: true })
-  } else {
-    portalObserver?.observe(root, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: TREE_ATTRS,
-    })
   }
 
   let commitRaf = 0

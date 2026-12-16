@@ -74,7 +74,7 @@ import { useBackLayer } from "@renderer/stores/back-layers";
 import { ThemeRegionBackground } from "@renderer/components/theme-region-background";
 import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
-import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
+import { useProtectedContainer, useProtectedHostMode } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
 
@@ -268,6 +268,8 @@ export type AppShellProps = {
   onDrawerChange?: (open: boolean) => void;
   /** Collapsed on a wide screen: the sidebar floats over the page for now, and the columns stay as they are */
   peek?: boolean;
+  /** True while the peeking sidebar is fading out so elevated surfaces inside it suppress cleanly */
+  peekClosing?: boolean;
   /** Called with the sidebar's width after a drag or a key, e.g. to keep it */
   onSidebarWidthChange?: (width: number) => void;
   /** Called by the search field and ⌘K in place of opening the built-in search */
@@ -339,6 +341,7 @@ export function AppShell({
   drawer: drawerProp,
   onDrawerChange,
   peek,
+  peekClosing,
   onSidebarWidthChange,
   onSearch,
   sidebarActions,
@@ -814,7 +817,7 @@ export function AppShell({
           </span>}
         </div>
       )}
-      <aside ref={sideRef} data-kettu-region="sidebar" className="ui-as-side" data-rail={(collapsed && !narrow && !peek) || undefined} inert={sideHidden || overlay === "panel"}>
+      <aside ref={sideRef} data-kettu-region="sidebar" className="ui-as-side" data-rail={(collapsed && !narrow && !peek) || undefined} data-protected-suppressed={collapsed && !narrow && peekClosing ? "" : undefined} inert={sideHidden || overlay === "panel"}>
         <ThemeRegionBackground region="sidebar" />
         {chrome === "mac" ? (
           <>
@@ -1552,8 +1555,9 @@ export function Popover({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const protectedContainer = useProtectedContainer();
+  const protectedMode = useProtectedHostMode();
   const ownerModalId = useHostModalLayerId();
-  const useTopLayer = protectedContainer === null;
+  const useTopLayer = protectedContainer === null || protectedMode !== "overlay";
   const [layerId] = useState(() => nextTopLayerId("as-popover"));
   const [place, setPlace] = useState({ side, align });
   useBackLayer(open, onClose);
