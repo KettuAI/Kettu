@@ -10,6 +10,7 @@ import {
   pushedAttention,
   type AttentionNotice,
 } from '@shared/attention'
+import { emptyBrowserExtensionUpdateStatus } from '@shared/browser-extension-updates'
 import {
   isPlayableNotificationSoundPreset,
   resolveNotificationSound,
@@ -1118,6 +1119,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setActiveSession: () => {},
       onExternalState: never,
       onExternalNotice: never,
+      extensionUpdateStatus: async () => emptyBrowserExtensionUpdateStatus(),
+      checkExtensionUpdates: async () => emptyBrowserExtensionUpdateStatus(),
+      downloadExtensionUpdate: () => unsupported('download browser extension updates'),
+      revealExtensionDownload: async () => false,
+      dismissExtensionUpdate: async () => emptyBrowserExtensionUpdateStatus(),
+      onExtensionUpdateChanged: never,
+      onOpenExtensionUpdateDialog: never,
     },
     // Kettu's browser runs in the desktop app, so there is nothing to bring sign-ins into.
     signIns: {

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
@@ -25,14 +25,18 @@ export function SourceFolderMenu({
   project,
   folder,
   onChoose,
+  disabled = false,
 }: {
   project: Project | null
   folder: string | null
   onChoose: (folderPath: string) => void
+  disabled?: boolean
 }) {
   const { t } = useTranslation('session')
   const folders = useMemo(() => (project ? projectFolders(project) : []), [project])
   const hints = useMemo(() => nameHints(folders.map(hostPath)), [folders])
+  const [open, setOpen] = useState(false)
+  if (disabled && open) setOpen(false)
 
   if (!project || folders.length <= 1) return null
 
@@ -43,7 +47,11 @@ export function SourceFolderMenu({
   const activeMissing = isFolderMissing(project, active)
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      disabled={disabled}
+      open={!disabled && open}
+      onOpenChange={(next) => setOpen(!disabled && next)}
+    >
       <DropdownMenuTrigger
         render={
           <button
@@ -68,6 +76,7 @@ export function SourceFolderMenu({
           <DropdownMenuRadioGroup
             value={active}
             onValueChange={(value) => {
+              if (disabled) return
               const next = String(value)
               if (next && next !== active) onChoose(next)
             }}

@@ -188,6 +188,7 @@ import {
 } from '@renderer/stores/session-browser-tabs'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
+import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
 import { initDebug } from '@renderer/stores/debug'
 import {
   followUsageHosts,
@@ -949,6 +950,7 @@ export function bootstrap(): Promise<unknown> {
     followRemoteHosts(knowsRemoteHost)
     followBotHosts(knowsRemoteHost)
     initFleetUpdates()
+    initBrowserExtensionUpdates()
     void loadHosts()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
@@ -994,6 +996,7 @@ export function bootstrap(): Promise<unknown> {
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)
+        rewatchFiles(hostId)
       },
     })
     useHostsStore.subscribe((state, previous) => {

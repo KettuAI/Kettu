@@ -155,6 +155,15 @@ export interface ExternalBrowserDeps {
   agentLabel?(sessionId: string): string
   sessionLabel?(sessionId: string): string
   focusKettu?(): void
+  /** Returns optional update hint for an outdated unpacked extension, or null otherwise. */
+  extensionUpdateFor?(conn: Pick<ExtensionConnection, 'extensionId' | 'extensionVersion'>): {
+    latestVersion: string
+    releaseUrl: string
+  } | null
+  /** Notifies listeners whenever a browser extension connects or disconnects. */
+  onExtensionConnectionsChanged?(reason: 'connect' | 'disconnect'): void
+  /** Invoked when the extension popup requests opening Kettu's in-app extension update guide. */
+  onOpenExtensionUpdate?(conn: ExtensionConnection): void
   log(level: 'info' | 'warn' | 'error', message: string): void
   /** Test seam: overrides how `ExternalCdpClient` is instantiated. */
   createClient?(options: ConstructorParameters<typeof ExternalCdpClient>[0]): ExternalCdpClient
@@ -328,6 +337,38 @@ export class ExternalBrowserManager {
   /** Exposes the underlying ExtensionServer for tests and diagnostics. */
   getExtensionServer(): ExtensionServer {
     return this.extensionServer
+  }
+
+  /** Synchronously lists currently connected browser extension instances without disk probes. */
+  listExtensionInstances(): ExternalExtensionInstance[] {
+    const defaultId = this.extensionServer.getDefaultInstanceId()
+    return this.extensionServer.listConnections().map((conn) => {
+      let activeTabs = 0
+      for (const target of this.extTargets.values()) {
+        if (target.instanceId === conn.instanceId && target.isAttached()) activeTabs += 1
+      }
+      if (activeTabs === 0) {
+        for (const tab of this.extKnownTabs.values()) {
+          if (tab.instanceId === conn.instanceId && tab.inKettuGroup) activeTabs += 1
+        }
+      }
+      return {
+        instanceId: conn.instanceId,
+        profileName: conn.profileName,
+        browserId: conn.browserId,
+        browserName: conn.browserName,
+        browserVersion: conn.browserVersion,
+        extensionVersion: conn.extensionVersion,
+        extensionId: conn.extensionId,
+        activeTabs,
+        isDefault: conn.instanceId === defaultId,
+      }
+    })
+  }
+
+  /** Pushes fresh desktop state (including `extensionUpdate`) to all connected extensions. */
+  notifyExtensionUpdateChanged(): void {
+    this.syncExtensionStates()
   }
 
   /** Starts the local Native Messaging IPC server and registers browser manifests asynchronously. */
@@ -921,31 +962,7 @@ export class ExternalBrowserManager {
       this.lastError = null
       this.emitAllSessions()
     }
-    const defaultId = this.extensionServer.getDefaultInstanceId()
-    const extensionInstances: ExternalExtensionInstance[] = this.extensionServer
-      .listConnections()
-      .map((conn) => {
-        let activeTabs = 0
-        for (const target of this.extTargets.values()) {
-          if (target.instanceId === conn.instanceId && target.isAttached()) activeTabs += 1
-        }
-        if (activeTabs === 0) {
-          for (const tab of this.extKnownTabs.values()) {
-            if (tab.instanceId === conn.instanceId && tab.inKettuGroup) activeTabs += 1
-          }
-        }
-        return {
-          instanceId: conn.instanceId,
-          profileName: conn.profileName,
-          browserId: conn.browserId,
-          browserName: conn.browserName,
-          browserVersion: conn.browserVersion,
-          extensionVersion: conn.extensionVersion,
-          extensionId: conn.extensionId,
-          activeTabs,
-          isDefault: conn.instanceId === defaultId,
-        }
-      })
+    const extensionInstances = this.listExtensionInstances()
 
     return {
       connected: autoConnected,
@@ -2408,6 +2425,7 @@ export class ExternalBrowserManager {
       'info',
       `Extension connected: ${conn.browserName} · ${conn.profileName} (v${conn.extensionVersion})`,
     )
+    this.deps.onExtensionConnectionsChanged?.('connect')
     void this.refreshExtensionTabs(conn)
       .then(() => {
         this.emitAllSessions()
@@ -2461,6 +2479,7 @@ export class ExternalBrowserManager {
     this.pendingSharedTabs = this.pendingSharedTabs.filter(
       (id) => parseExtensionTabId(id)?.instanceId !== conn.instanceId,
     )
+    this.deps.onExtensionConnectionsChanged?.('disconnect')
     this.emitAllSessions()
   }
 
@@ -2566,6 +2585,11 @@ export class ExternalBrowserManager {
   ): void {
     if (action === 'focusKettu') {
       this.deps.focusKettu?.()
+      return
+    }
+    if (action === 'openExtensionUpdate') {
+      this.deps.focusKettu?.()
+      this.deps.onOpenExtensionUpdate?.(conn)
       return
     }
     if (action === 'renameProfile') {
@@ -2824,6 +2848,7 @@ export class ExternalBrowserManager {
       idleDetachMs: idleDetachMs(browserSettings.idleDetach),
       pendingShare: !sid && pendingForConn.length > 0,
       actionFeedback: this.actionFeedback,
+      extensionUpdate: this.deps.extensionUpdateFor?.(conn) ?? null,
     }
   }
 

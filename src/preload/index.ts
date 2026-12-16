@@ -266,6 +266,8 @@ const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
 const onBrowserExternalState = subscribe('browser:external-state')
 const onBrowserExternalNotice = subscribe('browser:external-notice')
+const onBrowserExtensionUpdateChanged = subscribe('browser:extension-update-changed')
+const onBrowserOpenExtensionUpdateDialog = subscribe('browser:open-extension-update-dialog')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
 const onBrowserFindResult = subscribe('browser:find-result')
@@ -719,6 +721,14 @@ const api: KettuApi = {
     setActiveSession: (active) => send('browser:active-session', active),
     onExternalState: onBrowserExternalState,
     onExternalNotice: onBrowserExternalNotice,
+    extensionUpdateStatus: () => invoke('browser:extension-update-status'),
+    checkExtensionUpdates: () => invoke('browser:check-extension-updates'),
+    downloadExtensionUpdate: (target) =>
+      invoke('browser:download-extension-update', target ?? null),
+    revealExtensionDownload: () => invoke('browser:reveal-extension-download'),
+    dismissExtensionUpdate: (version) => invoke('browser:dismiss-extension-update', version),
+    onExtensionUpdateChanged: onBrowserExtensionUpdateChanged,
+    onOpenExtensionUpdateDialog: onBrowserOpenExtensionUpdateDialog,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),

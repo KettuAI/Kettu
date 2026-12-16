@@ -69,6 +69,11 @@ import {
   type PanePageSizeMode,
   type SessionBrowserEngine,
 } from '@shared/browser'
+import {
+  isBrowserExtensionDownloadTarget,
+  normalizeExtensionVersion,
+  type BrowserExtensionDownloadTarget,
+} from '@shared/browser-extension-updates'
 import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import {
@@ -192,6 +197,7 @@ import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { BetaVerificationService } from './beta-verification'
+import type { BrowserExtensionUpdater } from './browser/extension-updates'
 import type { Updater } from './updater'
 import {
   isComputerOverlay,
@@ -225,6 +231,7 @@ export interface IpcDeps {
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
   externalBrowser: ExternalBrowserManager
+  browserExtensionUpdater: BrowserExtensionUpdater
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
   sharing: Sharing
@@ -903,6 +910,7 @@ export function registerIpcHandlers({
   genUiFrames,
   browserViews,
   externalBrowser,
+  browserExtensionUpdater,
   siteIcons,
   mediaGrants,
   sharing,
@@ -2120,6 +2128,30 @@ export function registerIpcHandlers({
   handle('browser:external-ping-instance', 1, (_, instanceId) =>
     externalBrowser.pingExtensionInstance(externalInstanceId(instanceId)),
   )
+  handle('browser:extension-update-status', 0, () => browserExtensionUpdater.getStatus())
+  handle('browser:check-extension-updates', 0, () =>
+    browserExtensionUpdater.check({ manual: true }),
+  )
+  handle('browser:download-extension-update', 1, (_, target) => {
+    let parsedTarget: BrowserExtensionDownloadTarget | undefined
+    if (target !== null && target !== undefined) {
+      if (!isBrowserExtensionDownloadTarget(target)) {
+        throw new Error('"browser:download-extension-update" takes "chrome", "edge" or null')
+      }
+      parsedTarget = target
+    }
+    return browserExtensionUpdater.downloadUpdate(parsedTarget)
+  })
+  handle('browser:reveal-extension-download', 0, () => browserExtensionUpdater.revealDownload())
+  handle('browser:dismiss-extension-update', 1, (_, version) => {
+    if (version !== null && typeof version !== 'string') {
+      throw new Error('"browser:dismiss-extension-update" takes a version string or null')
+    }
+    if (version !== null && normalizeExtensionVersion(version) === null) {
+      throw new Error('"browser:dismiss-extension-update" takes a valid semver version or null')
+    }
+    return browserExtensionUpdater.dismiss(version)
+  })
 
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))

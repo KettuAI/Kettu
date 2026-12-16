@@ -488,7 +488,7 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'send_session': {
-        if (call.from?.bot) {
+        if (call.from?.bot && !call.ownBotWork) {
           // An older host would take the message at the session's own mode, past the Bot's level.
           try {
             const delivery = (await callHost(call.hostId, 'sessions.botSend', {

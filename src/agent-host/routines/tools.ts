@@ -72,6 +72,7 @@ export const ROUTINE_WAIT_MS = 10 * 60_000
 export const ROUTINE_HARNESSES: readonly HarnessId[] = SHARED_ROUTINE_HARNESSES
 
 const AGENT_CHARS = 120
+const BOT_REF_CHARS = 120
 const OPTION_CHARS = 200
 const PATH_CHARS = ROUTINE_PATH_CHARS
 const CRON_CHARS = 200
@@ -147,7 +148,16 @@ const SETTINGS: Record<string, object> = {
     maxLength: PATH_CHARS,
     description:
       "The folder of one of Kettu's projects on this computer, where its runs work; null for " +
-      "the Routine's own empty folder. Without it on create, your session's project.",
+      "the Routine's own empty folder (or the owning Bot's workspace when bound to a Bot). " +
+      "Without it on create, your session's project.",
+  },
+  bot: {
+    type: ['string', 'null'],
+    maxLength: BOT_REF_CHARS,
+    description:
+      'Optional owning Bot, by Bot id or @handle; pass null on update to unbind, or on create ' +
+      'in a Bot chat to create a standalone Routine. When omitted on create inside a Bot chat, ' +
+      'defaults to the current Bot and inherits its agent, model, effort, workspace and guardrails.',
   },
   readRoots: {
     type: 'array',
@@ -210,10 +220,22 @@ export const ROUTINE_TOOLS: Tool[] = [
     description:
       "Lists the Routines of the computer this session runs on, Kettu's prompts that run on a " +
       'schedule, each in a session of its own: their ids, names, schedules and next runs, ' +
-      'whether each is on, its agent and model, project, permissions and time limit, and its ' +
-      'latest run. Call it before creating one, so you change an existing Routine instead of ' +
-      'making a second.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      'whether each is on, its owning Bot (if any), agent and model, project, permissions and ' +
+      'time limit, and its latest run. Pass bot (Bot id, @handle, or null for standalone) to ' +
+      'filter. Call it before creating one, so you change an existing Routine instead of making a second.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bot: {
+          type: ['string', 'null'],
+          maxLength: BOT_REF_CHARS,
+          description:
+            'Optional filter by owning Bot: a Bot id or @handle to list only that Bot’s Routines, ' +
+            'or null to list only standalone Routines.',
+        },
+      },
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -294,6 +316,16 @@ export type RoutineAsk = Pick<
 /** The user's answer to a card, or how it ended without one. */
 export type RoutineAnswer = { decision: 'confirm' } | { decision: 'decline' | 'expired' | 'ended' }
 
+/** Minimal Bot metadata needed by Routine MCP tools for lookup, inheritance, and display. */
+export interface RoutineBotInfo {
+  id: string
+  handle: string
+  name: string
+  agentId: AgentId
+  model: string | null
+  effort: string | null
+}
+
 export interface RoutineToolsDeps {
   list(): Promise<RoutineList>
   create(draft: RoutineDraft): Promise<RoutineView>
@@ -311,6 +343,12 @@ export interface RoutineToolsDeps {
   sessionAgent(sessionId: string): AgentId | null
   /** The project of Kettu's the session works in; null for one without, or a scratch folder. */
   sessionProject(sessionId: string): string | null
+  /** Owning Bot ID when `sessionId` is a personal Bot chat (`bot_main`); null otherwise. */
+  sessionBot?(sessionId: string): string | null
+  /** Lists Bots on this Home Host for `bot` lookup, inheritance, and display. */
+  listBots?(): Promise<readonly RoutineBotInfo[]> | readonly RoutineBotInfo[]
+  /** Whether `sessionId` may see or reference `botId` (hides private Bots from other Bots). */
+  canSeeBot?(sessionId: string, botId: string): boolean
   /** The canonical path of one of Kettu's projects on this host; null when it is none. */
   project(path: string): Promise<string | null>
   /** 校验并规范化本机任意已存在的文件夹路径（供额外可读文件夹使用）；不存在或非目录时返回 null。 */
@@ -617,8 +655,7 @@ export class RoutineTools {
     const deadline = Date.now() + CONTROL_WAIT_MS
     try {
       if (name === LIST_ROUTINES) {
-        fields(input, [])
-        return await this.list()
+        return await this.list(caller, input)
       }
       if (!ROUTINE_ASKING_TOOLS.includes(name)) throw new Error(`Unknown tool ${name}`)
       const key = `${name}:${stable(input ?? {})}`
@@ -628,7 +665,7 @@ export class RoutineTools {
         name === CREATE_ROUTINE
           ? await this.planCreate(caller, input)
           : name === UPDATE_ROUTINE
-            ? await this.planUpdate(input)
+            ? await this.planUpdate(caller, input)
             : name === DELETE_ROUTINE
               ? await this.planDelete(input)
               : await this.planRun(input)
@@ -643,27 +680,86 @@ export class RoutineTools {
     }
   }
 
-  private async list(): Promise<CallToolResult> {
-    const { routines, problem } = await this.deps.list()
+  private async botsById(): Promise<Map<string, RoutineBotInfo>> {
+    const list = this.deps.listBots ? await this.deps.listBots() : []
+    return new Map(list.map((bot) => [bot.id, bot]))
+  }
+
+  /** Resolves a Bot id or @handle argument, checking existence and private-Bot visibility. */
+  private resolveBotArg(
+    value: unknown,
+    caller: Caller,
+    bots: ReadonlyMap<string, RoutineBotInfo>,
+  ): RoutineBotInfo {
+    if (typeof value !== 'string' || value.trim().length === 0 || value.length > BOT_REF_CHARS) {
+      throw new Refusal('bot must be a Bot id, @handle, or null.')
+    }
+    const trimmed = value.trim()
+    const cleanHandle = trimmed.replace(/^@/, '').toLowerCase()
+    let found = bots.get(trimmed)
+    if (!found) {
+      for (const bot of bots.values()) {
+        if (bot.handle.toLowerCase() === cleanHandle) {
+          found = bot
+          break
+        }
+      }
+    }
+    if (!found || (this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id))) {
+      throw new Refusal(
+        `Nothing was done: there is no Bot "${trimmed}" on this computer. Call list_bots for available Bots.`,
+      )
+    }
+    return found
+  }
+
+  private async list(caller: Caller, input: unknown): Promise<CallToolResult> {
+    const o = fields(input, ['bot'])
+    const [{ routines: allRoutines, problem }, bots] = await Promise.all([
+      this.deps.list(),
+      this.botsById(),
+    ])
+    const visible = allRoutines.filter(
+      (routine) =>
+        !routine.botId ||
+        !this.deps.canSeeBot ||
+        this.deps.canSeeBot(caller.sessionId, routine.botId),
+    )
+    let routines = visible
+    let scopeLabel = ''
+    if ('bot' in o && o.bot !== undefined) {
+      if (o.bot === null) {
+        routines = visible.filter((routine) => !routine.botId)
+        scopeLabel = ' (standalone)'
+      } else {
+        const target = this.resolveBotArg(o.bot, caller, bots)
+        routines = visible.filter((routine) => routine.botId === target.id)
+        scopeLabel = ` for Bot "${target.name}" (@${target.handle})`
+      }
+    }
     const note = problem
       ? ` Kettu could not read the Routines file (${problem.reason}), so the list may be incomplete.`
       : ''
     if (routines.length === 0) {
-      return reply(`There are no Routines on this computer.${note}`, { routines: [] })
+      return reply(`There are no Routines${scopeLabel} on this computer.${note}`, { routines: [] })
     }
-    const lines = routines.map((routine) => this.describe(routine))
+    const lines = routines.map((routine) => this.describe(routine, bots))
     return reply(
-      `${routines.length} Routine${routines.length === 1 ? '' : 's'} on this computer, in its local time:${note}\n${lines.map((l) => l.line).join('\n')}`,
+      `${routines.length} Routine${routines.length === 1 ? '' : 's'}${scopeLabel} on this computer, in its local time:${note}\n${lines.map((l) => l.line).join('\n')}`,
       { routines: lines.map((l) => l.data) },
     )
   }
 
-  private describe(view: RoutineView): { line: string; data: Record<string, unknown> } {
-    const card = this.cardOf(view)
+  private describe(
+    view: RoutineView,
+    bots: ReadonlyMap<string, RoutineBotInfo>,
+  ): { line: string; data: Record<string, unknown> } {
+    const bot = view.botId ? (bots.get(view.botId) ?? null) : null
+    const card = this.cardOf(view, bots)
     const schedule = view.trigger.schedule
     const state =
       view.state === 'paused'
-        ? `paused at ${this.agentName(view.agentId)}'s plan limit`
+        ? `paused at ${this.agentName(card.agentId)}'s plan limit`
         : view.state === 'done'
           ? 'off, its one run done'
           : view.state
@@ -681,11 +777,21 @@ export class RoutineTools {
         : '') +
       (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
       (view.allowSubsessions ? ', sub-sessions allowed' : '')
+    const botPrefix = view.botId
+      ? bot
+        ? `bot ${bot.name} (@${bot.handle}, id=${bot.id}); `
+        : `bot ${view.botId} (missing); `
+      : ''
+    const projectLabel =
+      view.projectPath ??
+      (view.botId ? `Bot workspace (${bot?.name ?? view.botId})` : "the Routine's own folder")
+    const inheritSuffix = view.inheritBotAgent && bot ? ', inherits Bot' : ''
     const line =
       `- ${view.id} "${view.name}": ${state}${next}\n` +
       `  schedule: ${scheduleText(schedule)}\n` +
-      `  agent ${view.agentId} (${this.agentName(view.agentId)}${model ? `, ${model}` : ''}); ` +
-      `project ${view.projectPath ?? "the Routine's own folder"}; ` +
+      `  ${botPrefix}` +
+      `agent ${card.agentId} (${this.agentName(card.agentId)}${model ? `, ${model}` : ''}${inheritSuffix}); ` +
+      `project ${projectLabel}; ` +
       `scope ${view.scope.level} (${LEVEL_WORDS[view.scope.level]}), ${view.scope.web ? 'web' : 'no web'}${permissionExtra}; ` +
       `time limit ${view.timeLimitMinutes} minutes\n` +
       `  ${runText}; ${view.runs} run${view.runs === 1 ? '' : 's'} on record, ${view.sessions} with a session`
@@ -696,10 +802,13 @@ export class RoutineTools {
         name: view.name,
         state: view.state,
         enabled: view.enabled,
+        botId: view.botId ?? null,
+        bot: bot ? { id: bot.id, handle: bot.handle, name: bot.name } : null,
+        inheritBotAgent: view.inheritBotAgent === true,
         schedule,
         scheduleText: scheduleText(schedule),
         nextRun: view.nextRunAt === null ? null : localTime(view.nextRunAt),
-        agent: view.agentId,
+        agent: card.agentId,
         model: card.model,
         effort: card.effort,
         project: view.projectPath,
@@ -850,17 +959,48 @@ export class RoutineTools {
 
   private cardOf(
     routine: Omit<Routine, 'id' | 'createdAt' | 'updatedAt' | 'checkedThrough'>,
+    bots?: ReadonlyMap<string, RoutineBotInfo>,
   ): RoutineCardFields {
-    const names = this.optionNames(routine.agentId, routine.options)
+    const bot = routine.botId ? (bots?.get(routine.botId) ?? null) : null
+    const inherits =
+      bot !== null &&
+      (routine.inheritBotAgent === true ||
+        (routine.options.length === 0 && routine.agentId === bot.agentId))
+    const effectiveAgentId = bot && routine.inheritBotAgent ? bot.agentId : routine.agentId
+    const names = this.optionNames(effectiveAgentId, routine.options)
+    const cached = this.deps.agentOptions(effectiveAgentId)
+    const modelOptId = modelOption(cached)?.id ?? 'model'
+    const effortOptId =
+      (bot?.model ? cached?.levels[bot.model]?.id : undefined) ??
+      cached?.config.find((o) => o.category === 'thought_level')?.id ??
+      'thought_level'
+    const model =
+      inherits && names.model === null && bot?.model
+        ? (this.optionNames(effectiveAgentId, [{ id: modelOptId, value: bot.model }]).model ??
+          bot.model)
+        : names.model
+    const effort =
+      inherits && names.effort === null && bot?.effort
+        ? (this.optionNames(effectiveAgentId, [
+            ...(bot.model ? [{ id: modelOptId, value: bot.model }] : []),
+            { id: effortOptId, value: bot.effort },
+          ]).effort ?? bot.effort)
+        : names.effort
     return {
       name: routine.name,
       prompt: routine.prompt,
       schedule: routine.trigger.schedule,
       projectPath: routine.projectPath,
       ...(routine.readRoots !== undefined ? { readRoots: [...routine.readRoots] } : {}),
-      agentId: routine.agentId,
-      model: names.model,
-      effort: names.effort,
+      ...(routine.botId
+        ? {
+            botId: routine.botId,
+            ...(bot ? { botName: bot.name, botHandle: bot.handle } : {}),
+          }
+        : {}),
+      agentId: effectiveAgentId,
+      model,
+      effort,
       scope: routine.scope,
       ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
       ...(routine.allowSubsessions !== undefined
@@ -945,10 +1085,27 @@ export class RoutineTools {
     if (o.schedule === undefined) throw new Refusal('schedule is missing: say when it runs.')
     const schedule = scheduleOf(o.schedule, now)
     const name = optionalString(o, 'name', ROUTINE_NAME_CHARS) ?? ''
+    const bots = await this.botsById()
+    let targetBot: RoutineBotInfo | null = null
+    if ('bot' in o && o.bot !== undefined) {
+      targetBot = o.bot === null ? null : this.resolveBotArg(o.bot, caller, bots)
+    } else {
+      const ownBotId = this.deps.sessionBot?.(caller.sessionId) ?? null
+      targetBot = ownBotId ? (bots.get(ownBotId) ?? null) : null
+    }
     const agentArg = optionalString(o, 'agent', AGENT_CHARS)
+    const modelArg = optionalString(o, 'model', OPTION_CHARS)
+    const effortArg = optionalString(o, 'effort', OPTION_CHARS)
+    const inheritBotAgent =
+      targetBot !== null &&
+      agentArg === undefined &&
+      modelArg === undefined &&
+      effortArg === undefined
     let agentId: AgentId
     if (agentArg !== undefined) {
       agentId = this.routineAgent(agentArg)
+    } else if (targetBot !== null) {
+      agentId = this.routineAgent(targetBot.agentId)
     } else {
       const own = this.deps.sessionAgent(caller.sessionId)
       if (own === null || !ROUTINE_HARNESSES.includes(harnessOf(own))) {
@@ -958,13 +1115,13 @@ export class RoutineTools {
       }
       agentId = this.routineAgent(own)
     }
-    const modelArg = optionalString(o, 'model', OPTION_CHARS)
-    const effortArg = optionalString(o, 'effort', OPTION_CHARS)
     const pick: StartPick = {
       ...(modelArg !== undefined ? { model: modelArg } : {}),
       ...(effortArg !== undefined ? { effort: effortArg } : {}),
     }
-    const options = await this.routineOptions(agentId, this.remembered(agentId), pick)
+    const options = inheritBotAgent
+      ? []
+      : await this.routineOptions(agentId, this.remembered(agentId), pick)
     const projectPath =
       'project' in o ? await this.projectOf(o.project) : this.deps.sessionProject(caller.sessionId)
     const readRoots =
@@ -983,6 +1140,8 @@ export class RoutineTools {
       agentId,
       projectPath,
       ...(readRoots && readRoots.length > 0 ? { readRoots } : {}),
+      ...(targetBot ? { botId: targetBot.id } : {}),
+      ...(inheritBotAgent ? { inheritBotAgent: true } : {}),
       options,
       trigger: { kind: 'schedule', schedule },
       scope,
@@ -994,19 +1153,26 @@ export class RoutineTools {
           : timeLimitOf(o.timeLimitMinutes),
       keptRunSessions: DEFAULT_KEPT_RUN_SESSIONS,
     }
-    const routine = this.cardOf({ ...draft, name: routineName(name, prompt), enabled: true })
+    const routine = this.cardOf({ ...draft, name: routineName(name, prompt), enabled: true }, bots)
     return {
       ask: { action: 'create', routineId: null, routine, before: null, sessions: null },
       apply: async () => {
         const view = await this.deps.create(draft)
         const next =
           view.nextRunAt === null ? '' : ` Its first run is at ${localTime(view.nextRunAt)}.`
+        const botNote = targetBot
+          ? ` Assigned to Bot "${targetBot.name}" (@${targetBot.handle}).`
+          : ''
         return {
           routineId: view.id,
-          text: `The user pressed Create. Routine ${view.id} "${view.name}" is created and on: ${scheduleText(view.trigger.schedule)}.${next}`,
+          text: `The user pressed Create. Routine ${view.id} "${view.name}" is created and on: ${scheduleText(view.trigger.schedule)}.${botNote}${next}`,
           data: {
             routine: view.id,
             name: view.name,
+            botId: view.botId ?? null,
+            bot: targetBot
+              ? { id: targetBot.id, handle: targetBot.handle, name: targetBot.name }
+              : null,
             nextRun: view.nextRunAt === null ? null : localTime(view.nextRunAt),
           },
         }
@@ -1014,9 +1180,12 @@ export class RoutineTools {
     }
   }
 
-  private async planUpdate(input: unknown): Promise<Plan | { result: CallToolResult }> {
+  private async planUpdate(
+    caller: Caller,
+    input: unknown,
+  ): Promise<Plan | { result: CallToolResult }> {
     const o = fields(input, ['routine', ...Object.keys(SETTINGS), 'enabled'])
-    const view = await this.routineView(o)
+    const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     const now = this.now()
     const changes: RoutineChanges = {}
     const nextName = optionalString(o, 'name', ROUTINE_NAME_CHARS)
@@ -1034,6 +1203,22 @@ export class RoutineTools {
           : sameSchedule(schedule, view.trigger.schedule)
       if (!same) changes.trigger = { kind: 'schedule', schedule }
     }
+    let nextBotId: string | null = view.botId ?? null
+    if ('bot' in o && o.bot !== undefined) {
+      if (o.bot === null) {
+        if (view.botId) {
+          changes.botId = null
+          if (view.inheritBotAgent) changes.inheritBotAgent = false
+        }
+        nextBotId = null
+      } else {
+        const resolved = this.resolveBotArg(o.bot, caller, bots)
+        nextBotId = resolved.id
+        if (resolved.id !== (view.botId ?? null)) {
+          changes.botId = resolved.id
+        }
+      }
+    }
     let agentId = view.agentId
     const nextAgent = optionalString(o, 'agent', AGENT_CHARS)
     if (nextAgent !== undefined) {
@@ -1046,6 +1231,8 @@ export class RoutineTools {
       ...(nextModel !== undefined ? { model: nextModel } : {}),
       ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
     }
+    const explicitAgentOrOptions =
+      nextAgent !== undefined || pick.model !== undefined || pick.effort !== undefined
     if (changes.agentId !== undefined || pick.model !== undefined || pick.effort !== undefined) {
       const carried =
         changes.agentId !== undefined
@@ -1053,6 +1240,19 @@ export class RoutineTools {
           : Object.fromEntries(view.options.map((option) => [option.id, option.value]))
       const options = await this.routineOptions(agentId, carried, pick)
       if (!sameOptions(options, view.options)) changes.options = options
+    }
+    if (explicitAgentOrOptions && view.inheritBotAgent) {
+      changes.inheritBotAgent = false
+    } else if (
+      !explicitAgentOrOptions &&
+      changes.botId &&
+      nextBotId !== null &&
+      view.options.length === 0
+    ) {
+      const boundBot = bots.get(nextBotId)
+      if (boundBot && view.agentId === boundBot.agentId && !view.inheritBotAgent) {
+        changes.inheritBotAgent = true
+      }
     }
     if ('project' in o) {
       const projectPath = await this.projectOf(o.project)
@@ -1110,22 +1310,27 @@ export class RoutineTools {
         ),
       }
     }
-    const before = this.cardOf(view)
-    const after = this.cardOf({
-      ...view,
-      ...changes,
-      name:
-        changes.name !== undefined
-          ? routineName(changes.name, changes.prompt ?? view.prompt)
-          : view.name,
-      trigger: changes.trigger ?? view.trigger,
-      enabled,
-    })
+    const before = this.cardOf(view, bots)
+    const after = this.cardOf(
+      {
+        ...view,
+        ...changes,
+        name:
+          changes.name !== undefined
+            ? routineName(changes.name, changes.prompt ?? view.prompt)
+            : view.name,
+        trigger: changes.trigger ?? view.trigger,
+        enabled,
+      },
+      bots,
+    )
     return {
       ask: { action: 'update', routineId: view.id, routine: after, before, sessions: null },
       apply: async () => {
         const next = await this.deps.update(view.id, changes)
-        const changed = Object.keys(changes).map((key) => (key === 'trigger' ? 'schedule' : key))
+        const changed = Object.keys(changes).map((key) =>
+          key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key,
+        )
         const when =
           next.nextRunAt === null
             ? next.enabled
@@ -1135,7 +1340,7 @@ export class RoutineTools {
         return {
           routineId: next.id,
           text: `The user pressed Change. Routine ${next.id} "${next.name}" is changed: ${changed.join(', ')}.${when}`,
-          data: { routine: next.id, changed },
+          data: { routine: next.id, changed, botId: next.botId ?? null },
         }
       },
     }
@@ -1143,12 +1348,12 @@ export class RoutineTools {
 
   private async planDelete(input: unknown): Promise<Plan> {
     const o = fields(input, ['routine'])
-    const view = await this.routineView(o)
+    const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     return {
       ask: {
         action: 'delete',
         routineId: view.id,
-        routine: this.cardOf(view),
+        routine: this.cardOf(view, bots),
         before: null,
         sessions: view.sessions,
       },
@@ -1167,7 +1372,7 @@ export class RoutineTools {
 
   private async planRun(input: unknown): Promise<Plan> {
     const o = fields(input, ['routine'])
-    const view = await this.routineView(o)
+    const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
     if (view.activeRun) {
       throw new Refusal(
         `Nothing was done: Routine ${view.id} "${view.name}" already has a run going ` +
@@ -1178,7 +1383,7 @@ export class RoutineTools {
       ask: {
         action: 'run',
         routineId: view.id,
-        routine: this.cardOf(view),
+        routine: this.cardOf(view, bots),
         before: null,
         sessions: null,
       },

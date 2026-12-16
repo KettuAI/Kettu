@@ -14,7 +14,6 @@ import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
 import { botChannelConnection, channelModeOf, type BotView } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
-import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,6 +26,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -46,7 +46,7 @@ const NO_STRINGS: readonly string[] = []
 function Line({ icon, children }: { icon: IconSvgElement; children: ReactNode }) {
   return (
     <li>
-      <Icon icon={icon} size={14} />
+      <Glyph icon={icon} size={14} />
       <span>{children}</span>
     </li>
   )
@@ -220,38 +220,40 @@ export function DeleteBotDialog({
               : t('delete.lede')}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="kbd__label">{t('delete.goes')}</div>
-        <ul className="kbd__list">
-          <Line icon={BubbleChatIcon}>
-            <Trans t={t} i18nKey="delete.chats" count={chats} components={bold} />
-          </Line>
-          <Line icon={Idea01Icon}>
-            {spaceBytes ? (
-              <Trans
-                t={t}
-                i18nKey="delete.memorySize"
-                count={bot.memoryCount}
-                values={{ size: storageBytes(spaceBytes) }}
-                components={bold}
-              />
-            ) : (
-              <Trans t={t} i18nKey="delete.memory" count={bot.memoryCount} components={bold} />
-            )}
-          </Line>
-          {entries.length > 0 && (
-            <Line icon={Plug01Icon}>
-              <Trans
-                t={t}
-                i18nKey={hasWebhooks ? 'delete.entriesWebhook' : 'delete.entries'}
-                count={entries.length}
-                values={{ names: entries.join(sep) }}
-                components={bold}
-              />
+        <div className="kbd__group">
+          <div className="kbd__label">{t('delete.goes')}</div>
+          <ul className="kbd__list">
+            <Line icon={BubbleChatIcon}>
+              <Trans t={t} i18nKey="delete.chats" count={chats} components={bold} />
             </Line>
-          )}
-        </ul>
+            <Line icon={Idea01Icon}>
+              {spaceBytes ? (
+                <Trans
+                  t={t}
+                  i18nKey="delete.memorySize"
+                  count={bot.memoryCount}
+                  values={{ size: storageBytes(spaceBytes) }}
+                  components={bold}
+                />
+              ) : (
+                <Trans t={t} i18nKey="delete.memory" count={bot.memoryCount} components={bold} />
+              )}
+            </Line>
+            {entries.length > 0 && (
+              <Line icon={Plug01Icon}>
+                <Trans
+                  t={t}
+                  i18nKey={hasWebhooks ? 'delete.entriesWebhook' : 'delete.entries'}
+                  count={entries.length}
+                  values={{ names: entries.join(sep) }}
+                  components={bold}
+                />
+              </Line>
+            )}
+          </ul>
+        </div>
         {(kept.count > 0 || shownRoutines.length > 0) && (
-          <>
+          <div className="kbd__group">
             <div className="kbd__label">{t('delete.stays')}</div>
             <ul className="kbd__list">
               {kept.count > 0 && (
@@ -280,7 +282,7 @@ export function DeleteBotDialog({
                 </Line>
               )}
             </ul>
-          </>
+          </div>
         )}
         <label className="kbd__export">
           <Checkbox

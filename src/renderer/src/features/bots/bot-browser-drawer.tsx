@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { activeBrowserControl } from '@shared/browser'
 import { onAppEvent } from '@renderer/app/events'
+import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { addressText } from '@renderer/features/browser/address'
 import { SiteMark } from '@renderer/features/browser/site-mark'
@@ -378,10 +379,11 @@ export function BotBrowserDrawer({
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="icon-xs"
                       aria-label={t('bots:browser.newTab')}
-                      className="kbp-browser__new-tab"
                       onClick={openNewTab}
                     />
                   }
@@ -402,16 +404,18 @@ export function BotBrowserDrawer({
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     aria-label={maximized ? t('bots:browser.restore') : t('bots:browser.expand')}
                     aria-pressed={maximized}
-                    className="kbw-bar-icon"
+                    className={maximized ? 'bg-selected text-foreground' : undefined}
                     onClick={() => setMaximized((prev) => !prev)}
                   />
                 }
               >
-                <Glyph icon={maximized ? ArrowShrink01Icon : ArrowExpand01Icon} size={14} />
+                <Glyph icon={maximized ? ArrowShrink01Icon : ArrowExpand01Icon} size={15} />
               </TooltipTrigger>
               <TooltipContent>
                 {maximized ? t('bots:browser.restore') : t('bots:browser.expand')}
@@ -420,15 +424,16 @@ export function BotBrowserDrawer({
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     aria-label={t('bots:browser.close')}
-                    className="kbw-bar-icon"
                     onClick={onClose}
                   />
                 }
               >
-                <Glyph icon={Cancel01Icon} size={14} />
+                <Glyph icon={Cancel01Icon} size={15} />
               </TooltipTrigger>
               <TooltipContent>{t('bots:browser.close')}</TooltipContent>
             </Tooltip>

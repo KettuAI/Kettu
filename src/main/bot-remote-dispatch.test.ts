@@ -1349,4 +1349,50 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
     expect(answer).toEqual({ ok: true, data: { delivered: 'interrupted' } })
   })
+
+  it('forwards `from` on dispatch_session and retries without `from` on legacy remote hosts', async () => {
+    const from = {
+      sessionId: 'chat-1',
+      title: 'Issue #6594',
+      hostName: 'Home Mac',
+      bot: {
+        id: 'bot-1',
+        name: 'Issue Bot',
+        avatar: { kind: 'preset' as const, preset: 'owl' as const, palette: 'indigo' as const },
+        level: 'commands' as const,
+      },
+    }
+    const callHost = vi.fn(async () => ({ id: 'remote-sess-1', branch: 'bot/fix' }))
+    const ok = await dispatchRemoteBotSession({
+      call: makeCall({ from }),
+      host: makeHost([SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(ok).toEqual({ ok: true, data: { sessionId: 'remote-sess-1', branch: 'bot/fix' } })
+    expect(callHost).toHaveBeenCalledWith(
+      HOST_ID,
+      'sessions.create',
+      expect.objectContaining({ from }),
+    )
+
+    // Older remote host rejecting `from` falls back cleanly without `from`.
+    const legacyPayloads: Record<string, unknown>[] = []
+    const legacyCallHost = vi.fn(async (_hostId: string, _method: string, payload: unknown) => {
+      const record = { ...(payload as Record<string, unknown>) }
+      legacyPayloads.push(record)
+      if ('from' in record) {
+        throw { code: 'invalid_params', message: 'from must be a valid session origin' }
+      }
+      return { id: 'legacy-sess-1', branch: null }
+    })
+    const fallback = await dispatchRemoteBotSession({
+      call: makeCall({ from }),
+      host: makeHost([SESSION_SCOPE_FEATURE]),
+      callHost: legacyCallHost,
+    })
+    expect(fallback).toEqual({ ok: true, data: { sessionId: 'legacy-sess-1', branch: null } })
+    expect(legacyPayloads).toHaveLength(2)
+    expect(legacyPayloads[0]?.from).toEqual(from)
+    expect(legacyPayloads[1]?.from).toBeUndefined()
+  })
 })

@@ -1698,6 +1698,21 @@ export class AgentHost {
         const projectPath = this.sessions.sessionProject(sessionId)
         return projectPath === null ? null : (this.projects.find(projectPath)?.path ?? null)
       },
+      sessionBot: (sessionId) => {
+        const botId = this.bots.botIdOfChat(sessionId) ?? this.bots.botIdOfMainSession(sessionId)
+        if (!botId) return null
+        return this.sessions.isExternalBotSession(sessionId) ? null : botId
+      },
+      listBots: async () =>
+        (await this.bots.list()).bots.map((bot) => ({
+          id: bot.id,
+          handle: bot.handle,
+          name: bot.name,
+          agentId: bot.agentId,
+          model: bot.model,
+          effort: bot.effort,
+        })),
+      canSeeBot: (sessionId, botId) => this.bots.canSeeBot(sessionId, botId),
       project: async (value) => {
         const found = this.projects.find(value)
         if (found) return found.path
@@ -3566,6 +3581,7 @@ export class AgentHost {
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
+      botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -3820,6 +3836,7 @@ export class AgentHost {
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
       },
       bots: {
+        resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
         prepareRun: (botId, routine) => this.bots.prepareRoutineRun(botId, routine),
         recordRun: (params) => this.bots.recordRoutineRun(params),
         notifyRunEnded: (botId, routine, run) =>
@@ -9906,7 +9923,18 @@ export class AgentHost {
         if (params.prompt) this.shareSurfaces(null, params.prompt)
         // Work a Bot sends from another computer records that computer as its home.
         const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
-        const withHome = bot ? { ...params, bot } : params
+        const from =
+          params.bot && device && params.from
+            ? {
+                ...params.from,
+                hostId: device.id,
+                hostName: params.from.hostName || device.name,
+              }
+            : params.from
+        const withHome =
+          bot || from !== params.from
+            ? { ...params, ...(bot ? { bot } : {}), ...(from ? { from } : {}) }
+            : params
         return sessions.create(
           device ? { ...withHome, device: fromDevice(device) } : withHome,
           portId,
@@ -10209,10 +10237,22 @@ export class AgentHost {
         })
         return { turns }
       },
-      'sessions.toolSend': ({ sessionId, text, from, now }) =>
-        sessions.sendFromTool(sessionId, text, from, now === true),
-      'sessions.botSend': ({ sessionId, text, from, now }) =>
-        sessions.sendFromBot(sessionId, text, from, now !== undefined ? { now } : undefined),
+      'sessions.toolSend': ({ sessionId, text, from, now }, { device }) =>
+        sessions.sendFromTool(
+          sessionId,
+          text,
+          from?.bot && device
+            ? { ...from, hostId: device.id, hostName: from.hostName || device.name }
+            : from,
+          now === true,
+        ),
+      'sessions.botSend': ({ sessionId, text, from, now }, { device }) =>
+        sessions.sendFromBot(
+          sessionId,
+          text,
+          device ? { ...from, hostId: device.id, hostName: from.hostName || device.name } : from,
+          now !== undefined ? { now } : undefined,
+        ),
       'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
         sessions.setBotWorkVisibility(sessionId, visibility)
       },

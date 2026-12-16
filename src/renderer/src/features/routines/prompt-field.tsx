@@ -21,6 +21,7 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { RoutineSaveOutcome } from '@shared/routine-editing-draft'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Markdown } from '@renderer/features/session/markdown'
 import { modLabel } from '@renderer/lib/platform'
@@ -52,7 +53,7 @@ export interface PromptFieldProps {
   textareaRef?: RefObject<HTMLTextAreaElement | null>
   onChange: (value: string) => void
   /** Called when an existing routine's edit should be saved (Done, Mod+Enter, or outside blur). */
-  onCommit?: () => void
+  onCommit?: () => void | RoutineSaveOutcome | Promise<RoutineSaveOutcome>
   /** Called when Cancel discards edits on an existing routine. */
   onRevert?: (previousValue: string) => void
 }
@@ -75,6 +76,8 @@ export function PromptField({
   const beforeEditRef = useRef<string>(savedValue ?? value)
   const cancellingRef = useRef(false)
   const copyTimerRef = useRef<number | null>(null)
+  const editSessionRef = useRef(0)
+  const mountedRef = useRef(true)
 
   const [editing, setEditing] = useState(isNew || initialEditing || !value.trim())
   const [expanded, setExpanded] = useState(false)
@@ -103,7 +106,9 @@ export function PromptField({
   )
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
     }
   }, [])
@@ -126,6 +131,7 @@ export function PromptField({
   }, [editing, hasContent, value])
 
   const enterEdit = () => {
+    editSessionRef.current += 1
     beforeEditRef.current = savedValue ?? value
     cancellingRef.current = false
     setEditing(true)
@@ -138,13 +144,25 @@ export function PromptField({
 
   const finishEdit = () => {
     cancellingRef.current = false
-    onCommit?.()
-    if (!isNew) {
+    const session = editSessionRef.current
+    const result = onCommit?.()
+    if (isNew) return
+    if (result === undefined || result === 'saved' || result === 'noop') {
       setEditing(false)
+      return
+    }
+    if (typeof result === 'object' && result !== null && 'then' in result) {
+      void result.then((outcome) => {
+        if (!mountedRef.current || editSessionRef.current !== session) return
+        if (outcome === 'saved' || outcome === 'noop') {
+          setEditing(false)
+        }
+      })
     }
   }
 
   const cancelEdit = () => {
+    editSessionRef.current += 1
     cancellingRef.current = true
     const restore = beforeEditRef.current
     if (onRevert) onRevert(restore)
@@ -192,7 +210,7 @@ export function PromptField({
     const nextFocus = event.relatedTarget as Node | null
     // Don't double-commit when moving focus to our own Cancel/Done buttons.
     if (nextFocus && rootRef.current?.contains(nextFocus)) return
-    onCommit?.()
+    void onCommit?.()
   }
 
   const isOverflowing = !editing && hasContent && overflows

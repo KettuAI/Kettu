@@ -2438,6 +2438,8 @@ export type BotRemoteCall =
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
       bot: BotSessionRef
+      /** Origin attribution for the work session's opening prompt (Bot avatar and source chat). */
+      from?: FromSession
       /** How the work delivers its change, which the session there is told as on the home computer. */
       context?: string
     }

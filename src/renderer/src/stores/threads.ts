@@ -122,7 +122,11 @@ export const BACKGROUND_FLUSH_MS = 300
 let backgroundTimer: ReturnType<typeof setTimeout> | null = null
 const pending = new Map<string, PatchBatch[]>() // batches that arrived before their snapshot
 const pendingOverflow = new Set<string>()
-const snapshotsInFlight = new Map<string, Promise<void>>()
+interface SnapshotInFlight {
+  gen: number
+  run: Promise<void>
+}
+const snapshotsInFlight = new Map<string, SnapshotInFlight>()
 const pagesInFlight = new Map<string, Promise<boolean>>()
 const entriesInFlight = new Map<string, Promise<void>>()
 /** Exact `(entryId, older)` page cursors observed during `loadOlder`, enabling lossless tail trimming. */
@@ -131,8 +135,8 @@ interface PageBoundary {
   older: number
 }
 const pageBoundaries = new Map<string, PageBoundary[]>()
-// Monotonic per-session generation invalidated on eviction/forget so stale snapshots or pages
-// from an earlier lifecycle never resurrect an unwatched replica or overwrite a newer one.
+// Monotonic per-session generation invalidated on eviction/forget/rewatch so stale snapshots or
+// pages from an earlier lifecycle never resurrect an unwatched replica or overwrite a newer one.
 let nextReplicaGen = 0
 const replicaGens = new Map<string, number>()
 
@@ -144,8 +148,28 @@ function ensureReplicaGen(sessionId: string): number {
   return gen
 }
 
+function bumpReplicaGen(sessionId: string): number {
+  const gen = ++nextReplicaGen
+  replicaGens.set(sessionId, gen)
+  return gen
+}
+
 function isCurrentReplicaGen(sessionId: string, gen: number): boolean {
   return replicaGens.get(sessionId) === gen
+}
+
+function currentSnapshotInFlight(sessionId: string): Promise<void> | undefined {
+  const inFlight = snapshotsInFlight.get(sessionId)
+  if (!inFlight) return undefined
+  return isCurrentReplicaGen(sessionId, inFlight.gen) ? inFlight.run : undefined
+}
+
+function clearInFlightEntries(sessionId: string): void {
+  if (entriesInFlight.size === 0) return
+  const prefix = `${sessionId}\0`
+  for (const key of entriesInFlight.keys()) {
+    if (key.startsWith(prefix)) entriesInFlight.delete(key)
+  }
 }
 
 function invalidateReplica(sessionId: string): void {
@@ -153,12 +177,7 @@ function invalidateReplica(sessionId: string): void {
   snapshotsInFlight.delete(sessionId)
   pagesInFlight.delete(sessionId)
   pageBoundaries.delete(sessionId)
-  if (entriesInFlight.size > 0) {
-    const prefix = `${sessionId}\0`
-    for (const key of entriesInFlight.keys()) {
-      if (key.startsWith(prefix)) entriesInFlight.delete(key)
-    }
-  }
+  clearInFlightEntries(sessionId)
 }
 // Entries added live, with when they arrived; they animate in once, on their first render.
 const fresh = new Map<string, Map<string, number>>()
@@ -310,21 +329,27 @@ function fetchSnapshot(
   sessionId: string,
   method: 'sessions.open' | 'sessions.snapshot',
 ): Promise<void> {
-  const existing = snapshotsInFlight.get(sessionId)
-  if (existing) return existing
   const gen = ensureReplicaGen(sessionId)
+  const existing = snapshotsInFlight.get(sessionId)
+  if (existing && existing.gen === gen) return existing.run
   const current = useThreadsStore.getState().replicas[sessionId]
   // A replica that holds older pages keeps them: the snapshot reaches back as far as it does.
   const request =
     method === 'sessions.snapshot' && current?.state
       ? host(method, { sessionId, from: current.older ?? 0 })
       : host(method, { sessionId })
+  const entry: SnapshotInFlight = { gen, run: Promise.resolve() }
+  const clear = (): void => {
+    if (snapshotsInFlight.get(sessionId) === entry) snapshotsInFlight.delete(sessionId)
+  }
   const run = request
     .then((snapshot) => {
+      clear()
       if (!isCurrentReplicaGen(sessionId, gen)) return
       receiveSnapshot(sessionId, snapshot, gen)
     })
     .catch((error: unknown) => {
+      clear()
       if (!isCurrentReplicaGen(sessionId, gen)) return
       const latest = useThreadsStore.getState().replicas[sessionId]
       setReplica(sessionId, {
@@ -335,10 +360,9 @@ function fetchSnapshot(
         error: errorMessage(error),
       })
     })
-    .finally(() => {
-      if (snapshotsInFlight.get(sessionId) === run) snapshotsInFlight.delete(sessionId)
-    })
-  snapshotsInFlight.set(sessionId, run)
+    .finally(clear)
+  entry.run = run
+  snapshotsInFlight.set(sessionId, entry)
   return run
 }
 
@@ -518,7 +542,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
   for (const batch of batches) {
     const replica = (next ?? replicas)[batch.sessionId]
     if (!replica) continue
-    if (!replica.state || snapshotsInFlight.has(batch.sessionId)) {
+    if (!replica.state || currentSnapshotInFlight(batch.sessionId)) {
       if (pendingOverflow.has(batch.sessionId)) continue
       const list = pending.get(batch.sessionId) ?? []
       if (list.length >= MAX_PENDING_BATCHES) {
@@ -605,7 +629,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
     const hasState = () =>
       isCurrentReplicaGen(sessionId, gen) &&
       Boolean(useThreadsStore.getState().replicas[sessionId]?.state)
-    const inFlight = snapshotsInFlight.get(sessionId)
+    const inFlight = currentSnapshotInFlight(sessionId)
     if (inFlight) {
       // That snapshot may predate the dropped patches.
       void inFlight.then(() => {
@@ -779,7 +803,7 @@ export function loadOlder(sessionId: string, now = false): Promise<boolean> | un
   if (pending) return pending
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state || replica.older === null || replica.loadingOlder) return
-  if (snapshotsInFlight.has(sessionId)) return
+  if (currentSnapshotInFlight(sessionId)) return
   if (!now && replica.olderFailure && performance.now() < replica.olderFailure.retryAt) return
   return requestPage(sessionId, replica, replica.older)
 }
@@ -790,7 +814,7 @@ export function loadOlder(sessionId: string, now = false): Promise<boolean> | un
  */
 export async function loadThrough(sessionId: string, pos: number): Promise<boolean> {
   for (;;) {
-    const waiting = snapshotsInFlight.get(sessionId) ?? pagesInFlight.get(sessionId)
+    const waiting = currentSnapshotInFlight(sessionId) ?? pagesInFlight.get(sessionId)
     if (waiting) {
       await waiting
       continue
@@ -1029,7 +1053,7 @@ function dropUnwatched(): void {
       ) {
         continue
       }
-      if (pagesInFlight.has(id) || snapshotsInFlight.has(id)) continue
+      if (pagesInFlight.has(id) || currentSnapshotInFlight(id)) continue
       const compact = trimBackgroundReplica(id, replica)
       if (compact) trimmed.set(id, compact)
       else dropped.add(id)
@@ -1103,7 +1127,11 @@ export function focusSession(sessionId: string): Promise<void> {
     return Promise.resolve()
   }
   ensureReplicaGen(sessionId)
-  if (!replica) setReplica(sessionId, { ...EMPTY, status: 'loading' })
+  if (!replica) {
+    setReplica(sessionId, { ...EMPTY, status: 'loading' })
+  } else if (replica.status === 'error') {
+    setReplica(sessionId, { ...replica, status: 'loading', error: null })
+  }
   // Asked together: the host takes them in order, so it watches before it reads the snapshot.
   const watching = host('sessions.watch', { sessionId }).catch(() => {})
   const method = replica?.state ? 'sessions.snapshot' : 'sessions.open'
@@ -1118,7 +1146,9 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
   invalidateOutlines(only)
   for (const sessionId of [...watched]) {
     if (only && !only(sessionId)) continue
-    const gen = ensureReplicaGen(sessionId)
+    const gen = bumpReplicaGen(sessionId)
+    pagesInFlight.delete(sessionId)
+    clearInFlightEntries(sessionId)
     forgetOutline(sessionId)
     void host('sessions.watch', { sessionId })
       .catch(() => {})

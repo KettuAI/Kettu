@@ -32,6 +32,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import {
   busyKey,
   setBusy,
@@ -128,6 +129,17 @@ function readyToast(
   action?: { label: string; onClick: () => void },
 ): void {
   const who = forWhom(scope, agents)
+  if (scope.hostId !== null) {
+    const host = resolveHostLabel(scope.hostId)
+    toast(
+      who
+        ? t('multiHost.toast.installedOnForAgents', { name, host, agents: who })
+        : t('multiHost.toast.installedOnAll', { name, host }),
+      action,
+      { tone: 'success' },
+    )
+    return
+  }
   toast(
     who ? t('toast.readyFor', { name, agents: who }) : t('redesign.toast.installedAll', { name }),
     action,
@@ -164,7 +176,7 @@ export async function installServer(
   server: CatalogServer,
   agents: AgentChoice,
   values: Record<string, string>,
-  options?: { changeAgents?: () => void; silentToast?: boolean },
+  options?: { changeAgents?: () => void; silentToast?: boolean; silentError?: boolean },
 ): Promise<boolean> {
   const busy = busyKey('mcp', server.id)
   const market = scope.useMarketplaceStore
@@ -185,10 +197,12 @@ export async function installServer(
     try {
       await editServers(scope, { put: [entry] })
     } catch (e) {
-      warnRetry(
-        t('toast.installFailed', { name: server.title, error: errorMessage(e) }),
-        () => void installServer(scope, server, agents, values, options),
-      )
+      if (!options?.silentError) {
+        warnRetry(
+          t('toast.installFailed', { name: server.title, error: errorMessage(e) }),
+          () => void installServer(scope, server, agents, values, options),
+        )
+      }
       return false
     }
     if ((await storeValues(scope, server.id, server.title, values)) && !options?.silentToast) {
@@ -269,7 +283,11 @@ export async function installSkill(
   source: SkillSource,
   agents: AgentChoice,
   busyId: string,
-  options?: { changeAgents?: (installedId: string) => void },
+  options?: {
+    changeAgents?: (installedId: string) => void
+    silentToast?: boolean
+    silentError?: boolean
+  },
 ): Promise<boolean> {
   const busy = busyKey('skill', busyId)
   const market = scope.useMarketplaceStore
@@ -279,23 +297,27 @@ export async function installSkill(
     const skill = await scope.request('market.addSkill', { source })
     const entry: MarketSkill = { ...skill, agents, on: true }
     await editSkills(scope, { put: [entry] })
-    readyToast(
-      scope,
-      entry.name,
-      agents,
-      options?.changeAgents
-        ? {
-            label: t('redesign.toast.changeAgents'),
-            onClick: () => options.changeAgents!(entry.id),
-          }
-        : undefined,
-    )
+    if (!options?.silentToast) {
+      readyToast(
+        scope,
+        entry.name,
+        agents,
+        options?.changeAgents
+          ? {
+              label: t('redesign.toast.changeAgents'),
+              onClick: () => options.changeAgents!(entry.id),
+            }
+          : undefined,
+      )
+    }
     return true
   } catch (e) {
-    warnRetry(
-      t('toast.skillFailed', { error: errorMessage(e) }),
-      () => void installSkill(scope, source, agents, busyId, options),
-    )
+    if (!options?.silentError) {
+      warnRetry(
+        t('toast.skillFailed', { error: errorMessage(e) }),
+        () => void installSkill(scope, source, agents, busyId, options),
+      )
+    }
     return false
   } finally {
     setBusy(scope.useMarketplaceStore, busy, false)
@@ -687,7 +709,16 @@ export async function connectServer(
     return failConnect(scope, serverId, server.title, why)
   }
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
-  toast(t('toast.connected', { name: server.title }), undefined, { tone: 'success' })
+  toast(
+    scope.hostId !== null
+      ? t('multiHost.toast.connectedOn', {
+          name: server.title,
+          host: resolveHostLabel(scope.hostId),
+        })
+      : t('toast.connected', { name: server.title }),
+    undefined,
+    { tone: 'success' },
+  )
   void scope.request('market.checkMcp', { serverId }).catch(() => {})
 }
 

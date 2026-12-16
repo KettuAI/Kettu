@@ -602,9 +602,9 @@ function DraftComposer({
   // Read as values, so typing renders New session only when one of them changes.
   const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
   const held = heldBy === null ? null : attachmentsBlock(attachments, box.source.text)
-  const holdsMessage = useBoxText(box, (text) =>
-    hasMessage(text, attachments, artifacts, browserAnnotations),
-  )
+  const hasText = useBoxText(box, (text) => text.trim().length > 0)
+  const holdsMessage =
+    hasText || attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
   // with a commit (or a multi-repo project with at least one valid repository) chooses one.
   const workingPath = !parent && !inScratch && project ? (projectPath ?? project.path) : null
@@ -820,7 +820,7 @@ function DraftComposer({
     !submitting &&
     (workflowMode
       ? aiGenerateMode
-        ? !!agentId && !!taskProject && holdsMessage && !held
+        ? !!agentId && !!taskProject && hasText && !held && attachments.length === 0
         : !!agentId &&
           !!taskProject &&
           (!!workflow || !!marketTarget || aiDraftReady) &&
@@ -1394,7 +1394,7 @@ function DraftComposer({
           ? (selectedLibraryEntry?.problems[0]?.message ?? t('newSession.workflow.unreadableHint'))
           : firstOff
             ? t('newSession.workflow.stepAgents')
-            : startingTask && attachments.length > 0
+            : workflowMode && attachments.length > 0
               ? t('newSession.workflow.textOnly')
               : (!workflowMode && noWorktreeRepos) || taskNoWorktreeRepos
                 ? t('worktree.selectAtLeastOneRepo')
@@ -1492,12 +1492,14 @@ function DraftComposer({
   }
 
   const chooseHost = (next: string | null) => {
+    if (sending.current) return
     const first = activeProjects(projects).find((p) => hostOfPath(p.path) === next && !p.missing)
     const nextPath = first?.path ?? null
     switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
   }
 
   const chooseProject = (nextPath: string | null, nextHost?: string | null) => {
+    if (sending.current) return
     switchTarget(buildProjectTargetChange(nextPath, nextHost), () =>
       chooseNewSessionProject(nextPath, nextHost),
     )
@@ -1871,7 +1873,7 @@ function DraftComposer({
                   </>
                 ) : (
                   <>
-                    <HostMenu hostId={hostId} onChoose={chooseHost} />
+                    <HostMenu hostId={hostId} onChoose={chooseHost} disabled={submitting} />
                     <ProjectMenu
                       project={project}
                       noProject={noProject}
@@ -1879,12 +1881,14 @@ function DraftComposer({
                       onChoose={chooseProject}
                       chip
                       host={hostId}
+                      disabled={submitting}
                     />
                     {!noProject && (
                       <SourceFolderMenu
                         project={project}
                         folder={projectPath}
                         onChoose={(nextFolder) => chooseProject(nextFolder)}
+                        disabled={submitting}
                       />
                     )}
                   </>

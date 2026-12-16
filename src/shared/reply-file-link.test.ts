@@ -10,6 +10,8 @@ import {
 } from './reply-file-link'
 
 const MAC_ROOT = '/Users/dev/project'
+const REMOTE_HOST_ID = '0123456789abcdef0123456789abcdef'
+const REMOTE_MAC_ROOT = `kettu-host:${REMOTE_HOST_ID}:/Users/dev/project`
 const WIN_ROOT = 'C:\\Users\\dev\\project'
 
 function makeIndex(partial: Partial<ReplyProjectIndex> = {}): ReplyProjectIndex {
@@ -250,6 +252,61 @@ describe('parseReplyFileRef', () => {
       explicitRelative: false,
       trailingSlash: false,
     })
+
+    // Remote macOS host-qualified roots must also fold /private aliases, case, NFC, and ~/.
+    expect(
+      parseReplyFileRef(
+        '/private/var/folders/ab/work/batch2_skc_review.html',
+        `kettu-host:${REMOTE_HOST_ID}:/var/folders/ab/work`,
+        true,
+        'darwin',
+      ),
+    ).toEqual({
+      path: 'batch2_skc_review.html',
+      line: null,
+      absolute: true,
+      explicitRelative: false,
+      trailingSlash: false,
+    })
+
+    expect(
+      parseReplyFileRef(
+        '/Users/Dev/Project/batch2_skc_review.html',
+        REMOTE_MAC_ROOT,
+        true,
+        'darwin',
+      ),
+    ).toEqual({
+      path: 'batch2_skc_review.html',
+      line: null,
+      absolute: true,
+      explicitRelative: false,
+      trailingSlash: false,
+    })
+
+    expect(
+      parseReplyFileRef(
+        `file:///Users/Dev/Project/batch2_skc_review.html`,
+        REMOTE_MAC_ROOT,
+        true,
+        'darwin',
+      ),
+    ).toEqual({
+      path: 'batch2_skc_review.html',
+      line: null,
+      absolute: true,
+      explicitRelative: false,
+      trailingSlash: false,
+    })
+
+    expect(
+      parseReplyFileRef(
+        `/Users/dev/${'Caf\u00e9'}/batch2_skc_review.html`,
+        `kettu-host:${REMOTE_HOST_ID}:/Users/dev/${'Cafe\u0301'}`,
+        true,
+        'darwin',
+      )?.path,
+    ).toBe('batch2_skc_review.html')
   })
 
   it('expands ~/ paths only when they resolve strictly inside projectPath', () => {
@@ -414,6 +471,62 @@ describe('classifyReplyProjectRef', () => {
 
     const lineOnFolder = parseReplyFileRef('reports:1', MAC_ROOT, true, 'darwin')
     expect(lineOnFolder).toBeNull()
+  })
+
+  it('falls back to case-insensitive index matching on macOS/Windows while preserving disk casing and keeping Linux case-sensitive (#5602)', () => {
+    const index = makeIndex({
+      known: new Set(['Reports/Batch2_SKC_Review.html', 'docs/ReadMe.md', 'docs/readme.md']),
+      knownFolders: new Set(['Reports', 'Output']),
+      ignored: ['Dist/Export.html'],
+      ignoredFolders: ['Output'],
+    })
+    const folderReads = {
+      Output: { status: 'read' as const, files: ['Output/QA-1.jpg'], folders: ['Output/SubDir'] },
+    }
+
+    const htmlRef = parseReplyFileRef('reports/batch2_skc_review.html', MAC_ROOT, true, 'darwin')!
+    expect(classifyReplyProjectRef(htmlRef, index, folderReads, true, true, 'darwin')).toEqual({
+      kind: 'file',
+      path: 'Reports/Batch2_SKC_Review.html',
+    })
+    expect(classifyReplyProjectRef(htmlRef, index, folderReads, true, true, 'win32')).toEqual({
+      kind: 'file',
+      path: 'Reports/Batch2_SKC_Review.html',
+    })
+    expect(classifyReplyProjectRef(htmlRef, index, folderReads, true, true, 'linux')).toBeNull()
+
+    // Exact casing always wins when both variants exist.
+    const exactRef = parseReplyFileRef('docs/readme.md', MAC_ROOT, true, 'darwin')!
+    expect(classifyReplyProjectRef(exactRef, index, folderReads, true, true, 'darwin')).toEqual({
+      kind: 'file',
+      path: 'docs/readme.md',
+    })
+
+    // Ignored files, ignored folders, and read folder entries also fold case on darwin/win32.
+    const ignoredRef = parseReplyFileRef('dist/export.html', MAC_ROOT, false, 'darwin')!
+    expect(classifyReplyProjectRef(ignoredRef, index, folderReads, false, true, 'darwin')).toEqual({
+      kind: 'file',
+      path: 'Dist/Export.html',
+    })
+
+    const readEntryRef = parseReplyFileRef('output/qa-1.jpg', MAC_ROOT, true, 'darwin')!
+    expect(classifyReplyProjectRef(readEntryRef, index, folderReads, true, true, 'darwin')).toEqual(
+      {
+        kind: 'file',
+        path: 'Output/QA-1.jpg',
+      },
+    )
+
+    const insideIgnoredRef = parseReplyFileRef('output/new_report.html', MAC_ROOT, true, 'darwin')!
+    expect(
+      classifyReplyProjectRef(insideIgnoredRef, index, folderReads, true, true, 'darwin'),
+    ).toEqual({
+      kind: 'file',
+      path: 'output/new_report.html',
+    })
+    expect(
+      classifyReplyProjectRef(insideIgnoredRef, index, folderReads, true, true, 'linux'),
+    ).toBeNull()
   })
 })
 

@@ -21,7 +21,8 @@ import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setMarketplaceTab } from '@renderer/stores/view'
-import { useAttentionSummary } from './hooks'
+import { useHostName } from '@renderer/stores/window-host'
+import { useMarketplaceScopeInfo, useMultiHostAttentionBadge } from './multi-host'
 import { useCanPublishNow, usePublishedStore } from './published-hooks'
 
 export type MarketSpace = 'discover' | 'installed' | 'you'
@@ -455,9 +456,11 @@ export function MarketShellHeader({
 }) {
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
+  const { isMultiHost } = useMarketplaceScopeInfo()
+  const hostName = useHostName()
   const cloudOff = useCloudOffHere()
   const canPublish = useCanPublishNow()
-  const attention = useAttentionSummary()
+  const attention = useMultiHostAttentionBadge()
   const attentionCount = attention.needsAttention
   const updatesCount = attention.updatesCount
   const endRef = useRef<HTMLDivElement>(null)
@@ -536,7 +539,12 @@ export function MarketShellHeader({
   return (
     <>
       <div className="mx-head">
-        <h1 className="ui-as-page-title">{t('page.title')}</h1>
+        <div className="mx-head__left">
+          <h1 className="ui-as-page-title">{t('page.title')}</h1>
+          {!isMultiHost && hostId !== null && (
+            <span className="mx-scope-whisper">· {hostName(hostId)}</span>
+          )}
+        </div>
         <div ref={calloutWrapRef} className="mx-head__right">
           {onPublish && (
             <Button

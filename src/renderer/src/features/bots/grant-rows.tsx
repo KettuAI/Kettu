@@ -7,10 +7,8 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   CodeFolderIcon,
-  ComputerIcon,
   Folder01Icon,
   FolderAddIcon,
-  LaptopIcon,
   Search01Icon,
   ServerStack02Icon,
   Tick02Icon,
@@ -30,11 +28,13 @@ import {
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
-import { Pill, Segmented } from '@renderer/features/settings/controls'
+import { IconAction, Pill, Segmented, SetButton } from '@renderer/features/settings/controls'
+import { RowGroup } from '@renderer/features/settings/rows'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -169,15 +169,18 @@ export function GrantRow({
     fallbackHost,
     home,
   )
+  const hostLookupId =
+    grant.kind === 'computer' ? (grant.hostId === null ? home : grant.hostId) : null
+  const hostInfo = useHostInfo(hostLookupId)
   if (grant.kind === 'mcp_tool') return null
   const display = botGrantRowDisplay(grant, { detail })
-  let icon: typeof Folder01Icon
+  let lead: ReactNode
   let name: string
   let line: string
   let production = false
   if (grant.kind === 'ssh') {
     const server = servers.find((s) => s.id === grant.serverId)
-    icon = ServerStack02Icon
+    lead = <Icon icon={ServerStack02Icon} size={16} />
     name = server?.alias ?? grant.name ?? grant.serverId
     production = server?.tier === 'production'
     const parts: string[] = []
@@ -188,14 +191,17 @@ export function GrantRow({
   } else {
     const host = liveHost
     if (grant.kind === 'computer') {
-      icon = ComputerIcon
+      const computerPlatform = hostOf(targets, grant.hostId)?.platform ?? hostInfo.platform
+      lead = <HostIcon platform={computerPlatform} className="size-4" />
       name = host
       line = detail
         ? `${t('grants.wholeComputer')} · ${t('grants.wholeComputerHint')}`
         : t('grants.wholeComputer')
     } else {
       const platform = hostOf(targets, grant.hostId)?.platform ?? 'linux'
-      icon = display.iconKind === 'project' ? CodeFolderIcon : Folder01Icon
+      lead = (
+        <Icon icon={display.iconKind === 'project' ? CodeFolderIcon : Folder01Icon} size={16} />
+      )
       name = grant.name ?? botProjectBasename(grant.path, platform)
       line = detail
         ? `${host} · ${grant.path}`
@@ -214,7 +220,7 @@ export function GrantRow({
     <div className="k-row">
       <div className="ui-sg-row kbg-row" data-grant-kind={grant.kind}>
         <span className="kbg-row__lead" aria-hidden>
-          <Icon icon={icon} size={16} />
+          {lead}
         </span>
         <span className="ui-sg-label">
           <b>
@@ -247,13 +253,10 @@ export function GrantRow({
             />
           )}
           {!detail && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              icon={<Icon icon={Cancel01Icon} size={14} />}
-              aria-label={t('grants.removeNamed', { name })}
-              title={t('grants.remove')}
+            <IconAction
+              label={t('grants.removeNamed', { name })}
+              icon={Cancel01Icon}
+              danger
               onClick={onRemove}
             />
           )}
@@ -559,7 +562,7 @@ function AddGrantPanel({
                   </div>
                   {hostMatches && (
                     <PickRow
-                      icon={ComputerIcon}
+                      lead={<HostIcon platform={host.platform} className="size-[15px]" />}
                       name={t('grants.wholeComputer')}
                       sub={t('grants.wholeComputerHint')}
                       granted={computerGranted}
@@ -644,9 +647,9 @@ function AddGrantPanel({
           />
         )}
         <span className="kbg-pop__gap" />
-        <Button size="md" disabled={pickedHere.length === 0} onClick={add}>
+        <SetButton variant="primary" size="md" disabled={pickedHere.length === 0} onClick={add}>
           {t('grants.addCount', { count: pickedHere.length })}
-        </Button>
+        </SetButton>
       </footer>
     </div>
   )
@@ -654,6 +657,7 @@ function AddGrantPanel({
 
 function PickRow({
   icon,
+  lead,
   name,
   sub,
   title,
@@ -661,7 +665,8 @@ function PickRow({
   checked,
   onToggle,
 }: {
-  icon: typeof Folder01Icon
+  icon?: typeof Folder01Icon
+  lead?: ReactNode
   name: string
   sub?: string
   title?: string
@@ -685,7 +690,7 @@ function PickRow({
         {on && <Icon icon={Tick02Icon} size={11} />}
       </span>
       <span className="kbg-pick__lead" aria-hidden>
-        <Icon icon={icon} size={15} />
+        {lead ?? (icon && <Icon icon={icon} size={15} />)}
       </span>
       <span className="kbg-pick__name">{name}</span>
       {sub && <span className="kbg-pick__sub">{sub}</span>}
@@ -879,6 +884,7 @@ function FolderPicker({
                 title={t('grants.folderComputer')}
                 items={hosts.map((host) => ({
                   label: host.name,
+                  logo: <HostIcon platform={host.platform} className="size-4" />,
                   description: host.online
                     ? host.self && home === null
                       ? t('grants.thisComputer')
@@ -899,22 +905,22 @@ function FolderPicker({
                     aria-expanded={menuOpen}
                     onClick={toggle}
                   >
-                    <Icon icon={LaptopIcon} size={13} />
+                    <HostIcon platform={selectedHost?.platform ?? ''} className="size-3.5" />
                     <span className="truncate">{targetName}</span>
                     <Icon icon={ArrowDown01Icon} size={12} />
                   </button>
                 )}
               />
               {canBrowse && (
-                <Button
-                  size="sm"
+                <SetButton
+                  size="md"
                   variant="ghost"
                   type="button"
                   disabled={busy}
                   onClick={() => void browse()}
                 >
                   {t('grants.folderBrowse')}
-                </Button>
+                </SetButton>
               )}
             </div>
           )}
@@ -934,15 +940,15 @@ function FolderPicker({
               aria-label={t('grants.folderPath', { host: targetName })}
               onChange={(e) => setPath(e.target.value)}
             />
-            <Button
-              size="sm"
+            <SetButton
+              size="md"
               variant="secondary"
               type="submit"
               loading={busy}
               disabled={!path.trim() || selectedHost?.online === false}
             >
               {t('grants.folderAdd')}
-            </Button>
+            </SetButton>
           </form>
         </div>
       ) : (
@@ -965,5 +971,5 @@ function FolderPicker({
 
 /** A grants card: its rows and the add row last. */
 export function GrantsCard({ children }: { children: ReactNode }) {
-  return <div className="ui-sg-card kbg-card">{children}</div>
+  return <RowGroup>{children}</RowGroup>
 }

@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react'
+import { PuzzleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandFox } from '@renderer/components/brand'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { cn } from '@renderer/lib/utils'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,6 +31,29 @@ export function UpdateMark({ agentId, size }: { agentId: AgentId | null; size: n
     )
   }
   return <AgentMark agent={agentId} size={size} dot={null} />
+}
+
+/** Accent puzzle tile identifying the Kettu browser extension inside update cards and lists. */
+export function BrowserExtensionMark({
+  size = 20,
+  round = false,
+}: {
+  size?: number
+  round?: boolean
+}) {
+  const iconSize = Math.max(11, Math.round(size * 0.62))
+  return (
+    <span
+      aria-hidden
+      style={{ width: size, height: size }}
+      className={cn(
+        'grid shrink-0 place-items-center bg-(--primary-from) text-(--primary-foreground)',
+        round ? 'rounded-full' : 'rounded-md',
+      )}
+    >
+      <Glyph icon={PuzzleIcon} size={iconSize} />
+    </span>
+  )
 }
 
 /** A card's small button: its own action primary, a quiet one plain, others on the subtle fill. */

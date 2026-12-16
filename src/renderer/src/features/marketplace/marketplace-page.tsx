@@ -8,7 +8,7 @@ import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
-import { HostScopeContext } from '@renderer/stores/host-scope'
+import { HostScopeContext, loadHostThemes, scopeOfHost } from '@renderer/stores/host-scope'
 import {
   returnedTo,
   type MarketplaceInstalledTab,
@@ -17,9 +17,11 @@ import {
   type SessionView,
 } from '@renderer/stores/view'
 import { useHostAway, useMarketplaceScope } from '@renderer/stores/window-host'
+import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { Directory } from './directory'
 import { QuickAgentsHost } from './install-dialogs'
 import type { MarketSpace } from './market-shell'
+import { MarketplaceScopeContext, useResolvedMarketplaceScope } from './multi-host'
 import './marketplace.css'
 import './plugins.css'
 import './redesign.css'
@@ -69,21 +71,51 @@ export default function MarketplacePage({
   const pendingRestore = useRef<{ key: string; top: number } | null>(null)
   const space = spaceOfTab(tab)
   const scope = useMarketplaceScope(hostId)
+  const scopeInfo = useResolvedMarketplaceScope(hostId)
   const prevSpace = useRef<{ scope: typeof scope; space: MarketSpace }>({ scope, space })
-  const away = useHostAway(scope.hostId) !== null
+  const hostAway = useHostAway(scope.hostId)
+  const away = !scopeInfo.isMultiHost && hostAway !== null
   const { useMarketplaceStore } = scope
 
   usePersistentStyles(MARKETPLACE_STYLES)
 
-  // 按当前所处空间与 30 秒 TTL 缓存按需加载辅助状态，避免每次切回市场页重复 8 路并发扫盘与级联重渲染。
+  // Hydrate Marketplace stores for all visible online hosts in multi-host mode, or the single target host.
   const isInstalledSpace = tab === 'installed'
   const isListing = item !== null
+  const onlineHostKey = scopeInfo.targetHosts
+    .filter((h) => h.online)
+    .map((h) => h.id ?? '')
+    .join('\0')
   useEffect(() => {
+    if (scopeInfo.isMultiHost) {
+      for (const target of scopeInfo.targetHosts) {
+        if (!target.online) continue
+        const targetScope = scopeOfHost(target.id)
+        const store = targetScope.useMarketplaceStore.getState()
+        store.visit()
+        store.visitAuxiliary({ installed: isInstalledSpace, item: isListing })
+        const wf = useWorkflowsStore.getState().byHost[workflowsKey(target.id)]
+        if (!wf) void useWorkflowsStore.getState().load(target.id)
+        void loadHostThemes(target.id)
+      }
+      return
+    }
     if (away) return
     const store = useMarketplaceStore.getState()
     store.visit()
     store.visitAuxiliary({ installed: isInstalledSpace, item: isListing })
-  }, [useMarketplaceStore, away, isInstalledSpace, isListing])
+    void loadHostThemes(scope.hostId)
+    // onlineHostKey encodes the online target host ids stably.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    scopeInfo.isMultiHost,
+    onlineHostKey,
+    useMarketplaceStore,
+    scope.hostId,
+    away,
+    isInstalledSpace,
+    isListing,
+  ])
   // What shows may be the host's old copy while a newer one is read behind it.
   const reading = useMarketplaceStore((s) => s.catalogLoading || s.skillsLoading)
 
@@ -182,36 +214,42 @@ export default function MarketplacePage({
   return (
     <HostScopeContext.Provider value={scope}>
       <AgentMarkHost.Provider value={scope.hostId}>
-        <div
-          ref={scroller}
-          aria-busy={reading || undefined}
-          className="k-mkt-scroll"
-          onScroll={(event) => {
-            const key = scrollKey()
-            const top = event.currentTarget.scrollTop
-            // 正在等待异步内容撑开以补位原滚动位置时，避免被临时较小的 scrollTop 覆写记忆值。
-            const pending = pendingRestore.current
-            if (pending && pending.key === key && top < pending.top - 2) return
-            rememberScroll(key, top)
-          }}
-        >
-          <div aria-hidden className="k-mkt-drag app-region-drag" />
-          {item ? (
-            <Suspense fallback={null}>
-              <ListingPage
-                key={`${scope.hostId}|${item}`}
-                item={item}
+        <MarketplaceScopeContext.Provider value={scopeInfo}>
+          <div
+            ref={scroller}
+            aria-busy={reading || undefined}
+            className="k-mkt-scroll"
+            onScroll={(event) => {
+              const key = scrollKey()
+              const top = event.currentTarget.scrollTop
+              // 正在等待异步内容撑开以补位原滚动位置时，避免被临时较小的 scrollTop 覆写记忆值。
+              const pending = pendingRestore.current
+              if (pending && pending.key === key && top < pending.top - 2) return
+              rememberScroll(key, top)
+            }}
+          >
+            <div aria-hidden className="k-mkt-drag app-region-drag" />
+            {item ? (
+              <Suspense fallback={null}>
+                <ListingPage
+                  key={`${scopeInfo.isMultiHost ? 'multi' : (scope.hostId ?? 'local')}|${item}`}
+                  item={item}
+                  tab={tab}
+                  subtab={subtab}
+                  hostId={hostId}
+                  from={from}
+                />
+              </Suspense>
+            ) : (
+              <Directory
+                key={scopeInfo.isMultiHost ? 'multi' : (scope.hostId ?? 'local')}
                 tab={tab}
-                subtab={subtab}
-                hostId={hostId}
-                from={from}
+                subtab={subtab ?? 'overview'}
               />
-            </Suspense>
-          ) : (
-            <Directory key={scope.hostId ?? 'local'} tab={tab} subtab={subtab ?? 'overview'} />
-          )}
-          <QuickAgentsHost />
-        </div>
+            )}
+            <QuickAgentsHost />
+          </div>
+        </MarketplaceScopeContext.Provider>
       </AgentMarkHost.Provider>
     </HostScopeContext.Provider>
   )

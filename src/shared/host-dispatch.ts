@@ -211,6 +211,8 @@ export type HostBridgeCall =
       text: string
       from?: FromSession
       now?: boolean
+      /** True when attributing a Bot's follow-up to its own `bot_work` session via `sessions.toolSend`. */
+      ownBotWork?: boolean
     }
   | { kind: 'stop_session'; hostId: string; sessionId: string; cascade: boolean }
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }

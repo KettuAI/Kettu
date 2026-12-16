@@ -17,6 +17,7 @@ import {
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { syncHostPlatforms } from './host-platforms'
 import { useSettingsStore } from './settings'
 import { mergeStructural } from './settings-store'
 import { reattachTerminals } from './terminals'
@@ -87,6 +88,16 @@ export const useHostsStore = create<HostsStore>()(() => ({
   connecting: null,
   sshUpdates: {},
 }))
+
+function syncKnownHostPlatforms(state: Pick<HostsStore, 'status' | 'kept'>): void {
+  const platforms: Record<string, Platform> = {}
+  for (const host of state.kept) platforms[host.id] = host.platform
+  for (const host of state.status?.hosts ?? []) platforms[host.id] = host.platform
+  syncHostPlatforms(platforms)
+}
+
+syncKnownHostPlatforms(useHostsStore.getState())
+useHostsStore.subscribe(syncKnownHostPlatforms)
 
 const setSshUpdate = (id: string, update: SshUpdate | null): void =>
   useHostsStore.setState((s) => {

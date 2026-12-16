@@ -2997,5 +2997,60 @@
       "keepCurrentHint": "取消不会改动你当前已安装的版本。",
       "updateAndApprove": "更新并批准"
     }
+  },
+  "multiHost": {
+    "partialAction": "{{installed}}/{{total}} · 装到其他",
+    "thisComputerTag": "（本机）",
+    "menu": {
+      "installOn": "安装 {{name}} 到",
+      "installAllOnline": "安装到全部在线电脑",
+      "installAllOnlineDesc": "{{hosts}}（{{count}} 台）"
+    },
+    "status": {
+      "thisComputer": "这台电脑",
+      "online": "远端在线",
+      "connecting": "连接中…",
+      "offline": "离线",
+      "offlineCannotInstall": "离线，暂不可安装",
+      "installedShort": "已装"
+    },
+    "group": {
+      "thisComputer": "本机",
+      "remoteOnline": "远端在线",
+      "connecting": "连接中…",
+      "offlineReadOnly": "离线只读",
+      "empty": "这台电脑暂无已安装扩展",
+      "emptyOffline": "暂无此电脑的缓存扩展记录",
+      "emptyKind": "这台电脑此分类暂无已安装项"
+    },
+    "detail": {
+      "heading": "各电脑安装状态",
+      "installHere": "安装到此电脑",
+      "manage": "管理",
+      "installedReady": "已安装 · 所有智能体可用",
+      "installedSimple": "已安装",
+      "installedInUse": "已安装 · 当前使用中",
+      "notInstalled": "未安装",
+      "offlineLastSeen": "离线 · 上次在线 {{time}}",
+      "nameTaken": "已存在同名技能「{{name}}」"
+    },
+    "toast": {
+      "installedOnAll": "已将 {{name}} 安装到 {{host}} · 所有智能体都能用",
+      "installedOnForAgents": "已将 {{name}} 安装到 {{host}}（{{agents}}）",
+      "connectedOn": "已在 {{host}} 连接 {{name}}，所选智能体均可使用",
+      "workflowInstalledOn": "已将 {{name}} 安装到 {{host}}，立即可用",
+      "workflowAddedOn": "已将 {{name}} 添加到 {{host}}，批准后即可使用",
+      "themeInstalledOn": "已将主题「{{name}}」安装到 {{host}}",
+      "pluginInstalledOn": "已将插件「{{name}}」安装到 {{host}}",
+      "batchSuccess": "已将 {{name}} 安装到 {{hosts}}（{{count}} 台电脑）",
+      "batchPartial": "已将 {{name}} 安装到 {{succeeded}}；{{failed}} 安装失败",
+      "batchFailed": "无法将 {{name}} 安装到 {{failed}}"
+    },
+    "remoteThemes": {
+      "empty": "这台电脑暂未安装主题",
+      "remove": "移除",
+      "removed": "已从 {{host}} 移除主题「{{name}}」",
+      "conflict": "{{host}} 上已存在同名主题"
+    }
   }
 }

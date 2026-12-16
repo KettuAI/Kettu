@@ -622,4 +622,18 @@ describe('bot right-panel status & empty-card consistency (#5879)', () => {
     expect(zhBotsLocale.profile.replying).not.toBe(zhBotsLocale.profile.working)
     expect(enBotsLocale.profile.replying).not.toBe(enBotsLocale.profile.working)
   })
+
+  it('unifies Open session copy and defines compact 2A quick-action labels across locales (#6349)', () => {
+    for (const locale of [enBotsLocale, zhBotsLocale]) {
+      expect(locale.work.openSession).toBe(locale.tasks.openSession)
+      expect(locale.delivery.openSession).toBe(locale.tasks.openSession)
+      expect(locale.tasks.detailShort.trim().length).toBeGreaterThan(0)
+      expect(locale.tasks.stopShort.trim().length).toBeGreaterThan(0)
+      expect(locale.tasks.removeShort.trim().length).toBeGreaterThan(0)
+      expect(locale.tasks.removeFromList.trim().length).toBeGreaterThan(0)
+      expect(locale.tasks.queuedAt).toContain('{{position}}')
+    }
+    expect(zhBotsLocale.tasks.openSession).toBe('打开会话')
+    expect(enBotsLocale.tasks.openSession).toBe('Open session')
+  })
 })

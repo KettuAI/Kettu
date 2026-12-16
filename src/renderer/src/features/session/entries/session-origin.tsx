@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertCircleIcon,
   ArrowRight01Icon,
@@ -15,7 +16,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
+import {
+  botChatOfSession,
+  botRequestChatSession,
+  type BotAvatar as BotAvatarSpec,
+} from '@shared/bots'
 import type {
   FromBot,
   FromKettuEvent,
@@ -33,12 +38,16 @@ import {
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
+import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
+import { rawBotId } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { useBotsStore } from '@renderer/stores/bots'
-import { hostOfSession } from '@renderer/stores/sessions'
-import { openBot, openSession } from '@renderer/stores/view'
+import { useResolvedHostLabel } from '@renderer/stores/hosts'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { openSession } from '@renderer/stores/view'
 import { PANEL } from './helpers'
 import { openSessionReport, sessionReportDisplay, useSender } from './session-report'
 import { TurnEndTag } from './turn-end-tag'
@@ -50,10 +59,24 @@ const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
  * A message another session's agent sent: a right-aligned quoted card on the input side of the
  * thread, distinguished from the user's own bubble by its sender header. Its title opens the sender.
  */
-export function FromSessionCard({ from, children }: { from: FromSession; children: ReactNode }) {
+export function FromSessionCard({
+  from,
+  sessionId,
+  children,
+}: {
+  from: FromSession
+  sessionId?: string
+  children: ReactNode
+}) {
   useTranslation('session')
   const sender = useSender(from.sessionId)
-  if (from.bot) return <FromBotCard bot={from.bot}>{children}</FromBotCard>
+  if (from.bot) {
+    return (
+      <FromBotCard from={from} bot={from.bot} sessionId={sessionId}>
+        {children}
+      </FromBotCard>
+    )
+  }
   const title = sender?.title ?? from.title
   const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
   return (
@@ -84,28 +107,154 @@ export function FromSessionCard({ from, children }: { from: FromSession; childre
 }
 
 /**
- * A message a Bot wrote into one of the user's own sessions: the same quoted card, headed by the
- * Bot's avatar and name, which opens the Bot when it lives on a host shown here.
+ * A message a Bot wrote into a work session or one of the user's own sessions: the same quoted
+ * card, headed by the Bot's avatar, optional origin host, Bot name, and originating chat title.
+ * Clicking opens that Bot directly on the originating chat (or falls back to the sender session).
  */
-export function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNode }) {
-  const known = useBotsStore((s) => s.byId[bot.id])
+export function FromBotCard({
+  bot,
+  from,
+  sessionId,
+  children,
+}: {
+  bot: FromBot
+  from?: FromSession
+  sessionId?: string
+  children: ReactNode
+}) {
+  const workSession = useSessionsStore(
+    useShallow((s) => {
+      if (!sessionId) return null
+      const summary = s.byId[sessionId]
+      if (summary?.origin !== 'bot_work' || !summary.bot) return null
+      return { id: summary.id, bot: summary.bot }
+    }),
+  )
+  const fallbackWorkBotId =
+    workSession && rawBotId(workSession.bot.botId) === rawBotId(bot.id)
+      ? workSession.bot.botId
+      : null
+  const { botId: resolvedBotId, known } = useBotsStore(
+    useShallow((s) => {
+      const direct = s.byId[bot.id]
+      if (direct) return { botId: direct.id, known: direct }
+      if (fallbackWorkBotId) {
+        const viaSummary = s.byId[fallbackWorkBotId]
+        if (viaSummary) return { botId: viaSummary.id, known: viaSummary }
+      }
+      return { botId: fallbackWorkBotId ?? bot.id, known: undefined }
+    }),
+  )
+  const explicitChatSessionId = from?.sessionId?.trim() || null
+  const inferredChatSessionId = useBotsStore((s) => {
+    if (explicitChatSessionId || !workSession || !known) return null
+    const request = findBotWorkRequest(s.requestsById, workSession)
+    return request ? botRequestChatSession(known, request) : null
+  })
+  const chatSessionId = explicitChatSessionId ?? inferredChatSessionId ?? null
+  const sender = useSender(chatSessionId ?? '')
+  const senderRawTitle = useSessionsStore((s) => {
+    if (!chatSessionId) return null
+    const summary = s.byId[chatSessionId]
+    if (!summary) return null
+    if (
+      !summary.title?.trim() &&
+      !(summary.task && (summary.task.stepPrefix || summary.task.stepId))
+    ) {
+      return null
+    }
+    return sessionTitle(summary).trim() || null
+  })
+  const remoteHostId =
+    typeof from?.hostId === 'string' && from.hostId.length > 0 ? from.hostId : undefined
+  const explicitHostName = from?.hostName?.trim() || undefined
+  const resolvedHostLabel = useResolvedHostLabel(remoteHostId, explicitHostName)
+  const hostLabel = explicitHostName || remoteHostId ? resolvedHostLabel || null : null
+
   const name = known?.name ?? bot.name
   const avatar: BotAvatarSpec = known?.avatar ??
     bot.avatar ?? { kind: 'monogram', text: [...(name.trim() || 'B')][0]!, palette: 'slate' }
+  const chat = known && chatSessionId ? botChatOfSession(known, chatSessionId) : null
+  const rawChatTitle = chat
+    ? chat.title?.trim() || senderRawTitle || from?.title?.trim() || null
+    : senderRawTitle || from?.title?.trim() || null
+  const trimmedName = name.trim()
+  const chatTitle =
+    rawChatTitle && rawChatTitle.toLowerCase() !== trimmedName.toLowerCase() ? rawChatTitle : null
+  const fullLabel = [hostLabel, name, chatTitle].filter(Boolean).join(' · ')
+
+  const onClick = known
+    ? () => openBotChat(resolvedBotId, chatSessionId)
+    : sender
+      ? () => openSession(sender.id, sender.projectPath)
+      : null
+
+  const labelContent = (
+    <>
+      {hostLabel && (
+        <>
+          <span
+            className={cn(
+              'max-w-[35%] shrink-0 truncate',
+              onClick && 'group-hover/from-bot:underline group-focus-visible/from-bot:underline',
+            )}
+          >
+            {hostLabel}
+          </span>
+          <span aria-hidden className="shrink-0">
+            ·
+          </span>
+        </>
+      )}
+      <span
+        className={cn(
+          'truncate',
+          chatTitle ? 'max-w-[55%] shrink-0' : 'min-w-0',
+          onClick && 'group-hover/from-bot:underline group-focus-visible/from-bot:underline',
+        )}
+      >
+        {name}
+      </span>
+      {chatTitle && (
+        <>
+          <span aria-hidden className="shrink-0">
+            ·
+          </span>
+          <span
+            className={cn(
+              'min-w-0 truncate font-normal',
+              onClick && 'group-hover/from-bot:underline group-focus-visible/from-bot:underline',
+            )}
+          >
+            {chatTitle}
+          </span>
+        </>
+      )}
+    </>
+  )
+
   return (
     <figure className="ks-from">
       <figcaption className="ks-from__head">
-        <BotAvatar avatar={avatar} name={name} botId={bot.id} size={14} />
-        {known ? (
+        <BotAvatar avatar={avatar} name={name} botId={resolvedBotId} size={14} />
+        {onClick ? (
           <button
             type="button"
-            className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
-            onClick={() => openBot(bot.id)}
+            className="group/from-bot inline-flex min-w-0 items-center gap-1 rounded-sm text-left outline-none hover:text-foreground focus-visible:text-foreground"
+            aria-label={fullLabel}
+            title={fullLabel}
+            onClick={onClick}
           >
-            {name}
+            {labelContent}
           </button>
         ) : (
-          <span className="min-w-0 truncate">{name}</span>
+          <span
+            className="inline-flex min-w-0 items-center gap-1"
+            aria-label={fullLabel}
+            title={fullLabel}
+          >
+            {labelContent}
+          </span>
         )}
         <HugeiconsIcon
           icon={ArrowTurnBackwardIcon}

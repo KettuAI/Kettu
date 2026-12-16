@@ -10,6 +10,7 @@ import {
 import { ArrowExpand01Icon, ArrowShrink01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { onAppEvent } from '@renderer/app/events'
+import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
@@ -248,31 +249,34 @@ export function BotSwarmDrawer({
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     aria-label={maximized ? t('swarm.restore') : t('swarm.expand')}
                     aria-pressed={maximized}
-                    className="kbw-bar-icon"
+                    className={maximized ? 'bg-selected text-foreground' : undefined}
                     onClick={() => setMaximized((prev) => !prev)}
                   />
                 }
               >
-                <Glyph icon={maximized ? ArrowShrink01Icon : ArrowExpand01Icon} size={14} />
+                <Glyph icon={maximized ? ArrowShrink01Icon : ArrowExpand01Icon} size={15} />
               </TooltipTrigger>
               <TooltipContent>{maximized ? t('swarm.restore') : t('swarm.expand')}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     aria-label={t('swarm.close')}
-                    className="kbw-bar-icon"
                     onClick={onClose}
                   />
                 }
               >
-                <Glyph icon={Cancel01Icon} size={14} />
+                <Glyph icon={Cancel01Icon} size={15} />
               </TooltipTrigger>
               <TooltipContent>{t('swarm.close')}</TooltipContent>
             </Tooltip>

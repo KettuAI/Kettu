@@ -1224,3 +1224,105 @@ describe('artifact runtime direct web opaque-origin download interception', () =
     expect(desktop.hasClickListener).toBe(false)
   })
 })
+
+describe('artifact runtime content.write keepalive behavior', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function mountFetchRuntime(fetchMock: ReturnType<typeof vi.fn>) {
+    const fakeWindow: Record<string, unknown> = {
+      origin: 'kettu-artifact://0123456789abcdef0123456789',
+      innerWidth: 800,
+      innerHeight: 600,
+      scrollX: 0,
+      scrollY: 0,
+      fetch: fetchMock,
+      parent: { postMessage: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      scrollTo: () => {},
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+    }
+    vi.stubGlobal('window', fakeWindow)
+    vi.stubGlobal('document', {
+      readyState: 'complete',
+      documentElement: { append: () => {} },
+      body: { append: () => {} },
+      addEventListener: () => {},
+      querySelector: () => null,
+    })
+    vi.stubGlobal('location', {
+      href: 'kettu-artifact://0123456789abcdef0123456789/_kettu/v/1/index.html',
+      origin: 'kettu-artifact://0123456789abcdef0123456789',
+      pathname: '/_kettu/v/1/index.html',
+    })
+    vi.stubGlobal('ErrorEvent', class {})
+
+    start({
+      v: RUNTIME_VERSION,
+      transport: 'fetch',
+      path: 'index.html',
+      mark: 'm',
+    })
+
+    return fakeWindow.kettu as {
+      use: (cap: string) => Promise<{
+        read: (version: number) => Promise<unknown>
+        write: (baseVersion: number, text: string) => Promise<{ version: number }>
+      } | null>
+    }
+  }
+
+  it('sets keepalive on small content.write fetches, omits it for oversized/non-write requests, and falls back on TypeError', async () => {
+    let failKeepaliveOnce = false
+    const calls: Array<{ init: RequestInit; body: Record<string, unknown> }> = []
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      calls.push({ init, body })
+      if (failKeepaliveOnce && init.keepalive) {
+        failKeepaliveOnce = false
+        throw new TypeError('keepalive budget exceeded')
+      }
+      if (body.kind === 'use') {
+        return {
+          json: async () => ({ v: 1, id: body.id, ok: true, value: { ops: ['read', 'write'] } }),
+        }
+      }
+      if (body.op === 'read') {
+        return {
+          json: async () => ({ v: 1, id: body.id, ok: true, value: { version: 1, text: '{}' } }),
+        }
+      }
+      return { json: async () => ({ v: 1, id: body.id, ok: true, value: { version: 2 } }) }
+    })
+
+    const kettu = mountFetchRuntime(fetchMock)
+    const content = await kettu.use('content')
+    expect(content).not.toBeNull()
+
+    // Non-write calls do not use keepalive.
+    await content!.read(1)
+    expect(calls.at(-1)?.init.keepalive).toBeUndefined()
+
+    // Small content.write uses keepalive so pagehide flushes survive iframe removal.
+    await content!.write(1, '{"sheets":[{"name":"S1","cells":{"A1":42}}]}')
+    expect(calls.at(-1)?.init.keepalive).toBe(true)
+
+    // Oversized UTF-8 payloads (including multi-byte CJK) stay under Chromium's 64 KiB cap by omitting keepalive.
+    await content!.write(2, '表'.repeat(25_000))
+    expect(calls.at(-1)?.init.keepalive).toBeUndefined()
+
+    // TypeError on keepalive falls back transparently to a regular POST while the page is still alive.
+    failKeepaliveOnce = true
+    const fallbackResult = await content!.write(3, '{"sheets":[{"name":"S1","cells":{}}]}')
+    expect(fallbackResult).toEqual({ version: 2 })
+    expect(calls.at(-2)?.init.keepalive).toBe(true)
+    expect(calls.at(-1)?.init.keepalive).toBeUndefined()
+  })
+})

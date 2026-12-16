@@ -4,11 +4,13 @@ import type { RoutineRun, RoutineView } from '@shared/routines'
 import {
   CREATE_ROUTINE,
   DELETE_ROUTINE,
+  LIST_ROUTINES,
   RUN_ROUTINE,
   RoutineTools,
   UPDATE_ROUTINE,
   type RoutineAnswer,
   type RoutineAsk,
+  type RoutineBotInfo,
 } from './tools'
 
 function makeAgent(id: 'claude-code' | 'codex'): AgentStatus {
@@ -150,5 +152,251 @@ describe('RoutineTools directApply vs Strict permissions', () => {
     expect(asks[1]!.action).toBe('create')
     resolveAsk!({ decision: 'decline' })
     await pendingCreate
+  })
+})
+
+describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', () => {
+  const opsBot: RoutineBotInfo = {
+    id: 'bot-ops',
+    handle: 'ops',
+    name: 'Ops Coordinator',
+    agentId: 'codex',
+    model: 'gpt-5-codex',
+    effort: 'high',
+  }
+  const secretBot: RoutineBotInfo = {
+    id: 'bot-secret',
+    handle: 'secret',
+    name: 'Private Bot',
+    agentId: 'claude-code',
+    model: null,
+    effort: null,
+  }
+
+  function buildTools(options?: {
+    initial?: RoutineView[]
+    sessionBot?: (sessionId: string) => string | null
+    sessionProject?: (sessionId: string) => string | null
+    canSeeBot?: (sessionId: string, botId: string) => boolean
+    directApply?: boolean
+  }) {
+    const store = new Map<string, RoutineView>((options?.initial ?? []).map((r) => [r.id, r]))
+    const asks: RoutineAsk[] = []
+    let seq = 1
+    const tools = new RoutineTools({
+      list: async () => ({ routines: [...store.values()], problem: null }),
+      create: async (draft) => {
+        const id = `r-00000000000${seq++}`
+        const created = makeRoutine({
+          ...draft,
+          id,
+          name: draft.name || draft.prompt.slice(0, 60),
+          botId: draft.botId ?? undefined,
+          inheritBotAgent: draft.inheritBotAgent,
+        })
+        store.set(id, created)
+        return created
+      },
+      update: async (id, changes) => {
+        const cur = store.get(id)!
+        const next: RoutineView = { ...cur, ...changes }
+        if (changes.botId === null) {
+          delete next.botId
+          delete next.inheritBotAgent
+        }
+        if (changes.inheritBotAgent === false) delete next.inheritBotAgent
+        store.set(id, next)
+        return next
+      },
+      delete: async (id) => {
+        store.delete(id)
+      },
+      runNow: async () => ({ id: 'run-1', status: 'running' }) as RoutineRun,
+      agents: () => [makeAgent('claude-code'), makeAgent('codex')],
+      agentOptions: () => null,
+      optionsStale: async () => false,
+      readOptions: async () => {},
+      sessionAgent: () => 'claude-code',
+      sessionProject: options?.sessionProject ?? (() => null),
+      sessionBot: options?.sessionBot,
+      listBots: () => [opsBot, secretBot],
+      canSeeBot: options?.canSeeBot,
+      project: async (p) => p,
+      directApply: () => options?.directApply ?? true,
+      recordApplied: (_sid, ask) => {
+        asks.push(ask)
+        return `rcpt-${asks.length}`
+      },
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-${asks.length}`,
+          answer: Promise.resolve<RoutineAnswer>({ decision: 'confirm' }),
+        }
+      },
+      settle: () => {},
+      now: () => 1_700_000_000_000,
+    })
+    return { tools, store, asks }
+  }
+
+  it('lists Bot ownership in text and structured output and filters by bot id, @handle, or null', async () => {
+    const botRoutine = makeRoutine({
+      id: 'r-111111111111',
+      name: 'Ops Sweep',
+      botId: 'bot-ops',
+      inheritBotAgent: true,
+      agentId: 'codex',
+      projectPath: null,
+    })
+    const standalone = makeRoutine({
+      id: 'r-222222222222',
+      name: 'Standalone Audit',
+      projectPath: '/repo/app',
+    })
+    const privateRoutine = makeRoutine({
+      id: 'r-333333333333',
+      name: 'Secret Sweep',
+      botId: 'bot-secret',
+      projectPath: null,
+    })
+    const { tools } = buildTools({
+      initial: [botRoutine, standalone, privateRoutine],
+      canSeeBot: (_sid, bid) => bid !== 'bot-secret',
+    })
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+
+    // Unfiltered omits invisible private Bot routine and displays owning Bot details.
+    const all = await tools.call(caller, LIST_ROUTINES, {})
+    expect(all.isError).toBeUndefined()
+    const allText = (all.content[0] as { text: string }).text
+    expect(allText).toContain('Ops Coordinator (@ops, id=bot-ops)')
+    expect(allText).toContain('Bot workspace (Ops Coordinator)')
+    expect(allText).not.toContain('Secret Sweep')
+    const allItems = (all.structuredContent as { routines: Array<Record<string, unknown>> })
+      .routines
+    expect(allItems).toHaveLength(2)
+    expect(allItems[0]).toMatchObject({
+      id: 'r-111111111111',
+      botId: 'bot-ops',
+      bot: { id: 'bot-ops', handle: 'ops', name: 'Ops Coordinator' },
+      inheritBotAgent: true,
+    })
+
+    // Filter by @handle and by id.
+    const byHandle = await tools.call(caller, LIST_ROUTINES, { bot: '@ops' })
+    expect(
+      (byHandle.structuredContent as { routines: Array<{ id: string }> }).routines.map((r) => r.id),
+    ).toEqual(['r-111111111111'])
+
+    const byId = await tools.call(caller, LIST_ROUTINES, { bot: 'bot-ops' })
+    expect(
+      (byId.structuredContent as { routines: Array<{ id: string }> }).routines.map((r) => r.id),
+    ).toEqual(['r-111111111111'])
+
+    // Filter by null returns standalone only.
+    const standaloneOnly = await tools.call(caller, LIST_ROUTINES, { bot: null })
+    expect(
+      (standaloneOnly.structuredContent as { routines: Array<{ id: string }> }).routines.map(
+        (r) => r.id,
+      ),
+    ).toEqual(['r-222222222222'])
+
+    // Filtering by private or unknown Bot fails cleanly.
+    const denied = await tools.call(caller, LIST_ROUTINES, { bot: '@secret' })
+    expect(denied.isError).toBe(true)
+  })
+
+  it('defaults create_routine to the current Bot in a Bot chat, shows Bot on confirmation card, and supports update_routine binding/unbinding', async () => {
+    const { tools, store, asks } = buildTools({
+      sessionBot: (sid) => (sid === 'bot-chat-1' ? 'bot-ops' : null),
+      directApply: false,
+    })
+
+    // 1. Inside a Bot chat with bot omitted -> defaults to current Bot, inherits agent/model/effort, card displays Bot.
+    const createdInBot = await tools.call(
+      { sessionId: 'bot-chat-1', project: '' },
+      CREATE_ROUTINE,
+      {
+        name: 'Issue Triage',
+        prompt: 'Triage new issues',
+        schedule: { kind: 'every', minutes: 60 },
+        allowSubsessions: true,
+      },
+    )
+    expect(createdInBot.isError).toBeUndefined()
+    expect(asks[0]?.routine).toMatchObject({
+      name: 'Issue Triage',
+      botId: 'bot-ops',
+      botName: 'Ops Coordinator',
+      botHandle: 'ops',
+      agentId: 'codex',
+      model: 'gpt-5-codex',
+      effort: 'high',
+      projectPath: null,
+      allowSubsessions: true,
+    })
+    const createdId = (createdInBot.structuredContent as { routine: string }).routine
+    expect(store.get(createdId)).toMatchObject({
+      botId: 'bot-ops',
+      inheritBotAgent: true,
+      agentId: 'codex',
+      options: [],
+    })
+
+    // 2. Inside a Bot chat with bot: null -> creates standalone routine.
+    const standaloneRes = await tools.call(
+      { sessionId: 'bot-chat-1', project: '' },
+      CREATE_ROUTINE,
+      {
+        name: 'Personal Note',
+        prompt: 'Write daily summary',
+        schedule: { kind: 'every', minutes: 120 },
+        bot: null,
+      },
+    )
+    expect(standaloneRes.isError).toBeUndefined()
+    const standaloneId = (standaloneRes.structuredContent as { routine: string }).routine
+    expect(store.get(standaloneId)?.botId).toBeUndefined()
+    expect(asks[1]?.routine.botId).toBeUndefined()
+
+    // 3. Invalid Bot on create is refused before opening any card.
+    const badBot = await tools.call({ sessionId: 'sess-1', project: '/repo/app' }, CREATE_ROUTINE, {
+      prompt: 'Check',
+      schedule: { kind: 'every', minutes: 60 },
+      bot: '@missing',
+    })
+    expect(badBot.isError).toBe(true)
+
+    // 4. update_routine can unbind a Bot routine with bot: null and re-bind via @handle.
+    const unboundRes = await tools.call({ sessionId: 'bot-chat-1', project: '' }, UPDATE_ROUTINE, {
+      routine: createdId,
+      bot: null,
+    })
+    expect(unboundRes.isError).toBeUndefined()
+    expect(store.get(createdId)?.botId).toBeUndefined()
+    expect(store.get(createdId)?.inheritBotAgent).toBeUndefined()
+    expect(asks[2]?.before?.botId).toBe('bot-ops')
+    expect(asks[2]?.routine.botId).toBeUndefined()
+
+    const reboundRes = await tools.call(
+      { sessionId: 'sess-1', project: '/repo/app' },
+      UPDATE_ROUTINE,
+      { routine: createdId, bot: '@ops' },
+    )
+    expect(reboundRes.isError).toBeUndefined()
+    expect(store.get(createdId)?.botId).toBe('bot-ops')
+    expect(store.get(createdId)?.inheritBotAgent).toBe(true)
+    expect(asks[3]?.routine).toMatchObject({ botId: 'bot-ops', botHandle: 'ops' })
+
+    // 5. Explicit agent/model update clears inheritBotAgent.
+    const overrideRes = await tools.call(
+      { sessionId: 'sess-1', project: '/repo/app' },
+      UPDATE_ROUTINE,
+      { routine: createdId, agent: 'claude-code' },
+    )
+    expect(overrideRes.isError).toBeUndefined()
+    expect(store.get(createdId)?.agentId).toBe('claude-code')
+    expect(store.get(createdId)?.inheritBotAgent).toBeUndefined()
   })
 })

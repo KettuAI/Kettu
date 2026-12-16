@@ -15,6 +15,7 @@ import {
   ArrowRight01Icon,
   ArrowUp01Icon,
   ArrowUpDoubleIcon,
+  ArrowUpRight01Icon,
   BubbleChatIcon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
@@ -25,16 +26,15 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   Idea01Icon,
-  LaptopIcon,
+  InformationCircleIcon,
   PlayIcon,
   RefreshIcon,
   Settings02Icon,
   SidebarRightIcon,
-  StopIcon,
   Task01Icon,
   Tick02Icon,
+  Undo02Icon,
   Upload01Icon,
-  ViewIcon,
   ViewOffSlashIcon,
   WebhookIcon,
   WorkflowSquare01Icon,
@@ -61,6 +61,8 @@ import {
 import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { Badge } from '@renderer/components/ui/badge'
+import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -69,9 +71,12 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
@@ -141,6 +146,8 @@ import {
   canArchiveBotRequest,
   expiryHoursLeft,
   hasUndeliveredWorktree,
+  hasUsableBotSession,
+  isInteractiveRowTarget,
   isInterruptedWaitingRequest,
   isMissingSessionFailure,
   isReleasedRequest,
@@ -268,8 +275,6 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const [copy, setCopy] = useState<BotRequest | null>(null)
   const [todayOpen, setTodayOpen] = useState(true)
   const [dockOpen, setDockOpen] = useState(false)
-  const [undo, setUndo] = useState<DismissUndoState | null>(null)
-  const [undoHover, setUndoHover] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const idRef = useRef<HTMLDivElement>(null)
@@ -302,21 +307,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     void refreshBotMemory(bot.id, { home }).catch(() => {})
   }, [bot.id, home])
 
-  useEffect(() => {
-    if (!undo || undoHover) return
-    const timer = setTimeout(() => setUndo(null), DISMISS_UNDO_MS)
-    return () => clearTimeout(timer)
-  }, [undo, undoHover])
-
-  const actions = useTaskActions(bot, setCopy, (archived) => {
-    setUndo(archived)
-    setUndoHover(false)
-  })
-  const handleUndo = () => {
-    if (!undo) return
-    const ids = undo.ids
-    actions.restore(ids, () => setUndo(null))
-  }
+  const actions = useTaskActions(bot, setCopy)
 
   const waitingTasks = needsYou.total
   const waitingMemory = proposals?.length ?? 0
@@ -504,10 +495,11 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         <Tooltip>
           <TooltipTrigger
             render={
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 aria-label={t('page.settings')}
-                className="kbw-bar-icon"
                 onClick={openSettings}
               />
             }
@@ -519,12 +511,13 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         <Tooltip>
           <TooltipTrigger
             render={
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 aria-label={t('panel.close')}
                 aria-pressed="true"
-                data-active=""
-                className="kbw-bar-icon"
+                className="text-foreground"
                 onClick={onClose}
               />
             }
@@ -706,15 +699,6 @@ export const BotProfileColumn = memo(function BotProfileColumn({
             />
           )}
 
-          {view === 'tasks' && !offlineHost && undo && (
-            <DismissUndoBar
-              undo={undo}
-              busy={actions.busy === 'undo'}
-              onUndo={handleUndo}
-              onHoverChange={setUndoHover}
-            />
-          )}
-
           {view === 'tasks' ? (
             tasksFoot
           ) : view === 'memory' ? (
@@ -744,13 +728,7 @@ function chatName(chat: Pick<BotChat, 'kind' | 'title'>, t: T): string {
   return chat.kind === 'main' ? t('chats.main') : t('chats.untitled')
 }
 
-interface DismissUndoState {
-  ids: string[]
-  count: number
-  kind: 'notDone' | 'needsYou' | 'single'
-}
-
-const DISMISS_UNDO_MS = 5_000
+type DismissUndoKind = 'notDone' | 'needsYou' | 'single'
 
 function CopyDialog({
   bot,
@@ -782,20 +760,15 @@ interface TaskActions {
   moveToFront(request: BotRequest): void
   move(request: BotRequest, hostId: string | null): void
   moveTargets(request: BotRequest): BotHostTarget[]
-  archive(requests: readonly BotRequest[], kind?: DismissUndoState['kind']): void
-  archiveIds(requestIds: readonly string[], kind?: DismissUndoState['kind']): void
-  restore(requestIds: readonly string[], onRestored?: () => void): void
+  archive(requests: readonly BotRequest[], kind?: DismissUndoKind): void
+  archiveIds(requestIds: readonly string[], kind?: DismissUndoKind): void
   deliver(request: BotRequest, action: BotDeliveryAction): void
   open(request: BotRequest): void
   openChat(request: BotRequest): void
   copy(request: BotRequest): void
 }
 
-function useTaskActions(
-  bot: BotView,
-  setCopy: (request: BotRequest) => void,
-  onArchived: (state: DismissUndoState) => void,
-): TaskActions {
+function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): TaskActions {
   const { t } = useTranslation('bots')
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
@@ -815,6 +788,19 @@ function useTaskActions(
     run()
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       .finally(() => setBusy(null))
+  }
+  const showDismissUndoToast = (ids: string[], kind: DismissUndoKind) => {
+    const message =
+      kind === 'needsYou'
+        ? t('needsYou.clearedUndo', { count: ids.length })
+        : kind === 'notDone' && ids.length > 1
+          ? t('tasks.dismissedNotDone', { count: ids.length })
+          : t('tasks.dismissedOne')
+    toast(message, {
+      label: t('tasks.undo'),
+      icon: Undo02Icon,
+      onClick: () => act('undo', () => unarchiveRequests(bot.id, ids)),
+    })
   }
   return {
     busy,
@@ -849,11 +835,10 @@ function useTaskActions(
       act(key, async () => {
         const archived = await archiveRequests(bot.id, ids)
         if (archived.length > 0) {
-          onArchived({
-            ids: archived.map((item) => item.id),
-            count: archived.length,
-            kind: kind ?? (archived.length > 1 ? 'notDone' : 'single'),
-          })
+          showDismissUndoToast(
+            archived.map((item) => item.id),
+            kind ?? (archived.length > 1 ? 'notDone' : 'single'),
+          )
         }
       })
     },
@@ -868,19 +853,11 @@ function useTaskActions(
       act(key, async () => {
         const archived = await archiveRequests(bot.id, safeIds)
         if (archived.length > 0) {
-          onArchived({
-            ids: archived.map((item) => item.id),
-            count: archived.length,
-            kind: kind ?? (archived.length > 1 ? 'needsYou' : 'single'),
-          })
+          showDismissUndoToast(
+            archived.map((item) => item.id),
+            kind ?? (archived.length > 1 ? 'needsYou' : 'single'),
+          )
         }
-      })
-    },
-    restore: (requestIds, onRestored) => {
-      if (requestIds.length === 0) return
-      act('undo', async () => {
-        await unarchiveRequests(bot.id, requestIds)
-        onRestored?.()
       })
     },
     deliver: (request, action) => act(request.id, () => deliveryAction(request.id, action)),
@@ -1057,6 +1034,7 @@ function TaskGroups({
                       offline={offline}
                       busy={actions.busy === item.requestId || busyAll}
                       onOpen={() => onOpen(item.requestId)}
+                      onOpenSession={() => actions.open(item.request)}
                       onRetry={() => actions.restart(item.request)}
                       onDismiss={() => actions.archive([item.request], 'single')}
                     />
@@ -1278,25 +1256,29 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
   )
 }
 
-function Pill({
-  tone,
-  icon,
-  children,
-}: {
-  tone?: string
-  icon?: typeof Tick02Icon
-  children: ReactNode
-}) {
-  return (
-    <span className="kbp-pill" data-tone={tone}>
-      {icon && <Glyph icon={icon} size={12} />}
-      {children}
-    </span>
-  )
-}
-
 function Sep() {
   return <span className="kbp-sep-dot">·</span>
+}
+
+function SolidStopIcon({
+  size = 10,
+  'data-icon': slot,
+}: {
+  size?: number
+  'data-icon'?: 'inline-start' | 'inline-end'
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      data-icon={slot}
+    >
+      <rect x="5" y="5" width="14" height="14" rx="3.2" />
+    </svg>
+  )
 }
 
 function NotDoneDot({ status }: { status: BotRequest['status'] }) {
@@ -1372,7 +1354,8 @@ function NotDoneRow({
       request.status === 'expired' ||
       request.status === 'cancelled')
   const canDismiss = !offline && canArchiveBotRequest(request)
-  const hasHoverAct = canRetry || canDismiss
+  const hasUsableSession = hasUsableBotSession(request)
+  const openPrimary = () => (hasUsableSession ? actions.open(request) : onOpen())
   const timeText = endTime(request.releasedAt ?? request.endedAt ?? request.updatedAt, now, t)
 
   return (
@@ -1380,16 +1363,16 @@ function NotDoneRow({
       role="button"
       tabIndex={0}
       className="kbp-row"
-      data-has-hover-act={hasHoverAct ? '' : undefined}
+      data-has-hover-act=""
       onClick={(event) => {
-        if ((event.target as HTMLElement).closest('button')) return
-        onOpen()
+        if (isInteractiveRowTarget(event.target)) return
+        openPrimary()
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          onOpen()
+          openPrimary()
         }
       }}
     >
@@ -1409,32 +1392,36 @@ function NotDoneRow({
           </span>
         </span>
       </span>
-      {hasHoverAct && (
-        <span className="kbp-hover-pill" aria-label={t('tasks.quickActions')}>
-          {canRetry && (
-            <button
-              type="button"
-              className="kbp-mini-btn"
-              disabled={busy}
-              onClick={() => actions.restart(request)}
-            >
-              {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
-            </button>
-          )}
-          {canDismiss && (
-            <button
-              type="button"
-              className="kbp-mini-x"
-              disabled={busy}
-              aria-label={t('tasks.dismiss')}
-              title={t('tasks.dismiss')}
-              onClick={() => actions.archive([request], 'notDone')}
-            >
-              <Glyph icon={Cancel01Icon} size={13} />
-            </button>
-          )}
-        </span>
-      )}
+      <span className="kbp-hover-pill" aria-label={t('tasks.quickActions')}>
+        <Button type="button" variant="outline" size="xs" onClick={onOpen}>
+          <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+          <span>{t('tasks.detailShort')}</span>
+        </Button>
+        {canRetry && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={busy}
+            onClick={() => actions.restart(request)}
+          >
+            {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
+          </Button>
+        )}
+        {canDismiss && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={busy}
+            aria-label={t('tasks.dismiss')}
+            title={t('tasks.dismiss')}
+            onClick={() => actions.archive([request], 'notDone')}
+          >
+            <Glyph icon={Cancel01Icon} size={13} />
+          </Button>
+        )}
+      </span>
     </div>
   )
 }
@@ -1472,6 +1459,8 @@ function NotDoneDock({
         request.status === 'expired' ||
         request.status === 'cancelled')
     const canDismiss = !offline && canArchiveBotRequest(request)
+    const hasUsableSession = hasUsableBotSession(request)
+    const openPrimary = () => (hasUsableSession ? actions.open(request) : onSelect(request.id))
     const reason =
       request.status === 'approval_timeout'
         ? t('tasks.timeout')
@@ -1487,14 +1476,14 @@ function NotDoneDock({
           tabIndex={0}
           className="kbp-dock__single"
           onClick={(event) => {
-            if ((event.target as HTMLElement).closest('button')) return
-            onSelect(request.id)
+            if (isInteractiveRowTarget(event.target)) return
+            openPrimary()
           }}
           onKeyDown={(event) => {
             if (event.target !== event.currentTarget) return
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault()
-              onSelect(request.id)
+              openPrimary()
             }
           }}
         >
@@ -1507,34 +1496,36 @@ function NotDoneDock({
               {sub}
             </span>
           </span>
-          {(canRetry || canDismiss) && (
-            <span className="kbp-dock__single-acts">
-              {canRetry && (
-                <button
-                  type="button"
-                  className="kbp-mini-btn"
-                  disabled={busy}
-                  onClick={() => actions.restart(request)}
-                >
-                  {request.status === 'approval_timeout'
-                    ? t('tasks.restart')
-                    : t('tasks.retryShort')}
-                </button>
-              )}
-              {canDismiss && (
-                <button
-                  type="button"
-                  className="kbp-mini-x"
-                  disabled={busy}
-                  aria-label={t('tasks.dismiss')}
-                  title={t('tasks.dismiss')}
-                  onClick={() => actions.archive([request], 'notDone')}
-                >
-                  <Glyph icon={Cancel01Icon} size={13} />
-                </button>
-              )}
-            </span>
-          )}
+          <span className="kbp-dock__single-acts">
+            <Button type="button" variant="outline" size="xs" onClick={() => onSelect(request.id)}>
+              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+              <span>{t('tasks.detailShort')}</span>
+            </Button>
+            {canRetry && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={busy}
+                onClick={() => actions.restart(request)}
+              >
+                {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
+              </Button>
+            )}
+            {canDismiss && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={busy}
+                aria-label={t('tasks.dismiss')}
+                title={t('tasks.dismiss')}
+                onClick={() => actions.archive([request], 'notDone')}
+              >
+                <Glyph icon={Cancel01Icon} size={13} />
+              </Button>
+            )}
+          </span>
         </div>
       </div>
     )
@@ -1637,43 +1628,7 @@ function NotDoneDock({
   )
 }
 
-function DismissUndoBar({
-  undo,
-  busy,
-  onUndo,
-  onHoverChange,
-}: {
-  undo: DismissUndoState
-  busy: boolean
-  onUndo: () => void
-  onHoverChange: (hovered: boolean) => void
-}) {
-  const { t } = useTranslation('bots')
-  const message =
-    undo.kind === 'needsYou'
-      ? t('needsYou.clearedUndo', { count: undo.count })
-      : undo.kind === 'notDone' && undo.count > 1
-        ? t('tasks.dismissedNotDone', { count: undo.count })
-        : t('tasks.dismissedOne')
-  return (
-    <div
-      className="kbp-toast-bar"
-      role="status"
-      aria-live="polite"
-      onMouseEnter={() => onHoverChange(true)}
-      onMouseLeave={() => onHoverChange(false)}
-    >
-      <span className="kbp-toast-bar__msg" title={message}>
-        {message}
-      </span>
-      <button type="button" className="kbp-toast-bar__undo" disabled={busy} onClick={onUndo}>
-        {t('tasks.undo')}
-      </button>
-    </div>
-  )
-}
-
-function deliveryDesc(
+function deliveryLeadDesc(
   outcome: BotDeliveryOutcome | null,
   request: BotRequest,
   t: T,
@@ -1699,12 +1654,19 @@ function deliveryDesc(
   if (request.source.repliedAt && request.source.channelTitle) {
     return t('tasks.repliedTo', { name: request.source.channelTitle })
   }
-  const summaryLine = request.summary?.split('\n')[0]?.trim()
-  if (summaryLine) return summaryLine
-  return request.workspace ? null : request.projectName
+  return request.summary?.split('\n')[0]?.trim() || null
 }
 
-/** A single task item: attention card when waiting for the user, or 32px tile row otherwise. */
+function CompactBranchPill({ branch }: { branch: string }) {
+  return (
+    <span className="kbp-branch-pill" title={branch}>
+      <Glyph icon={GitBranchIcon} size={10} />
+      <span className="kbp-branch-pill__text">{branch}</span>
+    </span>
+  )
+}
+
+/** A single task item: attention card when waiting/offline-host, or 2A dual-row tile otherwise. */
 function TaskRow({
   bot,
   request,
@@ -1726,11 +1688,20 @@ function TaskRow({
   const syncedAt = useBotLastSync(bot.id).at
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
+  const targetHostInfo = useHostInfo(request.targetHostId ?? botHome)
+  const fallbackTargetPlatform = useBotsStore((s) =>
+    request.targetPlatform || (s.targetsHome ?? null) !== botHome
+      ? ''
+      : (s.targets.find((target) => target.hostId === request.targetHostId)?.platform ?? ''),
+  )
+  const targetPlatform = request.targetPlatform || fallbackTargetPlatform || targetHostInfo.platform
   const status = request.status
   const busy = actions.busy === request.id
   const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null
   const choosing = outcome?.kind === 'choose'
   const interruptedWaiting = isInterruptedWaitingRequest(request)
+  const hasUsableSession = hasUsableBotSession(request)
+  const openPrimary = () => (hasUsableSession ? actions.open(request) : onOpen())
   const place = request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName
   const agentTile = (
     <AgentMark
@@ -1760,14 +1731,14 @@ function TaskRow({
         tabIndex={0}
         className="kbp-ask kbp-ask--clickable"
         onClick={(event) => {
-          if ((event.target as HTMLElement).closest('button')) return
-          onOpen()
+          if (isInteractiveRowTarget(event.target)) return
+          openPrimary()
         }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            onOpen()
+            openPrimary()
           }
         }}
       >
@@ -1798,55 +1769,53 @@ function TaskRow({
               {shortAgo(request.waitingUserSince ?? request.endedAt ?? request.updatedAt, now)}
             </span>
           </span>
-          {!offline && (
-            <div className="kbp-ask__acts">
-              {choosing ? (
+          <div className="kbp-ask__acts">
+            {!offline &&
+              (choosing ? (
                 <>
                   {request.delivery?.base && (
-                    <button
+                    <Button
                       type="button"
-                      className="kbp-btn"
-                      data-variant="primary"
+                      size="xs"
                       disabled={busy}
                       onClick={() => actions.deliver(request, 'merge')}
                     >
                       {t('delivery.merge', { base: request.delivery.base })}
-                    </button>
+                    </Button>
                   )}
-                  <button
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant={request.delivery?.base ? undefined : 'primary'}
+                    variant={request.delivery?.base ? 'outline' : 'default'}
+                    size="xs"
                     disabled={busy}
                     onClick={() => actions.deliver(request, 'push_pr')}
                   >
                     {t('delivery.pushPr')}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant="ghost"
+                    variant="ghost"
+                    size="xs"
                     disabled={busy}
                     onClick={() => actions.deliver(request, 'discard')}
                   >
                     {t('delivery.discard')}
-                  </button>
+                  </Button>
                 </>
               ) : interruptedWaiting ? (
                 <>
-                  <button
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant="primary"
+                    size="xs"
                     disabled={busy}
                     onClick={() => actions.restart(request)}
                   >
                     {t('tasks.resumeShort')}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant="ghost"
+                    variant="ghost"
+                    size="xs"
                     disabled={busy}
                     onClick={() => {
                       if (needsCleanupConfirm(request)) onOpen()
@@ -1854,164 +1823,359 @@ function TaskRow({
                     }}
                   >
                     {t('tasks.stopAndCleanup')}
-                  </button>
+                  </Button>
                 </>
               ) : (
-                <button
+                <Button
                   type="button"
-                  className="kbp-btn"
-                  data-variant="primary"
+                  size="xs"
                   disabled={busy}
                   onClick={() => actions.openChat(request)}
                 >
                   {t('tasks.handleInChat')}
-                </button>
-              )}
-            </div>
-          )}
+                </Button>
+              ))}
+            <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
+              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+              <span>{t('tasks.detailShort')}</span>
+            </Button>
+          </div>
         </div>
       </div>
     )
   }
 
+  // Waiting-for-host keeps its clear inline host-move & cancel controls plus Detail entry.
+  if (status === 'waiting_host') {
+    const targets = actions.moveTargets(request)
+    const hours = expiryHoursLeft(request, now)
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        className="kbp-it"
+        data-clickable=""
+        onClick={(event) => {
+          if (isInteractiveRowTarget(event.target)) return
+          openPrimary()
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            openPrimary()
+          }
+        }}
+      >
+        <span className="kbp-it__tile">
+          <HostIcon platform={targetPlatform} className="size-4" />
+        </span>
+        <span className="kbp-it__main">
+          <span className="kbp-it__t" title={request.title}>
+            {request.title}
+          </span>
+          <span className="kbp-it__d">{t('tasks.hostOffline', { host: targetHostName })}</span>
+          <span className="kbp-it__m">
+            <TaskOrigin bot={bot} request={request} />
+            {hours !== null && (
+              <>
+                <Sep />
+                <span>{t('tasks.hoursLeft', { count: hours })}</span>
+              </>
+            )}
+          </span>
+          <div className="kbp-ask__acts">
+            {!offline && (
+              <>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={busy || targets.length === 0}
+                      />
+                    }
+                  >
+                    <Glyph
+                      icon={ArrowDataTransferHorizontalIcon}
+                      size={13}
+                      data-icon="inline-start"
+                    />
+                    {t('work.moveTo')}
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    sideOffset={4}
+                    className="min-w-[184px] max-w-[260px]"
+                  >
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel>{t('work.moveTo')}</DropdownMenuLabel>
+                      {targets.map((target) => (
+                        <DropdownMenuItem
+                          key={target.hostId ?? 'self'}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            actions.move(request, target.hostId)
+                          }}
+                        >
+                          <HostIcon platform={target.platform} className="size-3.5 shrink-0" />
+                          <span className="truncate">{target.name}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => actions.cancel(request)}
+                >
+                  {t('work.cancel')}
+                </Button>
+              </>
+            )}
+            <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
+              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
+              <span>{t('tasks.detailShort')}</span>
+            </Button>
+          </div>
+        </span>
+      </div>
+    )
+  }
+
   let tile: ReactNode = agentTile
-  let tileTone: 'done' | 'run' | undefined
-  let desc: ReactNode = null
+  let tileTone: 'done' | undefined
+  let endNode: ReactNode
   let meta: ReactNode
-  let acts: ReactNode = null
+  let quickActs: ReactNode
   const live = status === 'running' || status === 'received'
 
   if (status === 'delivered') {
-    tile = <Glyph icon={CheckmarkCircle02Icon} size={16} />
+    tile = <Glyph icon={CheckmarkCircle02Icon} size={15.5} />
     tileTone = 'done'
-    desc = deliveryDesc(outcome, request, t)
-    meta = <span>{endTime(request.endedAt ?? request.updatedAt, now, t)}</span>
+    endNode = <span>{endTime(request.endedAt ?? request.updatedAt, now, t)}</span>
+    const lead = deliveryLeadDesc(outcome, request, t)
+    meta = lead ? (
+      <>
+        <span className="kbp-trow__lead" title={lead}>
+          {lead}
+        </span>
+        {!request.workspace && request.projectName && (
+          <>
+            <Sep />
+            <span className="kbp-trow__project" title={request.projectName}>
+              {request.projectName}
+            </span>
+          </>
+        )}
+      </>
+    ) : (
+      <span className="kbp-trow__tail" title={place}>
+        {place}
+      </span>
+    )
+    quickActs = (
+      <>
+        <button type="button" className="kbp-q2a" onClick={onOpen}>
+          <Glyph icon={InformationCircleIcon} size={12} />
+          <span>{t('tasks.detailShort')}</span>
+        </button>
+        {!offline && hasUsableSession && (
+          <button type="button" className="kbp-q2a" onClick={() => actions.copy(request)}>
+            <Glyph icon={Copy01Icon} size={11.5} />
+            <span>{t('tasks.copyShort')}</span>
+          </button>
+        )}
+        {!offline && canArchiveBotRequest(request) && (
+          <button
+            type="button"
+            className="kbp-q2a"
+            disabled={busy}
+            onClick={() => actions.archive([request], 'single')}
+          >
+            <Glyph icon={Cancel01Icon} size={11.5} />
+            <span>{t('tasks.removeShort')}</span>
+          </button>
+        )}
+      </>
+    )
   } else if (live) {
     const elapsed = minutesSince(request.startedAt ?? request.createdAt, now, t)
-    desc = request.summary?.split('\n')[0]?.trim() || null
-    meta =
+    const summaryLine = request.summary?.split('\n')[0]?.trim() || null
+    endNode =
       offline && syncedAt ? (
         <span>{t('tasks.syncedAt', { time: clockTime(syncedAt) })}</span>
       ) : (
         <>
           <TurnDots phase="working" className="text-(--thread-fox)" />
-          <span>{t('profile.workingTime', { time: elapsed })}</span>
-          <Sep />
-          <span>{place}</span>
-          {request.branch && <BranchChip branch={request.branch} />}
+          <span>{elapsed}</span>
         </>
       )
+    meta = request.branch ? (
+      <>
+        <span className="kbp-trow__place" title={place}>
+          {place}
+        </span>
+        <Sep />
+        <CompactBranchPill branch={request.branch} />
+      </>
+    ) : summaryLine ? (
+      <>
+        <span className="kbp-trow__place" title={place}>
+          {place}
+        </span>
+        <Sep />
+        <span className="kbp-trow__tail" title={summaryLine}>
+          {summaryLine}
+        </span>
+      </>
+    ) : (
+      <span className="kbp-trow__lead" title={place}>
+        {place}
+      </span>
+    )
+    quickActs = (
+      <>
+        <button type="button" className="kbp-q2a" onClick={onOpen}>
+          <Glyph icon={InformationCircleIcon} size={12} />
+          <span>{t('tasks.detailShort')}</span>
+        </button>
+        {!offline && hasUsableSession && (
+          <button type="button" className="kbp-q2a" onClick={() => actions.copy(request)}>
+            <Glyph icon={Copy01Icon} size={11.5} />
+            <span>{t('tasks.copyShort')}</span>
+          </button>
+        )}
+        {!offline && (
+          <button
+            type="button"
+            className="kbp-q2a"
+            data-tone="danger"
+            disabled={busy}
+            onClick={() => actions.cancel(request)}
+          >
+            <SolidStopIcon size={10} />
+            <span>{t('tasks.stopShort')}</span>
+          </button>
+        )}
+      </>
+    )
   } else if (status === 'queued') {
-    tile = <Glyph icon={Clock01Icon} size={16} />
+    tile = <Glyph icon={Clock01Icon} size={15} />
     const waitText = request.waitsFor
       ? t('tasks.afterPrevious')
       : t('tasks.queuedAt', { position: position ?? 1 })
+    endNode = <span>{waitText}</span>
     meta = (
       <>
         <TaskOrigin bot={bot} request={request} />
         <Sep />
-        <span>{waitText}</span>
+        <span className="kbp-trow__tail" title={place}>
+          {place}
+        </span>
       </>
     )
-    if (!offline) {
-      acts = (
-        <div className="kbp-ask__acts">
-          {!request.waitsFor && (position ?? 1) > 1 && (
-            <TaskButton
-              icon={ArrowUpDoubleIcon}
-              disabled={busy}
-              onClick={() => actions.moveToFront(request)}
-            >
-              {t('tasks.moveToFront')}
-            </TaskButton>
-          )}
-          <TaskButton variant="ghost" disabled={busy} onClick={() => actions.cancel(request)}>
-            {t('work.cancel')}
-          </TaskButton>
-        </div>
-      )
-    }
-  } else if (status === 'waiting_host') {
-    tile = <Glyph icon={LaptopIcon} size={16} />
-    const targets = actions.moveTargets(request)
-    const hours = expiryHoursLeft(request, now)
-    desc = t('tasks.hostOffline', { host: targetHostName })
-    meta = (
+    quickActs = (
       <>
-        <TaskOrigin bot={bot} request={request} />
-        {hours !== null && (
-          <>
-            <Sep />
-            <span>{t('tasks.hoursLeft', { count: hours })}</span>
-          </>
+        <button type="button" className="kbp-q2a" onClick={onOpen}>
+          <Glyph icon={InformationCircleIcon} size={12} />
+          <span>{t('tasks.detailShort')}</span>
+        </button>
+        {!offline && !request.waitsFor && (position ?? 1) > 1 && (
+          <button
+            type="button"
+            className="kbp-q2a"
+            disabled={busy}
+            onClick={() => actions.moveToFront(request)}
+          >
+            <Glyph icon={ArrowUpDoubleIcon} size={11.5} />
+            <span>{t('tasks.moveToFront')}</span>
+          </button>
+        )}
+        {!offline && (
+          <button
+            type="button"
+            className="kbp-q2a"
+            data-tone="danger"
+            disabled={busy}
+            onClick={() => actions.cancel(request)}
+          >
+            <Glyph icon={Cancel01Icon} size={11.5} />
+            <span>{t('work.cancel')}</span>
+          </button>
         )}
       </>
     )
-    if (!offline) {
-      acts = (
-        <div className="kbp-ask__acts">
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <button type="button" className="kbp-btn" disabled={busy || targets.length === 0} />
-              }
-            >
-              <Glyph icon={ArrowDataTransferHorizontalIcon} size={14} />
-              {t('work.moveTo')}
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" sideOffset={4} className="w-52">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t('work.moveTo')}</DropdownMenuLabel>
-                {targets.map((target) => (
-                  <DropdownMenuItem
-                    key={target.hostId ?? 'self'}
-                    onClick={() => actions.move(request, target.hostId)}
-                  >
-                    <span className="truncate">{target.name}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <TaskButton variant="ghost" disabled={busy} onClick={() => actions.cancel(request)}>
-            {t('work.cancel')}
-          </TaskButton>
-        </div>
-      )
-    }
   } else {
-    meta = <span>{endTime(request.endedAt ?? request.updatedAt, now, t)}</span>
+    endNode = <span>{endTime(request.endedAt ?? request.updatedAt, now, t)}</span>
+    meta = (
+      <span className="kbp-trow__tail" title={place}>
+        {place}
+      </span>
+    )
+    quickActs = (
+      <button type="button" className="kbp-q2a" onClick={onOpen}>
+        <Glyph icon={InformationCircleIcon} size={12} />
+        <span>{t('tasks.detailShort')}</span>
+      </button>
+    )
   }
 
   return (
     <div
       role="button"
       tabIndex={0}
-      className="kbp-it"
-      data-clickable=""
+      className="kbp-trow"
+      data-has-acts=""
       onClick={(event) => {
-        if ((event.target as HTMLElement).closest('button')) return
-        onOpen()
+        if (isInteractiveRowTarget(event.target)) return
+        openPrimary()
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          onOpen()
+          openPrimary()
         }
       }}
     >
-      <span className="kbp-it__tile" data-tone={tileTone}>
+      <span className="kbp-trow__tile" data-tone={tileTone}>
         {tile}
       </span>
-      <span className="kbp-it__main">
-        <span className="kbp-it__t" title={request.title}>
-          {request.title}
-        </span>
-        {desc && <span className="kbp-it__d">{desc}</span>}
-        {meta && <span className="kbp-it__m">{meta}</span>}
-        {acts}
-      </span>
+      <div className="kbp-trow__main">
+        <div className="kbp-trow__top">
+          <span className="kbp-trow__title" title={request.title}>
+            {request.title}
+          </span>
+          <span className="kbp-trow__end">
+            {endNode}
+            {hasUsableSession && (
+              <span className="kbp-trow__jump" aria-hidden="true">
+                <Glyph icon={ArrowUpRight01Icon} size={12} />
+              </span>
+            )}
+          </span>
+        </div>
+        <div className="kbp-trow__slot">
+          <div className="kbp-trow__meta">{meta}</div>
+          <div className="kbp-trow__acts" aria-label={t('tasks.quickActions')}>
+            {quickActs}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        className="kbp-trow__touch-detail"
+        aria-label={t('tasks.detailShort')}
+        onClick={onOpen}
+      >
+        <Glyph icon={InformationCircleIcon} size={15} />
+      </button>
     </div>
   )
 }
@@ -2027,36 +2191,6 @@ function BranchChip({ branch }: { branch: string }) {
         <span className="font-mono break-all">{branch}</span>
       </TooltipContent>
     </Tooltip>
-  )
-}
-
-function TaskButton({
-  icon,
-  variant,
-  size,
-  disabled,
-  onClick,
-  children,
-}: {
-  icon?: typeof Tick02Icon
-  variant?: 'primary' | 'ghost' | 'danger'
-  size?: 'md'
-  disabled?: boolean
-  onClick: () => void
-  children: ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      className="kbp-btn"
-      data-variant={variant}
-      data-size={size}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {icon && <Glyph icon={icon} size={14} />}
-      {children}
-    </button>
   )
 }
 
@@ -2422,7 +2556,7 @@ function TaskDetail({
       : t('tasks.cleanupConfirmPlain')
 
   const isActiveCleanup = !ended || status === 'approval_timeout' || choosing
-  const hasUsableSession = Boolean(request.sessionId) && !sessionLost
+  const hasUsableSession = hasUsableBotSession(request)
   const workVisibility = useBotWorkVisibility(workSummary)
   const canToggleVisibility = useProjectsStore((s) =>
     Boolean(
@@ -2451,210 +2585,210 @@ function TaskDetail({
       setTogglingVisibility(false)
     }
   }
-  const visibilityTool = canToggleVisibility ? (
-    <button
-      type="button"
-      className="kbp-subbar__tool"
-      disabled={togglingVisibility}
-      title={t(workVisibility === 'project' ? 'work.moveToBotPrivate' : 'work.showInProject')}
-      onClick={() => void toggleVisibility()}
-    >
-      <Glyph icon={workVisibility === 'project' ? ViewOffSlashIcon : FolderOpenIcon} size={13} />
-      <span>
-        {t(workVisibility === 'project' ? 'work.moveToBotPrivate' : 'work.showInProject')}
-      </span>
-    </button>
-  ) : null
+  const canDismissClean = deliveredClean && !offline && canArchiveBotRequest(request)
+  const visibilityLabel = t(
+    workVisibility === 'project' ? 'work.moveToBotPrivate' : 'work.showInProject',
+  )
 
-  let inlineTools: ReactNode = null
-  if (deliveredClean) {
-    const canDismiss = !offline && canArchiveBotRequest(request)
-    if (visibilityTool || canDismiss) {
-      inlineTools = (
-        <>
-          {visibilityTool}
-          {visibilityTool && canDismiss && <span className="kbp-subbar__sep" aria-hidden="true" />}
-          {canDismiss && (
-            <button
-              type="button"
-              className="kbp-subbar__tool"
-              disabled={busy}
-              title={t('tasks.dismiss')}
-              onClick={() => {
-                actions.archive([request], 'single')
-                onBack()
-              }}
-            >
-              <Glyph icon={Cancel01Icon} size={13} />
-              <span>{t('tasks.removeFromList')}</span>
-            </button>
-          )}
-        </>
-      )
-    }
-  } else if (hasUsableSession) {
-    inlineTools = (
-      <>
-        <button
-          type="button"
-          className="kbp-subbar__tool"
-          title={t('tasks.openSession')}
-          onClick={() => actions.open(request)}
-        >
-          <Glyph icon={ViewIcon} size={13} />
-          <span>{t('tasks.openSession')}</span>
-        </button>
-        {visibilityTool && (
-          <>
-            <span className="kbp-subbar__sep" aria-hidden="true" />
-            {visibilityTool}
-          </>
-        )}
-        <span className="kbp-subbar__sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="kbp-subbar__tool"
-          title={t('tasks.copyAsMine')}
-          onClick={() => actions.copy(request)}
-        >
-          <Glyph icon={Copy01Icon} size={13} />
-          <span>{t('tasks.copyShort')}</span>
-        </button>
-      </>
-    )
-  }
-
-  const busyIcon = <TurnDots phase="working" className="size-3" />
-  let bottomBar: ReactNode = null
-  if (deliveredClean) {
-    if (hasUsableSession) {
-      bottomBar = (
-        <>
-          <button
-            type="button"
-            className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
-            onClick={() => actions.open(request)}
-          >
-            <Glyph icon={ViewIcon} size={14} />
-            <span>{t('tasks.openSession')}</span>
-          </button>
-          <button
-            type="button"
-            className="kbp-td-btn kbp-td-btn--outline"
-            onClick={() => actions.copy(request)}
+  const primaryRow = hasUsableSession ? (
+    <div className="kbp-td-primary-row">
+      <Button
+        type="button"
+        size="sm"
+        className="min-w-0 flex-1"
+        onClick={() => actions.open(request)}
+      >
+        <Glyph icon={ArrowUpRight01Icon} size={14} data-icon="inline-start" />
+        <span>{t('tasks.openSession')}</span>
+      </Button>
+      {!offline && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                aria-label={t('tasks.copyAsMine')}
+                onClick={() => actions.copy(request)}
+              />
+            }
           >
             <Glyph icon={Copy01Icon} size={14} />
-            <span>{t('tasks.copyAsMine')}</span>
-          </button>
-        </>
-      )
-    }
-  } else if (!offline) {
+          </TooltipTrigger>
+          <TooltipContent>{t('tasks.copyAsMine')}</TooltipContent>
+        </Tooltip>
+      )}
+      {canToggleVisibility && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                disabled={togglingVisibility}
+                aria-label={visibilityLabel}
+                onClick={() => void toggleVisibility()}
+              />
+            }
+          >
+            <Glyph
+              icon={workVisibility === 'project' ? ViewOffSlashIcon : FolderOpenIcon}
+              size={14}
+            />
+          </TooltipTrigger>
+          <TooltipContent>{visibilityLabel}</TooltipContent>
+        </Tooltip>
+      )}
+      {canDismissClean && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                disabled={busy}
+                aria-label={t('tasks.removeFromList')}
+                onClick={() => {
+                  actions.archive([request], 'single')
+                  onBack()
+                }}
+              />
+            }
+          >
+            <Glyph icon={Cancel01Icon} size={14} />
+          </TooltipTrigger>
+          <TooltipContent>{t('tasks.removeFromList')}</TooltipContent>
+        </Tooltip>
+      )}
+    </div>
+  ) : canDismissClean ? (
+    <div className="kbp-td-primary-row">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="min-w-0 flex-1"
+        disabled={busy}
+        onClick={() => {
+          actions.archive([request], 'single')
+          onBack()
+        }}
+      >
+        <Glyph icon={Cancel01Icon} size={14} data-icon="inline-start" />
+        <span>{t('tasks.removeFromList')}</span>
+      </Button>
+    </div>
+  ) : null
+
+  const busyIcon = <Spinner data-icon="inline-start" className="size-3.5" />
+  let bottomBar: ReactNode = null
+  if (!deliveredClean && !offline) {
     if (choosing || approvalWaiting) {
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy}
             onClick={() => actions.openChat(request)}
           >
-            {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} />}
+            {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />}
             <span>{choosing ? t('tasks.seeInChat') : t('tasks.handleInChat')}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={StopIcon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.stopAndCleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     } else if (interruptedWaiting) {
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy}
             onClick={() => actions.restart(request)}
           >
-            {busy ? busyIcon : <Glyph icon={PlayIcon} size={14} />}
+            {busy ? busyIcon : <Glyph icon={PlayIcon} size={14} data-icon="inline-start" />}
             <span>{t('tasks.resume')}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={StopIcon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.stopAndCleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     } else if (status === 'failed' || status === 'expired' || status === 'cancelled' || released) {
       const retryLabel = released || sessionLost ? t('tasks.restart') : t('tasks.retry')
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy || status === 'queued'}
             onClick={() => actions.restart(request)}
           >
-            {busy ? busyIcon : <Glyph icon={RefreshIcon} size={14} />}
+            {busy ? busyIcon : <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />}
             <span>{retryLabel}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={Delete02Icon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.cleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     } else {
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
+            variant="outline"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy}
             onClick={() => actions.cancel(request)}
           >
-            {busy ? busyIcon : <Glyph icon={StopIcon} size={14} />}
+            {busy ? busyIcon : <SolidStopIcon size={11} data-icon="inline-start" />}
             <span>{t('tasks.stopOnly')}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={Delete02Icon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.stopAndCleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     }
-  } else if (hasUsableSession) {
-    bottomBar = (
-      <button
-        type="button"
-        className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
-        onClick={() => actions.open(request)}
-      >
-        <Glyph icon={ViewIcon} size={14} />
-        <span>{t('tasks.openSession')}</span>
-      </button>
-    )
   }
 
   return (
@@ -2695,7 +2829,7 @@ function TaskDetail({
             {status === 'delivered' && <ThanLastRun request={request} requests={requests} />}
           </div>
 
-          {inlineTools && <div className="kbp-td__inline-tools">{inlineTools}</div>}
+          {primaryRow}
 
           <TaskAlertCard request={request} />
 
@@ -2774,17 +2908,19 @@ function TaskDetail({
             <span>{cleanupConfirmText}</span>
           </div>
           <div className="kbp-td-confirm__acts">
-            <button
+            <Button
               type="button"
-              className="kbp-td-btn kbp-td-btn--outline"
+              variant="outline"
+              size="dialog"
               disabled={busy}
               onClick={() => setConfirmKey(null)}
             >
               {t('tasks.cancelAction')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="kbp-td-btn kbp-td-btn--danger-solid"
+              variant="destructive"
+              size="dialog"
               disabled={busy}
               onClick={executeCleanup}
             >
@@ -2792,7 +2928,7 @@ function TaskDetail({
               <span>
                 {isActiveCleanup ? t('tasks.confirmStopCleanup') : t('tasks.confirmCleanup')}
               </span>
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
@@ -2839,15 +2975,15 @@ function WorkflowDetail({
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 
   const state = running ? (
-    <Pill tone={task.needsYou ? 'warn' : undefined}>
+    <Badge variant={task.needsYou ? 'warning' : 'info'}>
       {current
         ? t('workflow.step', { at: task.at, total: task.steps.length, name: current.name })
         : t('tasks.groups.queued')}
-    </Pill>
+    </Badge>
   ) : task.status === 'done' ? (
-    <Pill tone="ok">{t('tasks.state.done')}</Pill>
+    <Badge variant="success">{t('tasks.state.done')}</Badge>
   ) : (
-    <Pill tone="line">{t('tasks.cancelled')}</Pill>
+    <Badge variant="neutral">{t('tasks.cancelled')}</Badge>
   )
 
   return (
@@ -2866,25 +3002,43 @@ function WorkflowDetail({
             {running && task.needsYou && <span className="kbp-needs">{t('tasks.needsYou')}</span>}
             <span>{t('workflow.startedAt', { time: clockTime(task.createdAt) })}</span>
           </div>
-          <dl className="kbp-facts">
-            <dt>{t('tasks.detail.from')}</dt>
-            <dd>
-              <span className="kbp-from kbp-shrink">
-                <Glyph icon={BubbleChatIcon} size={12} />
-                <span className="truncate">{from}</span>
+          <div className="kbp-td-primary-row">
+            <Button
+              type="button"
+              size="sm"
+              className="min-w-0 flex-1"
+              onClick={() => openTask(task.id)}
+            >
+              <Glyph icon={ArrowUpRight01Icon} size={14} data-icon="inline-start" />
+              <span>{t('workflow.openTask')}</span>
+            </Button>
+          </div>
+          <div className="kbp-facts-card">
+            <div className="kbp-fact-row">
+              <span className="kbp-fact-row__k">{t('tasks.detail.from')}</span>
+              <span className="kbp-fact-row__v">
+                <span className="kbp-from kbp-shrink">
+                  <Glyph icon={BubbleChatIcon} size={12} />
+                  <span className="truncate">{from}</span>
+                </span>
               </span>
-            </dd>
-            <dt>{t('workflow.workflow')}</dt>
-            <dd>
-              <Glyph icon={WorkflowSquare01Icon} size={13} />
-              {task.workflowName}
-            </dd>
-            <dt>{t('tasks.detail.where')}</dt>
-            <dd>
-              {basename(task.projectPath)}
-              {task.branch && <BranchChip branch={task.branch} />}
-            </dd>
-          </dl>
+            </div>
+            <div className="kbp-fact-row">
+              <span className="kbp-fact-row__k">{t('workflow.workflow')}</span>
+              <span className="kbp-fact-row__v">
+                <Glyph icon={WorkflowSquare01Icon} size={13} />
+                <span>{task.workflowName}</span>
+              </span>
+            </div>
+            <div className="kbp-fact-row">
+              <span className="kbp-fact-row__k">{t('tasks.detail.where')}</span>
+              <span className="kbp-fact-row__v">
+                <span>{basename(task.projectPath)}</span>
+                {task.branch && <BranchChip branch={task.branch} />}
+              </span>
+            </div>
+          </div>
+          <div className="kbp-td__sec">{t('tasks.timelineHeading')}</div>
           <ol className="kbp-tl">
             {task.steps.map((step) => {
               const shown =
@@ -2924,24 +3078,23 @@ function WorkflowDetail({
               )
             })}
           </ol>
-          <div className="kbp-td__acts">
-            <TaskButton size="md" icon={ViewIcon} onClick={() => openTask(task.id)}>
-              {t('workflow.openTask')}
-            </TaskButton>
-            {running && (
-              <TaskButton
-                size="md"
-                variant="danger"
-                icon={StopIcon}
-                onClick={() => setStopping(true)}
-              >
-                {t('workflow.stop')}
-              </TaskButton>
-            )}
-          </div>
-          <CancelTaskDialog task={task} open={stopping} onOpenChange={setStopping} />
         </div>
       </div>
+      {running && (
+        <div className="kbp-td-bar">
+          <Button
+            type="button"
+            variant="destructive-tint"
+            size="dialog"
+            className="min-w-0 flex-1"
+            onClick={() => setStopping(true)}
+          >
+            <SolidStopIcon size={11} data-icon="inline-start" />
+            <span>{t('workflow.stop')}</span>
+          </Button>
+        </div>
+      )}
+      <CancelTaskDialog task={task} open={stopping} onOpenChange={setStopping} />
     </div>
   )
 }

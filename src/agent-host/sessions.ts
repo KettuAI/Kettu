@@ -1427,7 +1427,7 @@ export interface SessionManagerDeps {
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
-  botWorkFrom?(botId: string): FromSession | null
+  botWorkFrom?(bot: BotSessionRef, level?: BotGrantLevel): FromSession | null
   /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
   botDefaultWorkVisibility?(botId: string): BotWorkVisibility
   /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */
@@ -9984,6 +9984,8 @@ export class SessionManager {
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
+    /** Authoritative origin attribution for the work session's opening prompt. */
+    from?: FromSession
   }): Promise<{ sessionId: string; branch: string | null }> {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId)) {
@@ -10051,7 +10053,7 @@ export class SessionManager {
     const requestedMode = params.mode ?? null
     this.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
-    const fromBot = this.botWorkFromSession(params.bot)
+    const fromBot = params.from ?? this.botWorkFromSession(params.bot, level)
     live.first = {
       content,
       entryId: this.addPrompt(live, content, now, fromBot),
@@ -11183,12 +11185,17 @@ export class SessionManager {
 
   /** Builds `FromSession` metadata for prompts initiated by a Bot inside its work session. */
   private botWorkFromSession(bot: BotSessionRef, level: BotGrantLevel = 'commands'): FromSession {
-    const resolved = this.deps.botWorkFrom?.(bot.botId)
+    // Only query local BotManager when the Bot lives on this host; a remote Bot may share a raw
+    // botId with a synced local Bot and must never inherit local Bot metadata.
+    const resolved = bot.homeHostId == null ? this.deps.botWorkFrom?.(bot, level) : null
     if (resolved) return resolved
     const label = bot.botName || bot.botHandle || bot.botId
     return {
       sessionId: '',
       title: label,
+      ...(typeof bot.homeHostId === 'string' && bot.homeHostId.length > 0
+        ? { hostId: bot.homeHostId }
+        : {}),
       bot: {
         id: bot.botId,
         name: label,
@@ -17647,19 +17654,22 @@ export class SessionManager {
         : params.bot?.sourceKind === 'handoff' && params.permissionMode === 'full-access'
           ? 'full-access'
           : null
+    const botLevel: BotGrantLevel | undefined =
+      params.bot !== undefined
+        ? explicitBotReadOnly
+          ? 'read'
+          : ownerBotTier !== null
+            ? grantLevelOfWorkflowPermission(ownerBotTier)
+            : params.scope
+              ? grantLevelOfScope(params.scope.level)
+              : 'read'
+        : undefined
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (existingWorktree !== undefined) {
       worktree = cloneWorktreeRecord(existingWorktree)
     } else if (params.bot !== undefined) {
-      const botLevel: BotGrantLevel = explicitBotReadOnly
-        ? 'read'
-        : ownerBotTier !== null
-          ? grantLevelOfWorkflowPermission(ownerBotTier)
-          : params.scope
-            ? grantLevelOfScope(params.scope.level)
-            : 'read'
-      if (botWorktreeForLevel(botLevel, { extraFolder: params.registerProject === false })) {
+      if (botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false })) {
         const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
         worktree = await this.createBotWorktree(projectPath, text, params.worktree?.repositories)
         newWorktree = worktree !== undefined
@@ -17826,7 +17836,8 @@ export class SessionManager {
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
     if (prompt) {
-      const from = params.from ?? (params.bot ? this.botWorkFromSession(params.bot) : undefined)
+      const from =
+        params.from ?? (params.bot ? this.botWorkFromSession(params.bot, botLevel) : undefined)
       live.first = {
         content: prompt,
         entryId: this.addPrompt(
@@ -18234,7 +18245,7 @@ export class SessionManager {
     if (params.signal?.aborted) throw routineStartCancelled()
     const projectPath = await projects.resolveDirectory(params.projectPath)
     if (params.signal?.aborted) throw routineStartCancelled()
-    if (!scratch.contains(projectPath)) {
+    if (!scratch.contains(projectPath) && params.registerProject !== false) {
       await projects.add(projectPath)
       if (params.signal?.aborted) throw routineStartCancelled()
     }
@@ -18260,7 +18271,8 @@ export class SessionManager {
       }
     }
     const now = this.now()
-    const projectOwner = this.projectOwnerOf(projectPath)
+    const projectOwner =
+      params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const resolvedProvider = this.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -41205,8 +41217,17 @@ export class SessionManager {
     }
     const batchIds = new Set(batch.map((item) => item.id))
     const bot = batch[0]!.from?.bot
-    const plan = bot ? this.botTurnPlan(live, bot.level) : null
-    if (bot && plan === null) {
+    // A Bot's own read-only (`bot_private`) work session already runs under the Bot's own scope;
+    // carrying `from.bot` for attribution must not trigger user-session mode clamping.
+    const needsBotClamp =
+      bot !== undefined &&
+      !(
+        live.record.origin === 'bot_work' &&
+        live.record.bot?.botId === bot.id &&
+        this.isBotWorkReadOnly(live.id)
+      )
+    const plan = needsBotClamp ? this.botTurnPlan(live, bot.level) : null
+    if (needsBotClamp && plan === null) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
       this.syncPendingInterSessionView(live)
@@ -41381,7 +41402,15 @@ export class SessionManager {
     if (!this.canSteerInterSession(live)) return
     const batch = this.takeInterSessionBatch(live)
     // A Bot's message never joins the user's turn; it waits for a turn of its own.
-    if (batch.length === 0 || batch[0]!.from?.bot) return
+    const firstBot = batch[0]?.from?.bot
+    const waitsForOwnBotTurn =
+      firstBot !== undefined &&
+      !(
+        live.record.origin === 'bot_work' &&
+        live.record.bot?.botId === firstBot.id &&
+        this.isBotWorkReadOnly(live.id)
+      )
+    if (batch.length === 0 || waitsForOwnBotTurn) return
     live.deliveringInterSession = true
     let outcome: 'injected' | 'promptRequired' = 'promptRequired'
     try {
@@ -43552,7 +43581,9 @@ export class SessionManager {
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
       // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
-      if (!owner && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
+      const isBotNonProject =
+        record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
+      if (!owner && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       } else if (
         owner &&
@@ -43571,7 +43602,12 @@ export class SessionManager {
             (record.projectOwner !== undefined &&
               samePath(project.path, record.projectOwner, platform)),
         )
-      if (!listed && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
+      if (
+        !listed &&
+        !this.isScratchRecord(record) &&
+        record.origin !== 'bot_work' &&
+        !(record.origin === 'routine' && record.bot !== undefined)
+      ) {
         await this.deps.projects.add(projectPath)
       }
     }

@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
+import { RUNTIME_VERSION } from '@shared/artifact-capabilities'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { isCanvasOverview } from '@shared/canvas-overview'
 import type { ArtifactContent } from '@shared/artifacts'
 import type { HostLink } from '@shared/remote/link'
-import { exportFiles } from './frames'
+import { closeFrame, exportFiles } from './frames'
+import { attachRuntimePort } from './runtime-relay'
 
 const WORDS = {
   zoomIn: 'Zoom in',
@@ -129,6 +131,86 @@ describe('web exportFiles with canvas index.html page (#6556)', () => {
     expect(parseCanvasDoc(written.get(CANVAS_FILE)!).pages.map((p) => p.file)).toEqual([
       'canvas-index.html',
       'page2.html',
+    ])
+  })
+})
+
+describe('web frame runtime port drain on unmount (#6464)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('drains pagehide content.write messages before closing the port and delays artifacts.closeFrame until the write settles', async () => {
+    vi.useFakeTimers()
+    const requests: Array<{ method: string; params: unknown }> = []
+    let resolveWrite!: (answer: unknown) => void
+    const writePromise = new Promise((resolve) => {
+      resolveWrite = resolve
+    })
+
+    const link = {
+      onHostEvent: () => () => {},
+      request: (method: string, params: unknown) => {
+        requests.push({ method, params })
+        if (method === 'artifacts.frameRuntime') return writePromise
+        return Promise.resolve(null)
+      },
+    } as unknown as HostLink
+
+    const listeners = new Set<(event: MessageEvent) => void>()
+    let portClosed = false
+    const fakePort = {
+      addEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (event: MessageEvent) => void) =>
+        listeners.delete(fn),
+      start: () => {},
+      postMessage: () => {},
+      close: () => {
+        portClosed = true
+      },
+    } as unknown as MessagePort
+
+    const frameUrl = 'https://kettu.local/frame/TOK99/'
+    const detach = attachRuntimePort(link, frameUrl, fakePort)
+
+    // Unmount detaches the relay and queues closeFrame while pagehide posts a final content.write.
+    detach()
+    expect(portClosed).toBe(false)
+
+    // Non-write capability messages posted during drain are ignored, while content.write is forwarded.
+    for (const fn of listeners) {
+      fn({
+        data: { v: RUNTIME_VERSION, id: 'r1', kind: 'call', cap: 'content', op: 'read', args: {} },
+      } as MessageEvent)
+      fn({
+        data: {
+          v: RUNTIME_VERSION,
+          id: 'w1',
+          kind: 'call',
+          cap: 'content',
+          op: 'write',
+          args: { baseVersion: 1, text: '{"sheets":[]}' },
+        },
+      } as MessageEvent)
+    }
+
+    const closeDone = vi.fn()
+    const closePromise = closeFrame(link, frameUrl, 'https://kettu.local').then(closeDone)
+
+    // After the 50ms drain window, the port closes, yet closeFrame still waits for the in-flight write.
+    await vi.advanceTimersByTimeAsync(50)
+    expect(portClosed).toBe(true)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.method).toBe('artifacts.frameRuntime')
+    expect(closeDone).not.toHaveBeenCalled()
+
+    // Once the host answers the write, closeFrame proceeds to close the frame token.
+    resolveWrite({ v: RUNTIME_VERSION, id: 'w1', ok: true, value: { version: 2 } })
+    await closePromise
+    expect(closeDone).toHaveBeenCalledTimes(1)
+    expect(requests.map((r) => r.method)).toEqual([
+      'artifacts.frameRuntime',
+      'artifacts.closeFrame',
     ])
   })
 })

@@ -2077,4 +2077,101 @@ describe('ExtensionServer multi-instance socket protection (#5593)', () => {
     expect(third.isListening).toBe(true)
     expect(await readFile(connectFilePath, 'utf8')).toContain(`port=${third.port}`)
   })
+
+  it('forwards extensionUpdate in stateSync for outdated offline extensions and handles openExtensionUpdate userAction', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-update-proto-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const focusKettu = vi.fn()
+    const onOpenExtensionUpdate = vi.fn()
+    const onExtensionConnectionsChanged = vi.fn()
+    let latestVersion: string | null = '0.1.3'
+
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.80',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      focusKettu,
+      extensionUpdateFor: (conn) =>
+        latestVersion && conn.extensionVersion !== latestVersion
+          ? {
+              latestVersion,
+              releaseUrl: `https://github.com/KettuAI/browser-extension/releases/tag/v${latestVersion}`,
+            }
+          : null,
+      onExtensionConnectionsChanged,
+      onOpenExtensionUpdate,
+      onSessionState: vi.fn(),
+      log: vi.fn(),
+      registerHost: async () => ({
+        hostPath: '/tmp/kettu-browser-host',
+        registeredBrowsers: ['Microsoft Edge'],
+        error: null,
+      }),
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+    const server = external.getExtensionServer()
+
+    const ext = new MockExtensionClient()
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('edge-default', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+
+    await vi.waitFor(() => {
+      expect(onExtensionConnectionsChanged).toHaveBeenCalledWith('connect')
+      expect(ext.receivedStates.length).toBeGreaterThan(0)
+    })
+
+    const initialState = ext.receivedStates.at(-1) as Record<string, unknown>
+    expect(initialState.extensionUpdate).toEqual({
+      latestVersion: '0.1.3',
+      releaseUrl: 'https://github.com/KettuAI/browser-extension/releases/tag/v0.1.3',
+    })
+
+    // User clicks "Update in Kettu" inside the extension popup.
+    ext.send({ type: 'userAction', action: 'openExtensionUpdate' })
+    await vi.waitFor(() => {
+      expect(focusKettu).toHaveBeenCalledTimes(1)
+      expect(onOpenExtensionUpdate).toHaveBeenCalledTimes(1)
+    })
+    expect(onOpenExtensionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        instanceId: 'edge-default',
+        browserId: 'edge',
+        browserName: 'Microsoft Edge',
+      }),
+    )
+
+    // Clearing the update pushes a stateSync with extensionUpdate: null.
+    const countBefore = ext.receivedStates.length
+    latestVersion = null
+    external.notifyExtensionUpdateChanged()
+    await vi.waitFor(() => {
+      expect(ext.receivedStates.length).toBeGreaterThan(countBefore)
+    })
+    expect((ext.receivedStates.at(-1) as Record<string, unknown>).extensionUpdate).toBeNull()
+  })
 })

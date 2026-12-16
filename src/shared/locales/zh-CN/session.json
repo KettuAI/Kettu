@@ -226,6 +226,17 @@
     "ssh_list_ports": "探测远程 SSH 端口",
     "ssh_forward_port": "转发远程 SSH 端口",
     "ssh_stop_forward": "管理 SSH 端口转发",
+    "list_bots": "列出 Bot",
+    "get_bot": "查看 Bot",
+    "create_bot": "新建 Bot",
+    "update_bot": "修改 Bot",
+    "delete_bot": "删除 Bot",
+    "request_bot_target_access": "请求 Bot 授权",
+    "read_bot_work": "查看 Bot 工作",
+    "answer_work_request": "回复工作请求",
+    "escalate_work_request": "上报工作请求",
+    "handoff_to_bot": "转交给 Bot",
+    "open_bot_chat": "打开 Bot 对话",
     "register_project": "将文件夹添加为项目"
   },
   "agyTool": {
@@ -2865,6 +2876,9 @@
     "whoOther_run": "{{agent}} 想立即运行 {{computer}} 上的一个定时任务",
     "rows": "定时任务的设置",
     "name": "名称",
+    "bot": "归属 Bot",
+    "noBot": "无（独立任务）",
+    "botWorkspace": "{{bot}} 的工作区",
     "state": "状态",
     "on": "开启",
     "off": "关闭",
@@ -3197,6 +3211,8 @@
     "actionFailed": "操作没有完成"
   },
   "channelReply": {
+    "title": "发送回复到「{{place}}」",
+    "sendAs": "以 {{name}} 身份",
     "waiting": "回帖等你发出 · <b>{{place}}</b>",
     "took": "做了 {{time}}",
     "audience": "群里的人都看得到 · 以「{{name}}」发",

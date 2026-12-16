@@ -587,26 +587,28 @@ A Routine is a prompt Kettu sends to an agent on a schedule, each run a new sess
 
 ## Looking first
 
-\`list_routines\` lists every Routine with its id, name, schedule and next run, whether it is on, its agent and model, project, permissions, time limit and latest run. It never asks. Look before you create one: when a Routine already does the job, change it instead of making a second.
+\`list_routines\` lists every Routine with its id, name, schedule and next run, whether it is on, its owning Bot (if any), agent and model, project, permissions, time limit and latest run. Pass \`bot\` (a Bot id, \`@handle\`, or \`null\` for standalone Routines) to filter. It never asks. Look before you create one: when a Routine already does the job, change it instead of making a second.
 
 ## Creating one
 
-1. Say what you will set up before you call the tool: the prompt, the schedule in words, the project, the agent and the permissions.
+1. Say what you will set up before you call the tool: the prompt, the schedule in words, the owning Bot (if any), the project or Bot workspace, the agent and the permissions.
 2. \`create_routine\` with:
    - \`prompt\`: everything a run needs, written for an agent that has not seen this conversation, with the paths, commands and what to report.
    - \`schedule\`, in this computer's local time: \`{"kind":"once","at":"YYYY-MM-DDTHH:mm"}\` for a single run, which turns the Routine off once done; \`{"kind":"weekly","days":[1,2,3,4,5],"time":"09:00"}\`, 0 being Sunday; \`{"kind":"every","minutes":120}\`, 5 to 720 minutes, counted from now; or \`{"kind":"cron","expression":"0 9 * * 1"}\`, five fields, its runs at least 5 minutes apart. Check the date and time with the user's words and the computer's clock; a time already passed fails.
-   - \`agent\`: any installed and enabled agent on this computer (an id list_agents gives). Without it, your own agent. \`model\` and \`effort\` take the ids list_agents gives; without them, the ones the user last chose for that agent.
-   - \`project\`: the folder of one of Kettu's projects; without it, this session's project; null for the Routine's own empty folder.
-   - \`readRoots\`: optional list of extra existing folders outside the project that runs may read and search without asking; pass \`[]\` to clear.
+   - \`bot\`: optional owning Bot (Bot id or \`@handle\`; pass \`null\` inside a Bot chat to create a standalone Routine instead). When omitted inside a personal Bot chat, the new Routine binds to that Bot by default, inherits its current agent, model, effort and guardrails (\`maxDaily\`, \`maxConcurrent\`, \`timeLimitMinutes\`), runs under its \`ROLE.md\`, memory and \`grants\`, and uses the Bot's own workspace when \`project\` is \`null\` without creating an extra project worktree.
+   - \`agent\`: any installed and enabled agent on this computer (an id list_agents gives). Without it, the owning Bot's agent (when bound) or your own agent. \`model\` and \`effort\` take the ids list_agents gives; when bound to a Bot and all three are omitted, runs dynamically follow the Bot's current agent, model and effort.
+   - \`project\`: the folder of one of Kettu's projects; without it, this session's project; \`null\` for the Routine's own empty folder (or the owning Bot's workspace when bound to a Bot).
+   - \`readRoots\`: optional list of extra existing folders outside the project that runs may read and search without asking (ignored for Bot-bound Routines, which stay governed by Bot grants); pass \`[]\` to clear.
    - \`scope\`: read (read and search the project), edit (also change files inside it) or commands (also run commands), and \`web\` for fetching pages and searching the web. Without them, read only and no web. Pick the narrowest that does the job: a run asks the user for anything beyond it and waits.
-   - \`timeLimitMinutes\`: 15, 30, 60, 120 or 240; 60 without it.
-3. An invalid schedule, an agent that cannot run Routines or is not on this computer, or a folder that is not a project fails at once with the reason, and nothing is done.
+   - \`allowSubsessions\`: optional boolean (false by default). When true on a Bot-bound Routine running in the Bot's workspace (\`project: null\`), the run can call \`list_targets\` and \`start_session\` with the Bot's identity, \`ROLE.md\`, memory and \`grants\` to dispatch isolated project worktree sub-sessions.
+   - \`timeLimitMinutes\`: 15, 30, 60, 120 or 240; 60 without it (for Bot-bound Routines, capped by the Bot's own \`timeLimitMinutes\` guardrail if stricter).
+3. An invalid schedule, an agent that cannot run Routines or is not on this computer, an unknown Bot, or a folder that is not a project fails at once with the reason, and nothing is done.
 
 ## Changing, deleting and running
 
 Each takes the Routine's id from list_routines as \`routine\`.
 
-- \`update_routine\` with only what changes; \`enabled\` turns it on or off. A schedule replaces the whole schedule.
+- \`update_routine\` with only what changes; \`enabled\` turns it on or off, and \`bot\` binds to a Bot id/\`@handle\` or passes \`null\` to unbind. A schedule replaces the whole schedule.
 - \`delete_routine\` deletes the Routine and the sessions of its runs; the card says how many.
 - \`run_routine\` starts a run now, as Run now does; it fails while the Routine already has a run going. At most ${WORKING_RUNS} runs work at once, so one may wait for a free slot.
 
@@ -843,6 +845,14 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'ROLE.md, memory, workspace and grants; work dispatched from it reports back to it). ' +
       'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
       'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
+      '- Bot-scoped Routines (`list_routines`, `create_routine`, `update_routine`): Routines ' +
+      'can be bound to a Bot (`bot` id or `@handle`, or `null` to unbind; calling `create_routine` ' +
+      'from a personal Bot chat without `bot` defaults to the current Bot). Bot-bound Routines ' +
+      'inherit the Bot’s current agent, model, effort and guardrails (`maxDaily`, `maxConcurrent`, ' +
+      '`timeLimitMinutes`), stay capped by the Bot’s `grants`, and with `project: null` run inside ' +
+      'the Bot’s own workspace without creating a project worktree—enabling `allowSubsessions` lets ' +
+      'that scheduled coordinator call `list_targets` and `start_session` to dispatch isolated ' +
+      'worktree sub-sessions.\n' +
       '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +

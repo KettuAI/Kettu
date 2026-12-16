@@ -39,7 +39,6 @@ import {
 } from '@shared/bots'
 import { sessionRemoved } from '@renderer/app/actions'
 import { popupOpen } from '@renderer/app/shortcuts'
-import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -50,6 +49,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Badge } from '@renderer/components/ui/badge'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   DropdownMenu,
@@ -58,6 +58,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { toast } from '@renderer/components/ui/toast'
 import { CONFIRM, IconAction, SelectFace, SetButton } from '@renderer/features/settings/controls'
 import { Group, ItemLine, PageHeader } from '@renderer/features/settings/rows'
@@ -295,10 +296,10 @@ export function BotWorkRecord({
   return (
     <div className="kbs-scroll">
       <BotSettingsStyles />
-      <div className="kettu-settings kbs">
-        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm kbr-page">
-          <button type="button" className="kbs-back" onClick={() => setBotRecord(bot.id, false)}>
-            <Icon icon={ArrowLeft01Icon} size={15} />
+      <div className="ui-as kettu-settings kbs">
+        <div className="ui-as-page ui-sg ui-ss kettu-settings__body kbm kbr-page">
+          <button type="button" className="k-back" onClick={() => setBotRecord(bot.id, false)}>
+            <Glyph icon={ArrowLeft01Icon} size={14} />
             {t('record.back')}
           </button>
           <PageHeader title={t('record.title')}>
@@ -352,7 +353,13 @@ export function BotWorkRecord({
             )}
           </div>
           {days.length === 0 ? (
-            <p className="kbr-none">{filtered ? t('record.none') : t('record.empty')}</p>
+            <Empty className="py-12">
+              <EmptyHeader>
+                <EmptyDescription>
+                  {filtered ? t('record.none') : t('record.empty')}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <div className="k-groups">
               {days.map(({ day, requests: list, minutes }) => {
@@ -449,7 +456,7 @@ export function BotWorkRecord({
                 variant="secondary"
                 className="k-ar-selbar__del"
                 loading={deleting}
-                icon={<Icon icon={Delete02Icon} size={14} />}
+                icon={<Glyph icon={Delete02Icon} size={14} />}
                 onClick={() => {
                   const items = [...activeSelected]
                     .map((id) => requestById.get(id))
@@ -497,7 +504,7 @@ function FilterMenu<V extends string>({
       <DropdownMenuTrigger className="ui-ss-select k-select" aria-label={label}>
         <SelectFace value={label} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44">
+      <DropdownMenuContent align="end" className="min-w-[160px] max-w-[240px]">
         <DropdownMenuRadioGroup value={value} onValueChange={(next: V) => onChange(next)}>
           {options.map((option) => (
             <DropdownMenuRadioItem key={option.value} value={option.value}>
@@ -609,7 +616,7 @@ const RecordRow = memo(function RecordRow({
           </span>
         )}
         <span className="k-chevron">
-          <Icon icon={ArrowRight01Icon} size={14} />
+          <Glyph icon={ArrowRight01Icon} size={14} />
         </span>
       </span>
     </div>
@@ -749,9 +756,9 @@ function SourceLabel({ bot, request }: { bot: BotView; request: BotRequest }): R
 
 function ResultPill({ request }: { request: BotRequest }) {
   const { t } = useTranslation('bots')
-  const pill = (text: string, tone?: string, icon?: typeof GitMergeIcon) => (
-    <span className="kbp-pill" data-tone={tone}>
-      {icon && <Glyph icon={icon} size={12} />}
+  const quietDone = (text: string) => (
+    <span className="kbr-result-done">
+      <span className="kbr-result-done__dot" aria-hidden />
       {text}
     </span>
   )
@@ -759,49 +766,59 @@ function ResultPill({ request }: { request: BotRequest }) {
     case 'delivered': {
       const outcome = botDeliveryOutcome(request.delivery)
       if (outcome?.kind === 'merged') {
-        return pill(
-          outcome.pr
-            ? t('delivery.outcome.prMerged', { number: outcome.pr })
-            : t('delivery.outcome.merged'),
-          'merged',
-          GitMergeIcon,
+        return (
+          <Badge
+            variant="neutral"
+            className="bg-[color-mix(in_srgb,var(--merged)_9%,var(--bg-surface))] font-medium text-merged shadow-none"
+          >
+            <Glyph icon={GitMergeIcon} size={12} />
+            {outcome.pr
+              ? t('delivery.outcome.prMerged', { number: outcome.pr })
+              : t('delivery.outcome.merged')}
+          </Badge>
         )
       }
       if (outcome?.kind === 'waitsMerge') {
-        return pill(
-          outcome.pr
-            ? t('delivery.outcome.prOpen', { number: outcome.pr })
-            : t('delivery.outcome.waitsMerge'),
-          'attn',
+        return (
+          <Badge variant="attention">
+            {outcome.pr
+              ? t('delivery.outcome.prOpen', { number: outcome.pr })
+              : t('delivery.outcome.waitsMerge')}
+          </Badge>
         )
       }
       if (outcome?.kind === 'choose') {
-        return pill(
-          outcome.stuck ? t('delivery.outcome.stuck') : t('delivery.outcome.choose'),
-          'attn',
+        return (
+          <Badge variant="attention">
+            {outcome.stuck ? t('delivery.outcome.stuck') : t('delivery.outcome.choose')}
+          </Badge>
         )
       }
-      if (outcome?.kind === 'discarded') return pill(t('delivery.outcome.discarded'), 'line')
-      if (outcome?.kind === 'delivering') return pill(t('delivery.outcome.delivering'))
-      if (request.source.repliedAt) return pill(t('record.replied'), 'ok')
-      if (request.source.kind === 'handoff') return pill(t('record.handedBack'), 'ok')
-      return pill(t('tasks.state.done'), 'ok')
+      if (outcome?.kind === 'discarded') {
+        return <Badge variant="neutral">{t('delivery.outcome.discarded')}</Badge>
+      }
+      if (outcome?.kind === 'delivering') {
+        return <Badge variant="info">{t('delivery.outcome.delivering')}</Badge>
+      }
+      if (request.source.repliedAt) return quietDone(t('record.replied'))
+      if (request.source.kind === 'handoff') return quietDone(t('record.handedBack'))
+      return quietDone(t('tasks.state.done'))
     }
     case 'waiting_user':
-      return pill(t('tasks.needsYou'), 'attn')
+      return <Badge variant="attention">{t('tasks.needsYou')}</Badge>
     case 'approval_timeout':
-      return pill(t('tasks.timeout'), 'warn')
+      return <Badge variant="warning">{t('tasks.timeout')}</Badge>
     case 'failed':
-      return pill(t('tasks.failed'), 'bad')
+      return <Badge variant="error">{t('tasks.failed')}</Badge>
     case 'expired':
-      return pill(t('tasks.expired'), 'line')
+      return <Badge variant="neutral">{t('tasks.expired')}</Badge>
     case 'cancelled':
-      return pill(t('tasks.cancelled'), 'line')
+      return <Badge variant="neutral">{t('tasks.cancelled')}</Badge>
     case 'queued':
-      return pill(t('tasks.groups.queued'))
+      return <Badge variant="neutral">{t('tasks.groups.queued')}</Badge>
     case 'waiting_host':
-      return pill(t('tasks.groups.host'), 'warn')
+      return <Badge variant="warning">{t('tasks.groups.host')}</Badge>
     default:
-      return pill(t('record.working'))
+      return <Badge variant="info">{t('record.working')}</Badge>
   }
 }

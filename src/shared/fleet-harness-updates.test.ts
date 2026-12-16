@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { browserExtensionDismissId } from './browser-extension-updates'
 import { updateOffer } from './agent-update-offer'
 import {
   collectCancellableHarnessTargets,
@@ -1790,5 +1791,66 @@ describe('resolveHarnessListUpdateAction (#6487)', () => {
 
     const upToDate = makeAgent('codex', { harnessId: 'codex', harnessName: 'Codex' })
     expect(resolveHarnessListUpdateAction(upToDate, null)).toBeNull()
+  })
+
+  it('folds offline browser extension dismiss ID into activeDismissIds without flipping hasRemoteParticipation', () => {
+    const emptyClients = deriveFleetSummary([], { checkingAll: false, batchActive: false })
+    const emptyHarnesses = deriveFleetHarnessSummary({
+      hosts: [makeHostInput({ hostId: null, hostName: 'Mac', isSelf: true, statuses: [] })],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [],
+    })
+
+    // Extension update alone must never hijack the multi-host fleet sidebar card.
+    const extOnly = deriveFleetCombinedView(emptyClients, emptyHarnesses, {
+      dismissedKey: null,
+      dismissedTaskIds: [],
+      batchActive: false,
+      browserExtension: { version: '0.1.3', dismissed: false },
+    })
+    expect(extOnly.hasRemoteParticipation).toBe(false)
+    expect(extOnly.shouldShowSidebar).toBe(false)
+    expect(extOnly.activeDismissIds).toEqual([browserExtensionDismissId('0.1.3')])
+
+    // Dismissing a fleet card containing both a remote harness and the local extension suppresses fallback.
+    const remoteCodex = makeAgent('codex', {
+      harnessName: 'Codex',
+      version: '0.30.0',
+      package: {
+        name: '@openai/codex',
+        version: '0.30.0',
+        installed: true,
+        isSdk: true,
+      },
+      update: { adapterVersion: '0.31.0', cliVersion: '0.31.0' },
+    })
+    const remoteHarnesses = deriveFleetHarnessSummary({
+      hosts: [
+        makeHostInput({ hostId: null, hostName: 'Mac', isSelf: true, statuses: [] }),
+        makeHostInput({
+          hostId: 'host-1',
+          hostName: 'Linux Box',
+          isSelf: false,
+          statuses: [remoteCodex],
+        }),
+      ],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [],
+    })
+    const combined = deriveFleetCombinedView(emptyClients, remoteHarnesses, {
+      dismissedKey: null,
+      dismissedTaskIds: [],
+      batchActive: false,
+      browserExtension: { version: '0.1.3', dismissed: false },
+    })
+    expect(combined.shouldShowSidebar).toBe(true)
+    expect(combined.activeDismissIds).toContain(browserExtensionDismissId('0.1.3'))
+    expect(
+      isLocalUpdateDismissed([browserExtensionDismissId('0.1.3')], combined.activeDismissIds),
+    ).toBe(true)
   })
 })

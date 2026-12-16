@@ -57,6 +57,8 @@ export interface RoutineSessionStart {
   worktree?: boolean
   /** Short routine title used for the worktree branch slug when `worktree` is enabled. */
   worktreeText?: string
+  /** Set false for Bot workspace or extra-folder routine runs so they are never added as projects. */
+  registerProject?: boolean
   /** The Bot the run works for, so it gets the Bot's memory and grants. */
   bot?: BotSessionRef
   /** Aborted if the routine run is cancelled, timed out, or deleted before its first prompt runs. */

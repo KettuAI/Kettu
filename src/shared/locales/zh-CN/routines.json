@@ -26,7 +26,15 @@
       "status": "状态",
       "name": "名称"
     },
-    "footnote": "定时任务只在 Kettu 打开时运行。智能体距离套餐限额不到 10% 时，定时任务会暂停。"
+    "footnote": "定时任务只在 Kettu 打开时运行。智能体距离套餐限额不到 10% 时，定时任务会暂停。",
+    "filterLabel": "按归属筛选定时任务",
+    "filterAll": "全部",
+    "filterStandalone": "独立任务",
+    "filterBot": "Bot 定时任务",
+    "filterEmptyStandaloneTitle": "没有独立定时任务",
+    "filterEmptyStandaloneHint": "独立定时任务不归属任何 Bot，点击右上角「新建定时任务」即可创建。",
+    "filterEmptyBotTitle": "没有 Bot 定时任务",
+    "filterEmptyBotHint": "可在任意 Bot 的「设置 › 谁能叫它 › 定时任务」中直接创建并闭环管理专属定时任务。"
   },
   "examples": {
     "heading": "从示例开始",
@@ -98,7 +106,8 @@
     "unseenResult_other": "{{count}} 条新结果",
     "unseenFailed_one": "{{count}} 次失败",
     "unseenFailed_other": "{{count}} 次失败",
-    "onHost": "{{host}} · {{line}}"
+    "onHost": "{{host}} · {{line}}",
+    "missingBot": "已删除的 Bot"
   },
   "signal": {
     "name": "定时任务，{{signal}}",
@@ -255,6 +264,7 @@
     "project": "项目",
     "projectDescription": "选择任务运行所在的项目。",
     "noProject": "无项目",
+    "botWorkspace": "{{name}} 的工作区",
     "agent": "智能体和模型",
     "agentDescription": "它的运行使用的智能体、模型和选项。",
     "permissions": "权限",
@@ -396,6 +406,7 @@
     "interrupted": "已中断",
     "skippedOverlap": "已跳过：上次运行还在工作。",
     "skippedLimit": "已跳过：接近套餐限额。",
+    "skippedReason": "已跳过：{{reason}}",
     "skippedTimes": "跳过 ×{{count}}",
     "duration": "工作了 {{duration}}",
     "working": "已工作 {{duration}}",
