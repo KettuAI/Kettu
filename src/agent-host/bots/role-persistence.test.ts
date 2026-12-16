@@ -484,4 +484,121 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect(await readFile(storage.roleFilePath(botId), 'utf8')).toBe('# External')
     expect(storageLogs.length).toBeGreaterThan(0)
   })
+
+  it('syncUpsertPersona clears relocatedTo and relocation pause on replica transition while preserving manual pauses (#6401)', async () => {
+    const bot = await manager.create({
+      name: 'Relocated Bot',
+      handle: 'reloc-bot',
+      agentId: 'claude-code',
+      description: 'Single host',
+      roleMarkdown: '# Role',
+    })
+    const basePersona: HostSyncBotPersonaItem = {
+      kind: 'bot_persona',
+      id: bot.id,
+      name: 'Relocated Bot',
+      handle: 'reloc-bot',
+      description: 'Single host',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown: '# Role',
+      limits: { ...DEFAULT_BOT_LIMITS },
+    }
+
+    // Relocate the Bot to another host -> paused + relocatedTo + excluded from sync export.
+    await manager.syncUpsertPersona({
+      ...basePersona,
+      syncMode: 'single_host',
+      relocatedTo: { hostId: 'host-b', hostName: 'Mac B', at: 5000 },
+    })
+    const relocated = await manager.get(bot.id)
+    expect(relocated.paused).toBe(true)
+    expect(relocated.relocatedTo).toEqual({ hostId: 'host-b', hostName: 'Mac B', at: 5000 })
+    expect(await manager.hasSyncableBot(bot.id)).toBe(false)
+    expect(await manager.exportPersonasForSync()).toEqual([])
+
+    // Transitioning to replica clears relocatedTo, unpauses, and restores sync exportability.
+    await manager.syncUpsertPersona({
+      ...basePersona,
+      syncMode: 'replica',
+      description: 'Replica active',
+    })
+    const reactivated = await manager.get(bot.id)
+    expect(reactivated.syncMode).toBe('replica')
+    expect(reactivated.relocatedTo).toBeUndefined()
+    expect(reactivated.paused).toBe(false)
+    expect(await manager.hasSyncableBot(bot.id)).toBe(true)
+    expect((await manager.exportPersonasForSync()).map((p) => p.bot.id)).toEqual([bot.id])
+
+    // Manual pause on an already-active replica Bot must be preserved across subsequent persona syncs.
+    await manager.setPaused(bot.id, true)
+    await manager.syncUpsertPersona({
+      ...basePersona,
+      syncMode: 'replica',
+      description: 'Replica edited while manually paused',
+    })
+    const stillPaused = await manager.get(bot.id)
+    expect(stillPaused.paused).toBe(true)
+    expect(stillPaused.description).toBe('Replica edited while manually paused')
+
+    // BotStorage self-heals legacy bot.json files containing both syncMode='replica' and relocatedTo.
+    const rawConfig = JSON.parse(await readFile(botJsonOf(bot.id), 'utf8')) as Record<
+      string,
+      unknown
+    >
+    rawConfig.syncMode = 'replica'
+    rawConfig.paused = true
+    rawConfig.relocatedTo = { hostId: 'host-b', hostName: 'Mac B', at: 5000 }
+    await writeFile(botJsonOf(bot.id), `${JSON.stringify(rawConfig, null, 2)}\n`, 'utf8')
+    const storage = new BotStorage(dir, () => {})
+    const healed = (await storage.loadAllBots()).find((entry) => entry.bot.id === bot.id)?.bot
+    expect(healed?.syncMode).toBe('replica')
+    expect(healed?.relocatedTo).toBeUndefined()
+    expect(healed?.paused).toBe(false)
+  })
+
+  it('syncDeletePersona protects active single-host Bots while allowing replica and relocated stub deletions (#6391)', async () => {
+    const singleBot = await manager.create({
+      name: 'Active Single',
+      handle: 'active-single',
+      agentId: 'claude-code',
+      roleMarkdown: '# Single',
+    })
+    const replicaBot = await manager.create({
+      name: 'Replica Copy',
+      handle: 'replica-copy',
+      agentId: 'claude-code',
+      syncMode: 'replica',
+      roleMarkdown: '# Replica',
+    })
+
+    warnings = []
+    expect(await manager.syncDeletePersona(singleBot.id)).toBe(false)
+    expect((await manager.list()).bots.some((b) => b.id === singleBot.id)).toBe(true)
+    expect(warnings.some((w) => w.includes('Refused remote sync deletion'))).toBe(true)
+
+    expect(await manager.syncDeletePersona(replicaBot.id)).toBe(true)
+    expect((await manager.list()).bots.some((b) => b.id === replicaBot.id)).toBe(false)
+
+    // Once marked relocated to another host, syncDeletePersona may remove the archived stub.
+    await manager.syncUpsertPersona({
+      kind: 'bot_persona',
+      id: singleBot.id,
+      name: singleBot.name,
+      handle: singleBot.handle,
+      description: singleBot.description,
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown: '# Single',
+      limits: { ...DEFAULT_BOT_LIMITS },
+      syncMode: 'single_host',
+      relocatedTo: { hostId: 'host-other', hostName: 'Other Mac', at: 9000 },
+    })
+    expect(await manager.syncDeletePersona(singleBot.id)).toBe(true)
+    expect((await manager.list()).bots.some((b) => b.id === singleBot.id)).toBe(false)
+  })
 })

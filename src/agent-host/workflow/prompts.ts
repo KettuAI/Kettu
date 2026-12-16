@@ -137,6 +137,30 @@ function sentBackText(task: TaskRecord, round: RoundRecord): string | null {
   return lines.join('\n\n')
 }
 
+function userInputText(round: RoundRecord): string | null {
+  const blocks = [
+    round.retryNote ?? '',
+    formatAttachmentsContext(round.userInput?.attachments) ?? '',
+  ].filter(Boolean)
+  return blocks.length > 0 ? blocks.join('\n\n') : null
+}
+
+function roundContextSections(task: TaskRecord, round: RoundRecord): string[] {
+  const sections: string[] = []
+  const before = earlierText(task, round)
+  if (before) sections.push(`## Earlier steps\n\n${before}`)
+  if (task.notes.length > 0) {
+    sections.push(
+      '## Notes from the user\n\n' + task.notes.map((note) => `- ${note.text}`).join('\n'),
+    )
+  }
+  const back = sentBackText(task, round)
+  if (back) sections.push(`## Sent back\n\n${back}`)
+  const fromUser = userInputText(round)
+  if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
+  return sections
+}
+
 function whereText(round: RoundRecord, folder: string, branch: string | null): string {
   const lines = [`You work in \`${folder}\`${branch ? ` on the branch \`${branch}\`` : ''}.`]
   if (branch) {
@@ -188,13 +212,8 @@ export function stepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  if (round.retryNote || round.userInput?.attachments?.length) {
-    const userBlocks = [
-      round.retryNote ?? '',
-      formatAttachmentsContext(round.userInput?.attachments) ?? '',
-    ].filter(Boolean)
-    if (userBlocks.length > 0) sections.push(`## From the user\n\n${userBlocks.join('\n\n')}`)
-  }
+  const fromUser = userInputText(round)
+  if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
   sections.push(`## Where you work\n\n${whereText(round, where.folder, where.branch)}`)
   return sections.join('\n\n')
 }
@@ -206,17 +225,12 @@ export function againPrompt(
   where: { folder: string; branch: string | null },
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
-  const userBlocks = [
-    round.retryNote ?? '',
-    formatAttachmentsContext(round.userInput?.attachments) ?? '',
-  ].filter(Boolean)
   const parts = [
     `The step "${step.name}" starts again (round ${round.n}). ${howText(step)}`,
-    sentBackText(task, round) ?? '',
-    userBlocks.length > 0 ? `From the user:\n\n${userBlocks.join('\n\n')}` : '',
-    whereText(round, where.folder, where.branch),
+    ...roundContextSections(task, round),
+    `## Where you work\n\n${whereText(round, where.folder, where.branch)}`,
   ]
-  return parts.filter(Boolean).join('\n\n')
+  return parts.join('\n\n')
 }
 
 /** Sent once when a step's turn ended without the call it owes. */
@@ -341,13 +355,8 @@ export function remoteStepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  if (round.retryNote || round.userInput?.attachments?.length) {
-    const userBlocks = [
-      round.retryNote ?? '',
-      formatAttachmentsContext(round.userInput?.attachments) ?? '',
-    ].filter(Boolean)
-    if (userBlocks.length > 0) sections.push(`## From the user\n\n${userBlocks.join('\n\n')}`)
-  }
+  const fromUser = userInputText(round)
+  if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
   sections.push(
     `## Where you work\n\n` +
       (where.folder
@@ -357,7 +366,7 @@ export function remoteStepPrompt(
   return sections.join('\n\n')
 }
 
-/** 远端步骤退回重做或复用会话时的追发提示词。 */
+/** Follow-up message when reusing a remote step session for another round. */
 export function remoteAgainPrompt(
   task: TaskRecord,
   round: RoundRecord,
@@ -367,11 +376,13 @@ export function remoteAgainPrompt(
   const parts = [
     `The remote step "${step.name}" starts again (round ${round.n}) on host "${where.hostName}".`,
     remoteHowText(step, where.coordinatorName),
-    sentBackText(task, round) ?? '',
-    round.retryNote ? `From the user:\n\n${round.retryNote}` : '',
-    where.folder ? `You work in \`${where.folder}\`.` : '',
+    ...roundContextSections(task, round),
+    `## Where you work\n\n` +
+      (where.folder
+        ? `You work on host "${where.hostName}" in \`${where.folder}\`.`
+        : `You work on host "${where.hostName}".`),
   ]
-  return parts.filter(Boolean).join('\n\n')
+  return parts.join('\n\n')
 }
 
 /** Shared fenced JSON report instructions for local sessions running without Kettu MCP. */
@@ -438,13 +449,8 @@ export function localStructuredStepPrompt(
   }
   const back = sentBackText(task, round)
   if (back) sections.push(`## Sent back\n\n${back}`)
-  if (round.retryNote || round.userInput?.attachments?.length) {
-    const userBlocks = [
-      round.retryNote ?? '',
-      formatAttachmentsContext(round.userInput?.attachments) ?? '',
-    ].filter(Boolean)
-    if (userBlocks.length > 0) sections.push(`## From the user\n\n${userBlocks.join('\n\n')}`)
-  }
+  const fromUser = userInputText(round)
+  if (fromUser) sections.push(`## From the user\n\n${fromUser}`)
   sections.push(`## Where you work\n\n${whereText(round, where.folder, where.branch)}`)
   return sections.join('\n\n')
 }
@@ -459,11 +465,10 @@ export function localStructuredAgainPrompt(
   const parts = [
     `The step "${step.name}" starts again (round ${round.n}).`,
     localStructuredHowText(step),
-    sentBackText(task, round) ?? '',
-    round.retryNote ? `From the user:\n\n${round.retryNote}` : '',
-    whereText(round, where.folder, where.branch),
+    ...roundContextSections(task, round),
+    `## Where you work\n\n${whereText(round, where.folder, where.branch)}`,
   ]
-  return parts.filter(Boolean).join('\n\n')
+  return parts.join('\n\n')
 }
 
 /** Carry-on prompt after a plan-limit pause for a local structured-report step session. */

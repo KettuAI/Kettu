@@ -264,4 +264,54 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
     expect(env.watching).toBe(false)
     expect(env.eventsNeededTransitions).toEqual([true, false])
   })
+
+  it('propagates permissionMode alongside remoteStartedBy on create_session bridge calls (#6374, #6375)', async () => {
+    const createCalls: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'create_session') {
+          createCalls.push(call)
+          return { ok: true, data: makeSummary('running', 100) }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin-restricted',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: '/srv/app',
+      targetProjectName: 'app',
+      agentId: 'gemini',
+      agentName: 'Gemini CLI',
+      prompt: 'Read only check',
+      options: { mode: 'default' },
+      permissionMode: 'ask',
+      report: false,
+    })
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin-full',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: '/srv/app',
+      targetProjectName: 'app',
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Full access Pi task',
+      permissionMode: 'full-access',
+      report: false,
+    })
+
+    expect(createCalls).toHaveLength(2)
+    expect(createCalls[0]!.params).toMatchObject({
+      agentId: 'gemini',
+      options: { mode: 'default' },
+      permissionMode: 'ask',
+      remoteStartedBy: { hostId: 'local', hostName: 'Local', sessionId: 'origin-restricted' },
+    })
+    expect(createCalls[1]!.params).toMatchObject({
+      agentId: 'pi',
+      permissionMode: 'full-access',
+      remoteStartedBy: { hostId: 'local', hostName: 'Local', sessionId: 'origin-full' },
+    })
+  })
 })

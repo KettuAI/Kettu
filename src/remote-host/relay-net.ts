@@ -245,7 +245,27 @@ export function createPinnedRelayFetch(pin: string | null): typeof fetch {
     if (bodyBuf && !headers['content-length']) {
       headers['content-length'] = String(bodyBuf.byteLength)
     }
+    const signal = init?.signal
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Request aborted', 'AbortError')
+    }
     return new Promise<Response>((resolve, reject) => {
+      let settled = false
+      const cleanup = () => {
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const settleResolve = (response: Response) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(response)
+      }
+      const settleReject = (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
       const req = https.request(
         parsed,
         { method, headers, agent: agentFor(parsed, pin) },
@@ -263,22 +283,25 @@ export function createPinnedRelayFetch(pin: string | null): typeof fetch {
             const status = res.statusCode ?? 502
             const payload = Buffer.concat(chunks)
             const body = status === 204 || status === 304 ? null : new Uint8Array(payload)
-            resolve(new Response(body, { status, headers: outHeaders }))
+            settleResolve(new Response(body, { status, headers: outHeaders }))
           })
-          res.on('error', reject)
+          res.on('error', settleReject)
         },
       )
-      const signal = init?.signal
-      const onAbort = () => req.destroy(new Error('Request aborted'))
+      req.on('error', settleReject)
+      const onAbort = () => {
+        const reason = signal?.reason ?? new DOMException('Request aborted', 'AbortError')
+        settleReject(reason)
+        req.destroy(reason instanceof Error ? reason : new Error('Request aborted'))
+      }
       if (signal) {
         if (signal.aborted) {
           onAbort()
           return
         }
         signal.addEventListener('abort', onAbort, { once: true })
-        req.on('close', () => signal.removeEventListener('abort', onAbort))
+        req.on('close', cleanup)
       }
-      req.on('error', reject)
       req.end(bodyBuf)
     })
   }) as typeof fetch

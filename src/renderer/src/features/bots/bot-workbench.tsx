@@ -50,6 +50,7 @@ import {
 import { activeBrowserControl } from '@shared/browser'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { pluginText } from '@shared/plugins'
+import { resolveBotChatSessionId } from '@shared/prompt-stash'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
@@ -110,7 +111,10 @@ import { isSelect, onCycleKeys } from '@renderer/features/session/composer/optio
 import { PromptBox } from '@renderer/features/session/composer/prompt-box'
 import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
 import { PromptStashTrigger } from '@renderer/features/session/composer/prompt-stash-trigger'
-import { usePromptStash } from '@renderer/features/session/composer/use-prompt-stash'
+import {
+  migrateStashedPromptsScope,
+  usePromptStash,
+} from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
@@ -2343,13 +2347,19 @@ export function BotEmptyComposer({
           }
         : undefined
     try {
-      if (isMain) {
-        await sendMain(bot.id, text, { content, ...(picked ? { start: picked } : {}) })
-      } else {
-        await sendChat(bot.id, shownChat.id, text, {
-          content,
-          ...(picked ? { start: picked } : {}),
-        })
+      const res = isMain
+        ? await sendMain(bot.id, text, { content, ...(picked ? { start: picked } : {}) })
+        : await sendChat(bot.id, shownChat.id, text, {
+            content,
+            ...(picked ? { start: picked } : {}),
+          })
+      const createdSessionId = resolveBotChatSessionId(
+        { mainSessionId: res.bot.mainSessionId, chats: botChats(res.bot) },
+        shownChat,
+        res.sessionId,
+      )
+      if (createdSessionId) {
+        migrateStashedPromptsScope(draft, createdSessionId)
       }
     } catch (error) {
       setPendingPrompt(null)

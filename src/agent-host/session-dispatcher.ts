@@ -32,6 +32,7 @@ import {
   type RemoteToolStopResult,
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
 import { HostError, invalidParams } from './errors'
@@ -476,6 +477,7 @@ export class SessionDispatcher {
     prompt: string
     title?: string
     options?: Record<string, string | boolean>
+    permissionMode?: WorkflowPermissionMode
     role?: string
     worktree?: boolean
     repositories?: string[]
@@ -516,6 +518,7 @@ export class SessionDispatcher {
       ...(params.options && Object.keys(params.options).length > 0
         ? { options: params.options }
         : {}),
+      ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
       ...(params.role ? { role: params.role } : {}),
       ...(params.title ? { title: params.title } : {}),
       ...(params.worktree && params.targetProjectPath !== null

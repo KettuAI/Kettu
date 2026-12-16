@@ -852,6 +852,7 @@ interface PlannedWrite {
   /** True when disk state already equals post-undo state (no-op). */
   noop: boolean
   originalExists: boolean
+  originalDigest: TurnUndoFileDigest
   originalBytes: Buffer | null
   originalMode: number | null
   originalNlink: number
@@ -1071,6 +1072,7 @@ async function buildPlan(options: {
       action: reversed.action,
       noop,
       originalExists: disk.exists,
+      originalDigest: disk.digest,
       originalBytes: disk.rawBytes,
       originalMode: disk.mode,
       originalNlink: disk.nlink,
@@ -1245,6 +1247,56 @@ interface RollbackRecord {
   finalPath: string
 }
 
+async function readCurrentDigest(
+  target: Extract<TargetCheck, { ok: true }>,
+  digestPath: string,
+  rootPath: string | undefined,
+  maxBytes: number,
+): Promise<TurnUndoFileDigest> {
+  try {
+    const snapshot = await readDiskSnapshot(target, digestPath, rootPath, maxBytes)
+    return snapshot.digest
+  } catch (error) {
+    if (isGone(error)) {
+      return {
+        path: digestPath,
+        ...(rootPath ? { rootPath } : {}),
+        exists: false,
+        sha256: null,
+        size: null,
+      }
+    }
+    throw error
+  }
+}
+
+function sameFileDigest(a: TurnUndoFileDigest, b: TurnUndoFileDigest): boolean {
+  return a.exists === b.exists && a.sha256 === b.sha256 && a.size === b.size
+}
+
+async function fileMatchesBytes(targetPath: string, expected: Buffer): Promise<boolean> {
+  let info: Stats
+  try {
+    info = await lstat(targetPath)
+  } catch {
+    return false
+  }
+  if (!info.isFile() || info.size !== expected.length) return false
+  const handle = await open(targetPath, 'r')
+  try {
+    const buffer = Buffer.allocUnsafe(info.size)
+    let filled = 0
+    while (filled < info.size) {
+      const { bytesRead } = await handle.read(buffer, filled, info.size - filled, filled)
+      if (bytesRead === 0) break
+      filled += bytesRead
+    }
+    return filled === expected.length && buffer.subarray(0, filled).equals(expected)
+  } finally {
+    await handle.close()
+  }
+}
+
 async function rollbackApplied(
   records: readonly RollbackRecord[],
   platform: Platform,
@@ -1254,19 +1306,24 @@ async function rollbackApplied(
     const { plan, finalPath, createdDirs } = record
     try {
       if (plan.action === 'revert' && plan.originalBytes !== null) {
-        await replaceFileAtomic(
-          finalPath,
-          plan.originalBytes,
-          plan.originalMode ?? 0o666,
-          plan.originalNlink,
-          platform,
-        )
+        // Only roll back files that still hold the bytes we wrote so unexpected newer edits are preserved.
+        if (plan.writeBytes === null || (await fileMatchesBytes(finalPath, plan.writeBytes))) {
+          await replaceFileAtomic(
+            finalPath,
+            plan.originalBytes,
+            plan.originalMode ?? 0o666,
+            plan.originalNlink,
+            platform,
+          )
+        }
       } else if (plan.action === 'delete' && plan.originalBytes !== null) {
         await createFileExclusive(finalPath, plan.originalBytes, plan.originalMode ?? undefined)
       } else if (plan.action === 'restore') {
-        await unlink(finalPath).catch(() => {})
-        for (let d = createdDirs.length - 1; d >= 0; d--) {
-          await rmdir(createdDirs[d]!).catch(() => {})
+        if (await fileMatchesBytes(finalPath, plan.writeBytes ?? Buffer.alloc(0))) {
+          await unlink(finalPath).catch(() => {})
+          for (let d = createdDirs.length - 1; d >= 0; d--) {
+            await rmdir(createdDirs[d]!).catch(() => {})
+          }
         }
       }
     } catch {
@@ -1288,18 +1345,20 @@ export async function applyTurnUndo(options: {
   platform: Platform
   alreadyUndone?: boolean
   maxBytes?: number
-  /** Optional hook for testing mid-write rollback on unexpected I/O errors. */
-  beforeWrite?: (relative: string, index: number) => void
+  /** Optional hook for testing mid-write rollback on unexpected I/O errors or TOCTOU races. */
+  beforeWrite?: (relative: string, index: number) => void | Promise<void>
 }): Promise<TurnUndoResult> {
   const { workRoot, additionalRoots, entries, expectedDigests, platform } = options
-  const plan = await buildPlan({
+  const maxBytes = options.maxBytes ?? FILE_READ_LIMIT
+  const buildPlanOptions = {
     workRoot,
     ...(additionalRoots ? { additionalRoots } : {}),
     entries,
     platform,
     alreadyUndone: options.alreadyUndone ?? false,
     ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
-  })
+  }
+  const plan = await buildPlan(buildPlanOptions)
 
   // 1. Check whether any file on disk changed since the preview was generated.
   const changedPaths = diffFileDigests(expectedDigests, plan.preview.fileDigests)
@@ -1319,7 +1378,7 @@ export async function applyTurnUndo(options: {
     }
   }
 
-  // 3. Apply every planned filesystem change with best-effort rollback on unexpected I/O failure.
+  // 3. Apply every planned filesystem change with per-file TOCTOU digest revalidation and rollback.
   const api = platform === 'win32' ? path.win32 : path.posix
   const applied: RollbackRecord[] = []
   const revertedFiles: string[] = []
@@ -1338,20 +1397,45 @@ export async function applyTurnUndo(options: {
     entry.fileCount++
   }
 
+  const recoverMidUndoChange = async (changedRelative: string): Promise<TurnUndoResult> => {
+    await rollbackApplied(applied, platform)
+    const refreshed = await buildPlan(buildPlanOptions)
+    const refreshedChanged = diffFileDigests(expectedDigests, refreshed.preview.fileDigests)
+    return {
+      status: 'stale',
+      changedPaths: refreshedChanged.length > 0 ? refreshedChanged : [changedRelative],
+      preview: refreshed.preview,
+    }
+  }
+
   try {
     for (let i = 0; i < plan.writes.length; i++) {
       const write = plan.writes[i]!
       if (write.noop) continue
-      options.beforeWrite?.(write.relative, i)
+      await options.beforeWrite?.(write.relative, i)
 
-      // Final TOCTOU safety guard before touching disk.
+      // Final TOCTOU safety and digest guard immediately before touching disk.
       const recheck = await resolveSafeTarget(write.realRoot, write.rootRelative, platform)
       if (!recheck.ok) {
         throw new Error(`Unsafe undo target (${recheck.reason}): ${write.relative}`)
       }
+      const currentDigest = await readCurrentDigest(
+        recheck,
+        write.relative,
+        plan.multiRoot ? write.rootPath : undefined,
+        maxBytes,
+      )
+      if (!sameFileDigest(write.originalDigest, currentDigest)) {
+        return await recoverMidUndoChange(write.relative)
+      }
 
       if (write.action === 'delete') {
-        await unlink(recheck.targetPath)
+        try {
+          await unlink(recheck.targetPath)
+        } catch (error) {
+          if (isGone(error)) return await recoverMidUndoChange(write.relative)
+          throw error
+        }
         applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath })
         deletedFiles.push(write.relative)
         countAppliedRoot(write)
@@ -1362,7 +1446,17 @@ export async function applyTurnUndo(options: {
           platform,
         )
         const finalPath = api.join(parentDir, api.basename(write.rootRelative))
-        await createFileExclusive(finalPath, write.writeBytes ?? Buffer.alloc(0))
+        try {
+          await createFileExclusive(finalPath, write.writeBytes ?? Buffer.alloc(0))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
+            for (let d = createdDirs.length - 1; d >= 0; d--) {
+              await rmdir(createdDirs[d]!).catch(() => {})
+            }
+            return await recoverMidUndoChange(write.relative)
+          }
+          throw error
+        }
         applied.push({ plan: write, createdDirs, finalPath })
         restoredFiles.push(write.relative)
         countAppliedRoot(write)
@@ -1370,8 +1464,8 @@ export async function applyTurnUndo(options: {
         await replaceFileAtomic(
           recheck.targetPath,
           write.writeBytes ?? Buffer.alloc(0),
-          write.originalMode ?? 0o666,
-          write.originalNlink,
+          recheck.info?.mode ?? write.originalMode ?? 0o666,
+          recheck.info?.nlink ?? write.originalNlink,
           platform,
         )
         applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath })

@@ -212,4 +212,37 @@ describe('deriveFleetNode paired remote version comparison', () => {
     expect(skippedOldDaemon.phase).toBe('skipped')
     expect(skippedOldDaemon.skipReason).toBeNull()
   })
+
+  it('computes summary progressPercent only over participating clients (#6131)', () => {
+    const untouchedAvailable = deriveFleetNode(
+      makeRemoteInput({
+        id: 'remote-idle',
+        name: 'Idle Box',
+        status: makeStatus({
+          current: '0.1.65',
+          state: { kind: 'available', version: '0.1.67', mode: 'install' },
+        }),
+        inBatch: false,
+      }),
+    )
+    const activeDownloading = deriveFleetNode(
+      makeRemoteInput({
+        id: 'remote-busy',
+        name: 'Busy Box',
+        status: makeStatus({
+          current: '0.1.65',
+          state: { kind: 'downloading', version: '0.1.67', percent: 50, manual: true },
+        }),
+        inBatch: false,
+      }),
+    )
+
+    const summary = deriveFleetSummary([untouchedAvailable, activeDownloading], {
+      checkingAll: false,
+      batchActive: false,
+    })
+    expect(summary.primaryNodes).toHaveLength(2)
+    // Only the downloading node (50 * 0.8 = 40) is participating; the untouched available node does not dilute it to 20.
+    expect(summary.progressPercent).toBe(40)
+  })
 })

@@ -1148,6 +1148,15 @@ export class AgentHost {
     })
   }
 
+  /** `host:browser-ask-answered`: the user answered a step on the page with no waiter in flight. */
+  browserAskAnswered(sessionId: string, outcome: ControlOutcome): void {
+    this.host.post({
+      type: 'host:browser-ask-answered',
+      sessionId,
+      outcome,
+    })
+  }
+
   /** `host:browser-tabs`: reports the desktop window's current browser tabs for one session. */
   browserTabs(sessionId: string, tabs: SessionBrowserTab[]): void {
     this.host.post({ type: 'host:browser-tabs', sessionId, tabs })

@@ -1640,8 +1640,9 @@ export class ArtifactService {
 
   /**
    * The same for an agent that keeps one server of a name per folder and names the session on
-   * each call: one token for the process and folder, kept while a session there stays in memory
-   * and the process runs, since each attach there replaces the folder's server for every session.
+   * each call: one token for the process and folder, kept until the process exits so the mounted
+   * folder MCP transport never loses auth between session close and reopen while `callerOf()`
+   * still restricts tool execution to active sessions in `grant.sessions`.
    */
   folderServers(
     process: AgentProcess,
@@ -1727,7 +1728,12 @@ export class ArtifactService {
     return key
   }
 
-  /** Its own token ends; a folder's ends with the last session there. */
+  /**
+   * Ends a session's grant. A `SessionGrant` is revoked immediately; a `FolderGrant` stays valid
+   * while its agent process remains alive (for example, OpenCode keeps `kettu` mounted per folder
+   * until `opencode serve` exits), so leaving only removes the session from `grant.sessions` and
+   * updates workflow exposure without tearing down the folder's live SSE stream until `exited()`.
+   */
   private leave(sessionId: string): void {
     const key = this.sessions.get(sessionId)
     if (key === undefined) return
@@ -1742,21 +1748,12 @@ export class ArtifactService {
       return
     }
     grant.sessions.delete(sessionId)
-    if (grant.sessions.size > 0) {
-      const nextExposure = this.workflowExposureOf(grant)
-      if (nextExposure !== grant.workflowExposure) {
-        grant.workflowExposure = nextExposure
-        grant.toolsRevision++
-        void this.notifyGrantToolsChanged(key)
-      }
-      return
+    const nextExposure = this.workflowExposureOf(grant)
+    if (nextExposure !== grant.workflowExposure) {
+      grant.workflowExposure = nextExposure
+      grant.toolsRevision++
+      void this.notifyGrantToolsChanged(key)
     }
-    this.grants.delete(key)
-    this.rememberRevoked(key)
-    this.closeGrantSessions(key)
-    this.deps.router?.forget(key)
-    const byFolder = this.folders.get(grant.process)
-    if (byFolder?.get(grant.folderKey) === key) byFolder.delete(grant.folderKey)
   }
 
   /** The process exited: its folder tokens end, and its sessions get new ones as they attach. */

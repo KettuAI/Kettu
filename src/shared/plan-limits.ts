@@ -614,7 +614,8 @@ export interface AgentPlanLimitSummary {
    * The headline window representing this agent:
    * - For multi-pool harnesses (e.g. Antigravity): anchored to the selected pool (matching
    *   `model` when provided, else the Gemini primary pool). Uses the tightest active window in
-   *   that pool when `model` is set, or prefers the 5-hour window over weekly otherwise.
+   *   that pool when `model` is set; otherwise prefers an exhausted window (latest reset first),
+   *   then a higher-severity weekly window over 5-hour, and otherwise 5-hour over weekly.
    * - For all other harnesses: the tightest active window (exhausted first, then highest used%).
    */
   primary: PlanLimit | null
@@ -653,14 +654,19 @@ function limitFamilies(limit: PlanLimit): Set<ModelFamily> {
   return modelFamilies(words(...listed, scope ?? undefined, limit.window, limit.label))
 }
 
-function pickTightestLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
-  if (limits.length === 0) return null
+function pickExhaustedLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
   const resets = (limit: PlanLimit): number => limit.resetsAt ?? Infinity
   let reached: PlanLimit | null = null
   for (const limit of limits) {
     if (!isLimitExhausted(limit, now)) continue
     if (!reached || resets(limit) > resets(reached)) reached = limit
   }
+  return reached
+}
+
+function pickTightestLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+  if (limits.length === 0) return null
+  const reached = pickExhaustedLimit(limits, now)
   if (reached) return reached
 
   let fullest: PlanLimit | null = null
@@ -744,13 +750,29 @@ function groupLimitPools(limits: readonly PlanLimit[]): LimitPoolBucket[] {
   return pools
 }
 
+const LEVEL_RANK: Readonly<Record<LimitLevel, number>> = { ok: 0, warn: 1, bad: 2 }
+
 function pickPoolSummaryLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+  const reached = pickExhaustedLimit(limits, now)
+  if (reached) return reached
+
   const findKind = (target: WindowKind): PlanLimit | null => {
     const matches = limits.filter((limit) => windowParts(limit).kind === target)
     if (matches.length === 0) return null
     return matches.find((limit) => limit.usedPercent !== null) ?? matches[0]!
   }
-  return findKind('five_hour') ?? findKind('seven_day') ?? pickTightestLimit(limits, now)
+  const fiveHour = findKind('five_hour')
+  const sevenDay = findKind('seven_day')
+  if (fiveHour && sevenDay) {
+    if (
+      !sevenDay.extraUsage &&
+      LEVEL_RANK[limitLevel(sevenDay)] > LEVEL_RANK[limitLevel(fiveHour)]
+    ) {
+      return sevenDay
+    }
+    return fiveHour
+  }
+  return fiveHour ?? sevenDay ?? pickTightestLimit(limits, now)
 }
 
 function pickPoolSummaryWindows(limits: readonly PlanLimit[], now: number): PlanLimit[] {

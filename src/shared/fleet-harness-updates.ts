@@ -5,7 +5,13 @@ import type { AgentStatus, AgentTask } from './agent-host'
 import { updateOffer, type AgentUpdateOffer } from './agent-update-offer'
 import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
-import type { FleetNodeSnapshot, FleetOverallPhase, FleetSummary } from './fleet-updates'
+import {
+  fleetClientProgressWeight,
+  isTrackedFleetClientNode,
+  type FleetNodeSnapshot,
+  type FleetOverallPhase,
+  type FleetSummary,
+} from './fleet-updates'
 
 export const FLEET_HARNESS_SELF_KEY = '__self__'
 
@@ -821,6 +827,7 @@ export function deriveFleetCombinedView(
   const totalWaiting = clients.counts.waitingIdle + harnesses.counts.waiting
   const totalUpdated = clients.counts.updated + harnesses.counts.updated
 
+  const trackedClients = clients.primaryNodes.filter(isTrackedFleetClientNode)
   const trackedHarnesses = harnesses.items.filter(
     (item) =>
       item.inBatch ||
@@ -830,11 +837,14 @@ export function deriveFleetCombinedView(
       item.phase === 'failed' ||
       item.phase === 'updated',
   )
-  const totalScope = clients.primaryNodes.length + trackedHarnesses.length
+  const totalScope = trackedClients.length + trackedHarnesses.length
 
   let progressPercent = 0
   if (totalScope > 0) {
-    const clientWeight = clients.primaryNodes.length * clients.progressPercent
+    const clientWeight = trackedClients.reduce(
+      (acc, node) => acc + fleetClientProgressWeight(node),
+      0,
+    )
     const harnessWeight = trackedHarnesses.reduce((acc, item) => {
       switch (item.phase) {
         case 'updated':

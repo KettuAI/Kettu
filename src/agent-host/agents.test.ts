@@ -1103,6 +1103,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
             cli: { path: codexPath, version: currentVersion, variable: null, problem: null },
           }),
           fetchLatest: async () => ({ adapterVersion: '0.177.0', cliVersion: null }),
+          fetchProgramLatest: async () => '0.177.0',
           runProgram: async (run) => {
             ranPrograms.push({ program: run.program, args: run.args })
             currentVersion = '0.177.0'
@@ -1141,6 +1142,111 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
       }
     } finally {
       homedirSpy.mockRestore()
+    }
+  })
+
+  it('detects and runs codex update for standalone Codex without npm (#6423)', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-codex-no-npm-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const codexReal = path.join(home, '.codex', 'packages', 'standalone', 'current', 'bin', 'codex')
+    const codexLink = path.join(home, '.local', 'bin', 'codex')
+    await mkdir(path.dirname(codexReal), { recursive: true })
+    await mkdir(path.dirname(codexLink), { recursive: true })
+    await writeFile(codexReal, '')
+    await chmod(codexReal, 0o755)
+    await symlink(codexReal, codexLink)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    let currentVersion = '0.166.0'
+    const checkedUrls: string[][] = []
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: null,
+          npmPath: null,
+          nodePath: null,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(codexLink, ['app-server']),
+        cli: { path: codexLink, version: currentVersion, variable: null, problem: null },
+      }),
+      fetchLatest: async () => {
+        throw new Error('npm fetchLatest must not be called when npm is absent')
+      },
+      fetchProgramLatest: async ({ urls, parse }) => {
+        checkedUrls.push([...urls])
+        return parse('{"tag_name":"rust-v0.178.0","assets":[]}') ?? ''
+      },
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        currentVersion = '0.178.0'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: 'Updated to 0.178.0\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('codex').cli?.method).toBe('script')
+      await agents.checkUpdates()
+      expect(checkedUrls).toEqual([
+        [
+          'https://releases.openai.com/codex/channels/latest',
+          'https://registry.npmjs.org/@openai/codex/latest',
+        ],
+      ])
+      await vi.waitFor(() => {
+        expect(agents.status('codex').cli?.update).toEqual({
+          version: '0.178.0',
+          command: 'codex update',
+        })
+      })
+      await agents.updateCli('codex')
+      expect(ranPrograms).toEqual([{ program: codexLink, args: ['update'] }])
+      expect(agents.status('codex').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
     }
   })
 
@@ -3348,6 +3454,332 @@ describe('Claude Code autoUpdatesChannel alignment and downgrade prevention (#60
       expect(agents.status('claude-code').cli?.update).toBeNull()
     } finally {
       homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('Pre-init Claude Code terminal authMethods fallback (#6100)', () => {
+  it('exposes claude-ai-login and console-login before slot.init on Windows native claude.exe (with or without SDK spec)', async () => {
+    const root = await tempFolder('kettu-claude-win-auth-')
+    const winCli = 'C:\\Users\\alice\\.local\\bin\\claude.exe'
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let detected: Detection = {
+      state: 'available',
+      spec: null,
+      adapter: {
+        package: '@anthropic-ai/claude-agent-sdk',
+        version: '0.3.346',
+        installed: false,
+        current: null,
+        node: 'C:\\Program Files\\nodejs\\node.exe',
+        nodeVersion: '22.0.0',
+        npm: 'C:\\Program Files\\nodejs\\npm.cmd',
+        fallback: null,
+      },
+      cli: {
+        path: winCli,
+        version: '2.1.347',
+        variable: null,
+        problem: null,
+      },
+    }
+    const recordedAuthCommands: string[][] = []
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: {
+          PATH: 'C:\\Windows\\System32',
+          USERPROFILE: 'C:\\Users\\alice',
+        },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: 'C:\\Program Files\\nodejs\\npm.cmd',
+          nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch Claude Code before sign-in')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => detected,
+      status: () => {},
+      processes: () => {},
+      authCommands: (commands) => recordedAuthCommands.push(commands),
+    })
+
+    try {
+      await agents.list()
+      const preSdk = agents.status('claude-code')
+      expect(preSdk.state).toBe('available')
+      expect(preSdk.authMethods).toMatchObject([
+        {
+          id: 'claude-ai-login',
+          type: 'terminal',
+          command: `${winCli} auth login --claudeai`,
+        },
+        {
+          id: 'console-login',
+          type: 'terminal',
+          command: `${winCli} auth login --console`,
+        },
+      ])
+      expect(recordedAuthCommands.at(-1)).toContain(`${winCli} auth login --claudeai`)
+
+      // Once not-installed, pre-init fallback must stay empty.
+      detected = {
+        state: 'not-installed',
+        detail: 'Claude Code not found',
+        reason: { kind: 'not-installed' },
+      }
+      await agents.redetect()
+      expect(agents.status('claude-code').authMethods).toEqual([])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('uses claude-login over SSH before slot.init for Claude Code (#6100)', async () => {
+    const root = await tempFolder('kettu-claude-ssh-auth-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: {
+          PATH: '/usr/local/bin:/usr/bin',
+          SSH_CONNECTION: '10.0.0.1 22 10.0.0.2 54321',
+        },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch Claude Code before sign-in')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        state: 'available',
+        spec: null,
+        adapter: null,
+        cli: {
+          path: '/home/alice/.local/bin/claude',
+          version: '2.1.347',
+          variable: null,
+          problem: null,
+        },
+      }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('claude-code').authMethods).toMatchObject([
+        {
+          id: 'claude-login',
+          type: 'terminal',
+          command: '/home/alice/.local/bin/claude',
+        },
+      ])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('defers Antigravity readConfig and readOptions while active turns or subagents run and flushes once idle (#6392)', async () => {
+    const root = await tempFolder('kettu-agy-options-busy-')
+    const program = path.join(root, 'agy')
+    await writeFile(program, '#!/bin/sh\n', 'utf8')
+    let savedOptions: AgentOptionsFile = { version: 1, agents: {} }
+    const optionsFile = {
+      load: async () => savedOptions,
+      save: (next: AgentOptionsFile) => {
+        savedOptions = next
+      },
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+    const optionsStore = new AgentOptionsStore({
+      file: optionsFile,
+      changed: () => {},
+      now: () => Date.now(),
+    })
+    await optionsStore.load()
+
+    let hiddenSessionOpens = 0
+    let activeTurns = 1
+    let liveCount = 1
+    const modelConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+    ]
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '1.0.0',
+      env: new EnvironmentService({
+        platform: 'darwin',
+        nodeRuntime: { command: process.execPath, env: {} },
+        baseEnv: { HOME: root, PATH: '/usr/local/bin:/usr/bin' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => ({
+          pid: 4242,
+          startedAt: Date.now(),
+          exited: new Promise(() => {}),
+          hasExited: false,
+          kill: async () => {},
+          stop: async () => ({ code: 0, signal: null, output: '', stderr: '' }),
+          transport: {
+            kind: 'messages',
+            stream: {
+              readable: new ReadableStream(),
+              writable: new WritableStream(),
+            },
+            close: () => {},
+          },
+        }),
+      },
+      drivers: {
+        acp: {
+          kind: 'process' as const,
+          connect: () =>
+            ({
+              closed: new Promise<void>(() => {}),
+              unpromptedSessions: true,
+              hiddenSessions: true,
+              initialize: async () => ({
+                name: 'Antigravity ACP Server',
+                version: '1.5.31',
+                authMethods: [],
+                capabilities: {
+                  loadSession: true,
+                  listSessions: false,
+                  resumeSession: true,
+                  closeSession: true,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  steering: true,
+                  mcpHttp: false,
+                  mcpSse: false,
+                  mcpStdio: false,
+                  prompt: { image: false, audio: false, embeddedContext: false },
+                },
+              }),
+              newSession: async () => {
+                hiddenSessionOpens += 1
+                return { sessionId: `hidden-${hiddenSessionOpens}`, config: modelConfig }
+              },
+              removeHidden: async () => {},
+              close: () => {},
+              isClosed: false,
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => makeSettings({ agents: { antigravity: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.5.31' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => liveCount,
+      busySessions: () => activeTurns,
+      activeTurnSessions: () => activeTurns,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: (id) => optionsStore.known(id),
+      optionsSeen: (id, config, folder) => {
+        optionsStore.started(id, config, folder)
+      },
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.detectAll()
+      await agents.ensureReady('antigravity')
+
+      // While an active turn/subagent is running, neither readConfig nor readOptions spawns a
+      // temporary hidden agy acp session in the shared appDataDir.
+      expect(await agents.readConfig('antigravity', root)).toBeNull()
+      await agents.readOptions('antigravity', root)
+      expect(hiddenSessionOpens).toBe(0)
+
+      // Once active turns settle to idle, sessionActivityChanged flushes the deferred refresh.
+      activeTurns = 0
+      liveCount = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(hiddenSessionOpens).toBe(1))
+      expect(optionsStore.get('antigravity')?.config[0]?.value).toBe('gemini-4-neon')
+    } finally {
       await agents.stopAll()
     }
   })

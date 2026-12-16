@@ -2410,12 +2410,6 @@ export class BrowserViews {
     return this.deps.control?.(sessionId)?.kind === 'agent'
   }
 
-  /** Whether one of the agent's calls acts on the session's browser right now. */
-  private agentActing(sessionId: string): boolean {
-    const control = this.deps.control?.(sessionId)
-    return control?.kind === 'agent' && control.acting
-  }
-
   /**
    * A link or a redirect in the tab wants to open `url` while an agent drives: a new origin is
    * asked for, and the navigation waits for the answer.
@@ -3218,15 +3212,19 @@ export class BrowserViews {
     if (!browser || (url !== '' && !isAllowedNavigation(url)) || url === 'about:srcdoc') {
       return { action: 'deny' }
     }
+    const byAgent = this.agentDrives(opener.sessionId)
+    const needsAsking = byAgent && url !== '' && this.origins.needsAsking(opener.sessionId, url)
     if (browser.strip.size >= MAX_SESSION_TABS) {
-      if (url !== '') this.open(opener, url)
+      if (url !== '') {
+        if (needsAsking) this.navigationWanted(opener, url)
+        else this.open(opener, url)
+      }
       return { action: 'deny' }
     }
-    const byAgent = this.agentActing(opener.sessionId)
     const select = byAgent
       ? browser.strip.selected === opener.id
       : disposition !== 'background-tab' || browser.strip.selected === null
-    if (byAgent && url !== '' && this.origins.needsAsking(opener.sessionId, url)) {
+    if (needsAsking) {
       const tab = this.addTab(browser, { after: opener.id, select, agent: true })
       this.create(tab)
       this.present(browser)

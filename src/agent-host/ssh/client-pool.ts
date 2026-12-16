@@ -376,6 +376,19 @@ interface ConnectOneResult {
   fingerprint: string
 }
 
+class SshNewHostKeyError extends Error {
+  constructor(
+    readonly server: ManagedSshServer,
+    readonly algorithm: string,
+    readonly fingerprint: string,
+  ) {
+    super(
+      `Captured unverified host key fingerprint for "${server.alias}" (${server.host}:${server.port}).`,
+    )
+    this.name = 'SshNewHostKeyError'
+  }
+}
+
 class SshProbeAuthError extends Error {
   constructor(
     message: string,
@@ -407,6 +420,7 @@ function connectSingleHop(
     let capturedAlgorithm = 'ssh-key'
     let capturedFingerprint = ''
     let mismatchError: SshHostKeyMismatchError | null = null
+    let newHostKeyError: SshNewHostKeyError | null = null
 
     const finish = (err: Error | null): void => {
       if (settled) return
@@ -430,11 +444,27 @@ function connectSingleHop(
     client.once('ready', () => {
       // Keep a silent listener after handshake so teardown/ECONNRESET never emits uncaught errors.
       client.on('error', () => {})
+      if (mismatchError) {
+        finish(mismatchError)
+        return
+      }
+      if (newHostKeyError) {
+        finish(newHostKeyError)
+        return
+      }
+      if (!server.hostKey) {
+        finish(new SshUnverifiedHostError(server))
+        return
+      }
       finish(null)
     })
     client.on('error', (err: Error & { level?: string }) => {
       if (mismatchError) {
         finish(mismatchError)
+        return
+      }
+      if (newHostKeyError) {
+        finish(newHostKeyError)
         return
       }
       if (!options.requireVerified && capturedFingerprint) {
@@ -506,7 +536,11 @@ function connectSingleHop(
     })
     client.once('close', () => {
       if (!settled)
-        finish(mismatchError ?? new Error(`SSH connection to "${server.alias}" closed.`))
+        finish(
+          mismatchError ??
+            newHostKeyError ??
+            new Error(`SSH connection to "${server.alias}" closed.`),
+        )
     })
 
     const config: ConnectConfig = {
@@ -521,8 +555,13 @@ function connectSingleHop(
         capturedAlgorithm = hostKeyAlgorithm(buf)
         capturedFingerprint = formatHostKeyFingerprint(buf)
         if (!options.requireVerified) {
-          // Probe mode: verify against existing key if set, otherwise allow handshake to report it.
-          if (server.hostKey && server.hostKey.fingerprint !== capturedFingerprint) {
+          // Probe mode: abort before ssh-userauth when the host key is unpinned so credentials
+          // are never sent and no remote command runs before TOFU confirmation.
+          if (!server.hostKey) {
+            newHostKeyError = new SshNewHostKeyError(server, capturedAlgorithm, capturedFingerprint)
+            return false
+          }
+          if (server.hostKey.fingerprint !== capturedFingerprint) {
             mismatchError = new SshHostKeyMismatchError(
               server,
               server.hostKey.algorithm,
@@ -657,12 +696,17 @@ export async function probeManagedSshServer(
       let auth: ResolvedAuth | null = null
       let authError: Error | undefined
       if (isLeaf) {
-        try {
-          auth = await resolveAuth(hop, credsById, secrets)
-        } catch (err) {
-          authError = err instanceof Error ? err : new Error(String(err))
+        if (hop.hostKey) {
+          try {
+            auth = await resolveAuth(hop, credsById, secrets)
+          } catch (err) {
+            authError = err instanceof Error ? err : new Error(String(err))
+          }
         }
       } else {
+        if (!hop.hostKey) {
+          throw new SshUnverifiedHostError(hop)
+        }
         auth = await resolveAuth(hop, credsById, secrets)
       }
       const conn = await connectSingleHop(hop, auth, {
@@ -729,6 +773,15 @@ export async function probeManagedSshServer(
         expectedFingerprint: error.expectedFingerprint,
         errorCode: 'host_key_changed',
         error: sanitizeSshRawError(error.message),
+        latencyMs,
+      }
+    }
+    if (error instanceof SshNewHostKeyError) {
+      return {
+        ...base,
+        status: 'new_fingerprint',
+        algorithm: error.algorithm,
+        fingerprint: error.fingerprint,
         latencyMs,
       }
     }
@@ -1593,6 +1646,9 @@ export class SshClientPool {
       let sock: Duplex | undefined
       for (let i = 0; i < chain.length; i++) {
         const hop = chain[i]!
+        if (!hop.hostKey) {
+          throw new SshUnverifiedHostError(hop)
+        }
         const auth = await resolveAuth(hop, credsById, secrets)
         const conn = await connectSingleHop(hop, auth, {
           sock,

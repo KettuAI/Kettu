@@ -52,6 +52,8 @@ export interface BrowserToolsDeps {
   controlChanged(sessionId: string, state: SurfaceControl): void
   /** The user handed a page back after holding it for `durationMs`, for the session's thread. */
   handedBack?(sessionId: string, durationMs: number): void
+  /** The user answered a step on a page while no `browser_ask_user` call waited for it. */
+  askAnswered?(sessionId: string, outcome: ControlOutcome): void
   /** The agent acted on a page, at a point or on it as a whole. */
   acted?(sessionId: string, at: { x: number; y: number } | null, click: boolean): void
   /** The first navigation of a session opened its page: the pane may show it. */
@@ -96,6 +98,7 @@ export class BrowserTools {
         }
       },
       handedBack: (sessionId, ms) => deps.handedBack?.(sessionId, ms),
+      askAnswered: (sessionId, outcome) => deps.askAnswered?.(sessionId, outcome),
     })
     this.cdp = new BrowserCdp({
       tab: (sessionId) =>

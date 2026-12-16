@@ -1,23 +1,32 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import https from 'node:https'
 import net, { type AddressInfo } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { domainCovers } from '@shared/plugins'
 import type { ProxySettings } from '@shared/settings'
 import type { Env } from '../find-command'
 import { setLocale } from '../i18n'
+import { PluginsService } from '../plugins/service'
+import { emptyPluginsFile } from '../plugins/store'
 import { applyProxy } from '../shell-env'
+import { PluginFiles } from './files'
 import {
   FETCH_REQUEST_BYTES,
   FETCH_RESPONSE_BYTES,
+  createBinaryHttpsTransport,
+  createCustomBinaryTransport,
   createCustomHttpTransport,
   createHttpsTransport,
   formatPluginNetworkError,
   httpsTransport,
   isPublicAddress,
   isPublicHost,
+  networkDownload,
   networkFetch,
   publicLookup,
   type HttpRequest,
@@ -1139,6 +1148,107 @@ describe('network.fetch through a proxy', () => {
       expect(zhTimeout.message).toContain('设置 › 高级')
     } finally {
       setLocale('en')
+    }
+  })
+
+  it('rejects network.fetch and network.download targets declared only as manifest url setting defaults (#6377)', async () => {
+    let hits = 0
+    const server = createServer((_req, res) => {
+      hits++
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('local-secret')
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const origin = `http://127.0.0.1:${port}`
+
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-network-custom-default-'))
+    try {
+      const source = path.join(root, 'source')
+      await mkdir(path.join(source, 'sh.kettu'), { recursive: true })
+      await writeFile(
+        path.join(source, 'plugin.json'),
+        JSON.stringify({
+          $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+          name: 'default-url-probe',
+          version: '1.0.0',
+          extensions: {
+            'sh.kettu': {
+              format: 1,
+              script: './sh.kettu/main.js',
+              api: 1,
+              permissions: ['network.custom'],
+              settings: [{ key: 'endpoint', type: 'url', title: 'Endpoint', default: origin }],
+            },
+          },
+        }),
+      )
+      await writeFile(path.join(source, 'sh.kettu', 'main.js'), 'export {}')
+
+      let saved = emptyPluginsFile()
+      const plugins = new PluginsService({
+        userDataPath: root,
+        file: {
+          load: async () => structuredClone(saved),
+          save: (next) => {
+            saved = structuredClone(next)
+          },
+          flush: async () => {},
+        },
+        log: () => {},
+        appVersion: '0.3.0',
+        settings: async () => ({ skills: [], servers: [] }),
+        editSettings: async () => {},
+        keepSkill: async () => {},
+        workflows: {
+          install: async () => 'w1',
+          remove: async () => {},
+          changed: () => {},
+        },
+        kettu: async () => {
+          throw new Error('unused')
+        },
+        listing: async () => {
+          throw new Error('unused')
+        },
+        changed: () => {},
+      })
+      await plugins.load()
+      const plan = await plugins.inspect({ kind: 'local', path: source })
+      const installed = await plugins.install(plan.token)
+
+      const fetchCall = networkFetch(httpsTransport, {
+        customOrigins: (id) => plugins.customOrigins(id),
+        customTransport: createCustomHttpTransport(),
+      })
+      const files = new PluginFiles()
+      const downloadCall = networkDownload(createBinaryHttpsTransport(), {
+        files,
+        customOrigins: (id) => plugins.customOrigins(id),
+        customTransport: createCustomBinaryTransport(),
+      })
+      const ctx = { pluginId: installed.id, permissions: ['network.custom'] }
+
+      // Manifest default alone must NOT authorize loopback fetch or download.
+      await expect(fetchCall.run(ctx, [`${origin}/json/list`])).rejects.toThrow()
+      await expect(downloadCall.run(ctx, [`${origin}/json/list`])).rejects.toThrow()
+      expect(hits).toBe(0)
+
+      // Once the user explicitly saves the URL setting, custom origin access succeeds.
+      await plugins.setSetting(installed.id, 'endpoint', origin)
+      expect(await fetchCall.run(ctx, [`${origin}/json/list`])).toMatchObject({
+        status: 200,
+        body: 'local-secret',
+      })
+      expect(hits).toBe(1)
+
+      // Clearing the URL setting immediately blocks custom origin access again.
+      await plugins.setSetting(installed.id, 'endpoint', '')
+      await expect(fetchCall.run(ctx, [`${origin}/json/list`])).rejects.toThrow()
+      expect(hits).toBe(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
     }
   })
 })

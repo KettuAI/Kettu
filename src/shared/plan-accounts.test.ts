@@ -3,10 +3,18 @@ import type { AgentAccount } from './agent-host'
 import {
   associatedProfilesSummary,
   collectAccountPlaces,
+  EMPTY_REQUESTED_PLAN_LIMITS,
+  mergeRequestedPlanLimits,
   mergedAccountTitle,
+  planAccountCardKey,
   planAccountKey,
+  planOwnKey,
+  selectPlanLimitReads,
   type PlanAccountAgent,
   type PlanAccountPlace,
+  type PlanLimitReadAgent,
+  type PlanLimitReadHostList,
+  type PlanLimitReadWay,
 } from './plan-accounts'
 
 function makeAgent(
@@ -327,5 +335,179 @@ describe('associatedProfilesSummary', () => {
         { name: 'claude-code~2', hostName: null },
       ],
     })
+  })
+})
+
+describe('selectPlanLimitReads (#6321)', () => {
+  function makeReadAgent(
+    id: PlanLimitReadAgent['id'],
+    harnessId: PlanLimitReadAgent['harnessId'],
+    overrides: Partial<PlanLimitReadAgent> = {},
+  ): PlanLimitReadAgent {
+    return {
+      id,
+      harnessId,
+      state: 'ready',
+      account: null,
+      capabilities: { reports: true },
+      limits: [],
+      ...overrides,
+    }
+  }
+
+  function buildWays(hosts: readonly PlanLimitReadHostList[]): Map<string, PlanLimitReadWay[]> {
+    const ways = new Map<string, PlanLimitReadWay[]>()
+    for (const { hostId, agents } of hosts) {
+      for (const agent of agents) {
+        if (agent.disabled || agent.registered === false) continue
+        if (agent.state !== 'ready' && agent.state !== 'available') continue
+        if (agent.providers !== undefined) {
+          ways.set(planOwnKey(hostId, agent.id), [{ hostId, agentId: agent.id }])
+          continue
+        }
+        if (agent.limits.length === 0 && !agent.capabilities.reports) continue
+        const account = planAccountKey(agent)
+        const key = account === null ? planOwnKey(hostId, agent.id) : planAccountCardKey(account)
+        ways.set(key, [...(ways.get(key) ?? []), { hostId, agentId: agent.id }])
+      }
+    }
+    return ways
+  }
+
+  it('reactively enqueues non-OpenCode reporting agents once async page.used arrives and deduplicates subsequent renders', () => {
+    const agents: PlanLimitReadAgent[] = [
+      makeReadAgent('claude-code', 'claude-code', {
+        account: { kind: 'account', label: 'Claude Max', email: 'dev@example.com' },
+      }),
+      makeReadAgent('codex', 'codex', {
+        state: 'available',
+        account: { kind: 'account', label: 'ChatGPT Plus', email: 'dev@example.com' },
+      }),
+      makeReadAgent('antigravity', 'antigravity', {
+        account: { kind: 'account', label: 'Google AI Pro', email: 'dev@example.com' },
+      }),
+      makeReadAgent('copilot', 'copilot'),
+      makeReadAgent('cursor', 'cursor'),
+      makeReadAgent('opencode', 'opencode', { providers: [] }),
+    ]
+    const shownHosts: PlanLimitReadHostList[] = [{ hostId: null, agents }]
+    const waysByKey = buildWays(shownHosts)
+    const emptyReadings = new Map()
+
+    // Initial mount before async page.used resolves: only OpenCode is selected; uncached reporting
+    // agents are not yet visible and stay out of the requested ledger.
+    const initial = selectPlanLimitReads({
+      away: false,
+      shownHosts,
+      readings: emptyReadings,
+      used: {},
+      waysByKey,
+      requested: EMPTY_REQUESTED_PLAN_LIMITS,
+    })
+    expect([...initial.keys()]).toEqual([planOwnKey(null, 'opencode')])
+    let requested = mergeRequestedPlanLimits(EMPTY_REQUESTED_PLAN_LIMITS, initial)
+
+    // Once page.used arrives asynchronously, all five non-OpenCode reporting agents are enqueued.
+    const used = {
+      '': ['claude-code', 'codex', 'antigravity', 'copilot', 'cursor'] as const,
+    }
+    const afterUsed = selectPlanLimitReads({
+      away: false,
+      shownHosts,
+      readings: emptyReadings,
+      used,
+      waysByKey,
+      requested,
+    })
+    expect([...afterUsed.keys()].sort()).toEqual(
+      [
+        planAccountCardKey(planAccountKey(agents[0]!)!),
+        planAccountCardKey(planAccountKey(agents[1]!)!),
+        planAccountCardKey(planAccountKey(agents[2]!)!),
+        planOwnKey(null, 'copilot'),
+        planOwnKey(null, 'cursor'),
+      ].sort(),
+    )
+    requested = mergeRequestedPlanLimits(requested, afterUsed)
+
+    // Subsequent re-renders (including populated readings or late account-identity discovery on
+    // an already-requested agent) must NOT re-enqueue already-requested keys or ways.
+    const identifiedCopilot = makeReadAgent('copilot', 'copilot', {
+      account: { kind: 'account', label: 'Copilot Pro', email: 'dev@example.com' },
+      limits: [
+        {
+          window: 'monthly',
+          label: 'Monthly',
+          usedPercent: 12,
+          resetsAt: null,
+          state: 'ok',
+          observedAt: 2000,
+        },
+      ],
+    })
+    const updatedHosts: PlanLimitReadHostList[] = [
+      { hostId: null, agents: [...agents.slice(0, 3), identifiedCopilot, agents[4]!, agents[5]!] },
+    ]
+    const secondPass = selectPlanLimitReads({
+      away: false,
+      shownHosts: updatedHosts,
+      readings: emptyReadings,
+      used,
+      waysByKey: buildWays(updatedHosts),
+      requested,
+    })
+    expect(secondPass.size).toBe(0)
+
+    // Host-switch remount starts with a fresh ledger and enqueues visible agents again.
+    const afterRemount = selectPlanLimitReads({
+      away: false,
+      shownHosts,
+      readings: emptyReadings,
+      used,
+      waysByKey,
+      requested: EMPTY_REQUESTED_PLAN_LIMITS,
+    })
+    expect(afterRemount.size).toBe(6)
+  })
+
+  it('respects away hosts without poisoning the ledger and excludes per-request or non-reporting agents', () => {
+    const reportingRemote = makeReadAgent('claude-code', 'claude-code', {
+      account: { kind: 'account', label: 'Claude Pro', email: 'remote@example.com' },
+    })
+    const apiKeyAgent = makeReadAgent('codex', 'codex', {
+      account: { kind: 'api_key', label: 'OpenAI API key', email: null },
+    })
+    const nonReportingAgent = makeReadAgent('pi', 'pi', {
+      capabilities: { reports: false },
+    })
+    const shownHosts: PlanLimitReadHostList[] = [
+      { hostId: 'remote-1', agents: [reportingRemote, apiKeyAgent, nonReportingAgent] },
+    ]
+    const used = { 'remote-1': ['claude-code', 'codex', 'pi'] as const }
+    const waysByKey = buildWays(shownHosts)
+    const emptyReadings = new Map()
+
+    // Away host suppresses reads and leaves requested empty.
+    const whileAway = selectPlanLimitReads({
+      away: true,
+      shownHosts,
+      readings: emptyReadings,
+      used,
+      waysByKey,
+      requested: EMPTY_REQUESTED_PLAN_LIMITS,
+    })
+    expect(whileAway.size).toBe(0)
+
+    // Once reachable, only the reporting subscription agent is selected; api_key and non-reporting
+    // agents stay excluded.
+    const whenOnline = selectPlanLimitReads({
+      away: false,
+      shownHosts,
+      readings: emptyReadings,
+      used,
+      waysByKey,
+      requested: EMPTY_REQUESTED_PLAN_LIMITS,
+    })
+    expect([...whenOnline.keys()]).toEqual([planAccountCardKey(planAccountKey(reportingRemote)!)])
   })
 })

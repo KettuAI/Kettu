@@ -7,6 +7,7 @@ import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning } from '@shared/agent-host'
+import { selectOverviewSignInAgents } from '@shared/home-inbox'
 import { isActiveRun } from '@shared/routines'
 import { userWaitingCount } from '@shared/session-groups'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -26,7 +27,13 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSignInNotice } from '@renderer/stores/sign-in-notice'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openUpdateDialog, useUpdatesStore } from '@renderer/stores/updates'
-import { openAgentSettings, openSettings, openUsage, THIS_COMPUTER } from '@renderer/stores/view'
+import {
+  openAgentSettings,
+  openSettings,
+  openSettingsItem,
+  openUsage,
+  THIS_COMPUTER,
+} from '@renderer/stores/view'
 import { matchesOverviewHostFilter, useOverviewUiStore } from './use-overview'
 
 const QUOTA_ALERT_PERCENT = 85
@@ -49,25 +56,29 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
   // 1. Local agent host connection health.
   const agentHostState = useConnectionStore((s) => s.agentHost)
 
-  // 2. Agents needing sign-in (respecting sidebar sign-in notice dismissals).
+  // 2. Agents needing sign-in across hosts matching `hostFilter` (respecting local sidebar dismissals).
+  const remotes = useHostsStore(otherHosts)
+  const hostIds = useMemo<(string | null)[]>(() => {
+    if (hostFilter === THIS_COMPUTER) return [null]
+    if (hostFilter !== null) return [hostFilter]
+    return [null, ...remotes.map((h) => h.id)]
+  }, [hostFilter, remotes])
+  const hostAgentLists = useAgentsStore(useShallow((s) => hostIds.map((id) => agentsOn(s, id))))
   const dismissedSignIn = useSignInNotice((s) => s.dismissed)
-  const signInAgents = useAgentsStore(
-    useShallow((s) =>
-      s.order.flatMap((id) => {
-        const status = s.byId[id]
-        return status &&
-          status.registered !== false &&
-          !status.disabled &&
-          status.signIn === 'required' &&
-          !dismissedSignIn.includes(status.id)
-          ? [status]
-          : []
-      }),
-    ),
-  )
+  const signInAgents = useMemo(() => {
+    const remoteById = new Map(remotes.map((h) => [h.id, h]))
+    return selectOverviewSignInAgents({
+      hostFilter,
+      hosts: hostIds.map((hostId, idx) => ({
+        hostId,
+        online: hostId === null || !isAway(remoteById.get(hostId)?.connection ?? null),
+        agents: hostAgentLists[idx] ? listedAgents(hostAgentLists[idx]!) : [],
+      })),
+      dismissedLocalAgentIds: dismissedSignIn,
+    })
+  }, [hostFilter, remotes, hostIds, hostAgentLists, dismissedSignIn])
 
   // 3. Offline remote computers that have tasks, routines, or waiting sessions depending on them.
-  const remotes = useHostsStore(otherHosts)
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const routinesById = useRoutinesStore((s) => s.byId)
@@ -108,13 +119,6 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
   }, [remotes, hostFilter, sessionsById, tasksById, routinesById])
 
   // 4. Plan limit window >= 85% across visible hosts.
-  const hostIds = useMemo<(string | null)[]>(() => {
-    if (hostFilter === THIS_COMPUTER) return [null]
-    if (hostFilter !== null) return [hostFilter]
-    return [null, ...remotes.map((h) => h.id)]
-  }, [hostFilter, remotes])
-
-  const hostAgentLists = useAgentsStore(useShallow((s) => hostIds.map((id) => agentsOn(s, id))))
   const readings = usePlanReadings()
 
   const highQuota = useMemo(() => {
@@ -156,18 +160,30 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
     }
 
     if (signInAgents.length > 0) {
-      const ids = signInAgents.map((a) => a.id).join(',')
+      const ids = signInAgents.map((a) => `${a.hostId ?? 'local'}:${a.agent.id}`).join(',')
       list.push({
         id: `sign-in:${ids}`,
         tone: 'warning',
         text:
           signInAgents.length === 1
-            ? t('workbench.alerts.signInOne', { name: signInAgents[0]!.name })
+            ? t('workbench.alerts.signInOne', { name: signInAgents[0]!.agent.name })
             : t('workbench.alerts.signInMany', { count: signInAgents.length }),
         actionLabel: t('workbench.alerts.signInAction'),
         onAction: () => {
-          if (signInAgents.length === 1) openAgentSettings(signInAgents[0]!.id)
-          else openSettings('agents')
+          const uniqueHosts = new Set(signInAgents.map((a) => a.hostId))
+          if (uniqueHosts.size === 1) {
+            const onlyHost = signInAgents[0]!.hostId
+            if (onlyHost === null) {
+              if (signInAgents.length === 1) openAgentSettings(signInAgents[0]!.agent.id)
+              else openSettings('agents')
+            } else {
+              openSettingsItem('hosts', onlyHost)
+            }
+          } else if (uniqueHosts.has(null)) {
+            openSettings('agents')
+          } else {
+            openSettings('hosts')
+          }
         },
       })
     }

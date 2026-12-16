@@ -1315,6 +1315,7 @@ export class TerminalManager {
   kill(id: string): void {
     const terminal = this.get(id)
     terminal.closed = true
+    terminal.command = null
     this.stopWindowsBusyWatch(terminal)
     this.stopPty(terminal)
     terminal.sensitive.reset()
@@ -1327,6 +1328,13 @@ export class TerminalManager {
     const terminal = this.get(id)
     const run = async (): Promise<TerminalInfo> => {
       this.ensureOpen(terminal)
+      terminal.command = null
+      if (terminal.readyTimer) clearTimeout(terminal.readyTimer)
+      if (terminal.readyLimit) clearTimeout(terminal.readyLimit)
+      terminal.readyTimer = null
+      terminal.readyLimit = null
+      terminal.typed?.(false)
+      terminal.typed = null
       const shell = await this.resolveShellSpec()
       this.ensureOpen(terminal)
       const spawnPty = await this.loadPty()
@@ -1569,7 +1577,7 @@ export class TerminalManager {
       if (terminal.generation === generation) this.exited(terminal, exitCode, signal)
     })
     if (terminal.command) {
-      terminal.readyLimit = setTimeout(() => this.typeCommand(terminal), READY_LIMIT_MS)
+      terminal.readyLimit = setTimeout(() => this.typeCommand(terminal, true), READY_LIMIT_MS)
     }
   }
 
@@ -1652,7 +1660,7 @@ export class TerminalManager {
     }, TITLE_CHECK_MS)
     if (terminal.command) {
       if (terminal.readyTimer) clearTimeout(terminal.readyTimer)
-      terminal.readyTimer = setTimeout(() => this.typeCommand(terminal), READY_QUIET_MS)
+      terminal.readyTimer = setTimeout(() => this.typeCommand(terminal, false), READY_QUIET_MS)
     }
   }
 
@@ -1803,18 +1811,40 @@ export class TerminalManager {
     this.options.sink.info(this.view(terminal))
   }
 
-  private typeCommand(terminal: Terminal): void {
+  private typeCommand(terminal: Terminal, final = false): void {
+    const { command, pty } = terminal
+    if (!command || !pty) {
+      if (terminal.readyTimer) clearTimeout(terminal.readyTimer)
+      if (terminal.readyLimit) clearTimeout(terminal.readyLimit)
+      terminal.readyTimer = null
+      terminal.readyLimit = null
+      const { typed } = terminal
+      terminal.command = null
+      terminal.typed = null
+      typed?.(false)
+      return
+    }
+    const isAuthRun = !terminal.autoRun && command.run && this.authCommands.has(command.text)
+    const needsBracketedPaste = command.text.includes('\n') && (terminal.autoRun || !isAuthRun)
+    // Early startup pauses (e.g. pwsh initializing PSReadLine before emitting DECSET 2004h) must
+    // not drop a pending multi-line command; keep waiting until bracketed paste arrives or readyLimit expires.
+    if (
+      !final &&
+      terminal.readyLimit !== null &&
+      needsBracketedPaste &&
+      !terminal.scanner.bracketedPaste
+    ) {
+      if (terminal.readyTimer) clearTimeout(terminal.readyTimer)
+      terminal.readyTimer = null
+      return
+    }
     if (terminal.readyTimer) clearTimeout(terminal.readyTimer)
     if (terminal.readyLimit) clearTimeout(terminal.readyLimit)
     terminal.readyTimer = null
     terminal.readyLimit = null
-    const { command, pty, typed } = terminal
+    const { typed } = terminal
     terminal.command = null
     terminal.typed = null
-    if (!command || !pty) {
-      typed?.(false)
-      return
-    }
     if (terminal.autoRun && command.text.includes('\n')) {
       const ok = terminal.scanner.bracketedPaste
       if (ok) {
@@ -1824,7 +1854,6 @@ export class TerminalManager {
       typed?.(ok)
       return
     }
-    const isAuthRun = !terminal.autoRun && command.run && this.authCommands.has(command.text)
     if (terminal.autoRun || isAuthRun) {
       terminal.commandTypedAt = this.now()
       terminal.commandCompleted = false

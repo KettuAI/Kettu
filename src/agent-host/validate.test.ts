@@ -2365,6 +2365,21 @@ describe('surface control requests', () => {
       sessionId: 's',
       durationMs: 72_000,
     })
+    expect(posix['browser.askSettled']({ sessionId: 's', outcome: 'done' })).toEqual({
+      sessionId: 's',
+      outcome: 'done',
+    })
+    expect(posix['genui.promote']({ sessionId: 's', entryId: 'e:1' })).toEqual({
+      sessionId: 's',
+      entryId: 'e:1',
+    })
+    expect(posix['genui.promote']({ sessionId: 's', entryId: 'e:1', state: { count: 2 } })).toEqual(
+      {
+        sessionId: 's',
+        entryId: 'e:1',
+        state: { count: 2 },
+      },
+    )
     expect(posix['browser.tabs']({ sessionId: 's' })).toEqual({ sessionId: 's' })
     expect(
       posix['browser.reportTabs']({
@@ -2401,6 +2416,11 @@ describe('surface control requests', () => {
     rejects(() => posix['browser.handedBack']({ sessionId: 's', durationMs: -1 }))
     rejects(() => posix['browser.handedBack']({ sessionId: 's', durationMs: 1.5 }))
     rejects(() => posix['browser.handedBack']({ durationMs: 10 }))
+    rejects(() => posix['browser.askSettled']({ sessionId: 's', outcome: 'ended' }))
+    rejects(() => posix['browser.askSettled']({ outcome: 'done' }))
+    rejects(() =>
+      posix['genui.promote']({ sessionId: 's', entryId: 'e:1', state: { nested: { bad: 1 } } }),
+    )
     rejects(() => posix['browser.tabs']({}))
     rejects(() => posix['browser.reportTabs']({ sessionId: 's', tabs: 'nope' }))
     rejects(() =>

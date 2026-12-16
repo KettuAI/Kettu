@@ -1529,8 +1529,10 @@ export class HostAdmin {
         if (typeof input !== 'object' || input === null || Array.isArray(input)) {
           throw invalid('input must be an object')
         }
+        const raw = input as SshServerUpsertInput
+        const sanitized = raw.configFile === null ? raw : { ...raw, configFile: undefined }
         try {
-          return await this.deps.sshVault.upsertServer(input as SshServerUpsertInput)
+          return await this.deps.sshVault.upsertServer(sanitized)
         } catch (error) {
           throw invalid(error instanceof Error ? error.message : String(error))
         }
@@ -1605,7 +1607,12 @@ export class HostAdmin {
       case 'sshVault.importServers': {
         if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
         const { candidates, options } = fields(params)
-        if (!Array.isArray(candidates)) throw invalid('candidates must be an array')
+        if (
+          !Array.isArray(candidates) ||
+          !candidates.every((c) => typeof c === 'object' && c !== null && !Array.isArray(c))
+        ) {
+          throw invalid('candidates must be an array of objects')
+        }
         try {
           return await this.deps.sshVault.importServers(
             candidates as SshImportCandidate[],

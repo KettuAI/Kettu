@@ -2,13 +2,16 @@
 // that method's credentials are gone, though agy still holds a Google sign-in. Kettu then checks
 // for that sign-in in a scratch agy and signs the running agy in with it, never opening a browser.
 
-import { access, chmod, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { SessionSummary } from '@shared/agent-host'
+import { AcpConnection, inProcessTransport } from './acp/connection'
 import { AgentManager } from './agents'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { removeAgyLocalSignIn, writeAgyTokenFile } from './antigravity-token'
 import type { LaunchSpec } from './catalog'
 import { AgentRequestError, type AgentConnection, type AgentInit } from './connection'
 import { Diagnostics } from './diagnostics'
@@ -310,5 +313,190 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
 
     expect(await signIn()).toBe('required')
     expect(checks).toHaveLength(1)
+  })
+
+  it('preserves signed-in state for an isolated ownHome Antigravity account on bare -32000 with acp-server EOF, while still requiring sign-in on invalid_grant or missing token (#6327)', async () => {
+    const root = await tempFolder('kettu-agy-ownhome-eof-')
+    const ownHome = path.join(root, 'isolated-account')
+    const logDir = path.join(ownHome, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(logDir, { recursive: true })
+    await writeAgyTokenFile(
+      ownHome,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.valid-access',
+          refresh_token: '1//valid-refresh',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+    )
+
+    const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    let failureMode: 'eof' | 'invalid-grant' | 'missing-token' = 'eof'
+    const fakeApp = agent({ name: 'agy-ownhome-eof' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+        agentInfo: { name: 'antigravity', version: '1.5.31' },
+        authMethods: [{ id: 'oauth-personal', name: 'Sign in with Google', description: null }],
+      }))
+      .onRequest(methods.agent.session.new, async () => {
+        if (failureMode === 'eof') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185352-501.log'),
+            'token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF\n',
+          )
+          throw new RequestError(-32000, 'Authentication required')
+        }
+        if (failureMode === 'invalid-grant') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185352-501.log'),
+            'oauth2: "invalid_grant" Token has been expired or revoked\n',
+          )
+          throw new RequestError(-32000, 'Authentication required')
+        }
+        await removeAgyLocalSignIn(ownHome, platform)
+        await mkdir(logDir, { recursive: true })
+        await writeFile(
+          path.join(logDir, 'acp-server-20261215_185352-501.log'),
+          'token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF\n',
+        )
+        throw new RequestError(-32000, 'Authentication required')
+      })
+
+    const activeConns: AcpConnection[] = []
+    const driver: ProcessDriver = {
+      kind: 'process',
+      connect: (_transport, context) => {
+        const conn = AcpConnection.connect(inProcessTransport(fakeApp), {
+          ...context.hooks,
+          agentId: context.def.id,
+          name: context.def.name,
+          ...(context.env ? { env: context.env } : {}),
+          ...(context.home ? { home: context.home } : {}),
+          ...(context.platform ? { platform: context.platform } : {}),
+        })
+        activeConns.push(conn)
+        return conn
+      },
+    }
+
+    const isolatedSettings: HostSettings = {
+      ...settings(program),
+      addedAgents: [
+        {
+          id: 'antigravity~work',
+          name: 'Work Antigravity',
+          configDir: ownHome,
+          created: true,
+        },
+      ],
+    }
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: { launch: () => running() },
+      settings: () => isolatedSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      drivers: { acp: driver },
+      probeCli: async () => ({ version: '1.5.31' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    const sessions = new SessionManager({
+      platform,
+      agents,
+      projects: {
+        list: () => [],
+        find: () => null,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(root, () => {}),
+      returned: returnedFile(root, () => {}),
+      portOpen: () => true,
+      threads: null,
+      reportsDir: path.join(root, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => isolatedSettings,
+    })
+    await sessions.load()
+    try {
+      await agents.ensureReady('antigravity~work')
+      agents.signedIn('antigravity~work', { verified: true })
+
+      // 1. Transient OAuth EOF returns retryable agent_error and must NOT flip signIn/credentialExpired.
+      failureMode = 'eof'
+      await expect(
+        sessions.create({ agentId: 'antigravity~work', projectPath: root }),
+      ).rejects.toMatchObject({ code: 'agent_error' })
+      const afterEof = (await agents.list()).find((item) => item.id === 'antigravity~work')
+      expect(afterEof?.signIn).toBe('signed-in')
+      expect(afterEof?.credentialExpired).toBeFalsy()
+
+      // 2. Genuine invalid_grant puts session into auth_required and flips global signIn + credentialExpired.
+      failureMode = 'invalid-grant'
+      const invalidGrantSummary = await sessions.create({
+        agentId: 'antigravity~work',
+        projectPath: root,
+      })
+      expect(invalidGrantSummary.status).toBe('auth_required')
+      const afterInvalidGrant = (await agents.list()).find((item) => item.id === 'antigravity~work')
+      expect(afterInvalidGrant?.signIn).toBe('required')
+      expect(afterInvalidGrant?.credentialExpired).toBe(true)
+
+      // 3. Re-sign-in, then delete token file: missing local token stays auth_required even if EOF is logged.
+      agents.signedIn('antigravity~work', { verified: true })
+      failureMode = 'missing-token'
+      const missingTokenSummary = await sessions.create({
+        agentId: 'antigravity~work',
+        projectPath: root,
+      })
+      expect(missingTokenSummary.status).toBe('auth_required')
+      const afterMissingToken = (await agents.list()).find((item) => item.id === 'antigravity~work')
+      expect(afterMissingToken?.signIn).toBe('required')
+    } finally {
+      for (const conn of activeConns) conn.close()
+      await sessions.shutdown()
+    }
   })
 })

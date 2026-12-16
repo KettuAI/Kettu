@@ -289,6 +289,11 @@ export function refreshLocalArtifacts(): void {
   read(null)
 }
 
+/** Triggers a one-shot artifact refresh for a specific host (`null` for this computer). */
+export function refreshHostArtifacts(hostId: string | null): void {
+  read(hostId)
+}
+
 /** A session with another host opened: its artifacts join the lists. */
 export function artifactsHostOpened(hostId: string): void {
   hosts.add(hostId)

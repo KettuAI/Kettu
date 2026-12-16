@@ -47,10 +47,12 @@ import {
   homeMessageViewModeOf,
   messageTagToneOf,
   orderBlockingItems,
+  overviewHostFilterTarget,
   resolveDefaultOverviewTab,
   resolveHomeKeyAction,
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
+  resolveOverviewRefreshHosts,
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
   selectPendingBotWorktreeDeliveries,
@@ -84,9 +86,9 @@ import {
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
-import { refreshLocalArtifacts } from '@renderer/stores/artifacts'
+import { refreshHostArtifacts } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
-import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { isAway, isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -1043,7 +1045,10 @@ export default function OverviewPage() {
     if (archivingReports || archivableReportsCount === 0) return
     setArchivingReports(true)
     try {
-      const count = await useAgentInboxStore.getState().archiveReports()
+      const targetHostId = overviewHostFilterTarget(effectiveHostFilter)
+      const count = await useAgentInboxStore
+        .getState()
+        .archiveReports(targetHostId === undefined ? {} : { hostId: targetHostId })
       if (count > 0) {
         toast(t('workbench.topbar.archivedReportsToast', { count }))
       }
@@ -1052,21 +1057,32 @@ export default function OverviewPage() {
     } finally {
       setArchivingReports(false)
     }
-  }, [archivingReports, archivableReportsCount, t])
+  }, [archivingReports, archivableReportsCount, effectiveHostFilter, t])
 
   const handleRefreshPanorama = useCallback(() => {
+    const targetHosts = resolveOverviewRefreshHosts(
+      effectiveHostFilter,
+      remotes.map((remote) => ({ id: remote.id, online: isHostOnline(remote.connection) })),
+    )
     void refresh
       .run(async () => {
-        refreshLocalArtifacts()
-        refreshOpenCodeLimits({ force: true, includeRemote: true })
-        await Promise.allSettled([
-          useAgentInboxStore.getState().load(null),
-          useRoutinesStore.getState().load(null),
-        ])
+        for (const hostId of targetHosts) {
+          refreshHostArtifacts(hostId)
+        }
+        if (targetHosts.length > 0) {
+          refreshOpenCodeLimits({ force: true, hostIds: targetHosts })
+        }
+        await Promise.allSettled(
+          targetHosts.flatMap((hostId) => [
+            useAgentInboxStore.getState().load(hostId),
+            useRoutinesStore.getState().load(hostId),
+            useBotsStore.getState().load(hostId),
+          ]),
+        )
       })
       .then(() => toast(t('workbench.topbar.refreshedToast')))
       .catch(() => {})
-  }, [refresh, t])
+  }, [effectiveHostFilter, remotes, refresh, t])
 
   // ---- Batch safe permissions handlers ----
   const toggleBatchKey = useCallback(

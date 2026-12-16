@@ -56,8 +56,15 @@ import {
   type SessionTarget,
   type SignInClient,
 } from '../../connection'
-import { isAgyTokenRefreshFailure } from '../../antigravity-token'
+import {
+  AGY_FILE_TOKEN_ENV,
+  detectAgyRecentAcpTransientNetworkError,
+  isAgyExplicitAuthRejection,
+  isAgyTokenRefreshFailure,
+  isAgyTransientNetworkError,
+} from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
+import { getEnv } from '../../find-command'
 import { t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
 import { base64Size, fileBaseName } from '../../replayed-content'
@@ -125,6 +132,14 @@ import {
   mapReportedAuthStatus,
   mapTokenTotals,
 } from '../mapper'
+import {
+  AGY_ELICITATION,
+  askInCard,
+  asksQuestions,
+  describeAgyForm,
+  OpenAsks,
+} from '../agy-questions'
+import { OMP_ELICITATION } from '../omp-elicitation'
 import { ownTitles } from '../own-titles'
 import { formatRpcErrorMessage } from '../rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
@@ -152,6 +167,16 @@ const V2_CLIENT_CAPABILITIES = {
   _meta: { [DELEGATED_SIGN_IN]: true },
 }
 
+const V2_AGY_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  elicitation: AGY_ELICITATION,
+}
+
+const V2_OMP_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  elicitation: OMP_ELICITATION,
+}
+
 const V2_GOOSE_CLIENT_CAPABILITIES = {
   ...V2_CLIENT_CAPABILITIES,
   _meta: { ...V2_CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
@@ -168,6 +193,8 @@ const V2_CURSOR_CLIENT_CAPABILITIES = {
 /** Client capabilities advertised during an ACP v2 `initialize` handshake for `agentId`. */
 export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
   const harness = agentId ? harnessOf(agentId) : undefined
+  if (harness === 'antigravity') return V2_AGY_CLIENT_CAPABILITIES
+  if (harness === 'omp') return V2_OMP_CLIENT_CAPABILITIES
   if (harness === 'goose') return V2_GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return V2_CURSOR_CLIENT_CAPABILITIES
   return V2_CLIENT_CAPABILITIES
@@ -193,6 +220,7 @@ interface SessionRunState {
   state: 'idle' | 'running' | 'requires_action' | 'unknown'
   activePrompt: ActivePrompt | null
   agentTurnActive: boolean
+  agentTurnStartedAt: number | null
   /** Message IDs submitted by Kettu in the current live session, to avoid duplicate user rows. */
   echoedUserMessages: Set<string>
   /** Commands received in `session/new` / `session/resume` before `register` ran. */
@@ -212,6 +240,7 @@ function newRunState(): SessionRunState {
     state: 'idle',
     activePrompt: null,
     agentTurnActive: false,
+    agentTurnStartedAt: null,
     echoedUserMessages: new Set(),
     setupCommands: null,
     cancelableTools: new Set(),
@@ -333,7 +362,7 @@ export function v2McpServers(
   return result
 }
 
-function routerText(error: RequestError): string {
+function routerText(error: { message: string; data?: unknown }): string {
   const data = error.data as { reason?: unknown; folder?: unknown } | null
   if (data?.reason === 'folder_missing') {
     return t('agent.sessionFolderMissing', { folder: String(data.folder ?? '(none)') })
@@ -344,10 +373,36 @@ function routerText(error: RequestError): string {
 
 const GLM_MISSING_KEY = /no api key found.*Z_AI_API_KEY/i
 
-function glmMissingKeyText(error: RequestError): string | null {
+function glmMissingKeyText(error: { message: string; data?: unknown }): string | null {
   const details = (error.data as { details?: unknown } | null)?.details
   if (typeof details === 'string' && GLM_MISSING_KEY.test(details)) return details
   if (GLM_MISSING_KEY.test(error.message)) return error.message
+  return null
+}
+
+function agyRefreshFailureText(error: { message: string; data?: unknown }): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  if (typeof details === 'string' && isAgyTokenRefreshFailure(details)) return details
+  const routed = routerText(error)
+  if (isAgyTokenRefreshFailure(routed)) return routed
+  if (isAgyTokenRefreshFailure(error.message)) return error.message
+  return null
+}
+
+function agyTransientNetworkText(error: { message: string; data?: unknown }): string | null {
+  const details = (error.data as { details?: unknown } | null)?.details
+  const formatted = formatRpcErrorMessage(error)
+  const routed = routerText(error)
+  const candidates = [
+    ...(typeof details === 'string' ? [details] : []),
+    formatted,
+    routed,
+    error.message,
+  ]
+  if (candidates.some((text) => isAgyExplicitAuthRejection(text))) return null
+  for (const text of candidates) {
+    if (isAgyTransientNetworkError(text)) return text
+  }
   return null
 }
 
@@ -396,6 +451,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyConfigs = new Map<string, ConfigOption[]>()
   /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
   private readonly agyPoisonedSessions = new Set<string>()
+  private readonly openAsks = new OpenAsks()
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
@@ -521,10 +577,43 @@ export class AcpV2Connection implements AgentConnection {
         return { outcome: { outcome: 'selected' as const, optionId: picked.optionId } }
       })
       .onRequest(methods.client.elicitation.create, async (ctx) => {
+        const sessionId = (ctx.params as { sessionId?: unknown }).sessionId
+        const asked = typeof sessionId === 'string' ? this.targets.get(sessionId) : undefined
+        if (this.agy && asksQuestions(this.version) && asked && typeof sessionId === 'string') {
+          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+            askInCard(ctx.params, asked, signal, (message) =>
+              hooks.log('info', message, { sessionId }),
+            ),
+          )
+          if (answer) {
+            if (answer.action === 'accept') {
+              const content =
+                typeof answer.content === 'object' && answer.content !== null
+                  ? (answer.content as Record<string, string | number | boolean | string[]>)
+                  : undefined
+              return { action: 'accept' as const, ...(content ? { content } : {}) }
+            }
+            if (answer.action === 'decline') return { action: 'decline' as const }
+            return { action: 'cancel' as const }
+          }
+          if (ctx.params.mode === 'form') {
+            const info = describeAgyForm(ctx.params)
+            const detail = `unrecognized agy form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, {
+              sessionId,
+              toolCallId: info.toolCallId,
+              keys: info.keys,
+            })
+            if (info.toolCallId !== null) {
+              throw RequestError.invalidParams(undefined, detail)
+            }
+            return { action: 'decline' as const }
+          }
+        }
         const page = requestUrlElicitation(ctx.params)
         const signIn = page ? this.signInRequests.get(page.requestId) : undefined
         if (!page || !signIn) {
-          const sessionId = (ctx.params as { sessionId?: unknown }).sessionId
           hooks.ignored(
             typeof sessionId === 'string' ? sessionId : null,
             `elicitation/create (${String(ctx.params.mode)}) outside a sign-in`,
@@ -675,6 +764,7 @@ export class AcpV2Connection implements AgentConnection {
       }
       if (run.agentTurnActive) {
         run.agentTurnActive = false
+        run.agentTurnStartedAt = null
         this.targets.get(sessionId)?.apply({
           patches: [],
           effects: [{ kind: 'agentTurn', phase: 'failed', error: closedError }],
@@ -722,6 +812,11 @@ export class AcpV2Connection implements AgentConnection {
         update.status === 'cancelled'
       ) {
         run.cancelableTools.delete(update.toolCallId)
+        this.openAsks.ended(sessionId, {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: update.toolCallId,
+          status: update.status === 'cancelled' ? 'failed' : update.status,
+        })
       }
     } else if (SessionUpdate.isTerminalUpdate(update)) {
       if (update.capabilities !== undefined) {
@@ -818,6 +913,7 @@ export class AcpV2Connection implements AgentConnection {
         run.activePrompt.sawActive = true
       } else if (!run.agentTurnActive && !this.collectors.has(sessionId)) {
         run.agentTurnActive = true
+        run.agentTurnStartedAt = Date.now()
         this.targets.get(sessionId)?.apply({
           patches: [],
           effects: [{ kind: 'agentTurn', phase: 'started' }],
@@ -845,17 +941,28 @@ export class AcpV2Connection implements AgentConnection {
     }
 
     if (run.agentTurnActive) {
+      const startedAt = run.agentTurnStartedAt ?? Date.now()
       run.agentTurnActive = false
+      run.agentTurnStartedAt = null
       const target = this.targets.get(sessionId)
       if (target) {
-        target.apply({
-          patches: [],
-          effects: [
-            outcome.kind === 'ok'
-              ? { kind: 'agentTurn', phase: 'ended', result: outcome.result }
-              : { kind: 'agentTurn', phase: 'failed', error: outcome.error },
-          ],
-        })
+        if (this.agy && outcome.kind === 'error' && outcome.error.kind === 'auth_required') {
+          void this.verifyAgyAuthError(outcome.error, startedAt).then((resolved) => {
+            this.targets.get(sessionId)?.apply({
+              patches: [],
+              effects: [{ kind: 'agentTurn', phase: 'failed', error: resolved }],
+            })
+          })
+        } else {
+          target.apply({
+            patches: [],
+            effects: [
+              outcome.kind === 'ok'
+                ? { kind: 'agentTurn', phase: 'ended', result: outcome.result }
+                : { kind: 'agentTurn', phase: 'failed', error: outcome.error },
+            ],
+          })
+        }
       }
     }
   }
@@ -874,12 +981,7 @@ export class AcpV2Connection implements AgentConnection {
       const code = typeof err?.code === 'number' ? err.code : null
       return {
         kind: 'error',
-        error: new AgentRequestError(
-          code === AUTH_REQUIRED ? 'auth_required' : 'agent_error',
-          message,
-          code,
-          err?.data,
-        ),
+        error: this.classifyRpcError(code, message, err?.data),
       }
     }
 
@@ -1031,57 +1133,98 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   private async call<T>(run: () => Promise<T>): Promise<T> {
+    const startedAt = Date.now()
     try {
       return await run()
     } catch (error) {
-      throw this.toError(error)
+      throw await this.toAsyncError(error, startedAt)
     }
+  }
+
+  private async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
+    return this.verifyAgyAuthError(this.toError(error), sinceMs)
+  }
+
+  private async verifyAgyAuthError(
+    mapped: AgentRequestError,
+    sinceMs: number,
+  ): Promise<AgentRequestError> {
+    if (!this.agy || mapped.kind !== 'auth_required' || mapped.code !== AUTH_REQUIRED) {
+      return mapped
+    }
+    if (isAgyExplicitAuthRejection(mapped.message)) return mapped
+    const platform = this.hooks.platform ?? (process.platform as Platform)
+    const home =
+      this.hooks.home ??
+      (this.hooks.env
+        ? (getEnv(this.hooks.env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ?? null)
+        : null)
+    if (!home) return mapped
+    const fileTokenRequired =
+      this.hooks.home !== undefined ||
+      (this.hooks.env !== undefined && getEnv(this.hooks.env, AGY_FILE_TOKEN_ENV, platform) === '1')
+    const pids: number[] = []
+    if (this.hooks.process?.pid) pids.push(this.hooks.process.pid)
+    const transient = await detectAgyRecentAcpTransientNetworkError({
+      home,
+      platform,
+      sinceMs,
+      fileTokenRequired,
+      pids,
+      appDataDirs: [...this.agyAppDataDirs.values()],
+    })
+    if (transient === null) return mapped
+    this.hooks.log(
+      'warn',
+      `agy returned bare -32000 while recent acp-server log recorded a transient network error; keeping signed-in state: ${transient}`,
+    )
+    return new AgentRequestError('agent_error', transient, mapped.code, mapped.data)
+  }
+
+  private classifyRpcError(code: number | null, message: string, data: unknown): AgentRequestError {
+    const errorLike = { message, data }
+    const moved = this.hooks.movedAccounts
+    if (moved?.refusal.test(message)) {
+      this.hooks.accountRefused?.()
+      return new AgentRequestError('agent_error', t(moved.refused), code, {
+        movedTo: moved.to,
+        refusal: message,
+      })
+    }
+    if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'antigravity') {
+      const refreshError = agyRefreshFailureText(errorLike)
+      if (refreshError !== null) {
+        return new AgentRequestError(
+          'auth_required',
+          t('agent.antigravityTokenRefreshFailed', {
+            agent: this.hooks.name ?? 'Google Antigravity',
+            detail: refreshError.slice(0, 180),
+          }),
+          code,
+          data,
+        )
+      }
+      const transientError = agyTransientNetworkText(errorLike)
+      if (transientError !== null) {
+        return new AgentRequestError('agent_error', transientError, code, data)
+      }
+    }
+    if (code === AUTH_REQUIRED) {
+      return new AgentRequestError('auth_required', formatRpcErrorMessage(errorLike), code, data)
+    }
+    if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {
+      const missingKey = glmMissingKeyText(errorLike)
+      if (missingKey !== null) {
+        return new AgentRequestError('auth_required', missingKey, code, data)
+      }
+    }
+    return new AgentRequestError('agent_error', routerText(errorLike), code, data)
   }
 
   private toError(error: unknown): AgentRequestError {
     if (error instanceof AgentRequestError) return error
     if (error instanceof RequestError) {
-      const moved = this.hooks.movedAccounts
-      if (moved?.refusal.test(error.message)) {
-        this.hooks.accountRefused?.()
-        return new AgentRequestError('agent_error', t(moved.refused), error.code, {
-          movedTo: moved.to,
-          refusal: error.message,
-        })
-      }
-      if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'antigravity') {
-        const dataDetails = (error.data as { details?: unknown } | null)?.details
-        const detail =
-          typeof dataDetails === 'string' && isAgyTokenRefreshFailure(dataDetails)
-            ? dataDetails
-            : routerText(error)
-        if (isAgyTokenRefreshFailure(detail) || isAgyTokenRefreshFailure(error.message)) {
-          return new AgentRequestError(
-            'auth_required',
-            t('agent.antigravityTokenRefreshFailed', {
-              agent: this.hooks.name ?? 'Google Antigravity',
-              detail: (isAgyTokenRefreshFailure(detail) ? detail : error.message).slice(0, 180),
-            }),
-            error.code,
-            error.data,
-          )
-        }
-      }
-      if (error.code === AUTH_REQUIRED) {
-        return new AgentRequestError(
-          'auth_required',
-          formatRpcErrorMessage(error),
-          error.code,
-          error.data,
-        )
-      }
-      if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {
-        const missingKey = glmMissingKeyText(error)
-        if (missingKey !== null) {
-          return new AgentRequestError('auth_required', missingKey, error.code, error.data)
-        }
-      }
-      return new AgentRequestError('agent_error', routerText(error), error.code, error.data)
+      return this.classifyRpcError(error.code, error.message, error.data)
     }
     if (this.connection.signal.aborted) {
       return new AgentRequestError('closed', 'The agent connection closed')
@@ -1750,12 +1893,14 @@ export class AcpV2Connection implements AgentConnection {
     // If an agent-initiated foreground turn is already active, join it cleanly.
     if (run.agentTurnActive) {
       run.agentTurnActive = false
+      run.agentTurnStartedAt = null
       this.targets.get(sessionId)?.apply({
         patches: [],
         effects: [{ kind: 'agentTurn', phase: 'joined' }],
       })
     }
 
+    const promptStartedAt = Date.now()
     let resolveTurn!: (result: PromptResult) => void
     let rejectTurn!: (error: unknown) => void
     const turnDone = new Promise<PromptResult>((resolve, reject) => {
@@ -1802,11 +1947,12 @@ export class AcpV2Connection implements AgentConnection {
       this.logCancelTiming(sessionId, { stopReason: result.stopReason, failed: false })
       return result
     } catch (error) {
-      if (this.agy && isAgyPoisonedModelError(error)) {
+      const resolved = await this.verifyAgyAuthError(this.toError(error), promptStartedAt)
+      if (this.agy && isAgyPoisonedModelError(resolved)) {
         this.agyPoisonedSessions.add(sessionId)
       }
       this.logCancelTiming(sessionId, { stopReason: null, failed: true })
-      throw error
+      throw resolved
     }
   }
 

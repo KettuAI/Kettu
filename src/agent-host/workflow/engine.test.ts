@@ -7935,4 +7935,241 @@ steps:
     expect(renamed.titleManuallySet).toBe(true)
     h.engine.close()
   })
+
+  it('preserves reused branch lane and completed sibling arrivals when retriggering a parallel branch', async () => {
+    const removed: { branch: string; mode: string }[] = []
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      removeWorktree: async (_project, wt, mode) => {
+        removed.push({ branch: wt.branch, mode })
+      },
+    })
+    const task = await h.start('parallel')
+    const split = h.sessionOf(task.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'a' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'b' },
+    ])
+    await h.settle()
+
+    // Sibling branch `back` finishes first and registers its arrival at `join`.
+    const back = h.sessionOf(task.id, 'back')
+    const backRes = await h.engine.report(back, done)
+    expect(backRes.next).toEqual({ kind: 'wait', steps: ['join'] })
+
+    // Retrigger `front` twice while `back` is waiting at `join`.
+    await h.engine.retriggerStep(task.id, { stepId: 'front', text: 'Add edge case check' })
+    await h.settle()
+    const frontR2 = h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'front')!
+    expect(frontR2).toMatchObject({ n: 2, state: 'working', branch: 'kettu/task-front' })
+
+    await h.engine.retriggerStep(task.id, { stepId: 'front', text: 'Also update error text' })
+    await h.settle()
+    const frontR3 = h.engine.get(task.id).rounds.findLast((r) => r.stepId === 'front')!
+    expect(frontR3).toMatchObject({ n: 3, state: 'working', branch: 'kettu/task-front' })
+
+    // Once retriggered `front` finishes, `join` must merge BOTH `back` and `front` into main.
+    const frontSession = h.sessionOf(task.id, 'front')
+    const frontRes = await h.engine.report(frontSession, done)
+    expect(frontRes.next).toEqual({ kind: 'pick', steps: ['join'] })
+    await h.engine.pick(frontSession, [
+      { step: 'join', agent: 'claude-code', model: 'opus', effort: null, reason: 'c' },
+    ])
+    await h.settle()
+
+    expect(h.merges).toEqual([
+      { cwd: '/wt/task', branch: 'kettu/task-back' },
+      { cwd: '/wt/task', branch: 'kettu/task-front' },
+    ])
+    const joinRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'join')!
+    expect(joinRound).toMatchObject({ state: 'working', branch: 'kettu/task' })
+
+    const joinSession = h.sessionOf(task.id, 'join')
+    await h.engine.report(joinSession, {
+      outcome: 'Pass',
+      note: 'Verified both branches',
+      artifactId: null,
+    })
+    await h.settle()
+
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(removed).toEqual(
+      expect.arrayContaining([
+        { branch: 'kettu/task-front', mode: 'delete' },
+        { branch: 'kettu/task-back', mode: 'delete' },
+      ]),
+    )
+    h.engine.close()
+  })
+
+  it('strips only the retriggered branch arrival from a blocked join and abandons old lanes on split retrigger', async () => {
+    const blockedJoin = `format: 1
+name: Blocked Join
+steps:
+  - id: split
+    name: Split
+    prompt: Split it.
+    outcomes:
+      - name: Done
+        to: [front, back]
+  - id: front
+    name: Front
+    prompt: Front.
+    outcomes:
+      - name: Done
+        to: join
+  - id: back
+    name: Back
+    prompt: Back.
+    outcomes:
+      - name: Done
+        to: join
+  - id: join
+    name: Join
+    tools:
+      mcp: [special-mcp]
+    prompt: Join it.
+    outcomes:
+      - name: Pass
+        end: done
+`
+    const h = await harness({
+      workflows: { blockedJoin },
+      known: { mcp: ['special-mcp'], skills: [] },
+    })
+    const task = await h.start('blockedJoin')
+    await h.engine.pinStep(task.id, 'join', { agentId: 'codex', model: 'gpt', effort: null })
+    const split = h.sessionOf(task.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'a' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'b' },
+    ])
+    await h.settle()
+
+    await h.engine.report(h.sessionOf(task.id, 'back'), done)
+    await h.engine.report(h.sessionOf(task.id, 'front'), done)
+    await h.settle()
+
+    // Both branches arrived at `join`, which is blocked on missing MCP server.
+    const storedBefore = h.store.get(task.id)!
+    const joinWaitingBefore = storedBefore.waiting.find((w) => w.stepId === 'join')!
+    expect(joinWaitingBefore.arrivals).toEqual(['back~2', 'front~1'])
+    expect(joinWaitingBefore.blocked).toMatchObject({ kind: 'tools', missing: ['special-mcp'] })
+
+    // Retriggering `front` strips only `front~1` while keeping `back~2` waiting and both lanes open.
+    await h.engine.retriggerStep(task.id, { stepId: 'front', text: 'Re-check front' })
+    await h.settle()
+
+    const storedAfterFront = h.store.get(task.id)!
+    const joinWaitingAfterFront = storedAfterFront.waiting.find((w) => w.stepId === 'join')!
+    expect(joinWaitingAfterFront.arrivals).toEqual(['back~2'])
+    expect(joinWaitingAfterFront.blocked).toBeNull()
+    expect(storedAfterFront.lanes.find((l) => l.id === 'front~1')?.state).toBe('open')
+    expect(storedAfterFront.lanes.find((l) => l.id === 'back~2')?.state).toBe('open')
+
+    // Retriggering `split` (before the fork) clears `join` waiting completely and abandons both old branch lanes.
+    await h.engine.retriggerStep(task.id, { stepId: 'split', text: 'Redo split' })
+    await h.settle()
+
+    const storedAfterSplit = h.store.get(task.id)!
+    expect(storedAfterSplit.waiting.some((w) => w.stepId === 'join')).toBe(false)
+    expect(storedAfterSplit.lanes.find((l) => l.id === 'front~1')?.state).toBe('abandoned')
+    expect(storedAfterSplit.lanes.find((l) => l.id === 'back~2')?.state).toBe('abandoned')
+    h.engine.close()
+  })
+
+  it('preserves completed sibling arrival at join when another parallel branch sends back within itself', async () => {
+    const branchLoop = `format: 1
+name: Branch Loop
+steps:
+  - id: split
+    name: Split
+    prompt: Split it.
+    outcomes:
+      - name: Done
+        to: [a1, back]
+  - id: a1
+    name: A1
+    prompt: Build A.
+    outcomes:
+      - name: Done
+        to: a2
+  - id: a2
+    name: A2
+    prompt: Check A.
+    outcomes:
+      - name: Fix
+        to: a1
+        limit: 2
+      - name: Ok
+        to: join
+  - id: back
+    name: Back
+    prompt: Build Back.
+    outcomes:
+      - name: Done
+        to: join
+  - id: join
+    name: Join
+    prompt: Join it.
+    outcomes:
+      - name: Pass
+        end: done
+`
+    const h = await harness({ workflows: { branchLoop } })
+    const task = await h.start('branchLoop')
+    const split = h.sessionOf(task.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'a1', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'a' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'b' },
+    ])
+    await h.settle()
+
+    // `back` finishes first and waits at `join`.
+    await h.engine.report(h.sessionOf(task.id, 'back'), done)
+    await h.settle()
+
+    // `a1 -> a2` loops back to `a1` inside branch A.
+    const a1 = h.sessionOf(task.id, 'a1')
+    await h.engine.report(a1, done)
+    await h.engine.pick(a1, [
+      { step: 'a2', agent: 'claude-code', model: 'opus', effort: null, reason: 'check' },
+    ])
+    await h.settle()
+    await h.engine.report(h.sessionOf(task.id, 'a2'), {
+      outcome: 'Fix',
+      note: 'Fix edge case',
+      artifactId: null,
+    })
+    await h.settle()
+
+    // `back`'s arrival at `join` must still be waiting and open.
+    const storedMid = h.store.get(task.id)!
+    expect(storedMid.waiting.find((w) => w.stepId === 'join')?.arrivals).toEqual(['back~2'])
+    expect(storedMid.lanes.find((l) => l.id === 'back~2')?.state).toBe('open')
+
+    // Complete branch A and verify `join` merges both branches.
+    await h.engine.report(h.sessionOf(task.id, 'a1'), done)
+    await h.settle()
+    const a2Session = h.sessionOf(task.id, 'a2')
+    const a2Res = await h.engine.report(a2Session, {
+      outcome: 'Ok',
+      note: 'Ready',
+      artifactId: null,
+    })
+    expect(a2Res.next).toEqual({ kind: 'pick', steps: ['join'] })
+    await h.engine.pick(a2Session, [
+      { step: 'join', agent: 'claude-code', model: 'opus', effort: null, reason: 'join' },
+    ])
+    await h.settle()
+
+    expect(h.merges).toEqual([
+      { cwd: '/wt/task', branch: 'kettu/task-back' },
+      { cwd: '/wt/task', branch: 'kettu/task-a1' },
+    ])
+    h.engine.close()
+  })
 })

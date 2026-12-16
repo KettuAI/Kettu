@@ -942,7 +942,10 @@ function ownProgramDetection(
   ctx: Pick<DetectContext, 'platform' | 'nodeRuntime' | 'sessionRouterPath'>,
 ): Detection {
   const command = found.runner ?? found.installed.path
-  const args = [...(found.runner ? [found.installed.path] : []), ...(launch.args ?? [])]
+  const args = [
+    ...(found.runner ? [...(found.runnerArgs ?? []), found.installed.path] : []),
+    ...(launch.args ?? []),
+  ]
   const env = { ...chosenEnv(def), ...found.env }
   if (launch.kind === 'package' && launch.perSession) {
     // A per-session package harness runs through the router without --folder-per-session so each
@@ -1283,9 +1286,9 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       if (def.cli && !ctx.binaryOverride) {
         const result = await userCli(def, def.cli, ctx, def.cli.oldest ?? null)
         if ('missing' in result) return result.missing
-        const { installed, env: cliEnv, runner } = result.found
+        const { installed, env: cliEnv, runner, runnerArgs } = result.found
         const command = runner ?? installed.path
-        const args = [...(runner ? [installed.path] : []), ...launch.args]
+        const args = [...(runner ? [...(runnerArgs ?? []), installed.path] : []), ...launch.args]
         const runEnv = { ...env, ...cliEnv }
         const cliDisplay = runner ? { command, args, env: runEnv } : { ...display, env: runEnv }
         if (launch.perSession && ctx.sessionRouterPath) {
@@ -1322,8 +1325,12 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
               )
             : null
         const overrideRunner = resolvedOverride?.runner
+        const overrideRunnerArgs = resolvedOverride?.runnerArgs ?? []
         const command = overrideRunner ?? ctx.binaryOverride
-        const args = [...(overrideRunner ? [ctx.binaryOverride] : []), ...launch.args]
+        const args = [
+          ...(overrideRunner ? [...overrideRunnerArgs, ctx.binaryOverride] : []),
+          ...launch.args,
+        ]
         const runEnv = resolvedOverride ? { ...env, ...resolvedOverride.env } : env
         const overrideDisplay = overrideRunner
           ? { command, args, env: runEnv }
@@ -1334,7 +1341,10 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         if (ctx.probeCli) {
           const probeEnv = resolvedOverride ? { ...ctx.env, ...resolvedOverride.env } : ctx.env
           const asked = overrideRunner
-            ? await ctx.probeCli(overrideRunner, probeEnv, [ctx.binaryOverride])
+            ? await ctx.probeCli(overrideRunner, probeEnv, [
+                ...overrideRunnerArgs,
+                ctx.binaryOverride,
+              ])
             : await ctx.probeCli(ctx.binaryOverride, probeEnv)
           const version = 'version' in asked ? asked.version : null
           cli = { path: ctx.binaryOverride, version, variable: null, problem: null }

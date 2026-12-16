@@ -52,6 +52,7 @@ const {
   mayUse,
   notificationSoundPresetArg,
   openSessionBrowserLink,
+  openSshConfigFile,
   registerTrayIpc,
   registerWindowReloadIpc,
   whenSettled,
@@ -773,5 +774,92 @@ describe('openSessionBrowserLink', () => {
     expect(absolutePath('/C:/literal/linux.md', 'linux')).toBe('/C:/literal/linux.md')
     expect(() => absolutePath('/C:/Users/Administrator/bad%00.md', 'win32')).toThrow(/NUL/i)
     expect(() => absolutePath('relative\\file.md', 'win32')).toThrow(/absolute/i)
+  })
+})
+
+describe('openSshConfigFile', () => {
+  it('routes ssh-vault:open-config through openLocalFile and refuses executables, .app bundles, symlinks to executables, and UNC paths without showItemInFolder fallback', async () => {
+    const { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } =
+      await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ssh-open-cfg-'))
+    try {
+      const configFile = join(dir, 'config')
+      const execScript = join(dir, 'run.sh')
+      const execBitFile = join(dir, 'config-exec')
+      const appBundle = join(dir, 'Calculator.app')
+      const symlinkToExec = join(dir, 'config-link')
+      await writeFile(configFile, 'Host demo\n  HostName 127.0.0.1\n', {
+        encoding: 'utf8',
+        mode: 0o644,
+      })
+      await writeFile(execScript, '#!/bin/sh\necho pwn\n', { encoding: 'utf8', mode: 0o755 })
+      await writeFile(execBitFile, 'Host x\n', { encoding: 'utf8', mode: 0o755 })
+      await chmod(execScript, 0o755)
+      await chmod(execBitFile, 0o755)
+      await mkdir(appBundle)
+      await symlink(execScript, symlinkToExec)
+
+      const openPath = vi.fn(async () => '')
+      const showItemInFolder = vi.fn()
+
+      // Valid non-executable config opens via openLocalFile -> openPath.
+      await openSshConfigFile({ configFileFor: async () => configFile }, 'srv-ok', {
+        openPath,
+        showItemInFolder,
+      })
+      expect(openPath).toHaveBeenCalledTimes(1)
+      expect(openPath).toHaveBeenCalledWith(await realpath(configFile))
+      expect(showItemInFolder).not.toHaveBeenCalled()
+
+      // Only when openLocalFile security checks pass and the OS has no default app does
+      // showItemInFolder reveal the verified file.
+      openPath.mockResolvedValueOnce('No application set')
+      await openSshConfigFile({ configFileFor: async () => configFile }, 'srv-ok', {
+        openPath,
+        showItemInFolder,
+      })
+      expect(showItemInFolder).toHaveBeenCalledTimes(1)
+      expect(showItemInFolder).toHaveBeenCalledWith(await realpath(configFile))
+
+      openPath.mockClear()
+      showItemInFolder.mockClear()
+
+      // Security rejections from openLocalFile or configFileFor must never invoke openPath
+      // or fall back to showItemInFolder.
+      const blockedTargets = [
+        execScript,
+        ...(process.platform === 'win32' ? [] : [execBitFile]),
+        appBundle,
+        symlinkToExec,
+        '\\\\attacker\\share\\payload.exe',
+      ]
+      for (const bad of blockedTargets) {
+        await expect(
+          openSshConfigFile({ configFileFor: async () => bad }, 'srv-bad', {
+            openPath,
+            showItemInFolder,
+          }),
+        ).rejects.toThrow()
+      }
+      await expect(
+        openSshConfigFile(
+          {
+            configFileFor: async () => {
+              throw new Error('Refused to open untrusted SSH config file.')
+            },
+          },
+          'srv-poison',
+          { openPath, showItemInFolder },
+        ),
+      ).rejects.toThrow(/untrusted SSH config/i)
+
+      expect(openPath).not.toHaveBeenCalled()
+      expect(showItemInFolder).not.toHaveBeenCalled()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

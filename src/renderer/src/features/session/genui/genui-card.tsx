@@ -16,6 +16,11 @@ import {
   type GenUiState,
   type GenUiValue,
 } from '@shared/genui'
+import {
+  createGenUiStateCoordinator,
+  GENUI_STATE_SAVE_DEBOUNCE_MS,
+  type GenUiStateSession,
+} from '@shared/genui-state-saver'
 import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -27,7 +32,8 @@ import { revealWaiting } from '../entries/helpers'
 import { GenUiHtmlFrame } from './genui-html-frame'
 import { GenUiButtonView, GenUiNodeList, type GenUiRenderContext } from './genui-nodes'
 
-const SAVE_DEBOUNCE_MS = 400
+const SAVE_DEBOUNCE_MS = GENUI_STATE_SAVE_DEBOUNCE_MS
+const genUiStateCoordinator = createGenUiStateCoordinator()
 
 export interface GenUiCardCallbacks {
   onSaveState?: (state: GenUiState) => Promise<void> | void
@@ -39,7 +45,7 @@ export interface GenUiCardCallbacks {
     payload?: GenUiState
   }) => Promise<void> | void
   onDismiss?: () => Promise<void> | void
-  onPromote?: () => Promise<{ artifactId: string; version: number }> | void
+  onPromote?: (state: GenUiState) => Promise<{ artifactId: string; version: number }> | void
   onOpenArtifact?: (artifactId: string) => void
 }
 
@@ -71,8 +77,8 @@ export const GenUiEntry = memo(function GenUiEntry({
           ...(payload ? { payload } : {}),
         }),
       onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
-      onPromote: async () => {
-        const result = await host('genui.promote', { sessionId, entryId })
+      onPromote: async (state) => {
+        const result = await host('genui.promote', { sessionId, entryId, state })
         if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
         else openArtifact(result.artifactId)
         return result
@@ -86,8 +92,11 @@ export const GenUiEntry = memo(function GenUiEntry({
   )
 
   if (!entry) return null
+  const stateKey = `${sessionId}:${entryId}`
   return (
     <GenUiCardView
+      key={stateKey}
+      stateKey={stateKey}
       entry={entry}
       callbacks={callbacks}
       className={animation}
@@ -102,18 +111,46 @@ export const GenUiEntry = memo(function GenUiEntry({
  */
 export const GenUiCardView = memo(function GenUiCardView({
   entry,
+  stateKey,
   callbacks,
   className,
   forceOpenNonce = 0,
 }: {
   entry: Entry
+  stateKey?: string
   callbacks?: GenUiCardCallbacks
   className?: string
   forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
   const cardRef = useRef<HTMLDivElement>(null)
-  const [draftState, setDraftState] = useState<GenUiState>(() => ({ ...entry.state }))
+  const cardKey = stateKey ?? entry.id
+  const [sessionState, setSessionState] = useState<{
+    key: string
+    saver: GenUiStateSession
+  }>(() => ({
+    key: cardKey,
+    saver: genUiStateCoordinator.open({
+      key: cardKey,
+      initialState: entry.state,
+      status: entry.status,
+      delayMs: SAVE_DEBOUNCE_MS,
+      save: callbacks?.onSaveState,
+    }),
+  }))
+  const [draftState, setDraftState] = useState<GenUiState>(() => sessionState.saver.currentDraft())
+  if (sessionState.key !== cardKey) {
+    const nextSaver = genUiStateCoordinator.open({
+      key: cardKey,
+      initialState: entry.state,
+      status: entry.status,
+      delayMs: SAVE_DEBOUNCE_MS,
+      save: callbacks?.onSaveState,
+    })
+    setSessionState({ key: cardKey, saver: nextSaver })
+    setDraftState(nextSaver.currentDraft())
+  }
+  const saver = sessionState.saver
   const [busy, setBusy] = useState(false)
   const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -123,87 +160,78 @@ export const GenUiCardView = memo(function GenUiCardView({
     setSeenForce(forceOpenNonce)
     if (forceOpenNonce > 0) setExpanded(true)
   }
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const lastRemoteRef = useRef(JSON.stringify(entry.state))
 
-  // Sync local state when the agent updates the card in place via `render_ui(id, patchState)`.
+  useEffect(() => {
+    saver.setSave(callbacks?.onSaveState)
+  }, [callbacks?.onSaveState, saver])
+
+  // Sync local state when the agent updates the card in place via `render_ui(id, patchState)`
+  // while absorbing stale echoes of earlier local saves without clobbering newer edits.
   const remoteJson = JSON.stringify(entry.state)
   useEffect(() => {
-    if (remoteJson !== lastRemoteRef.current) {
-      lastRemoteRef.current = remoteJson
-      setDraftState({ ...entry.state })
+    const reconciled = saver.syncRemote(entry.state, entry.status)
+    if (reconciled !== null) {
+      setDraftState(reconciled)
     }
-  }, [entry.state, remoteJson])
+  }, [entry.state, entry.status, remoteJson, saver])
 
   useEffect(() => {
     if (entry.status === 'waiting') revealWaiting(cardRef.current)
   }, [entry.status])
 
   useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saver.attach()
+    const onPageHide = () => {
+      void saver.flushIfScheduled()
     }
-  }, [])
-
-  const scheduleSave = useCallback(
-    (nextState: GenUiState) => {
-      if (!callbacks?.onSaveState) return
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = setTimeout(() => {
-        saveTimerRef.current = null
-        void Promise.resolve(callbacks.onSaveState?.(nextState)).catch(() => {
-          // Local state remains responsive; transient save errors do not interrupt exploration.
-        })
-      }, SAVE_DEBOUNCE_MS)
-    },
-    [callbacks],
-  )
+    window.addEventListener('pagehide', onPageHide)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      saver.dispose()
+    }
+  }, [saver])
 
   const handleFieldChange = useCallback(
     (key: string, value: GenUiValue) => {
       setError(null)
-      setDraftState((prev) => {
-        const next = { ...prev, [key]: value }
-        scheduleSave(next)
-        return next
-      })
+      const next = saver.editField(key, value)
+      if (next !== null) setDraftState(next)
     },
-    [scheduleSave],
+    [saver],
   )
 
   const handleHtmlStateChange = useCallback(
     (nextState: GenUiState) => {
       setError(null)
-      setDraftState(nextState)
-      scheduleSave(nextState)
+      const next = saver.replaceState(nextState)
+      if (next !== null) setDraftState(next)
     },
-    [scheduleSave],
+    [saver],
   )
 
   const handleReset = useCallback(() => {
     const base = entry.initialState ?? entry.state
-    const next = { ...base }
-    setDraftState(next)
+    const next = saver.replaceState(base)
+    if (next !== null) setDraftState(next)
     setError(null)
-    scheduleSave(next)
-  }, [entry.initialState, entry.state, scheduleSave])
+  }, [entry.initialState, entry.state, saver])
 
   const handleDismiss = useCallback(async () => {
     if (busy || !callbacks?.onDismiss) return
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current)
-      saveTimerRef.current = null
-    }
+    saver.beginTerminalAction()
     setBusy(true)
     setError(null)
+    let succeeded = false
     try {
       await callbacks.onDismiss()
+      succeeded = true
     } catch (err) {
       setError(errorMessage(err))
     } finally {
+      saver.endTerminalAction(succeeded)
       setBusy(false)
     }
-  }, [busy, callbacks])
+  }, [busy, callbacks, saver])
 
   const handleSubmitPayload = useCallback(
     async (params: {
@@ -214,21 +242,21 @@ export const GenUiCardView = memo(function GenUiCardView({
       payload?: GenUiState
     }) => {
       if (busy || !callbacks?.onSubmit) return
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current)
-        saveTimerRef.current = null
-      }
+      saver.beginTerminalAction()
       setBusy(true)
       setError(null)
+      let succeeded = false
       try {
         await callbacks.onSubmit(params)
+        succeeded = true
       } catch (err) {
         setError(errorMessage(err))
       } finally {
+        saver.endTerminalAction(succeeded)
         setBusy(false)
       }
     },
-    [busy, callbacks],
+    [busy, callbacks, saver],
   )
 
   const handlePromote = useCallback(async () => {
@@ -240,13 +268,15 @@ export const GenUiCardView = memo(function GenUiCardView({
     setPromoting(true)
     setError(null)
     try {
-      await callbacks.onPromote()
+      await saver.commitState(async (latestState) => {
+        await callbacks.onPromote!(latestState)
+      })
     } catch (err) {
       setError(errorMessage(err))
     } finally {
       setPromoting(false)
     }
-  }, [callbacks, entry.artifactId, promoting])
+  }, [callbacks, entry.artifactId, promoting, saver])
 
   const handleButton = useCallback(
     async (button: GenUiButtonNode) => {

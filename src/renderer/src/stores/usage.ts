@@ -224,11 +224,14 @@ export function refreshOpenCodeLimits(options?: {
   force?: boolean
   onlyWhenNeedsRecovery?: boolean
   includeRemote?: boolean
+  hostIds?: readonly (string | null)[]
 }): void {
   const state = useAgentsStore.getState()
-  const hosts: (string | null)[] = options?.includeRemote
-    ? [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
-    : [null]
+  const hosts: readonly (string | null)[] =
+    options?.hostIds ??
+    (options?.includeRemote
+      ? [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
+      : [null])
   for (const hostId of hosts) {
     if (!reachable(hostId)) continue
     for (const agent of listedAgents(agentsOn(state, hostId))) {
@@ -264,12 +267,14 @@ export function spendReset(
 }
 
 /** What reads every plan limit this window knows of, by card key, each account once. */
-export function planLimitWays(): Map<string, LimitWay[]> {
+export function planLimitWays(
+  isReachable: (hostId: string | null) => boolean = reachable,
+): Map<string, LimitWay[]> {
   const state = useAgentsStore.getState()
   const hosts = [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
   return limitWays(
     hosts.map((hostId) => ({ hostId, agents: listedAgents(agentsOn(state, hostId)) })),
-    reachable,
+    isReachable,
   )
 }
 

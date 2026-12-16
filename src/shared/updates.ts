@@ -518,3 +518,127 @@ export function shouldDismissUpdatedNoticeOnReleaseNotesClose(
     normalizeReleaseVersion(status.current) ?? status.current.replace(/^v/i, '')
   return targetVersion === currentVersion
 }
+
+/**
+ * Whether the Settings > Updates page header should render its action bar (including the
+ * "Check for updates" button). Applies to both desktop and web clients whenever the connected
+ * host supports updates and its updater is not turned off.
+ */
+export function shouldShowUpdatesHeroActions(input: {
+  hasRemoteHosts: boolean
+  updatable: boolean | null
+  statusKind: UpdateState['kind'] | null
+}): boolean {
+  return input.hasRemoteHosts || (input.updatable !== false && input.statusKind !== 'off')
+}
+
+export interface AboutUpdatesSummaryInput {
+  isWeb: boolean
+  status: UpdateStatus | null
+  justChecked?: boolean
+  updatable?: boolean | null
+  githubOnly?: boolean
+  fleetAttentionCount?: number
+  fleetAvailableCount?: number
+  fleetLastCheckedAt?: number | null
+}
+
+export type AboutUpdatesSummary =
+  | { kind: 'attention'; count: number; showDot: true; highlight: true; checkedAt: null }
+  | { kind: 'available'; count: number; showDot: false; highlight: true; checkedAt: null }
+  | { kind: 'none'; showDot: false; highlight: false; checkedAt: null }
+  | { kind: 'notChecked'; showDot: false; highlight: false; checkedAt: null }
+  | { kind: 'checking'; showDot: false; highlight: false; checkedAt: null }
+  | { kind: 'downloading'; version: string; showDot: false; highlight: false; checkedAt: null }
+  | { kind: 'moving'; showDot: false; highlight: false; checkedAt: null }
+  | {
+      kind: 'failed' | 'moveFailed' | 'githubUnreachable'
+      showDot: true
+      highlight: true
+      checkedAt: null
+    }
+  | {
+      kind: 'offDevelopment' | 'offPackageManager'
+      showDot: false
+      highlight: false
+      checkedAt: null
+    }
+  | { kind: 'upToDate'; showDot: false; highlight: false; checkedAt: number | null }
+
+/**
+ * Derives the Settings > About update summary state so Web and Desktop only claim "up to date"
+ * after a check has actually succeeded (showing the last-checked timestamp when available),
+ * rather than falling back to "up to date" for unchecked idle, checking, error, or off states.
+ */
+export function deriveAboutUpdatesSummary(input: AboutUpdatesSummaryInput): AboutUpdatesSummary {
+  const attentionCount = !input.isWeb ? (input.fleetAttentionCount ?? 0) : 0
+  if (attentionCount > 0) {
+    return {
+      kind: 'attention',
+      count: attentionCount,
+      showDot: true,
+      highlight: true,
+      checkedAt: null,
+    }
+  }
+  const fleetAvailableCount = !input.isWeb ? (input.fleetAvailableCount ?? 0) : 0
+  if (fleetAvailableCount > 0) {
+    return {
+      kind: 'available',
+      count: fleetAvailableCount,
+      showDot: false,
+      highlight: true,
+      checkedAt: null,
+    }
+  }
+  if (input.updatable === false) {
+    return { kind: 'none', showDot: false, highlight: false, checkedAt: null }
+  }
+  const state = input.status?.state ?? null
+  if (!state) {
+    return { kind: 'notChecked', showDot: false, highlight: false, checkedAt: null }
+  }
+  switch (state.kind) {
+    case 'available':
+    case 'ready':
+      return { kind: 'available', count: 1, showDot: false, highlight: true, checkedAt: null }
+    case 'downloading':
+      return {
+        kind: 'downloading',
+        version: state.version,
+        showDot: false,
+        highlight: false,
+        checkedAt: null,
+      }
+    case 'moving':
+      return { kind: 'moving', showDot: false, highlight: false, checkedAt: null }
+    case 'checking':
+      return { kind: 'checking', showDot: false, highlight: false, checkedAt: null }
+    case 'error':
+      return {
+        kind: state.move
+          ? 'moveFailed'
+          : state.githubUnreachable && input.githubOnly
+            ? 'githubUnreachable'
+            : 'failed',
+        showDot: true,
+        highlight: true,
+        checkedAt: null,
+      }
+    case 'off':
+      return {
+        kind: state.reason === 'development' ? 'offDevelopment' : 'offPackageManager',
+        showDot: false,
+        highlight: false,
+        checkedAt: null,
+      }
+    case 'idle': {
+      const checkedAt =
+        state.checkedAt ?? (!input.isWeb ? (input.fleetLastCheckedAt ?? null) : null)
+      if (input.justChecked || checkedAt !== null) {
+        return { kind: 'upToDate', showDot: false, highlight: false, checkedAt }
+      }
+      return { kind: 'notChecked', showDot: false, highlight: false, checkedAt: null }
+    }
+  }
+}
