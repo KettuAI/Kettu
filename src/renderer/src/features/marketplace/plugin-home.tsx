@@ -9,6 +9,7 @@ import {
   AiBrain01Icon,
   ArrowDown01Icon,
   AtIcon,
+  CloudUploadIcon,
   CommandLineIcon,
   Download01Icon,
   FlashIcon,
@@ -55,6 +56,7 @@ import {
   openMarketplace,
   openPluginPane,
   openSession,
+  openSettingsRow,
   setMarketplaceTab,
   useViewStore,
   type MarketplaceTab,
@@ -101,6 +103,7 @@ const WHERE_ICON = {
   action: Search01Icon,
   tools: AiBrain01Icon,
   bots: Message01Icon,
+  sync: CloudUploadIcon,
 } as const satisfies Record<string, IconSvgElement>
 
 /** One place the plugin shows up: where, what it adds there, and a way to it. */
@@ -148,7 +151,7 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   const [choosing, setChoosing] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
-  if (!contents.script && !contents.memoryBackend) return null
+  if (!contents.script && !contents.memoryBackend && !contents.syncBackend) return null
   const rows: ReactNode[] = []
   for (const pane of contents.views.filter((view) => view.pane)) {
     rows.push(
@@ -240,6 +243,31 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
           plugin.enabled && (
             <button type="button" className="k-plug-go" onClick={openBotsEntries}>
               {t('plugin.where.openBots')}
+            </button>
+          )
+        }
+      />,
+    )
+  }
+  if (contents.syncBackend) {
+    const sb = contents.syncBackend
+    const sbTitle = languageText(sb.title, locale) || sb.id
+    const sbDesc = sb.description ? languageText(sb.description, locale) : null
+    rows.push(
+      <WhereRow
+        key="syncBackend"
+        icon={WHERE_ICON.sync}
+        place={t('plugin.where.sync')}
+        title={t('plugin.where.syncProvider')}
+        note={sbDesc ? `${sbTitle} · ${sbDesc}` : sbTitle}
+        end={
+          !isWeb && (
+            <button
+              type="button"
+              className="k-plug-go"
+              onClick={() => openSettingsRow('sync', null, 'backend')}
+            >
+              {t('plugin.where.openSync')}
             </button>
           )
         }

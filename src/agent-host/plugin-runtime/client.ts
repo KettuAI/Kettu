@@ -311,10 +311,17 @@ export class PluginHostClient {
 
   /** Lets a plugin that crashed too often be woken again. */
   async enable(pluginId: string): Promise<void> {
-    if (this.statuses.get(pluginId)?.state !== 'disabled') return
-    if (this.port) await this.request({ type: 'enable', pluginId })
-    else this.statuses.delete(pluginId)
-    this.changed()
+    const wasDisabled = this.statuses.get(pluginId)?.state === 'disabled'
+    if (this.port) {
+      try {
+        await this.request({ type: 'enable', pluginId })
+      } catch (error) {
+        if (!(error instanceof PluginRequestError && error.code === 'unavailable')) throw error
+      }
+    }
+    const stillDisabled = this.statuses.get(pluginId)?.state === 'disabled'
+    if (stillDisabled) this.statuses.delete(pluginId)
+    if (wasDisabled || stillDisabled) this.changed()
   }
 
   /** Every plugin that was woken since the agent host started, with why one is disabled. */

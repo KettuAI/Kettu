@@ -53,7 +53,7 @@ describe('daemon plugin host', () => {
         "import { writeFileSync } from 'node:fs'",
         "process.on('message', (msg) => {",
         "  if (msg?.type === 'plugin-host:init') {",
-        '    const init = { wasmPath: msg.wasmPath, socketPath: msg.socketPath }',
+        '    const init = { wasmPath: msg.wasmPath, socketPath: msg.socketPath, execArgv: process.execArgv }',
         '    writeFileSync(process.env.KETTU_PROBE_OUT, JSON.stringify(init))',
         "    process.send?.({ type: 'plugin-host:ready' })",
         "  } else if (msg?.type === 'plugin-host:ping') {",
@@ -89,8 +89,13 @@ describe('daemon plugin host', () => {
     const received = JSON.parse(await readFile(probeOut, 'utf8')) as {
       wasmPath: string
       socketPath: string
+      execArgv: string[]
     }
-    expect(received).toEqual({ wasmPath, socketPath })
+    expect(received).toEqual({
+      wasmPath,
+      socketPath,
+      execArgv: ['--max-old-space-size=256'],
+    })
 
     // Re-requesting while already ready re-announces the existing socket without restarting.
     host.setWanted(true)

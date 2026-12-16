@@ -1,0 +1,317 @@
+# Kettu Plugin Developer Guide
+
+This reference documents Kettu's plugin architecture, package format, manifest contract, permission model, QuickJS sandbox quotas, declarative UI primitives, pluggable backends, and Tier 3 native plugin boundaries.
+
+- TypeScript definitions for plugin scripts and manifests live in [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) (MIT-licensed so plugin repositories may copy it directly).
+- A minimal working example lives in [`packages/plugin-api/sample/`](../packages/plugin-api/sample/).
+- Theme tokens and DOM selectors for bundled themes are documented in [`docs/themes.md`](./themes.md).
+
+## 1. Plugin Tiers
+
+Kettu organizes extensions into three runtime tiers with strict isolation boundaries:
+
+| Tier   | Runtime                     | Distribution                         | Capabilities                                                                                           |
+| ------ | --------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Tier 1 | Declarative (no script)     | Marketplace, GitHub, or local folder | Skills, MCP servers (`mcp.json`), commands, roles, Workflows, themes, and artifact templates           |
+| Tier 2 | QuickJS WebAssembly sandbox | Marketplace, GitHub, or local folder | Everything in Tier 1 plus a single JS script with explicit opt-in permissions and `kettu.*` API        |
+| Tier 3 | Signed native helper binary | Official signed release channel      | OS-native integrations (e.g., macOS Dynamic Island, Remote Desktop) over stdio JSON + local stream bus |
+
+Every Tier 1 and Tier 2 plugin uses the [Agent Plugins](https://agent-plugins.org/) package layout, with Kettu-specific declarations under `extensions["sh.kettu"]` and assets under `sh.kettu/`. Portable `hooks.json` / `hooks/` files from other tools are detected and ignored (never executed).
+
+## 2. Package Layout
+
+A plugin package is a directory or archive of at most **2,000 files** and **50 MiB** total. Symbolic links, paths escaping the package root, Windows-reserved filenames, and case-colliding paths are refused.
+
+```text
+my-plugin/
+├── plugin.json                  # Required manifest (<= 256 KiB)
+├── mcp.json                     # Optional portable MCP servers (<= 256 KiB)
+├── assets/
+│   └── icon.png                 # Optional icon (PNG, JPEG, or WebP, <= 512 KiB; SVG is ignored)
+├── skills/
+│   └── <skill-name>/
+│       └── SKILL.md             # Agent skill installed alongside the plugin
+└── sh.kettu/
+    ├── main.js                  # Optional Tier 2 bundled QuickJS script (<= 8 MiB)
+    ├── commands/                # Slash commands (.md or <name>/command.md)
+    ├── roles/                   # Agent roles (.md or <name>/role.md)
+    ├── workflows/               # Workflow definitions (.yaml/.yml or <name>/workflow.yaml)
+    ├── themes/                  # Theme JSON files (.json or <name>/theme.json)
+    └── templates/               # Artifact templates (file or <name>/template.json + starters)
+```
+
+### Portable `mcp.json`
+
+`mcp.json` must match the schema version declared in `plugin.json` (`1.0.0` or `1.1.0`) and declare explicit server transports (`stdio`, `streamable-http`, or `sse`, up to 50 servers):
+
+- `stdio`: bare executable name on `PATH` or bundled path starting with `./` (must exist in the package; executable bit preserved). Supports `args` (up to 100), `env` (up to 60; `PLUGIN_ROOT` and `PLUGIN_DATA` are reserved and injected by Kettu), and `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` placeholder expansion.
+- `streamable-http` / `sse`: requires `https://` (or `http://` on loopback `localhost` / `127.x.x.x` / `[::1]`) without embedded credentials or URL fragments, plus optional `headers`.
+
+## 3. Manifest Reference (`plugin.json`)
+
+### Top-Level Fields
+
+| Field         | Type                        | Notes                                                                                                     |
+| ------------- | --------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `$schema`     | `string` (required)         | `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` or `1.1.0`                                   |
+| `name`        | `string` (required)         | Lowercase identifier matching `/^(?!.*(?:--\|\.\.))[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$/`               |
+| `displayName` | `string`                    | Human-readable title (supported in schema `1.1.0`)                                                        |
+| `version`     | `string`                    | Package version string                                                                                    |
+| `description` | `string`                    | Single-line summary (up to 2,000 characters)                                                              |
+| `author`      | `{ name?, email?, url? }`   | Author metadata                                                                                           |
+| `homepage`    | `string`                    | Project homepage URL                                                                                      |
+| `repository`  | `string`                    | Source repository URL                                                                                     |
+| `license`     | `string`                    | SPDX license identifier                                                                                   |
+| `keywords`    | `string[]`                  | Discovery keywords                                                                                        |
+| `category`    | `string`                    | Optional catalog category (`bots`, `notifications`, `devtools`, `productivity`, `integration`, `desktop`) |
+| `locales`     | `Record<lang, LocaleEntry>` | Optional BCP-47 localized metadata (`name`, `title`, `description`, `summary`, `about`; up to 12 locales) |
+| `i18n`        | `Record<lang, LocaleEntry>` | Alias for `locales` (merged with `locales` and `extensions["sh.kettu"].locales`)                          |
+| `extensions`  | `{ "sh.kettu"?: ... }`      | Client-specific extensions                                                                                |
+
+### `extensions["sh.kettu"]` (Format 1)
+
+| Field           | Requires `script` | Permission Needed | Description                                                                                                                             |
+| --------------- | ----------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`        | No                | None              | Required; must be `1`                                                                                                                   |
+| `kettu`         | No                | None              | Semver range of supported Kettu versions (e.g., `>=0.2.0`)                                                                              |
+| `category`      | No                | None              | Overrides top-level `category`                                                                                                          |
+| `tags`          | No                | None              | Up to 12 discovery tags, at most 32 characters each                                                                                     |
+| `locales`       | No                | None              | Localized metadata overrides by BCP-47 tag                                                                                              |
+| `title`         | No                | None              | Localized title string or `Record<lang, string>`                                                                                        |
+| `description`   | No                | None              | Localized description string or `Record<lang, string>`                                                                                  |
+| `script`        | —                 | None              | Package-relative `./...` path to the single bundled JS file                                                                             |
+| `api`           | Yes               | None              | Required when `script` is set; currently `1`                                                                                            |
+| `permissions`   | No                | —                 | Explicit allowlist of permissions requested by the script                                                                               |
+| `events`        | No                | Per event         | Hook/event names that wake the script (see `PLUGIN_HOOK_EVENTS`)                                                                        |
+| `settings`      | No                | None              | Declarative settings (`boolean`, `string`, `select`, `secret`, `url`); supports localized `title`, `description`, and `options[].title` |
+| `tools`         | Yes               | `tools`           | Up to 16 MCP tools exposed to agents as `<plugin>__<tool>`                                                                              |
+| `views`         | Yes               | None              | Declarative UI views (`list`, `detail`, `form`, `actions`), optionally `pane: true` or `page: true`                                     |
+| `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                         |
+| `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                      |
+| `links`         | Yes               | `network:<host>`  | Hover link reference patterns (`link.card`) restricted to granted network hosts                                                         |
+| `channels`      | Yes               | None              | One-way notification channels (`channel.notice`)                                                                                        |
+| `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                        |
+| `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                    |
+| `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                           |
+| `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                    |
+
+### Localized Settings Example
+
+`settings` entries accept either a plain string or a BCP-47 language map for `title`, `description`, and `select` option `title` fields:
+
+```json
+{
+  "settings": [
+    {
+      "key": "endpoint",
+      "type": "url",
+      "title": { "en": "Server URL", "zh-CN": "服务器地址" },
+      "description": { "en": "Base endpoint URL.", "zh-CN": "基础接口地址。" },
+      "required": true
+    },
+    {
+      "key": "mode",
+      "type": "select",
+      "title": { "en": "Sync mode", "zh-CN": "同步模式" },
+      "default": "auto",
+      "options": [
+        { "value": "auto", "title": { "en": "Automatic", "zh-CN": "自动" } },
+        { "value": "manual", "title": { "en": "Manual", "zh-CN": "手动" } }
+      ]
+    },
+    {
+      "key": "apiToken",
+      "type": "secret",
+      "title": { "en": "API token", "zh-CN": "API 令牌" },
+      "required": true
+    }
+  ]
+}
+```
+
+Secrets never accept a `default`, live exclusively in the host key store (max 8,192 bytes), and are never echoed to the UI or sync snapshots. Marking a `string`, `url`, or `secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
+
+## 4. Permissions and Update Security
+
+A plugin script may only invoke APIs covered by permissions declared in `extensions["sh.kettu"].permissions` and approved by the user at install or update time.
+
+### Complete Permission Table (16 Permissions)
+
+| Permission                          | Risk    | Grants                                                                                                                                                                                                             |
+| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                   |
+| `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)            |
+| `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                 |
+| `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                              |
+| `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                   |
+| `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                             |
+| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                  |
+| `requests.check`                    | caution | `session.permissionRequested` hook (may return `{ deny }`, never allow; skipped in Full access)                                                                                                                    |
+| `requests.answer`                   | high    | `requests.answer` (`allow_once` or `deny` only) and pending command/path details in `channel.notice`                                                                                                               |
+| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                     |
+| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host ID, and account bearer token)                                                                                                                            |
+| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host list; never exposes IPs, ports, keys, or tokens)                                                                                                                        |
+| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                             |
+| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
+| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                        |
+| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                     |
+
+### Update Approval Gate
+
+Background safe auto-updates (`updates.autoUpdateSafeExtensions`) only install revisions whose privileged surface has not expanded or mutated. An update is **always held** for explicit user review when it:
+
+- Introduces a `script` where none was installed before;
+- Requests any permission not granted to the installed version;
+- Adds any `mcp.json` server, or modifies an existing server's transport, `command`, `args`, `env`, `cwd`, `url`, `headers`, or referenced bundled executable/script file contents;
+- Introduces or modifies a `native` declaration (`extensions["sh.kettu"].native`, `native.json`, `sh.kettu/native.json`, or bundled native binaries).
+
+When the user approves a held update, Kettu re-verifies the fetched package's permissions, server digests, and native digest before applying (TOCTOU guard) and refuses the install if the upstream revision changed since review.
+
+## 5. QuickJS Sandbox Runtime and Quotas
+
+Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the dedicated `plugin-host` utility process (Node heap capped at **256 MiB** on both Desktop and Daemon). Scripts see only `kettu`, `console`, `setTimeout`, `clearTimeout`, `module`, and `exports`; no Node globals, filesystem access, child processes, or host objects are exposed. Every value crossing the boundary is serialized as JSON.
+
+### Runtime Limits
+
+| Resource / Limit                      | Value                                                                                                                                                  |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| QuickJS runtime memory                | 64 MiB per plugin                                                                                                                                      |
+| QuickJS call stack                    | 256 KiB per plugin                                                                                                                                     |
+| Script bundle size                    | 8 MiB                                                                                                                                                  |
+| Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                           |
+| Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download`, `120,000 ms` for `remote.inbox.send`)                                                           |
+| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks carrying 2 MiB ciphertext Base64)                                                                                    |
+| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                    |
+| Console log line length               | 8 KiB (truncated)                                                                                                                                      |
+| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker |
+| Plugin storage (`storage.*`)          | 256 KiB total JSON, 1,000 keys, 128 chars/key                                                                                                          |
+| Status line (`status.set`)            | 120 characters, single line                                                                                                                            |
+| Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                      |
+| Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                        |
+| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body; 1 s..60 s timeout (default 20 s)                                                                   |
+| `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                   |
+| `network.ws.*`                        | Max 4 open WebSockets per plugin                                                                                                                       |
+| `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                  |
+| `remote.stream.send`                  | 256 KiB JSON payload per message                                                                                                                       |
+
+### Lifecycle and Lazy Activation
+
+Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
+
+## 6. Host API (`kettu.call` and `kettu.on`)
+
+Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and `kettu.on(name, listener)`.
+
+### Zero-Permission Primitives
+
+- **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `status.set(text | null)`
+- **Storage**: `storage.get(key)`, `storage.set(key, value)`, `storage.delete(key)`, `storage.keys()`
+- **Cryptography & Encoding** (Node built-in `crypto` & `Buffer`, 1 MiB cap per call):
+  - `kettu.call('random.bytes', length)` -> lowercase hex string (`1..256` bytes)
+  - `kettu.call('crypto.sha256', { data, encoding?: 'utf8' | 'base64' })` -> `{ hex, base64 }`
+  - `kettu.call('crypto.hmacSha256', { key, keyEncoding?: 'utf8' | 'base64' | 'hex', data, dataEncoding?: 'utf8' | 'base64' })` -> `{ hex, base64 }`
+  - `kettu.call('encoding.base64Encode', { data, urlSafe? } | { bytes, urlSafe? })` -> `{ base64, byteLength }`
+  - `kettu.call('encoding.base64Decode', { data, output?: 'utf8' | 'bytes' })` -> `{ text?, bytes?, byteLength }`
+
+```js
+// Example: verifying an HMAC-SHA256 webhook signature inside a QuickJS plugin
+const secret = await kettu.call('settings.secret', 'webhookSecret')
+const { hex } = await kettu.call('crypto.hmacSha256', {
+  key: secret,
+  data: rawPayload,
+})
+```
+
+### Exporting Agent Tools (`tools` permission)
+
+Declare each tool in `extensions["sh.kettu"].tools` with a closed JSON Schema (`additionalProperties: false`) and export a matching function:
+
+```js
+exports.lookup = async ({ query }) => {
+  return `Result for ${query}`
+}
+```
+
+Kettu validates arguments against the declared schema, exposes the tool to agents as `<plugin>__<tool>`, and returns thrown errors or timeouts safely to the agent.
+
+## 7. Declarative Views, Search Actions, Mentions, and Link Cards
+
+Plugins never render arbitrary HTML or CSS in the Kettu shell. Instead, scripts return typed JSON payloads that Kettu renders natively across desktop and web using its own components and theme tokens.
+
+### Declarative Views (`views`)
+
+Declare views with `id`, `kind`, localized `title`, optional `description`, `icon`, and either `pane: true` (session side panel tab) or `page: true` (inline section on the plugin's Marketplace page; mutually exclusive with `pane`):
+
+| Kind      | Data Shape                                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------- |
+| `list`    | `rows` (up to 200) with `title`, `subtitle`, `mono`, `icon`, `badges`, `end`, `actions`, plus `empty`         |
+| `detail`  | `title`, `subtitle`, `icon`, `badges`, `fields` (up to 50), Markdown `body` (up to 20,000 chars, no raw HTML) |
+| `form`    | `fields` (up to 30: `switch`, `choice`, `text`) and a `submit` action                                         |
+| `actions` | Optional `text` (up to 500 chars) and 1..12 action buttons                                                    |
+
+Handle `view.data` (30 s deadline) to supply data and `view.action` to handle clicks, optionally returning `{ notice?, error?, open?: { view, params? } }`.
+
+### Search Actions (`actions`)
+
+Declare entries under `actions` and handle `action.run`. Actions appear in Search under the plugin's group and as buttons on the plugin page. Returning `{ open: { view } }` opens a declared `pane` view in the active session.
+
+### `@` Mentions (`mentions`, requires `prompt.attach`)
+
+Handle `mention.search` (3 s deadline, up to 20 items) and `mention.content` (5 s deadline, up to 16,000 chars per item / 48,000 chars per message) to inject external items into prompts as clearly attributed attachments without altering user text.
+
+### Link Reference Cards (`links`)
+
+Declare `https://host/path` patterns (literals, `*`, `{param}`, trailing `**`) restricted to hosts covered by the plugin's `network:` permissions. Handle `link.card` (3 s deadline) to return a structured hover card using one of five layout templates: `summary` (default), `grid`, `media-row`, `media-banner`, or `reference`. Card images (`media.src`, `footer.image`) may be PNG/JPEG/WebP `data:` URLs (up to 512 KiB) or `https://` URLs on permitted domains, which the host fetches and validates before display.
+
+## 8. Pluggable Backends and Bridges
+
+### Cloud Sync Backend (`syncBackend`)
+
+A plugin declaring `syncBackend: { id, title, description? }` can be selected in **Settings > Cloud sync** as an end-to-end encrypted storage backend. Kettu encrypts and decrypts everything on the host before calling the plugin—scripts only ever see opaque Base64 ciphertext (`<= 2 MiB` per object) and metadata.
+
+Handle six hooks (activated via `syncBackend:<id>`):
+
+- `sync.getStatus` -> `{ generation, nextRevision, itemCount, usedBytes, quotaBytes }`
+- `sync.listItems` (`{ sinceRevision, limit? }`) -> `{ generation, latestRevision, hasMore, items }`
+- `sync.getItem` (`{ domain, itemId }`) -> `SyncBackendItem | null`
+- `sync.putItem` (`{ domain, itemId, generation, expectedEtag, schemaVersion, ciphertextBase64, deviceId? }`) -> `{ ok: true, revision, etag, sizeBytes, updatedAt }` or `{ ok: false, conflict: true, currentEtag, currentRevision }`
+- `sync.deleteItem` (`{ domain, itemId, generation, expectedEtag, deviceId? }`) -> `{ ok: true, revision, etag, tombstoneExpiresAt }` or conflict
+- `sync.resetVault` -> `{ generation, nextRevision, updatedAt }`
+
+### Memory Backend (`memoryBackend`)
+
+A plugin declaring `memoryBackend: { id, title, description?, layers, capabilities }` can back any subset of `global`, `project`, and `bot` memory layers in **Settings > Memory**. Project scopes carry portable `projectKey` + `projectName` identifiers (never local paths).
+
+Handle seven hooks (activated via `memoryBackend:<id>`):
+
+- `memory.getStatus` (5,000 ms deadline) -> `{ healthy, summary?, counts?, quota? }`
+- `memory.getSessionContext` (1,500 ms **hard fail-open** deadline) -> `{ kind: 'entries', entries, total? }` or `{ kind: 'text', text, total? }`
+- `memory.list` (`{ scope, query?, offset, limit }`) -> `{ items, hasMore, total?, mode? }`
+- `memory.get` (`{ scope, id }`) -> `MemoryBackendEntry | null`
+- `memory.create` / `memory.update` -> `{ ok: true, entry }` or `{ ok: false, code, message }`
+- `memory.delete` -> `{ ok: true, deleted }` or `{ ok: false, code, message }`
+
+### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
+
+Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
+
+- Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, and `botChannel.test`.
+- Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
+- `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
+
+## 9. Tier 3 Native Plugins
+
+Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for example, hardware-accelerated screen capture/input or macOS notch overlays). Because native binaries run outside the WASM sandbox, **Tier 3 native plugins are currently distributed exclusively through Kettu's official signed release channel** rather than arbitrary third-party installs:
+
+- Release channel manifests are verified with Kettu's Ed25519 release signing keys, and every downloaded binary is verified by SHA-256 before activation.
+- Helper processes spawn with a minimal sanitized environment (no user shell env, agent credentials, or cloud tokens), communicate control frames over bounded `<= 1 MiB` stdio JSON lines, and use per-launch `0600` Unix domain sockets / Windows named pipes authenticated by a 32-byte one-time token for binary streaming.
+- Native capabilities such as `desktop.control` are enforced at runtime by the host before granting control mode or forwarding input events.
+- Native helpers share a 3-crashes-per-minute circuit breaker so a helper crash never destabilizes Kettu.
+
+## 10. Local Development and Verification
+
+1. Create a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
+2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) into your project or reference it via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
+3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
+4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.

@@ -3059,4 +3059,119 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
     await service.dispose()
     await stuckService.dispose()
   })
+
+  it('enforces desktop.control permission before granting control, injecting input, or running agent actions', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+    }
+    let hasControl = false
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getComputerUseEnabled: () => true,
+      getAllowRemoteAgentAutomation: () => true,
+      getHostName: () => 'Mac Mini',
+      getInstalledBinary: () => ({
+        installed: true,
+        enabled: true,
+        binaryPath: '/fake/rd-bin',
+        permissions: hasControl
+          ? ['remote.hosts', 'remote.stream', 'desktop.control']
+          : ['remote.hosts', 'remote.stream'],
+      }),
+      hasPermission: (perm) =>
+        perm === 'remote.stream' ||
+        perm === 'remote.hosts' ||
+        (perm === 'desktop.control' && hasControl),
+      bridge,
+    })
+
+    const caller: RemoteDesktopCaller = {
+      kind: 'remote',
+      deviceId: 'dev-1',
+      deviceName: 'iPad',
+      via: 'direct',
+      role: 'owner',
+    }
+
+    // Without desktop.control, requesting control mode is forbidden, while view-only mode is allowed.
+    await expect(
+      service.handleRequest(caller, 'remoteDesktop.open', { mode: 'control' }),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      message: expect.stringContaining('desktop.control'),
+    })
+
+    const openedView = (await service.handleRequest(caller, 'remoteDesktop.open', {
+      mode: 'view',
+    })) as { viewerId: string; mode: string }
+    expect(openedView.mode).toBe('view')
+
+    await expect(
+      service.handleRequest(caller, 'remoteDesktop.takeOver', { viewerId: openedView.viewerId }),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      message: expect.stringContaining('desktop.control'),
+    })
+    await expect(
+      service.handleRequest(caller, 'remoteDesktop.setMode', {
+        viewerId: openedView.viewerId,
+        mode: 'control',
+      }),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      message: expect.stringContaining('desktop.control'),
+    })
+
+    // Agent computer_screen_act is refused without desktop.control.
+    const actDenied = await service.handleAgentCall(
+      'local',
+      {
+        agentId: 'codex',
+        agentName: 'Codex',
+        sourceHostName: 'Mac Mini',
+        sourceSessionId: 'sess-no-control',
+        sessionTitle: 'No control',
+      },
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+    expect(actDenied.isError).toBe(true)
+    expect(actDenied.content[0]?.type === 'text' && actDenied.content[0].text).toContain(
+      'desktop.control',
+    )
+
+    // Once desktop.control is granted, promoting to control works; if revoked mid-session, input is blocked.
+    hasControl = true
+    const promoted = (await service.handleRequest(caller, 'remoteDesktop.setMode', {
+      viewerId: openedView.viewerId,
+      mode: 'control',
+    })) as { mode: string }
+    expect(promoted.mode).toBe('control')
+
+    hasControl = false
+    const handle = bridge.viewerHandles.get(openedView.viewerId)!
+    const beforeCount = handle.sentControls.length
+    await expect(
+      service.handleRequest(caller, 'remoteDesktop.input', {
+        viewerId: openedView.viewerId,
+        event: { kind: 'key', code: 'KeyA', action: 'down', modifiers: [] },
+      }),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      message: expect.stringContaining('desktop.control'),
+    })
+    await expect(
+      service.handleRequest(caller, 'remoteDesktop.releaseAll', { viewerId: openedView.viewerId }),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      message: expect.stringContaining('desktop.control'),
+    })
+    expect(handle.sentControls).toHaveLength(beforeCount)
+
+    await service.dispose()
+  })
 })

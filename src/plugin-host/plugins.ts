@@ -102,10 +102,10 @@ export class PluginManager {
     this.changed()
   }
 
-  /** Lets a plugin that crashed too often be woken again. */
+  /** Lets a plugin that crashed too often be woken again and clears its crash history. */
   enable(pluginId: string): void {
     const entry = this.entries.get(pluginId)
-    if (!entry?.disabled) return
+    if (!entry || (!entry.disabled && entry.crashes.length === 0 && entry.reason === null)) return
     entry.disabled = false
     entry.crashes = []
     entry.reason = null

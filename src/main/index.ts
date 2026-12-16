@@ -1236,8 +1236,11 @@ async function start(): Promise<void> {
         enabled: nativePlugins.isEnabled(REMOTE_DESKTOP_PLUGIN_ID),
         binaryPath,
         version: record?.installedVersion ?? undefined,
+        permissions: record?.manifest.permissions,
       }
     },
+    hasPermission: (permission) =>
+      nativePlugins.hasPermission(REMOTE_DESKTOP_PLUGIN_ID, permission),
     getComputerHold: () => computerHold,
     pauseComputerUse: (sessionId) => {
       agentHost.computerControl(sessionId, 'take-over')
