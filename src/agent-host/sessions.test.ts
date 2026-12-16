@@ -39882,3 +39882,131 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
     expect(removedThreadIds).not.toContain(histTask.id)
   })
 })
+
+describe('内置 MCP 关闭 memory 能力组与单工具裁剪对会话注入的联动 (#6109)', () => {
+  it('关闭 memory 组时跳过 <kettu-memory>，单关写记忆工具时透传精细权限', async () => {
+    const repo = path.join(dir, 'repo-mem-disable')
+    await mkdir(repo, { recursive: true })
+
+    const seenAttach: SessionOptions[] = []
+    const indexCalls: Array<boolean | Record<string, boolean>> = []
+    let counter = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      systemPromptAppend: true,
+      newSession: vi.fn(async (_cwd: string, options: SessionOptions) => {
+        seenAttach.push(options)
+        return { sessionId: `acp-mem-${++counter}`, config: [] }
+      }),
+      register: vi.fn(),
+      unregister: vi.fn(),
+      reopen: vi.fn(),
+      rootOf: (id: string) => id,
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const })),
+      cancel: vi.fn(async () => {}),
+      close: vi.fn(),
+    } as unknown as AgentConnection
+
+    const runtime = {
+      agentId: 'antigravity' as const,
+      connection,
+      init: {
+        name: 'Google Antigravity',
+        version: '1.5.26',
+        capabilities: {
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: false,
+          loadSession: false,
+          resumeSession: false,
+          listSessions: false,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    let memoryDisabled = true
+    const partialAccess = {
+      read: true,
+      list: true,
+      write: false,
+      update: false,
+      forget: false,
+    }
+
+    const { sessions } = manager(
+      { find: () => ({ path: repo, name: 'Demo', addedAt: 0, lastOpenedAt: 0 }) },
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'Google Antigravity',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        mcp: {
+          servers: () => [
+            {
+              type: 'http',
+              name: 'kettu',
+              url: 'http://127.0.0.1:1/mcp',
+              headers: [],
+            },
+          ],
+          library: () => [],
+          detached: () => {},
+          turnEnded: () => {},
+          guide: () => 'GUIDE-ONLY-GENUI',
+          memoryDisabled: () => memoryDisabled,
+          memoryTools: () => (memoryDisabled ? null : partialAccess),
+        },
+        memory: {
+          enabled: true,
+          index: async (_project, tools) => {
+            indexCalls.push(tools as boolean | Record<string, boolean>)
+            return '<kettu-memory>readonly-index</kettu-memory>'
+          },
+          save: async () => {
+            throw new Error('unused')
+          },
+          remove: async () => {
+            throw new Error('unused')
+          },
+          undo: async () => 'gone',
+        },
+      },
+    )
+
+    await sessions.load()
+
+    // 1. memory 组被内置 MCP 关闭时：完全跳过 <kettu-memory> 注入
+    await sessions.create({ agentId: 'antigravity', projectPath: repo }, 'port-1')
+    expect(seenAttach).toHaveLength(1)
+    expect(seenAttach[0]!.memory).toBeUndefined()
+    expect(seenAttach[0]!.systemPromptAppend).toContain('<kettu-guide>')
+    expect(seenAttach[0]!.systemPromptAppend).not.toContain('<kettu-memory>')
+    expect(indexCalls).toHaveLength(0)
+
+    // 2. memory 组开启但写工具单关时：透传精细 MemoryToolAccess 给 memory.index
+    memoryDisabled = false
+    await sessions.create({ agentId: 'antigravity', projectPath: repo }, 'port-1')
+    expect(seenAttach).toHaveLength(2)
+    expect(seenAttach[1]!.memory?.text).toBe('<kettu-memory>readonly-index</kettu-memory>')
+    expect(seenAttach[1]!.systemPromptAppend).toContain(
+      '<kettu-memory>readonly-index</kettu-memory>',
+    )
+    expect(indexCalls).toEqual([partialAccess])
+  })
+})

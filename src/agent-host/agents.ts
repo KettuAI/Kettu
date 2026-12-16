@@ -11027,6 +11027,29 @@ export class AgentManager {
     if (slot.def.id === 'codex') await this.syncCodexConfiguredAccount(slot)
   }
 
+  /**
+   * 内置或托管 Skills 变更后刷新 OpenCode 进程环境变量：空闲时立即回收以重新加载
+   * `OPENCODE_CONFIG_CONTENT` 中的最新技能目录，有活跃会话时延后至空闲回收。
+   */
+  async openCodeSkillsChanged(): Promise<void> {
+    for (const slot of this.slots.values()) {
+      if (slot.def.id !== 'opencode' || !slot.runtime) continue
+      const activeCount = (this.hooks.activeSessions ?? this.hooks.liveSessions)(slot.id)
+      if (activeCount === 0) {
+        if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+          await this.hooks.dropPrepared(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) === 0) {
+          await this.stopProcess(slot)
+        } else {
+          slot.openCodeRestartPending = true
+        }
+      } else {
+        slot.openCodeRestartPending = true
+      }
+    }
+  }
+
   private glmCredentialsPath(slot: Slot): string {
     return glmCredentialsFile(this.deps.env.agentEnv(slot.id), os.homedir(), this.deps.platform)
   }

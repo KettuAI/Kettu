@@ -73,7 +73,13 @@ import type {
 } from './driver'
 import { formatEntry, newId, normalizeBody, oneLine } from './entry-file'
 import { MemoryError } from './errors'
-import { defangMemoryText, INDEX_BYTES, indexText, type LayerContextInput } from './index-text'
+import {
+  defangMemoryText,
+  INDEX_BYTES,
+  indexText,
+  type LayerContextInput,
+  type MemoryToolAccess,
+} from './index-text'
 import { PluginMemoryDriver } from './plugin-driver'
 import { secretKind } from './secrets'
 
@@ -1499,7 +1505,11 @@ export class MemoryService {
    * Never throws on external backend timeout or error (fails open per layer so session startup is
    * never blocked).
    */
-  async index(project: string | null, tools: boolean, botMemory = false): Promise<string> {
+  async index(
+    project: string | null,
+    tools: boolean | MemoryToolAccess,
+    botMemory = false,
+  ): Promise<string> {
     const globalPromise = this.fetchLayerContext({ layer: 'global' }, INDEX_BYTES)
     if (project === null) {
       const global = await globalPromise
