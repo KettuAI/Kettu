@@ -3,7 +3,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ManagedSshServer, SshSecretsPush } from '@shared/ssh-vault'
 import { sshProblem, type SshProgram } from '../../remote-host/ssh'
 import { sshKnownHostsFile, upsertKettuKnownHost } from '../../main/ssh-known-hosts'
@@ -15,6 +15,7 @@ import {
   classifyUnreachableCause,
   isGitOnlySshBanner,
   parseRemoteOsOutput,
+  SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
 } from './transport'
@@ -720,6 +721,591 @@ describe('SystemSshTransport and SSH problem classification', () => {
       dropTransport.disconnectAll()
       await slowTransport.flushTeardowns()
       await dropTransport.flushTeardowns()
+    }
+  })
+
+  it('deduplicates concurrent control-entry creation on POSIX and Windows without orphaning entries', async () => {
+    const userKh = path.join(dir, 'user_kh')
+    const server = makeServer()
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    for (const platform of ['darwin', 'win32'] as const) {
+      const transport = new SystemSshTransport({
+        dataPath: dir,
+        controlDir: path.join(dir, `ctl-${platform}`),
+        program: fakeProgram('ok'),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform,
+      })
+
+      type InternalTransport = {
+        controlSocketPath: (sessionId: string, serverId: string) => Promise<string | null>
+        entries: Map<
+          string,
+          {
+            activeChildren: Set<unknown>
+            onTeardown: Set<() => void>
+            inFlight: number
+            tornDown: boolean
+          }
+        >
+      }
+      const internal = transport as unknown as InternalTransport
+      const originalControlSocketPath = internal.controlSocketPath.bind(transport)
+      let releaseSocketPath!: () => void
+      const gate = new Promise<void>((resolve) => {
+        releaseSocketPath = resolve
+      })
+      let socketPathCalls = 0
+      vi.spyOn(internal, 'controlSocketPath').mockImplementation(async (sessionId, serverId) => {
+        socketPathCalls++
+        await gate
+        return await originalControlSocketPath(sessionId, serverId)
+      })
+
+      try {
+        const p1 = transport.exec({
+          sessionId: 'sess-concurrent',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'echo one',
+        })
+        const p2 = transport.exec({
+          sessionId: 'sess-concurrent',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'echo two',
+        })
+
+        // Both concurrent callers share a single controlSocketPath creation.
+        await Promise.resolve()
+        expect(socketPathCalls).toBe(1)
+        releaseSocketPath()
+
+        const [out1, out2] = await Promise.all([p1, p2])
+        expect(out1.exitCode).toBe(0)
+        expect(out2.exitCode).toBe(0)
+        expect(internal.entries.size).toBe(1)
+
+        const [entry] = [...internal.entries.values()]
+        expect(entry).toBeDefined()
+        expect(entry!.inFlight).toBe(0)
+        let teardownCount = 0
+        entry!.onTeardown.add(() => {
+          teardownCount++
+        })
+
+        expect(transport.disconnectAll()).toBe(1)
+        await transport.flushTeardowns()
+        expect(teardownCount).toBe(1)
+        expect(entry!.tornDown).toBe(true)
+        expect(internal.entries.size).toBe(0)
+      } finally {
+        transport.disconnectAll()
+        await transport.flushTeardowns()
+      }
+    }
+  })
+
+  it('invalidates in-flight entry creation across disconnect scopes without clobbering newer creations', async () => {
+    const userKh = path.join(dir, 'user_kh')
+    const server = makeServer()
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    const scopes: Array<{
+      name: string
+      trigger: (t: SystemSshTransport) => void
+    }> = [
+      { name: 'global', trigger: (t) => t.disconnectAll() },
+      { name: 'session', trigger: (t) => t.disconnectSession('sess-rev') },
+      { name: 'session-server', trigger: (t) => t.disconnectServers('sess-rev', [server.id]) },
+      {
+        name: 'cross-session-server',
+        trigger: (t) => t.disconnectServersAcrossSessions([server.id]),
+      },
+    ]
+
+    for (const scope of scopes) {
+      await writeFile(logFile, '')
+      const transport = new SystemSshTransport({
+        dataPath: dir,
+        controlDir: path.join(dir, `ctl-rev-${scope.name}`),
+        program: fakeProgram('ok'),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform: 'darwin',
+      })
+
+      type InternalTransport = {
+        controlSocketPath: (sessionId: string, serverId: string) => Promise<string | null>
+        entries: Map<string, { tornDown: boolean }>
+        creatingEntries: Map<string, unknown>
+      }
+      const internal = transport as unknown as InternalTransport
+      const original = internal.controlSocketPath.bind(transport)
+
+      const releases: Array<() => void> = []
+      const startedResolvers: Array<() => void> = []
+      const waitForCall = (index: number): Promise<void> => {
+        if (releases.length > index) return Promise.resolve()
+        return new Promise<void>((resolve) => {
+          startedResolvers[index] = resolve
+        })
+      }
+      vi.spyOn(internal, 'controlSocketPath').mockImplementation(async (sessionId, serverId) => {
+        const idx = releases.length
+        await new Promise<void>((resolve) => {
+          releases.push(resolve)
+          startedResolvers[idx]?.()
+        })
+        return await original(sessionId, serverId)
+      })
+
+      try {
+        const firstExec = transport.exec({
+          sessionId: 'sess-rev',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'echo first',
+        })
+
+        // Wait until first creation is paused in controlSocketPath.
+        await waitForCall(0)
+
+        // Disconnect invalidates the in-flight creation immediately.
+        scope.trigger(transport)
+        expect(internal.creatingEntries.size).toBe(0)
+
+        // Start a brand-new creation for the same key before the revoked one resolves.
+        const secondExec = transport.exec({
+          sessionId: 'sess-rev',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'echo second',
+        })
+        await waitForCall(1)
+
+        // Resolving the older revoked creation must reject without evicting the newer one.
+        releases[0]!()
+        const firstErr = await firstExec.catch((err: unknown) => err)
+        expect(firstErr).toBeInstanceOf(SshExecAbortedError)
+        expect((firstErr as SshExecAbortedError).remoteStarted).toBe(false)
+        expect(internal.creatingEntries.size).toBe(1)
+
+        // Concurrent caller joining the newer creation must still share it.
+        const thirdExec = transport.exec({
+          sessionId: 'sess-rev',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'echo third',
+        })
+        expect(releases.length).toBe(2)
+
+        releases[1]!()
+        const [out2, out3] = await Promise.all([secondExec, thirdExec])
+        expect(out2.exitCode).toBe(0)
+        expect(out3.exitCode).toBe(0)
+        expect(internal.entries.size).toBe(1)
+        expect(internal.creatingEntries.size).toBe(0)
+
+        const calls = await readLoggedCalls()
+        expect(calls).toHaveLength(2)
+        expect(calls.every((argv) => !argv.includes('echo first'))).toBe(true)
+      } finally {
+        transport.disconnectAll()
+        await transport.flushTeardowns()
+      }
+    }
+  })
+
+  it('prevents post-revocation spawns in exec, readFile, and acquireForForward while cleaning known_hosts and holding busy during warmup', async () => {
+    const userKh = path.join(dir, 'user_kh')
+    const server = makeServer()
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    // 1. Revocation during prepareKnownHosts stops exec before spawn and runs cleanup.
+    await writeFile(logFile, '')
+    let khCleanupCalls = 0
+    let releaseExecKh!: () => void
+    const execKhStarted = new Promise<void>((resolve) => {
+      releaseExecKh = resolve
+    })
+    let resumeExecKh!: () => void
+    const execKhGate = new Promise<void>((resolve) => {
+      resumeExecKh = resolve
+    })
+
+    const execTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-exec-rev'),
+      program: fakeProgram('ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    vi.spyOn(
+      execTransport as unknown as {
+        prepareKnownHosts: () => Promise<{
+          userKnownHostsFiles: string[]
+          overriddenUserConflict: boolean
+          cleanup?: () => Promise<void>
+        }>
+      },
+      'prepareKnownHosts',
+    ).mockImplementation(async () => {
+      releaseExecKh()
+      await execKhGate
+      return {
+        userKnownHostsFiles: [userKh],
+        overriddenUserConflict: true,
+        cleanup: async () => {
+          khCleanupCalls++
+        },
+      }
+    })
+
+    try {
+      const execPromise = execTransport.exec({
+        sessionId: 'sess-1',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        command: 'echo should-not-run',
+      })
+      await execKhStarted
+      expect(execTransport.disconnectServers('sess-1', [server.id])).toBe(1)
+      resumeExecKh()
+      const execErr = await execPromise.catch((err: unknown) => err)
+      expect(execErr).toBeInstanceOf(SshExecAbortedError)
+      expect((execErr as SshExecAbortedError).remoteStarted).toBe(false)
+      expect(khCleanupCalls).toBe(1)
+      const calls = await readLoggedCalls()
+      // Only the ControlMaster -O exit call may appear, never the exec command.
+      expect(calls.filter((argv) => !argv.includes('-O'))).toHaveLength(0)
+    } finally {
+      execTransport.disconnectAll()
+      await execTransport.flushTeardowns()
+    }
+
+    // 2. Revocation during resolveAliasInfo stops readFile before spawn.
+    await writeFile(logFile, '')
+    let resolveStarted!: () => void
+    const readResolveStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve
+    })
+    let resumeReadResolve!: () => void
+    const readResolveGate = new Promise<void>((resolve) => {
+      resumeReadResolve = resolve
+    })
+    const baseResolver = makeResolver(userKh)
+    const readTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-read-rev'),
+      program: fakeProgram('read_file_text'),
+      resolve: async (alias) => {
+        resolveStarted()
+        await readResolveGate
+        return await baseResolver(alias)
+      },
+      home: dir,
+      platform: 'darwin',
+    })
+
+    try {
+      const readPromise = readTransport.readFile({
+        sessionId: 'sess-2',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        remotePath: '/etc/hosts',
+      })
+      await readResolveStarted
+      expect(readTransport.disconnectServers('sess-2', [server.id])).toBe(1)
+      resumeReadResolve()
+      await expect(readPromise).rejects.toThrow(/closed before reading/i)
+      const calls = await readLoggedCalls()
+      expect(calls.filter((argv) => !argv.includes('-O'))).toHaveLength(0)
+    } finally {
+      readTransport.disconnectAll()
+      await readTransport.flushTeardowns()
+    }
+
+    // 3. Revocation during setup stops acquireForForward before warmup spawn, and healthy
+    //    acquireForForward holds inFlight busy during warmup before handing off to forwardHolds.
+    await writeFile(logFile, '')
+    let fwdKhCleanupCalls = 0
+    let fwdKhStarted!: () => void
+    const fwdKhWait = new Promise<void>((resolve) => {
+      fwdKhStarted = resolve
+    })
+    let resumeFwdKh!: () => void
+    const fwdKhGate = new Promise<void>((resolve) => {
+      resumeFwdKh = resolve
+    })
+    const fwdRevTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-fwd-rev'),
+      program: fakeProgram('ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    vi.spyOn(
+      fwdRevTransport as unknown as {
+        prepareKnownHosts: () => Promise<{
+          userKnownHostsFiles: string[]
+          overriddenUserConflict: boolean
+          cleanup?: () => Promise<void>
+        }>
+      },
+      'prepareKnownHosts',
+    ).mockImplementation(async () => {
+      fwdKhStarted()
+      await fwdKhGate
+      return {
+        userKnownHostsFiles: [userKh],
+        overriddenUserConflict: true,
+        cleanup: async () => {
+          fwdKhCleanupCalls++
+        },
+      }
+    })
+
+    try {
+      const fwdPromise = fwdRevTransport.acquireForForward({
+        sessionId: 'sess-3',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+      })
+      await fwdKhWait
+      expect(fwdRevTransport.disconnectServers('sess-3', [server.id])).toBe(1)
+      resumeFwdKh()
+      await expect(fwdPromise).rejects.toThrow(/closed before forwarding began/i)
+      expect(fwdKhCleanupCalls).toBe(1)
+      const calls = await readLoggedCalls()
+      expect(calls.filter((argv) => !argv.includes('-O'))).toHaveLength(0)
+    } finally {
+      fwdRevTransport.disconnectAll()
+      await fwdRevTransport.flushTeardowns()
+    }
+
+    // Verify healthy acquireForForward holds inFlight === 1 during warmup, then hands off to forwardHolds === 1.
+    const fwdBusyTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-fwd-busy'),
+      program: fakeProgram('ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    type BusyInspect = {
+      spawnBuffered: (
+        args: string[],
+        options: {
+          entry: { inFlight: number; forwardHolds: number; idleTimer: NodeJS.Timeout | null } | null
+        },
+      ) => Promise<unknown>
+      entries: Map<
+        string,
+        { inFlight: number; forwardHolds: number; idleTimer: NodeJS.Timeout | null }
+      >
+    }
+    const busyInspect = fwdBusyTransport as unknown as BusyInspect
+    const origSpawnBuffered = busyInspect.spawnBuffered.bind(fwdBusyTransport)
+    let observedInFlightDuringWarmup = -1
+    let observedForwardHoldsDuringWarmup = -1
+    vi.spyOn(busyInspect, 'spawnBuffered').mockImplementation(async (args, options) => {
+      observedInFlightDuringWarmup = options.entry?.inFlight ?? -1
+      observedForwardHoldsDuringWarmup = options.entry?.forwardHolds ?? -1
+      return await origSpawnBuffered(args, options)
+    })
+
+    try {
+      const lease = await fwdBusyTransport.acquireForForward({
+        sessionId: 'sess-busy',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+      })
+      expect(observedInFlightDuringWarmup).toBe(1)
+      expect(observedForwardHoldsDuringWarmup).toBe(0)
+      const [entry] = [...busyInspect.entries.values()]
+      expect(entry!.inFlight).toBe(0)
+      expect(entry!.forwardHolds).toBe(1)
+      expect(entry!.idleTimer).toBeNull()
+
+      lease.release()
+      expect(entry!.forwardHolds).toBe(0)
+      expect(entry!.idleTimer).not.toBeNull()
+    } finally {
+      fwdBusyTransport.disconnectAll()
+      await fwdBusyTransport.flushTeardowns()
+    }
+  })
+
+  it('releases inFlight and execHolds exactly once on setup failures and restores idle teardown eligibility', async () => {
+    const userKh = path.join(dir, 'user_kh')
+    const server = makeServer()
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-err'),
+      program: fakeProgram('ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+    type EntryInspect = {
+      prepareKnownHosts: () => Promise<unknown>
+      entries: Map<
+        string,
+        {
+          inFlight: number
+          execHolds: number
+          forwardHolds: number
+          idleTimer: NodeJS.Timeout | null
+        }
+      >
+    }
+    const inspect = transport as unknown as EntryInspect
+    vi.spyOn(inspect, 'prepareKnownHosts').mockRejectedValue(new Error('known_hosts disk full'))
+
+    try {
+      await expect(
+        transport.exec({
+          sessionId: 'sess-err',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'uptime',
+          surviveTurnEnd: true,
+        }),
+      ).rejects.toThrow(/known_hosts disk full/)
+
+      const [entry] = [...inspect.entries.values()]
+      expect(entry).toBeDefined()
+      expect(entry!.inFlight).toBe(0)
+      expect(entry!.execHolds).toBe(0)
+      expect(entry!.idleTimer).not.toBeNull()
+
+      await expect(
+        transport.readFile({
+          sessionId: 'sess-err',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          remotePath: '/etc/hosts',
+        }),
+      ).rejects.toThrow(/known_hosts disk full/)
+
+      expect(entry!.inFlight).toBe(0)
+      expect(entry!.idleTimer).not.toBeNull()
+
+      await expect(
+        transport.acquireForForward({
+          sessionId: 'sess-err',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+        }),
+      ).rejects.toThrow(/known_hosts disk full/)
+
+      expect(entry!.inFlight).toBe(0)
+      expect(entry!.forwardHolds).toBe(0)
+      expect(entry!.idleTimer).not.toBeNull()
+
+      // Because execHolds and forwardHolds are back to 0, keepHeld turn-end disconnect can now close it.
+      expect(transport.disconnectSession('sess-err', { keepHeld: true })).toBe(1)
+    } finally {
+      transport.disconnectAll()
+      await transport.flushTeardowns()
+    }
+
+    // Also verify missingSsh does not double-decrement counters held by a sibling concurrent exec.
+    let siblingStarted!: () => void
+    const siblingWaiting = new Promise<void>((resolve) => {
+      siblingStarted = resolve
+    })
+    let resolveSibling!: () => void
+    const siblingGate = new Promise<void>((resolve) => {
+      resolveSibling = resolve
+    })
+    let callCount = 0
+    const baseResolver = makeResolver(userKh)
+    const missingTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-missing'),
+      program: fakeProgram('ok'),
+      resolve: async (alias) => {
+        callCount++
+        if (callCount === 1) {
+          siblingStarted()
+          await siblingGate
+          return await baseResolver(alias)
+        }
+        return 'missing' as const
+      },
+      home: dir,
+      platform: 'darwin',
+    })
+    const missingInspect = missingTransport as unknown as EntryInspect
+
+    try {
+      const sibling = missingTransport.exec({
+        sessionId: 'sess-miss',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        command: 'echo ok',
+        surviveTurnEnd: true,
+      })
+      await siblingWaiting
+
+      await expect(
+        missingTransport.exec({
+          sessionId: 'sess-miss',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'echo fail',
+          surviveTurnEnd: true,
+        }),
+      ).rejects.toThrow(/OpenSSH client/i)
+
+      const [entry] = [...missingInspect.entries.values()]
+      expect(entry!.inFlight).toBe(1)
+      expect(entry!.execHolds).toBe(1)
+
+      resolveSibling()
+      const res = await sibling
+      expect(res.exitCode).toBe(0)
+      expect(entry!.inFlight).toBe(0)
+      expect(entry!.execHolds).toBe(0)
+    } finally {
+      missingTransport.disconnectAll()
+      await missingTransport.flushTeardowns()
     }
   })
 })

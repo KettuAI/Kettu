@@ -4966,3 +4966,268 @@ describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
     await second.connection.closeSession(openedPlain.sessionId)
   })
 })
+
+describe('Pi process lifecycle races (#6336)', () => {
+  it('keeps replacement turn, dialogs, treeNavReady, and subagent watchers intact when a stale process exits', async () => {
+    let releaseStaleExit!: () => void
+    const staleExitGate = new Promise<void>((resolve) => {
+      releaseStaleExit = resolve
+    })
+
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 1) {
+          // P1 fails post-spawn handshake so ready() calls unawaited stop(session, P1)
+          // while delaying P1's actual RPC close until P2 is live.
+          const realExit = pi.exit.bind(pi)
+          pi.exit = (code) => {
+            void staleExitGate.then(() => realExit(code))
+          }
+          pi.handlers.get_available_models = () => {
+            throw new Error('models boom')
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    let resolveDialog!: (answer: PermissionAnswer) => void
+    let dialogAborted = false
+    const seen = watch(
+      (_req, signal) =>
+        new Promise<PermissionAnswer>((resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            dialogAborted = true
+            reject(signal.reason)
+          })
+          resolveDialog = resolve
+        }),
+    )
+    connection.register(opened.sessionId, seen.target)
+
+    // Drop P0 cleanly so session is cold.
+    spawned[0]!.exit(0)
+    await tick()
+
+    // P1 fails post-spawn initialization, leaving P1 shutting down slowly in the background.
+    await expect(
+      connection.setConfigOption(opened.sessionId, 'thought_level', 'low'),
+    ).rejects.toThrow(/models boom/)
+    expect(spawned).toHaveLength(2)
+
+    // P2 starts cleanly and opens an active turn, dialog, treeNavReady, and running async subagent.
+    const p2Turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'live on P2' }])
+    await vi.waitFor(() => expect(spawned).toHaveLength(3))
+    const p2 = spawned[2]!
+    await vi.waitFor(() => expect(p2.sent('prompt')).toHaveLength(1))
+
+    p2.send({
+      type: 'extension_ui_request',
+      id: 'nav-ready-p2',
+      method: 'setStatus',
+      statusKey: NAVIGATE_READY_STATUS,
+      statusText: '1',
+    })
+    p2.send({
+      type: 'extension_ui_request',
+      id: 'dlg-p2',
+      method: 'confirm',
+      title: 'Confirm action',
+      message: 'Keep running?',
+    })
+    p2.send({
+      type: 'extension_ui_request',
+      id: 'w-async-p2',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+      widgetLines: [
+        `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+          kind: 'pi-subagents.async-status-snapshot',
+          version: 1,
+          omitted: { runs: 0, children: 0, byteLimitExceeded: false },
+          runs: [
+            {
+              id: 'run-p2-1',
+              kind: 'subagent',
+              label: 'P2 worker',
+              state: 'running',
+              children: [],
+            },
+          ],
+        })}`,
+      ],
+    })
+
+    const subAcpId = piSubagentSessionId(opened.sessionId, ['run-p2-1'])
+    await vi.waitFor(() => expect(seen.asked).toHaveLength(1))
+    await vi.waitFor(() =>
+      expect(
+        seen.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === subAcpId && e.state?.kind === 'running',
+        ),
+      ).toBe(true),
+    )
+
+    type InternalPi = {
+      sessions: Map<string, { proc: { treeNavReady: boolean } | null; turn: unknown }>
+      subagentWatchers: Map<string, unknown>
+    }
+    const internal = connection as unknown as InternalPi
+    expect(internal.sessions.get(opened.sessionId)?.proc?.treeNavReady).toBe(true)
+
+    // Deliver stale P1 exit while P2 is active.
+    releaseStaleExit()
+    await tick()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    // P2's turn, dialog, treeNavReady, and async subagent must all remain intact.
+    expect(dialogAborted).toBe(false)
+    expect(internal.sessions.get(opened.sessionId)?.proc?.treeNavReady).toBe(true)
+    expect(internal.sessions.get(opened.sessionId)?.turn).not.toBeNull()
+    expect(
+      seen.effects.some(
+        (e) =>
+          e.kind === 'subagent' &&
+          e.sessionId === subAcpId &&
+          e.state?.kind === 'idle' &&
+          e.state.stopReason === 'cancelled',
+      ),
+    ).toBe(false)
+
+    // Complete P2's dialog and turn normally.
+    resolveDialog({ optionId: 'confirm' })
+    await tick()
+    p2.send({ type: 'agent_settled', aborted: false })
+    expect((await p2Turn).stopReason).toBe('end_turn')
+
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('rejects active turn on unexpected exit and resolves detached turn once when cancel falls back to stop()', async () => {
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 1) {
+          pi.handlers.abort = () => {
+            throw new Error('abort unsupported')
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+
+    // 1. Unexpected crash of active process rejects the active turn.
+    const crashTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'crash' }])
+    await vi.waitFor(() => expect(spawned[0]!.sent('prompt')).toHaveLength(1))
+    spawned[0]!.exit(1)
+    await expect(crashTurn).rejects.toThrow(/Pi exited mid-turn/)
+
+    // 2. Cancel fallback calls stop(session, proc) which detaches session.proc before exit,
+    //    yet exited() still resolves that proc's turn once as cancelled.
+    const cancelTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'cancel' }])
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
+    await vi.waitFor(() => expect(spawned[1]!.sent('prompt')).toHaveLength(1))
+    await connection.cancel(opened.sessionId)
+    expect((await cancelTurn).stopReason).toBe('cancelled')
+
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('deduplicates concurrent cold ready() calls, clears failed startups for retry, and never publishes after close', async () => {
+    let failSecond = false
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 2 && failSecond) {
+          pi.handlers.get_available_models = () => {
+            throw new Error('transient startup failure')
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    spawned[0]!.exit(0)
+    await tick()
+
+    type InternalPi = {
+      sessions: Map<string, { proc: unknown; starting: unknown }>
+      fileOf: (id: string, cwd: string | null) => Promise<string | null>
+      launch: (session: unknown, start: unknown) => Promise<unknown>
+    }
+    const internal = connection as unknown as InternalPi
+    const session = internal.sessions.get(opened.sessionId)!
+
+    // 1. Concurrent prompt() + setConfigOption() on a cold session spawn only one process.
+    const origFileOf = internal.fileOf.bind(connection)
+    let releaseFileOf!: () => void
+    const fileOfGate = new Promise<void>((resolve) => {
+      releaseFileOf = resolve
+    })
+    let fileOfCalls = 0
+    const fileOfSpy = vi.spyOn(internal, 'fileOf').mockImplementation(async (id, dir) => {
+      fileOfCalls++
+      await fileOfGate
+      return await origFileOf(id, dir)
+    })
+
+    const promptPromise = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+    const configPromise = connection.setConfigOption(opened.sessionId, 'thought_level', 'max')
+    await Promise.resolve()
+    expect(fileOfCalls).toBe(1)
+    releaseFileOf()
+
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
+    await vi.waitFor(() => expect(spawned[1]!.sent('prompt')).toHaveLength(1))
+    spawned[1]!.send({ type: 'agent_settled', aborted: false })
+
+    const [promptResult, configResult] = await Promise.all([promptPromise, configPromise])
+    expect(promptResult.stopReason).toBe('end_turn')
+    expect(configResult.find((o) => o.id === 'thought_level')?.value).toBe('max')
+    expect(spawned).toHaveLength(2)
+    expect(session.starting).toBeNull()
+    fileOfSpy.mockRestore()
+
+    // 2. Startup failure clears shared startup promise so a subsequent retry succeeds.
+    spawned[1]!.exit(0)
+    await tick()
+    failSecond = true
+    await expect(
+      connection.setConfigOption(opened.sessionId, 'thought_level', 'low'),
+    ).rejects.toThrow(/transient startup failure/)
+    expect(session.starting).toBeNull()
+    expect(spawned).toHaveLength(3)
+
+    failSecond = false
+    const retried = await connection.setConfigOption(opened.sessionId, 'thought_level', 'low')
+    expect(retried.find((o) => o.id === 'thought_level')?.value).toBe('low')
+    expect(spawned).toHaveLength(4)
+
+    // 3. Closing session mid-startup never publishes the late process.
+    spawned[3]!.exit(0)
+    await tick()
+    const origLaunch = internal.launch.bind(connection)
+    let launchStarted!: () => void
+    const launchWaiting = new Promise<void>((resolve) => {
+      launchStarted = resolve
+    })
+    let resumeLaunch!: () => void
+    const launchGate = new Promise<void>((resolve) => {
+      resumeLaunch = resolve
+    })
+    const launchSpy = vi.spyOn(internal, 'launch').mockImplementation(async (s, start) => {
+      launchStarted()
+      await launchGate
+      return await origLaunch(s, start)
+    })
+
+    const pendingConfig = connection.setConfigOption(opened.sessionId, 'thought_level', 'high')
+    await launchWaiting
+    await connection.closeSession(opened.sessionId)
+    resumeLaunch()
+
+    await expect(pendingConfig).rejects.toThrow(/Pi stopped/)
+    expect(session.proc).toBeNull()
+    await vi.waitFor(() => expect(spawned.at(-1)!.exitCode).not.toBeNull())
+    launchSpy.mockRestore()
+  })
+})

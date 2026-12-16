@@ -133,6 +133,7 @@ const ANSWER = /^answer:(\d+)$/
 const OTHER_ANSWER = 'other'
 
 interface Turn {
+  proc: Proc
   resolve(result: PromptResult): void
   reject(error: Error): void
   tokens: TokenTotals | null
@@ -164,6 +165,14 @@ interface Proc {
   /** 临时 `--patch` 目录清理任务（幂等，供 stop 等待彻底删除）。 */
   cleanup?: Promise<void>
   stopping: boolean
+  /** The user stopped this process's turn; its exit resolves as cancelled. */
+  cancelling: boolean
+  /** Questions waiting for the user initiated by this process, by dsh's request id. */
+  questions: Map<string, AbortController>
+  /** Open approval callbacks initiated by this process. */
+  openApprovals: number
+  /** `session.query.completed` notices buffered for this process ahead of their response. */
+  completedQueries: Map<string, SessionQueryCompletedNotification>
 }
 
 interface Session {
@@ -172,6 +181,10 @@ interface Session {
   options: SessionOptions
   mapper: SessionMapper
   proc: Proc | null
+  /** Shared in-flight cold startup handle so concurrent `ready()` calls spawn one process. */
+  starting: { promise: Promise<Proc> } | null
+  /** True once `closeSession()` or `close()` retired this session. */
+  closed: boolean
   /** dsh has the session on disk, so a new process resumes it rather than starting one. */
   persisted: boolean
   /** A model choice's value, and the level it runs at; null for a model without levels. */
@@ -180,12 +193,6 @@ interface Session {
   preset: string
   plan: boolean
   turn: Turn | null
-  /** The user stopped the turn; the process is ending. */
-  cancelling: boolean
-  /** Questions waiting for the user, by dsh's request id. */
-  questions: Map<string, AbortController>
-  /** 当前进程中正阻塞等待用户确认的审批请求数，用于避免切到完全访问时与 session/query 互锁。 */
-  openApprovals: number
   /** Local filesystem skills discovered from DSH's project and user skill roots. */
   diskSkills: DshSkill[]
   /** Local filesystem skill names explicitly marked `user-invocable: false`. */
@@ -194,8 +201,6 @@ interface Session {
   catalogSkills: DshSkill[]
   /** Serialized last emitted slash-command list for deduplication. */
   commandsKey: string | null
-  /** `session.query.completed` notices that arrived ahead of their `session/query` response. */
-  completedQueries: Map<string, SessionQueryCompletedNotification>
 }
 
 type Deferred = (ctx: MapperContext) => MapperOutput | null
@@ -515,6 +520,8 @@ export class DshConnection implements AgentConnection {
     this.done = true
     this.stopListing.abort()
     for (const session of this.sessions.values()) {
+      session.closed = true
+      session.starting = null
       session.turn?.reject(new AgentRequestError('closed', 'DeepSeek Harness stopped'))
       session.turn = null
       void this.stop(session)
@@ -749,6 +756,8 @@ export class DshConnection implements AgentConnection {
       options,
       mapper: new SessionMapper(cwd),
       proc: null,
+      starting: null,
+      closed: false,
       persisted,
       model: '',
       effort: null,
@@ -756,14 +765,10 @@ export class DshConnection implements AgentConnection {
         options.fullAccess === true && !options.hidden ? 'danger-full-access' : DEFAULT_PRESET,
       plan: false,
       turn: null,
-      cancelling: false,
-      questions: new Map(),
-      openApprovals: 0,
       diskSkills: [],
       nonUserInvocable: new Set(),
       catalogSkills: [],
       commandsKey: null,
-      completedQueries: new Map(),
     }
     this.sessions.set(sessionId, session)
     return session
@@ -851,8 +856,10 @@ export class DshConnection implements AgentConnection {
   async closeSession(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
     if (!session) return
-    await this.stop(session)
+    session.closed = true
+    session.starting = null
     this.sessions.delete(sessionId)
+    await this.stop(session)
     for (const [childId, child] of this.children)
       if (child.rootId === sessionId) this.children.delete(childId)
   }
@@ -905,7 +912,8 @@ export class DshConnection implements AgentConnection {
     const session = this.requireSession(sessionId)
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     const proc = await this.ready(session)
-    session.cancelling = false
+    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    proc.cancelling = false
     const command = parseQueryCommand(prompt)
     let resolveTurn!: (result: PromptResult) => void
     let rejectTurn!: (error: Error) => void
@@ -913,7 +921,10 @@ export class DshConnection implements AgentConnection {
       resolveTurn = resolve
       rejectTurn = reject
     })
+    // Avoid unhandled rejection if the process exits while the initial RPC request fails.
+    result.catch(() => {})
     const turn: Turn = {
+      proc,
       resolve: resolveTurn,
       reject: rejectTurn,
       tokens: null,
@@ -931,9 +942,9 @@ export class DshConnection implements AgentConnection {
         session.persisted = true
         if (response?.kind === 'command' && response.execution) {
           const { commandId, result: cmdResult } = response.execution
-          const completed = session.completedQueries.get(commandId)
+          const completed = proc.completedQueries.get(commandId)
           if (completed) {
-            session.completedQueries.delete(commandId)
+            proc.completedQueries.delete(commandId)
             this.finishQueryCommand(session, turn, command, cmdResult, completed)
           } else if (cmdResult?.kind === 'error') {
             this.finishQueryCommand(session, turn, command, cmdResult, null)
@@ -1018,16 +1029,23 @@ export class DshConnection implements AgentConnection {
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const texts: string[] = []
     const session = this.requireSession(sessionId)
+    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     const proc = await this.ready(session)
+    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    proc.cancelling = false
+    let turn!: Turn
     const done = new Promise<void>((resolve, reject) => {
-      session.turn = {
+      turn = {
+        proc,
         resolve: () => resolve(),
         reject,
         tokens: null,
         model: this.modelId(session),
         own: false,
       }
+      session.turn = turn
     })
+    done.catch(() => {})
     const off = this.collector(sessionId, texts)
     try {
       await proc.rpc.request('session/prompt', {
@@ -1037,6 +1055,9 @@ export class DshConnection implements AgentConnection {
       })
       session.persisted = true
       await done
+    } catch (error) {
+      if (session.turn === turn) session.turn = null
+      throw this.requestError(error)
     } finally {
       off()
     }
@@ -1060,9 +1081,10 @@ export class DshConnection implements AgentConnection {
 
   async cancel(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
-    if (!session?.turn || !session.proc) return
-    session.cancelling = true
-    await this.stop(session)
+    const proc = session?.proc
+    if (!session?.turn || !proc) return
+    proc.cancelling = true
+    await this.stop(session, proc)
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
@@ -1110,7 +1132,10 @@ export class DshConnection implements AgentConnection {
         if (optionId === CONFIG.model) session.model = value
         else session.effort = value
         // The route is the process's, so the next prompt starts one with it.
-        if (changed && session.proc) await this.stop(session)
+        if (changed && (session.proc || session.starting)) {
+          session.starting = null
+          await this.stop(session)
+        }
         break
       }
       case CONFIG.mode: {
@@ -1129,7 +1154,7 @@ export class DshConnection implements AgentConnection {
           }
           // 若当前正卡在审批回调上切到完全访问，先返回让宿主层解锁待审卡，再异步同步模式命令。
           if (
-            session.openApprovals > 0 &&
+            session.proc.openApprovals > 0 &&
             !session.plan &&
             session.preset === 'danger-full-access'
           ) {
@@ -1160,7 +1185,7 @@ export class DshConnection implements AgentConnection {
       contentBlocks: [{ type: 'text', text }],
     })
     if (response?.kind === 'command' && response.execution?.commandId) {
-      session.completedQueries.delete(response.execution.commandId)
+      proc.completedQueries.delete(response.execution.commandId)
     }
     session.persisted = true
   }
@@ -1170,20 +1195,62 @@ export class DshConnection implements AgentConnection {
   /** The session's process once it answered `initialize` and holds the session, starting it if none. */
   private async ready(session: Session): Promise<Proc> {
     this.assertOpen()
-    if (session.proc && !session.proc.stopping) {
-      await session.proc.ready
-      return session.proc
+    if (session.closed || this.sessions.get(session.id) !== session) {
+      throw new AgentRequestError('closed', 'DeepSeek Harness stopped')
     }
-    const proc = await this.spawn(session)
-    session.proc = proc
-    try {
-      await proc.ready
-    } catch (error) {
-      if (session.proc === proc) session.proc = null
-      void this.stop(session, proc)
-      throw this.requestError(error)
+    if (session.starting) return session.starting.promise
+    const existing = session.proc
+    if (existing && !existing.stopping) {
+      await existing.ready
+      if (this.done || session.closed || this.sessions.get(session.id) !== session) {
+        throw new AgentRequestError('closed', 'DeepSeek Harness stopped')
+      }
+      if (session.proc === existing && !existing.stopping) return existing
     }
-    return proc
+
+    const start: { promise: Promise<Proc> } = {
+      promise: Promise.resolve() as unknown as Promise<Proc>,
+    }
+    session.starting = start
+    start.promise = (async (): Promise<Proc> => {
+      let proc: Proc | null = null
+      try {
+        proc = await this.spawn(session)
+        if (
+          this.done ||
+          session.closed ||
+          this.sessions.get(session.id) !== session ||
+          session.starting !== start
+        ) {
+          void this.stop(session, proc)
+          throw new AgentRequestError('closed', 'DeepSeek Harness stopped')
+        }
+        session.proc = proc
+        await proc.ready
+        if (
+          this.done ||
+          session.closed ||
+          this.sessions.get(session.id) !== session ||
+          session.proc !== proc ||
+          proc.stopping
+        ) {
+          if (session.proc === proc) session.proc = null
+          void this.stop(session, proc)
+          throw new AgentRequestError('closed', 'DeepSeek Harness stopped')
+        }
+        return proc
+      } catch (error) {
+        if (proc) {
+          if (session.proc === proc) session.proc = null
+          void this.stop(session, proc)
+        }
+        throw this.requestError(error)
+      } finally {
+        if (session.starting === start) session.starting = null
+      }
+    })()
+
+    return start.promise
   }
 
   private async spawn(session: Session): Promise<Proc> {
@@ -1249,12 +1316,16 @@ export class DshConnection implements AgentConnection {
       ready: Promise.resolve(),
       folder,
       stopping: false,
+      cancelling: false,
+      questions: new Map(),
+      openApprovals: 0,
+      completedQueries: new Map(),
     }
     proc.rpc = new RpcPeer(
       stream,
       {
-        notification: (method, params) => this.notification(session, method, params),
-        request: (method, params, _id, signal) => this.serve(session, method, params, signal),
+        notification: (method, params) => this.notification(session, proc, method, params),
+        request: (method, params, _id, signal) => this.serve(session, proc, method, params, signal),
         traffic: (direction, message) => this.hooks.traffic(direction, message),
         log: (level, message) => this.hooks.log(level, message),
       },
@@ -1318,9 +1389,14 @@ export class DshConnection implements AgentConnection {
         contentBlocks: [{ type: 'text', text }],
       })
       if (response?.kind === 'command' && response.execution?.commandId) {
-        session.completedQueries.delete(response.execution.commandId)
+        proc.completedQueries.delete(response.execution.commandId)
       }
     }
+  }
+
+  private abortQuestions(proc: Proc, reason: string): void {
+    for (const abort of proc.questions.values()) abort.abort(new Error(reason))
+    proc.questions.clear()
   }
 
   /** Ends the session's process: `shutdown`, then the host's stop of its tree. */
@@ -1329,8 +1405,7 @@ export class DshConnection implements AgentConnection {
     if (session.proc === proc) session.proc = null
     if (proc.stopping) return
     proc.stopping = true
-    for (const abort of session.questions.values()) abort.abort(new Error('The session stopped'))
-    session.questions.clear()
+    this.abortQuestions(proc, 'The session stopped')
     try {
       await Promise.race([
         proc.rpc.request('shutdown'),
@@ -1355,13 +1430,14 @@ export class DshConnection implements AgentConnection {
 
   private exited(session: Session, proc: Proc): void {
     void this.cleanFolder(proc)
+    this.abortQuestions(proc, 'DeepSeek Harness stopped')
+    proc.completedQueries.clear()
     if (session.proc === proc) session.proc = null
-    session.completedQueries.clear()
     const turn = session.turn
-    if (!turn) return
+    if (!turn || turn.proc !== proc) return
     session.turn = null
-    if (session.cancelling || this.done) {
-      session.cancelling = false
+    if (proc.cancelling || this.done) {
+      proc.cancelling = false
       turn.resolve(this.result(turn, 'cancelled'))
     } else {
       turn.reject(new AgentRequestError('closed', 'DeepSeek Harness exited mid-turn'))
@@ -1370,11 +1446,12 @@ export class DshConnection implements AgentConnection {
 
   // What dsh sends.
 
-  private notification(session: Session, method: string, params: unknown): void {
+  private notification(session: Session, proc: Proc, method: string, params: unknown): void {
+    if (proc.stopping || (session.proc !== null && session.proc !== proc)) return
     switch (method) {
       case 'session.event': {
         const { sessionId, event } = params as SessionEventNotification
-        this.event(session, sessionId, event)
+        this.event(session, proc, sessionId, event)
         break
       }
       case 'session.status': {
@@ -1390,15 +1467,15 @@ export class DshConnection implements AgentConnection {
         const completed = params as SessionQueryCompletedNotification
         if (completed.sessionId !== session.id) break
         const turn = session.turn
-        if (turn?.commandId === completed.commandId && turn.command) {
+        if (turn && turn.proc === proc && turn.commandId === completed.commandId && turn.command) {
           this.finishQueryCommand(session, turn, turn.command, turn.commandResult, completed)
           break
         }
-        if (session.completedQueries.size >= 64) {
-          const oldest = session.completedQueries.keys().next().value
-          if (oldest !== undefined) session.completedQueries.delete(oldest)
+        if (proc.completedQueries.size >= 64) {
+          const oldest = proc.completedQueries.keys().next().value
+          if (oldest !== undefined) proc.completedQueries.delete(oldest)
         }
-        session.completedQueries.set(completed.commandId, completed)
+        proc.completedQueries.set(completed.commandId, completed)
         break
       }
       case 'subagent.started': {
@@ -1430,8 +1507,8 @@ export class DshConnection implements AgentConnection {
       }
       case 'user-question.cancelled': {
         const { requestId } = params as { requestId: string }
-        session.questions.get(requestId)?.abort(new Error('dsh stopped waiting'))
-        session.questions.delete(requestId)
+        proc.questions.get(requestId)?.abort(new Error('dsh stopped waiting'))
+        proc.questions.delete(requestId)
         break
       }
       default:
@@ -1465,14 +1542,14 @@ export class DshConnection implements AgentConnection {
     return this.children.get(childId)?.rootId ?? childId
   }
 
-  private event(session: Session, sessionId: string, event: SessionEvent): void {
+  private event(session: Session, proc: Proc, sessionId: string, event: SessionEvent): void {
     const child = this.children.get(sessionId)
     const mapper = child?.mapper ?? (sessionId === session.id ? session.mapper : null)
     if (!mapper) {
       this.hooks.ignored(sessionId, event.type)
       return
     }
-    if (!child) this.rootEvent(session, event)
+    if (!child) this.rootEvent(session, proc, event)
     if (event.type === 'subagent/catalog') {
       const data = event.data as { childId?: unknown; label?: unknown; name?: unknown }
       if (typeof data.childId === 'string') {
@@ -1505,11 +1582,13 @@ export class DshConnection implements AgentConnection {
   }
 
   /** What only the session's own events change: its turn, mode and choices. */
-  private rootEvent(session: Session, event: SessionEvent): void {
+  private rootEvent(session: Session, proc: Proc, event: SessionEvent): void {
     switch (event.type) {
       case 'turn/start':
+        if (session.proc !== proc || proc.stopping) break
         if (!session.turn) {
           session.turn = {
+            proc,
             resolve: (result) => this.deliver(session.id, agentTurn('ended', result)),
             reject: (error) => this.deliver(session.id, agentTurn('failed', undefined, error)),
             tokens: null,
@@ -1517,13 +1596,13 @@ export class DshConnection implements AgentConnection {
             own: true,
           }
           this.deliver(session.id, agentTurn('started'))
-        } else {
+        } else if (session.turn.proc === proc) {
           session.turn.sawTurn = true
         }
         break
       case 'turn/end': {
         const turn = session.turn
-        if (!turn) break
+        if (!turn || turn.proc !== proc) break
         const { reason } = event.data as EventData['turn/end']
         if (turn.command) {
           if (reason.kind === 'error') turn.lastError = turnError(reason.error)
@@ -1545,15 +1624,16 @@ export class DshConnection implements AgentConnection {
       }
       case 'compaction/start':
       case 'compaction/end':
-        if (session.turn) session.turn.sawCompaction = true
+        if (session.turn?.proc === proc) session.turn.sawCompaction = true
         break
       case 'assistant/message': {
         const data = event.data as EventData['assistant/message']
         const tokens = tokenTotals(data.usage)
-        if (session.turn && tokens)
+        if (session.turn?.proc === proc && tokens)
           session.turn.tokens = addTokenTotals(session.turn.tokens, tokens)
         const source = data.message.source as { model?: unknown } | undefined
-        if (session.turn && typeof source?.model === 'string') session.turn.model = source.model
+        if (session.turn?.proc === proc && typeof source?.model === 'string')
+          session.turn.model = source.model
         break
       }
       case 'permission/preset': {
@@ -1629,15 +1709,22 @@ export class DshConnection implements AgentConnection {
 
   private async serve(
     session: Session,
+    proc: Proc,
     method: string,
     params: unknown,
     signal: AbortSignal,
   ): Promise<unknown> {
+    if (proc.stopping || (session.proc !== null && session.proc !== proc)) {
+      if (method === 'approval/request') return { outcome: 'cancelled' }
+      if (method === 'user-question/ask') return { cancelled: true }
+    }
     switch (method) {
       case 'approval/request':
-        return { outcome: await this.approve(session, params as ApprovalRequestParams, signal) }
+        return {
+          outcome: await this.approve(session, proc, params as ApprovalRequestParams, signal),
+        }
       case 'user-question/ask':
-        return this.ask(session, params as QuestionRequest, signal)
+        return this.ask(session, proc, params as QuestionRequest, signal)
       default:
         throw new RpcError(-32601, `Kettu does not answer ${method}`)
     }
@@ -1649,6 +1736,7 @@ export class DshConnection implements AgentConnection {
 
   private async approve(
     session: Session,
+    proc: Proc,
     params: ApprovalRequestParams,
     signal: AbortSignal,
   ): Promise<ApprovalOutcome> {
@@ -1674,14 +1762,14 @@ export class DshConnection implements AgentConnection {
       }
       return 'allowed-once'
     }
-    session.openApprovals++
+    proc.openApprovals++
     let answer: PermissionAnswer
     try {
       answer = await target.requestPermission(request, signal)
     } catch {
       return 'cancelled'
     } finally {
-      session.openApprovals = Math.max(0, session.openApprovals - 1)
+      proc.openApprovals = Math.max(0, proc.openApprovals - 1)
     }
     const picked = optionAnswer(answer)
     if (picked === 'cancelled') return 'cancelled'
@@ -1690,6 +1778,7 @@ export class DshConnection implements AgentConnection {
 
   private async ask(
     session: Session,
+    proc: Proc,
     request: QuestionRequest,
     signal: AbortSignal,
   ): Promise<QuestionResult> {
@@ -1697,7 +1786,7 @@ export class DshConnection implements AgentConnection {
     if (!target || request.questions.length === 0) return { cancelled: true }
     const mapper = this.children.get(request.sessionId)?.mapper ?? session.mapper
     const abort = new AbortController()
-    session.questions.set(request.requestId, abort)
+    proc.questions.set(request.requestId, abort)
     const both = AbortSignal.any([signal, abort.signal])
     try {
       const review = request.questions.length === 1 ? request.questions[0]! : null
@@ -1766,7 +1855,9 @@ export class DshConnection implements AgentConnection {
     } catch {
       return { cancelled: true }
     } finally {
-      session.questions.delete(request.requestId)
+      if (proc.questions.get(request.requestId) === abort) {
+        proc.questions.delete(request.requestId)
+      }
     }
   }
 

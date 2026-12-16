@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { DEEPSEEK } from '../agents/deepseek'
@@ -1150,6 +1150,414 @@ describe('dsh slash commands, skills, and session/query routing', () => {
       },
     })
     await skillTurn
+
+    connection.close()
+  })
+})
+
+describe('dsh process lifecycle races (#6336)', () => {
+  const tempDirs: string[] = []
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  function fakeControllableDsh(options?: {
+    delayClose?: boolean
+    failInit?: boolean
+    onRequest?: (
+      msg: { id: number; method: string; params?: unknown },
+      notify: (method: string, params: unknown) => void,
+    ) => unknown
+  }) {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    let killed = false
+    const finishClose = (code = 0): void => {
+      if (rawChild.exitCode !== null || rawChild.signalCode !== null) return
+      rawChild.exitCode = code
+      stdout.end()
+      rawChild.emit('exit', code, null)
+    }
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        killed = true
+        if (!options?.delayClose) finishClose(0)
+        return true
+      },
+    })
+    const child = rawChild as unknown as ChildProcess
+    const received: { id?: number; method?: string; params?: unknown; result?: unknown }[] = []
+    const answers = new Map<number, (result: unknown) => void>()
+    let reqId = 100
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+    const request = (method: string, params: unknown): Promise<unknown> => {
+      const id = ++reqId
+      return new Promise((resolve) => {
+        answers.set(id, resolve)
+        stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+    }
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as {
+          id?: number
+          method?: string
+          params?: unknown
+          result?: unknown
+        }
+        received.push(msg)
+        if (msg.method === undefined && msg.id !== undefined) {
+          answers.get(msg.id)?.(msg.result)
+          answers.delete(msg.id)
+          continue
+        }
+        if (msg.id !== undefined && msg.method !== undefined) {
+          if (msg.method === 'initialize' && options?.failInit) {
+            stdout.write(
+              `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'init boom' } })}\n`,
+            )
+            continue
+          }
+          const result = options?.onRequest?.(
+            { id: msg.id, method: msg.method, params: msg.params },
+            notify,
+          )
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: result ?? {} })}\n`)
+        }
+      }
+    })
+    return {
+      child,
+      received,
+      notify,
+      request,
+      finishClose,
+      isKilled: () => killed,
+    }
+  }
+
+  function makeProviderLaunch() {
+    return {
+      env: {},
+      dshProvider: {
+        providerKey: 'kettu_custom',
+        displayName: 'Custom',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.com/v1',
+        model: 'deepseek-chat',
+        authKind: 'bearer' as const,
+        apiKey: 'sk-test',
+        models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text' as const] }],
+      },
+    }
+  }
+
+  it('keeps replacement turn, questions, and completedQueries intact when a stale process exits while still cleaning its temp patch dir', async () => {
+    const root = await makeTempDir('kettu-dsh-stale-')
+    const procs: ReturnType<typeof fakeControllableDsh>[] = []
+    const patchFiles: string[] = []
+    let spawnIndex = 0
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const idx = req.args.indexOf('--patch')
+        if (idx >= 0) patchFiles.push(req.args[idx + 1] ?? '')
+        const current = spawnIndex++
+        const p = fakeControllableDsh({
+          delayClose: current === 0,
+          failInit: current === 0,
+          onRequest: (msg) => {
+            if (msg.method === 'session/query') {
+              return {
+                kind: 'command',
+                execution: {
+                  commandId: 'cmd-p2',
+                  result: { kind: 'success', text: 'P2 command ok' },
+                },
+              }
+            }
+            return {}
+          },
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+    let resolveQuestion!: (answer: { optionId: string }) => void
+    let questionAborted = false
+    const scope = newTurnScope()
+    const target: SessionTarget = {
+      context: () =>
+        ({
+          thread: { session: { config: [] }, byId: {}, order: [] },
+          replaying: false,
+          cancelling: false,
+          scope,
+          now: 0,
+          nextId: () => 'e-1',
+          sessionIdFor: () => null,
+        }) as unknown as ReturnType<SessionTarget['context']>,
+      apply: () => {},
+      requestPermission: (_req, signal) =>
+        new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            questionAborted = true
+            reject(signal.reason)
+          })
+          resolveQuestion = resolve
+        }),
+      send: () => {},
+      requeue: () => {},
+      startMode: () => null,
+    }
+    connection.register(opened.sessionId, target)
+
+    // P1 fails initialize, triggering unawaited stop(session, P1) whose close is delayed.
+    await expect(
+      connection.prompt(opened.sessionId, [{ type: 'text', text: 'first attempt' }]),
+    ).rejects.toThrow(/init boom/)
+    expect(procs).toHaveLength(1)
+    const p1PatchDir = path.dirname(patchFiles[0]!)
+
+    // P2 starts cleanly and opens a live turn + pending question + buffered query completion.
+    const p2Turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'live turn' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(2))
+    const p2 = procs[1]!
+    await vi.waitFor(() =>
+      expect(p2.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+
+    p2.notify('session.query.completed', {
+      sessionId: opened.sessionId,
+      commandId: 'cmd-p2',
+      finishReason: 'completed',
+      finalResponse: 'Buffered P2 reply',
+    })
+    const questionPromise = p2.request('user-question/ask', {
+      requestId: 'q-p2',
+      sessionId: opened.sessionId,
+      questions: [
+        {
+          id: 'confirm',
+          question: 'Proceed?',
+          options: [{ label: 'Yes' }, { label: 'Keep planning' }],
+          intent: { kind: 'plan-review', callId: 'call-p2-1', approve: 'Yes' },
+        },
+      ],
+    })
+    await vi.waitFor(() => expect(resolveQuestion).toBeTypeOf('function'))
+
+    // Now P1 finally closes (stale exit).
+    procs[0]!.finishClose(0)
+    await vi.waitFor(async () => {
+      await expect(access(p1PatchDir)).rejects.toThrow()
+    })
+
+    // P2's turn, question, and buffered query completion must remain completely intact.
+    expect(questionAborted).toBe(false)
+    resolveQuestion({ optionId: 'approve' })
+    expect(await questionPromise).toEqual({ answers: [{ id: 'confirm', selected: ['Yes'] }] })
+
+    p2.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    expect((await p2Turn).stopReason).toBe('end_turn')
+
+    // Buffered `cmd-p2` completion on P2 was NOT wiped by P1's exit.
+    const cmdTurn = await connection.prompt(opened.sessionId, [{ type: 'text', text: '/goal' }])
+    expect(cmdTurn.stopReason).toBe('end_turn')
+
+    connection.close()
+  })
+
+  it('rejects active turn on unexpected exit and resolves detached turn once on cancel', async () => {
+    const root = await makeTempDir('kettu-dsh-exit-')
+    const procs: ReturnType<typeof fakeControllableDsh>[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: () => {
+        const p = fakeControllableDsh()
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+
+    // 1. Unexpected crash rejects the active turn.
+    const crashTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'crash me' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(1))
+    await vi.waitFor(() =>
+      expect(procs[0]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    procs[0]!.finishClose(1)
+    await expect(crashTurn).rejects.toThrow(/DeepSeek Harness exited mid-turn/)
+
+    // 2. Intentional cancel detaches session.proc before exit, yet still resolves the turn as cancelled once.
+    const cancelTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'cancel me' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(2))
+    await vi.waitFor(() =>
+      expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    await connection.cancel(opened.sessionId)
+    expect((await cancelTurn).stopReason).toBe('cancelled')
+
+    connection.close()
+  })
+
+  it('deduplicates concurrent cold ready calls, clears failed startups for retry, and never publishes after close', async () => {
+    const root = await makeTempDir('kettu-dsh-ready-')
+    const procs: ReturnType<typeof fakeControllableDsh>[] = []
+    const patchFiles: string[] = []
+    let failFirst = false
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const idx = req.args.indexOf('--patch')
+        if (idx >= 0) patchFiles.push(req.args[idx + 1] ?? '')
+        const p = fakeControllableDsh({ failInit: failFirst })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+    type InternalDsh = {
+      sessions: Map<string, { proc: unknown; starting: unknown }>
+      spawn: (session: unknown) => Promise<unknown>
+      ready: (session: unknown) => Promise<unknown>
+    }
+    const internal = connection as unknown as InternalDsh
+    const session = internal.sessions.get(opened.sessionId)!
+
+    // 1. Concurrent cold ready() calls paused inside spawn() spawn only one process.
+    const origSpawn = internal.spawn.bind(connection)
+    let releaseSpawn!: () => void
+    const spawnGate = new Promise<void>((resolve) => {
+      releaseSpawn = resolve
+    })
+    let spawnCalls = 0
+    const spawnSpy = vi.spyOn(internal, 'spawn').mockImplementation(async (s) => {
+      spawnCalls++
+      await spawnGate
+      return await origSpawn(s)
+    })
+
+    const r1 = internal.ready(session)
+    const r2 = internal.ready(session)
+    await Promise.resolve()
+    expect(spawnCalls).toBe(1)
+    releaseSpawn()
+    const [proc1, proc2] = await Promise.all([r1, r2])
+    expect(proc1).toBe(proc2)
+    expect(procs).toHaveLength(1)
+    expect(session.starting).toBeNull()
+    spawnSpy.mockRestore()
+
+    // 2. Startup failure clears session.starting so a subsequent retry succeeds.
+    await connection.closeSession(opened.sessionId)
+    const openedRetry = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+    failFirst = true
+    await expect(
+      connection.prompt(openedRetry.sessionId, [{ type: 'text', text: 'fails' }]),
+    ).rejects.toThrow(/init boom/)
+    expect(internal.sessions.get(openedRetry.sessionId)?.starting).toBeNull()
+
+    failFirst = false
+    const retryTurn = connection.prompt(openedRetry.sessionId, [{ type: 'text', text: 'retries' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(3))
+    await vi.waitFor(() =>
+      expect(procs[2]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    procs[2]!.notify('session.event', {
+      sessionId: openedRetry.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    expect((await retryTurn).stopReason).toBe('end_turn')
+
+    // 3. Closing a session mid-startup never publishes the late process and cleans its folder.
+    const openedClose = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+    const closeSession = internal.sessions.get(openedClose.sessionId)!
+    let closeSpawnStarted!: () => void
+    const closeSpawnWaiting = new Promise<void>((resolve) => {
+      closeSpawnStarted = resolve
+    })
+    let resumeCloseSpawn!: () => void
+    const closeSpawnGate = new Promise<void>((resolve) => {
+      resumeCloseSpawn = resolve
+    })
+    const closeSpy = vi.spyOn(internal, 'spawn').mockImplementation(async (s) => {
+      closeSpawnStarted()
+      await closeSpawnGate
+      return await origSpawn(s)
+    })
+
+    const pendingPrompt = connection.prompt(openedClose.sessionId, [
+      { type: 'text', text: 'closing mid-start' },
+    ])
+    await closeSpawnWaiting
+    await connection.closeSession(openedClose.sessionId)
+    resumeCloseSpawn()
+    await expect(pendingPrompt).rejects.toThrow(/stopped/i)
+    expect(closeSession.proc).toBeNull()
+    const latePatchDir = path.dirname(patchFiles.at(-1)!)
+    await vi.waitFor(async () => {
+      expect(procs.at(-1)!.isKilled()).toBe(true)
+      await expect(access(latePatchDir)).rejects.toThrow()
+    })
+    closeSpy.mockRestore()
 
     connection.close()
   })
