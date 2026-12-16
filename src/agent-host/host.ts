@@ -3212,11 +3212,13 @@ export class AgentHost {
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
           // are declared upfront while all remaining enabled Kettu tools stay reachable through
           // `call_kettu_tool`.
+          const harness = harnessOf(record.agentId)
           const listing =
-            record.provider && harnessOf(record.agentId) === 'claude-code'
+            record.provider && harness === 'claude-code'
               ? 'core'
               : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
+          const geminiSchema = harness === 'antigravity' || harness === 'gemini'
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
@@ -3226,6 +3228,7 @@ export class AgentHost {
                 suggests,
                 plan,
                 skills,
+                geminiSchema,
               )
             : this.artifactService.servers(
                 sessionId,
@@ -3234,6 +3237,7 @@ export class AgentHost {
                 suggests,
                 plan,
                 skills,
+                geminiSchema,
               )
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),

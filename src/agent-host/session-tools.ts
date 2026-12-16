@@ -651,7 +651,7 @@ const ID: Schema = {
   description: 'Session id from list_sessions.',
 }
 const HOST: Schema = {
-  type: ['string', 'null'],
+  type: 'string',
   maxLength: HOST_CHARS,
   description: 'Host id/name from list_targets; omit for local.',
 }
@@ -760,7 +760,8 @@ const VISIBILITY: Schema = {
 }
 // Kept short: start_session is a core tool under the tool-declaration budget; replacesArg checks it.
 const REPLACES: Schema = {
-  anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+  type: 'array',
+  items: { type: 'string' },
   description: 'Idle child id(s) to auto-archive.',
 }
 const REPORT: Schema = {
