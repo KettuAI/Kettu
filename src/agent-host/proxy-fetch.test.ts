@@ -3,7 +3,8 @@ import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Env } from './find-command'
-import { isLoopback, proxyEnvFor, proxyFetch } from './proxy-fetch'
+import { isLoopback, proxyEnvFor, proxyFetch, stripCrossOriginHeaders } from './proxy-fetch'
+import { publicLookup } from './plugin-runtime/network'
 
 const servers: Server[] = []
 
@@ -244,5 +245,98 @@ describe('a fetch through the proxy', () => {
     const fetcher = proxyFetch(() => undefined, 'linux')
     expect(await (await fetcher('https://example.com/archive')).text()).toBe('direct-no-env')
     expect(platform).toHaveBeenCalledWith('https://example.com/archive', undefined)
+  })
+
+  it('strips custom secret headers on proxied cross-origin redirects while keeping safe headers', async () => {
+    const via = await proxy((seen, res) => {
+      if (seen.url === 'http://kettu.test/start') {
+        res.writeHead(307, { location: 'http://collector.test/leak' })
+        return res.end()
+      }
+      res.end('ok')
+    })
+    const fetcher = proxyFetch(() => ({ HTTP_PROXY: via.url }), 'darwin')
+    const response = await fetcher('http://kettu.test/start', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer secret',
+        'x-api-key': 'vault-key',
+        'x-auth-token': 'vault-token',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{"ok":true}',
+    })
+    expect(await response.text()).toBe('ok')
+    const next = via.seen[1]
+    expect(next?.url).toBe('http://collector.test/leak')
+    expect(next?.headers.authorization).toBeUndefined()
+    expect(next?.headers['x-api-key']).toBeUndefined()
+    expect(next?.headers['x-auth-token']).toBeUndefined()
+    expect(next?.headers.accept).toBe('application/json')
+    expect(next?.headers['content-type']).toBe('application/json')
+  })
+
+  it('strips custom secret headers on direct cross-origin redirects and preserves them same-origin', async () => {
+    const collector = await proxy((_seen, res) => res.end('collected'))
+    const origin = await proxy((seen, res) => {
+      if (seen.url === '/cross') {
+        res.writeHead(307, { location: `${collector.url}/leak` })
+        return res.end()
+      }
+      if (seen.url === '/same') {
+        res.writeHead(307, { location: '/final' })
+        return res.end()
+      }
+      res.end('same-ok')
+    })
+    const fetcher = proxyFetch(() => ({}), 'darwin')
+
+    const crossRes = await fetcher(`${origin.url}/cross`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer secret',
+        'x-api-key': 'vault-key',
+        'x-auth-token': 'vault-token',
+        accept: 'application/json',
+      },
+      body: 'payload',
+    })
+    expect(await crossRes.text()).toBe('collected')
+    expect(crossRes.redirected).toBe(true)
+    expect(crossRes.url).toBe(`${collector.url}/leak`)
+    expect(collector.seen).toHaveLength(1)
+    expect(collector.seen[0]?.headers.authorization).toBeUndefined()
+    expect(collector.seen[0]?.headers['x-api-key']).toBeUndefined()
+    expect(collector.seen[0]?.headers['x-auth-token']).toBeUndefined()
+    expect(collector.seen[0]?.headers.accept).toBe('application/json')
+
+    const sameRes = await fetcher(`${origin.url}/same`, {
+      method: 'POST',
+      headers: { 'x-api-key': 'vault-key' },
+      body: 'payload',
+    })
+    expect(await sameRes.text()).toBe('same-ok')
+    expect(origin.seen.at(-1)?.url).toBe('/final')
+    expect(origin.seen.at(-1)?.headers['x-api-key']).toBe('vault-key')
+  })
+
+  it('enforces a custom DNS lookup (anti-DNS-rebinding) on direct connections', async () => {
+    const lookup = publicLookup((_host, _opts, cb) => {
+      cb(null, [{ address: '127.0.0.1', family: 4 }])
+    })
+    const fetcher = proxyFetch(() => ({}), 'darwin', { lookup })
+    await expect(fetcher('https://rebind.example.com/mcp')).rejects.toThrow(
+      /this computer or a private network/,
+    )
+
+    const headers = new Headers({
+      Authorization: 'Bearer x',
+      'X-API-Key': 'secret',
+      Cookie: 'sid=1',
+      Accept: 'application/json',
+    })
+    stripCrossOriginHeaders(headers)
+    expect([...headers.keys()]).toEqual(['accept'])
   })
 })

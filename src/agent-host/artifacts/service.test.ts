@@ -3216,3 +3216,256 @@ describe('strict computerUse.enabled gating (#6145)', () => {
     expect(computerCall).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('OpenCode FolderGrant lifecycle across close/reopen, Windows casing, and process exit (#6422)', () => {
+  const SESSION_META_KEY = 'ai.opencode/sessionID'
+
+  function makeFolderService(options: {
+    platform?: 'win32' | 'darwin' | 'linux'
+    sessionMap: Map<string, string>
+    stepIds?: Set<string>
+  }) {
+    const stepIds = options.stepIds ?? new Set<string>()
+    const forgotten: string[] = []
+    const deps = {
+      log: () => {},
+      appVersion: '0.1.77',
+      ...(options.platform ? { platform: options.platform } : {}),
+      plan: {},
+      sessions: {
+        info: (id: string) => ({
+          id,
+          origin: stepIds.has(id) ? 'task' : 'user',
+          startedBy: null,
+          agentId: 'opencode',
+        }),
+      },
+      sessionOf: (_proc: AgentProcess, externalId: string) =>
+        options.sessionMap.get(externalId) ?? null,
+      workflow: {
+        library: { suggest: true, list: async () => [] },
+        marketplace: { publicWorkflows: async () => ({ status: 'signed_out', items: [] }) },
+        suggestions: {
+          suggest: async () => {
+            throw new Error('unused')
+          },
+          draft: async () => ({ problems: [] }),
+          keep: async () => ({ problems: [] }),
+        },
+        report: async () => ({
+          accepted: true,
+          checks: [],
+          next: { kind: 'end', end: 'done' },
+          facts: null,
+        }),
+        pick: async () => ({ accepted: true, checks: [], next: { kind: 'start', steps: [] } }),
+        isStep: (sessionId: string) => stepIds.has(sessionId),
+        agentOf: () => 'opencode',
+      },
+      router: {
+        handle: () => {},
+        upgrade: () => {},
+        upgradeEmpty: () => {},
+        forget: (key: string) => forgotten.push(key),
+        tools: async () => [],
+        call: async () => ({ content: [] }),
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    return { service, forgotten }
+  }
+
+  it('retains FolderGrant across last-session close and reopen without 401 while gating tools/call until a session rejoins', async () => {
+    const sessionMap = new Map([
+      ['oc-1', 's1'],
+      ['oc-2', 's2'],
+    ])
+    const { service, forgotten } = makeFolderService({ sessionMap })
+    await service.start()
+
+    let resolveClosed!: () => void
+    const proc: AgentProcess = {
+      closed: new Promise<void>((resolve) => {
+        resolveClosed = resolve
+      }),
+    }
+    const headersOf = (srv: { headers: { name: string; value: string }[] }) =>
+      Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+
+    const [first] = service.folderServers(proc, '/repo', 's1', 'tiered')
+    if (!first || first.type !== 'http') throw new Error('Expected HTTP server')
+    const authHeaders = headersOf(first)
+
+    // Establish a stateful Streamable HTTP MCP session (as OpenCode does on mount).
+    const initRes = await fetch(first.url, {
+      method: 'POST',
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: INITIALIZE }),
+    })
+    expect(initRes.status).toBe(200)
+    const mcpSessionId = initRes.headers.get('mcp-session-id')
+    expect(mcpSessionId).toBeTruthy()
+    await initRes.body?.cancel()
+
+    // Close the only session in the folder while OpenCode stays running.
+    service.revoke('s1')
+    expect(forgotten).toHaveLength(0)
+
+    // OpenCode's SSE GET reconnect with the mounted folder token must NOT get 401.
+    const sseAbort = new AbortController()
+    const sseRes = await fetch(first.url, {
+      method: 'GET',
+      headers: {
+        ...authHeaders,
+        Accept: 'text/event-stream',
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+      signal: sseAbort.signal,
+    })
+    expect(sseRes.status).toBe(200)
+    sseAbort.abort()
+    await sseRes.body?.cancel().catch(() => {})
+
+    // While no session is active in the folder, tools/call for the closed session is refused.
+    const blockedCall = await fetch(first.url, {
+      method: 'POST',
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'list_workflows', arguments: {}, _meta: { [SESSION_META_KEY]: 'oc-1' } },
+      }),
+    })
+    expect(blockedCall.status).toBe(200)
+    const blockedBody = (await blockedCall.json()) as { error?: { message: string } }
+    expect(blockedBody.error?.message).toContain('no session of this agent in this folder')
+
+    // Reopening a new session in the same folder reuses the exact same FolderGrant token.
+    const [reopened] = service.folderServers(proc, '/repo', 's2', 'tiered')
+    if (!reopened || reopened.type !== 'http') throw new Error('Expected HTTP server')
+    expect(headersOf(reopened).Authorization).toBe(authHeaders.Authorization)
+
+    // The reopened session can call tools immediately over the existing MCP session.
+    const okCall = await fetch(reopened.url, {
+      method: 'POST',
+      headers: {
+        ...headersOf(reopened),
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'list_workflows', arguments: {}, _meta: { [SESSION_META_KEY]: 'oc-2' } },
+      }),
+    })
+    expect(okCall.status).toBe(200)
+    const okBody = (await okCall.json()) as { result?: CallToolResult; error?: unknown }
+    expect(okBody.error).toBeUndefined()
+    expect(okBody.result?.isError).toBeUndefined()
+
+    // When the OpenCode server process exits, the FolderGrant is cleanly revoked.
+    resolveClosed()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(forgotten).toHaveLength(1)
+
+    const getAfterExit = await fetch(first.url, {
+      method: 'GET',
+      headers: {
+        ...authHeaders,
+        Accept: 'text/event-stream',
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+    })
+    expect(getAfterExit.status).toBe(401)
+
+    const deleteAfterExit = await fetch(first.url, {
+      method: 'DELETE',
+      headers: {
+        ...authHeaders,
+        'Mcp-Session-Id': mcpSessionId!,
+      },
+    })
+    expect(deleteAfterExit.status).toBe(204)
+
+    // A newly started process in the same folder gets a fresh token.
+    const proc2: AgentProcess = { closed: new Promise<void>(() => {}) }
+    const [fresh] = service.folderServers(proc2, '/repo', 's2', 'tiered')
+    if (!fresh || fresh.type !== 'http') throw new Error('Expected HTTP server')
+    expect(headersOf(fresh).Authorization).not.toBe(authHeaders.Authorization)
+  })
+
+  it('reuses the retained FolderGrant across Windows drive-letter casing and separator variants after close/reopen', async () => {
+    const sessionMap = new Map([
+      ['oc-win-1', 'win-1'],
+      ['oc-win-2', 'win-2'],
+    ])
+    const { service } = makeFolderService({ platform: 'win32', sessionMap })
+    await service.start()
+
+    const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
+    const headersOf = (srv: { headers: { name: string; value: string }[] }) =>
+      Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+
+    const [first] = service.folderServers(proc, 'C:\\Work\\DemoRepo', 'win-1', 'tiered')
+    if (!first || first.type !== 'http') throw new Error('Expected HTTP server')
+    service.revoke('win-1')
+
+    const [second] = service.folderServers(proc, 'c:/work/demorepo/', 'win-2', 'tiered')
+    if (!second || second.type !== 'http') throw new Error('Expected HTTP server')
+    expect(headersOf(second).Authorization).toBe(headersOf(first).Authorization)
+  })
+
+  it('retracts workflow step tools via tools/list_changed when the sole workflow step session leaves a FolderGrant', async () => {
+    const stepIds = new Set(['step-only'])
+    const sessionMap = new Map([['oc-step', 'step-only']])
+    const { service } = makeFolderService({ stepIds, sessionMap })
+    await service.start()
+
+    const proc: AgentProcess = { closed: new Promise<void>(() => {}) }
+    const headersOf = (srv: { headers: { name: string; value: string }[] }) =>
+      Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+
+    const [stepSrv] = service.folderServers(proc, '/repo', 'step-only', 'tiered')
+    if (!stepSrv || stepSrv.type !== 'http') throw new Error('Expected HTTP server')
+
+    let notified = 0
+    const client = new Client({ name: 'opencode-step-test', version: '1' })
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      notified++
+    })
+    const transport = new StreamableHTTPClientTransport(new URL(stepSrv.url), {
+      requestInit: { headers: headersOf(stepSrv) },
+    })
+    await client.connect(transport)
+    try {
+      expect((await client.listTools()).tools.map((t) => t.name)).toContain('report_step')
+      service.revoke('step-only')
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000
+        const check = () => {
+          if (notified >= 1) return resolve()
+          if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))
+          setTimeout(check, 10)
+        }
+        check()
+      })
+      expect((await client.listTools()).tools.map((t) => t.name)).not.toContain('report_step')
+    } finally {
+      await client.close()
+    }
+  })
+})

@@ -17,6 +17,14 @@ import { addLogSecret } from '@shared/log/process-log'
 import type { McpOAuth } from '@shared/marketplace'
 import { t } from '../i18n'
 import { LocalizedError } from '../localized-error'
+import {
+  assertMcpUrl,
+  createGuardedOAuthFetch,
+  isPrivateDnsError,
+  McpEndpointError,
+  parseMcpUrl,
+  REDIRECT_STATUSES,
+} from './mcp-fetch'
 
 /** A sign-in as main keeps it, by server id. */
 export interface SignIn {
@@ -198,6 +206,63 @@ export function keptTokens(tokens: OAuthTokens, now: number): NonNullable<SignIn
 
 export type Probe = { kind: 'open' } | { kind: 'oauth'; resourceMetadataUrl?: URL; scope?: string }
 
+export interface OAuthRequestOptions {
+  /** Whether local/LAN and plain HTTP endpoints are allowed (manual or curated local servers). */
+  allowLocalFetch?: boolean
+}
+
+function validateAuthMetadata(
+  metadata: AuthorizationServerMetadata & { device_authorization_endpoint?: string },
+  allowLocalFetch: boolean,
+): void {
+  if (metadata.authorization_endpoint !== undefined) {
+    parseMcpUrl(metadata.authorization_endpoint, allowLocalFetch, 'OAuth authorization endpoint')
+  }
+  if (metadata.token_endpoint !== undefined) {
+    parseMcpUrl(metadata.token_endpoint, allowLocalFetch, 'OAuth token endpoint')
+  }
+  if (metadata.registration_endpoint !== undefined) {
+    parseMcpUrl(metadata.registration_endpoint, allowLocalFetch, 'OAuth registration endpoint')
+  }
+  if (metadata.device_authorization_endpoint !== undefined) {
+    parseMcpUrl(
+      metadata.device_authorization_endpoint,
+      allowLocalFetch,
+      'OAuth device authorization endpoint',
+    )
+  }
+}
+
+async function discoverSafeOAuthServerInfo(
+  sdk: Awaited<ReturnType<typeof loadAuth>>,
+  url: string,
+  resourceMetadataUrl: URL | undefined,
+  baseFetch: Fetch,
+  allowLocalFetch: boolean,
+) {
+  parseMcpUrl(url, allowLocalFetch, 'MCP endpoint')
+  if (resourceMetadataUrl) {
+    assertMcpUrl(resourceMetadataUrl, allowLocalFetch, 'OAuth resource metadata endpoint')
+  }
+  let blocked: McpEndpointError | null = null
+  const guarded = createGuardedOAuthFetch(baseFetch, {
+    allowLocalFetch,
+    onBlocked: (error) => {
+      blocked ??= error
+    },
+  })
+  const info = await sdk.discoverOAuthServerInfo(url, {
+    ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
+    fetchFn: guarded,
+  })
+  if (blocked) throw blocked
+  parseMcpUrl(info.authorizationServerUrl, allowLocalFetch, 'OAuth authorization server')
+  if (info.authorizationServerMetadata) {
+    validateAuthMetadata(info.authorizationServerMetadata, allowLocalFetch)
+  }
+  return { info, guarded }
+}
+
 /**
  * Asks the server to start an MCP session without a token: an answer means it needs no sign-in,
  * a 401 that it does. A session it started is ended again.
@@ -206,30 +271,50 @@ export async function probe(
   url: string,
   headers: Record<string, string>,
   fetcher: Fetch,
+  options: OAuthRequestOptions = {},
 ): Promise<Probe> {
-  const response = await fetcher(url, {
-    method: 'POST',
-    headers: {
-      ...headers,
-      Accept: 'application/json, text/event-stream',
-      'Content-Type': 'application/json',
-      'MCP-Protocol-Version': PROTOCOL_VERSION,
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: 'Kettu', version: '1' },
+  const allowLocalFetch = options.allowLocalFetch ?? false
+  const target = parseMcpUrl(url, allowLocalFetch, 'MCP endpoint')
+  let response: Response
+  try {
+    response = await fetcher(target.href, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        Accept: 'application/json, text/event-stream',
+        'Content-Type': 'application/json',
+        'MCP-Protocol-Version': PROTOCOL_VERSION,
       },
-    }),
-  })
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: 'Kettu', version: '1' },
+        },
+      }),
+      redirect: 'manual',
+    })
+  } catch (error) {
+    if (isPrivateDnsError(error)) {
+      const message =
+        error instanceof Error ? error.message : 'MCP host resolved to a private address.'
+      throw new McpEndpointError(message, { cause: error })
+    }
+    throw error
+  }
   void response.body?.cancel()
+  if (REDIRECT_STATUSES.has(response.status)) {
+    throw new McpEndpointError('MCP endpoint redirects are not allowed.')
+  }
   if (response.status === 401 || response.status === 403) {
     const { extractWWWAuthenticateParams } = await loadAuth()
     const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response)
+    if (resourceMetadataUrl) {
+      assertMcpUrl(resourceMetadataUrl, allowLocalFetch, 'OAuth resource metadata endpoint')
+    }
     return {
       kind: 'oauth',
       ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
@@ -244,9 +329,10 @@ export async function probe(
   }
   const session = response.headers.get('mcp-session-id')
   if (session) {
-    void fetcher(url, {
+    void fetcher(target.href, {
       method: 'DELETE',
       headers: { ...headers, 'Mcp-Session-Id': session },
+      redirect: 'manual',
     }).then(
       (end) => void end.body?.cancel(),
       () => {},
@@ -265,15 +351,21 @@ export async function detectSignIn(
   url: string,
   headers: Record<string, string>,
   fetcher: Fetch,
+  options: OAuthRequestOptions = {},
 ): Promise<McpOAuth | null> {
-  const asked = await probe(url, headers, fetcher)
+  const allowLocalFetch = options.allowLocalFetch ?? false
+  const asked = await probe(url, headers, fetcher, { allowLocalFetch })
   if (asked.kind === 'open') return null
   if (DEVICE_HOSTS.has(new URL(url).hostname)) return { flow: 'device' }
   const sdk = await loadAuth()
-  const { authorizationServerMetadata: metadata } = await sdk.discoverOAuthServerInfo(url, {
-    ...(asked.resourceMetadataUrl ? { resourceMetadataUrl: asked.resourceMetadataUrl } : {}),
-    fetchFn: fetcher,
-  })
+  const { info } = await discoverSafeOAuthServerInfo(
+    sdk,
+    url,
+    asked.resourceMetadataUrl,
+    fetcher,
+    allowLocalFetch,
+  )
+  const metadata = info.authorizationServerMetadata
   const browser =
     metadata?.code_challenge_methods_supported?.includes('S256') === true &&
     metadata.registration_endpoint !== undefined
@@ -383,6 +475,7 @@ export interface BrowserOptions {
   fetch: Fetch
   now: () => number
   timeoutMs?: number
+  allowLocalFetch?: boolean
 }
 
 type ClientAuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post'
@@ -406,13 +499,14 @@ export function clientAuthMethod(supported: readonly string[] | undefined): Clie
  */
 export async function browserLogin(options: BrowserOptions): Promise<BrowserLogin> {
   const sdk = await loadAuth()
-  const fetchFn = options.fetch
-  const info = await sdk.discoverOAuthServerInfo(options.url, {
-    ...(options.probe.resourceMetadataUrl
-      ? { resourceMetadataUrl: options.probe.resourceMetadataUrl }
-      : {}),
-    fetchFn,
-  })
+  const allowLocalFetch = options.allowLocalFetch ?? false
+  const { info, guarded: fetchFn } = await discoverSafeOAuthServerInfo(
+    sdk,
+    options.url,
+    options.probe.resourceMetadataUrl,
+    options.fetch,
+    allowLocalFetch,
+  )
   const metadata = info.authorizationServerMetadata
   if (!metadata) throw new LocalizedError({ key: 'marketConnect.noAuthServer' })
   if (!metadata.code_challenge_methods_supported?.includes('S256')) {
@@ -556,6 +650,7 @@ export interface DeviceOptions {
   now: () => number
   /** Waits between polls; tests pass one that does not. */
   sleep?: (ms: number) => Promise<void>
+  allowLocalFetch?: boolean
 }
 
 async function formPost(
@@ -584,19 +679,23 @@ async function formPost(
  */
 export async function deviceLogin(options: DeviceOptions): Promise<DeviceLogin> {
   const sdk = await loadAuth()
-  const fetchFn = options.fetch
+  const allowLocalFetch = options.allowLocalFetch ?? false
+  parseMcpUrl(options.url, allowLocalFetch, 'MCP endpoint')
+  const fetchFn = createGuardedOAuthFetch(options.fetch, { allowLocalFetch })
   const resourceMetadata = await sdk.discoverOAuthProtectedResourceMetadata(
     options.url,
     {},
     fetchFn,
   )
   const issuer = resourceMetadata.authorization_servers?.[0]
+  if (issuer) parseMcpUrl(issuer, allowLocalFetch, 'OAuth authorization server')
   const clientId = issuer ? DEVICE_CLIENTS[issuer] : undefined
   if (!issuer || !clientId) throw new LocalizedError({ key: 'marketConnect.noApp' })
   const metadata = (await sdk.discoverAuthorizationServerMetadata(issuer, { fetchFn })) as
     (AuthorizationServerMetadata & { device_authorization_endpoint?: string }) | undefined
   const deviceEndpoint = metadata?.device_authorization_endpoint
   if (!metadata || !deviceEndpoint) throw new LocalizedError({ key: 'marketConnect.noDevice' })
+  validateAuthMetadata(metadata, allowLocalFetch)
   const scope = resourceMetadata.scopes_supported?.join(' ')
   const started = await formPost(fetchFn, deviceEndpoint, {
     client_id: clientId,
@@ -613,6 +712,7 @@ export async function deviceLogin(options: DeviceOptions): Promise<DeviceLogin> 
         : { key: 'marketConnect.deviceNoCode' },
     )
   }
+  parseMcpUrl(verificationUri, allowLocalFetch, 'OAuth verification URI')
   const expiresAt = options.now() + (Number(started.expires_in) || 900) * 1000
   let interval = (Number(started.interval) || 5) * 1000
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)))
@@ -738,17 +838,27 @@ function formatOAuthError(code: string, description?: string): string {
  * service refuses it; any other failure, such as the service or its metadata not answering, is
  * worth trying again.
  */
-export async function renew(sign: SignIn, fetcher: Fetch, now: () => number): Promise<SignIn> {
+export async function renew(
+  sign: SignIn,
+  fetcher: Fetch,
+  now: () => number,
+  options: OAuthRequestOptions = {},
+): Promise<SignIn> {
   const refresh = sign.tokens?.refresh
   if (!refresh || !sign.issuer || !sign.client)
     throw new RenewalRefused({ key: 'marketConnect.renewExpired' })
+  const allowLocalFetch = options.allowLocalFetch ?? false
+  parseMcpUrl(sign.url, allowLocalFetch, 'MCP endpoint')
+  parseMcpUrl(sign.issuer, allowLocalFetch, 'OAuth authorization server')
+  const guarded = createGuardedOAuthFetch(fetcher, { allowLocalFetch })
   const sdk = await loadAuth()
-  const metadata = await sdk.discoverAuthorizationServerMetadata(sign.issuer, { fetchFn: fetcher })
+  const metadata = await sdk.discoverAuthorizationServerMetadata(sign.issuer, { fetchFn: guarded })
   // Without it the SDK would guess the token endpoint; every sign-in had metadata when it was made.
   if (!metadata) throw new LocalizedError({ key: 'marketConnect.noMetadata' })
+  validateAuthMetadata(metadata, allowLocalFetch)
   const captured: { error: OAuthErrorPayload | null } = { error: null }
   const tokenFetch: Fetch = (async (input: Parameters<Fetch>[0], init?: RequestInit) => {
-    const response = await fetcher(input, init)
+    const response = await guarded(input, init)
     const oauthError = await readOAuthErrorPayload(response)
     if (oauthError) {
       captured.error = oauthError
