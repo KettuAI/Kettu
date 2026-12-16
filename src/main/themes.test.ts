@@ -379,6 +379,42 @@ describe('ThemeStore and theme package installation', () => {
     expect(env.store.state().chosen).toBe(BUILTIN_THEME_ID)
     expect(env.store.state().installed[0]?.marketplace?.version).toBe('2.1.0')
 
+    // 5. Signed-out installs of public themes succeed without sending install stats; 401/404 asks to sign in.
+    const anonCalls: MarketCall[] = []
+    let anonStatus: 'public' | 'unauth' | 'missing' = 'public'
+    const anonEnv = await makeEnv({
+      cloudEnabled: () => true,
+      signedIn: () => false,
+      call: async (rawCall) => {
+        const call = rawCall as MarketCall
+        anonCalls.push(call)
+        if (anonStatus === 'unauth') {
+          return { error: { code: 'unauthorized', status: 401, message: 'Unauthorized' } }
+        }
+        if (anonStatus === 'missing') {
+          return { error: { code: 'not_found', status: 404, message: 'Not found' } }
+        }
+        return market.call(rawCall)
+      },
+    })
+    expect(await anonEnv.store.installMarketplace(listingId, { use: true })).toEqual({
+      status: 'installed',
+      id: 'nordic-pack',
+      ignored: [],
+    })
+    expect(anonCalls.some((call) => call.kind === 'install')).toBe(false)
+
+    anonStatus = 'unauth'
+    expect(await anonEnv.store.installMarketplace(listingId)).toEqual({
+      status: 'failed',
+      error: { code: 'signed-out' },
+    })
+    anonStatus = 'missing'
+    expect(await anonEnv.store.installMarketplace(listingId)).toEqual({
+      status: 'failed',
+      error: { code: 'signed-out' },
+    })
+
     // 5. Failed chosen Marketplace theme keeps its marketplace metadata so Reinstall can recover it.
     env.store.choose('nordic-pack')
     await writeFile(path.join(env.dir, 'nordic-pack', 'theme.json'), '{not-json', 'utf8')

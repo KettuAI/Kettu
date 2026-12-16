@@ -686,6 +686,31 @@
       "save": "Save",
       "cancel": "Cancel",
       "placeholder": "Paste the secret"
+    },
+    "diagnostics": {
+      "heading": "Runtime logs & diagnostics",
+      "recentOutput": "Recent output",
+      "entryCount_one": "{{count}} entry",
+      "entryCount_other": "{{count}} entries",
+      "errorCount_one": "{{count}} error",
+      "errorCount_other": "{{count}} errors",
+      "hint": "Keeps the last {{limit}} entries in memory. Secrets are automatically redacted.",
+      "filterLabel": "Filter log level",
+      "filter": {
+        "all": "All",
+        "warn": "Warnings",
+        "error": "Errors"
+      },
+      "refresh": "Refresh logs",
+      "copy": "Copy diagnostics",
+      "copied": "Diagnostics copied to clipboard",
+      "clear": "Clear",
+      "loading": "Loading logs…",
+      "empty": "No runtime logs yet.",
+      "emptyFilter": "No logs match this filter.",
+      "crashBannerTitle": "Paused after repeated crashes",
+      "latestError": "Latest error: {{error}}",
+      "reEnable": "Re-enable"
     }
   },
   "skill": {
@@ -2805,6 +2830,28 @@
         "title": "Code colors",
         "desc": "Overrides syntax highlighting for code blocks and file previews in {{mode}} mode."
       },
+      "inlineCode": {
+        "title": "Inline code colors",
+        "desc": "Overrides text and background colors of inline code chips (`code`) in messages.",
+        "perMode": "Saved per light / dark mode",
+        "reset": "Reset",
+        "followTheme": "Follow theme",
+        "custom": "Custom",
+        "presets": {
+          "neutral": "Neutral",
+          "blue": "Soft blue",
+          "mint": "Mint",
+          "violet": "Violet",
+          "fox": "Warm fox"
+        },
+        "textColor": "Text color",
+        "textColorValue": "Inline code text color value",
+        "bgColor": "Background",
+        "bgColorValue": "Inline code background color value",
+        "contrastOk": "Contrast {{ratio}}:1 (AA)",
+        "contrastWarn": "Contrast {{ratio}}:1 (below 4.5:1)",
+        "invalidColor": "Use #rgb, #rrggbb, or a valid CSS color."
+      },
       "themeIcons": {
         "title": "Allow theme app & menu bar icons",
         "desc": "This theme bundles icon assets; turn off to keep your choices from Settings › Appearance."
@@ -2834,7 +2881,14 @@
   "updates": {
     "checkedAgo": "Checked {{time}}",
     "checking": "Checking…",
+    "check": "Check for updates",
     "checkUpdates": "Check updates",
+    "cloudOff": "Cloud services are turned off in Settings.",
+    "notFromMarketplace": "Installed locally — updates are managed outside Kettu Marketplace.",
+    "upToDate": "{{name}} is up to date.",
+    "found": "An update is available for {{name}}.",
+    "foundVersion": "{{name}} {{version}} is available.",
+    "checkFailed": "Couldn’t check {{name}} for updates: {{error}}",
     "updateEllipsis": "Update…",
     "updateKind": "Update {{kind}}",
     "updateCount": "Update {{count}}",

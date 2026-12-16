@@ -26,6 +26,8 @@ export const PLUGIN_SCRIPT_LIMIT_BYTES = 8 * 1024 * 1024
 /** Timers and unanswered host calls one plugin may hold at a time. */
 export const PLUGIN_PENDING_LIMIT = 256
 export const PLUGIN_LOG_LINE_CHARS = 8 * 1024
+/** Maximum number of runtime log entries kept in memory per plugin. */
+export const PLUGIN_LOG_BUFFER_LIMIT = 200
 /** This many crashes within the window disable a plugin until it is enabled again. */
 export const PLUGIN_CRASH_LIMIT = 3
 export const PLUGIN_CRASH_WINDOW_MS = 60_000
@@ -101,6 +103,18 @@ export class PluginRequestError extends Error {
   }
 }
 
+export type PluginLogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+export type PluginLogSource = 'plugin' | 'host'
+
+export interface PluginLogEntry {
+  id: number
+  at: number
+  level: PluginLogLevel
+  text: string
+  source?: PluginLogSource
+}
+
 export type PluginCrashReason = 'deadline' | 'memory'
 
 export interface PluginStatus {
@@ -150,6 +164,15 @@ export type PluginHostToAgent =
   | { type: 'status'; plugins: PluginStatus[] }
   // A plugin calls a host function the plugin host does not answer itself.
   | { type: 'function-call'; callId: number; pluginId: string; name: string; args: unknown[] }
+  // A runtime log line from a plugin script or plugin host lifecycle event.
+  | {
+      type: 'log'
+      pluginId: string
+      level: PluginLogLevel
+      text: string
+      at: number
+      source?: PluginLogSource
+    }
 
 export type MainToPluginHost =
   | {

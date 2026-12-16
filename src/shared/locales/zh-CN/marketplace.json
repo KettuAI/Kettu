@@ -661,6 +661,31 @@
       "save": "保存",
       "cancel": "取消",
       "placeholder": "粘贴密钥"
+    },
+    "diagnostics": {
+      "heading": "运行日志与诊断",
+      "recentOutput": "近期输出",
+      "entryCount_one": "{{count}} 条记录",
+      "entryCount_other": "{{count}} 条记录",
+      "errorCount_one": "{{count}} 条错误",
+      "errorCount_other": "{{count}} 条错误",
+      "hint": "内存中保留最近 {{limit}} 条日志，所有密钥均已自动脱敏。",
+      "filterLabel": "按日志级别筛选",
+      "filter": {
+        "all": "全部",
+        "warn": "警告",
+        "error": "错误"
+      },
+      "refresh": "刷新日志",
+      "copy": "复制诊断",
+      "copied": "诊断信息已复制",
+      "clear": "清空",
+      "loading": "正在加载日志…",
+      "empty": "暂无运行日志。",
+      "emptyFilter": "当前筛选条件下没有日志。",
+      "crashBannerTitle": "因多次崩溃已自动停用",
+      "latestError": "最近错误：{{error}}",
+      "reEnable": "重新启用"
     }
   },
   "skill": {
@@ -2761,6 +2786,28 @@
         "title": "代码配色",
         "desc": "覆盖{{mode}}模式下代码块与文件预览的语法高亮主题。"
       },
+      "inlineCode": {
+        "title": "行内代码配色",
+        "desc": "覆盖消息中行内代码片段（`code`）的文字色与背景色。",
+        "perMode": "按浅色 / 深色模式独立保存",
+        "reset": "恢复默认",
+        "followTheme": "跟随主题",
+        "custom": "自定义",
+        "presets": {
+          "neutral": "中性灰",
+          "blue": "柔和蓝",
+          "mint": "薄荷青",
+          "violet": "柔紫",
+          "fox": "暖狐橙"
+        },
+        "textColor": "文字色",
+        "textColorValue": "行内代码文字色值",
+        "bgColor": "背景色",
+        "bgColorValue": "行内代码背景色值",
+        "contrastOk": "对比度 {{ratio}}:1（符合 AA）",
+        "contrastWarn": "对比度 {{ratio}}:1（低于 4.5:1）",
+        "invalidColor": "请输入 #rgb、#rrggbb 或有效的 CSS 颜色值。"
+      },
       "themeIcons": {
         "title": "允许替换应用与菜单栏图标",
         "desc": "此主题自带图标资源；关闭时沿用你在「设置 › 外观」中的选择。"
@@ -2790,7 +2837,14 @@
   "updates": {
     "checkedAgo": "上次检查 {{time}}",
     "checking": "正在检查…",
+    "check": "检查更新",
     "checkUpdates": "检查更新",
+    "cloudOff": "已在设置中关闭云服务。",
+    "notFromMarketplace": "本地安装条目不通过 Kettu 市场检查更新。",
+    "upToDate": "「{{name}}」已是最新版本",
+    "found": "发现「{{name}}」的新版本",
+    "foundVersion": "发现「{{name}}」新版本 {{version}}",
+    "checkFailed": "检查「{{name}}」更新失败：{{error}}",
     "updateEllipsis": "更新…",
     "updateKind": "更新{{kind}}",
     "updateCount": "更新 {{count}} 项",

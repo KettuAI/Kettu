@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
+  ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Copy01Icon,
   Delete02Icon,
@@ -26,14 +27,20 @@ import { readThemeMix } from '@shared/theme-mix'
 import { classifyThemeAsset } from '@shared/theme-package'
 import { CoalescedSaveQueue } from '@shared/theme-tweak-queue'
 import {
+  colorToPickerHex,
   computeDarkenOverlayFixes,
   countLegacyThemeTweaks,
   emptyThemeTweak,
   hasThemeTweaks,
+  INLINE_CODE_PRESETS,
+  inlineCodeContrastRatio,
+  matchInlineCodePreset,
   mergeThemeWithTweak,
   pruneEmptyThemeTweak,
   resolveThemeOptionValues,
+  setInlineCodeColors,
   stripLegacyThemeTweaks,
+  type InlineCodePresetId,
   type ThemeBackgroundPatch,
   type ThemeTweak,
   type ThemeTweakAssetCategory,
@@ -93,8 +100,10 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
+import { checkCommunityListingUpdate } from './detail-update-check'
 import { itemKey, updateFor } from './model'
 import { ListingFrame, Missing } from './parts'
+import { checkPluginUpdate } from './plugin-actions'
 import { openPluginPage } from './plugin-landing'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
@@ -251,11 +260,19 @@ function ThemeHomeInner({
   const [cssLoaded, setCssLoaded] = useState(false)
   const [cssExpanded, setCssExpanded] = useState(() => storedRecord?.hasCss === true)
   const [bgRegion, setBgRegion] = useState<ThemeBackgroundRegion>('window')
+  const [customInlineCodeMode, setCustomInlineCodeMode] = useState<ThemeMode | null>(null)
+  const [customFgDraft, setCustomFgDraft] = useState<{ mode: ThemeMode; value: string } | null>(
+    null,
+  )
+  const [customBgDraft, setCustomBgDraft] = useState<{ mode: ThemeMode; value: string } | null>(
+    null,
+  )
 
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [updating, setUpdating] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
   const draftTweak =
@@ -654,6 +671,78 @@ function ThemeHomeInner({
       ? draftTweak[editMode]!.code!
       : '__inherit__'
 
+  // Inline code color override state (per light/dark mode).
+  const inlineCodePreset = useMemo(
+    () => matchInlineCodePreset(draftTweak, editMode),
+    [draftTweak, editMode],
+  )
+  const customInlineOpen = inlineCodePreset === 'custom' || customInlineCodeMode === editMode
+  const activeInlineChip: 'theme' | InlineCodePresetId | 'custom' = customInlineOpen
+    ? 'custom'
+    : inlineCodePreset
+  const effectiveSurfaceBg =
+    effectiveModeColors['bg-app'] ?? BUILTIN_COLORS[editMode]['bg-app'] ?? ''
+  const effectiveInlineFg =
+    effectiveModeColors['code-inline'] ?? BUILTIN_COLORS[editMode]['code-inline'] ?? ''
+  const effectiveInlineBg =
+    effectiveModeColors['bg-code-inline'] ?? BUILTIN_COLORS[editMode]['bg-code-inline'] ?? ''
+  const shownInlineFg =
+    customFgDraft?.mode === editMode
+      ? customFgDraft.value
+      : (draftTweak[editMode]?.colors?.['code-inline'] ?? effectiveInlineFg)
+  const shownInlineBg =
+    customBgDraft?.mode === editMode
+      ? customBgDraft.value
+      : (draftTweak[editMode]?.colors?.['bg-code-inline'] ?? effectiveInlineBg)
+  const inlineFgValid = parseColor(shownInlineFg) !== null
+  const inlineBgValid = parseColor(shownInlineBg) !== null
+  const inlineContrast = useMemo(
+    () => inlineCodeContrastRatio(shownInlineFg, shownInlineBg, effectiveSurfaceBg),
+    [shownInlineFg, shownInlineBg, effectiveSurfaceBg],
+  )
+  const inlineFgPickerHex = useMemo(
+    () => colorToPickerHex(inlineFgValid ? shownInlineFg : effectiveInlineFg, effectiveSurfaceBg),
+    [inlineFgValid, shownInlineFg, effectiveInlineFg, effectiveSurfaceBg],
+  )
+  const inlineBgPickerHex = useMemo(
+    () => colorToPickerHex(inlineBgValid ? shownInlineBg : effectiveInlineBg, effectiveSurfaceBg),
+    [inlineBgValid, shownInlineBg, effectiveInlineBg, effectiveSurfaceBg],
+  )
+
+  const selectInlineCodePreset = (choice: 'theme' | InlineCodePresetId | 'custom') => {
+    setCustomFgDraft(null)
+    setCustomBgDraft(null)
+    if (choice === 'theme') {
+      setCustomInlineCodeMode(null)
+      commitTweak((next) => setInlineCodeColors(next, editMode, null), true)
+      return
+    }
+    if (choice === 'custom') {
+      setCustomInlineCodeMode(editMode)
+      return
+    }
+    setCustomInlineCodeMode(null)
+    const preset = INLINE_CODE_PRESETS.find((item) => item.id === choice)
+    if (!preset) return
+    commitTweak((next) => setInlineCodeColors(next, editMode, preset[editMode]), true)
+  }
+
+  const updateInlineCodeInput = (channel: 'fg' | 'bg', rawValue: string, immediate = false) => {
+    setCustomInlineCodeMode(editMode)
+    if (channel === 'fg') {
+      setCustomFgDraft(immediate ? null : { mode: editMode, value: rawValue })
+    } else {
+      setCustomBgDraft(immediate ? null : { mode: editMode, value: rawValue })
+    }
+    const trimmed = rawValue.trim()
+    if (!parseColor(trimmed)) return
+    commitTweak(
+      (next) =>
+        setInlineCodeColors(next, editMode, channel === 'fg' ? { fg: trimmed } : { bg: trimmed }),
+      immediate,
+    )
+  }
+
   // Conditional theme app/tray icons opt-in: shown ONLY when the theme actually bundles icon files.
   const baseIcons = useMemo(
     () => (baseTheme ? resolveThemeIcons(baseTheme, editMode) : undefined),
@@ -757,7 +846,53 @@ function ThemeHomeInner({
     ? t('marketplace:themes.builtInDescription')
     : baseTheme?.description
 
+  const handleCheckUpdates = async () => {
+    if (checkingUpdates) return
+    if (baseInstalled?.marketplace) {
+      setCheckingUpdates(true)
+      try {
+        await checkCommunityListingUpdate({
+          scope,
+          listingId: baseInstalled.marketplace.listingId,
+          installedVersion: baseInstalled.marketplace.version,
+          name: themeName,
+          cloudOff,
+        })
+      } finally {
+        setCheckingUpdates(false)
+      }
+      return
+    }
+    if (baseInstalled?.plugin) {
+      const owner = scope.useMarketplaceStore
+        .getState()
+        .plugins?.find((item) => item.id === baseInstalled.plugin!.id)
+      if (owner && owner.source.kind !== 'local') {
+        if (owner.source.kind === 'kettu' && cloudOff) {
+          toast(t('marketplace:updates.cloudOff'), undefined, { tone: 'warning' })
+          return
+        }
+        setCheckingUpdates(true)
+        try {
+          await checkPluginUpdate(scope, owner)
+        } finally {
+          setCheckingUpdates(false)
+        }
+        return
+      }
+    }
+    toast(t('marketplace:updates.notFromMarketplace'))
+  }
+
   const overflowItems: MenuItem[] = []
+  if (!isBuiltIn) {
+    overflowItems.push({
+      label: checkingUpdates ? t('marketplace:updates.checking') : t('marketplace:updates.check'),
+      icon: ArrowReloadHorizontalIcon,
+      disabled: checkingUpdates,
+      onSelect: () => void handleCheckUpdates(),
+    })
+  }
   if (openListing) {
     overflowItems.push({
       label: t('marketplace:themes.viewListing'),
@@ -1314,7 +1449,158 @@ function ThemeHomeInner({
             </div>
           </div>
 
-          {/* 4. Conditional theme icons opt-in (only if theme bundles app/tray icons) */}
+          {/* 4. Inline code colors (--code-inline / --bg-code-inline) */}
+          <div className="mx-theme-set-row mx-theme-set-row--col">
+            <div className="mx-theme-set-row__head">
+              <div className="mx-theme-set-row__text">
+                <b>
+                  <span>{t('marketplace:themes.home.inlineCode.title')}</span>
+                  <span className="mx-theme-ic-tag">--code-inline</span>
+                </b>
+                <small>{t('marketplace:themes.home.inlineCode.desc')}</small>
+              </div>
+              <div className="mx-theme-set-row__ctrl">
+                <span className="mx-theme-ic-note">
+                  {t('marketplace:themes.home.inlineCode.perMode')}
+                </span>
+                {inlineCodePreset !== 'theme' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={safeModeActive}
+                    onClick={() => selectInlineCodePreset('theme')}
+                  >
+                    {t('marketplace:themes.home.inlineCode.reset')}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div
+              className="mx-theme-choice-pills"
+              role="radiogroup"
+              aria-label={t('marketplace:themes.home.inlineCode.title')}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={activeInlineChip === 'theme'}
+                disabled={safeModeActive}
+                className="mx-theme-choice-pill"
+                data-active={activeInlineChip === 'theme' || undefined}
+                onClick={() => selectInlineCodePreset('theme')}
+              >
+                <span>{t('marketplace:themes.home.inlineCode.followTheme')}</span>
+              </button>
+              {INLINE_CODE_PRESETS.map((preset) => {
+                const selected = activeInlineChip === preset.id
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={safeModeActive}
+                    className="mx-theme-choice-pill"
+                    data-active={selected || undefined}
+                    onClick={() => selectInlineCodePreset(preset.id)}
+                  >
+                    <span
+                      className="mx-theme-swatch-dot"
+                      style={{ backgroundColor: preset[editMode].fg }}
+                      aria-hidden
+                    />
+                    <span>{t(`marketplace:themes.home.inlineCode.presets.${preset.id}`)}</span>
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={activeInlineChip === 'custom'}
+                disabled={safeModeActive}
+                className="mx-theme-choice-pill"
+                data-active={activeInlineChip === 'custom' || undefined}
+                onClick={() => selectInlineCodePreset('custom')}
+              >
+                <span>{t('marketplace:themes.home.inlineCode.custom')}</span>
+              </button>
+            </div>
+
+            {customInlineOpen && (
+              <div className="mx-theme-ic-custom">
+                <label className="mx-theme-ic-field">
+                  <span>{t('marketplace:themes.home.inlineCode.textColor')}</span>
+                  <span className="mx-theme-ic-pill" data-invalid={!inlineFgValid || undefined}>
+                    <input
+                      type="color"
+                      className="mx-theme-ic-picker"
+                      disabled={safeModeActive}
+                      aria-label={t('marketplace:themes.home.inlineCode.textColor')}
+                      value={inlineFgPickerHex}
+                      onChange={(event) => updateInlineCodeInput('fg', event.target.value, true)}
+                    />
+                    <input
+                      type="text"
+                      className="mx-theme-ic-input mx-theme-ic-input--short"
+                      spellCheck={false}
+                      disabled={safeModeActive}
+                      aria-label={t('marketplace:themes.home.inlineCode.textColorValue')}
+                      aria-invalid={!inlineFgValid || undefined}
+                      value={shownInlineFg}
+                      onChange={(event) => updateInlineCodeInput('fg', event.target.value, false)}
+                    />
+                  </span>
+                </label>
+
+                <label className="mx-theme-ic-field">
+                  <span>{t('marketplace:themes.home.inlineCode.bgColor')}</span>
+                  <span className="mx-theme-ic-pill" data-invalid={!inlineBgValid || undefined}>
+                    <input
+                      type="color"
+                      className="mx-theme-ic-picker"
+                      disabled={safeModeActive}
+                      aria-label={t('marketplace:themes.home.inlineCode.bgColor')}
+                      value={inlineBgPickerHex}
+                      onChange={(event) => updateInlineCodeInput('bg', event.target.value, true)}
+                    />
+                    <input
+                      type="text"
+                      className="mx-theme-ic-input"
+                      spellCheck={false}
+                      disabled={safeModeActive}
+                      aria-label={t('marketplace:themes.home.inlineCode.bgColorValue')}
+                      aria-invalid={!inlineBgValid || undefined}
+                      value={shownInlineBg}
+                      onChange={(event) => updateInlineCodeInput('bg', event.target.value, false)}
+                    />
+                  </span>
+                </label>
+
+                {inlineFgValid && inlineBgValid && inlineContrast ? (
+                  <span
+                    className="mx-theme-ic-ratio"
+                    data-tone={inlineContrast.meetsAA ? 'ok' : 'warn'}
+                    role="status"
+                  >
+                    {inlineContrast.meetsAA
+                      ? t('marketplace:themes.home.inlineCode.contrastOk', {
+                          ratio: inlineContrast.ratio.toFixed(1),
+                        })
+                      : t('marketplace:themes.home.inlineCode.contrastWarn', {
+                          ratio: inlineContrast.ratio.toFixed(1),
+                        })}
+                  </span>
+                ) : (
+                  <span className="mx-theme-ic-invalid" role="alert">
+                    {t('marketplace:themes.home.inlineCode.invalidColor')}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 5. Conditional theme icons opt-in (only if theme bundles app/tray icons) */}
           {themeHasDesktopIcons && (
             <div className="mx-theme-set-row">
               <div className="mx-theme-set-row__text">

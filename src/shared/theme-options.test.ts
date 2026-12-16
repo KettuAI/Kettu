@@ -3,12 +3,17 @@ import { validateThemePackage, type ThemePackageFile } from './theme-package'
 import {
   applyThemeOptions,
   buildMergedThemePackage,
+  colorToPickerHex,
   countLegacyThemeTweaks,
   emptyThemeTweak,
   hasLegacyThemeTweaks,
+  INLINE_CODE_PRESETS,
+  inlineCodeContrastRatio,
+  matchInlineCodePreset,
   mergeThemeWithTweak,
   resolveEffectiveTheme,
   resolveThemeOptionValues,
+  setInlineCodeColors,
   stripLegacyThemeTweaks,
   validateThemeTweak,
   type ThemeTweak,
@@ -389,5 +394,75 @@ describe('declarative theme options protocol', () => {
     expect(stripped.sounds).toBeUndefined()
     expect(stripped.light?.colors).toBeUndefined()
     expect(stripped.dark).toBeUndefined()
+  })
+
+  it('treats inline code color tokens as first-class overrides and preserves them when stripping legacy tweaks', () => {
+    const tweak: ThemeTweak = {
+      version: 1,
+      light: {
+        colors: {
+          'bg-app': '#fafafa',
+          'code-inline': '#1557b0',
+          'bg-code-inline': 'rgb(21 87 176 / 10%)',
+        },
+      },
+      dark: {
+        colors: {
+          'code-inline': '#8cb8ff',
+          'bg-code-inline': 'rgb(140 184 255 / 14%)',
+        },
+      },
+    }
+
+    // Only bg-app counts as legacy; code-inline & bg-code-inline are supported first-class overrides.
+    expect(countLegacyThemeTweaks(tweak)).toBe(1)
+    expect(hasLegacyThemeTweaks(tweak)).toBe(true)
+
+    const stripped = stripLegacyThemeTweaks(tweak)
+    expect(countLegacyThemeTweaks(stripped)).toBe(0)
+    expect(hasLegacyThemeTweaks(stripped)).toBe(false)
+    expect(stripped.light?.colors).toEqual({
+      'code-inline': '#1557b0',
+      'bg-code-inline': 'rgb(21 87 176 / 10%)',
+    })
+    expect(stripped.dark?.colors).toEqual({
+      'code-inline': '#8cb8ff',
+      'bg-code-inline': 'rgb(140 184 255 / 14%)',
+    })
+  })
+
+  it('matches, sets, resets inline code presets per mode and ensures all 5 presets pass WCAG AA (>= 4.5:1)', () => {
+    const draft = emptyThemeTweak()
+    expect(matchInlineCodePreset(draft, 'light')).toBe('theme')
+    expect(matchInlineCodePreset(draft, 'dark')).toBe('theme')
+
+    let prevDark: ReturnType<typeof matchInlineCodePreset> = 'theme'
+    for (const preset of INLINE_CODE_PRESETS) {
+      const lightContrast = inlineCodeContrastRatio(preset.light.fg, preset.light.bg, '#ffffff')
+      const darkContrast = inlineCodeContrastRatio(preset.dark.fg, preset.dark.bg, '#212124')
+      expect(lightContrast, `${preset.id} light`).not.toBeNull()
+      expect(darkContrast, `${preset.id} dark`).not.toBeNull()
+      expect(lightContrast!.meetsAA, `${preset.id} light ratio ${lightContrast!.ratio}`).toBe(true)
+      expect(darkContrast!.meetsAA, `${preset.id} dark ratio ${darkContrast!.ratio}`).toBe(true)
+
+      setInlineCodeColors(draft, 'light', preset.light)
+      expect(matchInlineCodePreset(draft, 'light')).toBe(preset.id)
+      expect(matchInlineCodePreset(draft, 'dark')).toBe(prevDark)
+
+      setInlineCodeColors(draft, 'dark', preset.dark)
+      expect(matchInlineCodePreset(draft, 'dark')).toBe(preset.id)
+      prevDark = preset.id
+    }
+
+    // Custom override
+    setInlineCodeColors(draft, 'light', { fg: '#1d63c4', bg: 'rgb(29 99 196 / 12%)' })
+    expect(matchInlineCodePreset(draft, 'light')).toBe('custom')
+    expect(colorToPickerHex('rgb(29 99 196 / 12%)', '#ffffff')).toBe('#e4ecf8')
+    expect(colorToPickerHex('#1d63c4', '#ffffff')).toBe('#1d63c4')
+
+    // Clearing light does not disturb dark
+    setInlineCodeColors(draft, 'light', null)
+    expect(matchInlineCodePreset(draft, 'light')).toBe('theme')
+    expect(matchInlineCodePreset(draft, 'dark')).toBe('fox')
   })
 })
