@@ -23,6 +23,7 @@ import {
   computeClippedViewportRect,
   PROTECTED_SLOT_FRAME_CLASS,
   PROTECTED_TOP_LAYER_CLASS,
+  SUPPRESSION_OBSERVED_ATTRS,
   type ProtectedSurfaceKind,
   type ProtectedSurfaceScope,
   type RectBox,
@@ -68,7 +69,7 @@ function subscribeSuppression(listener: () => void): () => void {
     suppressionObserver.observe(document.documentElement, {
       attributes: true,
       subtree: true,
-      attributeFilter: ['inert', 'data-base-ui-inert', 'data-closed', 'aria-hidden'],
+      attributeFilter: [...SUPPRESSION_OBSERVED_ATTRS],
     })
   }
   return () => {

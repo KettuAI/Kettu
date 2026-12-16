@@ -2,6 +2,7 @@ import tokensCss from '@renderer/styles/tokens.css?raw'
 import themeCss from '@renderer/styles/theme.css?raw'
 import {
   buildBuiltinRootFallbackCss,
+  HARD_SUPPRESSION_SELECTOR,
   HOST_RESET_INLINE_CSS,
   HOST_RESET_OVERLAY_CSS,
   HOST_RESET_SLOT_CSS,
@@ -9,6 +10,7 @@ import {
   OWN_BASE_UI_OVERLAY_SELECTOR,
   PROTECTED_MIRRORED_ATTRS,
   PROTECTED_ROOT_CLASS,
+  PROTECTED_SUPPRESSED_ATTR,
   PROTECTED_SURFACE_BASE_CSS,
   type ProtectedSurfaceKind,
   type RectBox,
@@ -413,7 +415,7 @@ export function queryProtectedEntryControl(
   for (const surface of registeredSurfaces) {
     const anchor = surface.placeholder
     if (anchor) {
-      if (anchor.closest('[inert], [data-base-ui-inert]')) continue
+      if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
       const matchesEntry =
         anchor.matches(entrySelector) ||
         anchor.closest(entrySelector) !== null ||
@@ -527,7 +529,7 @@ export function isPlaceholderSuppressed(
 ): boolean {
   return shouldSuppressElevatedPlaceholder({
     connected: element.isConnected,
-    hardSuppressed: element.closest('[inert], [data-closed], [aria-hidden="true"]') !== null,
+    hardSuppressed: element.closest(HARD_SUPPRESSION_SELECTOR) !== null,
     baseUiInert: element.closest('[data-base-ui-inert]') !== null,
     hasOwnOverlay: hasOwnBaseUiOverlay(ownOverlayRoot),
   })
