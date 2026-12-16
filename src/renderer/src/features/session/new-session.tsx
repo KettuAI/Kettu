@@ -1746,6 +1746,12 @@ function DraftComposer({
           addRequest={box.addRequest}
           {...modeControl}
           models={[]}
+          extra={
+            <PromptStashTrigger
+              visible={stash.canStash && !stash.disabled}
+              onStash={stash.stashCurrent}
+            />
+          }
           modelSlot={
             workflowMode && workflowUsesAutoMode ? (
               <Tooltip>
@@ -1797,58 +1803,46 @@ function DraftComposer({
                       : t('newSession.workflow.autoApproveNotice')}
                   </span>
                 )}
-                <span className="kettu-send-group">
-                  <PromptStashTrigger
-                    visible={stash.canStash && !stash.disabled}
-                    onStash={stash.stashCurrent}
-                  />
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                      <button
-                        type="button"
-                        disabled={!canSend}
-                        aria-busy={submitting || undefined}
-                        onClick={() => void send()}
-                        className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
-                      >
-                        {submitting ? (
-                          <TurnDots phase="working" />
-                        ) : (
-                          <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
-                        )}
-                        <span>
-                          {submitting
-                            ? aiGenerateMode
-                              ? t('newSession.workflow.aiPlanning')
-                              : t('agentStart.sending')
-                            : aiGenerateMode
-                              ? t('newSession.workflow.aiPlanButton')
-                              : t('newSession.workflow.startRun')}
-                        </span>
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>{blocked ?? t('newSession.send')}</TooltipContent>
-                  </Tooltip>
-                </span>
-              </div>
-            ) : (
-              <span className="kettu-send-group">
-                <PromptStashTrigger
-                  visible={stash.canStash && !stash.disabled}
-                  onStash={stash.stashCurrent}
-                />
                 <Tooltip>
                   <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                    <SendButton
+                    <button
+                      type="button"
                       disabled={!canSend}
-                      busy={submitting}
-                      label={t('newSession.send')}
+                      aria-busy={submitting || undefined}
                       onClick={() => void send()}
-                    />
+                      className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
+                    >
+                      {submitting ? (
+                        <TurnDots phase="working" />
+                      ) : (
+                        <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
+                      )}
+                      <span>
+                        {submitting
+                          ? aiGenerateMode
+                            ? t('newSession.workflow.aiPlanning')
+                            : t('agentStart.sending')
+                          : aiGenerateMode
+                            ? t('newSession.workflow.aiPlanButton')
+                            : t('newSession.workflow.startRun')}
+                      </span>
+                    </button>
                   </TooltipTrigger>
                   <TooltipContent>{blocked ?? t('newSession.send')}</TooltipContent>
                 </Tooltip>
-              </span>
+              </div>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                  <SendButton
+                    disabled={!canSend}
+                    busy={submitting}
+                    label={t('newSession.send')}
+                    onClick={() => void send()}
+                  />
+                </TooltipTrigger>
+                <TooltipContent>{blocked ?? t('newSession.send')}</TooltipContent>
+              </Tooltip>
             )
           }
           labels={{

@@ -2503,6 +2503,12 @@ export function BotEmptyComposer({
         addRequest={box.addRequest}
         {...(disabled ? { approvalModes: [] } : modeControl)}
         models={[]}
+        extra={
+          <PromptStashTrigger
+            visible={stash.canStash && !stash.disabled}
+            onStash={stash.stashCurrent}
+          />
+        }
         modelSlot={
           <AgentModelPicker
             hostId={hostId}
@@ -2519,27 +2525,21 @@ export function BotEmptyComposer({
         }
         voice={false}
         send={
-          <span className="kettu-send-group">
-            <PromptStashTrigger
-              visible={stash.canStash && !stash.disabled}
-              onStash={stash.stashCurrent}
+          blocked && holdsMessage ? (
+            <Tooltip>
+              <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                <SendButton disabled label={t('workbench.send')} />
+              </TooltipTrigger>
+              <TooltipContent>{blocked}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <SendButton
+              disabled={!canSend}
+              busy={sending}
+              label={t('workbench.send')}
+              onClick={() => void submitFirstPrompt()}
             />
-            {blocked && holdsMessage ? (
-              <Tooltip>
-                <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                  <SendButton disabled label={t('workbench.send')} />
-                </TooltipTrigger>
-                <TooltipContent>{blocked}</TooltipContent>
-              </Tooltip>
-            ) : (
-              <SendButton
-                disabled={!canSend}
-                busy={sending}
-                label={t('workbench.send')}
-                onClick={() => void submitFirstPrompt()}
-              />
-            )}
-          </span>
+          )
         }
         labels={{
           composer: placeholder,
