@@ -7829,4 +7829,102 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       connection.close()
     }
   })
+
+  it('clamps stale thinking effort on Antigravity model switch and refreshes full effort choices (#6452)', async () => {
+    let activeModel = 'gemini-4-neon'
+    let activeThought = 'xhigh'
+    const calls: { configId: string; value: string }[] = []
+
+    const configOptions = () => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: activeModel,
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        currentValue: activeThought,
+        options:
+          activeModel === 'gemini-4-neon'
+            ? [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+                { value: 'xhigh', name: 'XHigh' },
+              ]
+            : [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+      },
+    ]
+
+    const app = agent()
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+        agentInfo: { name: 'antigravity', version: '1.5.32' },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-effort-1',
+        configOptions: configOptions(),
+      }))
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { configId, value } = ctx.params as { configId: string; value: string }
+        calls.push({ configId, value })
+        if (configId === 'model') activeModel = value
+        if (configId === 'thought_level') activeThought = value
+        // Simulate agy returning Carbon's [low, medium, high] choices with stale currentValue: xhigh.
+        return { configOptions: configOptions() }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+    const opened = await connection.newSession('/repo')
+    expect(opened.config.find((o) => o.id === 'thought_level')?.value).toBe('xhigh')
+
+    // Switching Neon (xhigh) -> Carbon clamps xhigh -> high and sends follow-up setConfigOption.
+    const carbonCfg = await connection.setConfigOption(opened.sessionId, 'model', 'gemini-4-carbon')
+    expect(carbonCfg.find((o) => o.id === 'model')?.value).toBe('gemini-4-carbon')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.value).toBe('high')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(calls).toEqual([
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+    ])
+
+    // Switching Carbon (high) -> Neon refreshes the full option list including xhigh.
+    const neonCfg = await connection.setConfigOption(opened.sessionId, 'model', 'gemini-4-neon')
+    expect(neonCfg.find((o) => o.id === 'model')?.value).toBe('gemini-4-neon')
+    expect(neonCfg.find((o) => o.id === 'thought_level')?.value).toBe('high')
+    expect(neonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+
+    connection.close()
+  })
 })

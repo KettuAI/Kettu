@@ -3608,6 +3608,7 @@ export class PiConnection implements AgentConnection {
       skillRoots: session.options.skillRoots,
       localPlugins: session.options.localPlugins,
       piAgentDir: piAgentDir(merged, effectiveHome, this.platform),
+      autoAllow: new Set(piAutoAllowTools(session.options.mcpServers ?? [])),
       platform: this.platform,
       homeDir,
     }

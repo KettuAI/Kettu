@@ -29,7 +29,7 @@ import type {
   RemoteToolMarkReadResult,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
-import { effectiveEffortOf } from '@shared/effort'
+import { effectiveEffortOf, reconcileThoughtLevelForModelSwitch } from '@shared/effort'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   autoArchiveRefusalMessage,
@@ -149,6 +149,7 @@ import {
   type SelectedLimitBackupAccount,
 } from '@shared/limit-account-fallback'
 import {
+  inferredAntigravityQuotaLimit,
   isNonLimitTurnError,
   limitLevel,
   limitsForModel,
@@ -2031,8 +2032,16 @@ interface Live {
   cutAt: number | null
   /** The cut of the agent's own session for an edit, while it runs. */
   rewinding: Promise<void> | null
-  /** 运行中预约的模型选项切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
-  pendingModelSwitch: { optionId: string; value: string; remember: boolean } | null
+  /** Queued model switch while a turn is running (applied after the turn finishes). */
+  pendingModelSwitch: {
+    optionId: string
+    value: string
+    remember: boolean
+    /** Original `thought_level` option captured before overlaying the pending model's levels. */
+    baseThoughtLevel?: ConfigOption | null
+    /** Optional effort choice queued while a model switch is pending on the running turn. */
+    effort?: { optionId: string; value: string; remember: boolean }
+  } | null
   /** 运行中预约的模型服务商切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
   pendingProviderSwitch: PendingSessionProvider | null
   /** 回合结束后正在异步应用预约模型/服务商切换的 Promise，防止新发送或出队抢跑。 */
@@ -16338,7 +16347,7 @@ export class SessionManager {
       }
     }
     if (hadConfigPatch && live.saved) this.persist(live)
-    if (hadConfigPatch && live.record.origin !== 'subagent') {
+    if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
       if (model?.type === 'select' && model.choices && model.choices.length > 0) {
         this.deps.options?.opened(live.record.agentId, live.thread.session.config)
@@ -23954,6 +23963,7 @@ export class SessionManager {
       recoverMissingHistory?: boolean
       recoverGoneWorktree?: boolean
       worktreeHintText?: string
+      fallbackModel?: string
     },
   ): Promise<AgentConnection> {
     if (live.record.origin === 'subagent') {
@@ -24033,6 +24043,7 @@ export class SessionManager {
       recoverMissingHistory?: boolean
       recoverGoneWorktree?: boolean
       worktreeHintText?: string
+      fallbackModel?: string
       signal?: AbortSignal
     },
   ): Promise<AgentConnection> {
@@ -24112,11 +24123,15 @@ export class SessionManager {
       }
     } else if (caps.resumeSession) {
       const isOmp = harnessOf(record.agentId) === 'omp'
-      const ompFallbackModel = isOmp ? this.preferredOmpFallbackModel(live, own) : undefined
+      const ompFallbackModel = isOmp
+        ? options?.fallbackModel?.trim() || this.preferredOmpFallbackModel(live, own)
+        : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
-      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (isOmp) {
+        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+      }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
@@ -24332,11 +24347,15 @@ export class SessionManager {
       }
     } else if (caps.loadSession) {
       const isOmp = harnessOf(record.agentId) === 'omp'
-      const ompFallbackModel = isOmp ? this.preferredOmpFallbackModel(live, own) : undefined
+      const ompFallbackModel = isOmp
+        ? options?.fallbackModel?.trim() || this.preferredOmpFallbackModel(live, own)
+        : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
-      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (isOmp) {
+        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+      }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
@@ -24952,7 +24971,7 @@ export class SessionManager {
   private async attachClosed(
     live: Live,
     targetMode?: string,
-    options?: { recoverMissingHistory?: boolean },
+    options?: { recoverMissingHistory?: boolean; fallbackModel?: string },
   ): Promise<AgentConnection> {
     const connection = await this.connect(live, targetMode, options)
     if (
@@ -26064,8 +26083,54 @@ export class SessionManager {
     return live.turn !== null || status === 'running' || status === 'awaiting_permission'
   }
 
-  /** 将内存中的运行中模型预约态叠合到配置列表，避免运行中状态更新或模型列表刷新将其冲掉。 */
-  private withPendingModel(live: Live, config: ConfigOption[]): ConfigOption[] {
+  private restoreBaseThoughtLevel(
+    config: readonly ConfigOption[],
+    baseThoughtLevel: ConfigOption | null | undefined,
+  ): ConfigOption[] {
+    if (baseThoughtLevel === undefined) return [...config]
+    const idx = config.findIndex(
+      (option) => option.category === 'thought_level' && option.type === 'select',
+    )
+    if (baseThoughtLevel === null) {
+      return idx >= 0 ? config.filter((_, i) => i !== idx) : [...config]
+    }
+    if (idx >= 0) {
+      return config.map((option, i) => (i === idx ? baseThoughtLevel : option))
+    }
+    const out = [...config]
+    const modelIdx = out.findIndex((option) => option.category === 'model')
+    out.splice(modelIdx >= 0 ? modelIdx + 1 : out.length, 0, baseThoughtLevel)
+    return out
+  }
+
+  private reconcileConfigForModel(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    targetModel: string,
+    options: {
+      previousConfig?: readonly ConfigOption[]
+      preferKnown?: boolean
+      pickedEffort?: string | null
+    } = {},
+  ): { config: ConfigOption[]; effortSync: { id: string; value: string } | null } {
+    const cached = this.deps.options?.get(agentId)
+    return reconcileThoughtLevelForModelSwitch({
+      config,
+      targetModel,
+      previousConfig: options.previousConfig,
+      knownLevels: cached?.levels,
+      noLevels: cached?.noLevels,
+      preferKnown: options.preferKnown,
+      pickedEffort: options.pickedEffort,
+    })
+  }
+
+  /** Overlays an in-flight queued model switch (and its reconciled effort options) onto `config`. */
+  private withPendingModel(
+    live: Live,
+    config: ConfigOption[],
+    options: { preserveBase?: boolean } = {},
+  ): ConfigOption[] {
     const pending = live.pendingModelSwitch
     if (!pending) return config
     let matched = false
@@ -26085,30 +26150,46 @@ export class SessionManager {
     })
     if (cleared || !matched) {
       live.pendingModelSwitch = null
+      return next
     }
-    return next
+    if (!options.preserveBase) {
+      pending.baseThoughtLevel =
+        config.find((option) => option.category === 'thought_level' && option.type === 'select') ??
+        null
+    }
+    const baseConfig = this.restoreBaseThoughtLevel(next, pending.baseThoughtLevel)
+    return this.reconcileConfigForModel(live.record.agentId, baseConfig, pending.value, {
+      previousConfig: baseConfig,
+      preferKnown: true,
+      pickedEffort: pending.effort?.value ?? null,
+    }).config
   }
 
-  /** 同步或清除指定模型选项上的运行中预约标记。 */
-  private syncPendingModelView(live: Live): void {
+  /** Syncs or clears the queued model switch badge and reconciled effort options on `live`. */
+  private syncPendingModelView(live: Live, restoredBaseThoughtLevel?: ConfigOption | null): void {
     const prev = live.thread.session.config
     const pending = live.pendingModelSwitch
-    let changed = false
-    const next = prev.map((option) => {
-      if (pending && option.id === pending.optionId && String(option.value) !== pending.value) {
-        if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
-        changed = true
-        return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
-      }
-      if (option.category === 'model' && option.pending !== undefined) {
-        changed = true
-        const rest = { ...option }
-        delete rest.pending
-        return rest
-      }
-      return option
-    })
-    if (changed) this.update(live, { config: next })
+    if (!pending) {
+      const stripped = prev.map((option) => {
+        if (option.category === 'model' && option.pending !== undefined) {
+          const rest = { ...option }
+          delete rest.pending
+          return rest
+        }
+        return option
+      })
+      const next = this.restoreBaseThoughtLevel(stripped, restoredBaseThoughtLevel)
+      if (JSON.stringify(next) !== JSON.stringify(prev)) this.update(live, { config: next })
+      return
+    }
+    if (pending.baseThoughtLevel === undefined) {
+      pending.baseThoughtLevel =
+        prev.find((option) => option.category === 'thought_level' && option.type === 'select') ??
+        null
+    }
+    const base = this.restoreBaseThoughtLevel(prev, pending.baseThoughtLevel)
+    const next = this.withPendingModel(live, base, { preserveBase: true })
+    if (JSON.stringify(next) !== JSON.stringify(prev)) this.update(live, { config: next })
   }
 
   /** Checks whether switching providers while a turn is running requires a full session handoff. */
@@ -26386,8 +26467,9 @@ export class SessionManager {
       live.pendingProviderSwitch = nextPending
       // 切换到具体第三方服务商时清理冲突的官方模型预约，避免回合结束后互相覆盖。
       if (provider !== null && live.pendingModelSwitch !== null) {
+        const baseThought = live.pendingModelSwitch.baseThoughtLevel
         live.pendingModelSwitch = null
-        this.syncPendingModelView(live)
+        this.syncPendingModelView(live, baseThought)
       }
       this.update(live, { pendingProvider: nextPending })
       return {
@@ -26438,21 +26520,56 @@ export class SessionManager {
         if (pendingModel) {
           const option = live.thread.session.config.find((o) => o.id === pendingModel.optionId)
           if (!option || !isValueOf(option, pendingModel.value)) {
-            this.syncPendingModelView(live)
+            this.syncPendingModelView(live, pendingModel.baseThoughtLevel)
           } else if (live.connection) {
             await this.setConfigOptionInternal(live.id, pendingModel.optionId, pendingModel.value, {
               remember: pendingModel.remember,
               fromPendingSwitch: true,
             })
+            if (pendingModel.effort && !live.closing && this.live.get(live.id) === live) {
+              const effortOpt =
+                live.thread.session.config.find((o) => o.id === pendingModel.effort!.optionId) ??
+                live.thread.session.config.find(
+                  (o) => o.category === 'thought_level' && o.type === 'select',
+                )
+              if (
+                effortOpt &&
+                isValueOf(effortOpt, pendingModel.effort.value) &&
+                String(effortOpt.value) !== pendingModel.effort.value
+              ) {
+                await this.setConfigOptionInternal(
+                  live.id,
+                  effortOpt.id,
+                  pendingModel.effort.value,
+                  {
+                    remember: pendingModel.effort.remember,
+                    fromPendingSwitch: true,
+                  },
+                )
+              }
+            }
           } else {
-            // 连接已断开（如刚同协议切换服务商或进程退出），直接更新会话配置供下次重连注入。
-            const previousConfig = live.thread.session.config
-            const nextConfig = previousConfig.map((item): ConfigOption => {
+            // Connection detached (e.g. provider switch or process exit): update local config for next attach.
+            const previousConfig = this.restoreBaseThoughtLevel(
+              live.thread.session.config,
+              pendingModel.baseThoughtLevel,
+            )
+            const updatedConfig = previousConfig.map((item): ConfigOption => {
               if (item.id !== pendingModel.optionId) return item
               const rest = { ...item, value: pendingModel.value }
               delete rest.pending
               return rest
             })
+            const nextConfig = this.reconcileConfigForModel(
+              live.record.agentId,
+              updatedConfig,
+              pendingModel.value,
+              {
+                previousConfig,
+                preferKnown: true,
+                pickedEffort: pendingModel.effort?.value ?? null,
+              },
+            ).config
             const modelBefore = modelOf(previousConfig)
             const modelAfter = modelOf(nextConfig)
             const modelChanged =
@@ -26482,7 +26599,7 @@ export class SessionManager {
           if (live.thread.session.pendingProvider) {
             this.update(live, { pendingProvider: null })
           }
-          this.syncPendingModelView(live)
+          this.syncPendingModelView(live, pendingModel?.baseThoughtLevel)
           this.pauseQueue(live)
           this.emit(live, [
             {
@@ -31735,7 +31852,12 @@ export class SessionManager {
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
-    const limit = reachedLimit(status, model, now)
+    const cachedLimit = reachedLimit(status, model, now)
+    const limit =
+      cachedLimit ??
+      (status && harnessOf(agentId) === 'antigravity' && !live.record.provider
+        ? inferredAntigravityQuotaLimit(status.limits, model, message, now)
+        : null)
     if (!limit || !status) {
       return {
         reason: 'failed',
@@ -31743,6 +31865,9 @@ export class SessionManager {
         error,
         ...(exitCode !== undefined ? { exitCode } : {}),
       }
+    }
+    if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
+      void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
     return {
       reason: 'limit',
@@ -31754,22 +31879,31 @@ export class SessionManager {
   }
 
   /**
-   * A used-up window was noticed just after a session's turn failed: the window stopped it. Only
-   * a failed ending changes, and only while no turn has started since.
+   * A used-up window was noticed just after a session's turn failed: the window stopped it.
+   * Upgrades a `failed` turn, or enriches an inferred `limit` turn that lacked a reset time,
+   * while no turn has started since.
    */
   turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit): void {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
+    const last = record?.lastTurn
+    const canUpgrade =
+      last?.reason === 'failed' ||
+      (last?.reason === 'limit' &&
+        last.limit?.resetsAt == null &&
+        last.continuesAt === undefined &&
+        limit.resetsAt !== null)
     if (
       !record ||
+      !last ||
       live?.thread.session.status === 'auth_required' ||
-      record.lastTurn?.reason !== 'failed' ||
-      isNonLimitTurnError(record.lastTurn.error) ||
+      !canUpgrade ||
+      isNonLimitTurnError(last.error) ||
       live?.turn
     ) {
       return
     }
-    record.lastTurn = { ...record.lastTurn, reason: 'limit', limit: lastTurnLimit(status, limit) }
+    record.lastTurn = { ...last, reason: 'limit', limit: lastTurnLimit(status, limit) }
     const backup = this.selectAutoSwitchBackup(
       record,
       live?.thread.session.config ?? this.deps.options?.get(record.agentId)?.config,
@@ -34783,23 +34917,26 @@ export class SessionManager {
 
   /** Clears stale pending config-switch badges once the underlying connection has been detached. */
   private clearPendingConfig(live: Live): void {
+    const baseThought = live.pendingModelSwitch?.baseThoughtLevel
     live.pendingModelSwitch = null
     live.pendingProviderSwitch = null
     const config = live.thread.session.config
     const hasPendingOption = config.some((option) => option.pending !== undefined)
     const hasPendingProvider = Boolean(live.thread.session.pendingProvider)
-    if (!hasPendingOption && !hasPendingProvider) return
+    const restoredConfig = this.restoreBaseThoughtLevel(
+      config.map((option) => {
+        if (option.pending === undefined) return option
+        const rest = { ...option }
+        delete rest.pending
+        return rest
+      }),
+      baseThought,
+    )
+    const configChanged =
+      hasPendingOption || JSON.stringify(restoredConfig) !== JSON.stringify(config)
+    if (!configChanged && !hasPendingProvider) return
     this.update(live, {
-      ...(hasPendingOption
-        ? {
-            config: config.map((option) => {
-              if (option.pending === undefined) return option
-              const rest = { ...option }
-              delete rest.pending
-              return rest
-            }),
-          }
-        : {}),
+      ...(configChanged ? { config: restoredConfig } : {}),
       ...(hasPendingProvider ? { pendingProvider: null } : {}),
     })
   }
@@ -38086,7 +38223,7 @@ export class SessionManager {
       if (!isValueOf(option, value)) {
         throw invalidParams(t('session.notAChoice', { value: String(value), option: option.name }))
       }
-      // 会话运行中切换兼容模型时预约至当前回合结束后生效，避免中途覆盖当前回合或被底层运行态忽略/回退。
+      // Queue model switches made while a turn is running so they take effect after turn end.
       if (
         option.category === 'model' &&
         typeof value === 'string' &&
@@ -38095,15 +38232,37 @@ export class SessionManager {
       ) {
         const actual = String(option.value)
         if (value === actual) {
+          const baseThought = live.pendingModelSwitch?.baseThoughtLevel
           live.pendingModelSwitch = null
-          this.syncPendingModelView(live)
+          this.syncPendingModelView(live, baseThought)
           return
         }
-        live.pendingModelSwitch = { optionId, value, remember: opts.remember }
-        // 若此前运行中预约了第三方服务商，则清除冲突服务商预约；若预约的是切回官方（provider: null）则协同保留。
+        const baseThoughtLevel =
+          live.pendingModelSwitch?.baseThoughtLevel !== undefined
+            ? live.pendingModelSwitch.baseThoughtLevel
+            : (live.thread.session.config.find(
+                (o) => o.category === 'thought_level' && o.type === 'select',
+              ) ?? null)
+        live.pendingModelSwitch = { optionId, value, remember: opts.remember, baseThoughtLevel }
+        // Clear any conflicting third-party provider switch while preserving an official switch.
         if (live.pendingProviderSwitch?.provider) {
           live.pendingProviderSwitch = null
           this.update(live, { pendingProvider: null })
+        }
+        this.syncPendingModelView(live)
+        return
+      }
+      // Queue effort changes targeting a pending model switch so they apply after the model switch.
+      if (
+        option.category === 'thought_level' &&
+        typeof value === 'string' &&
+        !opts.fromPendingSwitch &&
+        live.pendingModelSwitch !== null &&
+        this.isTurnBusyForModelSwitch(live)
+      ) {
+        live.pendingModelSwitch = {
+          ...live.pendingModelSwitch,
+          effort: { optionId, value, remember: opts.remember },
         }
         this.syncPendingModelView(live)
         return
@@ -38117,12 +38276,21 @@ export class SessionManager {
         harnessOf(live.record.agentId) === 'codex' &&
         this.isCodexExplicitOfficialAllowed(live.record.agentId) &&
         (this.isCodexProviderFailure(live) || live.record.provider !== undefined)
-      if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverCodexModel) {
+      const canRecoverOmpModel =
+        !live.connection &&
+        status === 'failed' &&
+        option.category === 'model' &&
+        typeof value === 'string' &&
+        !opts.fromPendingSwitch &&
+        harnessOf(live.record.agentId) === 'omp' &&
+        parseOmpModelRestoreError(live.thread.session.error?.message) !== null
+      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel
+      if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverModel) {
         throw busyError(status)
       }
       if (
         option.idleOnly &&
-        (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverCodexModel))
+        (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverModel))
       ) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
       }
@@ -38167,13 +38335,20 @@ export class SessionManager {
         !isWorktreeUnreadable(live.record.worktree)
       ) {
         const previousConfig = live.thread.session.config
-        const next = previousConfig.map((item): ConfigOption =>
+        const rawNext = previousConfig.map((item): ConfigOption =>
           item.id === optionId ? { ...item, value } : item,
         )
         const modelBefore = modelOf(previousConfig)
-        const modelAfter = modelOf(next)
+        const modelAfter = modelOf(rawNext)
         const modelChanged =
           modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+        const next =
+          option.category === 'model' && modelAfter !== null
+            ? this.reconcileConfigForModel(live.record.agentId, rawNext, modelAfter, {
+                previousConfig,
+                preferKnown: true,
+              }).config
+            : rawNext
         if (modelChanged) {
           live.contextRevision++
           live.contextOverflowCompactTried = false
@@ -38289,10 +38464,24 @@ export class SessionManager {
           live.failure = null
           this.update(live, { status: 'closed', error: null })
           this.save(live)
+        } else if (canRecoverOmpModel) {
+          live.failure = null
+          this.update(live, { status: 'closed', error: null })
+          this.save(live)
         }
+        const attachFallbackModel =
+          harnessOf(live.record.agentId) === 'omp' &&
+          option.category === 'model' &&
+          typeof value === 'string'
+            ? value
+            : undefined
         let connection: AgentConnection
         try {
-          connection = await this.attachClosed(live, targetMode)
+          connection = await this.attachClosed(
+            live,
+            targetMode,
+            attachFallbackModel ? { fallbackModel: attachFallbackModel } : undefined,
+          )
         } catch (attachError) {
           const missingProvider =
             codexModelSwitch &&
@@ -38389,7 +38578,42 @@ export class SessionManager {
             option.category === 'mode'
               ? mergePreservedConfig(previousConfig, config)
               : config
-          const next = this.withPendingModel(live, mergeConfig(previousConfig, merged))
+          let mergedNext = mergeConfig(previousConfig, merged)
+          const modelAfterRaw = modelOf(mergedNext)
+          if (option.category === 'model' && modelAfterRaw !== null) {
+            const reconciled = this.reconcileConfigForModel(
+              live.record.agentId,
+              mergedNext,
+              modelAfterRaw,
+              { previousConfig },
+            )
+            mergedNext = reconciled.config
+            if (
+              reconciled.effortSync !== null &&
+              live.connection === connection &&
+              !connection.isClosed
+            ) {
+              try {
+                const synced = await connection.setConfigOption(
+                  live.record.acpSessionId,
+                  reconciled.effortSync.id,
+                  reconciled.effortSync.value,
+                )
+                if (!live.closing && this.live.get(sessionId) === live) {
+                  mergedNext = this.reconcileConfigForModel(
+                    live.record.agentId,
+                    mergeConfig(mergedNext, synced),
+                    modelAfterRaw,
+                    { previousConfig, pickedEffort: reconciled.effortSync.value },
+                  ).config
+                }
+              } catch {
+                // Keep locally reconciled effort if the agent rejects the follow-up effort update.
+              }
+            }
+          }
+          if (live.closing || this.live.get(sessionId) !== live) return
+          const next = this.withPendingModel(live, mergedNext)
           const modelAfter = modelOf(next)
           const modelChanged =
             modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore

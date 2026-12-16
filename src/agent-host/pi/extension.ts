@@ -36,7 +36,7 @@ export const PERMISSION_MODES_VARIABLE = 'KETTU_PERMISSION_MODES'
 export const PERMISSION_ENFORCED_VARIABLE = 'KETTU_PERMISSION_ENFORCED'
 /** Per-process nonce authenticating permission gate requests from Kettu's extension. */
 export const PERMISSION_NONCE_VARIABLE = 'KETTU_PERMISSION_NONCE'
-/** JSON list of exact tool names auto-allowed by the gate when invoked at top level. */
+/** JSON list of exact tool names auto-allowed by the permission gate. */
 export const PERMISSION_AUTO_ALLOW_VARIABLE = 'KETTU_PERMISSION_AUTO_ALLOW'
 /**
  * Public, read-only global symbol key exposing Kettu's active permission gate state inside Pi's
@@ -70,10 +70,10 @@ export function piMcpToolName(server: string, tool: string): string {
 }
 
 /**
- * Exact tool names the permission gate auto-allows at top level: Kettu's own `autoAllow` tools
- * (registered on Kettu's `SERVICE_NAME` HTTP server) plus Pi's built-in read-only `tool_search`
- * catalog lookup so deferred Kettu tools remain discoverable. Third-party MCP servers are never
- * auto-allowed.
+ * Exact tool names the permission gate auto-allows (including when invoked via Pi's `codemode`
+ * with a `parentToolCallId`): Kettu's own `autoAllow` tools (registered on Kettu's `SERVICE_NAME`
+ * HTTP server) plus Pi's built-in read-only `tool_search` catalog lookup so deferred Kettu tools
+ * remain discoverable. Third-party MCP servers and non-auto-allowed tools are never included.
  */
 export function piAutoAllowTools(servers: readonly McpServer[]): string[] {
   const taken = new Set<string>()
@@ -476,9 +476,10 @@ export default function kettu(pi) {
           ? event.parentToolCallId
           : null
       if (
-        !parentToolCallId &&
         toolName !== '' &&
-        ((held.permissionModes && toolName === ${JSON.stringify(EXIT_PLAN_TOOL)}) ||
+        ((!parentToolCallId &&
+          held.permissionModes &&
+          toolName === ${JSON.stringify(EXIT_PLAN_TOOL)}) ||
           held.autoAllow.has(toolName))
       ) {
         return undefined

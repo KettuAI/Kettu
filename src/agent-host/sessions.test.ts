@@ -27683,6 +27683,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     const acpOwner = new Map<string, AgentId>()
     const promptCalls: { agentId: AgentId; acpId: string; blocks: unknown }[] = []
     const setConfigCalls: { agentId: AgentId; optionId: string; value: string | boolean }[] = []
+    const refreshLimitCalls: AgentId[] = []
 
     const capabilities = {
       resumeSession: true,
@@ -27904,7 +27905,9 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
             statuses: () => registeredAgents.map((id) => statusOf(id)),
             runtime: (id: AgentId) => getRuntime(id),
             ensureReady: async (id: AgentId) => getRuntime(id),
-            refreshLimits: async () => {},
+            refreshLimits: async (id: AgentId) => {
+              refreshLimitCalls.push(id)
+            },
             runningConfig: () => ({ folder: null, chosen: null }),
             environmentConfig: () => null,
             signedIn: () => {},
@@ -27920,6 +27923,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       emitReply,
       promptCalls,
       setConfigCalls,
+      refreshLimitCalls,
       agentLimits,
       agentOptionsMap,
       agentStates,
@@ -28354,6 +28358,149 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       )
     } finally {
       sessions.shutdown()
+    }
+  })
+
+  it('recognizes Antigravity quota errors directly without waiting for cached limits refresh and triggers auto-switch or continue (#6460)', async () => {
+    const repo = path.join(dir, 'repo-agy-quota-direct')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetDeltaMs = (4 * 3600 + 37 * 60 + 44) * 1000
+
+    // Case 1: Cached status.limits on account A has NOT refreshed to reached yet,
+    // but AGY returns "Individual quota reached... Resets in 4h37m44s." ->
+    // classifies immediately as `limit`, refreshes limits, and hands off to backup account B.
+    const hAuto = createMultiAccountHarness(now)
+    hAuto.agentLimits.antigravity = [
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 88,
+        resetsAt: now + 4 * 3_600_000,
+        state: 'ok',
+        observedAt: now - 600_000,
+        models: ['Gemini 4 Neon', 'Gemini 4 Hydrogen'],
+      },
+    ]
+    hAuto.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 10,
+        resetsAt: now + 4 * 3_600_000,
+        state: 'ok',
+        observedAt: now,
+        models: ['Gemini 4 Neon', 'Gemini 4 Hydrogen'],
+      },
+    ]
+    hAuto.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      if (agentId === 'antigravity') {
+        throw new AgentRequestError(
+          'agent_error',
+          'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
+        )
+      }
+      hAuto.emitReply(target, 'Switched to backup account automatically.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const autoMgr = hAuto.makeManager({
+      autoSwitchAccountOnLimit: true,
+      continueAfterLimit: true,
+    })
+    try {
+      await autoMgr.sessions.load()
+      const created = await autoMgr.sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Direct AGY quota auto-switch' }],
+      })
+      await vi.waitFor(() => {
+        expect(autoMgr.sessions.summary(created.id).agentId).toBe('antigravity~2')
+        expect(autoMgr.sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hAuto.refreshLimitCalls).toContain('antigravity')
+      const snap = await autoMgr.sessions.open(created.id)
+      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
+        true,
+      )
+    } finally {
+      autoMgr.sessions.shutdown()
+    }
+
+    // Case 2: No backup account and cached limits empty -> schedules continueAfterLimit from parsed Resets in duration.
+    const hContinue = createMultiAccountHarness(now)
+    hContinue.setRegisteredAgents(['antigravity'])
+    hContinue.setPromptHandler(async () => {
+      throw new AgentRequestError(
+        'agent_error',
+        'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
+      )
+    })
+    const contMgr = hContinue.makeManager({
+      autoSwitchAccountOnLimit: false,
+      continueAfterLimit: true,
+    })
+    try {
+      await contMgr.sessions.load()
+      const created = await contMgr.sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Direct AGY quota auto-continue' }],
+      })
+      await vi.waitFor(() => {
+        expect(contMgr.sessions.summary(created.id).lastTurn?.reason).toBe('limit')
+      })
+      const summary = contMgr.sessions.summary(created.id)
+      expect(summary.lastTurn?.limit?.resetsAt).toBe(now + resetDeltaMs)
+      expect(summary.lastTurn?.continuesAt).toBe(now + resetDeltaMs)
+      expect(hContinue.refreshLimitCalls).toContain('antigravity')
+    } finally {
+      contMgr.sessions.shutdown()
+    }
+
+    // Case 3: RESOURCE_EXHAUSTED without Resets in duration classifies as `limit` with resetsAt: null,
+    // then delayed turnLimited enriches resetsAt and schedules continueAfterLimit.
+    const hEnrich = createMultiAccountHarness(now)
+    hEnrich.setRegisteredAgents(['antigravity'])
+    hEnrich.setPromptHandler(async () => {
+      throw new AgentRequestError('agent_error', 'RESOURCE_EXHAUSTED (code 429): quota reached')
+    })
+    const enrichMgr = hEnrich.makeManager({
+      autoSwitchAccountOnLimit: false,
+      continueAfterLimit: true,
+    })
+    try {
+      await enrichMgr.sessions.load()
+      const created = await enrichMgr.sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'RESOURCE_EXHAUSTED enrich via turnLimited' }],
+      })
+      await vi.waitFor(() => {
+        expect(enrichMgr.sessions.summary(created.id).lastTurn?.reason).toBe('limit')
+      })
+      expect(enrichMgr.sessions.summary(created.id).lastTurn?.limit?.resetsAt).toBeNull()
+      expect(enrichMgr.sessions.summary(created.id).lastTurn?.continuesAt).toBeUndefined()
+
+      const realReset = now + 3 * 3_600_000
+      const reachedLimitNow: PlanLimit = {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 100,
+        resetsAt: realReset,
+        state: 'reached',
+        observedAt: now + 5_000,
+      }
+      hEnrich.agentLimits.antigravity = [reachedLimitNow]
+      enrichMgr.sessions.turnLimited(
+        created.id,
+        hEnrich.statusOf('antigravity') as never,
+        reachedLimitNow,
+      )
+      expect(enrichMgr.sessions.summary(created.id).lastTurn?.limit?.resetsAt).toBe(realReset)
+      expect(enrichMgr.sessions.summary(created.id).lastTurn?.continuesAt).toBe(realReset)
+    } finally {
+      enrichMgr.sessions.shutdown()
     }
   })
 })
@@ -36341,6 +36488,7 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
         vi.spyOn(diagnostics, 'log').mockImplementation((_level, message) => {
           diagLogs.push(message)
         })
+        const resumeOptionsSeen: SessionOptions[] = []
         const connection = {
           isClosed: false,
           register: (id: string, target: SessionTarget) => targets.set(id, target),
@@ -36373,8 +36521,19 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
             }
             return { config: [modelOption(sessionModels.get(acpId) ?? defaultModel)] }
           },
-          resumeSession: async (acpId: string) => {
+          resumeSession: async (acpId: string, _cwd: string, options?: SessionOptions) => {
+            if (options) resumeOptionsSeen.push(options)
             if (acpId === oldAcpId) {
+              if (options?.allowDetachedModelFallback === true) {
+                return {
+                  config: [modelOption(defaultModel)],
+                  modelFallback: {
+                    missingModel,
+                    fallbackModel: options.fallbackModel ?? defaultModel,
+                    detached: true,
+                  },
+                }
+              }
               throw new AgentRequestError('agent_error', `Could not restore model ${missingModel}`)
             }
             return { config: [modelOption(sessionModels.get(acpId) ?? defaultModel)] }
@@ -36451,16 +36610,21 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
         ).toBe(true)
         expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
 
-        // 2. Picking another active model while detached or sending directly renews on an active model
-        //    with carried history instead of failing with "Could not restore model".
-        if (mode === 'load') {
-          await sessions.setConfigOption(sessionId, 'model', altModel)
+        // 2. Picking another active model while detached (in both load and resume modes) passes
+        //    allowDetachedModelFallback: true + fallbackModel and renews on the chosen model
+        //    with carried history instead of failing with "Could not restore model" (#6530).
+        await sessions.setConfigOption(sessionId, 'model', altModel)
+        if (mode === 'resume') {
+          expect(resumeOptionsSeen.at(-1)).toMatchObject({
+            allowDetachedModelFallback: true,
+            fallbackModel: altModel,
+          })
         }
         await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
         await vi.waitFor(() => expect(prompted).toHaveLength(1))
         await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
 
-        const expectedModel = mode === 'load' ? altModel : defaultModel
+        const expectedModel = altModel
         expect(prompted[0]!.acpSessionId).toBe(renewedSessions[0])
         expect(prompted[0]!.model).toBe(expectedModel)
         expect(prompted[0]!.text).toContain('First question on old custom model')

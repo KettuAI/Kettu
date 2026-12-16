@@ -30,6 +30,7 @@ import {
 } from '@agentclientprotocol/sdk/unstable'
 import type { PlanLimit } from '@shared/agent-host'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
+import { clampConfigThoughtLevel } from '@shared/effort'
 import type { Platform } from '@shared/platform'
 import {
   harnessOf,
@@ -1980,10 +1981,19 @@ export class AcpConnection implements AgentConnection {
           this.legacyModelSessions.delete(sessionId)
         }
         const mergedBase = mergeConfig(ctx.thread.session.config, mapped)
-        const next = this.hermes
-          ? mergeHermesModelConfig(mergedBase, this.hermesConfigOption)
-          : mergedBase
-        if (this.agy) this.agySessionConfigs.set(sessionId, next)
+        const clampedBase = this.agy ? clampConfigThoughtLevel(mergedBase).config : mergedBase
+        let next = this.hermes
+          ? mergeHermesModelConfig(clampedBase, this.hermesConfigOption)
+          : clampedBase
+        if (this.agy) {
+          const access = this.agyAccess.get(sessionId)
+          if (access) {
+            access.rawMode = currentMode(next) ?? access.rawMode
+            access.config = this.formatAgyConfig(next, access, this.pendingState(sessionId, access))
+            next = access.config
+          }
+          this.agySessionConfigs.set(sessionId, next)
+        }
         if (this.hermes || this.legacyModelSessions.has(sessionId)) {
           this.sessionModelConfigs.set(sessionId, next)
         }
@@ -5074,14 +5084,35 @@ export class AcpConnection implements AgentConnection {
       }
       throw error
     }
-    const mapped = this.config(response.configOptions, null)
+    let mapped = this.config(response.configOptions, null)
     if (this.hermes) {
       const reconciled = mergeHermesModelConfig(mapped, this.hermesConfigOption)
       this.sessionModelConfigs.set(sessionId, reconciled)
       return reconciled
     }
     if (this.agy) {
-      const merged = mergePreservedConfig(this.agySessionConfigs.get(sessionId) ?? [], mapped)
+      if (isModelSwitch) {
+        const { config: clampedConfig, clamped } = clampConfigThoughtLevel(mapped)
+        if (clamped) {
+          try {
+            const effortRes = await this.call(() =>
+              this.connection.agent.request(methods.agent.session.setConfigOption, {
+                sessionId,
+                configId: clamped.id,
+                value: clamped.value,
+              }),
+            )
+            mapped = clampConfigThoughtLevel(this.config(effortRes.configOptions, null)).config
+          } catch {
+            mapped = clampedConfig
+          }
+        }
+      }
+      const prevCached = this.agySessionConfigs.get(sessionId) ?? []
+      const baseCached = isModelSwitch
+        ? prevCached.filter((option) => option.category !== 'thought_level')
+        : prevCached
+      const merged = mergePreservedConfig(baseCached, mapped)
       this.agySessionConfigs.set(sessionId, merged)
       const modelOption = agyModelOptionOf(merged)
       if (modelOption && isValidAgyModelId(modelOption.value)) {
