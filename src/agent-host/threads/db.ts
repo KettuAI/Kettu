@@ -34,7 +34,7 @@ import {
 } from '@shared/thread'
 import {
   estimateSessionCostFromTurns,
-  hasValidSessionCost,
+  hasReportedSessionCost,
   resolveSessionUsageCost,
   type TurnCostSample,
 } from '@shared/turn-usage'
@@ -1727,12 +1727,12 @@ export class ThreadDb {
           continue
         }
         const usage = head.session.usage
-        if (usage && hasValidSessionCost(usage.cost) && usage.cost.source !== 'estimated') {
-          out[sessionId] = resolveSessionUsageCost(usage, null)
+        if (usage && hasReportedSessionCost(usage.cost, head.agentId)) {
+          out[sessionId] = resolveSessionUsageCost(usage, null, { agentId: head.agentId })
           continue
         }
         const estimated = this.estimatedCostOf(sql, sessionId)
-        out[sessionId] = resolveSessionUsageCost(usage, estimated)
+        out[sessionId] = resolveSessionUsageCost(usage, estimated, { agentId: head.agentId })
       }
       return out
     }, {})

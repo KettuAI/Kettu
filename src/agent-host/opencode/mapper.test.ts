@@ -59,7 +59,7 @@ describe('a turn', () => {
     ])
     expect(root.state.session.usage).toMatchObject({
       used: 119 + 47 + 38 + 12672,
-      cost: { amount: 0, currency: 'USD' },
+      cost: null,
     })
     expect(root.state.session.lastRequest).toMatchObject({
       input: 119,
@@ -458,6 +458,34 @@ describe('a request', () => {
     expect(
       thread.effects.slice(effectsBefore).filter((effect) => effect.kind === 'request'),
     ).toEqual([])
+  })
+
+  it('ignores OpenCode zero-cost placeholders while preserving positive reported costs and clearing legacy zeros', () => {
+    const mapper = new SessionMapper(CWD)
+    const thread = new TestThread()
+    thread.state = {
+      ...thread.state,
+      session: {
+        ...thread.state.session,
+        // Legacy persisted OpenCode session that previously recorded placeholder $0.00.
+        usage: { used: 100, size: 128_000, cost: { amount: 0, currency: 'USD' }, tokens: null },
+      },
+    }
+
+    // OpenCode `cost: 0` updates do not record a confirmed $0.00, and the next step clears legacy $0.
+    step(thread, mapper, [
+      { type: 'session.usage.updated', data: { cost: 0 } },
+      { type: 'session.step.started', data: { assistantMessageID: 'msg_1', model } },
+      { type: 'session.step.ended', data: { assistantMessageID: 'msg_1', tokens } },
+    ])
+    expect(thread.state.session.usage?.cost).toBeNull()
+
+    // A positive reported cost is preserved and is never overwritten by a later zero placeholder.
+    step(thread, mapper, [
+      { type: 'session.usage.updated', data: { cost: 0.12 } },
+      { type: 'session.usage.updated', data: { cost: 0 } },
+    ])
+    expect(thread.state.session.usage?.cost).toEqual({ amount: 0.12, currency: 'USD' })
   })
 })
 

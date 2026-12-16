@@ -167,6 +167,18 @@ export interface TurnCostSample {
   partialCost?: boolean
 }
 
+/** 判断会话用量是否携带合法的 Token 统计（显式 0 视作已知）。 */
+export function hasKnownSessionTokens(usage: SessionUsage | null | undefined): boolean {
+  const tok = usage?.tokens
+  return (
+    tok !== null &&
+    tok !== undefined &&
+    Number.isFinite(tok.total) &&
+    Number.isFinite(tok.input) &&
+    Number.isFinite(tok.output)
+  )
+}
+
 /** 判断会话费用是否包含合法的非负金额与非空货币/计费单位。 */
 export function hasValidSessionCost(
   cost: SessionUsageCost | null | undefined,
@@ -180,6 +192,42 @@ export function hasValidSessionCost(
     typeof cost.currency === 'string' &&
     cost.currency.trim().length > 0
   )
+}
+
+/**
+ * 判断会话费用是否为协议层默认输出的「零占位」而非真实计费零值：
+ * OpenCode 在订阅账号、自定义 Provider 或无定价模型下会固定上报 `cost: 0`，
+ * 不能视作确认的 `$0.00` 实报费用，应允许回退至内置价目表估算或在无定价时展示为缺失。
+ */
+export function isPlaceholderSessionCost(
+  cost: SessionUsageCost | null | undefined,
+  agentId?: AgentId | null,
+): boolean {
+  if (!hasValidSessionCost(cost)) return false
+  if (cost.source === 'estimated') return false
+  return Boolean(agentId && harnessOf(agentId) === 'opencode' && cost.amount === 0)
+}
+
+/** 判断会话费用是否为可信的协议层实报费用（排除估算值与 OpenCode 零占位）。 */
+export function hasReportedSessionCost(
+  cost: SessionUsageCost | null | undefined,
+  agentId?: AgentId | null,
+): cost is SessionUsageCost {
+  return (
+    hasValidSessionCost(cost) &&
+    cost.source !== 'estimated' &&
+    !isPlaceholderSessionCost(cost, agentId)
+  )
+}
+
+/** 清除 OpenCode 协议层零占位费用，保留真实实报费用（含其他智能体显式实报 `$0.00`）与估算费用。 */
+export function stripPlaceholderSessionCost(
+  usage: SessionUsage | null | undefined,
+  agentId?: AgentId | null,
+): SessionUsage | null {
+  if (!usage) return null
+  if (!isPlaceholderSessionCost(usage.cost, agentId)) return usage
+  return { ...usage, cost: null }
 }
 
 /**
@@ -214,23 +262,26 @@ export function estimateSessionCostFromTurns(
 
 /**
  * 生成对外返回的会话用量，统一区分协议层实报与单轮估算兜底：
- * - 若协议层已上报有效非估算 `cost`，优先保留并显式标记 `source: 'reported'`；
+ * - 若协议层已上报可信的非估算 `cost`（不含 OpenCode 零占位），优先保留并显式标记 `source: 'reported'`；
  * - 否则在存在 `estimatedCost` 时以估算值兜底（即便原 `usage` 为 `null` 也构造含费用的兜底对象）；
- * - 若均无有效费用，则保留原有状态（不覆盖为 0）。
+ * - 若均无有效费用，则保留原有状态（同时剥离 OpenCode 零占位，绝不伪造 `$0.00`）。
  */
 export function resolveSessionUsageCost(
   usage: SessionUsage | null,
   estimatedCost: SessionUsageCost | null,
+  options?: { agentId?: AgentId | null },
 ): SessionUsage | null {
-  if (usage && hasValidSessionCost(usage.cost) && usage.cost.source !== 'estimated') {
+  const agentId = options?.agentId
+  const normalized = stripPlaceholderSessionCost(usage, agentId)
+  if (normalized && hasReportedSessionCost(normalized.cost, agentId)) {
     const cost: SessionUsageCost =
-      usage.cost.source === 'reported'
-        ? usage.cost
-        : { amount: usage.cost.amount, currency: usage.cost.currency, source: 'reported' }
-    return cost === usage.cost ? usage : { ...usage, cost }
+      normalized.cost.source === 'reported'
+        ? normalized.cost
+        : { amount: normalized.cost.amount, currency: normalized.cost.currency, source: 'reported' }
+    return cost === normalized.cost ? normalized : { ...normalized, cost }
   }
-  if (!estimatedCost) return usage
-  if (!usage) {
+  if (!estimatedCost) return normalized
+  if (!normalized) {
     return {
       used: 0,
       size: 0,
@@ -239,9 +290,94 @@ export function resolveSessionUsageCost(
     }
   }
   return {
-    ...usage,
+    ...normalized,
     cost: estimatedCost,
   }
+}
+
+export type UsageLoadState = 'ready' | 'loading' | 'error'
+
+export interface MemberUsageState {
+  loadState: UsageLoadState
+  usage: SessionUsage | null
+}
+
+/**
+ * 合并单会话的实时副本用量与后端 `sessions.usages` 拉取结果，严格保证 Token 与费用来自同一统计范围：
+ * - 绝不将实时 `tokens` 与后端不同范围的 `cost` 混拼成同一条用量；
+ * - 剥离 OpenCode 协议层 `cost: 0` 零占位，同时严格保留其他智能体显式实报的 `$0.00`；
+ * - 实时副本缺少可信费用且后端仍在拉取估算时保持 `loading`，避免首帧误闪「无费用/无数据」。
+ */
+export function mergeMemberUsageSource(params: {
+  agentId?: AgentId | null
+  hasLive: boolean
+  liveUsage?: SessionUsage | null
+  hasFetched: boolean
+  fetched?: MemberUsageState
+  loading: boolean
+}): MemberUsageState {
+  const { agentId, hasLive, hasFetched, fetched, loading } = params
+  const fetchedUsage =
+    fetched?.loadState === 'ready' ? stripPlaceholderSessionCost(fetched.usage, agentId) : null
+
+  if (!hasLive) {
+    if (hasFetched && fetched) {
+      return fetched.loadState === 'ready' ? { loadState: 'ready', usage: fetchedUsage } : fetched
+    }
+    return loading ? { loadState: 'loading', usage: null } : { loadState: 'ready', usage: null }
+  }
+
+  const liveUsage = stripPlaceholderSessionCost(params.liveUsage, agentId)
+  const liveTok = hasKnownSessionTokens(liveUsage)
+  const liveCost = hasValidSessionCost(liveUsage?.cost)
+  const fetchedTok = hasKnownSessionTokens(fetchedUsage)
+  const fetchedCost = hasValidSessionCost(fetchedUsage?.cost)
+
+  if (liveCost && liveUsage) {
+    const liveEstimated = liveUsage.cost!.source === 'estimated'
+    const fetchedEstimated = fetchedUsage?.cost?.source === 'estimated'
+    const canSupersedeWithFetched =
+      fetchedCost &&
+      fetchedUsage !== null &&
+      (liveEstimated || !fetchedEstimated) &&
+      ((!liveTok && fetchedTok) ||
+        (liveTok &&
+          fetchedTok &&
+          (fetchedUsage.tokens!.total > liveUsage.tokens!.total ||
+            (fetchedUsage.tokens!.total === liveUsage.tokens!.total &&
+              fetchedUsage.cost!.amount === liveUsage.cost!.amount &&
+              fetchedUsage.cost!.currency === liveUsage.cost!.currency &&
+              !liveUsage.cost?.source &&
+              Boolean(fetchedUsage.cost?.source)))))
+    return {
+      loadState: 'ready',
+      usage: canSupersedeWithFetched ? fetchedUsage : liveUsage,
+    }
+  }
+
+  if (fetchedCost && fetchedUsage) {
+    return { loadState: 'ready', usage: fetchedUsage }
+  }
+
+  const awaitingCostEstimate =
+    loading &&
+    (!hasFetched ||
+      (fetched?.loadState === 'ready' &&
+        (!fetchedTok || (liveTok && liveUsage!.tokens!.total > fetchedUsage!.tokens!.total))))
+  if (awaitingCostEstimate) {
+    return { loadState: 'loading', usage: null }
+  }
+
+  if (liveTok && fetchedTok) {
+    return {
+      loadState: 'ready',
+      usage: fetchedUsage!.tokens!.total > liveUsage!.tokens!.total ? fetchedUsage : liveUsage,
+    }
+  }
+  if (fetchedTok) return { loadState: 'ready', usage: fetchedUsage }
+  if (liveTok) return { loadState: 'ready', usage: liveUsage }
+  if (!liveUsage && fetched?.loadState === 'error') return fetched
+  return { loadState: 'ready', usage: liveUsage ?? fetchedUsage }
 }
 
 /** 按币种或计费单位聚合后的费用总计项。 */

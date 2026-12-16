@@ -1185,7 +1185,7 @@ export function mapV2SessionUpdate(
         ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
         : previous?.cache
     // ACP v2 中 `cost` 具备三态语义：省略沿用旧值、null 显式清空、无效空货币码忽略并保留旧值。
-    const cost = normalizeUsageCost(update.cost, previous?.cost)
+    const cost = normalizeUsageCost(update.cost, previous?.cost, ctx.thread.session.agentId)
     out.patches.push({
       op: 'session.update',
       changes: {
