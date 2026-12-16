@@ -1025,8 +1025,10 @@ export function BotTopBar({
               />
             )}
             {historyTrigger}
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
               disabled={newChat.busy}
               aria-label={t('newChat')}
               title={t('newChat')}
@@ -1035,7 +1037,7 @@ export function BotTopBar({
             >
               <Glyph icon={Add01Icon} size={15} />
               <span className="@max-[520px]/top-bar:hidden">{t('newChat')}</span>
-            </button>
+            </Button>
           </>
         )}
         {showCollapsedControls && (
@@ -1046,10 +1048,11 @@ export function BotTopBar({
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="icon-sm"
                       aria-label={t('page.settings')}
-                      className="kbw-bar-icon"
                       onClick={toggleSettings}
                     />
                   }
@@ -1062,12 +1065,13 @@ export function BotTopBar({
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-sm"
                     aria-label={columnOpen ? t('panel.close') : t('panel.open')}
                     aria-pressed={columnOpen}
-                    data-active={columnOpen ? '' : undefined}
-                    className="kbw-bar-icon"
+                    className={columnOpen ? 'bg-selected text-foreground' : undefined}
                     onClick={columnOpen ? onCloseColumn : onOpenColumn}
                   />
                 }
@@ -1116,13 +1120,18 @@ function BotTopBarBrowserButton({
     <Tooltip>
       <TooltipTrigger
         render={
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             data-bot-browser-toggle=""
             aria-label={tooltip}
             aria-pressed={state.open}
             data-tone={state.needsUser ? 'fox' : undefined}
-            className="kbw-bar-btn kbp-bar-browser"
+            className={cn(
+              'kbw-bar-btn kbp-bar-browser',
+              state.open && !state.needsUser && 'bg-selected text-foreground',
+            )}
             onClick={onToggle}
           />
         }
@@ -1149,27 +1158,31 @@ function BotTopBarStatusButton({ bot }: { bot: BotView }) {
   const counts = useBotColumnCounts(bot)
   if (counts.totalWaiting > 0) {
     return (
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         className="kbw-bar-btn kbp-bar-status"
         data-tone="fox"
         onClick={() => openBotColumn(bot.id, 'tasks')}
       >
         <span className="kbp-fdot" aria-hidden />
         <span>{t('profile.barWaiting', { count: counts.totalWaiting })}</span>
-      </button>
+      </Button>
     )
   }
   if (counts.working > 0) {
     return (
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         className="kbw-bar-btn kbp-bar-status"
         onClick={() => openBotColumn(bot.id, 'tasks')}
       >
         <TurnDots phase="working" className="text-(--thread-fox)" />
         <span>{t('profile.barWorking', { count: counts.working })}</span>
-      </button>
+      </Button>
     )
   }
   return null
@@ -1836,14 +1849,17 @@ function ChatChip({
           </Tooltip>
         )}
       </ContextMenuTrigger>
-      <ContextMenuContent side="bottom" align="start" sideOffset={4} className="w-[232px]">
+      <ContextMenuContent
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        className="min-w-[208px] max-w-[280px]"
+      >
         <ContextMenuGroup>
           <ContextMenuLabel className="flex h-auto flex-col items-start gap-0.5 py-1.5">
-            <span className="max-w-full truncate text-[12.5px] font-medium text-primary">
-              {title}
-            </span>
+            <span className="max-w-full truncate text-small font-medium text-primary">{title}</span>
             {isDefault && (
-              <span className="text-[11px] font-normal text-tertiary">
+              <span className="text-caption font-normal text-tertiary">
                 {t('chats.defaultSubtitle', { handle: bot.handle })}
               </span>
             )}
@@ -2004,9 +2020,10 @@ function AllChatsMenu({
       {compact ? (
         <DropdownMenuTrigger
           render={
-            <button
+            <Button
               type="button"
-              className="kbw-bar-icon"
+              variant="ghost"
+              size="icon-sm"
               aria-label={t('chats.archived')}
               title={t('chats.archived')}
             />
@@ -2046,7 +2063,7 @@ function AllChatsMenu({
       <DropdownMenuContent
         align="end"
         sideOffset={6}
-        className="w-[340px] max-w-[calc(100vw-16px)]"
+        className="min-w-[280px] max-w-[min(360px,calc(100vw-16px))]"
       >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-1.5">
@@ -2080,11 +2097,11 @@ function AllChatsMenu({
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <ChatMenuTitle chat={chat} />
-                  <span className="truncate text-[11.5px] text-tertiary">{describe(chat)}</span>
+                  <span className="truncate text-caption text-tertiary">{describe(chat)}</span>
                 </div>
                 <span
                   className={cn(
-                    'shrink-0 text-[11.5px] text-tertiary tabular-nums',
+                    'shrink-0 text-caption text-tertiary tabular-nums',
                     canDismiss && 'group-hover/chat-row:hidden group-focus-within/chat-row:hidden',
                   )}
                   title={fullTime(states[chat.id]?.at ?? chat.updatedAt)}
@@ -2130,9 +2147,9 @@ function AllChatsMenu({
           <DropdownMenuSubTrigger disabled={archived.length === 0}>
             <MenuGlyph icon={Archive01Icon} />
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
-            <span className="text-[11.5px] text-tertiary tabular-nums">{archived.length}</span>
+            <span className="text-caption text-tertiary tabular-nums">{archived.length}</span>
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-76">
+          <DropdownMenuSubContent className="min-w-[240px] max-w-[min(320px,calc(100vw-16px))]">
             {archived.map((chat) => (
               <DropdownMenuItem
                 key={chat.id}
@@ -2144,10 +2161,10 @@ function AllChatsMenu({
               >
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <ChatMenuTitle chat={chat} />
-                  <span className="truncate text-[11.5px] text-tertiary">{t('chats.restore')}</span>
+                  <span className="truncate text-caption text-tertiary">{t('chats.restore')}</span>
                 </div>
                 <span
-                  className="shrink-0 text-[11.5px] text-tertiary tabular-nums group-hover/archived-row:hidden group-focus-within/archived-row:hidden"
+                  className="shrink-0 text-caption text-tertiary tabular-nums group-hover/archived-row:hidden group-focus-within/archived-row:hidden"
                   title={fullTime(chat.updatedAt)}
                 >
                   {mediumAgo(chat.updatedAt, now)}
@@ -2170,7 +2187,7 @@ function AllChatsMenu({
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        <p className="px-2 pt-1.5 pb-1 text-[11.5px] leading-4 text-tertiary">
+        <p className="px-2 pt-1.5 pb-1 text-caption leading-4 text-tertiary">
           {t('chats.archiveNote')}
         </p>
       </DropdownMenuContent>
@@ -2688,16 +2705,17 @@ export function BotEmptyComposer({
           {!offline && (
             <div className="kbw-starters">
               {starters.map((starter) => (
-                <button
+                <Button
                   key={starter.text}
                   type="button"
+                  variant="outline"
+                  size="sm"
                   disabled={disabled}
                   onClick={() => applyStarter(starter.text)}
-                  className="kbw-starter"
                 >
-                  <Glyph icon={starter.icon} size={13} />
-                  <span>{starter.text}</span>
-                </button>
+                  <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
+                  {starter.text}
+                </Button>
               ))}
             </div>
           )}

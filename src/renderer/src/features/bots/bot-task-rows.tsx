@@ -27,6 +27,8 @@ import {
 import type { BotSshAccessDecision } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Badge } from '@renderer/components/ui/badge'
+import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useEntry } from '@renderer/features/session/use-thread'
@@ -48,6 +50,12 @@ import { useChannelName, useChannelView } from './channel-view'
 
 const Sep = () => <span className="kbp-sep-dot">·</span>
 
+const NEEDS_YOU_VARIANT = {
+  attn: 'attention',
+  warn: 'warning',
+  bad: 'error',
+} as const
+
 /** Compact source-type pill shown on unified Needs-you rows. */
 export function NeedsYouBadge({
   tone = 'attn',
@@ -56,11 +64,7 @@ export function NeedsYouBadge({
   tone?: 'attn' | 'warn' | 'bad'
   children: ReactNode
 }) {
-  return (
-    <span className="kbp-needs-badge" data-tone={tone}>
-      {children}
-    </span>
-  )
+  return <Badge variant={NEEDS_YOU_VARIANT[tone]}>{children}</Badge>
 }
 
 function ItemRow({
@@ -163,13 +167,13 @@ export function WorkflowRow({ bot, task }: { bot: BotView; task: TaskSummary }) 
             <span>{shortAgo(task.updatedAt || task.createdAt, now)}</span>
           </span>
           <div className="kbp-ask__acts">
-            <button type="button" className="kbp-btn" data-variant="primary" onClick={openWorkflow}>
+            <Button type="button" size="xs" onClick={openWorkflow}>
               {t('workflow.openTask')}
-            </button>
-            <button type="button" className="kbp-btn" data-variant="ghost" onClick={openDetail}>
-              <Glyph icon={InformationCircleIcon} size={12} />
+            </Button>
+            <Button type="button" variant="ghost" size="xs" onClick={openDetail}>
+              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
               <span>{t('tasks.detailShort')}</span>
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -301,9 +305,9 @@ export function ChatWaitingRow({
           {at > 0 && <span>{shortAgo(at, now)}</span>}
         </span>
         <div className="kbp-ask__acts">
-          <button type="button" className="kbp-btn" data-variant="primary" onClick={open}>
+          <Button type="button" size="xs" onClick={open}>
             {t('tasks.handleInChat')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -392,25 +396,19 @@ export function NeedsYouDismissibleRow({
         <div className="kbp-ask__acts">
           {!offline && (
             <>
-              <button type="button" className="kbp-btn" disabled={busy} onClick={onRetry}>
+              <Button type="button" variant="outline" size="xs" disabled={busy} onClick={onRetry}>
                 {isTimeout ? t('tasks.restart') : t('tasks.retryShort')}
-              </button>
-              <button
-                type="button"
-                className="kbp-btn"
-                data-variant="ghost"
-                disabled={busy}
-                onClick={onDismiss}
-              >
-                <Glyph icon={Cancel01Icon} size={12} />
+              </Button>
+              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={onDismiss}>
+                <Glyph icon={Cancel01Icon} size={12} data-icon="inline-start" />
                 {t('tasks.dismiss')}
-              </button>
+              </Button>
             </>
           )}
-          <button type="button" className="kbp-btn" data-variant="ghost" onClick={onOpen}>
-            <Glyph icon={InformationCircleIcon} size={12} />
+          <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
+            <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
             <span>{t('tasks.detailShort')}</span>
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -572,132 +570,125 @@ export function GrantAskRow({
         <div className="kbp-ask__acts">
           {canAnswerSsh ? (
             <>
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="primary"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerSsh('allow_once')}
               >
                 {t('profile.allowOnce')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
+                variant="outline"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerSsh('allow_permanent')}
               >
                 {t('profile.alwaysAllow')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerSsh('decline')}
               >
                 {t('targetAccess.decline')}
-              </button>
+              </Button>
             </>
           ) : canAnswerTarget && ask.registerProjectOnly ? (
             <>
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="primary"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('allow_permanent', true)}
               >
                 {t('targetAccess.addAsProjectAndAllow')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('decline')}
               >
                 {t('targetAccess.decline')}
-              </button>
+              </Button>
             </>
           ) : canAnswerTarget && isFolderMigration ? (
             <>
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="primary"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('allow_permanent')}
               >
                 {t('targetAccess.migrateToProject')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
+                variant="outline"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('allow_once')}
               >
                 {t('profile.allowOnce')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('decline')}
               >
                 {t('targetAccess.decline')}
-              </button>
+              </Button>
             </>
           ) : canAnswerTarget ? (
             <>
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="primary"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('allow_once')}
               >
                 {t('profile.allowOnce')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
+                variant="outline"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('allow_permanent')}
               >
                 {t('profile.alwaysAllow')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('decline')}
               >
                 {t('targetAccess.decline')}
-              </button>
+              </Button>
             </>
           ) : (
             <>
-              <button
-                type="button"
-                className="kbp-btn"
-                data-variant="primary"
-                disabled={busy}
-                onClick={openSource}
-              >
+              <Button type="button" size="xs" disabled={busy} onClick={openSource}>
                 {t('tasks.handleInChat')}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="xs"
                 disabled={busy}
                 onClick={() => void answerTarget('decline')}
               >
                 {t('targetAccess.decline')}
-              </button>
+              </Button>
             </>
           )}
         </div>

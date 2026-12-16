@@ -68,7 +68,10 @@ import {
 import type { MemoryEntry } from '@shared/memory'
 import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { Badge } from '@renderer/components/ui/badge'
+import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { DocumentFailure } from '@renderer/features/files/document-failure'
@@ -77,7 +80,6 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { playOneAtATime } from '@renderer/features/session/media/playback'
 import { imageSurface } from '@renderer/features/session/media/surface'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import {
   EXTERNAL_MEMORY_PAGE_SIZE,
@@ -199,7 +201,7 @@ function ColumnSearch({
   badge?: string
 }) {
   return (
-    <label className="kbp-search-box">
+    <label className="kbp-search kbp-search--panel">
       <Glyph icon={Search01Icon} size={14} />
       <input
         type="search"
@@ -211,7 +213,7 @@ function ColumnSearch({
       {value && (
         <button
           type="button"
-          className="kbp-search-box__clear"
+          className="kbp-search__clear"
           aria-label={clearLabel}
           onClick={() => onChange('')}
         >
@@ -219,9 +221,9 @@ function ColumnSearch({
         </button>
       )}
       {badge && (
-        <span className="kbp-search-box__badge" aria-hidden>
+        <Badge variant="neutral" className="h-4.5 px-1.5" aria-hidden>
           {badge}
-        </span>
+        </Badge>
       )}
     </label>
   )
@@ -480,16 +482,15 @@ export function BotMemorySection({
     <>
       {isExternal && (
         <div className="kbp-mem-source">
-          <button
-            type="button"
-            className="kbp-mem-source__pill"
-            title={providerName}
-            onClick={openSourceTarget}
+          <Badge
+            variant="outline"
+            className="max-w-full min-w-0 cursor-pointer gap-1.25 font-medium text-secondary hover:border-strong hover:bg-hover hover:text-primary"
+            render={<button type="button" title={providerName} onClick={openSourceTarget} />}
           >
             <span className="ks-dot" data-tone={backendDotTone(botStatus.state)} aria-hidden />
             <span className="truncate">{providerName}</span>
             <Glyph icon={ArrowUpRight01Icon} size={11} />
-          </button>
+          </Badge>
           <button
             type="button"
             className="kbp-mem-source__link"
@@ -513,10 +514,9 @@ export function BotMemorySection({
             <span className="kbp-empty-card__detail">{botStatus.error}</span>
           )}
           <div className="kbp-empty-card__acts">
-            <button
+            <Button
               type="button"
-              className="kbp-btn"
-              data-variant="primary"
+              size="sm"
               onClick={() =>
                 botStatus.state === 'missing'
                   ? openMemoryPluginsInMarketplace(home)
@@ -528,16 +528,16 @@ export function BotMemorySection({
               {botStatus.state === 'missing'
                 ? t('settings:memory.providers.browsePlugins')
                 : t('settings:memory.degraded.openPluginSettings')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="kbp-btn"
-              data-variant="ghost"
+              variant="ghost"
+              size="sm"
               disabled={resetting}
               onClick={() => void switchBotLayerToBuiltin()}
             >
               {t('settings:memory.degraded.switchToBuiltin')}
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
@@ -576,24 +576,23 @@ export function BotMemorySection({
                       </span>
                       <span className="kbp-it__d">{desc}</span>
                       <div className="kbp-ask__acts">
-                        <button
+                        <Button
                           type="button"
-                          className="kbp-btn"
-                          data-variant="primary"
+                          size="xs"
                           disabled={busy === proposal.entryId || !canWrite}
                           onClick={() => void decide(proposal, 'remember')}
                         >
                           {t('memory.remember')}
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
-                          className="kbp-btn"
-                          data-variant="ghost"
+                          variant="ghost"
+                          size="xs"
                           disabled={busy === proposal.entryId}
                           onClick={() => void decide(proposal, 'skip')}
                         >
                           {t('memory.skip')}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </div>
@@ -608,15 +607,10 @@ export function BotMemorySection({
               <b>{t('memory.emptyTitle')}</b>
               <span>{t('memory.empty')}</span>
               {canWrite && (
-                <button
-                  type="button"
-                  className="kbp-btn mt-2"
-                  data-variant="primary"
-                  onClick={openCreateDoc}
-                >
-                  <Glyph icon={Add01Icon} size={13} />
+                <Button type="button" size="sm" className="mt-2" onClick={openCreateDoc}>
+                  <Glyph icon={Add01Icon} size={14} data-icon="inline-start" />
                   {t('memory.addFirst')}
-                </button>
+                </Button>
               )}
             </div>
           ) : loaded ? (
@@ -647,14 +641,9 @@ export function BotMemorySection({
               {!searching && !activeSearchResult?.error && shown.length === 0 && trimmedQuery && (
                 <div className="kbp-none-v">
                   <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
-                  <button
-                    type="button"
-                    className="kbp-btn"
-                    data-variant="ghost"
-                    onClick={() => setQuery('')}
-                  >
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setQuery('')}>
                     {t('memory.clearSearch')}
-                  </button>
+                  </Button>
                 </div>
               )}
 
@@ -989,7 +978,7 @@ export function BotSpaceSection({
 
         {loading && (
           <div className="kbs-preview__state">
-            <TurnDots phase="working" />
+            <Spinner className="size-4" />
             <span>{t('space.folderLoading')}</span>
           </div>
         )}
@@ -999,26 +988,21 @@ export function BotSpaceSection({
             <Glyph icon={AlertCircleIcon} size={16} />
             <span>{loadError}</span>
             <div className="kbs-preview__state-acts">
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="sm"
                 onClick={() => {
                   setFolderState(null)
                   setFolderRetrySeq((n) => n + 1)
                 }}
               >
-                <Glyph icon={RefreshIcon} size={13} />
+                <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
                 <span>{t('space.folderRetry')}</span>
-              </button>
-              <button
-                type="button"
-                className="kbp-btn"
-                data-variant="ghost"
-                onClick={() => openFolder(parent)}
-              >
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => openFolder(parent)}>
                 <span>{t('space.folderBack')}</span>
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -1032,14 +1016,9 @@ export function BotSpaceSection({
         {!loading && !loadError && entries.length > 0 && shown.length === 0 && trimmedQuery && (
           <div className="kbp-none-v">
             <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
-            <button
-              type="button"
-              className="kbp-btn"
-              data-variant="ghost"
-              onClick={() => setQuery('')}
-            >
+            <Button type="button" variant="ghost" size="sm" onClick={() => setQuery('')}>
               {t('memory.clearSearch')}
-            </button>
+            </Button>
           </div>
         )}
 
@@ -1100,14 +1079,9 @@ export function BotSpaceSection({
       {list && totalCount > 0 && parts.length === 0 && trimmedQuery && (
         <div className="kbp-none-v">
           <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
-          <button
-            type="button"
-            className="kbp-btn"
-            data-variant="ghost"
-            onClick={() => setQuery('')}
-          >
+          <Button type="button" variant="ghost" size="sm" onClick={() => setQuery('')}>
             {t('memory.clearSearch')}
-          </button>
+          </Button>
         </div>
       )}
 
@@ -1161,7 +1135,7 @@ function SpaceDocumentPreview({
       <Suspense
         fallback={
           <div className="kbs-preview__state">
-            <TurnDots phase="working" />
+            <Spinner className="size-4" />
           </div>
         }
       >
@@ -1444,26 +1418,15 @@ export function BotSpacePreview({
 
   const renderFallbackActions = () => (
     <div className="kbs-preview__state-acts">
-      <button
-        type="button"
-        className="kbp-btn"
-        data-variant="primary"
-        disabled={downloading}
-        onClick={() => void downloadFile()}
-      >
-        <Glyph icon={Download01Icon} size={13} />
+      <Button type="button" size="sm" disabled={downloading} onClick={() => void downloadFile()}>
+        <Glyph icon={Download01Icon} size={14} data-icon="inline-start" />
         <span>{downloading ? t('space.downloading') : downloadLabel}</span>
-      </button>
+      </Button>
       {canReveal && (
-        <button
-          type="button"
-          className="kbp-btn"
-          data-variant="ghost"
-          onClick={() => reveal(entry.path)}
-        >
-          <Glyph icon={FolderOpenIcon} size={13} />
+        <Button type="button" variant="ghost" size="sm" onClick={() => reveal(entry.path)}>
+          <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />
           <span>{isMac ? t('space.openFinder') : t('space.openFolder')}</span>
-        </button>
+        </Button>
       )}
     </div>
   )
@@ -1491,9 +1454,10 @@ export function BotSpacePreview({
                   <Tooltip>
                     <TooltipTrigger
                       render={
-                        <button
+                        <Button
                           type="button"
-                          className="kbm-tool-btn kbm-tool-btn--icon"
+                          variant="ghost"
+                          size="icon-xs"
                           aria-label={t('space.previewZoom')}
                           onClick={openMediaLightbox}
                         />
@@ -1508,10 +1472,11 @@ export function BotSpacePreview({
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <button
+                      <Button
                         type="button"
-                        className="kbm-tool-btn kbm-tool-btn--icon"
-                        data-copied={copied ? '' : undefined}
+                        variant="ghost"
+                        size="icon-xs"
+                        className={copied ? 'text-success' : undefined}
                         aria-label={t('space.previewCopy')}
                         onClick={() => void copyContent(data.content)}
                       />
@@ -1527,9 +1492,10 @@ export function BotSpacePreview({
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <button
+                    <Button
                       type="button"
-                      className="kbm-tool-btn kbm-tool-btn--icon"
+                      variant="ghost"
+                      size="icon-xs"
                       aria-label={downloadLabel}
                       disabled={downloading}
                       onClick={() => void downloadFile()}
@@ -1544,9 +1510,10 @@ export function BotSpacePreview({
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <button
+                      <Button
                         type="button"
-                        className="kbm-tool-btn kbm-tool-btn--icon"
+                        variant="ghost"
+                        size="icon-xs"
                         aria-label={isMac ? t('space.openFinder') : t('space.openFolder')}
                         onClick={() => reveal(entry.path)}
                       />
@@ -1575,7 +1542,7 @@ export function BotSpacePreview({
 
         {loading && (
           <div className="kbs-preview__state">
-            <TurnDots phase="working" />
+            <Spinner className="size-4" />
             <span>{t('space.previewLoading')}</span>
           </div>
         )}
@@ -1585,27 +1552,22 @@ export function BotSpacePreview({
             <Glyph icon={AlertCircleIcon} size={16} />
             <span>{loadError}</span>
             <div className="kbs-preview__state-acts">
-              <button
+              <Button
                 type="button"
-                className="kbp-btn"
-                data-variant="ghost"
+                variant="ghost"
+                size="sm"
                 onClick={() => {
                   setPreview(null)
                   setReloadSeq((n) => n + 1)
                 }}
               >
-                <Glyph icon={RefreshIcon} size={13} />
+                <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
                 <span>{t('space.folderRetry')}</span>
-              </button>
+              </Button>
               {canReveal && (
-                <button
-                  type="button"
-                  className="kbp-btn"
-                  data-variant="ghost"
-                  onClick={() => reveal(entry.path)}
-                >
+                <Button type="button" variant="ghost" size="sm" onClick={() => reveal(entry.path)}>
                   {isMac ? t('space.openFinder') : t('space.openFolder')}
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -1737,7 +1699,7 @@ export function BotSpacePreview({
               <div className="kbs-preview__md" data-selectable="">
                 <Markdown
                   markdown={data.content}
-                  className="text-[13px] leading-[1.7] [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                  className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
                 />
               </div>
             ) : (
