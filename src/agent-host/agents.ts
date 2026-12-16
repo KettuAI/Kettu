@@ -2599,7 +2599,13 @@ export class AgentManager {
     detection: Detection | null,
   ):
     | { ok: true; path: string }
-    | { ok: false; needsRestart: boolean; found: string | null; reason: string } {
+    | {
+        ok: false
+        needsRestart: boolean
+        keepStarted?: boolean
+        found: string | null
+        reason: string
+      } {
     const { h } = slot
     if (detection?.state !== 'available') {
       return {
@@ -2629,10 +2635,26 @@ export class AgentManager {
           : t('agent.notAvailable', { agent: slot.name }),
       }
     }
-    const found = detectedSpec?.cli?.trim() || detection.cli?.path?.trim() || null
+    const found =
+      detectedSpec?.cli?.trim() ||
+      detection.cli?.path?.trim() ||
+      (h.def.cli?.variable && detectedSpec?.env
+        ? getEnv(detectedSpec.env, h.def.cli.variable, this.deps.platform)?.trim() || null
+        : null)
     // A CLI that needs another install of the SDK than the running one cannot be swapped in.
     if (found && detectedSpec?.command === spec.command) {
       return { ok: true, path: found }
+    }
+    // An available package detection with no separate CLI path (e.g. bundled/env-injected CLI)
+    // stays on the started executable while it remains on disk.
+    if (!found && detectedSpec?.command === spec.command) {
+      return {
+        ok: false,
+        needsRestart: false,
+        keepStarted: true,
+        found: null,
+        reason: t('agent.notAvailable', { agent: slot.name }),
+      }
     }
     return {
       ok: false,
@@ -2669,12 +2691,11 @@ export class AgentManager {
           return resolved.path
         }
         // Keep running on the loaded SDK when only the SDK package updated in the background and
-        // the CLI path itself did not change.
+        // the CLI path itself did not change, or when the detection carries no external CLI path.
         if (
           !resolved.ok &&
           slot.def.launch.kind === 'package' &&
-          resolved.needsRestart &&
-          resolved.found === started &&
+          ((resolved.needsRestart && resolved.found === started) || resolved.keepStarted) &&
           (await isExecutableFile(started, this.deps.platform))
         ) {
           return started
@@ -2707,8 +2728,7 @@ export class AgentManager {
     }
     if (
       slot.def.launch.kind === 'package' &&
-      resolved.needsRestart &&
-      resolved.found === previous &&
+      ((resolved.needsRestart && resolved.found === previous) || resolved.keepStarted) &&
       (await isExecutableFile(previous, this.deps.platform))
     ) {
       return previous
