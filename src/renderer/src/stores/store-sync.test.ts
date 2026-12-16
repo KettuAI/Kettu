@@ -16,12 +16,21 @@ import type {
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
+const terminalsMock = vi.fn()
+const terminalsAtMock = vi.fn()
+const notifyTerminalMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
+const terminalHosts = new Map<string, string>()
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
   hostAt: (hostId: string | null, method: string, params?: unknown) =>
     hostAtMock(hostId, method, params),
+  terminals: (method: string, params?: unknown) => terminalsMock(method, params),
+  terminalsAt: (hostId: string | null, method: string, params?: unknown) =>
+    terminalsAtMock(hostId, method, params),
+  notifyTerminal: (method: string, params?: unknown) => notifyTerminalMock(method, params),
+  terminalHost: (id: string) => terminalHosts.get(id) ?? null,
   errorCode: (error: unknown) =>
     error && typeof error === 'object' && 'code' in error
       ? String((error as { code?: unknown }).code)
@@ -164,7 +173,11 @@ describe('renderer store async synchronization races', () => {
     vi.resetModules()
     hostMock.mockReset()
     hostAtMock.mockReset()
+    terminalsMock.mockReset()
+    terminalsAtMock.mockReset()
+    notifyTerminalMock.mockReset()
     attachmentHosts.clear()
+    terminalHosts.clear()
     setUnsavedMock = vi.fn()
     kettuClient = 'desktop'
     vi.stubGlobal('localStorage', createMemoryStorage())
@@ -2382,6 +2395,431 @@ describe('renderer store async synchronization races', () => {
       await flushMicrotasks()
       preparedMod.clearOptionRefused(null, 'pi', 'thought_level')
       await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
+    })
+  })
+
+  describe('files store missing & changedOnDisk recovery (#6482)', () => {
+    it('resets missing to false when a missing file recovers on subsequent readOpenFile', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'report.docx'
+      let shouldFail = true
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') {
+          if (shouldFail) {
+            return Promise.reject(Object.assign(new Error('not found'), { code: 'not_found' }))
+          }
+          return Promise.resolve(makeTextContent(path, 'restored', 'v1'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.missing).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.error).toBe('not found')
+
+      shouldFail = false
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      const recovered = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(recovered?.missing).toBe(false)
+      expect(recovered?.error).toBeNull()
+      expect(recovered?.content).toEqual(makeTextContent(path, 'restored', 'v1'))
+    })
+
+    it('clears changedOnDisk and unblocks autoSaveFile when disk reverts to buffer.version or kept', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'notes.txt'
+      let diskContent = makeTextContent(path, 'v0', 'v0')
+      const writes: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: { text?: string }) => {
+        if (method === 'files.read') return Promise.resolve(diskContent)
+        if (method === 'files.write') {
+          writes.push(params?.text ?? '')
+          return Promise.resolve({ version: 'v-saved', size: (params?.text ?? '').length })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      const base = EditorState.create({ doc: 'v0' })
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: base.doc,
+        state: EditorState.create({ doc: 'local edits' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // External edit changes disk version -> marks changedOnDisk and blocks autoSaveFile.
+      diskContent = makeTextContent(path, 'external', 'v1')
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe('v1')
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+
+      // Disk file reverts to baseline buffer.version -> clears changedOnDisk and unblocks autosave.
+      diskContent = makeTextContent(path, 'v0', 'v0')
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.missing).toBe(false)
+      expect(await filesMod.autoSaveFile(project, path)).toBe(true)
+      expect(writes).toEqual(['local edits'])
+    })
+
+    it('clears missing on dirty file recovery even when disk content matches buffer.version', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'dirty.txt'
+      let failNotFound = false
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') {
+          if (failNotFound) {
+            return Promise.reject(Object.assign(new Error('missing'), { code: 'not_found' }))
+          }
+          return Promise.resolve(makeTextContent(path, 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edited' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      failNotFound = true
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.missing).toBe(true)
+
+      failNotFound = false
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      const recovered = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(recovered?.missing).toBe(false)
+      expect(recovered?.error).toBeNull()
+      expect(recovered?.changedOnDisk).toBe(false)
+    })
+  })
+
+  describe('terminals reattach liveness & xterm WebGL disposal (#6484)', () => {
+    it('skips stale replay callbacks if a terminal disappears, goes stale, or changes sink during attach', async () => {
+      const termsMod = await import('./terminals')
+      const hostId = 'remote-host-1'
+      const makeInfo = (id: string) => ({
+        id,
+        projectPath: '/remote/proj',
+        sessionId: 's1',
+        shell: '/bin/zsh',
+        title: 'zsh',
+        name: null,
+        namedBy: null,
+        createdAt: 1,
+        busy: false,
+        exitCode: null,
+        owner: null,
+        agentAllowed: false,
+        control: { kind: 'idle' as const },
+        waiting: null,
+        localUrl: null,
+      })
+
+      for (const id of ['t-gone', 't-stale', 't-replaced', 't-live']) {
+        terminalHosts.set(id, hostId)
+      }
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          't-gone': { ...makeInfo('t-gone'), activity: false, stale: false },
+          't-stale': { ...makeInfo('t-stale'), activity: false, stale: false },
+          't-replaced': { ...makeInfo('t-replaced'), activity: false, stale: false },
+          't-live': { ...makeInfo('t-live'), activity: false, stale: false },
+        },
+      })
+
+      const goneReplay = vi.fn()
+      const staleReplay = vi.fn()
+      const oldReplacedReplay = vi.fn()
+      const newReplacedReplay = vi.fn()
+      const liveReplay = vi.fn()
+
+      termsMod.setSink('t-gone', () => {}, goneReplay)
+      termsMod.setSink('t-stale', () => {}, staleReplay)
+      termsMod.setSink('t-replaced', () => {}, oldReplacedReplay)
+      termsMod.setSink('t-live', () => {}, liveReplay)
+
+      const attachDeferred = new Map<string, Deferred<{ replay: string }>>()
+      terminalsAtMock.mockResolvedValue([
+        makeInfo('t-gone'),
+        makeInfo('t-stale'),
+        makeInfo('t-replaced'),
+        makeInfo('t-live'),
+      ])
+      terminalsMock.mockImplementation((method: string, params?: { id?: string }) => {
+        if (method === 'terminals.attach' && params?.id) {
+          const d = deferred<{ replay: string }>()
+          attachDeferred.set(params.id, d)
+          return d.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const reattaching = termsMod.reattachTerminals(hostId)
+      await flushMicrotasks()
+      expect(attachDeferred.size).toBe(4)
+
+      // Mutate liveness across the in-flight attach await.
+      termsMod.useTerminalsStore.setState((s) => {
+        const byId = { ...s.byId }
+        delete byId['t-gone']
+        return { byId }
+      })
+      termsMod.endTerminals(['t-stale'])
+      termsMod.setSink('t-replaced', () => {}, newReplacedReplay)
+
+      for (const [id, d] of attachDeferred) {
+        d.resolve({ replay: `replay:${id}` })
+      }
+      await reattaching
+
+      expect(goneReplay).not.toHaveBeenCalled()
+      expect(staleReplay).not.toHaveBeenCalled()
+      expect(oldReplacedReplay).not.toHaveBeenCalled()
+      expect(newReplacedReplay).not.toHaveBeenCalled()
+      expect(liveReplay).toHaveBeenCalledTimes(1)
+      expect(liveReplay).toHaveBeenCalledWith('replay:t-live')
+    })
+
+    it('clears instance.visible on disposeInstance and aborts in-flight loadWebgl without leaking WebGL2 contexts', async () => {
+      let webglConstructed = 0
+      const addonDisposed = vi.fn()
+
+      class FakeTerminal {
+        element: HTMLElement | null = null
+        cols = 80
+        rows = 24
+        options: Record<string, unknown> = {}
+        unicode = { register: () => {}, activeVersion: '' }
+        parser = { registerOscHandler: () => ({ dispose() {} }) }
+        buffer = { active: { viewportY: 0, baseY: 0 } }
+        loadAddon() {}
+        attachCustomKeyEventHandler() {}
+        onData() {}
+        open(el: HTMLElement) {
+          this.element = el
+        }
+        write() {}
+        reset() {}
+        resize() {}
+        refresh() {}
+        dispose() {}
+      }
+      class FakeFitAddon {
+        proposeDimensions() {
+          return { cols: 80, rows: 24 }
+        }
+      }
+      class FakeWebglAddon {
+        constructor() {
+          webglConstructed++
+        }
+        onContextLoss() {}
+        dispose() {
+          addonDisposed()
+        }
+      }
+      class FakeWebLinksAddon {}
+
+      vi.doMock('@xterm/xterm', () => ({ Terminal: FakeTerminal }))
+      vi.doMock('@xterm/addon-fit', () => ({ FitAddon: FakeFitAddon }))
+      vi.doMock('@xterm/addon-webgl', () => ({ WebglAddon: FakeWebglAddon }))
+      vi.doMock('@xterm/addon-web-links', () => ({ WebLinksAddon: FakeWebLinksAddon }))
+      vi.doMock('@xterm/xterm/css/xterm.css', () => ({}))
+
+      const makeEl = () => ({
+        className: '',
+        dataset: {} as Record<string, string>,
+        isConnected: false,
+        style: {},
+        appendChild() {},
+        remove() {},
+        addEventListener() {},
+        closest() {
+          return null
+        },
+        querySelectorAll() {
+          return []
+        },
+        getBoundingClientRect() {
+          return { left: 0, top: 0, width: 800, height: 400 }
+        },
+      })
+      vi.stubGlobal('document', {
+        documentElement: makeEl(),
+        fonts: { load: () => Promise.resolve([]) },
+        createElement: () => makeEl(),
+      })
+      vi.stubGlobal('getComputedStyle', () => ({
+        getPropertyValue: () => '',
+      }))
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      )
+
+      terminalsMock.mockResolvedValue({ replay: '' })
+
+      const termsMod = await import('./terminals')
+      const registryMod = await import('../features/terminal/xterm-registry')
+
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          't-webgl': {
+            id: 't-webgl',
+            projectPath: '/project',
+            sessionId: 's1',
+            shell: '/bin/zsh',
+            title: 'zsh',
+            name: null,
+            namedBy: null,
+            createdAt: 1,
+            busy: false,
+            exitCode: null,
+            owner: null,
+            agentAllowed: false,
+            control: { kind: 'idle' },
+            waiting: null,
+            localUrl: null,
+            activity: false,
+            stale: false,
+          },
+        },
+      })
+
+      const instance = await registryMod.getInstance('t-webgl')
+      const container = makeEl() as unknown as HTMLElement
+
+      // Mount starts async loadWebgl (suspended at await loadModules()).
+      registryMod.mount(instance, container, true)
+      expect(instance.visible).toBe(true)
+
+      // Dispose synchronously while loadWebgl is still in flight.
+      termsMod.useTerminalsStore.setState({ byId: {} })
+      expect(instance.disposed).toBe(true)
+      expect(instance.visible).toBe(false)
+      expect(instance.container).toBeNull()
+
+      // Let the suspended loadWebgl continuation resume: must bail out and never construct WebglAddon.
+      await flushMicrotasks()
+      expect(webglConstructed).toBe(0)
+      expect(instance.webgl).toBeNull()
+
+      // Late mount attempt on the disposed instance must also be ignored.
+      registryMod.mount(instance, container, true)
+      await flushMicrotasks()
+      expect(instance.visible).toBe(false)
+      expect(webglConstructed).toBe(0)
+    })
+  })
+
+  describe('settings roles host switching state isolation (#6466)', () => {
+    it('discards previous host roles/rolesDir on host switch and reports error state without stale entries', async () => {
+      const rolesMod = await import('../features/settings/roles/roles-section')
+      const hostARole = {
+        ref: 'user:reviewer',
+        slug: 'reviewer',
+        title: 'Reviewer',
+        description: 'Reviews PRs',
+        body: 'Review carefully.',
+        suggests: {},
+        needs: { skills: [], mcp: [] },
+        origin: { kind: 'user' as const },
+        file: '/host-a/roles/reviewer.md',
+      }
+      const hostAReady = {
+        hostId: 'host-a',
+        status: 'ready' as const,
+        roles: [hostARole],
+        rolesDir: '/host-a/roles',
+        error: null,
+      }
+
+      // On host-a, roles and rolesDir render normally.
+      expect(rolesMod.resolveRolesViewState(hostAReady, 'host-a', true)).toEqual({
+        status: 'ready',
+        roles: [hostARole],
+        rolesDir: '/host-a/roles',
+        error: null,
+      })
+
+      // Immediately upon switching to host-b (before host-b finishes loading), host-a state is discarded.
+      expect(rolesMod.resolveRolesViewState(hostAReady, 'host-b', true)).toEqual({
+        status: 'loading',
+        roles: [],
+        rolesDir: null,
+        error: null,
+      })
+
+      // Even when inactive, host-a roles are never exposed for host-b.
+      expect(rolesMod.resolveRolesViewState(hostAReady, 'host-b', false)).toEqual({
+        status: 'ready',
+        roles: [],
+        rolesDir: null,
+        error: null,
+      })
+
+      // After host-b request fails, state is error with empty roles and null rolesDir.
+      const hostBFailed = {
+        hostId: 'host-b',
+        status: 'error' as const,
+        roles: [] as [],
+        rolesDir: null,
+        error: 'Host unreachable',
+      }
+      expect(rolesMod.resolveRolesViewState(hostBFailed, 'host-b', true)).toEqual({
+        status: 'error',
+        roles: [],
+        rolesDir: null,
+        error: 'Host unreachable',
+      })
     })
   })
 })

@@ -6902,4 +6902,87 @@ describe('the connection', () => {
       email: null,
     })
   })
+
+  it('serializes process.env.CLAUDE_CONFIG_DIR across concurrent ClaudeConnection instances (#6475)', async () => {
+    const original = process.env.CLAUDE_CONFIG_DIR
+    const dirA = '/tmp/claude-account-a'
+    const dirB = '/tmp/claude-account-b'
+    const sA = await setup({ CLAUDE_CONFIG_DIR: dirA })
+    const sB = await setup({ CLAUDE_CONFIG_DIR: dirB })
+    const sDefault = await setup({})
+
+    let releaseA!: () => void
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve
+    })
+    let releaseB!: () => void
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve
+    })
+
+    const timeline: string[] = []
+    const observed: Record<string, (string | undefined)[]> = { A: [], B: [], default: [] }
+
+    sA.sdk.listSessions = async () => {
+      timeline.push('A:start')
+      observed.A!.push(process.env.CLAUDE_CONFIG_DIR)
+      await gateA
+      observed.A!.push(process.env.CLAUDE_CONFIG_DIR)
+      timeline.push('A:end')
+      return []
+    }
+    sB.sdk.listSessions = async () => {
+      timeline.push('B:start')
+      observed.B!.push(process.env.CLAUDE_CONFIG_DIR)
+      await gateB
+      observed.B!.push(process.env.CLAUDE_CONFIG_DIR)
+      timeline.push('B:end')
+      throw new Error('simulated sdk failure')
+    }
+    sDefault.sdk.listSessions = async () => {
+      timeline.push('default:start')
+      observed.default!.push(process.env.CLAUDE_CONFIG_DIR)
+      timeline.push('default:end')
+      return []
+    }
+
+    delete process.env.CLAUDE_CONFIG_DIR
+    try {
+      const pA = sA.connection.listSessions('/repo', null)
+      const pB = sB.connection.listSessions('/repo', null)
+      const pDefault = sDefault.connection.listSessions('/repo', null)
+
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(timeline).toEqual(['A:start'])
+      expect(process.env.CLAUDE_CONFIG_DIR).toBe(dirA)
+
+      releaseA()
+      await pA
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(timeline).toEqual(['A:start', 'A:end', 'B:start'])
+      expect(process.env.CLAUDE_CONFIG_DIR).toBe(dirB)
+
+      releaseB()
+      await expect(pB).rejects.toThrow('simulated sdk failure')
+      await pDefault
+
+      expect(timeline).toEqual([
+        'A:start',
+        'A:end',
+        'B:start',
+        'B:end',
+        'default:start',
+        'default:end',
+      ])
+      expect(observed.A).toEqual([dirA, dirA])
+      expect(observed.B).toEqual([dirB, dirB])
+      expect(observed.default).toEqual([undefined])
+      expect(process.env.CLAUDE_CONFIG_DIR).toBeUndefined()
+    } finally {
+      if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = original
+    }
+  })
 })

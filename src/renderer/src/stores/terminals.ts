@@ -819,9 +819,13 @@ export async function reattachTerminals(hostId: string): Promise<void> {
     for (const info of list) upsert(info)
     await Promise.all(
       known.map(async ({ id }) => {
+        const before = useTerminalsStore.getState().byId[id]
         const replay = replays.get(id)
-        if (!alive.has(id) || !replay) return
-        replay((await terminals('terminals.attach', { id })).replay)
+        if (!alive.has(id) || !before || before.stale || !replay) return
+        const { replay: data } = await terminals('terminals.attach', { id })
+        const current = useTerminalsStore.getState().byId[id]
+        if (!current || current.stale || replays.get(id) !== replay) return
+        replay(data)
       }),
     )
   } catch (error) {

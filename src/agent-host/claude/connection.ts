@@ -173,6 +173,8 @@ export const WORKTREE_TOOLS = ['EnterWorktree', 'ExitWorktree'] as const
 export type LoadSdk = (entry: string) => Promise<ClaudeSdk>
 
 const CONFIG_DIR = 'CLAUDE_CONFIG_DIR'
+/** Serializes temporary process.env[CONFIG_DIR] mutations across all ClaudeConnection instances. */
+let configDirEnvQueue: Promise<unknown> = Promise.resolve()
 const CLI_VARIABLE = 'CLAUDE_CODE_EXECUTABLE'
 const LIST_PAGE = 1000
 const PENDING_SESSIONS = 32
@@ -725,7 +727,6 @@ export class ClaudeConnection implements AgentConnection {
   private readonly asking = new Map<string, number>()
   /** The entry of each accepted `url` request, by elicitation id, until its server reports done. */
   private readonly openPages = new Map<string, { targetId: string; entryId: string }>()
-  private envQueue: Promise<unknown> = Promise.resolve()
   private account: string | null = null
   private readonly terminalCommands: TerminalCommands
   private readonly wakeupHandoffMs: number
@@ -937,8 +938,8 @@ export class ClaudeConnection implements AgentConnection {
         else process.env[CONFIG_DIR] = before
       }
     }
-    const next = this.envQueue.then(run, run)
-    this.envQueue = next.catch(() => {})
+    const next = configDirEnvQueue.then(run, run)
+    configDirEnvQueue = next.catch(() => {})
     return next
   }
 

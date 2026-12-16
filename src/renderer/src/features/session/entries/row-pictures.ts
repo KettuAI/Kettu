@@ -3,8 +3,84 @@
 import { mediaKindOfName } from '@shared/media'
 import type { ThreadEntry, ToolEntry } from '@shared/thread'
 import type { CarriedImageRef } from '../media/carried-image'
+import { onMediaCacheInvalidate } from '../media/grants'
 import { toolMedia } from '../media/named'
 import { fileKey, refKey } from '../media/viewer-items'
+
+/** How many thumbnails a folded row shows; the rest are counted. */
+export const MAX_THUMBS = 3
+/** Caps backwards fallback probing when a folded row names many deleted image files. */
+export const MAX_THUMB_CANDIDATES = 12
+const MAX_GONE_THUMBS = 2000
+
+const entryPicturesCache = new WeakMap<ToolEntry, Map<string, RowPicture[]>>()
+const goneThumbs = new Map<string, { sessionId: string; projectPath: string | null }>()
+
+onMediaCacheInvalidate((event) => {
+  if (event.kind === 'all') {
+    goneThumbs.clear()
+    return
+  }
+  if (event.kind === 'session') {
+    for (const [key, entry] of goneThumbs) {
+      if (entry.sessionId === event.sessionId) goneThumbs.delete(key)
+    }
+    return
+  }
+  for (const [key, entry] of goneThumbs) {
+    if (entry.projectPath === event.projectPath) goneThumbs.delete(key)
+  }
+})
+
+export function goneThumbKey(
+  sessionId: string,
+  projectPath: string | null | undefined,
+  pictureKey: string,
+): string {
+  return `${sessionId}\0${projectPath ?? ''}\0${pictureKey}`
+}
+
+export function isGoneThumb(
+  sessionId: string,
+  projectPath: string | null | undefined,
+  pictureKey: string,
+): boolean {
+  return goneThumbs.has(goneThumbKey(sessionId, projectPath, pictureKey))
+}
+
+export function rememberGoneThumb(
+  sessionId: string,
+  projectPath: string | null | undefined,
+  pictureKey: string,
+): void {
+  const normalizedProject = projectPath ?? null
+  const key = goneThumbKey(sessionId, normalizedProject, pictureKey)
+  goneThumbs.delete(key)
+  goneThumbs.set(key, { sessionId, projectPath: normalizedProject })
+  while (goneThumbs.size > MAX_GONE_THUMBS) {
+    const oldest = goneThumbs.keys().next().value
+    if (oldest === undefined) break
+    goneThumbs.delete(oldest)
+  }
+}
+
+/** Selects up to `MAX_THUMBS` visible thumbnails from a bounded trailing candidate window. */
+export function selectRowThumbs(
+  pictures: readonly RowPicture[],
+  sessionId: string,
+  projectPath: string | null | undefined,
+  localGone?: ReadonlySet<string>,
+): { shown: RowPicture[]; more: number } {
+  const tail =
+    pictures.length > MAX_THUMB_CANDIDATES ? pictures.slice(-MAX_THUMB_CANDIDATES) : pictures
+  const usable = tail.filter((picture) => {
+    const scoped = goneThumbKey(sessionId, projectPath, picture.key)
+    return !localGone?.has(scoped) && !goneThumbs.has(scoped)
+  })
+  const shown = usable.slice(-MAX_THUMBS)
+  const more = shown.length > 0 ? pictures.length - tail.length + (usable.length - shown.length) : 0
+  return { shown, more }
+}
 
 /** A picture by the key the viewer knows it by, the same as in the call's details. */
 export type RowPicture =
@@ -13,6 +89,10 @@ export type RowPicture =
 
 /** A call's pictures in the order its details show them: those it carries, else the files it names. */
 export function entryPictures(entry: ToolEntry, workspaceRoot?: string | null): RowPicture[] {
+  const rootKey = workspaceRoot || ''
+  let byRoot = entryPicturesCache.get(entry)
+  const cached = byRoot?.get(rootKey)
+  if (cached) return cached
   const carried = entry.content.flatMap((content, index): RowPicture[] =>
     content.type === 'ref' && content.ref.kind === 'image'
       ? [
@@ -34,7 +114,13 @@ export function entryPictures(entry: ToolEntry, workspaceRoot?: string | null): 
       entryId: entry.id,
       path,
     }))
-  return [...carried, ...named]
+  const result = [...carried, ...named]
+  if (!byRoot) {
+    byRoot = new Map()
+    entryPicturesCache.set(entry, byRoot)
+  }
+  byRoot.set(rootKey, result)
+  return result
 }
 
 const IMAGE_GENERATION_TITLES = new Set(['generate image', '生成图片'])

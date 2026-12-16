@@ -27,6 +27,11 @@ export interface MediaUpdateMeta {
 
 export type MediaListener = (result: MediaOpenResult, meta: MediaUpdateMeta) => void
 
+export type MediaCacheInvalidation =
+  | { kind: 'all'; cleared?: boolean }
+  | { kind: 'session'; sessionId: string; forgotten?: boolean }
+  | { kind: 'project'; projectPath: string }
+
 const MAX_GRANTS = 500
 /** Coalesces rapid bursts of tool completions or file watcher events before background revalidation. */
 const REVALIDATE_DEBOUNCE_MS = 120
@@ -58,6 +63,21 @@ const entries = new Map<string, GrantEntry>()
 const subscribers = new Map<string, Map<MediaListener, SubscribedTarget>>()
 const subscribedTargets = new Map<string, SubscribedTarget>()
 const projectListeners = new Map<string, Set<() => void>>()
+const invalidationListeners = new Set<(event: MediaCacheInvalidation) => void>()
+
+function notifyInvalidation(event: MediaCacheInvalidation): void {
+  for (const listener of [...invalidationListeners]) listener(event)
+}
+
+/** Subscribes to cache invalidation and session-forget resets. */
+export function onMediaCacheInvalidate(
+  listener: (event: MediaCacheInvalidation) => void,
+): () => void {
+  invalidationListeners.add(listener)
+  return () => {
+    invalidationListeners.delete(listener)
+  }
+}
 
 let versionCounter = 0
 let globalVersion = 0
@@ -132,17 +152,16 @@ function scheduleFlush(): void {
   revalidateTimer = setTimeout(flushRevalidations, REVALIDATE_DEBOUNCE_MS)
 }
 
-/** Returns the cached grant only when it is still current for the latest invalidation version. */
+/** Returns the cached result (grant or settled miss) when still current for the latest version. */
 export function peekMedia(
   projectPath: string,
   path: string,
   sessionId: string,
 ): MediaOpenResult | null {
   const entry = entries.get(grantKey(sessionId, projectPath, path))
-  if (!entry?.grant) return null
-  return entry.version >= effectiveVersion(sessionId, projectPath)
-    ? { kind: 'granted', grant: entry.grant }
-    : null
+  if (!entry || entry.version < effectiveVersion(sessionId, projectPath)) return null
+  if (entry.grant) return { kind: 'granted', grant: entry.grant }
+  return entry.lastResult
 }
 
 /**
@@ -177,7 +196,9 @@ export function subscribeMedia(
     subscribedTargets.delete(key)
     pendingRevalidateKeys.delete(key)
     const entry = entries.get(key)
-    if (entry && entry.grant === null && entry.inFlight === null) entries.delete(key)
+    if (entry && entry.grant === null && entry.lastResult === null && entry.inFlight === null) {
+      entries.delete(key)
+    }
     if (
       pendingRevalidateKeys.size === 0 &&
       pendingProjectNotifications.size === 0 &&
@@ -227,6 +248,7 @@ export function invalidateMediaForSession(sessionId: string): void {
   for (const [key, target] of subscribedTargets) {
     if (target.sessionId === sessionId) pendingRevalidateKeys.add(key)
   }
+  notifyInvalidation({ kind: 'session', sessionId })
   scheduleFlush()
 }
 
@@ -237,6 +259,7 @@ export function invalidateMediaForProject(projectPath: string): void {
     if (target.projectPath === projectPath) pendingRevalidateKeys.add(key)
   }
   if (projectListeners.has(projectPath)) pendingProjectNotifications.add(projectPath)
+  notifyInvalidation({ kind: 'project', projectPath })
   scheduleFlush()
 }
 
@@ -245,6 +268,7 @@ export function invalidateAllMedia(): void {
   globalVersion = ++versionCounter
   for (const key of subscribedTargets.keys()) pendingRevalidateKeys.add(key)
   for (const projectPath of projectListeners.keys()) pendingProjectNotifications.add(projectPath)
+  notifyInvalidation({ kind: 'all' })
   scheduleFlush()
 }
 
@@ -257,6 +281,7 @@ export function forgetSessionMedia(sessionId: string): void {
   for (const [key, target] of subscribedTargets) {
     if (target.sessionId === sessionId) pendingRevalidateKeys.delete(key)
   }
+  notifyInvalidation({ kind: 'session', sessionId, forgotten: true })
 }
 
 /**
@@ -387,4 +412,5 @@ export function clearMediaGrantCache(): void {
   versionCounter = 0
   globalVersion = 0
   nextRequestId = 0
+  notifyInvalidation({ kind: 'all', cleared: true })
 }
