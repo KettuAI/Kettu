@@ -547,6 +547,7 @@ function NavRow({
             role="img"
             aria-label={section.mark}
             title={section.mark}
+            data-tone={section.markTone}
             className="kettu-settings__dot"
           />
         )

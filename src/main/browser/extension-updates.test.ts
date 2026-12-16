@@ -1,0 +1,391 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ExternalExtensionInstance } from '@shared/browser'
+import type { BrowserExtensionUpdateStatus } from '@shared/browser-extension-updates'
+import { DEV_BROWSER_EXTENSION_ID } from '@shared/browser-host'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import type { AppState } from '../app-state'
+import { BrowserExtensionUpdater } from './extension-updates'
+
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+function makeZipBytes(tag: string): Buffer {
+  // Valid PK\x03\x04 local file header signature followed by deterministic payload bytes.
+  return Buffer.concat([
+    Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+    Buffer.from(`kettu-ext-${tag}`, 'utf8'),
+  ])
+}
+
+function sha256(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex')
+}
+
+function makeInstance(
+  overrides: Partial<ExternalExtensionInstance> = {},
+): ExternalExtensionInstance {
+  return {
+    instanceId: 'edge-default',
+    profileName: 'Default',
+    browserId: 'edge',
+    browserName: 'Microsoft Edge',
+    browserVersion: '144.0.0.0',
+    extensionVersion: '0.1.1',
+    extensionId: DEV_BROWSER_EXTENSION_ID,
+    activeTabs: 1,
+    isDefault: true,
+    ...overrides,
+  }
+}
+
+function makeHarness(options?: {
+  instances?: ExternalExtensionInstance[]
+  source?: SettingsFile['updates']['source']
+  cloudEnabled?: boolean
+  dismissed?: string | null
+  downloadsDir?: string
+  now?: () => number
+  fetch: (url: string, init?: RequestInit) => Promise<Response>
+}) {
+  let instances = options?.instances ?? [makeInstance()]
+  let source: SettingsFile['updates']['source'] = options?.source ?? 'auto'
+  let cloudEnabled = options?.cloudEnabled ?? true
+  let appState: AppState = {
+    lastRunVersion: '0.1.0',
+    dismissedUpdate: null,
+    updateAfterMove: null,
+    notifiedUpdate: null,
+    updateSources: null,
+    askedClients: [],
+    windowsPinnedAppId: null,
+    dismissedBrowserExtensionUpdate: options?.dismissed ?? null,
+    rolloutSeed: '0'.repeat(32),
+    versionActiveMinutes: null,
+    dismissedBetaPromptVersion: null,
+  }
+  const emitted: BrowserExtensionUpdateStatus[] = []
+  const revealed: string[] = []
+  const logs: { level: string; message: string }[] = []
+
+  const updater = new BrowserExtensionUpdater({
+    appVersion: '0.1.80',
+    platform: 'darwin',
+    arch: 'arm64',
+    fetch: options!.fetch,
+    settings: () => ({
+      updates: { ...DEFAULT_SETTINGS.updates, source },
+      cloud: { ...DEFAULT_SETTINGS.cloud, enabled: cloudEnabled },
+    }),
+    appState: {
+      get: () => appState,
+      update: (patch) => {
+        appState = { ...appState, ...patch }
+        return appState
+      },
+    },
+    listInstances: () => instances,
+    downloadsDir: () => options?.downloadsDir ?? '/tmp/unused',
+    revealPath: (filePath) => revealed.push(filePath),
+    onChanged: (status) => emitted.push(status),
+    log: (level, message) => logs.push({ level, message }),
+    now: options?.now,
+    firstCheckMs: 60_000,
+    checkIntervalMs: 3_600_000,
+    connectStaleMs: 15 * 60 * 1000,
+  })
+
+  return {
+    updater,
+    emitted,
+    revealed,
+    logs,
+    setInstances: (next: ExternalExtensionInstance[]) => {
+      instances = next
+    },
+    setSource: (next: SettingsFile['updates']['source']) => {
+      source = next
+    },
+    setCloudEnabled: (next: boolean) => {
+      cloudEnabled = next
+    },
+    getAppState: () => appState,
+  }
+}
+
+describe('BrowserExtensionUpdater', () => {
+  it('makes zero network requests when no offline extension is connected', async () => {
+    const requested: string[] = []
+    const { updater } = makeHarness({
+      instances: [
+        makeInstance({
+          extensionId: 'storebuildid12345678901234567890',
+          extensionVersion: '0.1.0',
+        }),
+      ],
+      fetch: async (url) => {
+        requested.push(url)
+        return new Response('unexpected', { status: 500 })
+      },
+    })
+
+    const status = await updater.check({ manual: false })
+    expect(status.hasOfflineExtension).toBe(false)
+    expect(status.outdatedInstances).toEqual([])
+    expect(requested).toEqual([])
+
+    updater.handleConnectionsChanged('connect')
+    expect(requested).toEqual([])
+  })
+
+  it('prefers download.kettu.sh in auto+cloud mode and falls back to GitHub with ETag caching on 404', async () => {
+    const edgeZip = makeZipBytes('edge-0.1.3')
+    const edgeHash = sha256(edgeZip)
+    const requests: { url: string; etag: string | null }[] = []
+    let mirrorStatus = 200
+
+    const { updater } = makeHarness({
+      fetch: async (url, init) => {
+        const headers = new Headers(init?.headers)
+        requests.push({ url, etag: headers.get('If-None-Match') })
+        if (url.startsWith('https://download.kettu.sh/browser-extension/latest.json')) {
+          if (mirrorStatus !== 200) {
+            return new Response('Not Found', { status: mirrorStatus })
+          }
+          return Response.json({
+            version: '0.1.3',
+            tag: 'v0.1.3',
+            publishedAt: '2026-12-16T00:00:00Z',
+            notes: '## 中文\n- 修复扩展同步',
+            assets: {
+              edge: {
+                name: 'kettu-browser-connector-0.1.3-edge.zip',
+                url: 'https://download.kettu.sh/browser-extension/v0.1.3/kettu-browser-connector-0.1.3-edge.zip',
+                sha256: edgeHash,
+              },
+            },
+          })
+        }
+        if (url === 'https://api.github.com/repos/KettuAI/browser-extension/releases/latest') {
+          if (headers.get('If-None-Match') === '"etag-v013"') {
+            return new Response(null, { status: 304 })
+          }
+          return Response.json(
+            {
+              tag_name: 'v0.1.3',
+              html_url: 'https://github.com/KettuAI/browser-extension/releases/tag/v0.1.3',
+              published_at: '2026-12-16T00:00:00Z',
+              body: '## What changed\n- Fixed sync',
+              assets: [
+                {
+                  name: 'kettu-browser-connector-0.1.3-edge.zip',
+                  browser_download_url:
+                    'https://github.com/KettuAI/browser-extension/releases/download/v0.1.3/kettu-browser-connector-0.1.3-edge.zip',
+                  size: edgeZip.length,
+                  digest: `sha256:${edgeHash}`,
+                },
+              ],
+            },
+            { headers: { ETag: '"etag-v013"' } },
+          )
+        }
+        return new Response('unexpected', { status: 404 })
+      },
+    })
+
+    // First check succeeds directly via mirror without calling GitHub.
+    const first = await updater.check({ manual: true })
+    expect(first.latest?.version).toBe('0.1.3')
+    expect(first.outdatedInstances).toHaveLength(1)
+    expect(requests.map((r) => r.url)).toEqual([
+      'https://download.kettu.sh/browser-extension/latest.json',
+    ])
+
+    // When mirror returns 404, automatically falls back to GitHub Releases API.
+    mirrorStatus = 404
+    const second = await updater.check({ manual: true })
+    expect(second.latest?.version).toBe('0.1.3')
+    expect(requests.slice(1).map((r) => r.url)).toEqual([
+      'https://download.kettu.sh/browser-extension/latest.json',
+      'https://api.github.com/repos/KettuAI/browser-extension/releases/latest',
+    ])
+
+    // Subsequent fallback sends If-None-Match ETag and handles 304 seamlessly.
+    const third = await updater.check({ manual: true })
+    expect(third.latest?.version).toBe('0.1.3')
+    expect(requests.at(-1)?.etag).toBe('"etag-v013"')
+  })
+
+  it('never contacts download.kettu.sh when updates.source is github or Local Mode is active', async () => {
+    const requested: string[] = []
+    const ghPayload = {
+      tag_name: 'v0.1.3',
+      html_url: 'https://github.com/KettuAI/browser-extension/releases/tag/v0.1.3',
+      assets: [
+        {
+          name: 'kettu-browser-connector-0.1.3-edge.zip',
+          browser_download_url:
+            'https://github.com/KettuAI/browser-extension/releases/download/v0.1.3/kettu-browser-connector-0.1.3-edge.zip',
+          size: 128,
+        },
+      ],
+    }
+
+    const { updater, setSource, setCloudEnabled } = makeHarness({
+      source: 'github',
+      cloudEnabled: true,
+      fetch: async (url) => {
+        requested.push(url)
+        return Response.json(ghPayload)
+      },
+    })
+
+    await updater.check({ manual: true })
+    expect(requested).toEqual([
+      'https://api.github.com/repos/KettuAI/browser-extension/releases/latest',
+    ])
+
+    // Local Mode (cloud.enabled = false) even with source = 'auto' must also never touch download.kettu.sh.
+    requested.length = 0
+    setSource('auto')
+    setCloudEnabled(false)
+    await updater.check({ manual: true })
+    expect(requested).toEqual([
+      'https://api.github.com/repos/KettuAI/browser-extension/releases/latest',
+    ])
+  })
+
+  it('verifies SHA-256 on download, falls back from corrupted mirror to GitHub, and reveals main-owned path', async () => {
+    const downloadsDir = await mkdtemp(join(tmpdir(), 'kettu-ext-dl-'))
+    tempDirs.push(downloadsDir)
+
+    const goodZip = makeZipBytes('good-0.1.3')
+    const goodHash = sha256(goodZip)
+    const badZip = makeZipBytes('tampered-mirror')
+    const requested: string[] = []
+
+    const mirrorZipUrl =
+      'https://download.kettu.sh/browser-extension/v0.1.3/kettu-browser-connector-0.1.3-edge.zip'
+    const githubZipUrl =
+      'https://github.com/KettuAI/browser-extension/releases/download/v0.1.3/kettu-browser-connector-0.1.3-edge.zip'
+
+    const { updater, revealed } = makeHarness({
+      downloadsDir,
+      fetch: async (url) => {
+        requested.push(url)
+        if (url === 'https://download.kettu.sh/browser-extension/latest.json') {
+          return Response.json({
+            version: '0.1.3',
+            tag: 'v0.1.3',
+            assets: {
+              edge: {
+                name: 'kettu-browser-connector-0.1.3-edge.zip',
+                url: mirrorZipUrl,
+                githubUrl: githubZipUrl,
+                sha256: goodHash,
+              },
+            },
+          })
+        }
+        if (url === mirrorZipUrl) {
+          return new Response(new Uint8Array(badZip), { status: 200 })
+        }
+        if (url === githubZipUrl) {
+          return new Response(new Uint8Array(goodZip), { status: 200 })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+    })
+
+    await updater.check({ manual: true })
+    expect(updater.revealDownload()).toBe(false)
+
+    const after = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([
+      'https://download.kettu.sh/browser-extension/latest.json',
+      mirrorZipUrl,
+      githubZipUrl,
+    ])
+    expect(after.download.state).toBe('downloaded')
+    expect(after.download.source).toBe('github')
+    expect(after.download.sha256Verified).toBe(true)
+    expect(after.download.fileName).toBe('kettu-browser-connector-0.1.3-edge.zip')
+    expect(after.download.filePath).toBe(
+      join(downloadsDir, 'kettu-browser-connector-0.1.3-edge.zip'),
+    )
+
+    // Verify only the verified final zip exists (temporary files were cleaned up).
+    const files = await readdir(downloadsDir)
+    expect(files).toEqual(['kettu-browser-connector-0.1.3-edge.zip'])
+    expect(await readFile(after.download.filePath!)).toEqual(goodZip)
+
+    expect(updater.revealDownload()).toBe(true)
+    expect(revealed).toEqual([after.download.filePath])
+  })
+
+  it('persists dismissal, auto-clears when upgraded or newer release arrives, and filters extensionUpdateFor', async () => {
+    let releaseVersion = '0.1.3'
+    const { updater, setInstances, getAppState } = makeHarness({
+      fetch: async () =>
+        Response.json({
+          version: releaseVersion,
+          tag: `v${releaseVersion}`,
+          releaseUrl: `https://github.com/KettuAI/browser-extension/releases/tag/v${releaseVersion}`,
+          assets: {
+            edge: {
+              name: `kettu-browser-connector-${releaseVersion}-edge.zip`,
+              url: `https://download.kettu.sh/browser-extension/v${releaseVersion}/kettu-browser-connector-${releaseVersion}-edge.zip`,
+            },
+          },
+        }),
+    })
+
+    await updater.check({ manual: true })
+
+    // extensionUpdateFor only returns data for outdated unpacked offline connections.
+    expect(
+      updater.extensionUpdateFor({
+        extensionId: DEV_BROWSER_EXTENSION_ID,
+        extensionVersion: '0.1.1',
+      }),
+    ).toEqual({
+      latestVersion: '0.1.3',
+      releaseUrl: 'https://github.com/KettuAI/browser-extension/releases/tag/v0.1.3',
+    })
+    expect(
+      updater.extensionUpdateFor({
+        extensionId: DEV_BROWSER_EXTENSION_ID,
+        extensionVersion: '0.1.3',
+      }),
+    ).toBeNull()
+    expect(
+      updater.extensionUpdateFor({
+        extensionId: 'storebuildid12345678901234567890',
+        extensionVersion: '0.1.0',
+      }),
+    ).toBeNull()
+
+    // Dismiss persists to appState.
+    updater.dismiss('v0.1.3')
+    expect(getAppState().dismissedBrowserExtensionUpdate).toBe('0.1.3')
+
+    // A newer release automatically clears the stale dismissal.
+    releaseVersion = '0.1.4'
+    await updater.check({ manual: true })
+    expect(getAppState().dismissedBrowserExtensionUpdate).toBeNull()
+
+    // Dismissing 0.1.4 and then reconnecting an upgraded 0.1.4 extension clears dismissal automatically.
+    updater.dismiss('0.1.4')
+    expect(getAppState().dismissedBrowserExtensionUpdate).toBe('0.1.4')
+    setInstances([makeInstance({ extensionVersion: '0.1.4' })])
+    updater.handleConnectionsChanged('connect')
+    expect(getAppState().dismissedBrowserExtensionUpdate).toBeNull()
+    expect(updater.getStatus().outdatedInstances).toEqual([])
+  })
+})

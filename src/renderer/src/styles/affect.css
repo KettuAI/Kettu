@@ -6427,6 +6427,9 @@ li[data-row-exit='dust'] > * {
   border-radius: 50%;
   background: var(--attention-dot);
 }
+.kettu-settings .kettu-settings__dot[data-tone='info'] {
+  background: var(--control-on);
+}
 .kettu-settings .kettu-settings__badge {
   display: inline-flex;
   flex: none;

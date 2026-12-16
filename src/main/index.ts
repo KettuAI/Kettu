@@ -23,6 +23,7 @@ import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
 import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
+import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardKettuFetch } from '@shared/kettu-hosts'
@@ -108,6 +109,7 @@ import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
 import { BrowserViews } from './browser/views'
+import { BrowserExtensionUpdater } from './browser/extension-updates'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
@@ -494,6 +496,11 @@ async function start(): Promise<void> {
   // Release notes fetched from GitHub Releases, honoring the app's proxy without cookies or HTTP cache.
   const releaseNotesSession = session.fromPartition('kettu-release-notes', { cache: false })
   let releaseNotesProxy = releaseNotesSession.setProxy(sessionProxy(settings.get().proxy))
+  // Offline browser extension update checks and verified zip downloads, honoring proxy without cookies.
+  const extensionUpdatesSession = session.fromPartition('kettu-extension-updates', {
+    cache: false,
+  })
+  let extensionUpdatesProxy = extensionUpdatesSession.setProxy(sessionProxy(settings.get().proxy))
   // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
@@ -875,6 +882,7 @@ async function start(): Promise<void> {
     createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
+  let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
     env: {
       platform: process.platform,
@@ -911,6 +919,16 @@ async function start(): Promise<void> {
         win.focus()
       }
     },
+    extensionUpdateFor: (conn) => browserExtensionUpdater?.extensionUpdateFor(conn) ?? null,
+    onExtensionConnectionsChanged: (reason) => {
+      browserExtensionUpdater?.handleConnectionsChanged(reason)
+    },
+    onOpenExtensionUpdate: (conn) => {
+      showMainWindow()
+      if (process.platform === 'darwin') app.focus({ steal: true })
+      const target = inferExtensionDownloadTarget(conn.browserId, conn.browserName)
+      broadcast('browser:open-extension-update-dialog', { target })
+    },
     onSessionState: (state) => {
       if (state.engine === 'builtin') {
         browserViews.reattachVisibleWindow(state.sessionId)
@@ -919,6 +937,30 @@ async function start(): Promise<void> {
     },
     onExternalNotice: (notice) => broadcast('browser:external-notice', notice),
     log: (level, message) => log[level](`external-browser: ${message}`),
+  })
+  let lastNotifiedExtensionLatestVersion: string | null = null
+  browserExtensionUpdater = new BrowserExtensionUpdater({
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    fetch: async (url, init) => {
+      await extensionUpdatesProxy
+      return extensionUpdatesSession.fetch(url, init) as unknown as Promise<Response>
+    },
+    settings: () => settings.get(),
+    appState,
+    listInstances: () => externalBrowser.listExtensionInstances(),
+    downloadsDir: () => app.getPath('downloads'),
+    revealPath: (filePath) => shell.showItemInFolder(filePath),
+    onChanged: (status) => {
+      broadcast('browser:extension-update-changed', status)
+      const latestVersion = status.latest?.version ?? null
+      if (latestVersion !== lastNotifiedExtensionLatestVersion) {
+        lastNotifiedExtensionLatestVersion = latestVersion
+        externalBrowser.notifyExtensionUpdateChanged()
+      }
+    },
+    log: (level, message) => log[level](`browser-extension-updates: ${message}`),
   })
   void externalBrowser.startExtensionHost()
   browserTools = new BrowserTools({
@@ -3210,6 +3252,7 @@ async function start(): Promise<void> {
       void applySessionProxy(sharingSession)
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
+      extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
       accountProxy = applySessionProxy(accountSession)
       // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
@@ -3233,6 +3276,9 @@ async function start(): Promise<void> {
       }
     }
     updater.settingsChanged(next, changed)
+    if (changed.has('updates') || changed.has('cloud')) {
+      browserExtensionUpdater.settingsChanged()
+    }
   })
 
   registerIpcHandlers({
@@ -3261,6 +3307,7 @@ async function start(): Promise<void> {
     genUiFrames,
     browserViews,
     externalBrowser,
+    browserExtensionUpdater,
     siteIcons,
     mediaGrants,
     sharing,
@@ -3342,6 +3389,7 @@ async function start(): Promise<void> {
     stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
+    browserExtensionUpdater.stop()
     void externalBrowser.shutdown()
     browserViews.closeAll()
   })
@@ -3567,6 +3615,7 @@ async function start(): Promise<void> {
   }
   window.once('show', () => {
     updater.start()
+    browserExtensionUpdater.start()
     betaVerification.start()
     scheduleShortcutSync()
     void nativePluginsReady.finally(() => island.firstWindowShown())

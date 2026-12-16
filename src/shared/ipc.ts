@@ -31,6 +31,10 @@ import type {
   SessionBrowserEngine,
 } from './browser'
 import type {
+  BrowserExtensionDownloadTarget,
+  BrowserExtensionUpdateStatus,
+} from './browser-extension-updates'
+import type {
   ConfigSyncApi,
   ConfigSyncBotTakeoverFallback,
   ConfigSyncDomainKey,
@@ -1040,6 +1044,31 @@ export interface IpcInvokeContract {
     args: [instanceId: string]
     result: ExternalExtensionPingResult
   }
+  /** Reads the current offline browser extension update status. */
+  'browser:extension-update-status': {
+    args: []
+    result: BrowserExtensionUpdateStatus
+  }
+  /** Checks for newer official offline browser extension releases. */
+  'browser:check-extension-updates': {
+    args: []
+    result: BrowserExtensionUpdateStatus
+  }
+  /** Downloads and verifies the offline browser extension archive for `target` (null = auto-inferred). */
+  'browser:download-extension-update': {
+    args: [target: BrowserExtensionDownloadTarget | null]
+    result: BrowserExtensionUpdateStatus
+  }
+  /** Reveals the most recently verified downloaded extension archive in Finder / Explorer. */
+  'browser:reveal-extension-download': {
+    args: []
+    result: boolean
+  }
+  /** Persists or clears the dismissed offline browser extension release version. */
+  'browser:dismiss-extension-update': {
+    args: [version: string | null]
+    result: BrowserExtensionUpdateStatus
+  }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
   'tray:host-agents': { args: []; result: TrayHostAgents[] }
   /** A switch tile's action in the menu bar panel. */
@@ -1113,6 +1142,10 @@ export interface IpcEventContract {
   'browser:external-state': ExternalBrowserSessionState
   /** 浏览器扩展共享、暂存、收回或拒绝标签时的轻提示事件。 */
   'browser:external-notice': ExternalBrowserNotice
+  /** Broadcast whenever offline browser extension update status changes. */
+  'browser:extension-update-changed': BrowserExtensionUpdateStatus
+  /** Sent when the extension popup requests opening Kettu's in-app extension update guide dialog. */
+  'browser:open-extension-update-dialog': { target?: BrowserExtensionDownloadTarget } | null
   /** An agent's first navigation opened a session's page, so the pane may show it. */
   'browser:opened': { sessionId: string }
   /** The user picked a page element in annotation mode to reference in the session composer. */
@@ -1968,6 +2001,24 @@ export interface KettuApi {
     onExternalState(listener: (state: ExternalBrowserSessionState) => void): () => void
     /** 订阅浏览器扩展共享/暂存/拒绝等轻提示事件。 */
     onExternalNotice(listener: (notice: ExternalBrowserNotice) => void): () => void
+    /** Reads the current offline browser extension update status. */
+    extensionUpdateStatus(): Promise<BrowserExtensionUpdateStatus>
+    /** Checks for newer offline browser extension releases. */
+    checkExtensionUpdates(): Promise<BrowserExtensionUpdateStatus>
+    /** Downloads and verifies the offline browser extension package into Downloads. */
+    downloadExtensionUpdate(
+      target?: BrowserExtensionDownloadTarget,
+    ): Promise<BrowserExtensionUpdateStatus>
+    /** Reveals the last verified downloaded extension package in Finder / Explorer. */
+    revealExtensionDownload(): Promise<boolean>
+    /** Dismisses or restores notifications for a specific offline browser extension version. */
+    dismissExtensionUpdate(version: string | null): Promise<BrowserExtensionUpdateStatus>
+    /** Subscribes to offline browser extension update status broadcasts. */
+    onExtensionUpdateChanged(listener: (status: BrowserExtensionUpdateStatus) => void): () => void
+    /** Subscribes to extension popup requests to open the in-app extension update dialog. */
+    onOpenExtensionUpdateDialog(
+      listener: (payload: { target?: BrowserExtensionDownloadTarget } | null) => void,
+    ): () => void
   }
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {

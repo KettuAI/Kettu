@@ -9,6 +9,7 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Copy01Icon,
+  Download04Icon,
   InformationCircleIcon,
   PuzzleIcon,
   Tick02Icon,
@@ -25,12 +26,20 @@ import {
   type ExternalExtensionInstance,
   type ExternalExtensionPingResult,
 } from '@shared/browser'
+import {
+  deriveBrowserExtensionUpdateOffer,
+  type BrowserExtensionDownloadTarget,
+} from '@shared/browser-extension-updates'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SignInBrowserId } from '@shared/signins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import {
+  openBrowserExtensionUpdateDialog,
+  useBrowserExtensionUpdatesStore,
+} from '@renderer/stores/browser-extension-updates'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadSources } from '@renderer/stores/sign-ins'
 import {
@@ -84,9 +93,13 @@ export function BrowserDefaultEngine({ label }: { label: string }) {
 function ExtensionProfileRow({
   inst,
   onSetDefault,
+  updateVersion,
+  updateTarget,
 }: {
   inst: ExternalExtensionInstance
   onSetDefault(instanceId: string): Promise<void>
+  updateVersion?: string | null
+  updateTarget?: BrowserExtensionDownloadTarget
 }) {
   const { t } = useTranslation('settings')
   const pingRefresh = useRefresh()
@@ -149,6 +162,18 @@ function ExtensionProfileRow({
                 : t('browser.engine.extensionConnectedIdleMeta', {
                     version: inst.extensionVersion,
                   })}
+              {updateVersion && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className="k-ext-inline-update-link"
+                    onClick={() => openBrowserExtensionUpdateDialog(updateTarget)}
+                  >
+                    {t('browser.engine.inlineUpdateTo', { version: updateVersion })}
+                  </button>
+                </>
+              )}
               {ping && (
                 <>
                   {' · '}
@@ -192,13 +217,25 @@ function ExtensionProfileRow({
 
 type ExtensionDownloadVariant = 'empty' | 'connected' | 'autoconnect'
 
-/** 展示官方浏览器扩展的官网下载与安装指南入口行，随界面语言自动切换中英文官网地址。 */
-function ExtensionDownloadRow({ variant }: { variant: ExtensionDownloadVariant }) {
+/** 展示官方浏览器扩展的官网下载、安装指南以及离线扩展就地更新入口行。 */
+function ExtensionDownloadRow({
+  variant,
+  updateVersion,
+  updateTarget,
+  upToDateVersion,
+}: {
+  variant: ExtensionDownloadVariant
+  updateVersion?: string | null
+  updateTarget?: BrowserExtensionDownloadTarget
+  upToDateVersion?: string | null
+}) {
   const { t, i18n } = useTranslation('settings')
   const downloadUrl = browserExtensionDownloadUrl(i18n.language)
   const docsUrl = browserExtensionDocsUrl(i18n.language)
-  const hint =
-    variant === 'connected'
+  const hasUpdate = variant === 'connected' && Boolean(updateVersion)
+  const hint = hasUpdate
+    ? t('browser.engine.extensionUpdateAvailableHint')
+    : variant === 'connected'
       ? t('browser.engine.extensionDownloadConnectedHint')
       : variant === 'autoconnect'
         ? t('browser.engine.extensionDownloadAutoconnectHint')
@@ -206,8 +243,28 @@ function ExtensionDownloadRow({ variant }: { variant: ExtensionDownloadVariant }
   return (
     <div className="ui-sg-row">
       <Thing
-        mark={<Icon icon={PuzzleIcon} size={18} />}
-        name={t('browser.engine.extensionDownloadTitle')}
+        mark={
+          hasUpdate ? (
+            <span className="k-ext-dl-icon">
+              <Icon icon={PuzzleIcon} size={18} />
+              <span className="k-ext-dl-icon__dot" aria-hidden="true" />
+            </span>
+          ) : (
+            <Icon icon={PuzzleIcon} size={18} />
+          )
+        }
+        name={
+          <span className="k-ext-row-title">
+            <span className="truncate">{t('browser.engine.extensionDownloadTitle')}</span>
+            {hasUpdate && updateVersion ? (
+              <span className="k-ext-pill-badge k-ext-pill-badge--mono">v{updateVersion}</span>
+            ) : variant === 'connected' && upToDateVersion ? (
+              <span className="k-ext-ver-tag">
+                {t('browser.engine.extensionUpToDateVersion', { version: upToDateVersion })}
+              </span>
+            ) : null}
+          </span>
+        }
       >
         <ItemLine>{hint}</ItemLine>
       </Thing>
@@ -215,13 +272,23 @@ function ExtensionDownloadRow({ variant }: { variant: ExtensionDownloadVariant }
         <LinkButton href={docsUrl} variant="ghost" icon={<Icon icon={BookOpen01Icon} size={14} />}>
           {t('browser.engine.extensionSetupGuide')}
         </LinkButton>
-        <LinkButton
-          href={downloadUrl}
-          variant={variant === 'empty' ? 'primary' : 'secondary'}
-          icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
-        >
-          {t('browser.engine.downloadExtension')}
-        </LinkButton>
+        {hasUpdate && updateVersion ? (
+          <SetButton
+            variant="primary"
+            icon={<Icon icon={Download04Icon} size={14} />}
+            onClick={() => openBrowserExtensionUpdateDialog(updateTarget)}
+          >
+            {t('browser.engine.updateToVersion', { version: updateVersion })}
+          </SetButton>
+        ) : (
+          <LinkButton
+            href={downloadUrl}
+            variant={variant === 'empty' ? 'primary' : 'secondary'}
+            icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+          >
+            {t('browser.engine.downloadExtension')}
+          </LinkButton>
+        )}
       </div>
     </div>
   )
@@ -230,6 +297,8 @@ function ExtensionDownloadRow({ variant }: { variant: ExtensionDownloadVariant }
 export function BrowserExternalConnectionRow() {
   const { t } = useTranslation('settings')
   const mode = useBrowserSettings().defaultEngine
+  const extUpdateStatus = useBrowserExtensionUpdatesStore((s) => s.status)
+  const extOffer = deriveBrowserExtensionUpdateOffer(extUpdateStatus)
   const [status, setStatus] = useState<ExternalBrowserStatus | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
   const probeSeq = useRef(0)
@@ -260,7 +329,7 @@ export function BrowserExternalConnectionRow() {
         }
       })
       .catch(() => {})
-    const off = window.kettu.browser.onExternalState(() => {
+    const reloadStatus = (): void => {
       void window.kettu.browser
         .externalStatus()
         .then((next) => {
@@ -269,10 +338,13 @@ export function BrowserExternalConnectionRow() {
           if (next.connected) setTestError(null)
         })
         .catch(() => {})
-    })
+    }
+    const offExternal = window.kettu.browser.onExternalState(reloadStatus)
+    const offExtUpdate = window.kettu.browser.onExtensionUpdateChanged(reloadStatus)
     return () => {
       active = false
-      off()
+      offExternal()
+      offExtUpdate()
     }
   }, [])
 
@@ -340,6 +412,13 @@ export function BrowserExternalConnectionRow() {
     : null
   const extInstances = status?.extensionInstances ?? []
   const showExtension = mode !== 'autoconnect'
+  const outdatedByInstance = new Map(
+    (extUpdateStatus?.outdatedInstances ?? []).map((item) => [item.instanceId, item]),
+  )
+  const upToDateVersion =
+    !extOffer && extUpdateStatus?.hasOfflineExtension
+      ? (extUpdateStatus.latest?.version ?? null)
+      : null
 
   // 仅列出尚未被活跃扩展实例代表的已安装浏览器，优先按结构化 browserId 归并去重。
   const remainingInstalledBrowsers = filterRemainingInstalledBrowsers(
@@ -351,13 +430,18 @@ export function BrowserExternalConnectionRow() {
   return (
     <>
       {showExtension &&
-        extInstances.map((inst) => (
-          <ExtensionProfileRow
-            key={inst.instanceId}
-            inst={inst}
-            onSetDefault={setDefaultInstance}
-          />
-        ))}
+        extInstances.map((inst) => {
+          const outdated = outdatedByInstance.get(inst.instanceId)
+          return (
+            <ExtensionProfileRow
+              key={inst.instanceId}
+              inst={inst}
+              onSetDefault={setDefaultInstance}
+              updateVersion={outdated && extOffer ? extOffer.version : null}
+              updateTarget={outdated?.target}
+            />
+          )
+        })}
 
       {showExtension && extInstances.length === 0 && (
         <>
@@ -514,7 +598,14 @@ export function BrowserExternalConnectionRow() {
         )
       })}
 
-      {showExtension && extInstances.length > 0 && <ExtensionDownloadRow variant="connected" />}
+      {showExtension && extInstances.length > 0 && (
+        <ExtensionDownloadRow
+          variant="connected"
+          updateVersion={extOffer?.version ?? null}
+          updateTarget={extOffer?.primaryTarget}
+          upToDateVersion={upToDateVersion}
+        />
+      )}
       {mode === 'autoconnect' && <ExtensionDownloadRow variant="autoconnect" />}
 
       <div className="k-ext-card-note">

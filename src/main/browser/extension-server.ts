@@ -62,6 +62,8 @@ export interface ExtensionDesktopStatePayload {
   pendingShare?: boolean
   /** 最近一次扩展端操作的执行结果与错误提示（供弹窗展示，旧版扩展可忽略）。 */
   actionFeedback?: ExternalActionFeedback | null
+  /** Forward-compatible update hint for outdated unpacked offline builds; null otherwise. */
+  extensionUpdate?: { latestVersion: string; releaseUrl: string } | null
 }
 
 export interface ExtensionHello {
@@ -75,7 +77,14 @@ export interface ExtensionHello {
 }
 
 export type ExtensionUserAction =
-  'shareTab' | 'revokeTab' | 'takeOver' | 'handBack' | 'detachTab' | 'focusKettu' | 'renameProfile'
+  | 'shareTab'
+  | 'revokeTab'
+  | 'takeOver'
+  | 'handBack'
+  | 'detachTab'
+  | 'focusKettu'
+  | 'renameProfile'
+  | 'openExtensionUpdate'
 
 export interface ExtensionServerEvents {
   onConnect?(conn: ExtensionConnection): void
@@ -793,7 +802,8 @@ export class ExtensionServer {
           action === 'handBack' ||
           action === 'detachTab' ||
           action === 'focusKettu' ||
-          action === 'renameProfile'
+          action === 'renameProfile' ||
+          action === 'openExtensionUpdate'
         ) {
           if (
             action === 'renameProfile' &&
