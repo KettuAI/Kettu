@@ -434,6 +434,9 @@ describe('host-admin-remote', () => {
       storage?: AdminStorage | null
       remoteDesktopSupported?: boolean
       sshVault?: SshVault | null
+      marketKeys?: {
+        setAgentEnv: (agentId: string, variable: string, value: string | null) => Promise<void>
+      }
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -558,7 +561,7 @@ describe('host-admin-remote', () => {
       sharing: null,
       updates: options.updates ?? null,
       themes: {} as never,
-      marketKeys: {} as never,
+      marketKeys: (options.marketKeys ?? {}) as never,
       avatars: options.avatars ?? null,
       storage: options.storage ?? null,
       sshVault: options.sshVault ?? null,
@@ -1640,6 +1643,35 @@ describe('host-admin-remote', () => {
         candidates: [null],
       })
       expect(malformed).toMatchObject({ error: { code: 'invalid_params' } })
+    })
+
+    it('returns invalid_params instead of internal error for invalid marketplace.setAgentEnv params', async () => {
+      const settings = await SettingsStore.load(dir)
+      const setAgentEnv = vi.fn(async () => {})
+      const { admin } = createAdmin(settings, {}, { marketKeys: { setAgentEnv } })
+
+      for (const badParams of [
+        { agentId: 123, variable: 'API_KEY', value: 'x' },
+        { agentId: 'glm', variable: null, value: 'x' },
+        { agentId: 'glm', variable: 'API_KEY', value: 42 },
+      ]) {
+        const res = await admin.answer(CALLER_ID, 'marketplace.setAgentEnv', badParams)
+        expect(res).toEqual({
+          error: {
+            code: 'invalid_params',
+            message: 'The agent environment key request is invalid',
+          },
+        })
+      }
+      expect(setAgentEnv).not.toHaveBeenCalled()
+
+      const ok = await admin.answer(CALLER_ID, 'marketplace.setAgentEnv', {
+        agentId: 'glm',
+        variable: 'API_KEY',
+        value: 'secret',
+      })
+      expect(ok).toEqual({ result: undefined })
+      expect(setAgentEnv).toHaveBeenCalledWith('glm', 'API_KEY', 'secret')
     })
   })
 })

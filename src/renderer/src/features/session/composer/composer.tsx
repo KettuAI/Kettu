@@ -2673,15 +2673,6 @@ function ComposerInner({
       onClick={() => send()}
     />
   )
-  const sendWithStash = (
-    <span className="kettu-send-group">
-      <PromptStashTrigger
-        visible={stash.canStash && !stash.disabled}
-        onStash={stash.stashCurrent}
-      />
-      {sendControl}
-    </span>
-  )
   const shownError =
     error ??
     (blocked && !blocked.adding ? blocked.message : null) ??
@@ -3057,13 +3048,16 @@ function ComposerInner({
           )
         }
         extra={
-          !starting && rightOthers.length > 0 ? (
-            <>
-              {rightOthers.map((o) => (
+          <>
+            <PromptStashTrigger
+              visible={stash.canStash && !stash.disabled}
+              onStash={stash.stashCurrent}
+            />
+            {!starting &&
+              rightOthers.map((o) => (
                 <OptionMenu key={o.id} option={o} onSelect={stableChangeOption} align="end" />
               ))}
-            </>
-          ) : undefined
+          </>
         }
         modelSlot={
           !starting &&
@@ -3114,7 +3108,7 @@ function ComposerInner({
         }
         models={[]}
         voice={false}
-        send={sendWithStash}
+        send={sendControl}
         labels={{
           composer: swarmWorker
             ? tSession('swarm.workerBar.inputLabel', { name: swarmWorker.name })

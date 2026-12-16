@@ -783,3 +783,246 @@ describe('AgentOptionsStore agy 1.5.31+ model-family default effort preservation
     })
   })
 })
+
+describe('Antigravity transient EOF hidden-probe and refreshAccount protection (#6524)', () => {
+  async function createProbeAgyManager(options: {
+    version?: string
+    closeSession?: boolean
+    onHiddenNewSession: () => { sessionId: string; config: ConfigOption[] }
+    runProgram?: (opts: ProgramOptions) => Promise<ProgramRun>
+    optionsSeen?: (agentId: string, config: readonly ConfigOption[]) => void
+  }) {
+    const root = await tempFolder('kettu-agy-eof-probe-')
+    const program = path.join(root, 'agy')
+    const version = options.version ?? '1.5.31'
+    await writeFile(program, `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 })
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { antigravity: { enabled: true, binaryPath: program } },
+      addedAgents: [],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const newSessionCalls: Array<{ cwd: string; hidden?: unknown }> = []
+    let launchCount = 0
+    let stopCount = 0
+    const makeConnection = () =>
+      ({
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        hiddenSessions: false,
+        unpromptedSessions: true,
+        initialize: async () => ({
+          name: 'Antigravity ACP Server',
+          version,
+          capabilities: {
+            loadSession: true,
+            listSessions: true,
+            resumeSession: true,
+            closeSession: options.closeSession ?? true,
+            deleteSession: false,
+            forkSession: true,
+            forkAtMessage: true,
+            ownTitles: 'listed' as const,
+            logout: true,
+            steering: true,
+            prompt: { image: true, audio: false, embeddedContext: true },
+          },
+          authMethods: [],
+          raw: null,
+        }),
+        newSession: async (cwd: string, sessionOptions?: { hidden?: unknown }) => {
+          newSessionCalls.push({ cwd, hidden: sessionOptions?.hidden })
+          return options.onHiddenNewSession()
+        },
+        removeHidden: async () => {},
+        close: () => {},
+      }) as unknown as AgentConnection
+
+    const driver: ProcessDriver = {
+      kind: 'process',
+      connect: (_transport, ctx) => {
+        ctx.hooks.signInShown?.('oauth-personal')
+        return makeConnection()
+      },
+    }
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform,
+      nodeRuntime,
+      appVersion: '1.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { HOME: root, PATH: process.env.PATH ?? '' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      settings: () => settings,
+      adaptersDir: path.join(root, 'adapters'),
+      reportsDir: path.join(root, 'reports'),
+      diagnostics: new Diagnostics(),
+      drivers: { acp: driver },
+      launcher: {
+        launch: () => {
+          launchCount++
+          let resolveExit!: (info: { code: number | null; signal: null; stderr: string }) => void
+          const exited = new Promise<{ code: number | null; signal: null; stderr: string }>(
+            (resolve) => {
+              resolveExit = resolve
+            },
+          )
+          return {
+            transport: { kind: 'stdio', stdin: null, stdout: null },
+            pid: 4200 + launchCount,
+            startedAt: Date.now(),
+            exited,
+            stop: () => {
+              stopCount++
+              resolveExit({ code: 0, signal: null, stderr: '' })
+              return exited
+            },
+          } as never
+        },
+      },
+      probeCli: async () => ({ version }),
+      ...(options.runProgram ? { runProgram: options.runProgram } : {}),
+      timings: { limitsMs: 60_000, limitsBackgroundMs: 5 * 60_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => 0,
+      busySessions: () => 0,
+      activeTurnSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: () => true,
+      optionsSeen: (agentId, config) => {
+        options.optionsSeen?.(agentId, config)
+      },
+      configChanged: () => {},
+    }
+    await agents.detectAll()
+    await agents.ensureReady('antigravity')
+    return {
+      agents,
+      root,
+      newSessionCalls,
+      launchCount: () => launchCount,
+      stopCount: () => stopCount,
+    }
+  }
+
+  it('skips optionsSeen and recycles idle single-process agy when readInHiddenSession gets a mode-only config', async () => {
+    const modeOnly: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [{ value: 'default', name: 'Default' }],
+      },
+    ]
+    const seenCalls: Array<{ agentId: string; config: readonly ConfigOption[] }> = []
+    const ctx = await createProbeAgyManager({
+      closeSession: false,
+      onHiddenNewSession: () => ({ sessionId: 'hidden-1', config: modeOnly }),
+      optionsSeen: (agentId, config) => {
+        seenCalls.push({ agentId, config })
+      },
+    })
+
+    const read = await ctx.agents.readConfig('antigravity', ctx.root)
+    expect(read).toEqual([])
+    expect(seenCalls).toEqual([])
+    expect(ctx.newSessionCalls).toHaveLength(1)
+    expect(ctx.stopCount()).toBe(1)
+
+    await ctx.agents.stopAll()
+  })
+
+  it('skips probeAntigravityPlan on refreshAccount when agy usage fails with transient loadCodeAssist EOF, but still probes on non-transient errors', async () => {
+    const healthyConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [{ value: 'default', name: 'Default' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    ]
+    let usageError =
+      'Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n'
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageError)
+      return { code: 1, signal: null, timedOut: false, aborted: false, output, stdout: '' }
+    })
+
+    const ctx = await createProbeAgyManager({
+      onHiddenNewSession: () => ({ sessionId: 'hidden-probe', config: healthyConfig }),
+      runProgram,
+    })
+    // Wait for any startup background limits read triggered by ensureReady before asserting calls.
+    await ctx.agents.refreshLimits('antigravity').catch(() => {})
+    runProgram.mockClear()
+
+    // 1. Transient EOF during manual refreshAccount must NOT restart idle agy acp or spawn a hidden session.
+    await ctx.agents.refreshAccount('antigravity', { force: true })
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(ctx.stopCount()).toBe(0)
+    expect(ctx.newSessionCalls).toHaveLength(0)
+    expect(ctx.agents.status('antigravity').signIn).not.toBe('required')
+    expect(ctx.agents.status('antigravity').limitsError).toContain('EOF')
+
+    // 2. Non-transient usage error on a forced idle refresh still runs probeAntigravityPlan.
+    usageError = 'Error: unexpected usage command payload\n'
+    await ctx.agents.refreshAccount('antigravity', { force: true })
+    expect(runProgram).toHaveBeenCalledTimes(2)
+    expect(ctx.stopCount()).toBe(1)
+    expect(ctx.newSessionCalls).toHaveLength(1)
+    expect(ctx.newSessionCalls[0]?.hidden).toBe('options')
+
+    await ctx.agents.stopAll()
+  })
+})

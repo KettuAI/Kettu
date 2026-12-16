@@ -13,7 +13,7 @@ import type {
 } from '@shared/market-publish'
 import { setLocale } from '../i18n'
 import { checkPreviewImage } from '../plugins/icon'
-import { MarketCommunityService, safeFilePath, writeFolder } from './community'
+import { MarketCommunityService, checkFileList, safeFilePath, writeFolder } from './community'
 import { MarketIcons } from './icons'
 import { WorkflowLibrary, workflowsFile } from '../workflow/library'
 import { WorkflowTools } from '../workflow/tools'
@@ -371,6 +371,95 @@ describe('MarketCommunityService', () => {
     expect(f.calls).toEqual([{ kind: 'directory' }])
   })
 
+  it('downloads and verifies public skills, plugins, workflows, and mcp bundles while signed out without sending install stats', async () => {
+    const workflowYaml = `format: 1
+name: Public Flow
+description: Runs without sign-in.
+steps:
+  - id: run
+    name: Run
+    prompt: Do it.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const f = fake({
+      listings: {
+        pubskill23: listing({ id: 'pubskill23', kind: 'skill', visibility: 'public' }),
+        pubplugi23: listing({ id: 'pubplugi23', kind: 'agent-plugin', visibility: 'public' }),
+        pubworkf23: listing({
+          id: 'pubworkf23',
+          kind: 'workflow',
+          slug: 'public-flow',
+          name: 'Public Flow',
+          visibility: 'public',
+        }),
+        pubmcpbb23: listing({ id: 'pubmcpbb23', kind: 'mcp-server', visibility: 'public' }),
+      },
+      files: { 'SKILL.md': SKILL, 'workflow.yaml': workflowYaml },
+    })
+    const lib = await workflowLibrary()
+    const community = service(f, { account: null, workflows: lib })
+
+    const skill = await skills(community).add({ kind: 'kettu', id: 'pubskill23' })
+    expect(skill.id).toBe('kettu:pubskill23')
+
+    const plugin = await community.download('pubplugi23', 'agent-plugin')
+    expect(plugin.listing.id).toBe('pubplugi23')
+    expect(plugin.files).toHaveLength(2)
+
+    const bundle = await community.download('pubmcpbb23', 'mcp-server')
+    expect(bundle.listing.id).toBe('pubmcpbb23')
+
+    const wfEntry = await community.installWorkflow('pubworkf23')
+    expect(wfEntry.id).toBe('public-flow')
+
+    await community.count('pubskill23', '1.0.0', 'install')
+    expect(f.calls.some((call) => call.kind === 'install')).toBe(false)
+  })
+
+  it('prompts sign-in (auth_required) when downloading private, 401, or 404 listings while signed out', async () => {
+    const privateFake = fake({
+      listings: {
+        privitem23: listing({ id: 'privitem23', visibility: 'private', mine: false }),
+        unauthid23: new MarketCallError({ code: 'unauthorized', status: 401, message: 'Auth' }),
+        missingd23: new MarketCallError({ code: 'not_found', status: 404, message: 'Not found' }),
+      },
+    })
+    const community = service(privateFake, { account: null })
+    await expect(community.download('privitem23', 'skill')).rejects.toMatchObject({
+      code: 'auth_required',
+    })
+    await expect(community.download('unauthid23', 'skill')).rejects.toMatchObject({
+      code: 'auth_required',
+    })
+    await expect(community.download('missingd23', 'skill')).rejects.toMatchObject({
+      code: 'auth_required',
+    })
+
+    // A public listing whose version endpoint answers 401 or 404 while signed out also asks to sign in.
+    for (const err of [
+      new MarketCallError({ code: 'unauthorized', status: 401, message: 'Unauthorized' }),
+      new MarketCallError({ code: 'not_found', status: 404, message: 'Not found' }),
+    ]) {
+      const versionFail = new MarketCommunityService({
+        userDataPath: root,
+        log,
+        account: () => null,
+        kept: () => [],
+        call: (async (call: MarketCall) => {
+          if (call.kind === 'listing') return listing({ id: 'pubcheck23', visibility: 'public' })
+          if (call.kind === 'version') throw err
+          throw new Error(`unexpected ${call.kind}`)
+        }) as never,
+        installWorkflow: () => Promise.reject(new Error('not used')),
+      })
+      await expect(versionFail.download('pubcheck23', 'skill')).rejects.toMatchObject({
+        code: 'auth_required',
+      })
+    }
+  })
+
   it('prefers batch standings for installed state and falls back per listing on 404', async () => {
     const f = fake({
       listings: { abcdefgh23: listing({ id: 'abcdefgh23', version: '2.0.0' }) },
@@ -628,6 +717,58 @@ steps:
         { kind: 'version', id: 'abcdefgh23', version: '1.0.1' },
         { kind: 'file', id: 'abcdefgh23', version: '1.0.1', path: 'workflow.yaml' },
       ])
+    })
+
+    it('enriches uninstalled workflow directory listings missing cloud locales from workflow.yaml (#5700)', async () => {
+      const officialNoLocales = workflowListing({
+        id: 'officialwf',
+        official: true,
+        slug: 'incident-investigation',
+        name: 'Incident investigation',
+      })
+      const withCloudLocales = workflowListing({
+        id: 'cloudlocwf',
+        slug: 'review',
+        name: 'Code review',
+        locales: { 'zh-CN': { title: '云端代码审查', description: '云端描述' } },
+      })
+      const f = published({
+        directory: [officialNoLocales, withCloudLocales],
+        listings: {
+          officialwf: officialNoLocales,
+          cloudlocwf: withCloudLocales,
+        },
+        files: {
+          'workflow.yaml': WORKFLOW.replace(
+            'steps:\n',
+            `locales:
+  zh-CN:
+    name: 故障调查
+    description: 按步骤定位并复盘线上故障。
+steps:
+`,
+          ),
+        },
+      })
+      const community = service(f)
+      const dir = await community.directory({ kind: 'workflow' }, true)
+
+      expect(dir.items[0]?.locales).toEqual({
+        'zh-CN': { title: '故障调查', description: '按步骤定位并复盘线上故障。' },
+      })
+      expect(dir.items[1]?.locales).toEqual({
+        'zh-CN': { title: '云端代码审查', description: '云端描述' },
+      })
+      // Only the workflow missing cloud locales fetched workflow.yaml.
+      expect(f.calls.filter((call) => call.kind === 'version')).toEqual([
+        { kind: 'version', id: 'officialwf', version: '1.0.0' },
+      ])
+
+      // Subsequent listing() reuses the cached workflow locales immediately.
+      const detail = await community.listing('officialwf')
+      expect(detail.state === 'listed' ? detail.listing.locales : null).toEqual({
+        'zh-CN': { title: '故障调查', description: '按步骤定位并复盘线上故障。' },
+      })
     })
 
     it('keeps an installed listing in the library unapproved, with its listing and version', async () => {
@@ -971,6 +1112,30 @@ steps:
           preview: true,
         },
       ])
+    })
+
+    it('allows theme downloads up to 25 MiB and 500 files while keeping 10 MiB / 400 files for other kinds', () => {
+      const hash = 'a'.repeat(64)
+      const videoEntry: VersionFile[] = [
+        { path: 'theme.json', size: 512, sha256: hash },
+        { path: 'assets/bg.mp4', size: 15 * 1024 * 1024, sha256: hash },
+      ]
+      expect(() => checkFileList(videoEntry, 'theme')).not.toThrow()
+      expect(() => checkFileList(videoEntry, 'skill')).toThrow()
+      expect(() =>
+        checkFileList(
+          [...videoEntry, { path: 'assets/bg2.mp4', size: 11 * 1024 * 1024, sha256: hash }],
+          'theme',
+        ),
+      ).toThrow()
+
+      const many = Array.from({ length: 450 }, (_, i) => ({
+        path: `assets/i${i}.svg`,
+        size: 16,
+        sha256: hash,
+      }))
+      expect(() => checkFileList(many, 'theme')).not.toThrow()
+      expect(() => checkFileList(many, 'skill')).toThrow()
     })
   })
 })

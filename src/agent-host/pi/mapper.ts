@@ -10,6 +10,8 @@ import type { Platform } from '@shared/platform'
 import {
   cutToolOutput,
   trimToolOutputDelta,
+  type SessionUsage,
+  type SessionUsageCost,
   type ThreadEntry,
   type TokenTotals,
   type ToolContent,
@@ -31,6 +33,7 @@ import {
 } from '../replayed-content'
 import {
   addEntry,
+  addTokenTotals,
   commandDescription,
   compactionEntryId,
   findActiveToolEntryId,
@@ -44,6 +47,7 @@ import {
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
+import { estimateRowCost, normalizeModel } from '../usage/model'
 import {
   SUBAGENT_NOTIFY_CUSTOM_TYPE,
   type PiContent,
@@ -56,7 +60,7 @@ import {
   type PiUiRequest,
   type PiUsage,
 } from './protocol'
-import { nonNegInt, nonNegNum, parsePiTimes } from './usage'
+import { confirmedPiCost, nonNegInt, nonNegNum, parsePiTimes, piModelName } from './usage'
 
 /** A running command's output reaches the thread at most this often. */
 const OUTPUT_EVERY_MS = 150
@@ -575,22 +579,150 @@ export function isMachineSubagentTitle(title: string | null | undefined): boolea
 export interface PiMapperOptions {
   /** Skip `session_info` / `session_info_changed` title updates (used for Pi subagents). */
   ignoreSessionInfo?: boolean
+  /** Optional model name fallback for cost estimation when an assistant entry omits `model`. */
+  fallbackModel?: string | null
+}
+
+function cleanPricingModel(raw: string | null | undefined): string | null {
+  const named = piModelName(raw)
+  if (!named) return null
+  return piModelName(named.replace(/\s*\([^)]*\)$/, ''))
+}
+
+/**
+ * Instance-scoped cumulative usage accumulator for stored/replayed Pi `.jsonl` entries.
+ * Accumulates from zero per mapper/replay instance so reopening a subagent whose prior usage was
+ * already persisted never double-counts tokens or cost, while live incremental `.jsonl` tailing
+ * accumulates cleanly across appends.
+ */
+export class PiStoredUsageAccumulator {
+  private used = 0
+  private pending = false
+  private tokensTotal: TokenTotals | null = null
+  private costTotal = 0
+  private pricedCount = 0
+  private usedEstimate = false
+  private hasUnpriced = false
+  private currentModel: string | null
+
+  constructor(initialModel?: string | null) {
+    this.currentModel = cleanPricingModel(initialModel)
+  }
+
+  observeEntry(entry: PiEntry): void {
+    if (entry.type === 'model_change') {
+      const rec = entry as unknown as Record<string, unknown>
+      const model = cleanPricingModel(
+        typeof rec.modelId === 'string'
+          ? rec.modelId
+          : typeof rec.model === 'string'
+            ? rec.model
+            : null,
+      )
+      if (model) this.currentModel = model
+      return
+    }
+    if (entry.type === 'compaction') {
+      this.used = 0
+      this.pending = true
+      return
+    }
+    if (entry.type === 'message' && entry.message?.role === 'assistant') {
+      this.observeAssistantMessage(entry.message)
+    }
+  }
+
+  observeAssistantMessage(message: PiMessage): TokenTotals | null {
+    const tokens = tokenTotals(message.usage)
+    const reportedCost = confirmedPiCost(message.usage)
+    const model = cleanPricingModel(message.model) ?? this.currentModel
+    if (tokens) {
+      this.used = tokens.total
+      this.pending = false
+      this.tokensTotal = addTokenTotals(this.tokensTotal, tokens)
+      if (reportedCost !== null) {
+        this.costTotal += reportedCost
+        this.pricedCount++
+      } else if (model) {
+        const estimated = estimateRowCost({
+          model: normalizeModel(model),
+          input: tokens.input,
+          output: tokens.output,
+          // Pi's output already includes reasoning tokens; keep reasoning null to avoid double counting.
+          reasoning: null,
+          cacheRead: tokens.cacheRead ?? 0,
+          cacheWrite: tokens.cacheWrite ?? 0,
+          cacheWrite1h: 0,
+          cost: null,
+        })
+        if (estimated.costUsd !== null) {
+          this.costTotal += estimated.costUsd
+          this.pricedCount++
+          this.usedEstimate = true
+        } else {
+          this.hasUnpriced = true
+        }
+      } else {
+        this.hasUnpriced = true
+      }
+      return tokens
+    }
+    if (reportedCost !== null) {
+      this.costTotal += reportedCost
+      this.pricedCount++
+    }
+    return null
+  }
+
+  get tokens(): TokenTotals | null {
+    return this.tokensTotal
+  }
+
+  get cost(): SessionUsageCost | null {
+    if (this.pricedCount === 0) return null
+    if (!this.usedEstimate && !this.hasUnpriced) {
+      return { amount: this.costTotal, currency: 'USD' }
+    }
+    return {
+      amount: this.costTotal,
+      currency: 'USD',
+      source: 'estimated',
+      ...(this.hasUnpriced ? { partial: true as const } : {}),
+    }
+  }
+
+  usage(size = 0): SessionUsage | null {
+    const cost = this.cost
+    if (this.tokensTotal === null && cost === null) return null
+    return {
+      used: this.used,
+      size,
+      cost,
+      tokens: this.tokensTotal,
+      ...(this.pending ? { pending: true } : {}),
+    }
+  }
 }
 
 /** One pi session's mapper: what Kettu shows of its events and of its stored entries. */
 export class SessionMapper {
   private readonly calls = new Map<string, Call>()
   private reply: Reply | null = null
+  /** When Pi last sent the model a request: its `turn_start`, which comes before each one. */
+  private sentAt: number | null = null
   private contextWindow: number | null = null
   private compaction: string | null = null
   private compactions = 0
   private compactedPending = false
+  private readonly storedUsage: PiStoredUsageAccumulator
 
   constructor(
     private readonly cwd: string,
     private readonly hooks?: PiMapperHooks,
     private readonly options?: PiMapperOptions,
-  ) {}
+  ) {
+    this.storedUsage = new PiStoredUsageAccumulator(options?.fallbackModel)
+  }
 
   /** The context window of the session's model, which the usage names as its size. */
   setContextWindow(size: number | null | undefined): void {
@@ -614,6 +746,9 @@ export class SessionMapper {
   event(event: PiEvent, ctx: MapperContext, before?: string | null): MapperOutput | null {
     const out = output()
     switch (event.type) {
+      case 'turn_start':
+        this.sentAt = ctx.now
+        break
       case 'message_start':
         if (event.message.role === 'assistant') this.startReply(ctx, event.message)
         break
@@ -850,18 +985,17 @@ export class SessionMapper {
     if (!tokens || !usage) return
     this.used(ctx, out, tokens.total, tokens)
     if (ctx.cancelling || message.stopReason === 'aborted' || message.stopReason === 'error') return
-    const sentAt = latestTime(reply.startedAt, ctx.thread.session.turnStartedAt)
+    // The reply's start comes with its first token; the request went out at its turn_start.
+    const sentAt = latestTime(this.sentAt, ctx.thread.session.turnStartedAt)
+    this.sentAt = null
     const sample = timeRequest(tokens.output, sentAt, reply.firstOutputAt, ctx.now)
     const session = ctx.thread.session
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
+    // Without a turn_start the reply's start still dates the request, but is too late to time it.
+    const at = sentAt ?? reply.startedAt
     const duration = nonNegNum(message.durationMs)
-    const ms =
-      duration !== null
-        ? Math.round(duration)
-        : sentAt !== null && ctx.now >= sentAt
-          ? ctx.now - sentAt
-          : null
-    const lastRequest = piLastRequest(message, sentAt ?? ctx.now, ms)
+    const ms = duration !== null ? Math.round(duration) : ctx.now >= at ? ctx.now - at : null
+    const lastRequest = piLastRequest(message, at, ms)
     if (speed || lastRequest) {
       out.patches.push({
         op: 'session.update',
@@ -922,7 +1056,13 @@ export class SessionMapper {
     })
   }
 
-  private used(ctx: MapperContext, out: MapperOutput, used: number, tokens: TokenTotals): void {
+  private used(
+    ctx: MapperContext,
+    out: MapperOutput,
+    used: number,
+    tokens: TokenTotals,
+    accumulated?: { tokens: TokenTotals | null; cost: SessionUsageCost | null },
+  ): void {
     this.compactedPending = false
     const previous = ctx.thread.session.usage
     const live = !ctx.replaying && !ctx.cancelling
@@ -932,8 +1072,12 @@ export class SessionMapper {
         usage: {
           used,
           size: this.contextWindow ?? previous?.size ?? 0,
-          cost: previous?.cost ?? null,
-          tokens: previous?.tokens ?? null,
+          cost: accumulated
+            ? (accumulated.cost ?? previous?.cost ?? null)
+            : (previous?.cost ?? null),
+          tokens: accumulated
+            ? (accumulated.tokens ?? previous?.tokens ?? null)
+            : (previous?.tokens ?? null),
           ...(live
             ? { cache: { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null } }
             : previous?.cache
@@ -1283,12 +1427,16 @@ export class SessionMapper {
   entry(entry: PiEntry, ctx: MapperContext): MapperOutput | null {
     const out = output()
     switch (entry.type) {
+      case 'model_change':
+        this.storedUsage.observeEntry(entry)
+        return null
       case 'message':
         if (!entry.message || !this.stored(ctx, out, entry.message, entry.id, entry.timestamp)) {
           return null
         }
         break
       case 'compaction': {
+        this.storedUsage.observeEntry(entry)
         this.compactedPending = true
         addEntry(ctx, out, {
           kind: 'compaction',
@@ -1355,9 +1503,13 @@ export class SessionMapper {
         return true
       case 'assistant': {
         this.blocks(ctx, out, String(message.timestamp ?? ctx.nextId()), message, true)
-        const tokens = tokenTotals(message.usage)
+        const tokens = this.storedUsage.observeAssistantMessage(message)
+        const accumulatedCost = this.storedUsage.cost
         if (tokens && message.usage) {
-          this.used(ctx, out, tokens.total, tokens)
+          this.used(ctx, out, tokens.total, tokens, {
+            tokens: this.storedUsage.tokens,
+            cost: accumulatedCost,
+          })
           const times = parsePiTimes(entryTimestamp, message.timestamp, message.durationMs)
           if (times.sentAt !== null) {
             const duration = nonNegNum(message.durationMs)
@@ -1372,6 +1524,21 @@ export class SessionMapper {
               out.patches.push({ op: 'session.update', changes: { lastRequest } })
             }
           }
+        } else if (accumulatedCost) {
+          const previous = ctx.thread.session.usage
+          out.patches.push({
+            op: 'session.update',
+            changes: {
+              usage: {
+                used: previous?.used ?? 0,
+                size: this.contextWindow ?? previous?.size ?? 0,
+                cost: accumulatedCost,
+                tokens: this.storedUsage.tokens ?? previous?.tokens ?? null,
+                ...(previous?.cache ? { cache: previous.cache } : {}),
+                ...(previous?.pending ? { pending: true } : {}),
+              },
+            },
+          })
         }
         return true
       }

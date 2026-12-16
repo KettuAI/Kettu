@@ -5,7 +5,10 @@
 
 import {
   BETA_VOTE_REASON_MAX,
+  BETA_VOTING_CLOSED_ERROR_CODE,
   isBetaVerdict,
+  isBetaVotingClosedError,
+  isBetaVotingOpen,
   type BetaVerificationSnapshot,
   type BetaVerificationStatus,
   type BetaVoteInput,
@@ -19,6 +22,8 @@ import type { Logger } from './log'
 export const DEFAULT_BETA_INITIAL_FETCH_DELAY_MS = 30_000
 export const DEFAULT_BETA_CACHE_TTL_MS = 10 * 60 * 1000
 export const DEFAULT_BETA_TICK_INTERVAL_MS = 60_000
+/** Minimum cache age before crossing `minActiveMinutes` forces a server revalidation first. */
+export const DEFAULT_BETA_PROMPT_REVALIDATE_AGE_MS = 60_000
 
 export interface BetaVerificationDeps {
   appState: AppStateStore
@@ -37,6 +42,7 @@ export interface BetaVerificationDeps {
   initialFetchDelayMs?: number
   cacheTtlMs?: number
   tickIntervalMs?: number
+  promptRevalidateAgeMs?: number
 }
 
 interface CachedBetaStatus {
@@ -87,6 +93,7 @@ export class BetaVerificationService {
   private readonly initialFetchDelayMs: number
   private readonly cacheTtlMs: number
   private readonly tickIntervalMs: number
+  private readonly promptRevalidateAgeMs: number
   private cached: CachedBetaStatus | null = null
   private lastError: string | null = null
   private inflight: Promise<BetaVerificationSnapshot> | null = null
@@ -104,6 +111,7 @@ export class BetaVerificationService {
     this.initialFetchDelayMs = deps.initialFetchDelayMs ?? DEFAULT_BETA_INITIAL_FETCH_DELAY_MS
     this.cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_BETA_CACHE_TTL_MS
     this.tickIntervalMs = deps.tickIntervalMs ?? DEFAULT_BETA_TICK_INTERVAL_MS
+    this.promptRevalidateAgeMs = deps.promptRevalidateAgeMs ?? DEFAULT_BETA_PROMPT_REVALIDATE_AGE_MS
     this.ensureCurrentVersionMinutes()
   }
 
@@ -148,9 +156,19 @@ export class BetaVerificationService {
     this.paused = true
   }
 
-  /** Resumes active-minute counting after OS wake. */
+  /** Resumes active-minute counting after OS wake and refreshes stale open beta status. */
   resume(): void {
     this.paused = false
+    if (this.stopped || !this.deps.isCloudEnabled() || !this.deps.isSignedIn()) return
+    const version = this.deps.currentVersion()
+    if (
+      this.cached &&
+      this.cached.version === version &&
+      isBetaVotingOpen(this.cached.status) &&
+      this.now() - this.cached.fetchedAt >= this.cacheTtlMs
+    ) {
+      void this.getStatus(true)
+    }
   }
 
   /** Increments the local active minutes counter for the currently running version by 1. */
@@ -161,6 +179,29 @@ export class BetaVerificationService {
     this.deps.appState.update({
       versionActiveMinutes: { version, minutes: nextMinutes },
     })
+    const cached = this.cached && this.cached.version === version ? this.cached : null
+    const cachedStatus = cached?.status ?? null
+    const canFetch = !this.stopped && this.deps.isCloudEnabled() && this.deps.isSignedIn()
+    if (canFetch && cached && isBetaVotingOpen(cachedStatus)) {
+      const ageMs = this.now() - cached.fetchedAt
+      const expired = ageMs >= this.cacheTtlMs
+      const dismissedPrompt = this.deps.appState.get().dismissedBetaPromptVersion === version
+      const crossingPromptThreshold =
+        !dismissedPrompt &&
+        cachedStatus!.myVote === null &&
+        current < cachedStatus!.minActiveMinutes &&
+        nextMinutes >= cachedStatus!.minActiveMinutes
+      if (crossingPromptThreshold && (expired || ageMs >= this.promptRevalidateAgeMs)) {
+        // Revalidate before surfacing the bottom-left voting card so a beta that already closed
+        // or settled never pops up from a stale cached status.
+        this.cached = null
+        void this.getStatus(true)
+        return this.snapshot()
+      }
+      if (expired) {
+        void this.getStatus(true)
+      }
+    }
     const snapshot = this.snapshot()
     this.deps.onChanged?.(snapshot)
     return snapshot
@@ -269,20 +310,42 @@ export class BetaVerificationService {
         reportId = null
       }
     }
-    const status = await this.deps.submitVote({
-      version,
-      verdict: input.verdict,
-      os: this.platform,
-      arch: this.arch,
-      activeMinutes,
-      reason: input.verdict === 'block' ? (input.reason ?? null) : null,
-      ...(reportId ? { reportId } : {}),
-    })
-    this.cached = { version, status, fetchedAt: this.now() }
-    this.lastError = null
-    const next = this.snapshot()
-    this.deps.onChanged?.(next)
-    return next
+    try {
+      const status = await this.deps.submitVote({
+        version,
+        verdict: input.verdict,
+        os: this.platform,
+        arch: this.arch,
+        activeMinutes,
+        reason: input.verdict === 'block' ? (input.reason ?? null) : null,
+        ...(reportId ? { reportId } : {}),
+      })
+      this.cached = { version, status, fetchedAt: this.now() }
+      this.lastError = null
+      const next = this.snapshot()
+      this.deps.onChanged?.(next)
+      return next
+    } catch (error) {
+      const looksClosed = isBetaVotingClosedError(error)
+      const isClientRejection =
+        error instanceof AccountServiceError &&
+        (error.status === 400 ||
+          error.status === 403 ||
+          error.status === 404 ||
+          error.status === 409 ||
+          error.status === 410)
+      if (looksClosed || isClientRejection) {
+        this.cached = null
+        const refreshed = await this.getStatus(true)
+        if (refreshed.status === null && refreshed.error) {
+          this.deps.onChanged?.(refreshed)
+        }
+        if (looksClosed || (!refreshed.error && !isBetaVotingOpen(refreshed.status))) {
+          throw new Error(BETA_VOTING_CLOSED_ERROR_CODE, { cause: error })
+        }
+      }
+      throw error
+    }
   }
 
   /** Permanently dismisses the bottom-left beta confirmation prompt for the running version. */

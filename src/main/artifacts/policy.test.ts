@@ -61,6 +61,7 @@ describe('the policy', () => {
     expect(directives.get('frame-src')).toEqual(["'self'"])
     expect(directives.get('form-action')).toEqual(["'none'"])
     expect(directives.get('media-src')).toEqual(["'self'", 'data:', 'blob:'])
+    expect(directives.get('connect-src')).toEqual(["'self'", 'data:', 'blob:', ...ARTIFACT_CDNS])
     for (const name of ['script-src', 'style-src', 'font-src', 'img-src', 'connect-src']) {
       expect(directives.get(name)).toEqual(expect.arrayContaining([...ARTIFACT_CDNS]))
     }
@@ -72,7 +73,7 @@ describe('the policy', () => {
     )
     expect(ARTIFACT_STRICT_CSP).not.toMatch(/https?:/)
     expect(directives.get('default-src')).toEqual(["'none'"])
-    expect(directives.get('connect-src')).toEqual(["'self'"])
+    expect(directives.get('connect-src')).toEqual(["'self'", 'data:', 'blob:'])
     expect(directives.get('img-src')).toEqual(["'self'", 'data:', 'blob:'])
     expect(directives.get('form-action')).toEqual(["'none'"])
     expect(artifactHeaders(true)['Content-Security-Policy']).toBe(ARTIFACT_STRICT_CSP)

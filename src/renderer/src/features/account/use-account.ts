@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { deriveFleetCombinedView } from '@shared/fleet-harness-updates'
+import { isBetaVotingOpen } from '@shared/updates'
 import { harnessUpdates } from '@renderer/features/updates/agent-updates'
 import { clockTime, subscribeClock } from '@renderer/lib/use-now'
 import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
@@ -62,8 +63,8 @@ function readSettingsAttention(): boolean {
     beta.cloudEnabled &&
     beta.signedIn &&
     beta.dismissedPrompt &&
-    beta.status?.isActiveBeta &&
-    beta.status.myVote === null &&
+    isBetaVotingOpen(beta.status) &&
+    beta.status?.myVote === null &&
     beta.activeMinutes >= beta.status.minActiveMinutes
   ) {
     return true

@@ -8,6 +8,7 @@ import {
   globalShortcut,
   MessageChannelMain,
   nativeTheme,
+  net,
   powerMonitor,
   powerSaveBlocker,
   protocol,
@@ -110,7 +111,7 @@ import { BrowserViews } from './browser/views'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
-import { SiteIcons } from './browser/site-icons'
+import { createNetIconFetch, SiteIcons } from './browser/site-icons'
 import { startSignIns } from './browser/signins'
 import {
   asksForDebug,
@@ -588,7 +589,11 @@ async function start(): Promise<void> {
       initialTweaks: themeTweaks,
       sourcesFile: themeSourcesFile,
       pluginFile: pluginThemesFile,
-      market: { call: callMarket, cloudEnabled: cloudOn },
+      market: {
+        call: callMarket,
+        cloudEnabled: cloudOn,
+        signedIn: () => accountRef?.status().state === 'signed-in',
+      },
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
         if (!themes.isSafeMode() && state.chosen !== trackedThemeId) {
@@ -787,10 +792,11 @@ async function start(): Promise<void> {
   })
   void browserProxy.sync(settings.get().proxy, settings.get().browser.proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
-    fetch: async (url, init) => {
-      await browserProxy.ready()
-      return browserSession.fetch(url, init) as unknown as Promise<Response>
-    },
+    fetch: createNetIconFetch({
+      request: (options) => net.request(options),
+      session: browserSession,
+      beforeRequest: () => browserProxy.ready(),
+    }),
     changed: (event) => broadcast('browser:site-icon', event),
   })
   const signIns = await startSignIns(userDataPath, browserSession.cookies, (sites) =>
@@ -888,6 +894,7 @@ async function start(): Promise<void> {
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     gateControl: (sessionId) => browserTools?.gateControl(sessionId) ?? Promise.resolve(),
     checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
+    needsOriginApproval: (sessionId, url) => browserViews.needsOriginApproval(sessionId, url),
     watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
     forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
@@ -1236,8 +1243,11 @@ async function start(): Promise<void> {
         enabled: nativePlugins.isEnabled(REMOTE_DESKTOP_PLUGIN_ID),
         binaryPath,
         version: record?.installedVersion ?? undefined,
+        permissions: record?.manifest.permissions,
       }
     },
+    hasPermission: (permission) =>
+      nativePlugins.hasPermission(REMOTE_DESKTOP_PLUGIN_ID, permission),
     getComputerHold: () => computerHold,
     pauseComputerUse: (sessionId) => {
       agentHost.computerControl(sessionId, 'take-over')

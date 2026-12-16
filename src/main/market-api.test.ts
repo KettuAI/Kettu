@@ -606,6 +606,58 @@ describe('runMarketCall', () => {
     expect(sent).toHaveLength(1)
   })
 
+  it('allows anonymous version and file downloads without Authorization and maps 401 to signed_out', async () => {
+    const bytes = new TextEncoder().encode('hello')
+    const hash = 'a'.repeat(64)
+    const { fetch, sent } = fake(({ url }) => {
+      if (url.endsWith('/versions/1.0.0')) {
+        return json(200, { files: [{ path: 'SKILL.md', size: bytes.byteLength, sha256: hash }] })
+      }
+      if (url.includes('/files/SKILL.md')) {
+        return new Response(bytes, { status: 200, headers: { 'x-content-sha256': hash } })
+      }
+      return json(401, { error: 'unauthorized', message: 'Sign in required' })
+    })
+    const deps = {
+      base: BASE,
+      fetch,
+      withToken: () => Promise.reject(new SignedOut()),
+      signedOut: (error: unknown) => error instanceof SignedOut,
+      allowAnonymous: () => true,
+    }
+
+    const versionRes = await runMarketCall(
+      { kind: 'version', id: 'abcdefgh23', version: '1.0.0' },
+      deps,
+    )
+    expect('result' in versionRes).toBe(true)
+    const fileRes = await runMarketCall(
+      { kind: 'file', id: 'abcdefgh23', version: '1.0.0', path: 'SKILL.md' },
+      deps,
+    )
+    expect('result' in fileRes).toBe(true)
+    expect(sent).toHaveLength(2)
+    for (const req of sent) {
+      expect((req.init.headers as Record<string, string>).authorization).toBeUndefined()
+    }
+
+    const privateRes = await runMarketCall(
+      { kind: 'version', id: 'privitem23', version: '2.0.0' },
+      deps,
+    )
+    expect(privateRes).toEqual({
+      error: expect.objectContaining({ code: 'signed_out', status: 401 }),
+    })
+
+    // Install stat writes are never sent anonymously.
+    const countRes = await runMarketCall(
+      { kind: 'install', id: 'abcdefgh23', version: '1.0.0', reason: 'install' },
+      deps,
+    )
+    expect(countRes).toEqual({ error: expect.objectContaining({ code: 'signed_out' }) })
+    expect(sent).toHaveLength(3)
+  })
+
   it('支持 POST /listings/standings 批量查询状态', async () => {
     const { fetch, sent } = fake(() =>
       json(200, {
@@ -758,6 +810,7 @@ describe('runMarketCall', () => {
           light: {
             'bg-app': '#ffffff',
             'primary-to': '#112233',
+            'primary-foreground': '#f8f9fc',
             'not-a-token': '#000000',
             'bg-sidebar': 'javascript:alert(1)',
           },
@@ -786,7 +839,11 @@ describe('runMarketCall', () => {
     expect(listing.theme).toEqual({
       modes: ['light', 'dark'],
       preview: {
-        light: { 'bg-app': '#ffffff', 'primary-to': '#112233' },
+        light: {
+          'bg-app': '#ffffff',
+          'primary-to': '#112233',
+          'primary-foreground': '#f8f9fc',
+        },
         dark: { 'bg-app': '#101218' },
       },
       image: {

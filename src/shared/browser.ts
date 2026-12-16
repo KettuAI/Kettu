@@ -876,14 +876,23 @@ export interface BrowserToolError {
   upload?: BrowserUploadApprovalRequest
 }
 
+/** Supported MIME types for `browser_take_screenshot` image payloads. */
+export type BrowserScreenshotMimeType = 'image/jpeg' | 'image/png'
+
+export function isBrowserScreenshotMimeType(value: unknown): value is BrowserScreenshotMimeType {
+  return value === 'image/jpeg' || value === 'image/png'
+}
+
 /** What main answers for a browser call: the tool's result, or its error. */
 export interface BrowserCallResult {
   /** One line of text saying what happened. */
   text: string
   /** The tool's structured value, as its output schema says. */
   value: Record<string, unknown>
-  /** A PNG in base64, for browser_take_screenshot. */
+  /** Base64-encoded screenshot image (JPEG by default, PNG for older hosts), for browser_take_screenshot. */
   image?: string
+  /** MIME type of `image` when known; omitted by older hosts. */
+  imageMimeType?: BrowserScreenshotMimeType
 }
 
 export type BrowserCallAnswer = { result: BrowserCallResult } | { error: BrowserToolError }

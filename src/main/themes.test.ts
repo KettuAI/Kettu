@@ -379,6 +379,42 @@ describe('ThemeStore and theme package installation', () => {
     expect(env.store.state().chosen).toBe(BUILTIN_THEME_ID)
     expect(env.store.state().installed[0]?.marketplace?.version).toBe('2.1.0')
 
+    // 5. Signed-out installs of public themes succeed without sending install stats; 401/404 asks to sign in.
+    const anonCalls: MarketCall[] = []
+    let anonStatus: 'public' | 'unauth' | 'missing' = 'public'
+    const anonEnv = await makeEnv({
+      cloudEnabled: () => true,
+      signedIn: () => false,
+      call: async (rawCall) => {
+        const call = rawCall as MarketCall
+        anonCalls.push(call)
+        if (anonStatus === 'unauth') {
+          return { error: { code: 'unauthorized', status: 401, message: 'Unauthorized' } }
+        }
+        if (anonStatus === 'missing') {
+          return { error: { code: 'not_found', status: 404, message: 'Not found' } }
+        }
+        return market.call(rawCall)
+      },
+    })
+    expect(await anonEnv.store.installMarketplace(listingId, { use: true })).toEqual({
+      status: 'installed',
+      id: 'nordic-pack',
+      ignored: [],
+    })
+    expect(anonCalls.some((call) => call.kind === 'install')).toBe(false)
+
+    anonStatus = 'unauth'
+    expect(await anonEnv.store.installMarketplace(listingId)).toEqual({
+      status: 'failed',
+      error: { code: 'signed-out' },
+    })
+    anonStatus = 'missing'
+    expect(await anonEnv.store.installMarketplace(listingId)).toEqual({
+      status: 'failed',
+      error: { code: 'signed-out' },
+    })
+
     // 5. Failed chosen Marketplace theme keeps its marketplace metadata so Reinstall can recover it.
     env.store.choose('nordic-pack')
     await writeFile(path.join(env.dir, 'nordic-pack', 'theme.json'), '{not-json', 'utf8')
@@ -398,5 +434,51 @@ describe('ThemeStore and theme package installation', () => {
       expect(replaced).toEqual({ status: 'installed', id: 'nordic-pack', ignored: [] })
       expect(env.store.state().installed[0]?.marketplace?.listingId).toBe(listingId)
     }
+  })
+
+  it('installs validated GitHub themes with persisted origin metadata and rejects invalid sources', async () => {
+    const env = await makeEnv()
+    const github = {
+      url: 'https://github.com/acme-dev/nordic-mist/tree/v2.0.0',
+      repo: 'acme-dev/nordic-mist',
+      ref: 'v2.0.0',
+      commit: '2c5958ecac7cee2b583967a2c4981d0f4a75c579',
+    }
+    const files = [
+      { path: 'theme.json', data: Buffer.from(V2_MANIFEST('Nordic Pack'), 'utf8') },
+      { path: 'theme.css', data: Buffer.from(V2_CSS, 'utf8') },
+      { path: 'assets/font.woff2', data: WOFF2_BYTES },
+      { path: 'assets/bg.png', data: PNG_BYTES },
+    ]
+
+    // Invalid non-GitHub origin is refused before writing anything.
+    const badOrigin = await env.store.installGithub(files, {
+      url: 'https://evil.example/nordic-mist',
+      repo: 'acme-dev/nordic-mist',
+    })
+    expect(badOrigin.status).toBe('failed')
+
+    // Valid package installs, activates, and persists GitHub source across refresh.
+    const installed = await env.store.installGithub(files, github, { use: true })
+    expect(installed).toEqual({ status: 'installed', id: 'nordic-pack', ignored: [] })
+    expect(env.store.state().chosen).toBe('nordic-pack')
+    expect(env.store.state().installed[0]?.github).toEqual(github)
+    expect(env.store.state().installed[0]?.hasCss).toBe(true)
+
+    const refreshed = await env.store.refresh()
+    expect(refreshed.installed[0]?.github).toEqual(github)
+
+    // Unsafe CSS in a GitHub theme is rejected.
+    const unsafeCss = await env.store.installGithub(
+      [
+        { path: 'theme.json', data: Buffer.from(V2_MANIFEST('Bad Theme'), 'utf8') },
+        {
+          path: 'theme.css',
+          data: Buffer.from('@import url("https://evil.example/a.css");\n', 'utf8'),
+        },
+      ],
+      github,
+    )
+    expect(unsafeCss.status).toBe('failed')
   })
 })

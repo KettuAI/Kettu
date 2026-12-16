@@ -568,6 +568,8 @@ const api: KettuApi = {
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
+    chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
+    choosePublishZip: () => invoke('dialog:choose-publish-zip'),
     chooseShell: () => invoke('dialog:choose-shell'),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
@@ -619,7 +621,8 @@ const api: KettuApi = {
   },
   notifications: {
     test: () => invoke('notifications:test'),
-    previewSound: (sound) => invoke('notifications:preview-sound', sound),
+    previewSound: (sound, scenario) =>
+      invoke('notifications:preview-sound', sound, scenario ?? null),
   },
   island: {
     status: () => invoke('island:status'),

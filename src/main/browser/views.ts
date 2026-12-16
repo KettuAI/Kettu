@@ -590,6 +590,11 @@ export class BrowserViews {
     this.origins.answer(sessionId, requestId, decision)
   }
 
+  /** Whether `url` currently requires user origin approval for `sessionId`. */
+  needsOriginApproval(sessionId: string, url: string): boolean {
+    return this.origins.needsAsking(sessionId, url)
+  }
+
   /**
    * Checks whether `sessionId` may open `url` under the shared origin policy, asking the user in
    * the session's thread when needed. Used by external browser backends alongside built-in views.

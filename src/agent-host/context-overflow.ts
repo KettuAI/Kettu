@@ -20,7 +20,7 @@ const STRUCTURED_OVERFLOW_CODES = new Set([
 ])
 
 const NON_CONTEXT_LIMIT =
-  /\b(?:rate[\s_-]?limit|tokens?\s+per\s+minute|tpm|rpm|requests?\s+per\s+minute|usage[\s_-]?limit|quota\s+exceeded|too\s+many\s+requests|insufficient_quota|over\s+10\s*mb)\b/i
+  /\b(?:rate[\s_-]?limit|tokens?\s+per\s+minute|tpm|rpm|requests?\s+per\s+minute|usage[\s_-]?limit|quota\s+exceeded|too\s+many\s+requests|insufficient_quota|over\s+10\s*mb|mediaresolve|request\s+inline\s+media\s+budget\s+exceeded|request\s+media\s+exceeds\s+limit\s+\d+|inline\s+media\s+limit)\b|内联媒体上限/i
 
 const OVERFLOW_PATTERNS: readonly RegExp[] = [
   /\bcontext[_\s-]length[_\s-]exceeded\b/i,

@@ -1,0 +1,126 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ARTIFACT_ENTRY, VERSION_FILES } from '@shared/artifact-files'
+import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
+import { isCanvasOverview } from '@shared/canvas-overview'
+import type { ArtifactContentFile } from '@shared/host-control'
+import { readImport } from '../../agent-host/artifacts/import'
+import { canvasExportOf, writeArtifactFolder } from './overview'
+
+let dir: string
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-overview-'))
+})
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true })
+})
+
+async function storedFile(name: string, content: string): Promise<ArtifactContentFile> {
+  const file = path.join(dir, 'stored', name.replaceAll('/', '__'))
+  await writeFile(file, content, 'utf8')
+  return { path: name, file, size: Buffer.byteLength(content, 'utf8') }
+}
+
+describe('canvas export and re-import round-trip with index.html frame (#6556)', () => {
+  it('writes canvasOverview at index.html, remaps index.html frame to root sibling, and round-trips through readImport', async () => {
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+
+    const frame1Html =
+      '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><h1>Frame 1</h1></body></html>'
+    const frame2Html = '<!doctype html><html><body><h1>Frame 2</h1></body></html>'
+    const styleName = 'style.css'
+    const css = 'body { color: #222; }'
+    const canvasDoc = JSON.stringify({
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Main' }],
+      pages: [
+        { id: 'p1', canvas: 'c1', name: '00 · Overview', file: 'index.html' },
+        { id: 'p2', canvas: 'c1', name: '01 · Detail', file: 'page2.html' },
+      ],
+      notes: [],
+    })
+
+    const files = [
+      await storedFile(CANVAS_FILE, canvasDoc),
+      await storedFile(ARTIFACT_ENTRY, frame1Html),
+      await storedFile('page2.html', frame2Html),
+      await storedFile(styleName, css),
+    ]
+
+    const plan = await canvasExportOf(files, 'Multi-Frame Deck')
+    expect(plan).not.toBeNull()
+    expect(plan!.remappedIndexPath).toBe('canvas-index.html')
+
+    const exportedDir = path.join(dir, 'exported')
+    await writeArtifactFolder(exportedDir, files, plan)
+
+    const exportedIndex = await readFile(path.join(exportedDir, ARTIFACT_ENTRY), 'utf8')
+    expect(isCanvasOverview(exportedIndex)).toBe(true)
+    expect(exportedIndex).toContain('Multi-Frame Deck')
+    expect(exportedIndex).toContain('"file":"canvas-index.html"')
+    expect(exportedIndex).toContain('"file":"page2.html"')
+
+    // Original frame 1 lives at the root sibling path so `./style.css` still resolves.
+    const remappedFrame = await readFile(path.join(exportedDir, 'canvas-index.html'), 'utf8')
+    expect(remappedFrame).toBe(frame1Html)
+    const exportedStylePath = path.join(exportedDir, styleName)
+    expect(await readFile(exportedStylePath, 'utf8')).toBe(css)
+
+    const exportedCanvas = parseCanvasDoc(
+      await readFile(path.join(exportedDir, CANVAS_FILE), 'utf8'),
+    )
+    expect(exportedCanvas.pages.map((p) => p.file)).toEqual(['canvas-index.html', 'page2.html'])
+
+    // Re-importing the exported folder drops the generated overview and keeps every canvas frame & asset.
+    const reimported = await readImport(exportedDir)
+    expect('failed' in reimported).toBe(false)
+    if ('failed' in reimported) return
+    expect(reimported.title).toBe('Multi-Frame Deck')
+    expect(reimported.pages).toBe(2)
+    expect(reimported.files.map((f) => f.path).sort()).toEqual([
+      'canvas-index.html',
+      'canvas.json',
+      'page2.html',
+      'style.css',
+    ])
+    const reimportedFrame = reimported.files.find((f) => f.path === 'canvas-index.html')
+    expect(new TextDecoder().decode(reimportedFrame!.data)).toBe(frame1Html)
+  })
+
+  it('round-trips a max-file-count canvas exported with a generated overview index.html (#6556)', async () => {
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+
+    const files: ArtifactContentFile[] = [
+      await storedFile(
+        CANVAS_FILE,
+        JSON.stringify({
+          format: 1,
+          canvases: [{ id: 'c1', name: 'Main' }],
+          pages: [{ id: 'p1', canvas: 'c1', name: 'Frame', file: 'index.html' }],
+          notes: [],
+        }),
+      ),
+      await storedFile(ARTIFACT_ENTRY, '<h1>Frame</h1>'),
+    ]
+    for (let i = 0; i < VERSION_FILES - 2; i++) {
+      files.push(await storedFile(`asset-${i}.txt`, `a${i}`))
+    }
+    expect(files).toHaveLength(VERSION_FILES)
+
+    const plan = await canvasExportOf(files, 'Max Files Canvas')
+    const exportedDir = path.join(dir, 'exported-max')
+    await writeArtifactFolder(exportedDir, files, plan)
+
+    const reimported = await readImport(exportedDir)
+    expect('failed' in reimported).toBe(false)
+    if ('failed' in reimported) return
+    expect(reimported.files).toHaveLength(VERSION_FILES)
+    expect(reimported.pages).toBe(1)
+  })
+})

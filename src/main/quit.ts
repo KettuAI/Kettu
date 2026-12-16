@@ -101,6 +101,13 @@ interface PendingAnswer {
   resolve(resolution: AskResolution): void
 }
 
+interface QueuedQuitRequest {
+  reason: QuitReason
+  confirmed: boolean
+  resumeAfterUpdate: boolean
+  options: QuitRequestOptions | undefined
+}
+
 /**
  * Every way out of the app, including a restart to update: ask when agents or terminal
  * commands are running or files have unsaved edits, then stop the hosts cleanly and flush state
@@ -111,6 +118,10 @@ export class QuitFlow {
   private committed = false
   private nextId = 1
   private pending: PendingAnswer | null = null
+  /** True while `confirmClose()` is awaiting an answer for a single window's unsaved files. */
+  private askingClose = false
+  /** Quit/restart/update request queued while `confirmClose()` was open so it is never dropped. */
+  private queuedAfterClose: QueuedQuitRequest | null = null
   private systemShuttingDown = false
   /** Each page's files with unsaved edits, as it last said. */
   private readonly unsaved = new Map<number, UnsavedFile[]>()
@@ -149,7 +160,9 @@ export class QuitFlow {
 
   /** Quits and starts Kettu again with `relaunch`'s arguments, asking first as quitting does. */
   restart(relaunch: () => Electron.RelaunchOptions, confirmed = false): boolean {
-    if (this.phase !== 'idle') return false
+    if (this.phase !== 'idle' && (!this.askingClose || this.queuedAfterClose !== null)) {
+      return false
+    }
     this.relaunch = relaunch
     return this.request('restart', confirmed)
   }
@@ -166,7 +179,18 @@ export class QuitFlow {
     resumeAfterUpdate = reason === 'update',
     options?: QuitRequestOptions,
   ): boolean {
-    if (this.phase !== 'idle') return false
+    if (this.phase !== 'idle') {
+      if (this.askingClose && this.queuedAfterClose === null) {
+        this.queuedAfterClose = { reason, confirmed, resumeAfterUpdate, options }
+        const pending = this.pending
+        if (pending && pending.request.reason === 'close' && pending.webContents !== null) {
+          this.dismissRendererPrompt(pending)
+          pending.resolve({ answer: false, by: 'host' })
+        }
+        return true
+      }
+      return false
+    }
     void this.run(reason, confirmed, resumeAfterUpdate, options).catch(async (error: unknown) => {
       log.error('Quit failed; quitting anyway', error)
       this.committed = true
@@ -295,23 +319,36 @@ export class QuitFlow {
   private async confirmClose(window: BrowserWindow): Promise<void> {
     if (this.phase !== 'idle') return
     this.phase = 'asking'
-    const unsaved = this.unsaved.get(window.webContents.id) ?? []
-    const { answer } = await this.ask(
-      {
-        id: this.nextId++,
-        reason: 'close',
-        sessions: [],
-        terminals: [],
-        unsaved,
-        keepRunning: false,
-        whenIdle: false,
-      },
-      window,
-    )
-    this.phase = 'idle'
-    if (!answer || window.isDestroyed()) return
-    this.closing = window
-    window.close()
+    this.askingClose = true
+    let answer: QuitAnswer
+    try {
+      const unsaved = this.unsaved.get(window.webContents.id) ?? []
+      ;({ answer } = await this.ask(
+        {
+          id: this.nextId++,
+          reason: 'close',
+          sessions: [],
+          terminals: [],
+          unsaved,
+          keepRunning: false,
+          whenIdle: false,
+        },
+        window,
+      ))
+    } finally {
+      this.askingClose = false
+      this.phase = 'idle'
+    }
+    const queued = this.queuedAfterClose
+    this.queuedAfterClose = null
+    if (answer && !window.isDestroyed()) {
+      this.closing = window
+      this.unsaved.delete(window.webContents.id)
+      window.close()
+    }
+    if (queued) {
+      this.request(queued.reason, queued.confirmed, queued.resumeAfterUpdate, queued.options)
+    }
   }
 
   private async run(

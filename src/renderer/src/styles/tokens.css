@@ -2572,6 +2572,22 @@
   --bg-sidebar-opaque: rgb(from var(--bg-sidebar) r g b / 1);
   --bg-surface-opaque: rgb(from var(--bg-surface) r g b / 1);
 
+  /* Default gradient background variables; also reset on .kettu-protected-root for shadow isolation. */
+  --bg-app-gradient: none;
+  --bg-sidebar-gradient: none;
+  --bg-surface-gradient: none;
+  --bg-subtle-gradient: none;
+  --bg-code-inline-gradient: none;
+  --bg-code-block-gradient: none;
+  --bg-hover-gradient: none;
+  --bg-selected-gradient: none;
+  --bg-raised-gradient: none;
+  --queue-back-gradient: none;
+  --tooltip-bg-gradient: none;
+  --toast-gradient: none;
+  --scrim-gradient: none;
+  --viewer-scrim-gradient: none;
+
   /* Prose in Markdown: the primary text. */
   --prose-text: var(--text-primary);
 

@@ -46,7 +46,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
-import { getEnv, type Env } from '../find-command'
+import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import {
@@ -173,6 +173,8 @@ export const WORKTREE_TOOLS = ['EnterWorktree', 'ExitWorktree'] as const
 export type LoadSdk = (entry: string) => Promise<ClaudeSdk>
 
 const CONFIG_DIR = 'CLAUDE_CONFIG_DIR'
+/** Serializes temporary process.env[CONFIG_DIR] mutations across all ClaudeConnection instances. */
+let configDirEnvQueue: Promise<unknown> = Promise.resolve()
 const CLI_VARIABLE = 'CLAUDE_CODE_EXECUTABLE'
 const LIST_PAGE = 1000
 const PENDING_SESSIONS = 32
@@ -725,7 +727,6 @@ export class ClaudeConnection implements AgentConnection {
   private readonly asking = new Map<string, number>()
   /** The entry of each accepted `url` request, by elicitation id, until its server reports done. */
   private readonly openPages = new Map<string, { targetId: string; entryId: string }>()
-  private envQueue: Promise<unknown> = Promise.resolve()
   private account: string | null = null
   private readonly terminalCommands: TerminalCommands
   private readonly wakeupHandoffMs: number
@@ -787,7 +788,15 @@ export class ClaudeConnection implements AgentConnection {
 
   /** The agent's environment with its own variables, as Claude Code gets it. */
   private get env(): Env {
-    return { ...this.context.env, ...this.context.spec.env }
+    const merged: Env = { ...this.context.env, ...this.context.spec.env }
+    const platform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    if (this.cli && getEnv(merged, CLI_VARIABLE, platform) !== undefined) {
+      deleteEnv(merged, CLI_VARIABLE, platform)
+      merged[CLI_VARIABLE] = this.cli
+    }
+    return merged
   }
 
   /** Where Claude Code keeps its Plan mode plans: `plans` in its configuration folder. */
@@ -937,8 +946,8 @@ export class ClaudeConnection implements AgentConnection {
         else process.env[CONFIG_DIR] = before
       }
     }
-    const next = this.envQueue.then(run, run)
-    this.envQueue = next.catch(() => {})
+    const next = configDirEnvQueue.then(run, run)
+    configDirEnvQueue = next.catch(() => {})
     return next
   }
 
@@ -1489,6 +1498,13 @@ export class ClaudeConnection implements AgentConnection {
           ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
+    const cliPlatform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    if (getEnv(env as Env, CLI_VARIABLE, cliPlatform) !== undefined) {
+      deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
+      env[CLI_VARIABLE] = cli
+    }
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null

@@ -454,6 +454,7 @@
     "cardThanksBlockedPoints": "若成功拦截问题版将结算 +{{points}} 积分 · 维护者会优先核查",
     "cardThanksBlocked": "维护者会优先核查此反馈",
     "dismissTooltip": "本次不再提示",
-    "dismissedToast": "已收起，本版本不再提示；可随时在「设置 › 更新」中确认"
+    "dismissedToast": "已收起，本版本不再提示；可随时在「设置 › 更新」中确认",
+    "votingClosed": "该测试版已结束测试，投票已关闭。"
   }
 }

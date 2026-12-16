@@ -327,3 +327,28 @@ export function rollupSessionCosts(
     partial: knownCount > 0 && (missingCount > 0 || partialEstimatedCount > 0),
   }
 }
+
+/**
+ * Whether a family member is a pure Pi workflow orchestration container (`origin === 'subagent'`
+ * with subagent children and no own LLM usage) whose token/cost spend is carried entirely by its
+ * child subagents and should not inflate missing-usage warnings.
+ */
+export function isUsageExemptWorkflowContainer(
+  member: { id: string; agentId: AgentId; origin: string },
+  usage: SessionUsage | null | undefined,
+  subagentChildrenByParent: ReadonlyMap<string, readonly unknown[]>,
+): boolean {
+  if (member.origin !== 'subagent') return false
+  if (harnessOf(member.agentId) !== 'pi') return false
+  const tok = usage?.tokens
+  const hasTokens =
+    tok !== null &&
+    tok !== undefined &&
+    Number.isFinite(tok.total) &&
+    Number.isFinite(tok.input) &&
+    Number.isFinite(tok.output)
+  if (hasTokens || hasValidSessionCost(usage?.cost)) return false
+  if (usage && usage.used > 0) return false
+  const children = subagentChildrenByParent.get(member.id)
+  return Boolean(children && children.length > 0)
+}

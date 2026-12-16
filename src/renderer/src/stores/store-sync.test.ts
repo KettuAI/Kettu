@@ -16,12 +16,21 @@ import type {
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
+const terminalsMock = vi.fn()
+const terminalsAtMock = vi.fn()
+const notifyTerminalMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
+const terminalHosts = new Map<string, string>()
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
   hostAt: (hostId: string | null, method: string, params?: unknown) =>
     hostAtMock(hostId, method, params),
+  terminals: (method: string, params?: unknown) => terminalsMock(method, params),
+  terminalsAt: (hostId: string | null, method: string, params?: unknown) =>
+    terminalsAtMock(hostId, method, params),
+  notifyTerminal: (method: string, params?: unknown) => notifyTerminalMock(method, params),
+  terminalHost: (id: string) => terminalHosts.get(id) ?? null,
   errorCode: (error: unknown) =>
     error && typeof error === 'object' && 'code' in error
       ? String((error as { code?: unknown }).code)
@@ -164,7 +173,11 @@ describe('renderer store async synchronization races', () => {
     vi.resetModules()
     hostMock.mockReset()
     hostAtMock.mockReset()
+    terminalsMock.mockReset()
+    terminalsAtMock.mockReset()
+    notifyTerminalMock.mockReset()
     attachmentHosts.clear()
+    terminalHosts.clear()
     setUnsavedMock = vi.fn()
     kettuClient = 'desktop'
     vi.stubGlobal('localStorage', createMemoryStorage())
@@ -2382,6 +2395,772 @@ describe('renderer store async synchronization races', () => {
       await flushMicrotasks()
       preparedMod.clearOptionRefused(null, 'pi', 'thought_level')
       await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
+    })
+  })
+
+  describe('files store missing & changedOnDisk recovery (#6482)', () => {
+    it('resets missing to false when a missing file recovers on subsequent readOpenFile', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'report.docx'
+      let shouldFail = true
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') {
+          if (shouldFail) {
+            return Promise.reject(Object.assign(new Error('not found'), { code: 'not_found' }))
+          }
+          return Promise.resolve(makeTextContent(path, 'restored', 'v1'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.missing).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.error).toBe('not found')
+
+      shouldFail = false
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      const recovered = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(recovered?.missing).toBe(false)
+      expect(recovered?.error).toBeNull()
+      expect(recovered?.content).toEqual(makeTextContent(path, 'restored', 'v1'))
+    })
+
+    it('clears changedOnDisk and unblocks autoSaveFile when disk reverts to buffer.version or kept', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'notes.txt'
+      let diskContent = makeTextContent(path, 'v0', 'v0')
+      const writes: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: { text?: string }) => {
+        if (method === 'files.read') return Promise.resolve(diskContent)
+        if (method === 'files.write') {
+          writes.push(params?.text ?? '')
+          return Promise.resolve({ version: 'v-saved', size: (params?.text ?? '').length })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      const base = EditorState.create({ doc: 'v0' })
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: base.doc,
+        state: EditorState.create({ doc: 'local edits' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // External edit changes disk version -> marks changedOnDisk and blocks autoSaveFile.
+      diskContent = makeTextContent(path, 'external', 'v1')
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe('v1')
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+
+      // Disk file reverts to baseline buffer.version -> clears changedOnDisk and unblocks autosave.
+      diskContent = makeTextContent(path, 'v0', 'v0')
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.missing).toBe(false)
+      expect(await filesMod.autoSaveFile(project, path)).toBe(true)
+      expect(writes).toEqual(['local edits'])
+    })
+
+    it('clears missing on dirty file recovery even when disk content matches buffer.version', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'dirty.txt'
+      let failNotFound = false
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') {
+          if (failNotFound) {
+            return Promise.reject(Object.assign(new Error('missing'), { code: 'not_found' }))
+          }
+          return Promise.resolve(makeTextContent(path, 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edited' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      failNotFound = true
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.missing).toBe(true)
+
+      failNotFound = false
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      const recovered = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(recovered?.missing).toBe(false)
+      expect(recovered?.error).toBeNull()
+      expect(recovered?.changedOnDisk).toBe(false)
+    })
+  })
+
+  describe('terminals reattach liveness & xterm WebGL disposal (#6484)', () => {
+    it('skips stale replay callbacks if a terminal disappears, goes stale, or changes sink during attach', async () => {
+      const termsMod = await import('./terminals')
+      const hostId = 'remote-host-1'
+      const makeInfo = (id: string) => ({
+        id,
+        projectPath: '/remote/proj',
+        sessionId: 's1',
+        shell: '/bin/zsh',
+        title: 'zsh',
+        name: null,
+        namedBy: null,
+        createdAt: 1,
+        busy: false,
+        exitCode: null,
+        owner: null,
+        agentAllowed: false,
+        control: { kind: 'idle' as const },
+        waiting: null,
+        localUrl: null,
+      })
+
+      for (const id of ['t-gone', 't-stale', 't-replaced', 't-live']) {
+        terminalHosts.set(id, hostId)
+      }
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          't-gone': { ...makeInfo('t-gone'), activity: false, stale: false },
+          't-stale': { ...makeInfo('t-stale'), activity: false, stale: false },
+          't-replaced': { ...makeInfo('t-replaced'), activity: false, stale: false },
+          't-live': { ...makeInfo('t-live'), activity: false, stale: false },
+        },
+      })
+
+      const goneReplay = vi.fn()
+      const staleReplay = vi.fn()
+      const oldReplacedReplay = vi.fn()
+      const newReplacedReplay = vi.fn()
+      const liveReplay = vi.fn()
+
+      termsMod.setSink('t-gone', () => {}, goneReplay)
+      termsMod.setSink('t-stale', () => {}, staleReplay)
+      termsMod.setSink('t-replaced', () => {}, oldReplacedReplay)
+      termsMod.setSink('t-live', () => {}, liveReplay)
+
+      const attachDeferred = new Map<string, Deferred<{ replay: string }>>()
+      terminalsAtMock.mockResolvedValue([
+        makeInfo('t-gone'),
+        makeInfo('t-stale'),
+        makeInfo('t-replaced'),
+        makeInfo('t-live'),
+      ])
+      terminalsMock.mockImplementation((method: string, params?: { id?: string }) => {
+        if (method === 'terminals.attach' && params?.id) {
+          const d = deferred<{ replay: string }>()
+          attachDeferred.set(params.id, d)
+          return d.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const reattaching = termsMod.reattachTerminals(hostId)
+      await flushMicrotasks()
+      expect(attachDeferred.size).toBe(4)
+
+      // Mutate liveness across the in-flight attach await.
+      termsMod.useTerminalsStore.setState((s) => {
+        const byId = { ...s.byId }
+        delete byId['t-gone']
+        return { byId }
+      })
+      termsMod.endTerminals(['t-stale'])
+      termsMod.setSink('t-replaced', () => {}, newReplacedReplay)
+
+      for (const [id, d] of attachDeferred) {
+        d.resolve({ replay: `replay:${id}` })
+      }
+      await reattaching
+
+      expect(goneReplay).not.toHaveBeenCalled()
+      expect(staleReplay).not.toHaveBeenCalled()
+      expect(oldReplacedReplay).not.toHaveBeenCalled()
+      expect(newReplacedReplay).not.toHaveBeenCalled()
+      expect(liveReplay).toHaveBeenCalledTimes(1)
+      expect(liveReplay).toHaveBeenCalledWith('replay:t-live')
+    })
+
+    it('clears instance.visible on disposeInstance and aborts in-flight loadWebgl without leaking WebGL2 contexts', async () => {
+      let webglConstructed = 0
+      const addonDisposed = vi.fn()
+
+      class FakeTerminal {
+        element: HTMLElement | null = null
+        cols = 80
+        rows = 24
+        options: Record<string, unknown> = {}
+        unicode = { register: () => {}, activeVersion: '' }
+        parser = { registerOscHandler: () => ({ dispose() {} }) }
+        buffer = { active: { viewportY: 0, baseY: 0 } }
+        loadAddon() {}
+        attachCustomKeyEventHandler() {}
+        onData() {}
+        open(el: HTMLElement) {
+          this.element = el
+        }
+        write() {}
+        reset() {}
+        resize() {}
+        refresh() {}
+        dispose() {}
+      }
+      class FakeFitAddon {
+        proposeDimensions() {
+          return { cols: 80, rows: 24 }
+        }
+      }
+      class FakeWebglAddon {
+        constructor() {
+          webglConstructed++
+        }
+        onContextLoss() {}
+        dispose() {
+          addonDisposed()
+        }
+      }
+      class FakeWebLinksAddon {}
+
+      vi.doMock('@xterm/xterm', () => ({ Terminal: FakeTerminal }))
+      vi.doMock('@xterm/addon-fit', () => ({ FitAddon: FakeFitAddon }))
+      vi.doMock('@xterm/addon-webgl', () => ({ WebglAddon: FakeWebglAddon }))
+      vi.doMock('@xterm/addon-web-links', () => ({ WebLinksAddon: FakeWebLinksAddon }))
+      vi.doMock('@xterm/xterm/css/xterm.css', () => ({}))
+
+      const makeEl = () => ({
+        className: '',
+        dataset: {} as Record<string, string>,
+        isConnected: false,
+        style: {},
+        appendChild() {},
+        remove() {},
+        addEventListener() {},
+        closest() {
+          return null
+        },
+        querySelectorAll() {
+          return []
+        },
+        getBoundingClientRect() {
+          return { left: 0, top: 0, width: 800, height: 400 }
+        },
+      })
+      vi.stubGlobal('document', {
+        documentElement: makeEl(),
+        fonts: { load: () => Promise.resolve([]) },
+        createElement: () => makeEl(),
+      })
+      vi.stubGlobal('getComputedStyle', () => ({
+        getPropertyValue: () => '',
+      }))
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      )
+
+      terminalsMock.mockResolvedValue({ replay: '' })
+
+      const termsMod = await import('./terminals')
+      const registryMod = await import('../features/terminal/xterm-registry')
+
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          't-webgl': {
+            id: 't-webgl',
+            projectPath: '/project',
+            sessionId: 's1',
+            shell: '/bin/zsh',
+            title: 'zsh',
+            name: null,
+            namedBy: null,
+            createdAt: 1,
+            busy: false,
+            exitCode: null,
+            owner: null,
+            agentAllowed: false,
+            control: { kind: 'idle' },
+            waiting: null,
+            localUrl: null,
+            activity: false,
+            stale: false,
+          },
+        },
+      })
+
+      const instance = await registryMod.getInstance('t-webgl')
+      const container = makeEl() as unknown as HTMLElement
+
+      // Mount starts async loadWebgl (suspended at await loadModules()).
+      registryMod.mount(instance, container, true)
+      expect(instance.visible).toBe(true)
+
+      // Dispose synchronously while loadWebgl is still in flight.
+      termsMod.useTerminalsStore.setState({ byId: {} })
+      expect(instance.disposed).toBe(true)
+      expect(instance.visible).toBe(false)
+      expect(instance.container).toBeNull()
+
+      // Let the suspended loadWebgl continuation resume: must bail out and never construct WebglAddon.
+      await flushMicrotasks()
+      expect(webglConstructed).toBe(0)
+      expect(instance.webgl).toBeNull()
+
+      // Late mount attempt on the disposed instance must also be ignored.
+      registryMod.mount(instance, container, true)
+      await flushMicrotasks()
+      expect(instance.visible).toBe(false)
+      expect(webglConstructed).toBe(0)
+    })
+  })
+
+  describe('settings roles host switching state isolation (#6466)', () => {
+    it('discards previous host roles/rolesDir on host switch and reports error state without stale entries', async () => {
+      const rolesMod = await import('../features/settings/roles/roles-section')
+      const hostARole = {
+        ref: 'user:reviewer',
+        slug: 'reviewer',
+        title: 'Reviewer',
+        description: 'Reviews PRs',
+        body: 'Review carefully.',
+        suggests: {},
+        needs: { skills: [], mcp: [] },
+        origin: { kind: 'user' as const },
+        file: '/host-a/roles/reviewer.md',
+      }
+      const hostAReady = {
+        hostId: 'host-a',
+        status: 'ready' as const,
+        roles: [hostARole],
+        rolesDir: '/host-a/roles',
+        error: null,
+      }
+
+      // On host-a, roles and rolesDir render normally.
+      expect(rolesMod.resolveRolesViewState(hostAReady, 'host-a', true)).toEqual({
+        status: 'ready',
+        roles: [hostARole],
+        rolesDir: '/host-a/roles',
+        error: null,
+      })
+
+      // Immediately upon switching to host-b (before host-b finishes loading), host-a state is discarded.
+      expect(rolesMod.resolveRolesViewState(hostAReady, 'host-b', true)).toEqual({
+        status: 'loading',
+        roles: [],
+        rolesDir: null,
+        error: null,
+      })
+
+      // Even when inactive, host-a roles are never exposed for host-b.
+      expect(rolesMod.resolveRolesViewState(hostAReady, 'host-b', false)).toEqual({
+        status: 'ready',
+        roles: [],
+        rolesDir: null,
+        error: null,
+      })
+
+      // After host-b request fails, state is error with empty roles and null rolesDir.
+      const hostBFailed = {
+        hostId: 'host-b',
+        status: 'error' as const,
+        roles: [] as [],
+        rolesDir: null,
+        error: 'Host unreachable',
+      }
+      expect(rolesMod.resolveRolesViewState(hostBFailed, 'host-b', true)).toEqual({
+        status: 'error',
+        roles: [],
+        rolesDir: null,
+        error: 'Host unreachable',
+      })
+    })
+  })
+
+  describe('long-session auto-fold pagination budget, replica trimming, and estimate caching (#6358)', () => {
+    it('caps restingAtBottom auto loadOlder and pauses stalled collapsed turns while allowing manual pagination', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      const shortViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 160 }
+      const tallViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 2400 }
+
+      // First mount on a short session (< 500 entries) allows 1 resting auto-load.
+      expect(
+        rp.nearStartAction(shortViewport, {
+          held: false,
+          returnPending: false,
+          shownFrom: 0,
+          hasOlder: true,
+          restingAtBottom: true,
+          restingAutoLoads: 0,
+          loadedEntries: 102,
+        }),
+      ).toBe('load-older')
+
+      // Once MAX_RESTING_AUTO_LOAD_OLDER is spent, resting auto-load pauses instead of cascading.
+      const budgetSpent = {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: true,
+        restingAtBottom: true,
+        restingAutoLoads: rp.MAX_RESTING_AUTO_LOAD_OLDER,
+        loadedEntries: 150,
+      }
+      expect(rp.nearStartAction(shortViewport, budgetSpent)).toBe('none')
+      expect(rp.isLoadOlderAutoPaused(shortViewport, budgetSpent)).toBe(true)
+
+      // Initial page already at PAGE_LIMIT (500 entries) triggers 0 resting auto-loads.
+      const fullFirstPage = {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: true,
+        restingAtBottom: true,
+        restingAutoLoads: 0,
+        loadedEntries: rp.MAX_RESTING_AUTO_LOAD_ENTRIES,
+      }
+      expect(rp.nearStartAction(shortViewport, fullFirstPage)).toBe('none')
+      expect(rp.isLoadOlderAutoPaused(shortViewport, fullFirstPage)).toBe(true)
+
+      // Already-loaded items (`shownFrom > 0`) still reveal via show-more without RPCs.
+      expect(
+        rp.nearStartAction(shortViewport, {
+          ...fullFirstPage,
+          shownFrom: 4,
+        }),
+      ).toBe('show-more')
+
+      // Explicit user scroll (`restingAtBottom: false`) resumes load-older near top.
+      expect(
+        rp.nearStartAction(tallViewport, {
+          held: false,
+          returnPending: false,
+          shownFrom: 0,
+          hasOlder: true,
+          restingAtBottom: false,
+          restingAutoLoads: rp.MAX_RESTING_AUTO_LOAD_OLDER,
+          loadedEntries: 600,
+        }),
+      ).toBe('load-older')
+
+      // Stalled non-resting collapsed turn pauses until next scroll gesture clears the flag.
+      const stalledOpts = {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: true,
+        restingAtBottom: false,
+        stalledWithoutScroll: true,
+      }
+      expect(rp.nearStartAction(tallViewport, stalledOpts)).toBe('none')
+      expect(rp.isLoadOlderAutoPaused(tallViewport, stalledOpts)).toBe(true)
+    })
+
+    it('retains single-page background replicas and trims multi-page background replicas to their tail boundary', async () => {
+      const threadsMod = await import('./threads')
+
+      const makeEntries = (prefix: string, start: number, count: number): ThreadEntry[] =>
+        Array.from({ length: count }, (_, i) => ({
+          kind: 'thought' as const,
+          id: `${prefix}-${start + i}`,
+          markdown: `step ${start + i}`,
+          streaming: false,
+        }))
+
+      const makePagedSnapshot = (
+        sessionId: string,
+        entries: ThreadEntry[],
+        older: number | null,
+      ): SessionSnapshot => ({
+        ...makeSnapshot(sessionId, 1),
+        entries,
+        older,
+      })
+
+      const unwatched: string[] = []
+      const opened: string[] = []
+      const pageRequests: { sessionId: string; before: number }[] = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { sessionId?: string; before?: number }) => {
+          const id = params?.sessionId ?? ''
+          if (method === 'sessions.unwatch') {
+            unwatched.push(id)
+            return Promise.resolve(undefined)
+          }
+          if (method === 'sessions.watch') return Promise.resolve(undefined)
+          if (method === 'sessions.open') {
+            opened.push(id)
+            if (id === 'S-single') {
+              return Promise.resolve(makePagedSnapshot(id, makeEntries('s', 500, 500), 500))
+            }
+            if (id === 'S-multi') {
+              return Promise.resolve(makePagedSnapshot(id, makeEntries('m', 1500, 500), 1500))
+            }
+            return Promise.resolve(makeSnapshot(id, 1))
+          }
+          if (method === 'sessions.page') {
+            const before = params?.before ?? 0
+            pageRequests.push({ sessionId: id, before })
+            if (before === 1500) {
+              const planEntry: ThreadEntry = {
+                kind: 'plan',
+                id: 'plan-1000',
+                items: [{ content: 'kept plan', status: 'in_progress', priority: 'high' }],
+              }
+              return Promise.resolve({
+                entries: [planEntry, ...makeEntries('m', 1001, 499)],
+                older: 1000,
+              })
+            }
+            if (before === 1000) {
+              const olderPlan: ThreadEntry = {
+                kind: 'plan',
+                id: 'plan-500',
+                items: [{ content: 'trimmed plan', status: 'in_progress', priority: 'high' }],
+              }
+              return Promise.resolve({
+                entries: [olderPlan, ...makeEntries('m', 501, 499)],
+                older: 500,
+              })
+            }
+            return Promise.resolve({ entries: [], older: null })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      // 1. Single 500-entry page stays intact across switching through 2 other sessions (no eviction).
+      threadsMod.keepWatched(['S-single'])
+      await threadsMod.focusSession('S-single')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-single']?.state?.order).toHaveLength(
+        500,
+      )
+      const tailEntryRefBefore =
+        threadsMod.useThreadsStore.getState().replicas['S-single']?.state?.byId['s-999']
+
+      // 2. Multi-page session loads 2 older pages (1,500 entries total > MAX_BACKGROUND_REPLICA_ENTRIES).
+      threadsMod.keepWatched(['S-multi'])
+      await threadsMod.focusSession('S-multi')
+      const multiTailEntryRef =
+        threadsMod.useThreadsStore.getState().replicas['S-multi']?.state?.byId['m-1999']
+      await threadsMod.loadOlder('S-multi')
+      await threadsMod.loadOlder('S-multi')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.state?.order).toHaveLength(
+        1500,
+      )
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.older).toBe(500)
+
+      // Switch to S-other1 then S-other2 so both S-single and S-multi become non-mostRecent background replicas.
+      threadsMod.keepWatched(['S-other1'])
+      await threadsMod.focusSession('S-other1')
+      threadsMod.keepWatched(['S-other2'])
+      await threadsMod.focusSession('S-other2')
+
+      // S-single was NOT evicted and kept its exact entry references.
+      expect(unwatched).not.toContain('S-single')
+      const singleAfter = threadsMod.useThreadsStore.getState().replicas['S-single']
+      expect(singleAfter?.status).toBe('ready')
+      expect(singleAfter?.state?.order).toHaveLength(500)
+      expect(singleAfter?.state?.byId['s-999']).toBe(tailEntryRefBefore)
+
+      // S-multi was NOT dropped; it was trimmed back to the 1,000-entry boundary with exact `older = 1000`
+      // and preserved the latest plan from the trimmed prefix in `replica.plan`.
+      expect(unwatched).not.toContain('S-multi')
+      const multiAfter = threadsMod.useThreadsStore.getState().replicas['S-multi']
+      expect(multiAfter?.status).toBe('ready')
+      expect(multiAfter?.state?.order).toHaveLength(1000)
+      expect(multiAfter?.older).toBe(1000)
+      expect(multiAfter?.plan?.id).toBe('plan-500')
+      expect(multiAfter?.state?.byId['m-1999']).toBe(multiTailEntryRef)
+
+      // Focusing S-multi again is a hot switch (no second sessions.open) and loadOlder resumes from older=1000.
+      const opensBefore = opened.filter((id) => id === 'S-multi').length
+      threadsMod.keepWatched(['S-multi'])
+      await threadsMod.focusSession('S-multi')
+      expect(opened.filter((id) => id === 'S-multi').length).toBe(opensBefore)
+
+      await threadsMod.loadOlder('S-multi')
+      expect(pageRequests.at(-1)).toEqual({ sessionId: 'S-multi', before: 1000 })
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.state?.order).toHaveLength(
+        1500,
+      )
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.older).toBe(500)
+    })
+
+    it('caches estimateOf across identical and shareSignatureSlot-linked byId snapshots', async () => {
+      const { estimateOf, shareSignatureSlot } =
+        await import('@renderer/features/session/thread-items')
+      let reads = 0
+      const tool1: ToolEntry = {
+        kind: 'tool',
+        id: 't1',
+        toolKind: 'other',
+        get title() {
+          reads++
+          return 'Run shell'
+        },
+        status: 'completed',
+        locations: [],
+        content: [],
+        permission: null,
+        permissionResult: null,
+      }
+      const agent1: ThreadEntry = {
+        kind: 'agent',
+        id: 'a1',
+        markdown: 'hello',
+        attachments: [],
+        streaming: true,
+      }
+      const baseSession = makeSnapshot('s-est', 1).session
+      const state1: ThreadState = {
+        session: baseSession,
+        order: ['t1', 'a1'],
+        byId: { t1: tool1, a1: agent1 },
+      }
+      const turnItem = {
+        type: 'turn_steps' as const,
+        key: 'turn:t1',
+        ids: ['t1'],
+        items: [],
+      }
+
+      expect(estimateOf(turnItem, state1.byId)).toBe(32)
+      expect(reads).toBe(1)
+
+      // Repeat call on the same byId (e.g. remount / re-render) hits the cache without rescanning.
+      expect(estimateOf(turnItem, state1.byId)).toBe(32)
+      expect(reads).toBe(1)
+
+      // Streaming agent text delta sharing signature slot also reuses the cached turn estimate.
+      const state2: ThreadState = {
+        session: baseSession,
+        order: state1.order,
+        byId: { ...state1.byId, a1: { ...agent1, markdown: 'hello world' } },
+      }
+      shareSignatureSlot(state1, state2)
+      expect(estimateOf(turnItem, state2.byId)).toBe(32)
+      expect(reads).toBe(1)
+    })
+  })
+
+  describe('Bot memory store version gating (#6540)', () => {
+    it('skips redundant memory.query when cached version matches, handles mid-flight memory.changed, and honors force', async () => {
+      const memStore = await import('./memory')
+      const botMem = await import('@renderer/features/bots/bot-memory-store')
+
+      const makeEntry = (id: string, title: string) => ({
+        id,
+        title,
+        description: title,
+        body: title,
+        createdAt: 1,
+        updatedAt: 1,
+        source: { agentId: null, sessionId: null },
+      })
+
+      const firstFetch = deferred<{ items: ReturnType<typeof makeEntry>[]; hasMore: boolean }>()
+      const secondFetch = deferred<{ items: ReturnType<typeof makeEntry>[]; hasMore: boolean }>()
+      let queryCalls = 0
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'memory.query') {
+          queryCalls++
+          if (queryCalls === 1) return firstFetch.promise
+          if (queryCalls === 2) return secondFetch.promise
+          return Promise.resolve({ items: [makeEntry('m-3', 'third')], hasMore: false })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Concurrent callers at version 0 coalesce onto one memory.query RPC.
+      const p1 = botMem.refreshBotMemory('bot-1', { home: null })
+      const p2 = botMem.refreshBotMemory('bot-1', { home: null })
+      expect(queryCalls).toBe(1)
+
+      // Mid-flight memory.changed bumps version 0 -> 1 BEFORE firstFetch resolves.
+      memStore.memoryChanged(null)
+
+      firstFetch.resolve({ items: [makeEntry('m-1', 'stale-v0')], hasMore: false })
+      await Promise.all([p1, p2])
+      expect(botMem.useBotMemoryStore.getState().fetchedVersion['bot-1']).toEqual({
+        hostKey: '',
+        version: 0,
+      })
+
+      // 2. Because version was captured BEFORE the first RPC, the next call sees 0 !== 1 and refetches!
+      const p3 = botMem.refreshBotMemory('bot-1', { home: null })
+      expect(queryCalls).toBe(2)
+      secondFetch.resolve({ items: [makeEntry('m-2', 'fresh-v1')], hasMore: false })
+      const fresh = await p3
+      expect(fresh.map((item) => item.id)).toEqual(['m-2'])
+      expect(botMem.useBotMemoryStore.getState().fetchedVersion['bot-1']).toEqual({
+        hostKey: '',
+        version: 1,
+      })
+
+      // 3. Subsequent view switches at the same version (1) skip memory.query completely.
+      const cached = await botMem.refreshBotMemory('bot-1', { home: null })
+      expect(queryCalls).toBe(2)
+      expect(cached.map((item) => item.id)).toEqual(['m-2'])
+
+      // 4. Explicit force bypasses the version cache and issues a fresh RPC.
+      const forced = await botMem.refreshBotMemory('bot-1', { home: null, force: true })
+      expect(queryCalls).toBe(3)
+      expect(forced.map((item) => item.id)).toEqual(['m-3'])
+
+      // 5. Custom fetchList always runs without skipping.
+      const customFetch = vi.fn(async () => [makeEntry('m-custom', 'custom')])
+      const custom = await botMem.refreshBotMemory('bot-1', customFetch)
+      expect(customFetch).toHaveBeenCalledTimes(1)
+      expect(custom.map((item) => item.id)).toEqual(['m-custom'])
     })
   })
 })

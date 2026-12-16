@@ -1,13 +1,61 @@
 # Contributing to Kettu
 
+[简体中文](./CONTRIBUTING.zh-CN.md)
+
 Thanks for helping shape Kettu.
 
 ## How to contribute
 
-Kettu takes issues from outside, not code: fixes and features are written by the project, and pull requests are opened by collaborators only. The code is under the [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI, and a contribution comes under the same terms.
+Starting with v0.2, Kettu welcomes community pull requests alongside bug reports and feature ideas. Every pull request is reviewed and approved by the maintainer (`@Amigoer`) before merge.
 
 - **Bugs and ideas**: open an issue through the [issue forms](https://github.com/KettuAI/Kettu/issues/new/choose), in any language. A screenshot helps.
-- **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue.
+- **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue or pull request.
+- **Code of conduct**: all community spaces follow the [KettuAI Code of Conduct](https://github.com/KettuAI/.github/blob/main/CODE_OF_CONDUCT.md).
+
+### What pull requests are welcome
+
+- **Bug fixes, cross-platform fixes (Windows / Linux / macOS), and documentation improvements**: welcome directly, linked to an issue when one exists.
+- **Features, UI changes, architecture changes, or new dependencies**: **open or join an issue first** (or claim an issue labeled `good first issue` / `help wanted`) and wait for maintainer confirmation before writing code. Large unaligned pull requests or broad unsolicited refactors may be closed without merge.
+
+### Pull request workflow
+
+1. Fork this repository and branch from **`dev`** (never from `main`).
+2. Keep changes focused on one issue and follow the engineering, UI stack, and security rules in [AGENTS.md](./AGENTS.md).
+3. Run the local checks before marking the PR ready for review:
+
+   ```bash
+   pnpm format:check
+   pnpm lint
+   pnpm typecheck
+   pnpm test
+   ```
+
+   For UI changes, verify both light and dark themes and attach screenshots in the PR description.
+
+4. Open a pull request targeting **`dev`** (never `main`; `main` only receives release promotions from `dev`). Use an English Conventional Commits 1.0.0 PR title (e.g. `fix(sidebar): keep pinned group collapsed on restart`) because squash merge turns it into the commit message.
+5. **Sign the CLA**: first-time contributors will receive a comment linking to the [KettuAI Contributor License Agreement (CLA)](https://github.com/KettuAI/.github/blob/main/CLA.md). Reply with the exact confirmation sentence shown in the comment to complete electronic signing once per repository.
+6. **Maintainer review**: external fork CI runs after maintainer approval, and every pull request requires approval from `@Amigoer` plus green required checks before squash merge into `dev`. Pushing new commits after approval dismisses the previous approval for re-review.
+
+### Review requirements (mandatory for community PRs)
+
+All community and third-party pull requests must be reviewed and approved by `@Amigoer` before merging into `dev` or `main`. To make end-to-end review fast and actionable, every pull request must include:
+
+1. **UI changes — Before & After comparison required**: attach clear **Before and After screenshots** (or a short screen recording), covering both light and dark themes where applicable. Pull requests that change UI without Before/After visual comparison cannot be reviewed.
+2. **Logic or behavior changes — explain how it works**: clearly describe the root cause or goal, **how the change is implemented**, key edge cases, and **how you verified the end-to-end result**.
+
+### AI-assisted contributions
+
+You are welcome to use Kettu or any coding assistant while working on a contribution, provided that:
+
+- You personally read, understand, and test every line of your diff before opening a pull request.
+- Unverified, noisy, or bulk-generated pull requests that ignore repository conventions will be closed.
+- Keep commit messages, PR descriptions, and code comments concise, factual, and free of tool-generated attribution trailers.
+
+### Licensing, dependencies, and trademarks
+
+- **License & CLA**: this repository is licensed under [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI (`packages/plugin-api` is under [MIT](./packages/plugin-api/LICENSE)). Contributors retain copyright to their work and grant the rights described in the [KettuAI CLA](https://github.com/KettuAI/.github/blob/main/CLA.md).
+- **Third-party code & dependencies**: never add a third-party dependency without maintainer approval in an issue first. Only permissive commercial-compatible licenses (MIT, Apache-2.0, BSD, ISC) are accepted for new dependencies or adapted code; never copy GPL/AGPL or unlicensed code from external projects. Do not modify files under `src/renderer/src/components/affect/` without checking `LICENSE-EXCEPTION`.
+- **Trademarks**: the Kettu name, logo, and official brand assets belong to KettuAI. Redistributed or modified builds must not impersonate official Kettu releases.
 
 ## Run from source
 
@@ -56,9 +104,9 @@ After `pnpm build`, `node tools/daemon/package.mjs --out dist/daemon` packages t
 
 What is planned next is in the [roadmap](./ROADMAP.md).
 
-## Project work
+## Pull request checks
 
-For the project's collaborators and their coding agents. Every change goes through an issue and a pull request, named and described as the Git conventions in [AGENTS.md](./AGENTS.md#conventions) say. Before a pull request leaves draft, make sure these pass:
+Every pull request must follow the Git and engineering conventions in [AGENTS.md](./AGENTS.md#conventions), target `dev`, pass CI, pass CLA verification, and receive maintainer review before leaving draft or merging:
 
 ```bash
 pnpm format:check

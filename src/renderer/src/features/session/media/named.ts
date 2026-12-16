@@ -337,17 +337,19 @@ export function toolMedia(
   if (entry.toolKind === 'delete') return []
   const items = toolContentItems(entry)
   if (items.some((c) => c.type === 'ref' && c.ref.kind === 'image')) return []
-  const paths = [
-    ...items.flatMap((c) => {
-      const path = diffPathOf(c)
-      return path !== null ? [path] : []
-    }),
-    ...entry.locations.map((location) => location.path),
-  ]
+  const mediaPaths: string[] = []
+  for (const c of items) {
+    const path = diffPathOf(c)
+    if (path !== null && mediaKindOfName(path)) mediaPaths.push(path)
+  }
+  for (const location of entry.locations) {
+    if (mediaKindOfName(location.path)) mediaPaths.push(location.path)
+  }
+  if (mediaPaths.length === 0) return []
   const seen = new Set<string>()
-  return paths.filter((path) => {
+  return mediaPaths.filter((path) => {
     const file = sameFile(path, workspaceRoot)
-    if (!mediaKindOfName(path) || seen.has(file)) return false
+    if (seen.has(file)) return false
     seen.add(file)
     return true
   })

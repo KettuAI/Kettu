@@ -1,5 +1,6 @@
-// Auto-appearing Prompt Stash trigger button positioned directly left of the composer Send button.
-// Collapses to 0 px width (invisible and non-interactive) when the composer is empty or disabled.
+// Auto-appearing Prompt Stash trigger button placed in the ChatComposer extra slot
+// (left of the model picker). Reserves a fixed slot width and fades via opacity so
+// adjacent toolbar controls never shift horizontally while typing or sending.
 
 import { memo } from 'react'
 import { ArchiveArrowDownIcon } from '@hugeicons/core-free-icons'

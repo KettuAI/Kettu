@@ -62,7 +62,6 @@
     "newOn": "New Bot…",
     "newChatIn": "New chat with {{name}}",
     "assign": "Give {{name}} a job",
-    "activeNow": "Active",
     "density": {
       "compact": "Compact (S)",
       "comfortable": "Comfortable (M)",

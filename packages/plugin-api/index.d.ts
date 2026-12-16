@@ -597,6 +597,74 @@ export interface UsageLimitsListResult {
   accounts: UsageAccountLimits[]
 }
 
+/** Input for zero-permission SHA-256 hashing (`crypto.sha256`). */
+export interface CryptoSha256Input {
+  /** Data to hash (at most 1 MiB once decoded). */
+  data: string
+  /** Input encoding for `data`; defaults to `'utf8'`. */
+  encoding?: 'utf8' | 'base64'
+}
+
+/** Input for zero-permission HMAC-SHA256 signing (`crypto.hmacSha256`). */
+export interface CryptoHmacSha256Input {
+  /** Secret key material (at most 1 MiB once decoded). */
+  key: string
+  /** Input encoding for `key`; defaults to `'utf8'`. */
+  keyEncoding?: 'utf8' | 'base64' | 'hex'
+  /** Message payload to authenticate (at most 1 MiB once decoded). */
+  data: string
+  /** Input encoding for `data`; defaults to `'utf8'`. */
+  dataEncoding?: 'utf8' | 'base64'
+}
+
+/** Digest returned by `crypto.sha256` and `crypto.hmacSha256`. */
+export interface CryptoDigestResult {
+  /** Lowercase hexadecimal digest (64 characters). */
+  hex: string
+  /** Standard Base64-encoded digest (44 characters). */
+  base64: string
+}
+
+/** Input for zero-permission Base64 encoding (`encoding.base64Encode`). */
+export type Base64EncodeInput =
+  | {
+      /** UTF-8 string to encode (at most 1 MiB). Mutually exclusive with `bytes`. */
+      data: string
+      bytes?: undefined
+      /** When true, emit URL-safe Base64 (`-`, `_`) without `=` padding. */
+      urlSafe?: boolean
+    }
+  | {
+      /** Byte array of integers 0..255 (at most 1 MiB). Mutually exclusive with `data`. */
+      bytes: number[]
+      data?: undefined
+      /** When true, emit URL-safe Base64 (`-`, `_`) without `=` padding. */
+      urlSafe?: boolean
+    }
+
+/** Result returned by `encoding.base64Encode`. */
+export interface Base64EncodeResult {
+  base64: string
+  byteLength: number
+}
+
+/** Input for zero-permission Base64 decoding (`encoding.base64Decode`). */
+export interface Base64DecodeInput {
+  /** Standard or URL-safe Base64 string (at most 1 MiB decoded). */
+  data: string
+  /** Output representation; defaults to `'utf8'`. */
+  output?: 'utf8' | 'bytes'
+}
+
+/** Result returned by `encoding.base64Decode`. */
+export interface Base64DecodeResult {
+  /** Present when `output` is `'utf8'` (the default). */
+  text?: string
+  /** Present when `output` is `'bytes'`. */
+  bytes?: number[]
+  byteLength: number
+}
+
 /** Every call by name, with its arguments and what it resolves to. */
 export interface KettuCalls {
   /** The newest plugin API version this Kettu speaks. */
@@ -618,6 +686,26 @@ export interface KettuCalls {
    * for. `length` is a whole number of 1 to 256.
    */
   'random.bytes': { args: [length: number]; result: string }
+  /**
+   * Computes a SHA-256 digest of a UTF-8 or Base64 string (at most 1 MiB decoded).
+   * Needs no permission.
+   */
+  'crypto.sha256': { args: [input: CryptoSha256Input]; result: CryptoDigestResult }
+  /**
+   * Computes an HMAC-SHA256 digest using a UTF-8, Base64, or hex key and UTF-8 or Base64 data
+   * (each at most 1 MiB decoded). Needs no permission.
+   */
+  'crypto.hmacSha256': { args: [input: CryptoHmacSha256Input]; result: CryptoDigestResult }
+  /**
+   * Encodes a UTF-8 string or byte array (0..255, at most 1 MiB) to standard or URL-safe Base64.
+   * Needs no permission.
+   */
+  'encoding.base64Encode': { args: [input: Base64EncodeInput]; result: Base64EncodeResult }
+  /**
+   * Decodes a standard or URL-safe Base64 string (at most 1 MiB decoded) to UTF-8 text or a byte
+   * array. Needs no permission.
+   */
+  'encoding.base64Decode': { args: [input: Base64DecodeInput]; result: Base64DecodeResult }
   /**
    * Keeps one line about the plugin that the user sees under its name, such as who it is signed in
    * as or that a key was refused, until the next call sets another; null or an empty text clears
@@ -1455,6 +1543,21 @@ export type PluginLocaleTexts = string | Record<string, string>
 export type PluginCategory =
   'bots' | 'notifications' | 'devtools' | 'productivity' | 'integration' | 'desktop' | (string & {})
 
+/** Localized catalog metadata for one BCP-47 language tag (`locales` or `i18n`). */
+export type PluginManifestLocaleEntry = Record<string, string> & {
+  name?: string
+  title?: string
+  description?: string
+  summary?: string
+  about?: string
+}
+
+/** Localized catalog metadata keyed by BCP-47 language tag (such as `en` or `zh-CN`). */
+export type PluginManifestLocales = Record<string, PluginManifestLocaleEntry>
+
+/** Tier 3 native plugin declaration under `extensions["sh.kettu"].native`. */
+export type PluginManifestNative = boolean | Record<string, unknown>
+
 /** 插件可在清单 `permissions` 中声明的白名单权限。 */
 export type PluginPermission =
   | 'sessions.summary'
@@ -1471,6 +1574,7 @@ export type PluginPermission =
   | 'remote.stream'
   | 'remote.forward'
   | 'desktop.control'
+  | 'usage.read'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */
@@ -1625,6 +1729,12 @@ export interface KettuPluginExtension {
   kettu?: string
   /** 可选插件分类。 */
   category?: PluginCategory
+  /** Optional keyword tags for catalog discovery (at most 12 tags, 32 characters each). */
+  tags?: string[]
+  /** Optional localized metadata overrides keyed by BCP-47 language tag. */
+  locales?: PluginManifestLocales
+  /** Optional Tier 3 native plugin declaration (official signed channel). */
+  native?: PluginManifestNative
   /** 按语言覆盖插件标题。 */
   title?: PluginLocaleTexts
   /** 按语言覆盖插件简介。 */
@@ -1680,6 +1790,10 @@ export interface PluginManifest {
   keywords?: string[]
   /** 可选插件目录分类。 */
   category?: PluginCategory
+  /** Optional localized metadata keyed by BCP-47 language tag. */
+  locales?: PluginManifestLocales
+  /** Optional localized metadata alias keyed by BCP-47 language tag. */
+  i18n?: PluginManifestLocales
   extensions?: {
     'sh.kettu'?: KettuPluginExtension
     [namespace: string]: unknown

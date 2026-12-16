@@ -71,7 +71,7 @@
     },
     "p2p": {
       "restrictedTitle": "需要直连、P2P 或支持视频的中继路径",
-      "restrictedSummary": "社区赞助共享池与主中继不承载远程桌面视频流；请使用直连、P2P、官方中继（Pro）或自建中继。",
+      "restrictedSummary": "赞助中继池与主中继不承载远程桌面视频流；请使用直连、P2P、优质中继池（可通过积分兑换或优质赞助节点晋级解锁）或自建中继。",
       "symmetricNat": "检测到对称型 NAT（多个 STUN 返回不同外网端口映射），当前网络环境无法完成 P2P UDP 打洞。",
       "udpBlocked": "检测到当前网络可能封锁了 UDP 出站流量（未收到任何 STUN 响应）。",
       "timeout": "P2P 直连协商超时，两端未能建立直接通道。",
@@ -81,7 +81,7 @@
       "guidanceTitle": "可用连接方式：",
       "guidanceLan": "连接至同一局域网，或通过 VPN 建立直连。",
       "guidanceIpv6": "若双方网络支持，可启用 IPv6 直连。",
-      "guidanceOwnRelay": "启用官方中继（Pro）或自建 kettu-relay，即可跨网传输远程桌面画面。"
+      "guidanceOwnRelay": "启用优质中继池（可通过积分兑换或优质赞助节点晋级解锁）或自建 kettu-relay，即可跨网传输远程桌面画面。"
     },
     "takeOverBanner": "{{device}} 正在控制此电脑，你当前处于只读查看模式。",
     "takeOverAction": "接管",
@@ -118,7 +118,7 @@
       "title": "全部可连接电脑",
       "headlessOmitted_other": "已隐藏 {{count}} 台无桌面环境的 daemon",
       "displays_other": "{{count}} 块显示器",
-      "p2pHint": "社区赞助池不承载远程画面，连接时将自动尝试 P2P 直连",
+      "p2pHint": "赞助中继池不承载远程画面，连接时将自动尝试 P2P 直连",
       "emptyTitle": "还没有已配对的桌面电脑",
       "emptyDesc": "添加另一台安装了远程桌面插件的 Mac 或 Windows 电脑后，即可在这里统一连接与管理。"
     },

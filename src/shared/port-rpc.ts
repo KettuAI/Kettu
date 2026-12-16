@@ -76,3 +76,38 @@ export function portErrorCode(error: unknown): string | null {
   }
   return null
 }
+
+/** Extracts a readable message from an Error, plain PortError object, or structured error value. */
+export function formatPortErrorMessage(error: unknown): string {
+  if (typeof error === 'string') return error
+  if (error instanceof Error) {
+    if (error.message.trim() !== '') return error.message
+    const code = portErrorCode(error)
+    return code ?? (error.name || 'Unknown error')
+  }
+  if (isPortError(error)) {
+    if (error.message.trim() !== '') return error.message
+    if (typeof error.log === 'string' && error.log.trim() !== '') return error.log
+    return error.code
+  }
+  if (typeof error === 'object' && error !== null) {
+    const record = error as Record<string, unknown>
+    for (const key of ['message', 'reason', 'log', 'detail']) {
+      const value = record[key]
+      if (typeof value === 'string' && value.trim() !== '') return value
+    }
+    if ('error' in record && record.error !== undefined && record.error !== error) {
+      const nested = formatPortErrorMessage(record.error)
+      if (nested.trim() !== '' && nested !== '[object Object]') return nested
+    }
+    if (typeof record.code === 'string' && record.code.trim() !== '') return record.code
+    try {
+      const serialized = JSON.stringify(error)
+      if (serialized && serialized !== '{}') return serialized
+    } catch {
+      // Ignore circular structures and fall back to a safe label.
+    }
+    return 'Unknown error'
+  }
+  return String(error)
+}

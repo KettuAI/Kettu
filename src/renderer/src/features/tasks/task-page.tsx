@@ -33,6 +33,7 @@ import { serializeWorkflowToYamlV2 } from '@shared/workflow-ast'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -823,6 +824,7 @@ function StepActionComposer({
         </div>
       )}
       <div data-kettu-region="composer" className="kettu-composer">
+        <ThemeRegionBackground region="composer" />
         <input
           ref={fileInputRef}
           type="file"

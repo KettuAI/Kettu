@@ -6,6 +6,7 @@
 import type { HostEvent } from '@shared/agent-host'
 import {
   isBrowserForwardPort,
+  isBrowserScreenshotMimeType,
   loopbackForward,
   MAX_COMPANION_FORWARDS,
   MAX_UPLOAD_FILES,
@@ -64,7 +65,8 @@ export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
       }
     }
   }
-  const value = result as { text?: unknown; value?: unknown; image?: unknown } | undefined
+  const value = result as
+    { text?: unknown; value?: unknown; image?: unknown; imageMimeType?: unknown } | undefined
   if (
     value &&
     typeof value === 'object' &&
@@ -77,6 +79,9 @@ export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
         text: value.text,
         value: value.value as Record<string, unknown>,
         ...(typeof value.image === 'string' ? { image: value.image } : {}),
+        ...(isBrowserScreenshotMimeType(value.imageMimeType)
+          ? { imageMimeType: value.imageMimeType }
+          : {}),
       },
     }
   }

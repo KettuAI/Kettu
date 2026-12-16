@@ -21,7 +21,8 @@ export function plainLines(markdown: string): string[] {
 
 /** Draws an agent's mark, in one color, into `into`; returns what removes it. */
 export function drawMark(agent: string, into: HTMLElement): () => void {
-  const mark = AGENT_MARKS[harnessOf(agent as AgentId)]
+  const key = typeof agent === 'string' && agent.length > 0 ? harnessOf(agent as AgentId) : null
+  const mark = key && Object.hasOwn(AGENT_MARKS, key) ? AGENT_MARKS[key] : null
   if (!mark) return () => {}
   const root = createRoot(into)
   root.render(

@@ -380,15 +380,28 @@ describe("Kettu's extension for Pi", () => {
         ctx,
       ),
     ).toBeUndefined()
+    // Auto-allowed Kettu MCP tools invoked via Pi 1.10 codemode (non-empty parentToolCallId)
+    // still honor held.autoAllow without popping per-call confirmation prompts (#6389).
+    expect(
+      await toolHandlers[0]!(
+        {
+          toolCallId: 'c3-auto',
+          toolName: 'mcp__kettu__report_step',
+          input: {},
+          parentToolCallId: 'codemode-1',
+        },
+        ctx,
+      ),
+    ).toBeUndefined()
     expect(confirms).toEqual([])
 
-    // Nested calls NEVER auto-allow even if the tool name matches.
+    // Non-auto-allowed tools invoked inside codemode (or any nested parentToolCallId) remain gated.
     nextDecision = false
     const nestedBlocked = await toolHandlers[0]!(
       {
         toolCallId: 'c3',
-        toolName: 'mcp__kettu__report_step',
-        input: {},
+        toolName: 'mcp__kettu__delete_artifact',
+        input: { id: 'art-1' },
         parentToolCallId: 'parent-1',
       },
       ctx,
@@ -402,10 +415,21 @@ describe("Kettu's extension for Pi", () => {
     expect(JSON.parse(confirms[0]![1])).toEqual({
       nonce,
       toolCallId: 'c3',
-      toolName: 'mcp__kettu__report_step',
-      input: {},
+      toolName: 'mcp__kettu__delete_artifact',
+      input: { id: 'art-1' },
       parentToolCallId: 'parent-1',
     })
+
+    // codemode itself is never auto-allowed and stays behind the permission gate.
+    const codemodeBlocked = await toolHandlers[0]!(
+      { toolCallId: 'c3-cm', toolName: 'codemode', input: { code: 'return 1' } },
+      ctx,
+    )
+    expect(codemodeBlocked).toEqual({
+      block: true,
+      reason: 'Tool call denied by Kettu permission policy',
+    })
+    expect(confirms).toHaveLength(2)
 
     // Approved normal tool passes through.
     nextDecision = true

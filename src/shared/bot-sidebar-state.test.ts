@@ -247,63 +247,66 @@ describe('bot parent row running summary while sub-chats expand (#5507)', () => 
     archived,
   })
 
-  it('keeps the full running label and count badge while sub-chats are collapsed', () => {
+  it('hides relative time and keeps the nine-dot running indicator while sub-chats are collapsed', () => {
     expect(
       resolveBotRowRunningHeader({
         away: false,
         showSubchats: false,
-        waitingCount: 0,
-        failed: false,
         running: true,
         totalRunningCount: 2,
         visibleRunningChatCount: 0,
       }),
     ).toEqual({
-      badgeCount: 2,
-      showRunningBadge: true,
-      showActiveNow: true,
-      hideTimeText: false,
+      hasUnshownRunning: true,
+      hideTimeText: true,
       suppressRunningIndicator: false,
     })
   })
 
-  it('hides duplicate running text, pill, and indicator when expanded sub-chats cover all runs', () => {
+  it('suppresses duplicate parent running dots and time text when expanded sub-chats cover all runs', () => {
     expect(
       resolveBotRowRunningHeader({
         away: false,
         showSubchats: true,
-        waitingCount: 0,
-        failed: false,
         running: true,
         totalRunningCount: 2,
         visibleRunningChatCount: 2,
       }),
     ).toEqual({
-      badgeCount: 0,
-      showRunningBadge: false,
-      showActiveNow: false,
+      hasUnshownRunning: false,
+      hideTimeText: true,
+      suppressRunningIndicator: true,
+    })
+
+    // Defensive: visible running chats exceeding total still suppresses without negative counts
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        running: true,
+        totalRunningCount: 1,
+        visibleRunningChatCount: 2,
+      }),
+    ).toEqual({
+      hasUnshownRunning: false,
       hideTimeText: true,
       suppressRunningIndicator: true,
     })
   })
 
-  it('preserves residual running badge and label for folded chats, background bot_work, or workflows', () => {
+  it('keeps the parent running nine-dot indicator for folded chats, background bot_work, or workflows', () => {
     // 2 visible running chats + 1 folded running chat beyond MAX_EXPANDED_CHATS (or background bot_work / workflow)
     expect(
       resolveBotRowRunningHeader({
         away: false,
         showSubchats: true,
-        waitingCount: 0,
-        failed: false,
         running: true,
         totalRunningCount: 3,
         visibleRunningChatCount: 2,
       }),
     ).toEqual({
-      badgeCount: 1,
-      showRunningBadge: true,
-      showActiveNow: true,
-      hideTimeText: false,
+      hasUnshownRunning: true,
+      hideTimeText: true,
       suppressRunningIndicator: false,
     })
 
@@ -312,131 +315,105 @@ describe('bot parent row running summary while sub-chats expand (#5507)', () => 
       resolveBotRowRunningHeader({
         away: false,
         showSubchats: true,
-        waitingCount: 0,
-        failed: false,
         running: true,
         totalRunningCount: 2,
         visibleRunningChatCount: 0,
       }),
     ).toEqual({
-      badgeCount: 2,
-      showRunningBadge: true,
-      showActiveNow: true,
-      hideTimeText: false,
+      hasUnshownRunning: true,
+      hideTimeText: true,
+      suppressRunningIndicator: false,
+    })
+
+    // Hidden run counted in totalRunningCount even before status.running flips
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: true,
+        running: false,
+        totalRunningCount: 1,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      hasUnshownRunning: true,
+      hideTimeText: true,
       suppressRunningIndicator: false,
     })
   })
 
-  it('never hides high-priority waiting or failed states and keeps idle relative timestamps', () => {
-    // Waiting + visible running chat: suppresses duplicate Active label while keeping badge off so waiting dot wins
+  it('keeps relative timestamps for idle, paused, offline, and invalid inputs without running dots', () => {
+    // Idle collapsed bot
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        showSubchats: false,
+        running: false,
+        totalRunningCount: 0,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      hasUnshownRunning: false,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+
+    // Idle expanded bot
     expect(
       resolveBotRowRunningHeader({
         away: false,
         showSubchats: true,
-        waitingCount: 1,
-        failed: false,
-        running: true,
+        running: false,
+        totalRunningCount: 0,
+        visibleRunningChatCount: 0,
+      }),
+    ).toEqual({
+      hasUnshownRunning: false,
+      hideTimeText: false,
+      suppressRunningIndicator: false,
+    })
+
+    // Paused bot with a finishing background job still keeps paused state + relative time
+    expect(
+      resolveBotRowRunningHeader({
+        away: false,
+        paused: true,
+        showSubchats: false,
+        running: false,
         totalRunningCount: 1,
-        visibleRunningChatCount: 1,
-      }),
-    ).toEqual({
-      badgeCount: 0,
-      showRunningBadge: false,
-      showActiveNow: false,
-      hideTimeText: true,
-      suppressRunningIndicator: true,
-    })
-
-    // Waiting without running: keeps lastActivityAt time text visible
-    expect(
-      resolveBotRowRunningHeader({
-        away: false,
-        showSubchats: true,
-        waitingCount: 1,
-        failed: false,
-        running: false,
-        totalRunningCount: 0,
         visibleRunningChatCount: 0,
       }),
     ).toEqual({
-      badgeCount: 0,
-      showRunningBadge: false,
-      showActiveNow: false,
+      hasUnshownRunning: false,
       hideTimeText: false,
       suppressRunningIndicator: false,
     })
 
-    // Failed + hidden running: keeps badge off so error icon renders
-    expect(
-      resolveBotRowRunningHeader({
-        away: false,
-        showSubchats: true,
-        waitingCount: 0,
-        failed: true,
-        running: true,
-        totalRunningCount: 2,
-        visibleRunningChatCount: 1,
-      }),
-    ).toEqual({
-      badgeCount: 1,
-      showRunningBadge: false,
-      showActiveNow: true,
-      hideTimeText: false,
-      suppressRunningIndicator: false,
-    })
-
-    // Idle expanded bot: keeps lastActivityAt time text visible
-    expect(
-      resolveBotRowRunningHeader({
-        away: false,
-        showSubchats: true,
-        waitingCount: 0,
-        failed: false,
-        running: false,
-        totalRunningCount: 0,
-        visibleRunningChatCount: 0,
-      }),
-    ).toEqual({
-      badgeCount: 0,
-      showRunningBadge: false,
-      showActiveNow: false,
-      hideTimeText: false,
-      suppressRunningIndicator: false,
-    })
-
-    // Offline host or invalid numeric inputs
+    // Offline host
     expect(
       resolveBotRowRunningHeader({
         away: true,
         showSubchats: true,
-        waitingCount: 0,
-        failed: false,
         running: true,
         totalRunningCount: 2,
         visibleRunningChatCount: 0,
       }),
     ).toEqual({
-      badgeCount: 0,
-      showRunningBadge: false,
-      showActiveNow: false,
+      hasUnshownRunning: false,
       hideTimeText: false,
       suppressRunningIndicator: false,
     })
 
+    // Invalid numeric inputs
     expect(
       resolveBotRowRunningHeader({
         away: false,
         showSubchats: true,
-        waitingCount: 0,
-        failed: false,
         running: false,
         totalRunningCount: Number.NaN,
         visibleRunningChatCount: -1,
       }),
     ).toEqual({
-      badgeCount: 0,
-      showRunningBadge: false,
-      showActiveNow: false,
+      hasUnshownRunning: false,
       hideTimeText: false,
       suppressRunningIndicator: false,
     })

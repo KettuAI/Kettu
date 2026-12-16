@@ -16,9 +16,12 @@ import {
   formatPlanResetShort,
   groupPlanCardModelPools,
   holdingLimit,
+  inferredAntigravityQuotaLimit,
   isLimitExhausted,
+  isNonLimitTurnError,
   limitsForModel,
   modelOptionForValue,
+  parseAntigravityQuotaError,
   resolvePlanCardFaceLayout,
   shortLimitScope,
   shownPercent,
@@ -1241,5 +1244,130 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
         { id: 'five_hour_gemini_models', window: 'five_hour', model: 'Gemini Models' },
       ]),
     ).toBeNull()
+  })
+
+  it('recognizes Antigravity quota errors directly and synthesizes reached PlanLimit (#6460)', () => {
+    const individual = parseAntigravityQuotaError(
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
+      NOW,
+    )
+    expect(individual).toEqual({
+      resetsAt: NOW + (4 * 3600 + 37 * 60 + 44) * 1000,
+      windowKind: 'five_hour',
+    })
+
+    const thirdParty = parseAntigravityQuotaError(
+      'Third-party quota reached. Please try again later. Resets in 72h31m53s.',
+      NOW,
+    )
+    expect(thirdParty).toEqual({
+      resetsAt: NOW + (72 * 3600 + 31 * 60 + 53) * 1000,
+      windowKind: 'seven_day',
+    })
+
+    expect(parseAntigravityQuotaError('RESOURCE_EXHAUSTED (code 429): quota reached', NOW)).toEqual(
+      {
+        resetsAt: null,
+        windowKind: null,
+      },
+    )
+    expect(
+      parseAntigravityQuotaError('HTTP 429: RESOURCE_EXHAUSTED. Resets in 1d 2h 30m.', NOW),
+    ).toEqual({
+      resetsAt: NOW + (24 * 3600 + 2 * 3600 + 30 * 60) * 1000,
+      windowKind: 'seven_day',
+    })
+
+    // Non-limit network/auth/out-of-credit errors must never classify as quota exhaustion.
+    expect(
+      parseAntigravityQuotaError('AI credits balance is too low. Please top up.', NOW),
+    ).toBeNull()
+    expect(
+      parseAntigravityQuotaError('token refresh failed due to network error: EOF', NOW),
+    ).toBeNull()
+    expect(parseAntigravityQuotaError('HTTP 429: temporary overload', NOW)).toBeNull()
+
+    // Preserves matching cached model-pool window metadata while overriding state/resetsAt.
+    const cachedLimits: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 84,
+        resetsAt: NOW + 4 * HOUR,
+        state: 'ok',
+        models: ['Gemini 4 Hydrogen', 'Gemini 4 Neon'],
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 30,
+        resetsAt: NOW + 4 * DAY,
+        state: 'ok',
+        models: ['Gemini 4 Hydrogen', 'Gemini 4 Neon'],
+      }),
+    ]
+    const hydrogenModel: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-hydrogen',
+      choices: [{ value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }],
+    }
+    const inferredWithCache = inferredAntigravityQuotaLimit(
+      cachedLimits,
+      hydrogenModel,
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
+      NOW,
+    )
+    expect(inferredWithCache).toMatchObject({
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent: 100,
+      state: 'reached',
+      resetsAt: NOW + (4 * 3600 + 37 * 60 + 44) * 1000,
+    })
+
+    // Works cleanly even when cached limits are completely empty (e.g. /usage timed out).
+    const inferredWithoutCache = inferredAntigravityQuotaLimit(
+      [],
+      hydrogenModel,
+      'Individual quota reached. Resets in 4h37m44s.',
+      NOW,
+    )
+    expect(inferredWithoutCache).toEqual({
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: NOW + (4 * 3600 + 37 * 60 + 44) * 1000,
+      state: 'reached',
+      observedAt: NOW,
+    })
+  })
+})
+
+describe('isNonLimitTurnError', () => {
+  it('excludes raw and formatted Antigravity inline media budget errors from plan-limit classification', () => {
+    expect(
+      isNonLimitTurnError(
+        'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824',
+      ),
+    ).toBe(true)
+    expect(
+      isNonLimitTurnError(
+        'agent executor error: pre-invocation hook: context summarization: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824',
+      ),
+    ).toBe(true)
+    expect(
+      isNonLimitTurnError(
+        "This session's accumulated images or media attachments exceeded Google Antigravity's 24 MiB per-request inline media limit (agy 1.5.31).",
+      ),
+    ).toBe(true)
+    expect(
+      isNonLimitTurnError(
+        '当前会话累计的图片或媒体附件超过了 Google Antigravity 单次请求的 24 MiB 内联媒体上限（agy 1.5.31）。',
+      ),
+    ).toBe(true)
+    expect(isNonLimitTurnError('RESOURCE_EXHAUSTED (code 429): quota reached')).toBe(false)
   })
 })

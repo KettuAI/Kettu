@@ -50,8 +50,10 @@ export type DeviceAction =
 
 export interface DeviceActionResult {
   text: string
-  /** A PNG in base64, for a screenshot. */
+  /** A base64-encoded screenshot (JPEG or PNG; defaults to PNG when `imageMimeType` is omitted). */
   image?: string
+  /** Media type of `image` when present. */
+  imageMimeType?: 'image/jpeg' | 'image/png'
 }
 
 /** What the agent host asks of the device host for one tool call. */
@@ -90,3 +92,7 @@ export type DeviceAccessAnswer = DeviceAccessDecision | 'timeout'
 export const DEVICE_CALL_TIMEOUT_MS = 240_000
 /** How long the user has to answer a device access request. */
 export const DEVICE_ACCESS_WAIT_MS = 120_000
+/** Longest-side pixel cap for `device_screenshot` tool payloads. */
+export const DEVICE_SCREENSHOT_MAX_SIDE = 1600
+/** JPEG encoding quality (0-100) for `device_screenshot` tool payloads. */
+export const DEVICE_SCREENSHOT_JPEG_QUALITY = 85

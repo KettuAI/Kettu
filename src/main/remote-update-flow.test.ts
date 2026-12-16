@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -43,6 +43,7 @@ class FakeAutoUpdater extends EventEmitter {
     file?: string | null
     packageFile?: string | null
     downloadedFileInfo?: { isAdminRightsRequired?: boolean } | null
+    clear?: () => Promise<void>
   } | null = null
 }
 
@@ -130,6 +131,7 @@ vi.stubEnv('APPIMAGE', '/tmp/Kettu.AppImage')
 
 const { HostAdmin } = await import('./host-admin')
 const { QuitFlow } = await import('./quit')
+const { nextState } = await import('./update-state')
 const { Updater } = await import('./updater')
 const { queryUtilityHostBusy } = await import('./utility-host-core')
 
@@ -1549,7 +1551,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       settings: () => currentSettings,
       requestRestart: () => false,
       waitableSessions: async () => 0,
-      requestMove: () => {},
+      requestMove: () => false,
     })
 
     expect(updater.getStatus().channel).toBe('stable')
@@ -1579,5 +1581,468 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(updater.getStatus().channel).toBe('stable')
     expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
     expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears available beta update without auto-downloading it when switching beta -> stable (#6492)', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'kettu-updater-cache-'))
+    const userDataDir = await mkdtemp(join(tmpdir(), 'kettu-updater-data-'))
+    try {
+      let currentSettings: SettingsFile = {
+        ...makeSettings(),
+        updates: { ...DEFAULT_SETTINGS.updates, channel: 'beta', automatic: 'notify' },
+      }
+      const updater = new Updater({
+        appState: makeAppState(),
+        settings: () => currentSettings,
+        platform: 'win32',
+        userDataDir,
+        cacheDir,
+        requestRestart: () => true,
+        waitableSessions: async () => 0,
+        requestMove: () => false,
+      })
+
+      mockState.autoUpdater!.checkForUpdates.mockImplementationOnce(async () => {
+        mockState.autoUpdater!.emit('update-available', {
+          version: '0.1.78',
+          files: [],
+          releaseNotes: null,
+        })
+        return { isUpdateAvailable: true, updateInfo: { version: '0.1.78', files: [] } }
+      })
+      await updater.check()
+      expect(updater.getStatus().state).toEqual({
+        kind: 'available',
+        version: '0.1.78',
+        mode: 'install',
+      })
+
+      mockState.autoUpdater!.checkForUpdates.mockImplementationOnce(async () => {
+        mockState.autoUpdater!.emit('update-not-available', { version: '0.1.28' })
+        return { isUpdateAvailable: false, updateInfo: { version: '0.1.28', files: [] } }
+      })
+      currentSettings = {
+        ...currentSettings,
+        updates: { ...currentSettings.updates, channel: 'stable', automatic: 'download' },
+      }
+      updater.settingsChanged(currentSettings, new Set(['updates']))
+
+      expect(updater.getStatus().state.kind).toBe('idle')
+      expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
+      await vi.waitFor(() => {
+        expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(2)
+      })
+      expect(updater.getStatus().state.kind).toBe('idle')
+      expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+      await rm(userDataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels an in-flight beta download and discards late update-downloaded events on beta -> stable (#6492)', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'kettu-updater-cache-'))
+    const userDataDir = await mkdtemp(join(tmpdir(), 'kettu-updater-data-'))
+    try {
+      const restartSpy = vi.fn(() => true)
+      let currentSettings: SettingsFile = {
+        ...makeSettings(),
+        updates: { ...DEFAULT_SETTINGS.updates, channel: 'beta', automatic: 'notify' },
+      }
+      const updater = new Updater({
+        appState: makeAppState(),
+        settings: () => currentSettings,
+        platform: 'win32',
+        userDataDir,
+        cacheDir,
+        requestRestart: restartSpy,
+        waitableSessions: async () => 0,
+        requestMove: () => false,
+      })
+
+      mockState.autoUpdater!.checkForUpdates.mockImplementationOnce(async () => {
+        mockState.autoUpdater!.emit('update-available', {
+          version: '0.1.78',
+          files: [],
+          releaseNotes: null,
+        })
+        return { isUpdateAvailable: true, updateInfo: { version: '0.1.78', files: [] } }
+      })
+      await updater.check()
+
+      let observedCancelToken: FakeCancellationToken | undefined
+      mockState.autoUpdater!.downloadUpdate.mockImplementationOnce(
+        (token?: FakeCancellationToken) =>
+          new Promise<string[]>((_resolve, reject) => {
+            observedCancelToken = token
+            token?.once('cancel', () => reject(new Error('cancelled')))
+          }),
+      )
+      const dlPromise = updater.download()
+      await vi.waitFor(() => {
+        expect(updater.getStatus().state.kind).toBe('downloading')
+        expect(observedCancelToken).toBeDefined()
+      })
+
+      mockState.autoUpdater!.checkForUpdates.mockImplementationOnce(async () => {
+        mockState.autoUpdater!.emit('update-not-available', { version: '0.1.28' })
+        return { isUpdateAvailable: false, updateInfo: { version: '0.1.28', files: [] } }
+      })
+      currentSettings = {
+        ...currentSettings,
+        updates: { ...currentSettings.updates, channel: 'stable', automatic: 'download' },
+      }
+      updater.settingsChanged(currentSettings, new Set(['updates']))
+
+      expect(observedCancelToken!.cancelled).toBe(true)
+      expect(updater.getStatus().state.kind).toBe('idle')
+      // Even if a late update-downloaded event races in from the cancelled beta download, ignore it.
+      mockState.autoUpdater!.emit('update-downloaded', { version: '0.1.78', releaseNotes: null })
+      expect(updater.getStatus().state.kind).toBe('idle')
+      expect(restartSpy).not.toHaveBeenCalled()
+      expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
+      await dlPromise
+      await vi.waitFor(() => {
+        expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(2)
+      })
+      expect(updater.getStatus().state.kind).toBe('idle')
+      expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+      await rm(userDataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('clears staged beta ready package, disables autoInstallOnAppQuit, and exits ready on beta -> stable (#6492)', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'kettu-updater-cache-'))
+    const userDataDir = await mkdtemp(join(tmpdir(), 'kettu-updater-data-'))
+    try {
+      const pendingDir = join(cacheDir, 'pending')
+      await mkdir(pendingDir, { recursive: true })
+      await writeFile(
+        join(pendingDir, 'update-info.json'),
+        '{"fileName":"Kettu-0.1.78-x64-setup.exe"}',
+      )
+      const clearHelper = vi.fn(async () => {})
+      mockState.autoUpdater!.downloadedUpdateHelper = {
+        file: join(pendingDir, 'Kettu-0.1.78-x64-setup.exe'),
+        clear: clearHelper,
+      }
+
+      let currentSettings: SettingsFile = {
+        ...makeSettings(),
+        updates: { ...DEFAULT_SETTINGS.updates, channel: 'beta', automatic: 'download' },
+      }
+      const updater = new Updater({
+        appState: makeAppState(),
+        settings: () => currentSettings,
+        platform: 'win32',
+        userDataDir,
+        cacheDir,
+        requestRestart: () => true,
+        waitableSessions: async () => 0,
+        requestMove: () => false,
+      })
+      mockState.autoUpdater!.checkForUpdates.mockImplementationOnce(async () => {
+        mockState.autoUpdater!.emit('update-available', {
+          version: '0.1.78',
+          files: [],
+          releaseNotes: null,
+        })
+        return { isUpdateAvailable: true, updateInfo: { version: '0.1.78', files: [] } }
+      })
+      mockState.autoUpdater!.downloadUpdate.mockImplementationOnce(async () => {
+        mockState.autoUpdater!.emit('update-downloaded', {
+          version: '0.1.78',
+          releaseNotes: null,
+        })
+        return []
+      })
+      await updater.check()
+      await vi.waitFor(() => {
+        expect(updater.getStatus().state.kind).toBe('ready')
+      })
+      await flushMicrotasks()
+      expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(true)
+
+      mockState.autoUpdater!.checkForUpdates.mockImplementationOnce(async () => {
+        mockState.autoUpdater!.emit('update-not-available', { version: '0.1.28' })
+        return { isUpdateAvailable: false, updateInfo: { version: '0.1.28', files: [] } }
+      })
+      currentSettings = {
+        ...currentSettings,
+        updates: { ...currentSettings.updates, channel: 'stable', automatic: 'download' },
+      }
+      updater.settingsChanged(currentSettings, new Set(['updates']))
+
+      expect(updater.getStatus().state.kind).toBe('idle')
+      expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
+      await vi.waitFor(() => {
+        expect(clearHelper).toHaveBeenCalledTimes(1)
+        expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(2)
+      })
+      await expect(stat(pendingDir)).rejects.toThrow()
+      expect(updater.getStatus().state.kind).toBe('idle')
+      expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
+      updater.recordPendingQuitInstall()
+      expect(await readUpdateHandoff(userDataDir)).toBeNull()
+
+      // Pure state transition check: channel-reset and not-available(clearReady: true) exit ready.
+      const readyState = { kind: 'ready' as const, version: '0.1.78' }
+      const ctx = {
+        mode: 'install' as const,
+        autoDownload: true,
+        lastCheckedAt: null,
+        lastAvailable: null,
+      }
+      expect(nextState(readyState, { type: 'not-available', at: 100 }, ctx)).toEqual(readyState)
+      expect(
+        nextState(readyState, { type: 'not-available', at: 100, clearReady: true }, ctx),
+      ).toEqual({ kind: 'idle', checkedAt: 100 })
+      expect(nextState(readyState, { type: 'channel-reset', checkedAt: null }, ctx)).toEqual({
+        kind: 'idle',
+        checkedAt: null,
+      })
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+      await rm(userDataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rolls back acceptedPhase on macOS readOnly beginDownload when requestMove returns false (#6474)', async () => {
+    const requestMove = vi.fn<() => boolean | undefined>(() => false)
+    const updater = new Updater({
+      appState: makeAppState(),
+      settings: () => makeSettings(),
+      platform: 'darwin',
+      checkBundleWritable: async () => {
+        const err = Object.assign(new Error('read-only file system'), { code: 'EROFS' })
+        throw err
+      },
+      requestRestart: () => false,
+      waitableSessions: async () => 0,
+      requestMove,
+    })
+
+    await vi.waitFor(() => {
+      expect(updater.getStatus().readOnly).toBe(true)
+    })
+
+    mockState.autoUpdater!.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.autoUpdater!.emit('update-available', {
+        version: '0.1.29',
+        files: [],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.29', files: [] } }
+    })
+    await updater.check()
+    expect(updater.getStatus().state.kind).toBe('available')
+
+    // First attempt rejected by QuitFlow (another quit/move in progress): must not stick in accepted.
+    await updater.download()
+    expect(requestMove).toHaveBeenCalledTimes(1)
+    expect(updater.getStatus().phase).toBe('failed')
+    expect(updater.getStatus().outcome?.code).toBe('move_failed')
+    expect(updater.getStatus().state.kind).toBe('available')
+
+    // Subsequent attempt once QuitFlow is idle succeeds and enters accepted phase cleanly.
+    requestMove.mockReturnValueOnce(true)
+    await updater.download()
+    expect(requestMove).toHaveBeenCalledTimes(2)
+    expect(updater.getStatus().phase).toBe('accepted')
+    expect(updater.getStatus().outcome).toBeNull()
+  })
+
+  it('escalates Cmd+Q / before-quit during renderer confirmClose instead of swallowing it (#6473)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow()
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(win as never)
+      quit.setUnsaved(win.webContents as never, [{ projectPath: '/work', path: '/work/notes.md' }])
+
+      // Closing the window with unsaved edits opens the renderer confirmClose dialog.
+      const closeEvent = { preventDefault: vi.fn() }
+      win.emit('close', closeEvent)
+      expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1)
+      await flushMicrotasks()
+
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string } | undefined
+      expect(closePrompt?.reason).toBe('close')
+
+      // Triggering Cmd+Q (before-quit) while confirmClose is open must dismiss the close prompt
+      // and escalate straight to an app-wide quit prompt without closing the window prematurely.
+      const beforeQuitEvent = { preventDefault: vi.fn() }
+      mockState.appEmitter!.emit('before-quit', beforeQuitEvent)
+      expect(beforeQuitEvent.preventDefault).toHaveBeenCalledTimes(1)
+      await flushMicrotasks()
+
+      expect(mockState.sendEvent).toHaveBeenCalledWith(
+        win.webContents,
+        'app:confirm-quit-resolved',
+        closePrompt!.id,
+      )
+      expect(win.close).not.toHaveBeenCalled()
+
+      const quitPrompt = mockState.sendEvent.mock.calls.findLast(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string; unsaved: { path: string }[] } | undefined
+      expect(quitPrompt).toMatchObject({
+        reason: 'quit',
+        unsaved: [{ projectPath: '/work', path: '/work/notes.md' }],
+      })
+
+      quit.respond(quitPrompt!.id, true)
+      await flushMicrotasks()
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('queues tray quit during native confirmClose and runs quit once the native dialog settles (#6473)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow()
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      let resolveNativeClose!: (res: { response: number }) => void
+      mockState.showMessageBox.mockImplementationOnce(
+        () =>
+          new Promise<{ response: number }>((resolve) => {
+            resolveNativeClose = resolve
+          }),
+      )
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(win as never)
+      quit.setUnsaved(win.webContents as never, [{ projectPath: '/work', path: '/work/draft.md' }])
+
+      const closeEvent = { preventDefault: vi.fn() }
+      win.emit('close', closeEvent)
+      await flushMicrotasks()
+
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number } | undefined
+      // Fall back to a native dialog (cannot be dismissed programmatically).
+      quit.unhandled(closePrompt!.id, win.webContents as never)
+      await flushMicrotasks()
+      expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+      // Tray quit arrives while the native close dialog is still open -> queued, not dropped.
+      expect(quit.request('quit')).toBe(true)
+      // Duplicate quit while already queued returns false.
+      expect(quit.request('quit')).toBe(false)
+
+      // User confirms closing the window without saving -> window closes and queued quit completes
+      // without asking a second time about the already-closed window's unsaved edits.
+      resolveNativeClose({ response: 1 })
+      await flushMicrotasks()
+
+      expect(win.close).toHaveBeenCalledTimes(1)
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('still runs queued quit and preserves unsaved edits when native confirmClose is cancelled (#6473)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow()
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      let resolveNativeClose!: (res: { response: number }) => void
+      mockState.showMessageBox.mockImplementationOnce(
+        () =>
+          new Promise<{ response: number }>((resolve) => {
+            resolveNativeClose = resolve
+          }),
+      )
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(win as never)
+      quit.setUnsaved(win.webContents as never, [{ projectPath: '/work', path: '/work/keep.md' }])
+
+      win.emit('close', { preventDefault: vi.fn() })
+      await flushMicrotasks()
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number } | undefined
+      quit.unhandled(closePrompt!.id, win.webContents as never)
+      await flushMicrotasks()
+
+      expect(quit.request('quit')).toBe(true)
+
+      // User cancels the single-window close dialog -> window stays open and queued quit still asks.
+      resolveNativeClose({ response: 0 })
+      await flushMicrotasks()
+
+      expect(win.close).not.toHaveBeenCalled()
+      const quitPrompt = mockState.sendEvent.mock.calls.findLast(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string; unsaved: { path: string }[] } | undefined
+      expect(quitPrompt).toMatchObject({
+        reason: 'quit',
+        unsaved: [{ projectPath: '/work', path: '/work/keep.md' }],
+      })
+
+      quit.respond(quitPrompt!.id, true)
+      await flushMicrotasks()
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
   })
 })

@@ -281,7 +281,7 @@ export function ClientRelayNodesCard({
           <span className="k-list__name k-relay-node__title">
             <span>{officialRegionLabel(t, i18n.language, node)}</span>
             {tierGroup === 'official' ? (
-              <Pill className="ks-badge-pro">{t('remote.relay.combo.proBadge')}</Pill>
+              <Pill className="ks-badge-pro">{t('remote.relay.combo.officialShort')}</Pill>
             ) : (
               <Pill>{t('remote.relay.combo.communityBadge')}</Pill>
             )}

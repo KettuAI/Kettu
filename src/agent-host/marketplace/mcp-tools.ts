@@ -856,20 +856,15 @@ export class McpTools {
       }
       server = { ...server, name, ...(server.source === 'manual' ? { title: name } : {}) }
     }
-    // Ask the address how it signs in, as adding by hand does; headers mean it signs in with them.
-    let oauth: boolean | null = server.spec.type === 'http' && server.spec.oauth !== undefined
-    if (server.source === 'manual' && server.spec.type === 'http' && !oauth) {
-      const spec = server.spec
-      if (spec.headers.length === 0) {
-        try {
-          const found = await this.deps.detectSignIn(spec.url)
-          if (found) server = { ...server, spec: { ...spec, oauth: found } }
-          oauth = found !== null
-        } catch {
-          oauth = null
-        }
-      }
-    }
+    const needsSignInDetection =
+      server.source === 'manual' &&
+      server.spec.type === 'http' &&
+      server.spec.oauth === undefined &&
+      server.spec.headers.length === 0
+    // Never send outbound network probes before user approval; detect sign-in only after confirm.
+    const oauth: boolean | null = needsSignInDetection
+      ? null
+      : server.spec.type === 'http' && server.spec.oauth !== undefined
     const card: McpAddServer = {
       serverId: server.id,
       name: server.name,
@@ -882,13 +877,24 @@ export class McpTools {
       agents: server.agents,
     }
     const unset = card.values.filter((value) => value.state === 'unset').map((v) => v.name)
-    const added = server
+    let added = server
     return {
       ask: { action: 'add', server: card, items: [] },
       what: `add the MCP server ${server.name}`,
       apply: async () => {
         if (this.deps.servers().some((s) => s.id === added.id || s.name === added.name)) {
           throw new Error(`the library has a server ${added.name} since`)
+        }
+        if (needsSignInDetection && added.spec.type === 'http') {
+          try {
+            const found = await this.deps.detectSignIn(added.spec.url)
+            if (found) added = { ...added, spec: { ...added.spec, oauth: found } }
+          } catch {
+            // Keep oauth unset when discovery fails; the post-add check reports reachability.
+          }
+          if (this.deps.servers().some((s) => s.id === added.id || s.name === added.name)) {
+            throw new Error(`the library has a server ${added.name} since`)
+          }
         }
         await this.deps.put([added])
         const keys = unset.length

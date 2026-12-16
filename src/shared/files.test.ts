@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
   collectVisibleExternalSymlinks,
+  createHostFileBrowserState,
   createHostFilePreviewState,
   filePreviewHeaderNoteState,
   folderEntryCount,
   formatExternalSymlinkPreview,
   getHostFileSaveTarget,
+  hostFileBrowserReducer,
   hostFilePreviewReducer,
   initialFilesNarrowDrawerOpen,
   isHostFilePreviewDirty,
   isMarkdownPath,
   isMarkdownRendered,
   nextFilesDrawerOpenOnWidthChange,
+  shouldReloadHostBrowserDir,
   type FileContent,
   type HostFsEntry,
 } from './files'
@@ -565,5 +568,111 @@ describe('hostFilePreviewReducer & save target coherence (#6161)', () => {
       content: contentB,
     })
     expect(state.preview).toBeNull()
+  })
+})
+
+describe('hostFileBrowserReducer & mutation reload guard (#6488)', () => {
+  const sampleEntry: HostFsEntry = {
+    name: 'readme.md',
+    path: '/home/a/readme.md',
+    kind: 'file',
+    size: 42,
+    mtimeMs: 1,
+    hidden: false,
+    readable: true,
+    writable: true,
+  }
+
+  it('clears roots, entries, currentPath, pathDraft, and parentPath on host switch and ignores stale host updates', () => {
+    let state = createHostFileBrowserState('host-a', true)
+    state = hostFileBrowserReducer(state, {
+      type: 'rootsLoaded',
+      hostId: 'host-a',
+      sep: '/',
+      roots: [{ label: 'Home', path: '/home/a', kind: 'home' }],
+    })
+    state = hostFileBrowserReducer(state, {
+      type: 'dirLoaded',
+      hostId: 'host-a',
+      path: '/home/a/docs',
+      parent: '/home/a',
+      entries: [sampleEntry],
+      truncated: true,
+    })
+    expect(state.roots).toHaveLength(1)
+    expect(state.entries).toHaveLength(1)
+    expect(state.currentPath).toBe('/home/a/docs')
+    expect(state.pathDraft).toBe('/home/a/docs')
+    expect(state.parentPath).toBe('/home/a')
+
+    // Switch to host-b: all host-a listing state clears immediately before fs.roots resolves.
+    state = hostFileBrowserReducer(state, { type: 'reset', hostId: 'host-b', loading: true })
+    expect(state).toEqual({
+      hostId: 'host-b',
+      sep: '/',
+      roots: [],
+      currentPath: '',
+      pathDraft: '',
+      parentPath: null,
+      entries: [],
+      truncated: false,
+      loading: true,
+      error: null,
+    })
+
+    // Late host-a response must be ignored.
+    const afterStale = hostFileBrowserReducer(state, {
+      type: 'dirLoaded',
+      hostId: 'host-a',
+      path: '/home/a/other',
+      parent: '/home/a',
+      entries: [sampleEntry],
+      truncated: false,
+    })
+    expect(afterStale).toBe(state)
+
+    // If host-b fails to load roots, error is shown with empty roots/entries (never host-a's).
+    state = hostFileBrowserReducer(state, {
+      type: 'fail',
+      hostId: 'host-b',
+      error: 'Host offline',
+    })
+    expect(state.loading).toBe(false)
+    expect(state.error).toBe('Host offline')
+    expect(state.roots).toEqual([])
+    expect(state.entries).toEqual([])
+    expect(state.currentPath).toBe('')
+    expect(state.pathDraft).toBe('')
+  })
+
+  it('only reloads after an async mutation when still open on the same host and directory', () => {
+    expect(
+      shouldReloadHostBrowserDir(
+        { open: true, hostId: 'host-a', currentPath: '/home/a/docs' },
+        { hostId: 'host-a', dir: '/home/a/docs' },
+      ),
+    ).toBe(true)
+
+    // User navigated to another folder before mutation completed: do not snap back.
+    expect(
+      shouldReloadHostBrowserDir(
+        { open: true, hostId: 'host-a', currentPath: '/home/a/other' },
+        { hostId: 'host-a', dir: '/home/a/docs' },
+      ),
+    ).toBe(false)
+
+    // User switched hosts or closed dialog before mutation completed.
+    expect(
+      shouldReloadHostBrowserDir(
+        { open: true, hostId: 'host-b', currentPath: '/home/a/docs' },
+        { hostId: 'host-a', dir: '/home/a/docs' },
+      ),
+    ).toBe(false)
+    expect(
+      shouldReloadHostBrowserDir(
+        { open: false, hostId: 'host-a', currentPath: '/home/a/docs' },
+        { hostId: 'host-a', dir: '/home/a/docs' },
+      ),
+    ).toBe(false)
   })
 })

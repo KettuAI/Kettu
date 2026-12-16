@@ -392,23 +392,47 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   background: var(--bg-surface);
   border-radius: 10px;
 }
+
+@layer base {
+  .kettu-host-top-layer,
+  .kettu-host-top-layer:popover-open {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+    pointer-events: none;
+    box-sizing: border-box;
+  }
+  .kettu-host-top-layer > * {
+    pointer-events: auto;
+  }
+  .kettu-host-top-layer > [data-base-ui-portal] {
+    pointer-events: none;
+  }
+  .kettu-host-top-layer > [data-base-ui-portal] > * {
+    pointer-events: auto;
+  }
+}
 `
 
-// Computes viewport coordinates and clip-path insets so an elevated slot stays inside scrollable ancestors.
-export function computeClippedViewportRect(
+// Resolves the visible intersection rect of `target` within `viewport`, clipping ancestors, and
+// sibling occlusion boxes (such as a peeking sidebar covering a main-pane elevated card).
+export function resolveClippedVisibleRect(
   target: RectBox,
   clips: readonly RectBox[],
   viewport: { width: number; height: number },
-): ClippedSlotGeometry {
+  occlusions: readonly RectBox[] = [],
+): RectBox | null {
   if (target.width <= 0 || target.height <= 0 || viewport.width <= 0 || viewport.height <= 0) {
-    return {
-      left: target.left,
-      top: target.top,
-      width: target.width,
-      height: target.height,
-      clipPath: 'inset(100%)',
-      visible: false,
-    }
+    return null
   }
   let visLeft = 0
   let visTop = 0
@@ -420,11 +444,46 @@ export function computeClippedViewportRect(
     visRight = Math.min(visRight, clip.right)
     visBottom = Math.min(visBottom, clip.bottom)
   }
-  const interLeft = Math.max(target.left, visLeft)
   const interTop = Math.max(target.top, visTop)
-  const interRight = Math.min(target.right, visRight)
   const interBottom = Math.min(target.bottom, visBottom)
-  if (interRight <= interLeft || interBottom <= interTop) {
+  if (interBottom <= interTop) return null
+
+  for (const occ of occlusions) {
+    if (occ.width <= 0 || occ.height <= 0) continue
+    if (occ.bottom <= interTop || occ.top >= interBottom) continue
+    const curLeft = Math.max(target.left, visLeft)
+    const curRight = Math.min(target.right, visRight)
+    if (curRight <= curLeft) return null
+    if (occ.left <= curLeft && occ.right > curLeft) {
+      visLeft = Math.max(visLeft, occ.right)
+    } else if (occ.right >= curRight && occ.left < curRight) {
+      visRight = Math.min(visRight, occ.left)
+    }
+  }
+
+  const interLeft = Math.max(target.left, visLeft)
+  const interRight = Math.min(target.right, visRight)
+  if (interRight <= interLeft) return null
+  return {
+    left: interLeft,
+    top: interTop,
+    right: interRight,
+    bottom: interBottom,
+    width: interRight - interLeft,
+    height: interBottom - interTop,
+  }
+}
+
+// Computes viewport coordinates and clip-path insets so an elevated slot stays inside scrollable
+// ancestors and behind overlapping sibling panels.
+export function computeClippedViewportRect(
+  target: RectBox,
+  clips: readonly RectBox[],
+  viewport: { width: number; height: number },
+  occlusions: readonly RectBox[] = [],
+): ClippedSlotGeometry {
+  const visibleBox = resolveClippedVisibleRect(target, clips, viewport, occlusions)
+  if (!visibleBox) {
     return {
       left: target.left,
       top: target.top,
@@ -436,10 +495,10 @@ export function computeClippedViewportRect(
   }
   // Allow subtle card shadows (up to 16 px) to paint past the box when the ancestor does not clip.
   const pad = 16
-  const insetTop = interTop > target.top ? interTop - target.top : -pad
-  const insetRight = interRight < target.right ? target.right - interRight : -pad
-  const insetBottom = interBottom < target.bottom ? target.bottom - interBottom : -pad
-  const insetLeft = interLeft > target.left ? interLeft - target.left : -pad
+  const insetTop = visibleBox.top > target.top ? visibleBox.top - target.top : -pad
+  const insetRight = visibleBox.right < target.right ? target.right - visibleBox.right : -pad
+  const insetBottom = visibleBox.bottom < target.bottom ? target.bottom - visibleBox.bottom : -pad
+  const insetLeft = visibleBox.left > target.left ? visibleBox.left - target.left : -pad
   const needsClip = insetTop > 0 || insetRight > 0 || insetBottom > 0 || insetLeft > 0
   return {
     left: target.left,
@@ -864,33 +923,65 @@ export function resolveToastAnchorLayout({
   }
 }
 
-// Base UI focus-managed overlays rendered inside an ElevatedInlineSurface's own shadow root
-// (Popover, Menu, Select, Combobox, Dialog) mark `#root` with `data-base-ui-inert`.
-// Tooltips and hover cards do not invoke FloatingFocusManager and are excluded.
-export const OWN_BASE_UI_OVERLAY_SELECTOR =
-  '[data-overlay-layer]:not([hidden]):not([data-slot="tooltip-content"]):not([data-slot="hover-card-content"])'
+export const PROTECTED_SUPPRESSED_ATTR = 'data-protected-suppressed'
+
+// Ancestor markers that unconditionally suppress an elevated surface: native `inert`,
+// closing `[data-closed]`, explicit `aria-hidden="true"` outside any Base UI inert subtree,
+// or `[data-protected-suppressed]` (e.g. launch cover).
+export const HARD_SUPPRESSION_SELECTOR = `[inert], [data-closed], [aria-hidden="true"]:not([data-base-ui-inert], [data-base-ui-inert] *), [${PROTECTED_SUPPRESSED_ATTR}]`
+
+// Base UI's FloatingFocusManager marks siblings outside its portal with `data-base-ui-inert` and,
+// for modal dialogs, context menus, and external-input comboboxes, sets `aria-hidden="true"` on
+// either that same ancestor or an inner descendant (when `[aria-live]` or the trigger stays open).
+export const BASE_UI_ARIA_HIDDEN_SELECTOR =
+  '[aria-hidden="true"][data-base-ui-inert], [data-base-ui-inert] [aria-hidden="true"]'
+
+// Fallback for in-DOM modal dialogs (such as panel-scoped AlertDialogs) that do not register in
+// the coordinated Top Layer.
+export const IN_DOM_MODAL_SELECTOR =
+  '[role="alertdialog"]:not([hidden]):not([data-closed]), [role="dialog"][aria-modal="true"]:not([hidden]):not([data-closed])'
+
+// Exclude `data-base-ui-inert` so non-modal Popover / Menu / Select toggles do not trigger
+// elevated surface geometry sync or settle loops.
+export const SUPPRESSION_OBSERVED_ATTRS = [
+  'inert',
+  'data-closed',
+  'aria-hidden',
+  PROTECTED_SUPPRESSED_ATTR,
+  'data-peek',
+] as const
 
 export interface PlaceholderSuppressionSignals {
   /** False when the flow placeholder is detached from the document. */
   connected: boolean
-  /** True when an ancestor carries native `inert`, `[data-closed]`, or `aria-hidden="true"`. */
+  /**
+   * True when an ancestor carries native `inert`, `[data-closed]`, an explicit non-Base-UI
+   * `aria-hidden="true"`, or `[data-protected-suppressed]`.
+   */
   hardSuppressed: boolean
-  /** True when an ancestor carries Base UI's `[data-base-ui-inert]` marker. */
-  baseUiInert: boolean
-  /** True when this surface's own top-layer shadow root hosts an active focus-managed overlay. */
-  hasOwnOverlay: boolean
+  /**
+   * True when Base UI's FloatingFocusManager applied `aria-hidden="true"` within a
+   * `[data-base-ui-inert]` subtree (modal dialogs, context menus, or external-input comboboxes).
+   */
+  baseUiAriaHidden: boolean
+  /**
+   * True when an external modal dialog (other than this surface's owning modal) is currently open
+   * in the coordinated Top Layer or in the DOM.
+   */
+  hasActiveExternalModal: boolean
 }
 
 /**
  * Decides whether an ElevatedInlineSurface should suppress (hide) its Top Layer.
- * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, or modal
- * `aria-hidden="true"`) always hide the surface. Base UI's `data-base-ui-inert` alone is ignored
- * while this surface itself hosts an open overlay in its own shadow root, preventing a card from
- * hiding itself and its own Popover when Base UI marks `#root` inert.
+ * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, explicit
+ * non-Base-UI `aria-hidden="true"`, or `[data-protected-suppressed]`) always hide the surface.
+ * Non-modal Base UI overlays (Popover, DropdownMenu, Select, Combobox, ContextMenu) stack above
+ * `elevated-inline` in the coordinated Top Layer and keep background elevated cards visible;
+ * Base UI's `aria-hidden` suppresses only while an external modal dialog is active.
  */
 export function shouldSuppressElevatedPlaceholder(signals: PlaceholderSuppressionSignals): boolean {
   if (!signals.connected) return true
   if (signals.hardSuppressed) return true
-  if (signals.baseUiInert) return !signals.hasOwnOverlay
+  if (signals.baseUiAriaHidden) return signals.hasActiveExternalModal
   return false
 }

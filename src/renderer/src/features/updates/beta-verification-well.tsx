@@ -4,7 +4,12 @@
 import { useState } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { BETA_VOTE_REASON_MAX, betaApprovalPercent } from '@shared/updates'
+import {
+  BETA_VOTE_REASON_MAX,
+  betaApprovalPercent,
+  isBetaVotingClosedError,
+  isBetaVotingOpen,
+} from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
@@ -13,7 +18,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { submitBetaVote, useUpdatesStore } from '@renderer/stores/updates'
+import { refreshBetaStatus, submitBetaVote, useUpdatesStore } from '@renderer/stores/updates'
 import { ControlError, DangerButton, Pill, SetButton } from '@renderer/features/settings/controls'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 
@@ -89,7 +94,8 @@ export function BetaVerificationWell() {
   }
 
   const status = beta?.status ?? null
-  if (!beta || !status || !status.isActiveBeta) return null
+  const votingOpen = isBetaVotingOpen(status)
+  if (!beta || !status || !status.isActiveBeta || (!votingOpen && !status.myVote)) return null
 
   const version = status.version || updateStatus?.current || beta.version
   const { summary, rewards, myVote, minActiveMinutes } = status
@@ -97,6 +103,7 @@ export function BetaVerificationWell() {
   const remainingMinutes = Math.max(0, minActiveMinutes - activeMinutes)
   const eligible = remainingMinutes === 0
   const isSettled = myVote?.settlementStatus === 'settled'
+  const canVote = votingOpen && !isSettled
   const maxPoints = Math.max(rewards.approveAccuratePoints, rewards.blockAccuratePoints)
   const ratePct = betaApprovalPercent(summary)
   const voterPct =
@@ -107,7 +114,7 @@ export function BetaVerificationWell() {
     minActiveMinutes > 0 ? Math.min(100, Math.round((activeMinutes / minActiveMinutes) * 100)) : 100
 
   const handleApprove = async (): Promise<void> => {
-    if (submitting || !eligible || isSettled) return
+    if (submitting || !eligible || !canVote) return
     setSubmitError(null)
     setSubmitting('approve')
     try {
@@ -122,6 +129,14 @@ export function BetaVerificationWell() {
         { tone: 'success' },
       )
     } catch (error) {
+      if (isBetaVotingClosedError(error)) {
+        setDrawerOpen(false)
+        setReason('')
+        setSubmitError(null)
+        toast(t('updates:beta.votingClosed'), undefined, { tone: 'info' })
+        void refreshBetaStatus(true)
+        return
+      }
       setSubmitError(errorMessage(error))
     } finally {
       setSubmitting(null)
@@ -129,7 +144,7 @@ export function BetaVerificationWell() {
   }
 
   const handleBlockSubmit = async (): Promise<void> => {
-    if (submitting || isSettled) return
+    if (submitting || !canVote) return
     const trimmed = reason.trim()
     if (!trimmed) {
       setSubmitError(t('updates:beta.reasonRequired'))
@@ -149,6 +164,14 @@ export function BetaVerificationWell() {
         { tone: 'info' },
       )
     } catch (error) {
+      if (isBetaVotingClosedError(error)) {
+        setDrawerOpen(false)
+        setReason('')
+        setSubmitError(null)
+        toast(t('updates:beta.votingClosed'), undefined, { tone: 'info' })
+        void refreshBetaStatus(true)
+        return
+      }
       setSubmitError(errorMessage(error))
     } finally {
       setSubmitting(null)
@@ -318,7 +341,7 @@ export function BetaVerificationWell() {
                 <Icon icon={Tick02Icon} size={12} />
                 {t('updates:beta.confirmedPill')}
               </span>
-              {!isSettled && (
+              {canVote && (
                 <SetButton
                   variant="ghost"
                   size="sm"
@@ -330,7 +353,7 @@ export function BetaVerificationWell() {
               )}
             </>
           ) : myVote?.verdict === 'block' ? (
-            !isSettled && approveButton(t('updates:beta.switchToApprove'))
+            canVote && approveButton(t('updates:beta.switchToApprove'))
           ) : (
             <>
               {approveButton(t('updates:beta.confirmNoIssues'))}
@@ -354,7 +377,7 @@ export function BetaVerificationWell() {
         </div>
       )}
 
-      {drawerOpen && !isSettled && (
+      {drawerOpen && canVote && (
         <div className="k-beta-drawer">
           <textarea
             className="k-beta-textarea"

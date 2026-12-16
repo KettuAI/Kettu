@@ -845,7 +845,7 @@ export class HostAdmin {
           typeof variable !== 'string' ||
           (value !== null && typeof value !== 'string')
         ) {
-          throw new TypeError('The agent environment key request is invalid')
+          throw invalid('The agent environment key request is invalid')
         }
         return this.deps.marketKeys.setAgentEnv(agentId, variable, value)
       }

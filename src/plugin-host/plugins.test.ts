@@ -2,9 +2,17 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { PluginRequestError, type PluginScript, type PluginStatus } from '@shared/plugin-host'
+import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
 import type { EnvironmentLimits } from './environment'
-import { HOST_FUNCTIONS } from './host-functions'
+import {
+  cryptoHmacSha256,
+  cryptoSha256,
+  encodingBase64Decode,
+  encodingBase64Encode,
+  HOST_FUNCTIONS,
+  type HostFunctions,
+} from './host-functions'
 import { PluginManager } from './plugins'
 
 const LIMITS: Partial<EnvironmentLimits> = {
@@ -30,7 +38,7 @@ interface Setup {
   wake(id: string, source: string): Promise<void>
 }
 
-function setup(): Setup {
+function setup(extraFunctions: HostFunctions = {}): Setup {
   const scripts = new Map<string, string>()
   const logs: Setup['logs'] = []
   const statuses: PluginStatus[][] = []
@@ -38,7 +46,7 @@ function setup(): Setup {
   const clock = { now: 1_000_000 }
   const manager = new PluginManager({
     engine,
-    functions: HOST_FUNCTIONS,
+    functions: Object.freeze({ ...HOST_FUNCTIONS, ...extraFunctions }),
     forward: async (pluginId, name, args) => {
       forwarded.push({ pluginId, name, args })
       if (name !== 'agent.double') throw new Error(`No host function "${name}"`)
@@ -169,7 +177,9 @@ describe('activation', () => {
 
 describe('calls and events', () => {
   it('round-trips calls, events, timers and host functions', async () => {
-    const { manager, wake, logs, forwarded } = setup()
+    const { manager, wake, logs, forwarded } = setup({
+      echo: (_, [value]) => value ?? null,
+    })
     await wake(
       'echo',
       `const seen = []
@@ -212,6 +222,112 @@ describe('calls and events', () => {
     expect(await code(manager.call('slow', 'never', [], 'before-send'))).toBe('timeout')
     expect(performance.now() - started).toBeLessThan(500)
     expect(state(manager, 'slow')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+})
+
+describe('zero-permission crypto and encoding primitives', () => {
+  it('does not expose uncontracted echo or log host functions by default', async () => {
+    expect(Object.hasOwn(HOST_FUNCTIONS, 'echo')).toBe(false)
+    expect(Object.hasOwn(HOST_FUNCTIONS, 'log')).toBe(false)
+    const { manager, wake, forwarded } = setup()
+    await wake(
+      'clean',
+      `exports.probe = (name) => kettu.call(name, 'x').then(() => 'ok', (e) => e.message)`,
+    )
+    expect(await manager.call('clean', 'probe', ['echo'], 'call')).toBe('No host function "echo"')
+    expect(await manager.call('clean', 'probe', ['log'], 'call')).toBe('No host function "log"')
+    expect(forwarded.map((item) => item.name)).toEqual(['echo', 'log'])
+  })
+
+  it('computes sha256, hmacSha256, base64Encode, and base64Decode inside QuickJS without forwarding', async () => {
+    const { manager, wake, forwarded } = setup()
+    await wake(
+      'crypto',
+      `exports.run = async () => {
+        const shaEmpty = await kettu.call('crypto.sha256', { data: '' })
+        const shaUtf8 = await kettu.call('crypto.sha256', { data: 'abc' })
+        const shaB64 = await kettu.call('crypto.sha256', { data: 'YWJj', encoding: 'base64' })
+        const hmac = await kettu.call('crypto.hmacSha256', {
+          key: '0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b',
+          keyEncoding: 'hex',
+          data: 'Hi There',
+        })
+        const encodedStr = await kettu.call('encoding.base64Encode', { data: '你好, Kettu!' })
+        const decodedStr = await kettu.call('encoding.base64Decode', { data: encodedStr.base64 })
+        const encodedBytes = await kettu.call('encoding.base64Encode', {
+          bytes: [0, 255, 16, 17],
+          urlSafe: true,
+        })
+        const decodedBytes = await kettu.call('encoding.base64Decode', {
+          data: encodedBytes.base64,
+          output: 'bytes',
+        })
+        return { shaEmpty, shaUtf8, shaB64, hmac, encodedStr, decodedStr, encodedBytes, decodedBytes }
+      }`,
+    )
+    const out = (await manager.call('crypto', 'run', [], 'call')) as Record<string, unknown>
+    expect(forwarded).toEqual([])
+    expect(out.shaEmpty).toEqual({
+      hex: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      base64: '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=',
+    })
+    expect(out.shaUtf8).toEqual({
+      hex: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      base64: 'ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=',
+    })
+    expect(out.shaB64).toEqual(out.shaUtf8)
+    // RFC 4231 Test Case 1 for HMAC-SHA-256.
+    expect(out.hmac).toEqual({
+      hex: 'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7',
+      base64: 'sDRMYdjbOFNcqK/OrwvxK4gdwgDJgz2nJuk3bC4yz/c=',
+    })
+    expect(out.encodedStr).toEqual({ base64: '5L2g5aW9LCBLZXR0dSE=', byteLength: 14 })
+    expect(out.decodedStr).toEqual({ text: '你好, Kettu!', byteLength: 14 })
+    expect(out.encodedBytes).toEqual({ base64: 'AP8QEQ', byteLength: 4 })
+    expect(out.decodedBytes).toEqual({ bytes: [0, 255, 16, 17], byteLength: 4 })
+  })
+
+  it('strictly validates types, encodings, unknown options, and the 1 MiB byte cap', () => {
+    expect(() => cryptoSha256(null)).toThrow(/object/)
+    expect(() => cryptoSha256({ data: 'a', extra: true })).toThrow(/no option/)
+    expect(() => cryptoSha256({ data: 123 })).toThrow(/string/)
+    expect(() => cryptoSha256({ data: 'abc', encoding: 'hex' })).toThrow(/utf8, base64/)
+    expect(() => cryptoSha256({ data: 'not!base64', encoding: 'base64' })).toThrow(/Base64/)
+    expect(() => cryptoSha256({ data: 'a'.repeat(PLUGIN_CRYPTO_MAX_BYTES + 1) })).toThrow(/limit/)
+
+    expect(() => cryptoHmacSha256({ key: 'zz', keyEncoding: 'hex', data: 'a' })).toThrow(
+      /hexadecimal/,
+    )
+    expect(() => cryptoHmacSha256({ key: 'abc', keyEncoding: 'hex', data: 'a' })).toThrow(
+      /hexadecimal/,
+    )
+    expect(() => cryptoHmacSha256({ key: 'a', data: 'a', dataEncoding: 'hex' })).toThrow(
+      /utf8, base64/,
+    )
+    expect(() =>
+      cryptoHmacSha256({ key: 'a'.repeat(PLUGIN_CRYPTO_MAX_BYTES + 1), data: 'x' }),
+    ).toThrow(/limit/)
+
+    expect(() => encodingBase64Encode({})).toThrow(/exactly one/)
+    expect(() => encodingBase64Encode({ data: 'a', bytes: [97] })).toThrow(/exactly one/)
+    expect(() => encodingBase64Encode({ bytes: [256] })).toThrow(/0 to 255/)
+    expect(() => encodingBase64Encode({ bytes: [-1] })).toThrow(/0 to 255/)
+    expect(() => encodingBase64Encode({ bytes: [1.5] })).toThrow(/0 to 255/)
+    expect(() => encodingBase64Encode({ data: 'a', urlSafe: 'yes' })).toThrow(/boolean/)
+    expect(() => encodingBase64Encode({ data: 'a'.repeat(PLUGIN_CRYPTO_MAX_BYTES + 1) })).toThrow(
+      /limit/,
+    )
+
+    expect(() => encodingBase64Decode({ data: 'a' })).toThrow(/Base64/)
+    expect(() => encodingBase64Decode({ data: 'a=== ' })).toThrow(/Base64/)
+    expect(() => encodingBase64Decode({ data: 'YWJj', output: 'hex' })).toThrow(/utf8|bytes/)
+    // Non-UTF-8 binary payload fails under utf8 output and succeeds under bytes output.
+    const invalidUtf8 = Buffer.from([0xff, 0xfe]).toString('base64')
+    expect(() => encodingBase64Decode({ data: invalidUtf8 })).toThrow(/UTF-8/)
+    expect(encodingBase64Decode({ data: invalidUtf8, output: 'bytes' })).toEqual({
+      bytes: [0xff, 0xfe],
+      byteLength: 2,
+    })
   })
 })
 

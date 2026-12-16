@@ -4,8 +4,14 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PUBLISH_LIMITS } from '@shared/market-publish'
+import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
 import { png } from '../plugins/icon-fixture'
-import { checkFolder, describe as describeText, findSecrets } from './publish-check'
+import {
+  checkFolder,
+  describe as describeText,
+  findSecrets,
+  publishLimitsFor,
+} from './publish-check'
 
 const APP = '0.3.0'
 
@@ -534,6 +540,93 @@ steps:
     expect(tooBig.problems.map((p) => p.message)).toContainEqual(
       expect.stringMatching(/larger than 10 MB/),
     )
+  })
+
+  describe('a theme', () => {
+    const THEME_JSON = JSON.stringify({
+      kettuTheme: 2,
+      name: 'Cinema Theme',
+      description: 'A theme with a video wallpaper.',
+      version: '1.0.0',
+      light: { colors: { 'bg-app': '#ffffff' } },
+      dark: { colors: { 'bg-app': '#111111' } },
+    })
+    const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>'
+    const mp4 = (bytes: number): Buffer => {
+      const buf = Buffer.alloc(bytes)
+      buf.writeUInt32BE(24, 0)
+      buf.write('ftypisom', 4, 'ascii')
+      return buf
+    }
+
+    it(
+      'uses theme package limits (25 MiB / 500 files) instead of PUBLISH_LIMITS',
+      { timeout: 60_000 },
+      async () => {
+        expect(publishLimitsFor('theme')).toEqual({
+          files: THEME_PACKAGE_MAX_FILES,
+          bytes: THEME_PACKAGE_MAX_BYTES,
+        })
+        expect(publishLimitsFor('skill')).toEqual(PUBLISH_LIMITS)
+
+        // Exceeds 10 MiB PUBLISH_LIMITS.bytes but stays under 25 MiB THEME_PACKAGE_MAX_BYTES.
+        const withVideo = path.join(root, 'theme-video')
+        await put(
+          {
+            'theme.json': THEME_JSON,
+            'assets/wallpaper.mp4': mp4(11 * 1024 * 1024),
+          },
+          withVideo,
+        )
+        const videoCheck = await checkFolder(withVideo, APP)
+        expect(videoCheck.kind).toBe('theme')
+        expect(videoCheck.problems).toEqual([])
+        expect(videoCheck.bytes).toBeGreaterThan(PUBLISH_LIMITS.bytes)
+
+        // Exceeds 400 PUBLISH_LIMITS.files but stays under 500 THEME_PACKAGE_MAX_FILES.
+        const manyAssets = path.join(root, 'theme-many')
+        await put({ 'theme.json': THEME_JSON }, manyAssets)
+        await Promise.all(
+          Array.from({ length: PUBLISH_LIMITS.files + 5 }, (_, i) =>
+            put({ [`assets/i${i}.svg`]: SVG }, manyAssets),
+          ),
+        )
+        const manyCheck = await checkFolder(manyAssets, APP)
+        expect(manyCheck.kind).toBe('theme')
+        expect(manyCheck.problems).toEqual([])
+        expect(manyCheck.files.length).toBe(PUBLISH_LIMITS.files + 6)
+      },
+    )
+
+    it('stops a theme that exceeds 25 MiB or 500 files', { timeout: 60_000 }, async () => {
+      const tooBig = path.join(root, 'theme-too-big')
+      await put(
+        {
+          'theme.json': THEME_JSON,
+          'assets/a.mp4': mp4(13 * 1024 * 1024),
+          'assets/b.mp4': mp4(13 * 1024 * 1024),
+        },
+        tooBig,
+      )
+      const bigCheck = await checkFolder(tooBig, APP)
+      expect(bigCheck.kind).toBe('theme')
+      expect(bigCheck.problems.map((p) => p.message)).toEqual([
+        expect.stringMatching(/larger than 25 MB/),
+      ])
+
+      const tooMany = path.join(root, 'theme-too-many')
+      await put({ 'theme.json': THEME_JSON }, tooMany)
+      await Promise.all(
+        Array.from({ length: THEME_PACKAGE_MAX_FILES }, (_, i) =>
+          put({ [`assets/i${i}.svg`]: SVG }, tooMany),
+        ),
+      )
+      const filesCheck = await checkFolder(tooMany, APP)
+      expect(filesCheck.kind).toBe('theme')
+      expect(filesCheck.problems.map((p) => p.message)).toEqual([
+        expect.stringMatching(/more than 500 files/),
+      ])
+    })
   })
 
   it('refuses a folder holding a secret, without saying the secret', async () => {

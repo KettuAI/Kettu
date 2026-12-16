@@ -37,6 +37,7 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
+import { filterValidAgentStatuses } from '@shared/agents'
 import { sortAgentIds, type AgentId, type HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
@@ -78,6 +79,8 @@ export interface ScopeApi {
     KettuApi['dialogs'],
     | 'chooseAgentFolder'
     | 'chooseMcpbFile'
+    | 'chooseExtensionFile'
+    | 'choosePublishZip'
     | 'chooseAgentBinary'
     | 'chooseShell'
     | 'openProject'
@@ -244,9 +247,10 @@ export function cachedHostScopeOf(hostId: string): HostScope | null {
 export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): void {
   const other = scopes.get(hostId)
   if (!other) return
+  const valid = filterValidAgentStatuses<AgentStatus>(statuses)
   other.scope.useAgentsStore.setState({
-    byId: Object.fromEntries(statuses.map((s) => [s.id, s])),
-    order: sortAgentIds(statuses.map((s) => s.id)),
+    byId: Object.fromEntries(valid.map((s) => [s.id, s])),
+    order: sortAgentIds(valid.map((s) => s.id)),
     loaded: true,
   })
 }
@@ -780,6 +784,8 @@ function createScope(hostId: string): OtherScope {
       dialogs: {
         chooseAgentFolder: () => askPath('agentFolder', null),
         chooseMcpbFile: () => Promise.resolve(null),
+        chooseExtensionFile: () => Promise.resolve(null),
+        choosePublishZip: () => Promise.resolve(null),
         openProject: () => askPath('project', null),
         chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
         chooseAgentBinary: (harnessId: HarnessId) =>

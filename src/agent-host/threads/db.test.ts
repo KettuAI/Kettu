@@ -326,14 +326,17 @@ describe('the thread database', () => {
 
   it('persists output speed and completed lastRequest across reopen and migrates older DB rows', () => {
     const speed: OutputSpeed = {
+      basis: 'overall',
       last: { tokens: 240, ms: 2_000, approx: false, firstTokenMs: 350 },
       recent: [
-        { rate: 95.5, approx: true },
-        { rate: 120, approx: false },
+        { rate: 95.5, approx: false, tokens: 191 },
+        { rate: 120, approx: false, tokens: 240 },
       ],
       turn: { since: 10_000, tokens: 240, ms: 2_000, requests: 1, approx: 0 },
-      session: { tokens: 431, ms: 4_000, requests: 2, approx: 1 },
+      session: { tokens: 431, ms: 4_000, requests: 2, approx: 0 },
     }
+    // Speed kept before readings were timed from sending: its averages mean something else.
+    const earlierSpeed: OutputSpeed = { ...speed, basis: undefined }
     const completed: LastRequest = {
       at: 10_200,
       input: 1_200,
@@ -389,6 +392,11 @@ describe('the thread database', () => {
       } as unknown as StoredSession,
       entries: [],
     })
+    db.write('earlier', {
+      head,
+      session: { ...EMPTY_SESSION, title: 'Earlier', speed: earlierSpeed },
+      entries: [],
+    })
     db.close()
 
     const again = open(file)
@@ -396,6 +404,7 @@ describe('the thread database', () => {
     expect(restored.speed).toEqual(speed)
     expect(restored.lastRequest).toEqual(completed)
     expect(again.page('damaged', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Damaged' })
+    expect(again.page('earlier', null)!.session).toEqual({ ...EMPTY_SESSION, title: 'Earlier' })
     expect(logs.filter((entry) => entry.level !== 'info')).toEqual([])
     again.close()
 
@@ -3141,6 +3150,66 @@ describe("the thread database's token counts", () => {
     expect(rawStreamingThought.startsWith('{')).toBe(true)
   })
 
+  it('compresses 4–16 KB settled tool/thought/agent entries at the 4 KB threshold while skipping <4 KB and incompressible rows (#6539)', () => {
+    const file = tempFile()
+    const db = open(file)
+    // ~6 KB payloads (between 4 KB and 16 KB) for settled tool, thought, and agent.
+    const mediumLog = 'MEDIUM_TOOL_OUTPUT_LINE_0123456789abcdef\n'.repeat(160)
+    const mediumTool: ThreadEntry = {
+      ...(tool('tool-6k') as Extract<ThreadEntry, { kind: 'tool' }>),
+      title: 'Inspect output',
+      toolKind: 'execute',
+      content: [{ type: 'markdown', markdown: mediumLog }],
+    }
+    const mediumThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'thought-6k',
+      markdown: 'Medium reasoning trace step.\n'.repeat(220),
+      streaming: false,
+    }
+    const mediumAgent: ThreadEntry = {
+      kind: 'agent',
+      id: 'agent-6k',
+      markdown: 'Medium structured summary line.\n'.repeat(200),
+      attachments: [],
+      streaming: false,
+    }
+    // < 4 KB tool stays plaintext.
+    const smallTool: ThreadEntry = {
+      ...(tool('tool-2k') as Extract<ThreadEntry, { kind: 'tool' }>),
+      content: [{ type: 'markdown', markdown: 'SMALL_LINE\n'.repeat(150) }],
+    }
+    // High-entropy > 4 KB payload fails the <85% compression ratio guard and stays plaintext.
+    let seed = 0x12345678
+    const bytes = new Uint8Array(4_500)
+    for (let i = 0; i < bytes.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      bytes[i] = seed >>> 24
+    }
+    const incompressibleTool: ThreadEntry = {
+      ...(tool('tool-random-6k') as Extract<ThreadEntry, { kind: 'tool' }>),
+      content: [{ type: 'markdown', markdown: Buffer.from(bytes).toString('base64') }],
+    }
+
+    const entries = [mediumTool, mediumThought, mediumAgent, smallTool, incompressibleTool]
+    db.write('s-4k', {
+      head,
+      entries: entries.map((entry, pos) => ({ pos, entry })),
+    })
+    expect(db.page('s-4k', null)?.entries).toEqual(entries)
+    db.close()
+
+    const raw = new DatabaseSync(file)
+    const rawOf = (id: string): string =>
+      String(raw.prepare('SELECT json FROM entries WHERE entry_id = ?').get(id)!.json)
+    expect(rawOf('tool-6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('thought-6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('agent-6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('tool-2k').startsWith('{')).toBe(true)
+    expect(rawOf('tool-random-6k').startsWith('{')).toBe(true)
+    raw.close()
+  })
+
   it('compresses entries mentioning literal "blob" text while keeping actual stored blob refs uncompressed and serving KTGZ outputs/mentions', () => {
     const file = tempFile()
     const db = open(file)
@@ -3661,5 +3730,110 @@ describe('schema v17 maintenance_state migration', () => {
     const check = new DatabaseSync(file)
     expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
     check.close()
+  })
+})
+
+describe('entries_by_kind query plans', () => {
+  it('uses entries_by_kind without PRIMARY KEY scans or temp B-trees across all kind-filtered statements', () => {
+    const file = tempFile()
+    const db = open(file)
+    const entries: PositionedEntry[] = [
+      { pos: 0, entry: user('u0') },
+      ...Array.from({ length: 40 }, (_, i) => ({ pos: i + 1, entry: tool(`t${i}`) })),
+      {
+        pos: 41,
+        entry: {
+          kind: 'artifact',
+          id: 'art-entry-1',
+          artifactId: 'art_1',
+          title: 'Report',
+          version: 1,
+          action: 'create',
+          writes: 1,
+          after: null,
+        },
+      },
+      {
+        pos: 42,
+        entry: {
+          kind: 'plan',
+          id: 'plan-1',
+          items: [{ content: 'ship it', status: 'in_progress', priority: 'high' }],
+        },
+      },
+      { pos: 43, entry: agent('see https://github.com/KettuAI/Kettu/pull/1') },
+      { pos: 44, entry: turnEnd('end0') },
+      {
+        pos: 45,
+        entry: {
+          kind: 'takeover',
+          id: 'tk-1',
+          agentId: 'codex',
+          turns: 1,
+          omitted: 0,
+          carried: '',
+          after: null,
+        },
+      },
+      { pos: 46, entry: user('u1') },
+      { pos: 47, entry: agent('second reply') },
+      { pos: 48, entry: turnEnd('end1') },
+    ]
+    db.write('s1', { head, entries })
+    db.write('s2', { head, entries: turns(3, 5) })
+
+    const indexedStatements = [
+      'ofKind',
+      'latestPlan',
+      'userMessages',
+      'artifactWrites',
+      'lastTurnMs',
+      'turnStarts',
+      'linkingReplies',
+      'lastReply',
+      'turnUsageCosts',
+      'largeToolEntries',
+      'uncompressedEntries',
+    ] as const
+
+    const assertPlans = (conn: ThreadDb, label: string) => {
+      for (const name of indexedStatements) {
+        const plan = conn.explainQueryPlan(name)
+        expect(plan.length, `${label}:${name} plan`).toBeGreaterThan(0)
+        expect(
+          plan.some((line) =>
+            /USING INDEX entries_by_kind \(session_id=\? AND kind=\?(?: AND pos>\?)?\)/.test(line),
+          ),
+          `${label}:${name} should use entries_by_kind, got: ${plan.join(' | ')}`,
+        ).toBe(true)
+        expect(
+          plan.some((line) => /\b(?:entries|e)\s+USING PRIMARY KEY/.test(line)),
+          `${label}:${name} must not scan entries via PRIMARY KEY, got: ${plan.join(' | ')}`,
+        ).toBe(false)
+        expect(
+          plan.some((line) => /USE TEMP B-TREE FOR ORDER BY/.test(line)),
+          `${label}:${name} must not sort via temp B-tree, got: ${plan.join(' | ')}`,
+        ).toBe(false)
+      }
+    }
+
+    assertPlans(db, 'writer')
+
+    // Functional sanity check on reader and writer for the updated queries.
+    const reader = ThreadDb.openReader(file, () => {})
+    assertPlans(reader, 'reader')
+
+    expect(reader.outline('s1')?.entries.map((item) => item.entryId)).toEqual(['u0', 'u1'])
+    const storedOutputs = reader.outputs('s1')
+    expect(storedOutputs?.outputs.artifacts).toEqual([{ id: 'art_1', title: 'Report' }])
+    expect(storedOutputs?.outputs.turnMs).toBe(1)
+    expect(storedOutputs?.outputs.plan?.[0]?.content).toBe('ship it')
+    expect(reader.byKind('s1', 'artifact')?.entries.map((e) => e.pos)).toEqual([41])
+    const history = reader.history('s1', null, 1)
+    expect(history).toMatchObject({ total: 2, first: 2, agentId: 'codex' })
+    expect(history?.entries.map((e) => e.pos)).toEqual([46, 47, 48])
+
+    reader.close()
+    db.close()
   })
 })

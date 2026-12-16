@@ -7,6 +7,7 @@ import { cn } from 'cn'
 import { Button } from '@renderer/components/ui/button'
 import {
   ProtectedDialogContext,
+  ProtectedHostModeContext,
   ProtectedPortalContext,
   useProtectedDialogState,
   useProtectedOverlayContainer,
@@ -64,7 +65,9 @@ function AlertDialogPortal({ container, children, ...props }: AlertDialogPrimiti
         {...props}
       >
         {overlay.portalProbe}
-        <ProtectedPortalContext value={overlay.container}>{children}</ProtectedPortalContext>
+        <ProtectedPortalContext value={overlay.container}>
+          <ProtectedHostModeContext value="overlay">{children}</ProtectedHostModeContext>
+        </ProtectedPortalContext>
       </AlertDialogPrimitive.Portal>
     )
   }

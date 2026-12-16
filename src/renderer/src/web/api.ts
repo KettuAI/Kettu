@@ -10,7 +10,10 @@ import {
   pushedAttention,
   type AttentionNotice,
 } from '@shared/attention'
-import { resolveNotificationSound } from '@shared/notification-sounds'
+import {
+  isPlayableNotificationSoundPreset,
+  resolveNotificationSound,
+} from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
 import {
   encodeRemoteDesktopControlMessage,
@@ -790,6 +793,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),
+      chooseExtensionFile: () => Promise.resolve(null),
+      choosePublishZip: () => Promise.resolve(null),
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
@@ -882,7 +887,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       test: async () => {
         const { i18n } = await import('@renderer/lib/i18n')
         const shown = await notifyTest(
-          { notifications: browserNotifications(), settings: () => settings.current() },
+          {
+            notifications: browserNotifications(),
+            settings: () => settings.current(),
+            playThemeSound: (scenario) => tryPlayWebThemeSound(scenario, settings.current()),
+          },
           {
             title: i18n.t('web:notifications.testTitle'),
             body: i18n.t(
@@ -894,7 +903,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (shown) void context.push?.sync()
         return shown
       },
-      previewSound: (sound) => playWebNotificationSound(sound),
+      previewSound: async (sound, scenario) => {
+        if (scenario && isPlayableNotificationSoundPreset(sound)) {
+          if (await tryPlayWebThemeSound(scenario, settings.current())) return true
+        }
+        return playWebNotificationSound(sound)
+      },
     },
     // A browser has no notch island: its switch shows only in the macOS app.
     island: {

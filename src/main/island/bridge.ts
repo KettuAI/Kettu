@@ -87,6 +87,7 @@ export interface IslandConnection {
 }
 
 export interface IslandLog {
+  debug?(message: string): void
   info(message: string): void
   warn(message: string): void
   error(message: string): void
@@ -174,6 +175,33 @@ const LIMIT_POP: Record<'near' | 'reached' | 'reset', PopKind> = {
   near: 'limit-near',
   reached: 'limit-reached',
   reset: 'limit-reset',
+}
+
+/** Routine high-frequency helper status lines (e.g. `view 157: ...`) logged at `debug`. */
+const ROUTINE_HELPER_STDERR = /^(?:view|change)\s+\d+:/i
+/** Helper stderr lines indicating crashes or errors that stay visible at `error`. */
+const ERROR_HELPER_STDERR =
+  /\b(?:fatal|panic|exception|abort(?:ed)?|crash(?:ed)?|segfault|error)\b/i
+/** Helper stderr lines indicating warnings or failures that stay visible at `warn`. */
+const WARN_HELPER_STDERR = /\b(?:warn(?:ing)?|failed|could not|unable to|dropped|invalid)\b/i
+
+/** Routes a non-empty helper stderr line to the appropriate log level. */
+export function logHelperStderrLine(log: IslandLog, line: string): void {
+  const trimmed = line.trim()
+  if (!trimmed) return
+  if (ROUTINE_HELPER_STDERR.test(trimmed)) {
+    log.debug?.(`helper: ${trimmed}`)
+    return
+  }
+  if (ERROR_HELPER_STDERR.test(trimmed)) {
+    log.error(`helper: ${trimmed}`)
+    return
+  }
+  if (WARN_HELPER_STDERR.test(trimmed)) {
+    log.warn(`helper: ${trimmed}`)
+    return
+  }
+  log.info(`helper: ${trimmed}`)
 }
 
 export class IslandBridge {
@@ -573,7 +601,9 @@ export class IslandBridge {
     )
     helper.onStdout((chunk) => reader.push(chunk))
     helper.onStderr((text) => {
-      for (const line of text.split('\n')) if (line.trim()) this.deps.log.info(`helper: ${line}`)
+      for (const line of text.split(/\r?\n/)) {
+        if (line.trim()) logHelperStderrLine(this.deps.log, line)
+      }
     })
     helper.onExit((code, signal) => this.exited(helper, code, signal))
     this.setPhase('handshake')

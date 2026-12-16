@@ -408,6 +408,109 @@ describe('agent environment keys in the key store', () => {
     await keys.setAgentEnv('glm-agent', 'ZHIPU_API_KEY', null)
     expect(keys.agentEnvState()).toEqual({})
   })
+
+  it('enforces MAX_INPUTS per agent without corrupting the vault on reload', async () => {
+    const keys = await load()
+    for (let i = 0; i < 64; i++) {
+      await keys.setAgentEnv('glm-agent', `VAR_${i}`, `val-${i}`)
+    }
+    // Updating an existing variable at the 64-entry limit stays allowed.
+    await keys.setAgentEnv('glm-agent', 'VAR_0', 'updated-0')
+    // Adding a 65th variable is rejected before committing to disk.
+    await expect(keys.setAgentEnv('glm-agent', 'VAR_64', 'overflow')).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    expect(keys.agentEnvState()['glm-agent']).toHaveLength(64)
+
+    // Clearing one variable frees a slot for a new one.
+    await keys.setAgentEnv('glm-agent', 'VAR_63', null)
+    await keys.setAgentEnv('glm-agent', 'VAR_64', 'fits-now')
+
+    const reloaded = await load()
+    expect(reloaded.contentsForHost().agentEnv['glm-agent']?.VAR_0).toBe('updated-0')
+    expect(reloaded.contentsForHost().agentEnv['glm-agent']?.VAR_64).toBe('fits-now')
+    expect(Object.keys(reloaded.contentsForHost().agentEnv['glm-agent'] ?? {})).toHaveLength(64)
+    const names = await readdir(dir)
+    expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
+  })
+
+  it('enforces MAX_MARKET_SERVERS agents without corrupting the vault on reload', async () => {
+    const keys = await load()
+    for (let i = 0; i < 200; i++) {
+      await keys.setAgentEnv(`agent-${i}`, 'API_KEY', `secret-${i}`)
+    }
+    // Updating an already-stored agent at the 200-agent limit stays allowed.
+    await keys.setAgentEnv('agent-0', 'EXTRA_KEY', 'extra-0')
+    // Adding a 201st distinct agent is rejected before committing.
+    await expect(keys.setAgentEnv('agent-200', 'API_KEY', 'overflow')).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+
+    const reloaded = await load()
+    expect(Object.keys(reloaded.contentsForHost().agentEnv)).toHaveLength(200)
+    expect(reloaded.contentsForHost().agentEnv['agent-0']?.EXTRA_KEY).toBe('extra-0')
+    expect(reloaded.contentsForHost().agentEnv['agent-200']).toBeUndefined()
+    const names = await readdir(dir)
+    expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
+  })
+})
+
+describe('applySyncSecrets store limit parity', () => {
+  it('caps synced mcpValues, agentEnv, providerKeys, and botChannelSecrets to loadable limits', async () => {
+    const keys = await load()
+    await keys.setProviderKey('existing-provider', 'sk-existing-secret')
+
+    const oversizedInputs: Record<string, string> = {}
+    for (let i = 0; i < 70; i++) oversizedInputs[`K_${i}`] = `v-${i}`
+
+    const oversizedMcp: Record<string, Record<string, string>> = {}
+    const oversizedAgentEnv: Record<string, Record<string, string>> = {}
+    for (let i = 0; i < 205; i++) {
+      oversizedMcp[`srv-${i}`] = i === 0 ? oversizedInputs : { TOKEN: `tok-${i}` }
+      oversizedAgentEnv[`agent-${i}`] = i === 0 ? oversizedInputs : { API_KEY: `key-${i}` }
+    }
+
+    const oversizedChannels: Record<string, string> = {}
+    for (let i = 0; i < 20; i++) oversizedChannels[`field_${i}`] = `val-${i}`
+
+    await keys.applySyncSecrets({
+      mcpValues: oversizedMcp,
+      agentEnv: oversizedAgentEnv,
+      providerKeys: {
+        'bad-line-break': 'sk-bad\nsecret',
+        'good-provider': 'sk-good-secret',
+      },
+      botChannelSecrets: {
+        bcc_0123456789abcdefABCD: oversizedChannels,
+      },
+    })
+
+    // Deleting an entry and adding a replacement in the same patch works even at the limit.
+    await keys.applySyncSecrets({
+      agentEnv: {
+        'agent-205': { API_KEY: 'replacement-key' },
+        'agent-1': null,
+      },
+    })
+
+    // Reloading from disk must succeed with zero quarantine and preserve existing secrets.
+    const reloaded = await load()
+    expect(Object.keys(reloaded.contentsForHost().agentEnv)).toHaveLength(200)
+    expect(Object.keys(reloaded.contentsForHost().agentEnv['agent-0'] ?? {})).toHaveLength(64)
+    expect(reloaded.contentsForHost().agentEnv['agent-1']).toBeUndefined()
+    expect(reloaded.contentsForHost().agentEnv['agent-205']).toEqual({
+      API_KEY: 'replacement-key',
+    })
+    expect(reloaded.contentsForHost().providerKeys).toEqual({
+      'existing-provider': 'sk-existing-secret',
+      'good-provider': 'sk-good-secret',
+    })
+    expect(
+      Object.keys(reloaded.contentsForHost().botChannelSecrets?.bcc_0123456789abcdefABCD ?? {}),
+    ).toHaveLength(16)
+    const names = await readdir(dir)
+    expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
+  })
 })
 
 describe('the secrets of plugins in the key store', () => {

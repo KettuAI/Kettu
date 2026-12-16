@@ -34,6 +34,7 @@ import {
 } from '@shared/host-dispatch'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
 import { HostError, invalidParams } from './errors'
 import { isAbsolutePath, samePath } from './paths'
@@ -383,6 +384,11 @@ export class SessionDispatcher {
     )
   }
 
+  private remoteHostContext(hostId: string): { hostId: string; hostName?: string } {
+    const cached = this.remoteTargetsCache.find((target) => target.hostId === hostId)
+    return cached?.name ? { hostId, hostName: cached.name } : { hostId }
+  }
+
   /** Turns a missing bridge or a failed answer into a HostError. */
   private async callBridge<T>(call: HostBridgeCall): Promise<T> {
     if (!this.deps.bridge) {
@@ -393,15 +399,43 @@ export class SessionDispatcher {
     }
     const answer = await this.deps.bridge(call)
     if (!answer.ok) {
-      const code =
-        answer.code === 'not_found'
+      const code: PortErrorCode =
+        answer.remoteCode ??
+        (answer.code === 'not_found'
           ? 'not_found'
           : answer.code === 'conflict'
             ? 'conflict'
-            : answer.code === 'offline'
-              ? 'unavailable'
-              : 'internal'
-      throw new HostError(code, answer.message)
+            : answer.code === 'invalid'
+              ? 'invalid_params'
+              : answer.code === 'offline'
+                ? 'unavailable'
+                : 'internal')
+      const targetHost = 'hostId' in call ? this.remoteHostContext(call.hostId) : null
+      const baseData =
+        answer.data !== null && typeof answer.data === 'object' && !Array.isArray(answer.data)
+          ? (answer.data as Record<string, unknown>)
+          : {}
+      const data =
+        targetHost || Object.keys(baseData).length > 0 || answer.remoteCode
+          ? {
+              ...baseData,
+              ...(targetHost
+                ? {
+                    hostId: targetHost.hostId,
+                    ...(targetHost.hostName ? { hostName: targetHost.hostName } : {}),
+                  }
+                : {}),
+              ...(answer.remoteCode ? { remoteCode: answer.remoteCode } : {}),
+            }
+          : undefined
+      const rawMessage = formatPortErrorMessage(answer.message)
+      const message =
+        rawMessage.trim() === '' || rawMessage === '[object Object]'
+          ? targetHost
+            ? `Remote host "${targetHost.hostName ?? targetHost.hostId}" failed (${code}).`
+            : `Remote bridge call failed (${code}).`
+          : rawMessage
+      throw new HostError(code, message, data)
     }
     return answer.data as T
   }
@@ -490,14 +524,14 @@ export class SessionDispatcher {
     if (!params.targetHost.online) {
       throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
     }
-    const localHostId = this.deps.hostId()
-    const localHostName = this.deps.hostName()
+    const localHostId = this.deps.hostId().trim() || 'local'
+    const localHostName = this.deps.hostName().trim()
     const originTitle = this.deps.sessionTitle(params.originSessionId)
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
       hostId: localHostId,
-      hostName: localHostName,
+      ...(localHostName ? { hostName: localHostName } : {}),
       ...(params.report ? {} : { report: false }),
     }
     const resolvedRepositories =
@@ -532,7 +566,7 @@ export class SessionDispatcher {
       from,
       remoteStartedBy: {
         hostId: localHostId,
-        hostName: localHostName,
+        ...(localHostName ? { hostName: localHostName } : {}),
         sessionId: params.originSessionId,
       },
     }
@@ -622,7 +656,10 @@ export class SessionDispatcher {
         at: now,
       })
       .catch((error: unknown) => {
-        this.deps.log('warn', `Failed to record remote dispatch notice: ${String(error)}`)
+        this.deps.log(
+          'warn',
+          `Failed to record remote dispatch notice: ${formatPortErrorMessage(error)}`,
+        )
       })
 
     this.replayCachedSummary(params.targetHost.hostId, created.id, minSummarySeq)
@@ -1213,7 +1250,10 @@ export class SessionDispatcher {
           at: item.settledAt,
         })
         .catch((error: unknown) => {
-          this.deps.log('warn', `Failed to record remote dispatch report: ${String(error)}`)
+          this.deps.log(
+            'warn',
+            `Failed to record remote dispatch report: ${formatPortErrorMessage(error)}`,
+          )
         })
     }
 
@@ -1233,7 +1273,7 @@ export class SessionDispatcher {
         .catch((error: unknown) => {
           this.deps.log(
             'warn',
-            `Failed to deliver remote report to ${item.originSessionId}: ${String(error)}`,
+            `Failed to deliver remote report to ${item.originSessionId}: ${formatPortErrorMessage(error)}`,
           )
         })
     }
@@ -1271,7 +1311,7 @@ export class SessionDispatcher {
         await writeFileAtomic(this.ledgerFile, JSON.stringify(payload, null, 2))
       })
       .catch((error: unknown) => {
-        this.deps.log('warn', `Failed to persist dispatch ledger: ${String(error)}`)
+        this.deps.log('warn', `Failed to persist dispatch ledger: ${formatPortErrorMessage(error)}`)
       })
   }
 

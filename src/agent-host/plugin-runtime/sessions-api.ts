@@ -122,18 +122,78 @@ function whole(o: Args, key: string, min: number, max: number, fallback: number)
 
 /** Independent concurrency cap for plugin-started sessions, unaffected by user agent settings. */
 export const PLUGIN_WORKING_LIMIT = 3
+/** Rolling 24-hour cap on sessions a single plugin may start via `sessions.start`. */
+export const PLUGIN_DAILY_START_LIMIT = 10
+export const PLUGIN_DAILY_START_WINDOW_MS = 24 * 60 * 60_000
+
+interface RecordedStart {
+  id: string | null
+  at: number
+}
 
 /**
- * Plugin-started sessions keep an independent concurrency cap; Settings limits apply to agents.
+ * Enforces both the concurrency cap (3 working at once) and the rolling 24-hour daily cap
+ * (10 starts in 24h) for `sessions.start`, reserving an in-flight slot so parallel calls
+ * cannot race past the cap. Does not affect `bots.inbound`.
  */
-function refuseOverLimit(pluginId: string, deps: PluginSessionsDeps): void {
+function reserveStartSlot(
+  pluginId: string,
+  deps: PluginSessionsDeps,
+  recentStarts: Map<string, RecordedStart[]>,
+): { commit(sessionId: string): void; release(): void } {
   const starter = pluginStarter(pluginId)
-  const limit = startLimit(starter, deps.startedBy(starter), { working: PLUGIN_WORKING_LIMIT })
+  const existing = deps.startedBy(starter)
+  const limit = startLimit(starter, existing, { working: PLUGIN_WORKING_LIMIT })
   if (limit?.kind === 'working') {
     throw new Error(
       `This plugin has ${limit.limit} sessions working, the most at once. ` +
         'It can start another when one of them ends.',
     )
+  }
+
+  const now = deps.now()
+  const cutoff = now - PLUGIN_DAILY_START_WINDOW_MS
+  const entries = (recentStarts.get(pluginId) ?? []).filter(
+    (entry) => entry.id === null || entry.at > cutoff,
+  )
+  const recentIds = new Set(
+    existing
+      .filter((session) => session.startedBy === starter && session.createdAt > cutoff)
+      .map((session) => session.id),
+  )
+  let extraCount = 0
+  for (const entry of entries) {
+    if (entry.id === null || !recentIds.has(entry.id)) extraCount++
+  }
+  const dailyTotal = recentIds.size + extraCount
+  if (dailyTotal >= PLUGIN_DAILY_START_LIMIT) {
+    recentStarts.set(pluginId, entries)
+    throw new Error(
+      `This plugin has started ${PLUGIN_DAILY_START_LIMIT} sessions in the last 24 hours, the daily limit. ` +
+        'Try again later.',
+    )
+  }
+
+  const slot: RecordedStart = { id: null, at: now }
+  entries.push(slot)
+  recentStarts.set(pluginId, entries)
+  let settled = false
+  return {
+    commit: (sessionId: string) => {
+      if (settled) return
+      settled = true
+      slot.id = sessionId
+      slot.at = deps.now()
+    },
+    release: () => {
+      if (settled) return
+      settled = true
+      const list = recentStarts.get(pluginId)
+      if (!list) return
+      const index = list.indexOf(slot)
+      if (index >= 0) list.splice(index, 1)
+      if (list.length === 0) recentStarts.delete(pluginId)
+    },
   }
 }
 
@@ -167,6 +227,7 @@ function startMode(o: Args, agentId: AgentId): string | undefined {
 }
 
 export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApiCall> {
+  const recentStarts = new Map<string, RecordedStart[]>()
   const resolvePlatform = (): Platform =>
     (typeof deps.platform === 'function' ? deps.platform() : deps.platform) ??
     (process.platform as Platform)
@@ -228,19 +289,25 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         if (o.project !== undefined && typeof o.project !== 'string') {
           throw new Error('project must be a folder path')
         }
-        refuseOverLimit(pluginId, deps)
-        const agentId = startAgent(o, deps)
-        const mode = startMode(o, agentId)
-        // Only a project the user has: a session reads and edits the folder it starts in.
-        const projectPath = o.project === undefined ? null : deps.project(o.project as string)
-        const id = await deps.start(pluginId, {
-          prompt,
-          projectPath,
-          agentId,
-          ...(mode === undefined ? {} : { mode }),
-          ...(title === undefined ? {} : { title }),
-        })
-        return sessionInfo(deps.summary(id))
+        const slot = reserveStartSlot(pluginId, deps, recentStarts)
+        try {
+          const agentId = startAgent(o, deps)
+          const mode = startMode(o, agentId)
+          // Only a project the user has: a session reads and edits the folder it starts in.
+          const projectPath = o.project === undefined ? null : deps.project(o.project as string)
+          const id = await deps.start(pluginId, {
+            prompt,
+            projectPath,
+            agentId,
+            ...(mode === undefined ? {} : { mode }),
+            ...(title === undefined ? {} : { title }),
+          })
+          slot.commit(id)
+          return sessionInfo(deps.summary(id))
+        } catch (error) {
+          slot.release()
+          throw error
+        }
       },
     },
     'sessions.send': {

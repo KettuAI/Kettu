@@ -18,6 +18,7 @@ import {
   type ControlWaitOptions,
   type SurfaceControls,
 } from '@shared/control'
+import { originOf } from './origins'
 import { isNeverOpened } from './policy'
 import { asCdpTarget, type CdpTarget, type CdpTargetLike } from './transport'
 
@@ -33,6 +34,8 @@ export const SETTLE_MAX_MS = 5_000
 export const MAX_PAGE_HEIGHT = 8_000
 /** A screenshot's longer side, in pixels. */
 export const MAX_SHOT_SIDE = 2_000
+/** JPEG quality (0-100) for `browser_take_screenshot` captures. */
+export const SCREENSHOT_JPEG_QUALITY = 85
 export const MAX_CONSOLE = 200
 export const MAX_REQUESTS = 300
 /** The longest JSON value browser_evaluate returns. */
@@ -99,8 +102,18 @@ export interface BrowserCdpDeps {
   ): Promise<T>
   /** The agent acts on the page, at a point for a click or a field, for its pointer and light. */
   acted?(sessionId: string, at: { x: number; y: number } | null, click: boolean): void
-  /** 在拿到控制权后、执行工具逻辑前准备目标标签页（例如重新附加外部调试器或恢复尺寸）。 */
+  /** Prepares the target tab after acquiring control (e.g. reattaching external debugger). */
   prepareTab?(sessionId: string, tool: BrowserToolName): Promise<void>
+  /**
+   * Verifies that the active tab's current URL/origin is allowed for `sessionId` (used for
+   * external desktop browsers to reject disallowed schemes and enforce `strictOrigins`).
+   */
+  verifyOrigin?(
+    sessionId: string,
+    tool: BrowserToolName,
+    phase: 'before' | 'after',
+    approvedOrigin?: string | null,
+  ): Promise<string | null>
   /** 通知外部覆盖层开关输入护盾通行门，确保智能体自身的 CDP Input 事件不受锁屏护盾阻挡。 */
   setInjecting?(tabId: string, active: boolean): Promise<void>
   log(level: 'warn' | 'error', message: string): void
@@ -126,6 +139,7 @@ export interface BrowserCdpCallOptions {
 
 interface CallContext {
   sessionId: string
+  tool: BrowserToolName
   /** Tab pinned for this call only so a popup opened mid-action takes over only in afterAction. */
   tabId: string | null
   /** Wait options for SurfaceControls gating during this call. */
@@ -136,6 +150,8 @@ interface CallContext {
   abortedWith: ToolFailure | null
   /** `browser_upload_file` 审批通过后的校验上下文。 */
   upload?: BrowserCdpUploadContext
+  /** Origin verified during this call so same-origin `'after'` checks avoid duplicate prompts. */
+  verifiedOrigin?: string | null
 }
 
 /** Bounded main-process execution timeout for a browser tool call; null for user-driven ask calls. */
@@ -984,6 +1000,7 @@ export class BrowserCdp {
         }
     const ctx: CallContext = {
       sessionId,
+      tool,
       // Navigation and tab-management tools pick or create the target tab themselves.
       tabId:
         tool === 'browser_navigate' || tool === 'browser_tabs' ? null : this.deps.tab(sessionId),
@@ -1031,6 +1048,9 @@ export class BrowserCdp {
           ctx.tabId = this.deps.tab(sessionId)
           this.pageOf(sessionId)
         }
+        if (tool !== 'browser_navigate' && tool !== 'browser_tabs') {
+          await this.checkTabOrigin(sessionId, tool, 'before')
+        }
         return runner()
       })
       // Suppress unhandled rejections if an abandoned CDP command settles after abort/timeout.
@@ -1059,6 +1079,7 @@ export class BrowserCdp {
     wait: ControlWaitOptions,
     options?: BrowserCdpCallOptions,
   ): Promise<BrowserCallResult> {
+    await this.checkTabOrigin(sessionId, 'browser_ask_user', 'before')
     const contents = this.contentsOf(sessionId)
     const step = isControlStep(args.step) ? args.step : 'other'
     const reason = typeof args.reason === 'string' ? args.reason : ''
@@ -1206,6 +1227,45 @@ export class BrowserCdp {
     if (ctx.abortedWith) throw ctx.abortedWith
     await this.deps.controls.gate(sessionId, ctx.wait)
     if (ctx.abortedWith) throw ctx.abortedWith
+  }
+
+  private clearTabBuffers(sessionId: string): void {
+    const tab = this.tabOf(sessionId)
+    const page = tab === null ? undefined : this.pages.get(tab)
+    if (!page) return
+    page.snapshot = null
+    page.console.length = 0
+    page.requests.length = 0
+  }
+
+  /** Verifies active-tab scheme and origin before/after page access, wiping buffered data on denial. */
+  private async checkTabOrigin(
+    sessionId: string,
+    tool: BrowserToolName,
+    phase: 'before' | 'after',
+    approvedOrigin?: string | null,
+  ): Promise<void> {
+    if (!this.deps.verifyOrigin) return
+    const ctx = this.context.getStore()
+    const knownOrigin =
+      approvedOrigin !== undefined
+        ? approvedOrigin
+        : ctx && ctx.sessionId === sessionId
+          ? ctx.verifiedOrigin
+          : undefined
+    try {
+      const verified = await this.deps.verifyOrigin(sessionId, tool, phase, knownOrigin)
+      if (ctx && ctx.sessionId === sessionId) {
+        ctx.verifiedOrigin = verified
+      }
+    } catch (error) {
+      const failed = failure(error)
+      if (failed.code === 'not_allowed') {
+        this.clearTabBuffers(sessionId)
+      }
+      throw failed
+    }
+    await this.gate(sessionId)
   }
 
   /** Runs one CDP command, once the page is the agent's: the user may hold it meanwhile. */
@@ -1547,6 +1607,7 @@ export class BrowserCdp {
     const page = this.pageOf(sessionId)
     const contents = this.contentsOf(sessionId)
     const { outline } = await this.capture(sessionId, page)
+    await this.checkTabOrigin(sessionId, 'browser_snapshot', 'after')
     const url = contents.getURL()
     const title = contents.getTitle()
     return {
@@ -1560,10 +1621,12 @@ export class BrowserCdp {
     sessionId: string,
     page: PageState,
     text: string,
+    approvedOrigin?: string | null,
   ): Promise<BrowserCallResult> {
     // A popup the action opened becomes the agent's tab, and the result is that tab's. Its first
     // request shows on the opener too and never ends there, so the opener is not waited for.
     const ctx = this.context.getStore()
+    const tool = ctx && ctx.sessionId === sessionId ? ctx.tool : 'browser_snapshot'
     const held = ctx && ctx.sessionId === sessionId ? ctx.tabId : null
     const moved = (): string | null => {
       const now = this.deps.tab(sessionId)
@@ -1575,8 +1638,10 @@ export class BrowserCdp {
     if (switched && ctx && ctx.sessionId === sessionId) ctx.tabId = now
     const current = this.pageOf(sessionId)
     if (switched) await this.settle(sessionId, current)
+    await this.checkTabOrigin(sessionId, tool, 'after', approvedOrigin)
     const contents = this.contentsOf(sessionId)
     const { outline } = await this.capture(sessionId, current)
+    await this.checkTabOrigin(sessionId, tool, 'after')
     const url = contents.getURL()
     const title = contents.getTitle()
     const dialogs = page.dialogs.splice(0)
@@ -1602,6 +1667,7 @@ export class BrowserCdp {
       outcome = await this.deps.load(sessionId, url)
     } catch (error) {
       const failed = failure(error)
+      if (failed.code === 'not_allowed') this.clearTabBuffers(sessionId)
       // A refused site or an unavailable browser keeps its own code; anything else is a load failure.
       if (
         failed.code === 'navigation_failed' ||
@@ -1615,7 +1681,9 @@ export class BrowserCdp {
     const page = this.pageOf(sessionId)
     const status = page.status
     await this.settle(sessionId, page)
+    await this.checkTabOrigin(sessionId, 'browser_navigate', 'after', originOf(outcome.url))
     const { outline } = await this.capture(sessionId, page)
+    await this.checkTabOrigin(sessionId, 'browser_navigate', 'after')
     const contents = this.contentsOf(sessionId)
     const title = contents.getTitle() || outcome.title
     const shown = contents.getURL() || outcome.url
@@ -1661,22 +1729,28 @@ export class BrowserCdp {
 
   private async navigateBack(sessionId: string): Promise<BrowserCallResult> {
     const page = this.pageOf(sessionId)
+    let outcome: LoadOutcome
     try {
-      await this.deps.back(sessionId)
+      outcome = await this.deps.back(sessionId)
     } catch (error) {
-      throw failure(error)
+      const failed = failure(error)
+      if (failed.code === 'not_allowed') this.clearTabBuffers(sessionId)
+      throw failed
     }
-    return this.afterAction(sessionId, page, 'Went back one page.')
+    return this.afterAction(sessionId, page, 'Went back one page.', originOf(outcome.url))
   }
 
   private async reload(sessionId: string): Promise<BrowserCallResult> {
     const page = this.pageOf(sessionId)
+    let outcome: LoadOutcome
     try {
-      await this.deps.reload(sessionId)
+      outcome = await this.deps.reload(sessionId)
     } catch (error) {
-      throw failure(error)
+      const failed = failure(error)
+      if (failed.code === 'not_allowed') this.clearTabBuffers(sessionId)
+      throw failed
     }
-    return this.afterAction(sessionId, page, 'Reloaded the page.')
+    return this.afterAction(sessionId, page, 'Reloaded the page.', originOf(outcome.url))
   }
 
   /** The backend id of a snapshot's ref; a ref from an earlier document is stale. */
@@ -2458,7 +2532,8 @@ export class BrowserCdp {
     const scale = clip && longest > MAX_SHOT_SIDE ? MAX_SHOT_SIDE / longest : 1
     const capture = (): Promise<{ data: string }> =>
       this.send<{ data: string }>(sessionId, 'Page.captureScreenshot', {
-        format: 'png',
+        format: 'jpeg',
+        quality: SCREENSHOT_JPEG_QUALITY,
         fromSurface: true,
         ...(clip
           ? {
@@ -2470,17 +2545,20 @@ export class BrowserCdp {
       })
     // Wait for control before covering the page so takeover pauses never leave a still over it.
     await this.gate(sessionId)
+    await this.checkTabOrigin(sessionId, 'browser_take_screenshot', 'after')
     const tab = this.tabOf(sessionId)
     const signal = this.signalOf(sessionId)
     const captured =
       tab !== null && this.deps.steady
         ? await this.deps.steady(tab, capture, signal ? { signal } : undefined)
         : await capture()
+    await this.checkTabOrigin(sessionId, 'browser_take_screenshot', 'after')
     const contents = this.contentsOf(sessionId)
     return {
       text: `Took a screenshot of ${what} at ${contents.getURL() || 'about:blank'}.`,
       value: { url: contents.getURL(), title: contents.getTitle() },
       image: captured.data,
+      imageMimeType: 'image/jpeg',
     }
   }
 
@@ -2515,7 +2593,12 @@ export class BrowserCdp {
     const deadline = Date.now() + (seconds ?? 30) * 1000
     if (text !== undefined || gone !== undefined) {
       let seen: boolean
+      let checkedNav = page.nav
       for (;;) {
+        if (page.nav !== checkedNav) {
+          await this.checkTabOrigin(sessionId, 'browser_wait_for', 'after')
+          checkedNav = page.nav
+        }
         const body = await this.pageText(sessionId)
         seen = text !== undefined ? body.includes(text) : !body.includes(gone!)
         if (seen || Date.now() >= deadline) break
@@ -2537,8 +2620,10 @@ export class BrowserCdp {
         await sleep(Math.min(100, Math.max(1, until - Date.now())))
       }
     }
+    await this.checkTabOrigin(sessionId, 'browser_wait_for', 'after')
     const contents = this.contentsOf(sessionId)
     const { outline } = await this.capture(sessionId, page)
+    await this.checkTabOrigin(sessionId, 'browser_wait_for', 'after')
     return {
       text:
         text !== undefined
@@ -2650,6 +2735,7 @@ export class BrowserCdp {
     if (Buffer.byteLength(json, 'utf8') > MAX_VALUE_BYTES) {
       json = `${json.slice(0, MAX_VALUE_BYTES)}\n… the value was longer than 64 KB`
     }
+    await this.checkTabOrigin(sessionId, 'browser_evaluate', 'after')
     const contents = this.contentsOf(sessionId)
     return {
       text: `Ran the function on ${contents.getURL() || 'about:blank'}.`,

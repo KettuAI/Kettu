@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { LastRequest } from '@shared/model-requests'
-import { addSpeedSample, buildSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import { addSpeedSample, agentTimedRequest, latestTime, timeRequest } from '@shared/output-speed'
 import { addTurnCacheSample } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
@@ -558,18 +558,15 @@ export class AgyMetrics {
     const nativeStreamMs =
       typeof step.streamingMs === 'number' && step.streamingMs > 0 ? step.streamingMs : null
     const nativeTtftMs = typeof step.ttftMs === 'number' && step.ttftMs >= 0 ? step.ttftMs : null
-    const nativeTotalMs = nativeStreamMs !== null ? (nativeTtftMs ?? 0) + nativeStreamMs : null
+    const nativeTotalMs =
+      nativeStreamMs !== null && nativeTtftMs !== null ? nativeTtftMs + nativeStreamMs : null
     const observedTotalMs =
       sentAt !== null && snapshot.endedAt >= sentAt ? snapshot.endedAt - sentAt : null
+    // agy's own timing covers the thinking before the first token, which its streaming alone
+    // leaves out while the output tokens count it; without both, time it from the ACP stream.
     const sample =
-      nativeStreamMs !== null && step.output > 0
-        ? buildSpeedSample({
-            tokens: step.output,
-            streamMs: nativeStreamMs,
-            firstTokenMs: nativeTtftMs,
-            totalMs: nativeTotalMs ?? observedTotalMs,
-          })
-        : timeRequest(step.output, sentAt, snapshot.firstOutputAt, snapshot.endedAt)
+      agentTimedRequest(step.output, nativeTtftMs, nativeStreamMs) ??
+      timeRequest(step.output, sentAt, snapshot.firstOutputAt, snapshot.endedAt)
     const speed = sample && addSpeedSample(session.speed, sample, turnSince)
     const lastRequest: LastRequest = {
       at: sentAt ?? step.createdAt ?? snapshot.endedAt,
@@ -577,9 +574,7 @@ export class AgyMetrics {
       cacheRead: step.cacheRead,
       cacheWrite: step.cacheWrite,
       output: step.output,
-      ms:
-        nativeTotalMs ??
-        (sentAt !== null && snapshot.endedAt >= sentAt ? snapshot.endedAt - sentAt : null),
+      ms: nativeTotalMs ?? observedTotalMs,
     }
     const turnCache = addTurnCacheSample(session.turnCache, lastRequest, turnSince)
     const latestSeq = state.captureSeq === seq

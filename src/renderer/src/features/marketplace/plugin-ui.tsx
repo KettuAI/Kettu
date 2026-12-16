@@ -2,7 +2,7 @@
 // installed one, its controls and page, and the "From <plugin>" mark on the skills, servers and
 // workflows it brought.
 
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -12,23 +12,28 @@ import {
   MoreHorizontalIcon,
   PuzzleIcon,
   Undo02Icon,
+  Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { PLUGIN_FORMAT, pluginState } from '@shared/plugins'
 import type { InstalledKettuPlugin, PluginContents } from '@shared/plugins'
 import { communityName, type CommunityItem } from '@shared/market-community'
-import type { MarketListing } from '@shared/market-publish'
+import { toHandle, type MarketListing } from '@shared/market-publish'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import type { MarketplaceTab } from '@renderer/stores/view'
+import { setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { useBusy, useChoosableAgents } from './hooks'
+import { useCanPublishNow } from './published-hooks'
 import { homeShort } from './model'
 import {
   checkPluginUpdate,
@@ -61,9 +66,14 @@ import {
   type PluginItemRow,
   type PluginTag,
 } from './plugin-model'
+import { usePublishedStore } from './published-hooks'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
 import { kettuPluginSubject } from './tile-art'
+
+const PublishWizardDialog = lazy(() =>
+  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
+)
 
 function useTagLabel(): (tag: PluginTag) => string {
   const { t } = useTranslation('marketplace')
@@ -217,13 +227,52 @@ export function PluginControls({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const cloudOff = useCloudOffHere()
+  const canPublish = useCanPublishNow()
+  const publishedStore = usePublishedStore()
+  const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
+  const [publishOpen, setPublishOpen] = useState(false)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
   const rollBackTo = plugin.previous?.version
+  const localPath = plugin.source.kind === 'local' ? plugin.source.path : null
+  const isPublished = Boolean(
+    localPath &&
+    (Object.values(published?.origins ?? {}).some((origin) => origin.path === localPath) ||
+      (published?.mine?.listings ?? []).some(
+        (listing) =>
+          listing.kind === 'agent-plugin' && listing.slug === toHandle(plugin.contents.name),
+      )),
+  )
+  const handleCheckUpdates = () => {
+    if (plugin.source.kind === 'kettu' && cloudOff) {
+      toast(t('updates.cloudOff'), undefined, { tone: 'warning' })
+      return
+    }
+    void checkPluginUpdate(scope, plugin)
+  }
+  const handlePublishClick = () => {
+    if (!canPublish) {
+      toast(t('redesign.publish.signInFirst'))
+      setMarketplaceTab('published')
+      return
+    }
+    setPublishOpen(true)
+  }
   return (
     <>
       <PluginStateMark plugin={plugin} />
+      {localPath && !isWeb && (
+        <Button
+          size="sm"
+          variant={isPublished ? 'secondary' : 'primary'}
+          icon={<Icon icon={Upload01Icon} size={14} />}
+          onClick={handlePublishClick}
+        >
+          {isPublished ? t('redesign.publish.newVersionShort') : t('published.publish')}
+        </Button>
+      )}
       <SettingSwitch
         label={t('listing.switch', { name: title })}
         checked={plugin.enabled}
@@ -241,10 +290,10 @@ export function PluginControls({
                 onSelect: () => void reloadPlugin(scope, plugin),
               }
             : {
-                label: t('plugin.menu.checkUpdates'),
+                label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
                 icon: ArrowReloadHorizontalIcon,
                 disabled: busy,
-                onSelect: () => void checkPluginUpdate(scope, plugin),
+                onSelect: handleCheckUpdates,
               },
           ...(plugin.previous
             ? [
@@ -285,6 +334,15 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
+      {publishOpen && localPath && (
+        <Suspense fallback={null}>
+          <PublishWizardDialog
+            open
+            initialChoice={{ path: localPath, draftId: null }}
+            onOpenChange={setPublishOpen}
+          />
+        </Suspense>
+      )}
     </>
   )
 }

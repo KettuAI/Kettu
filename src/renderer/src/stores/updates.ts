@@ -3,6 +3,7 @@ import type { FleetHarnessBatchEntry } from '@shared/fleet-harness-updates'
 import type { AgentId } from '@shared/thread'
 import {
   compareReleaseVersions,
+  isBetaVotingOpen,
   normalizeReleaseVersion,
   shouldDismissUpdatedNoticeOnReleaseNotesClose,
   type BetaVerificationSnapshot,
@@ -324,7 +325,7 @@ export async function submitBetaVote(input: BetaVoteRequest): Promise<BetaVerifi
 export async function dismissBetaPrompt(): Promise<void> {
   const beta = await window.kettu.updates.dismissBetaPrompt()
   useUpdatesStore.setState({ beta })
-  if (beta.status?.isActiveBeta && beta.status.myVote === null) {
+  if (isBetaVotingOpen(beta.status) && beta.status?.myVote === null) {
     setSettingsDot(true)
   }
 }

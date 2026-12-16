@@ -9,7 +9,6 @@ import type { PublishPlan } from '@shared/agent-host'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
   LISTING_NOTES_CHARS,
-  PUBLISH_LIMITS,
   VERSION,
   nextPatch,
   reviewVersions,
@@ -49,7 +48,13 @@ import { parseWorkflow } from '../workflow/format'
 import { sameFlow } from '../workflow/graph'
 import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
-import { checkFolder, type CheckedFile, type FolderCheck, type IconNote } from './publish-check'
+import {
+  checkFolder,
+  publishLimitsFor,
+  type CheckedFile,
+  type FolderCheck,
+  type IconNote,
+} from './publish-check'
 import type { NewDraft, PublishedVersion } from './publish-drafts'
 
 export const MARKET_CHECK = 'marketplace_check'
@@ -664,13 +669,20 @@ export class MarketTools {
       ask,
       problems,
       ...(plan.check.convertible ? { convertible: plan.check.convertible } : {}),
+      ...(plan.check.candidates.length > 0 ? { candidates: plan.check.candidates } : {}),
     }
   }
 
   /** Publishes a folder the user confirmed in the dialog; a refusal is kept as a draft. */
   async publishFolder(
     target: string,
-    answer: { draftId: string | null; visibility: PublishVisibility | null; notes: string | null },
+    answer: {
+      draftId: string | null
+      visibility: PublishVisibility | null
+      notes: string | null
+      /** True for temporary staged snapshots (GitHub / `.zip`) whose path must not be saved as an origin. */
+      ephemeral?: boolean
+    },
   ): Promise<PublishResult> {
     this.signedIn()
     const draft = this.draftFor(answer.draftId, target)
@@ -697,16 +709,18 @@ export class MarketTools {
       from,
     )
     try {
-      return await this.upload(plan, manifest, draft?.sessionId ?? null)
+      return await this.upload(plan, manifest, draft?.sessionId ?? null, answer.ephemeral === true)
     } catch (error) {
       if (!(error instanceof MarketCallError)) throw error
-      await this.keepDraft(plan, manifest, {
-        sessionId: draft?.sessionId ?? null,
-        sessionTitle: draft?.sessionTitle ?? null,
-        agentId: draft?.agentId ?? null,
-        error: userText(error.failure),
-        problems: error.failure.problems ?? [],
-      })
+      if (!answer.ephemeral) {
+        await this.keepDraft(plan, manifest, {
+          sessionId: draft?.sessionId ?? null,
+          sessionTitle: draft?.sessionTitle ?? null,
+          agentId: draft?.agentId ?? null,
+          error: userText(error.failure),
+          problems: error.failure.problems ?? [],
+        })
+      }
       throw hostFailure(error.failure)
     }
   }
@@ -905,13 +919,14 @@ export class MarketTools {
     }
     const plan = await this.plan(target, base, null)
     const { check, listing, problems } = plan
+    const limits = publishLimitsFor(check.kind)
     const lines: string[] = []
     if (check.kind && check.name) {
       const kind = KIND_NAMES[check.kind]
       lines.push(
         `${problems.length === 0 ? 'Ready to publish' : 'Not ready to publish'}: the ${kind} ` +
-          `"${check.name}" (${check.slug}) ${plan.version ?? ''}, ${check.files.length}/${PUBLISH_LIMITS.files} files, ` +
-          `${sizeText(check.bytes)} / ${sizeText(PUBLISH_LIMITS.bytes)}, from ${plan.folder}.`.replace(
+          `"${check.name}" (${check.slug}) ${plan.version ?? ''}, ${check.files.length}/${limits.files} files, ` +
+          `${sizeText(check.bytes)} / ${sizeText(limits.bytes)}, from ${plan.folder}.`.replace(
             ' ,',
             ',',
           ),
@@ -952,7 +967,7 @@ export class MarketTools {
         current: listing?.current ?? null,
         files: check.files.length,
         bytes: check.bytes,
-        limits: { files: PUBLISH_LIMITS.files, bytes: PUBLISH_LIMITS.bytes },
+        limits: { files: limits.files, bytes: limits.bytes },
         adds: check.adds,
         runs: check.runs,
         ...(check.plugin
@@ -1175,6 +1190,7 @@ export class MarketTools {
     return {
       ...(check.kind === 'workflow' ? await this.workflowOf(check, from) : {}),
       ...(check.plugin ? this.pluginOf(plan) : {}),
+      ...(check.theme ? { theme: check.theme } : {}),
       action: 'publish',
       item: {
         name: check.name,
@@ -1288,6 +1304,7 @@ export class MarketTools {
     plan: Plan,
     manifest: PublishManifest,
     sessionId: string | null,
+    ephemeral = false,
   ): Promise<PublishResult> {
     const published = await this.deps.call({
       kind: 'publish',
@@ -1297,12 +1314,14 @@ export class MarketTools {
         data: file.data.toString('base64'),
       })),
     })
-    await this.deps.drafts.published(plan.check.path, {
-      listingId: published.id,
-      version: published.held ?? manifest.version,
-      sessionId,
-      path: plan.target,
-    })
+    if (!ephemeral) {
+      await this.deps.drafts.published(plan.check.path, {
+        listingId: published.id,
+        version: published.held ?? manifest.version,
+        sessionId,
+        path: plan.target,
+      })
+    }
     this.deps.changed()
     return published
   }

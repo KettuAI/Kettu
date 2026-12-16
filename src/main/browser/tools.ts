@@ -159,6 +159,10 @@ export class BrowserTools {
           throw waitFailure(new ControlWait('gone'))
         }
       },
+      verifyOrigin: async (sessionId, _tool, _phase, approvedOrigin) => {
+        if (!useExternal(sessionId) || !deps.external) return null
+        return deps.external.verifyActiveTabOrigin(sessionId, approvedOrigin)
+      },
       setInjecting: (tabId, active) =>
         deps.external?.setInputInjecting(tabId, active) ?? Promise.resolve(),
       log: (level, message) => deps.log(level, message),
@@ -458,6 +462,7 @@ export class BrowserTools {
           text: result.text,
           value: result.value,
           ...(result.image ? { image: result.image } : {}),
+          ...(result.imageMimeType ? { imageMimeType: result.imageMimeType } : {}),
         },
       }
     } catch (caught) {

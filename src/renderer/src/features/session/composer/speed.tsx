@@ -1,20 +1,23 @@
-import { DashboardSpeed02Icon } from '@hugeicons/core-free-icons'
+import { DashboardSpeed02Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
+import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  SPEED_BASIS,
   SPEED_RECENT,
   displaySpeed,
-  endToEndSpeed,
   tokensPerSecond,
   type OutputSpeed,
+  type SpeedSample,
   type SpeedTotals,
 } from '@shared/output-speed'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { exactCount, measure } from '@renderer/lib/format'
 
 /**
- * How fast the model writes, resident on the composer's tray whenever a speed reading is
- * available: weighted average for the latest turn, falling back to the latest timed request,
+ * How fast the model answers, resident on the composer's tray whenever a speed reading is
+ * available: the latest turn's time-weighted average, falling back to the latest request,
  * remaining visible after the turn ends and across session switches. Clicking opens its speed
  * popover.
  */
@@ -42,94 +45,161 @@ export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
           <span className="kettu-tray-speed__unit">{t('usage.speed.unit')}</span>
         </span>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
+      <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-72">
         <SpeedPart speed={speed} />
       </PopoverContent>
     </Popover>
   )
 }
 
+/**
+ * The latest request's time from sending to its end, and the wait for its first token within it.
+ * Speed kept by an older host timed streamed output from its first token, so its wait comes on top.
+ */
+function requestTime(
+  speed: OutputSpeed,
+  last: SpeedSample,
+): { total: number; wait: number | null } {
+  const wait = last.firstTokenMs
+  if (speed.basis === SPEED_BASIS || last.approx) return { total: last.ms, wait }
+  return { total: last.ms + (wait ?? 0), wait }
+}
+
 function SpeedPart({ speed }: { speed: OutputSpeed }) {
   const { t } = useTranslation('composer')
-  const { last, recent, turn } = speed
+  const { last, recent, turn, session } = speed
   const shown = displaySpeed(speed)
-  const lastRate = tokensPerSecond(last.tokens, last.ms)
-  const e2eRate = endToEndSpeed(last)
-  const peak = Math.max(1, ...recent.map((reading) => reading.rate))
   const average = (totals: SpeedTotals) =>
     t(totals.approx > 0 ? 'usage.speed.averageApprox' : 'usage.speed.average', {
       rate: measure(tokensPerSecond(totals.tokens, totals.ms)),
       count: totals.requests,
     })
-  const showLastRow = shown.scope === 'turn' && turn.requests > 1
+  const turnRate = shown.scope === 'turn' ? shown.rate : null
+  // A few readings leave headroom instead of a full-height bar, since there is nothing to compare.
+  const peak =
+    Math.max(1, turnRate ?? 0, ...recent.map((reading) => reading.rate)) *
+    (recent.length < 4 ? 1.8 : 1.12)
+  const averageAt = turnRate !== null && recent.length > 1 ? (turnRate / peak) * 100 : null
+  const { total, wait } = requestTime(speed, last)
+  const generating = wait === null ? total : Math.max(0, total - wait)
+  const seconds = (ms: number) => t('usage.speed.seconds', { seconds: measure(ms / 1000) })
+  const showSession = session.requests > (shown.scope === 'turn' ? turn.requests : 1)
   return (
-    <div className="kettu-cache kettu-speed">
-      <b>{t('usage.speed.title')}</b>
-      <span className="kettu-speed__big tabular">
+    <div className="kettu-speed tabular">
+      <div className="kettu-speed__head">
+        <b>{t('usage.speed.title')}</b>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                className="kettu-speed__info"
+                aria-label={t('usage.speed.infoLabel')}
+              />
+            }
+          >
+            <Glyph icon={InformationCircleIcon} size={14} />
+          </TooltipTrigger>
+          <TooltipContent side="top" className="max-w-60">
+            {t('usage.speed.explain')}
+          </TooltipContent>
+        </Tooltip>
+      </div>
+      <span className="kettu-speed__big">
         <strong>
-          {shown.approx && t('usage.speed.about')}
+          {shown.approx && <em>{t('usage.speed.about')}</em>}
           {measure(shown.rate)}
-        </strong>{' '}
+        </strong>
         {t('usage.speed.unit')}
       </span>
-      <span className="kettu-cache__line tabular">
-        {showLastRow
-          ? t(shown.approx ? 'usage.speed.turnSummaryApprox' : 'usage.speed.turnSummary', {
-              tokens: exactCount(turn.tokens),
-              seconds: measure(turn.ms / 1000),
-              count: turn.requests,
-            })
-          : t(last.approx ? 'usage.speed.lastRequestSent' : 'usage.speed.lastRequest', {
-              tokens: exactCount(last.tokens),
-              seconds: measure(last.ms / 1000),
-            })}
+      <span className="kettu-speed__basis">
+        {shown.scope === 'turn'
+          ? t('usage.speed.turnBasis', { count: turn.requests, tokens: exactCount(turn.tokens) })
+          : t('usage.speed.lastBasis', { tokens: exactCount(last.tokens) })}
       </span>
-      <span
-        className="kettu-speed__bars"
-        style={{ gridTemplateColumns: `repeat(${SPEED_RECENT}, 1fr)` }}
-        aria-hidden
-      >
-        {recent.map((reading, i) => (
-          <i
-            key={i}
-            data-on={i === recent.length - 1 || undefined}
-            data-approx={reading.approx || undefined}
-            style={{ height: `${Math.max(12, (reading.rate / peak) * 100)}%` }}
+      <div className="kettu-speed__plot">
+        <div
+          className="kettu-speed__bars"
+          style={{ gridTemplateColumns: `repeat(${SPEED_RECENT}, 1fr)` }}
+        >
+          {recent.map((reading, i) => (
+            <Tooltip key={i}>
+              <TooltipTrigger
+                render={
+                  <i
+                    data-on={i === recent.length - 1 || undefined}
+                    data-approx={reading.approx || undefined}
+                    style={{ '--h': `${(reading.rate / peak) * 100}%` } as CSSProperties}
+                  />
+                }
+              />
+              <TooltipContent side="top" className="tabular">
+                {reading.tokens === undefined
+                  ? t(reading.approx ? 'usage.speed.rateApprox' : 'usage.speed.rate', {
+                      rate: measure(reading.rate),
+                    })
+                  : t('usage.speed.reading', {
+                      rate: measure(reading.rate),
+                      tokens: exactCount(reading.tokens),
+                    })}
+              </TooltipContent>
+            </Tooltip>
+          ))}
+          {Array.from({ length: Math.max(0, SPEED_RECENT - recent.length) }, (_, i) => (
+            <i key={`empty-${i}`} data-empty aria-hidden />
+          ))}
+        </div>
+        {averageAt !== null && (
+          <span
+            className="kettu-speed__avg"
+            style={{ '--y': `${averageAt}%` } as CSSProperties}
+            aria-hidden
           />
-        ))}
-      </span>
+        )}
+      </div>
       <span className="kettu-speed__caption">
-        {t('usage.speed.recent', { count: recent.length })}
+        <span>{t('usage.speed.recent', { count: recent.length })}</span>
+        {averageAt !== null && (
+          <span className="kettu-speed__legend">{t('usage.speed.turnAverage')}</span>
+        )}
       </span>
-      <dl className="kettu-speed__rows tabular">
-        {last.firstTokenMs !== null && (
-          <>
-            <dt>{t('usage.speed.firstToken')}</dt>
-            <dd>{t('usage.speed.seconds', { seconds: measure(last.firstTokenMs / 1000) })}</dd>
-          </>
+      <div className="kettu-speed__section">
+        <div className="kettu-speed__section-head">
+          <span>{shown.scope === 'turn' ? t('usage.speed.latest') : t('usage.speed.took')}</span>
+          <span>
+            {shown.scope === 'turn'
+              ? t('usage.speed.latestMeta', {
+                  tokens: exactCount(last.tokens),
+                  seconds: measure(total / 1000),
+                })
+              : seconds(total)}
+          </span>
+        </div>
+        <div className="kettu-speed__split" aria-hidden>
+          {wait !== null && <i data-part="wait" style={{ flexGrow: wait }} />}
+          <i data-part="generate" style={{ flexGrow: generating }} />
+        </div>
+        {wait !== null && (
+          <div className="kettu-speed__parts">
+            <span>
+              <i className="kettu-speed__swatch" data-part="wait" />
+              {t('usage.speed.waiting')}
+              <b>{seconds(wait)}</b>
+            </span>
+            <span>
+              <i className="kettu-speed__swatch" data-part="generate" />
+              {t('usage.speed.generating')}
+              <b>{seconds(generating)}</b>
+            </span>
+          </div>
         )}
-        {e2eRate !== null && (
-          <>
-            <dt>{t('usage.speed.endToEnd')}</dt>
-            <dd>{t('usage.speed.rate', { rate: measure(e2eRate) })}</dd>
-          </>
-        )}
-        {showLastRow && (
-          <>
-            <dt>{t('usage.speed.latestStep')}</dt>
-            <dd>
-              {t(last.approx ? 'usage.speed.rateApprox' : 'usage.speed.rate', {
-                rate: measure(lastRate),
-              })}
-            </dd>
-          </>
-        )}
-        <dt>{t('usage.speed.turn')}</dt>
-        <dd>{average(speed.turn)}</dd>
-        <dt>{t('usage.speed.session')}</dt>
-        <dd>{average(speed.session)}</dd>
-      </dl>
-      <span className="kettu-cache__note">{t('usage.speed.explain')}</span>
+      </div>
+      {showSession && (
+        <dl className="kettu-speed__foot">
+          <dt>{t('usage.speed.sessionAverage')}</dt>
+          <dd>{average(session)}</dd>
+        </dl>
+      )}
     </div>
   )
 }

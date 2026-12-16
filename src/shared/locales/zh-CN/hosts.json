@@ -88,7 +88,7 @@
     "noH264": "这个设备不支持 H.264 编码",
     "encoderFailed": "这个设备的编码器没能启动",
     "videoDisabled": "这个设备关闭了视频",
-    "mainRelayRestricted": "官方主中继仅用于保底的会话与配置同步，不支持设备画面实时推流；请改用同一网络直连、区域中继节点或自建中继。",
+    "mainRelayRestricted": "主保底中继仅用于保底的会话与配置同步，不支持设备画面实时推流；请改用同一网络直连、区域中继节点或自建中继。",
     "helperErrors": {
       "no-device": "请用 USB 线连接设备",
       "unsupported-ios": "这个版本的 iOS 没有投屏服务",
@@ -99,8 +99,8 @@
     }
   },
   "remoteDesktop": {
-    "mainRelayRestricted": "官方主中继仅用于保底的会话与配置同步，不支持视频推流；请改用同一网络直连、区域中继节点或自建中继。",
-    "officialRelayRestricted": "官方中继不支持远程桌面视频传输。请改用 P2P 直连、局域网/VPN 直连或自建 kettu-relay。"
+    "mainRelayRestricted": "主保底中继仅用于保底的会话与配置同步，不支持视频推流；请改用同一网络直连、P2P、优质中继池或自建中继。",
+    "officialRelayRestricted": "赞助中继池与主中继不支持远程桌面视频传输。请改用 P2P 直连、局域网/VPN 直连、优质中继池或自建 kettu-relay。"
   },
   "push": {
     "deviceRequestTitle": "{{device}} 想连接 {{host}}",

@@ -4,7 +4,7 @@ import type { AgentColor } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
 import { useAgentDot } from './use-agent-dot'
-import { AGENT_MARKS } from './marks'
+import { AGENT_MARKS, type AgentMarkModule } from './marks'
 
 interface AgentMarkProps {
   agent: AgentId
@@ -87,6 +87,16 @@ export function AgentColorDot({
   )
 }
 
+function resolveAgentId(agent: unknown): AgentId | null {
+  return typeof agent === 'string' && agent.length > 0 ? (agent as AgentId) : null
+}
+
+function resolveAgentMark(agent: AgentId | null): AgentMarkModule | null {
+  if (agent === null) return null
+  const key = harnessOf(agent)
+  return Object.hasOwn(AGENT_MARKS, key) ? AGENT_MARKS[key] : null
+}
+
 /**
  * The mark of the agent's harness in its own colors, the only brand colors in the interface; the
  * agents of one harness share it, an added agent's with its dot.
@@ -99,18 +109,27 @@ export function AgentMark({
   hostId,
   dot,
 }: AgentMarkProps) {
-  const { viewBox, Body } = AGENT_MARKS[harnessOf(agent)]
-  const own = useAgentDot(agent, hostId)
+  const id = resolveAgentId(agent)
+  const icon = resolveAgentMark(id)
+  const own = useAgentDot(id, hostId)
   const color = dot === undefined ? own : dot
+  const Body = icon?.Body
   const mark = (
     <svg
       width={size}
       height={size}
       aria-hidden
-      viewBox={viewBox}
+      viewBox={icon?.viewBox ?? '0 0 24 24'}
       className={cn('block shrink-0', !color && className)}
     >
-      <Body mono={mono} />
+      {Body ? (
+        <Body mono={mono} />
+      ) : (
+        <g fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
+          <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z" />
+          <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
+        </g>
+      )}
     </svg>
   )
   if (!color) return mark
@@ -139,7 +158,7 @@ export function AgentTile({
   hostId?: string | null
   dot?: AgentColor | null
 }) {
-  const own = useAgentDot(agent, hostId)
+  const own = useAgentDot(resolveAgentId(agent), hostId)
   const color = dot === undefined ? own : dot
   return (
     <span

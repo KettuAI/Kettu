@@ -435,10 +435,12 @@ describe('the Claude Agent SDK driver', () => {
     await connection.newSession('/repo', {})
     expect(asked).toEqual(['/opt/claude/bin/claude'])
     expect(sdk.last.options.pathToClaudeCodeExecutable).toBe('/opt/homebrew/bin/claude')
+    expect(sdk.last.options.env?.CLAUDE_CODE_EXECUTABLE).toBe('/opt/homebrew/bin/claude')
     expect(spawned.at(-1)?.command).toBe('/opt/homebrew/bin/claude')
     // The next start asks about the CLI it now runs.
     await connection.newSession('/repo', {})
     expect(asked).toEqual(['/opt/claude/bin/claude', '/opt/homebrew/bin/claude'])
+    expect(sdk.last.options.env?.CLAUDE_CODE_EXECUTABLE).toBe('/opt/homebrew/bin/claude')
   })
 
   it('fails a start with why when no CLI is found again, before the SDK runs', async () => {
@@ -1473,7 +1475,7 @@ describe('a turn', () => {
     await running
   })
 
-  it("times the main thread's requests, streamed from their first output, whole from sending", async () => {
+  it("times the main thread's requests from when they went out to their message_stop", async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       target.thread = applyPatches(target.thread, [
@@ -1507,6 +1509,8 @@ describe('a turn', () => {
         parent_tool_use_id: null,
         session_id: query.sessionId,
       } as SdkMessage
+      const system = (fields: Record<string, unknown>) =>
+        ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
 
       await at(10_000, start('msg_1'))
       await at(
@@ -1518,12 +1522,13 @@ describe('a turn', () => {
         }),
       )
       await at(12_000, ...end(200))
-      // Streamed: from message_start to message_stop, its first token from the turn's start.
+      // From the turn's start to message_stop, the wait for its first token included.
       expect(target.thread.session.speed).toEqual({
-        last: { tokens: 200, ms: 2_000, approx: false, firstTokenMs: 1_000 },
-        recent: [{ rate: 100, approx: false }],
-        turn: { since: 9_000, tokens: 200, ms: 2_000, requests: 1, approx: 0 },
-        session: { tokens: 200, ms: 2_000, requests: 1, approx: 0 },
+        basis: 'overall',
+        last: { tokens: 200, ms: 3_000, approx: false, firstTokenMs: 1_000 },
+        recent: [{ rate: 66.7, approx: false, tokens: 200 }],
+        turn: { since: 9_000, tokens: 200, ms: 3_000, requests: 1, approx: 0 },
+        session: { tokens: 200, ms: 3_000, requests: 1, approx: 0 },
       })
       // The latest request, from when it went out to its end.
       expect(target.thread.session.lastRequest).toEqual({
@@ -1543,12 +1548,12 @@ describe('a turn', () => {
       await at(16_100, ...end(500, child))
       await at(16_500, ...end(300))
       expect(target.thread.session.speed).toMatchObject({
-        last: { tokens: 300, ms: 1_000, approx: false, firstTokenMs: 500 },
+        last: { tokens: 300, ms: 1_500, approx: false, firstTokenMs: 500 },
         recent: [
-          { rate: 100, approx: false },
-          { rate: 300, approx: false },
+          { rate: 66.7, tokens: 200 },
+          { rate: 200, tokens: 300 },
         ],
-        turn: { tokens: 500, ms: 3_000, requests: 2 },
+        turn: { tokens: 500, ms: 4_500, requests: 2 },
       })
 
       // Too few tokens say nothing about speed.
@@ -1556,14 +1561,31 @@ describe('a turn', () => {
       await at(18_000, ...end(40))
       expect(target.thread.session.speed?.session.requests).toBe(2)
 
-      // Sent whole, its message_start already counting all of it: timed from the tool result.
+      // Sent whole through a buffering proxy: still timed from the tool result, like the others.
       await at(20_000, toolResult)
       await at(24_000, start('msg_4', 600))
       await at(24_010, ...end(600))
       expect(target.thread.session.speed).toMatchObject({
-        last: { tokens: 600, ms: 4_010, approx: true, firstTokenMs: null },
-        turn: { tokens: 1_100, ms: 7_010, requests: 3, approx: 1 },
+        last: { tokens: 600, ms: 4_010, approx: false, firstTokenMs: 4_000 },
+        turn: { tokens: 1_100, ms: 8_510, requests: 3, approx: 0 },
       })
+
+      // A process that just started, or a compaction that just ended, starts the next request.
+      await at(30_000, toolResult)
+      await at(36_000, system({ subtype: 'init' }))
+      await at(37_000, start('msg_5'))
+      await at(38_000, ...end(400))
+      expect(target.thread.session.speed?.last).toEqual({
+        tokens: 400,
+        ms: 2_000,
+        approx: false,
+        firstTokenMs: 1_000,
+      })
+      await at(40_000, toolResult)
+      await at(52_000, system({ subtype: 'compact_boundary' }))
+      await at(53_000, start('msg_6'))
+      await at(54_000, ...end(400))
+      expect(target.thread.session.speed?.last).toMatchObject({ ms: 2_000, firstTokenMs: 1_000 })
       query.finish()
       await running
     } finally {
@@ -6901,5 +6923,88 @@ describe('the connection', () => {
       label: 'Custom model gateway',
       email: null,
     })
+  })
+
+  it('serializes process.env.CLAUDE_CONFIG_DIR across concurrent ClaudeConnection instances (#6475)', async () => {
+    const original = process.env.CLAUDE_CONFIG_DIR
+    const dirA = '/tmp/claude-account-a'
+    const dirB = '/tmp/claude-account-b'
+    const sA = await setup({ CLAUDE_CONFIG_DIR: dirA })
+    const sB = await setup({ CLAUDE_CONFIG_DIR: dirB })
+    const sDefault = await setup({})
+
+    let releaseA!: () => void
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve
+    })
+    let releaseB!: () => void
+    const gateB = new Promise<void>((resolve) => {
+      releaseB = resolve
+    })
+
+    const timeline: string[] = []
+    const observed: Record<string, (string | undefined)[]> = { A: [], B: [], default: [] }
+
+    sA.sdk.listSessions = async () => {
+      timeline.push('A:start')
+      observed.A!.push(process.env.CLAUDE_CONFIG_DIR)
+      await gateA
+      observed.A!.push(process.env.CLAUDE_CONFIG_DIR)
+      timeline.push('A:end')
+      return []
+    }
+    sB.sdk.listSessions = async () => {
+      timeline.push('B:start')
+      observed.B!.push(process.env.CLAUDE_CONFIG_DIR)
+      await gateB
+      observed.B!.push(process.env.CLAUDE_CONFIG_DIR)
+      timeline.push('B:end')
+      throw new Error('simulated sdk failure')
+    }
+    sDefault.sdk.listSessions = async () => {
+      timeline.push('default:start')
+      observed.default!.push(process.env.CLAUDE_CONFIG_DIR)
+      timeline.push('default:end')
+      return []
+    }
+
+    delete process.env.CLAUDE_CONFIG_DIR
+    try {
+      const pA = sA.connection.listSessions('/repo', null)
+      const pB = sB.connection.listSessions('/repo', null)
+      const pDefault = sDefault.connection.listSessions('/repo', null)
+
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(timeline).toEqual(['A:start'])
+      expect(process.env.CLAUDE_CONFIG_DIR).toBe(dirA)
+
+      releaseA()
+      await pA
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(timeline).toEqual(['A:start', 'A:end', 'B:start'])
+      expect(process.env.CLAUDE_CONFIG_DIR).toBe(dirB)
+
+      releaseB()
+      await expect(pB).rejects.toThrow('simulated sdk failure')
+      await pDefault
+
+      expect(timeline).toEqual([
+        'A:start',
+        'A:end',
+        'B:start',
+        'B:end',
+        'default:start',
+        'default:end',
+      ])
+      expect(observed.A).toEqual([dirA, dirA])
+      expect(observed.B).toEqual([dirB, dirB])
+      expect(observed.default).toEqual([undefined])
+      expect(process.env.CLAUDE_CONFIG_DIR).toBeUndefined()
+    } finally {
+      if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = original
+    }
   })
 })

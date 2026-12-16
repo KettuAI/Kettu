@@ -4,6 +4,7 @@
 import { useMemo, useState, type CSSProperties } from 'react'
 import {
   Alert02Icon,
+  ArrowReloadHorizontalIcon,
   CodeIcon,
   Copy01Icon,
   Delete02Icon,
@@ -30,6 +31,7 @@ import {
 } from '@shared/market-community'
 import type { MarketListing, MarketThemePart } from '@shared/market-publish'
 import { THEME_MODES, themeVariant, type ThemeColors, type ThemeMode } from '@shared/themes'
+import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
@@ -47,7 +49,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { CONFIRM } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
-  previewColors,
   themeColors,
   themeContrast,
   themeFile,
@@ -58,7 +59,9 @@ import { basename, dirname, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { receiveThemes } from '@renderer/stores/themes'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { checkCommunityListingUpdate } from './detail-update-check'
 import { formatPublisherLabel } from './discover-model'
 import { useInstallsLabel } from './hooks'
 import { itemKey } from './model'
@@ -106,11 +109,13 @@ export function ThemeListingPage({
   preview?: boolean
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
+  const scope = useHostScope()
   const locale = i18n.language
   const appDark = useDark()
   const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
 
   const localizedName = communityName(listing, locale)
   const localizedDescription = communityDescription(listing, locale)
@@ -171,10 +176,10 @@ export function ThemeListingPage({
   const stageStyle = useMemo(() => {
     const resolved: Record<string, string> = installed
       ? themeColors(installed.theme, activeMode)
-      : {
-          ...BUILTIN_COLORS[activeMode],
-          ...previewColors(summary?.preview[activeMode] as ThemeColors | undefined, activeMode),
-        }
+      : resolvePreviewStageColors(
+          summary?.preview[activeMode] as ThemeColors | undefined,
+          BUILTIN_COLORS[activeMode],
+        )
     return Object.fromEntries(
       Object.entries(resolved).map(([token, value]) => [`--${token}`, value]),
     ) as CSSProperties
@@ -262,9 +267,33 @@ export function ThemeListingPage({
     }
   }
 
+  const handleCheckUpdates = async () => {
+    if (!installed || checkingUpdates) return
+    setCheckingUpdates(true)
+    try {
+      await checkCommunityListingUpdate({
+        scope,
+        listingId: listing.id,
+        installedVersion: installed.marketplace?.version ?? null,
+        name: localizedName,
+        cloudOff: action.cloudOff,
+      })
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
+
   const overflowItems: MenuItem[] = [
     ...(installed
       ? [
+          {
+            label: checkingUpdates
+              ? t('marketplace:updates.checking')
+              : t('marketplace:updates.check'),
+            icon: ArrowReloadHorizontalIcon,
+            disabled: checkingUpdates,
+            onSelect: () => void handleCheckUpdates(),
+          },
           {
             label: t('settings:appearance.theme.export'),
             icon: FileExportIcon,
