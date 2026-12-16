@@ -3352,3 +3352,168 @@ describe('Claude Code autoUpdatesChannel alignment and downgrade prevention (#60
     }
   })
 })
+
+describe('Pre-init Claude Code terminal authMethods fallback (#6100)', () => {
+  it('exposes claude-ai-login and console-login before slot.init on Windows native claude.exe (with or without SDK spec)', async () => {
+    const root = await tempFolder('kettu-claude-win-auth-')
+    const winCli = 'C:\\Users\\alice\\.local\\bin\\claude.exe'
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let detected: Detection = {
+      state: 'available',
+      spec: null,
+      adapter: {
+        package: '@anthropic-ai/claude-agent-sdk',
+        version: '0.3.346',
+        installed: false,
+        current: null,
+        node: 'C:\\Program Files\\nodejs\\node.exe',
+        nodeVersion: '22.0.0',
+        npm: 'C:\\Program Files\\nodejs\\npm.cmd',
+        fallback: null,
+      },
+      cli: {
+        path: winCli,
+        version: '2.1.347',
+        variable: null,
+        problem: null,
+      },
+    }
+    const recordedAuthCommands: string[][] = []
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: {
+          PATH: 'C:\\Windows\\System32',
+          USERPROFILE: 'C:\\Users\\alice',
+        },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: 'C:\\Program Files\\nodejs\\npm.cmd',
+          nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch Claude Code before sign-in')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => detected,
+      status: () => {},
+      processes: () => {},
+      authCommands: (commands) => recordedAuthCommands.push(commands),
+    })
+
+    try {
+      await agents.list()
+      const preSdk = agents.status('claude-code')
+      expect(preSdk.state).toBe('available')
+      expect(preSdk.authMethods).toMatchObject([
+        {
+          id: 'claude-ai-login',
+          type: 'terminal',
+          command: `${winCli} auth login --claudeai`,
+        },
+        {
+          id: 'console-login',
+          type: 'terminal',
+          command: `${winCli} auth login --console`,
+        },
+      ])
+      expect(recordedAuthCommands.at(-1)).toContain(`${winCli} auth login --claudeai`)
+
+      // Once not-installed, pre-init fallback must stay empty.
+      detected = {
+        state: 'not-installed',
+        detail: 'Claude Code not found',
+        reason: { kind: 'not-installed' },
+      }
+      await agents.redetect()
+      expect(agents.status('claude-code').authMethods).toEqual([])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('uses claude-login over SSH before slot.init for Claude Code (#6100)', async () => {
+    const root = await tempFolder('kettu-claude-ssh-auth-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: {
+          PATH: '/usr/local/bin:/usr/bin',
+          SSH_CONNECTION: '10.0.0.1 22 10.0.0.2 54321',
+        },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch Claude Code before sign-in')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        state: 'available',
+        spec: null,
+        adapter: null,
+        cli: {
+          path: '/home/alice/.local/bin/claude',
+          version: '2.1.347',
+          variable: null,
+          problem: null,
+        },
+      }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('claude-code').authMethods).toMatchObject([
+        {
+          id: 'claude-login',
+          type: 'terminal',
+          command: '/home/alice/.local/bin/claude',
+        },
+      ])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})

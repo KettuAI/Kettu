@@ -46,6 +46,7 @@ import { OpenCodeFolders } from './opencode/folders'
 import type { RunningServer } from './opencode/server'
 import { FakeServer } from './opencode/testing'
 import type { LastRequest, OutsideReader } from './outside-sessions'
+import { pathKey } from './paths'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
@@ -28543,6 +28544,234 @@ describe('toolSkills and dsh slash commands', () => {
         source: { kind: 'kettu' },
       },
     ])
+  })
+
+  it('caches observed Antigravity slash commands per folder/agent for prepared sessions, deduplicates toolSkills, and pushes touch summaries on commands updates (#6304)', async () => {
+    const repoA = path.join(dir, 'repo-agy-cmd-a')
+    const repoB = path.join(dir, 'repo-agy-cmd-b')
+    await mkdir(repoA, { recursive: true })
+    await mkdir(repoB, { recursive: true })
+
+    const targets = new Map<string, SessionTarget>()
+    let nextId = 0
+    const agyConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: false,
+      unpromptedSessions: true,
+      newSession: async () => ({ sessionId: `agy-s-${++nextId}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: `agy-f-${++nextId}`, config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+    const runtime = {
+      agentId: 'antigravity' as const,
+      connection: agyConnection,
+      init: {
+        name: 'Antigravity',
+        version: '1.5.30',
+        capabilities: {
+          loadSession: true,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const optionsChanged: unknown[] = []
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: (opts) => optionsChanged.push(opts),
+    })
+    await optionsStore.load()
+
+    const pushedSummaries: { summary: SessionSummary; ports?: readonly string[] }[] = []
+    const { sessions } = manager(
+      {},
+      {
+        options: optionsStore,
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        events: {
+          summary: (summary, ports) => pushedSummaries.push({ summary, ports }),
+          patches: () => {},
+          removed: () => {},
+          waiting: () => {},
+        },
+        toolSkills: () => [
+          {
+            name: 'plan',
+            description: 'Duplicate Kettu skill name should yield to agent command',
+            dir: path.join(dir, 'skills', 'plan'),
+          },
+          {
+            name: 'kettu-skill',
+            description: 'Kettu read_skill entry',
+            dir: path.join(dir, 'skills', 'kettu-skill'),
+          },
+        ],
+      },
+    )
+    await sessions.load()
+
+    // Cold prepare before any turn: agent emits no commands yet, but toolSkills seed immediately
+    // and touch() pushes the updated prepared summary to the port.
+    const coldPrepared = await sessions.prepare(
+      { agentId: 'antigravity', projectPath: repoA },
+      'port-cold',
+    )
+    expect(coldPrepared.prepared?.commands?.map((c) => c.name)).toEqual(['plan', 'kettu-skill'])
+    expect(
+      pushedSummaries.some(
+        (item) =>
+          item.summary.id === coldPrepared.id &&
+          item.ports?.includes('port-cold') &&
+          item.summary.prepared?.commands?.some((c) => c.name === 'kettu-skill'),
+      ),
+    ).toBe(true)
+
+    // Turn 1 emits available_commands_update in repoA -> updates live session and persists host-only cache.
+    const created = await sessions.create({ agentId: 'antigravity', projectPath: repoA })
+    const target1 = targets.get(created.acpSessionId!)
+    expect(target1).toBeDefined()
+    target1!.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            commands: [
+              { name: 'compact', description: 'Compact context' },
+              { name: 'plan', description: 'Antigravity plan mode' },
+              { name: 'repo-a-skill', description: 'Skill from repo A', kind: 'skill' },
+            ],
+          },
+        },
+      ],
+      effects: [],
+    })
+    // Host-only command caching must not broadcast on agent.options.
+    expect(optionsChanged).toEqual([])
+
+    // Fresh prepared session in repoA immediately returns cached agent commands + non-duplicate toolSkills.
+    const warmRepoA = await sessions.prepare(
+      { agentId: 'antigravity', projectPath: repoA },
+      'port-a',
+    )
+    expect(warmRepoA.prepared?.commands).toEqual([
+      { name: 'compact', description: 'Compact context' },
+      { name: 'plan', description: 'Antigravity plan mode' },
+      { name: 'repo-a-skill', description: 'Skill from repo A', kind: 'skill' },
+      {
+        name: 'kettu-skill',
+        description: 'Kettu read_skill entry',
+        kind: 'skill',
+        source: { kind: 'kettu' },
+      },
+    ])
+
+    // Fresh prepared session in unseen repoB falls back to per-agent cached commands.
+    const warmRepoB = await sessions.prepare(
+      { agentId: 'antigravity', projectPath: repoB },
+      'port-b',
+    )
+    expect(warmRepoB.prepared?.commands?.map((c) => c.name)).toEqual([
+      'compact',
+      'plan',
+      'repo-a-skill',
+      'kettu-skill',
+    ])
+
+    // Late live available_commands_update on the prepared session cleanly replaces cached entries
+    // and pushes the refreshed prepared summary via touch().
+    const beforePushCount = pushedSummaries.length
+    const targetB = targets.get(warmRepoB.acpSessionId!)
+    expect(targetB).toBeDefined()
+    targetB!.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            commands: [
+              { name: 'compact', description: 'Compact context' },
+              { name: 'repo-b-skill', description: 'Skill from repo B', kind: 'skill' },
+            ],
+          },
+        },
+      ],
+      effects: [],
+    })
+    const liveRepoB = sessions.summary(warmRepoB.id)
+    expect(liveRepoB.prepared?.commands?.map((c) => c.name)).toEqual([
+      'compact',
+      'repo-b-skill',
+      'plan',
+      'kettu-skill',
+    ])
+    expect(
+      pushedSummaries
+        .slice(beforePushCount)
+        .some(
+          (item) =>
+            item.summary.id === warmRepoB.id &&
+            item.ports?.includes('port-b') &&
+            item.summary.prepared?.commands?.some((c) => c.name === 'repo-b-skill'),
+        ),
+    ).toBe(true)
+
+    // Persisted cache survives reload in a fresh AgentOptionsStore without storing Kettu toolSkills.
+    await optionsStore.flush()
+    const reloaded = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await reloaded.load()
+    expect(
+      reloaded.commandsOf('antigravity', pathKey(repoA, process.platform))?.map((c) => c.name),
+    ).toEqual(['compact', 'plan', 'repo-a-skill'])
+    expect(
+      reloaded.commandsOf('antigravity', pathKey(repoB, process.platform))?.map((c) => c.name),
+    ).toEqual(['compact', 'repo-b-skill'])
   })
 })
 
