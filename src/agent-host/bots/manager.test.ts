@@ -898,3 +898,388 @@ describe('BotManager.update agent switching model/effort preservation', () => {
     expect(switchedCrossExplicit.effort).toBe('high')
   })
 })
+
+describe('BotManager circular dependency protection for retry_of + after (#6335)', () => {
+  let tmpDir = ''
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-cycle-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function createBot(manager: BotManager) {
+    return manager.create({
+      name: 'Cycle Bot',
+      handle: 'cycle',
+      agentId: 'claude-code',
+      grants: [
+        {
+          kind: 'project',
+          hostId: null,
+          path: '/Users/dev/app',
+          name: 'app',
+          level: 'commands',
+        },
+        {
+          kind: 'project',
+          hostId: null,
+          path: '/Users/dev/api',
+          name: 'api',
+          level: 'commands',
+        },
+      ],
+    })
+  }
+
+  it('rejects direct self-dependencies, older superseded attempts, and transitive cycles across project and workspace dispatch without mutating state', async () => {
+    const manager = h.makeManager()
+    const bot = await createBot(manager)
+
+    for (const mode of ['project', 'workspace'] as const) {
+      const target =
+        mode === 'project'
+          ? { targetHostId: null, projectPath: '/Users/dev/app' }
+          : { targetHostId: null, projectPath: '', workspace: true as const }
+
+      const a0 = await manager.dispatch({
+        botId: bot.id,
+        title: `${mode}-A0`,
+        prompt: 'task A0',
+        ...target,
+      })
+      expect(a0.status).toBe('running')
+
+      // 1. Direct self-dependency { retryOf: A0, after: A0 }.
+      const countBeforeDirect = (await manager.workOf(bot.id)).length
+      await expect(
+        manager.dispatch({
+          botId: bot.id,
+          title: `${mode}-self`,
+          prompt: 'self cycle',
+          retryOf: a0.id,
+          after: a0.id,
+          ...target,
+        }),
+      ).rejects.toThrow(/Circular dependency/i)
+      const afterDirect = await manager.workOf(bot.id)
+      expect(afterDirect).toHaveLength(countBeforeDirect)
+      expect(afterDirect.find((r) => r.id === a0.id)?.supersededBy).toBeUndefined()
+
+      // 2. Older superseded attempts of the same logical task (A0 -> A1).
+      const a1 = await manager.dispatch({
+        botId: bot.id,
+        title: `${mode}-A1`,
+        prompt: 'task A1',
+        retryOf: a0.id,
+        ...target,
+      })
+      expect(['running', 'queued']).toContain(a1.status)
+      expect((await manager.workOf(bot.id)).find((r) => r.id === a0.id)?.supersededBy).toBe(a1.id)
+
+      const countBeforeSuperseded = (await manager.workOf(bot.id)).length
+      for (const pair of [
+        { retryOf: a1.id, after: a0.id },
+        { retryOf: a0.id, after: a1.id },
+        { retryOf: a0.id, after: a0.id },
+      ]) {
+        await expect(
+          manager.dispatch({
+            botId: bot.id,
+            title: `${mode}-superseded-cycle`,
+            prompt: 'cycle on superseded attempt',
+            ...pair,
+            ...target,
+          }),
+        ).rejects.toThrow(/Circular dependency/i)
+      }
+      const afterSuperseded = await manager.workOf(bot.id)
+      expect(afterSuperseded).toHaveLength(countBeforeSuperseded)
+      expect(afterSuperseded.find((r) => r.id === a0.id)?.supersededBy).toBe(a1.id)
+      expect(afterSuperseded.find((r) => r.id === a1.id)?.supersededBy).toBeUndefined()
+
+      // 3. 2-node and 3-node transitive cycles (including waiting on older attempt A0).
+      const b = await manager.dispatch({
+        botId: bot.id,
+        title: `${mode}-B`,
+        prompt: 'task B after A0',
+        after: a0.id,
+        ...target,
+      })
+      expect(b.status).toBe('queued')
+      expect(b.waitsFor).toBe(a1.id)
+
+      const c = await manager.dispatch({
+        botId: bot.id,
+        title: `${mode}-C`,
+        prompt: 'task C after B',
+        after: b.id,
+        ...target,
+      })
+      expect(c.status).toBe('queued')
+      expect(c.waitsFor).toBe(b.id)
+
+      const countBeforeTransitive = (await manager.workOf(bot.id)).length
+      // 2-node cycle: retryOf A1, after B.
+      await expect(
+        manager.dispatch({
+          botId: bot.id,
+          title: `${mode}-cycle-2`,
+          prompt: '2-node cycle',
+          retryOf: a1.id,
+          after: b.id,
+          ...target,
+        }),
+      ).rejects.toThrow(/Circular dependency/i)
+      // 3-node cycle through older attempt: retryOf A0, after C.
+      await expect(
+        manager.dispatch({
+          botId: bot.id,
+          title: `${mode}-cycle-3`,
+          prompt: '3-node cycle',
+          retryOf: a0.id,
+          after: c.id,
+          ...target,
+        }),
+      ).rejects.toThrow(/Circular dependency/i)
+
+      const afterTransitive = await manager.workOf(bot.id)
+      expect(afterTransitive).toHaveLength(countBeforeTransitive)
+      expect(afterTransitive.find((r) => r.id === a1.id)?.supersededBy).toBeUndefined()
+      expect(afterTransitive.find((r) => r.id === b.id)?.status).toBe('queued')
+      expect(afterTransitive.find((r) => r.id === b.id)?.waitsFor).toBe(a1.id)
+      expect(afterTransitive.find((r) => r.id === c.id)?.status).toBe('queued')
+      expect(afterTransitive.find((r) => r.id === c.id)?.waitsFor).toBe(b.id)
+    }
+  })
+
+  it('catches concurrent cross-dependent retry_of + after dispatches after async setup before committing', async () => {
+    const manager = h.makeManager()
+    const bot = await createBot(manager)
+
+    const a = await manager.dispatch({
+      botId: bot.id,
+      title: 'Concurrent A',
+      prompt: 'run A',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
+    const b = await manager.dispatch({
+      botId: bot.id,
+      title: 'Concurrent B',
+      prompt: 'run B',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
+
+    type InternalStorage = {
+      storage: { ensureWorkspace: (botId: string) => Promise<string> }
+    }
+    const storage = (manager as unknown as InternalStorage).storage
+    const origEnsureWorkspace = storage.ensureWorkspace.bind(storage)
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let calls = 0
+    const spy = vi.spyOn(storage, 'ensureWorkspace').mockImplementation(async (botId) => {
+      const idx = ++calls
+      if (idx === 1) await firstGate
+      return await origEnsureWorkspace(botId)
+    })
+
+    try {
+      // First dispatch pauses in ensureWorkspace; second dispatch commits B2 -> A first.
+      const p1 = manager.dispatch({
+        botId: bot.id,
+        title: 'Retry A after B',
+        prompt: 'retry A',
+        retryOf: a.id,
+        after: b.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+      })
+      const p2 = manager.dispatch({
+        botId: bot.id,
+        title: 'Retry B after A',
+        prompt: 'retry B',
+        retryOf: b.id,
+        after: a.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+      })
+
+      const b2 = await p2
+      expect(b2.status).toBe('queued')
+      expect(b2.waitsFor).toBe(a.id)
+
+      releaseFirst()
+      await expect(p1).rejects.toThrow(/Circular dependency/i)
+
+      const requests = await manager.workOf(bot.id)
+      expect(requests.find((r) => r.id === a.id)?.supersededBy).toBeUndefined()
+      expect(requests.find((r) => r.id === b.id)?.supersededBy).toBe(b2.id)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('preserves valid retry_of + after across independent tasks, waitsForWriter locks, and fails persisted cycles on drain', async () => {
+    const manager = h.makeManager({
+      projects: () => [
+        { path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 },
+        { path: '/Users/dev/api', name: 'api', missing: false, lastOpenedAt: 2 },
+      ],
+    })
+    const bot = await createBot(manager)
+
+    // 1. Valid retry_of + after across independent tasks starts once awaited task delivers.
+    const taskA = await manager.dispatch({
+      botId: bot.id,
+      title: 'Independent A',
+      prompt: 'run A',
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+    })
+    const taskB = await manager.dispatch({
+      botId: bot.id,
+      title: 'Independent B',
+      prompt: 'run B',
+      targetHostId: null,
+      projectPath: '/Users/dev/api',
+    })
+    expect(taskA.status).toBe('running')
+    expect(taskB.status).toBe('running')
+    expect(taskB.sessionId).toBeTruthy()
+
+    // Deliver taskA first so the `/Users/dev/app` folder lock is free when retryA drains after taskB.
+    await manager.onLocalSessionUpdate({
+      sessionId: taskA.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
+    })
+
+    const retryA = await manager.dispatch({
+      botId: bot.id,
+      title: 'Retry A after B',
+      prompt: 'retry A once B finishes',
+      retryOf: taskA.id,
+      after: taskB.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+    })
+    expect(retryA.status).toBe('queued')
+    expect(retryA.waitsFor).toBe(taskB.id)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === taskA.id)?.supersededBy).toBe(
+      retryA.id,
+    )
+
+    // Deliver B -> retryA drains and starts automatically.
+    await manager.onLocalSessionUpdate({
+      sessionId: taskB.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(async () => {
+      const updated = (await manager.workOf(bot.id)).find((r) => r.id === retryA.id)
+      expect(updated?.status).toBe('running')
+      expect(updated?.sessionId).toBeTruthy()
+      expect(updated?.waitsFor).toBeUndefined()
+    })
+
+    // 2. Folder-lock waits (`waitsForWriter: true`) are not treated as logical `after` cycles.
+    type InternalManager = {
+      requests: Map<
+        string,
+        {
+          id: string
+          status: string
+          waitsFor?: string
+          waitsForWriter?: boolean
+          supersededBy?: string
+          error: string | null
+        }
+      >
+      drainQueue: (botId: string) => Promise<void>
+    }
+    const internal = manager as unknown as InternalManager
+
+    const writerA = await manager.dispatch({
+      botId: bot.id,
+      title: 'Writer A',
+      prompt: 'write folder',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
+    const writerWaiter = await manager.dispatch({
+      botId: bot.id,
+      title: 'Writer Waiter B',
+      prompt: 'wait on folder lock',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
+    const waiterRec = internal.requests.get(writerWaiter.id)!
+    waiterRec.status = 'queued'
+    waiterRec.waitsFor = writerA.id
+    waiterRec.waitsForWriter = true
+
+    const retryWriterA = await manager.dispatch({
+      botId: bot.id,
+      title: 'Retry Writer A after Waiter B',
+      prompt: 'valid retry after folder-lock waiter',
+      retryOf: writerA.id,
+      after: writerWaiter.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
+    expect(retryWriterA.status).toBe('queued')
+    expect(retryWriterA.waitsFor).toBe(writerWaiter.id)
+
+    // 3. Defensive cycle detection on queue drain fails already-persisted cyclic entries cleanly.
+    const x = await manager.dispatch({
+      botId: bot.id,
+      title: 'Persisted Cycle X',
+      prompt: 'x',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
+    const y = await manager.dispatch({
+      botId: bot.id,
+      title: 'Persisted Cycle Y',
+      prompt: 'y',
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+    })
+    const xRec = internal.requests.get(x.id)!
+    const yRec = internal.requests.get(y.id)!
+    xRec.status = 'queued'
+    xRec.waitsFor = y.id
+    delete xRec.waitsForWriter
+    yRec.status = 'queued'
+    yRec.waitsFor = x.id
+    delete yRec.waitsForWriter
+
+    await internal.drainQueue(bot.id)
+    expect(xRec.status).toBe('failed')
+    expect(xRec.error).toMatch(/Circular dependency/i)
+    expect(yRec.status).toBe('failed')
+  })
+})
