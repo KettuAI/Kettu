@@ -28,6 +28,7 @@ import {
   type PluginLocales,
 } from '@shared/plugins'
 import { validateThemePackage } from '@shared/theme-package'
+import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
 import type { HostKey } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { checkIcon, ICON_FILES } from '../plugins/icon'
@@ -223,10 +224,26 @@ function nameProblem(name: string): HostKey | null {
   return null
 }
 
+export interface PublishLimits {
+  readonly files: number
+  readonly bytes: number
+}
+
+/** Package size and file-count caps by listing kind; themes match `theme-package.ts`. */
+export function publishLimitsFor(kind: PublishableKind | null): PublishLimits {
+  return kind === 'theme'
+    ? { files: THEME_PACKAGE_MAX_FILES, bytes: THEME_PACKAGE_MAX_BYTES }
+    : PUBLISH_LIMITS
+}
+
 class Over extends Error {}
 
 /** The files under `root` that would upload, stopping at the first problem with the limits. */
-async function walk(root: string, problems: MarketProblem[]): Promise<CheckedFile[]> {
+async function walk(
+  root: string,
+  problems: MarketProblem[],
+  limits: PublishLimits = PUBLISH_LIMITS,
+): Promise<CheckedFile[]> {
   const files: CheckedFile[] = []
   let bytes = 0
   const visit = async (dir: string, prefix: string): Promise<void> => {
@@ -251,16 +268,16 @@ async function walk(root: string, problems: MarketProblem[]): Promise<CheckedFil
       }
       if (!entry.isFile()) continue
       const size = (await lstat(full)).size
-      if (files.length + 1 > PUBLISH_LIMITS.files) {
+      if (files.length + 1 > limits.files) {
         problems.push(
-          problem(undefined, 'marketPublish.check.tooManyFiles', { count: PUBLISH_LIMITS.files }),
+          problem(undefined, 'marketPublish.check.tooManyFiles', { count: limits.files }),
         )
         throw new Over()
       }
-      if (bytes + size > PUBLISH_LIMITS.bytes) {
+      if (bytes + size > limits.bytes) {
         problems.push(
           problem(undefined, 'marketPublish.check.folderTooLarge', {
-            mb: PUBLISH_LIMITS.bytes / (1024 * 1024),
+            mb: limits.bytes / (1024 * 1024),
           }),
         )
         throw new Over()
@@ -787,11 +804,12 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return finish(check)
   }
   if (theme) {
-    check.files = await walk(target, check.problems)
+    check.files = await walk(target, check.problems, publishLimitsFor('theme'))
     check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
     check.kind = 'theme'
     check.manifest = THEME_FILE
-    readTheme(check)
+    // Past the limits the walk stopped before reaching it; that problem is said already.
+    if (check.files.some((item) => item.path === THEME_FILE)) readTheme(check)
     return finish(check)
   }
   check.problems.push(problem(undefined, 'marketPublish.check.unknownFolder'))

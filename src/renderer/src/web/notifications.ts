@@ -4,7 +4,10 @@
 // leaves them to the push (push.ts), which also reaches it closed.
 
 import { ATTENTION_SETTING, attentionTarget, attentionText } from '@shared/attention'
-import { resolveTestNotificationSound } from '@shared/notification-sounds'
+import {
+  resolveTestNotificationSoundTarget,
+  type NotificationSoundScenario,
+} from '@shared/notification-sounds'
 import type { AppCommand } from '@shared/ipc'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
@@ -24,6 +27,8 @@ export interface WebNotifyDeps {
   open(command: AppCommand): void
   /** Whether the host pushes this one to this browser instead. */
   pushed?(attention: HostAttention): boolean
+  /** Plays an active theme/mix audio override for a scenario when configured. */
+  playThemeSound?(scenario: NotificationSoundScenario): Promise<boolean>
 }
 
 /** This browser's notifications here: none outside https and localhost. */
@@ -63,7 +68,7 @@ export function notifyAttention(attention: HostAttention, deps: WebNotifyDeps): 
 
 /** Settings > Notifications' sample: asks the browser the first time, then shows it. */
 export async function notifyTest(
-  deps: Pick<WebNotifyDeps, 'notifications' | 'settings'>,
+  deps: Pick<WebNotifyDeps, 'notifications' | 'settings' | 'playThemeSound'>,
   text: { title: string; body: string },
 ): Promise<boolean> {
   const { notifications } = deps
@@ -73,8 +78,14 @@ export async function notifyTest(
       ? await notifications.requestPermission()
       : notifications.permission
   if (permission !== 'granted') return false
-  const preset = resolveTestNotificationSound(deps.settings().notifications)
-  if (preset) void playWebNotificationSound(preset)
+  const target = resolveTestNotificationSoundTarget(deps.settings().notifications)
+  if (target) {
+    void (async () => {
+      const playedCustom =
+        (await deps.playThemeSound?.(target.scenario).catch(() => false)) ?? false
+      if (!playedCustom) await playWebNotificationSound(target.preset)
+    })()
+  }
   const options = { body: text.body, silent: true }
   // Safari on iPhone and iPad shows only a service worker's notifications.
   const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined)

@@ -118,18 +118,29 @@ export function resolveNotificationSound(
 }
 
 /**
+ * Picks the scenario and preset used by "Send a test notification": approval first (matching the
+ * Settings preview card), or the first unmuted scenario if approval is muted.
+ */
+export function resolveTestNotificationSoundTarget(settings: NotificationSoundConfig): {
+  scenario: NotificationSoundScenario
+  preset: PlayableNotificationSoundPreset
+} | null {
+  if (!settings.sound) return null
+  for (const scenario of NOTIFICATION_SOUND_SCENARIOS) {
+    const preset = settings.sounds[scenario]
+    if (isPlayableNotificationSoundPreset(preset)) return { scenario, preset }
+  }
+  return null
+}
+
+/**
  * Picks the sound used by the "Send a test notification" button: the approval preset (matching
  * the Settings preview card), or the first unmuted scenario preset if approval is muted.
  */
 export function resolveTestNotificationSound(
   settings: NotificationSoundConfig,
 ): PlayableNotificationSoundPreset | null {
-  if (!settings.sound) return null
-  for (const scenario of NOTIFICATION_SOUND_SCENARIOS) {
-    const preset = settings.sounds[scenario]
-    if (isPlayableNotificationSoundPreset(preset)) return preset
-  }
-  return null
+  return resolveTestNotificationSoundTarget(settings)?.preset ?? null
 }
 
 interface ToneSpec {

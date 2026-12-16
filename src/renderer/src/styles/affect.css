@@ -717,7 +717,7 @@
   height: 16px;
   margin-left: auto;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--attention-dot);
   font-size: calc(10.5px * var(--type-scale-caption));
   font-weight: var(--weight-semibold);
@@ -771,7 +771,7 @@
   height: 16px;
   margin-left: auto;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--thread-fox) 12%, transparent);
   font-size: calc(10.5px * var(--type-scale-caption));
   font-weight: var(--weight-semibold);
@@ -2459,6 +2459,9 @@ li[data-row-exit='dust'] > * {
 .kettu-search {
   max-width: none;
   font-family: var(--font-sans);
+}
+.kettu-search .ui-cmc__card {
+  border-radius: var(--radius-modal);
 }
 .kettu-search .ui-cmc__list {
   max-height: min(420px, calc(100vh - 240px));
@@ -5374,7 +5377,7 @@ li[data-row-exit='dust'] > * {
   display: flex;
   align-items: center;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--tooltip-bg);
   box-shadow:
     inset 0 0 0 1px var(--tooltip-border),
@@ -5384,7 +5387,7 @@ li[data-row-exit='dust'] > * {
   height: 24px;
   gap: calc(5px * var(--spacing-scale));
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: none;
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
@@ -6310,7 +6313,7 @@ li[data-row-exit='dust'] > * {
   height: calc(100% - 112px);
   translate: -50% 0;
   overflow: hidden;
-  border-radius: calc(var(--radius) * 8 / 3);
+  border-radius: calc(var(--radius-modal) * 4 / 3);
   background: var(--panel);
   box-shadow:
     inset 0 0 0 0.5px var(--line-strong),
@@ -7055,6 +7058,7 @@ li[data-row-exit='dust'] > * {
   display: inline-flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
+  border-radius: var(--radius-pill);
   white-space: nowrap;
 }
 /* A state that only says all is well: a green dot and its words, not a pill. */
@@ -10725,7 +10729,7 @@ body[data-composer-menu-open] .kettu-toasts {
   height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 9999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--viewer-scrim) 72%, transparent);
   color: color-mix(in srgb, var(--on-fill) 92%, transparent);
   box-shadow:

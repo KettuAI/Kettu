@@ -9,7 +9,6 @@ import type { PublishPlan } from '@shared/agent-host'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
   LISTING_NOTES_CHARS,
-  PUBLISH_LIMITS,
   VERSION,
   nextPatch,
   reviewVersions,
@@ -49,7 +48,13 @@ import { parseWorkflow } from '../workflow/format'
 import { sameFlow } from '../workflow/graph'
 import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
-import { checkFolder, type CheckedFile, type FolderCheck, type IconNote } from './publish-check'
+import {
+  checkFolder,
+  publishLimitsFor,
+  type CheckedFile,
+  type FolderCheck,
+  type IconNote,
+} from './publish-check'
 import type { NewDraft, PublishedVersion } from './publish-drafts'
 
 export const MARKET_CHECK = 'marketplace_check'
@@ -905,13 +910,14 @@ export class MarketTools {
     }
     const plan = await this.plan(target, base, null)
     const { check, listing, problems } = plan
+    const limits = publishLimitsFor(check.kind)
     const lines: string[] = []
     if (check.kind && check.name) {
       const kind = KIND_NAMES[check.kind]
       lines.push(
         `${problems.length === 0 ? 'Ready to publish' : 'Not ready to publish'}: the ${kind} ` +
-          `"${check.name}" (${check.slug}) ${plan.version ?? ''}, ${check.files.length}/${PUBLISH_LIMITS.files} files, ` +
-          `${sizeText(check.bytes)} / ${sizeText(PUBLISH_LIMITS.bytes)}, from ${plan.folder}.`.replace(
+          `"${check.name}" (${check.slug}) ${plan.version ?? ''}, ${check.files.length}/${limits.files} files, ` +
+          `${sizeText(check.bytes)} / ${sizeText(limits.bytes)}, from ${plan.folder}.`.replace(
             ' ,',
             ',',
           ),
@@ -952,7 +958,7 @@ export class MarketTools {
         current: listing?.current ?? null,
         files: check.files.length,
         bytes: check.bytes,
-        limits: { files: PUBLISH_LIMITS.files, bytes: PUBLISH_LIMITS.bytes },
+        limits: { files: limits.files, bytes: limits.bytes },
         adds: check.adds,
         runs: check.runs,
         ...(check.plugin

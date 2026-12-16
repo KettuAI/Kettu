@@ -20,10 +20,28 @@ const log = createLogger('notification-sound')
 
 const LIVE_COOLDOWN_MS = 250
 const PLAY_TIMEOUT_MS = 5_000
+export const WINDOWS_MEDIA_MAX_MS = 15_000
+const FILE_PLAY_TIMEOUT_MS = WINDOWS_MEDIA_MAX_MS + 1_000
 
 const WINDOWS_PLAY_SCRIPT = '(New-Object System.Media.SoundPlayer $env:KETTU_SOUND_PATH).PlaySync()'
-const WINDOWS_MEDIA_PLAY_SCRIPT =
-  'Add-Type -AssemblyName presentationCore; $p = New-Object System.Windows.Media.MediaPlayer; $p.Open([Uri]$env:KETTU_SOUND_PATH); $p.Play(); Start-Sleep -Milliseconds 1800; $p.Close()'
+// Event-driven WPF MediaPlayer playback: waits for MediaEnded/MediaFailed via DispatcherFrame and
+// bounds playback by NaturalDuration + 250 ms (capped at 15 s) so longer theme clips are not cut
+// short at 1.8 s and stalled/unsupported files exit cleanly without hanging.
+export const WINDOWS_MEDIA_PLAY_SCRIPT = [
+  'Add-Type -AssemblyName WindowsBase, PresentationCore',
+  '$p = New-Object System.Windows.Media.MediaPlayer',
+  '$frame = New-Object System.Windows.Threading.DispatcherFrame',
+  '$state = @{ failed = $false }',
+  '$timer = New-Object System.Windows.Threading.DispatcherTimer',
+  `$timer.Interval = [TimeSpan]::FromMilliseconds(${WINDOWS_MEDIA_MAX_MS})`,
+  '$timer.add_Tick({ $timer.Stop(); $frame.Continue = $false })',
+  '$p.add_MediaEnded({ $frame.Continue = $false })',
+  '$p.add_MediaFailed({ $state.failed = $true; $frame.Continue = $false })',
+  `$p.add_MediaOpened({ if ($p.NaturalDuration.HasTimeSpan) { $ms = [Math]::Min(${WINDOWS_MEDIA_MAX_MS}, [Math]::Max(200, [int][Math]::Ceiling($p.NaturalDuration.TimeSpan.TotalMilliseconds) + 250)); $timer.Stop(); $timer.Interval = [TimeSpan]::FromMilliseconds($ms); $timer.Start() }; $p.Play() })`,
+  '$timer.Start()',
+  'try { $p.Open((New-Object System.Uri($env:KETTU_SOUND_PATH))); if ($frame.Continue) { [System.Windows.Threading.Dispatcher]::PushFrame($frame) } } catch { $state.failed = $true } finally { $timer.Stop(); $p.Stop(); $p.Close() }',
+  'if ($state.failed) { exit 1 }',
+].join('; ')
 
 interface PlayerCommand {
   file: string
@@ -63,6 +81,7 @@ export class NotificationSoundPlayer {
   private readonly now: () => number
   private readonly cooldownMs: number
   private readonly timeoutMs: number
+  private readonly fileTimeoutMs: number
 
   private readonly wavPaths = new Map<PlayableNotificationSoundPreset, Promise<string>>()
   private linuxPlayer: 'paplay' | 'pw-play' | 'aplay' | null = null
@@ -78,6 +97,7 @@ export class NotificationSoundPlayer {
     this.now = deps.now ?? Date.now
     this.cooldownMs = deps.cooldownMs ?? LIVE_COOLDOWN_MS
     this.timeoutMs = deps.timeoutMs ?? PLAY_TIMEOUT_MS
+    this.fileTimeoutMs = deps.timeoutMs ?? FILE_PLAY_TIMEOUT_MS
   }
 
   /** Plays a live notification sound, coalescing rapid bursts within the cooldown window. */
@@ -98,7 +118,7 @@ export class NotificationSoundPlayer {
       if (now - this.lastLiveAt < this.cooldownMs) return true
       this.lastLiveAt = now
     }
-    return this.runAudioPath(filePath, slot)
+    return this.runAudioPath(filePath, slot, this.fileTimeoutMs)
   }
 
   /** Plays an immediate Settings preview sound, stopping any previous preview cleanly. */
@@ -128,14 +148,18 @@ export class NotificationSoundPlayer {
       return false
     }
 
-    return this.runAudioPath(wavPath, slot)
+    return this.runAudioPath(wavPath, slot, this.timeoutMs)
   }
 
-  private async runAudioPath(audioPath: string, slot: 'live' | 'preview'): Promise<boolean> {
+  private async runAudioPath(
+    audioPath: string,
+    slot: 'live' | 'preview',
+    timeoutMs: number,
+  ): Promise<boolean> {
     const candidates = this.commandsFor(audioPath)
     for (const candidate of candidates) {
       if (this.missingCommands.has(candidate.file)) continue
-      const outcome = await this.runCommand(candidate, slot)
+      const outcome = await this.runCommand(candidate, slot, timeoutMs)
       if (outcome === 'ok' || outcome === 'cancelled') {
         if (this.platform === 'linux' && audioPath.toLowerCase().endsWith('.wav')) {
           this.linuxPlayer = candidate.file as 'paplay' | 'pw-play' | 'aplay'
@@ -226,6 +250,7 @@ export class NotificationSoundPlayer {
   private runCommand(
     command: PlayerCommand,
     slot: 'live' | 'preview',
+    timeoutMs: number,
   ): Promise<'ok' | 'cancelled' | 'enoent' | 'failed'> {
     this.stopSlot(slot)
     return new Promise((resolve) => {
@@ -269,7 +294,7 @@ export class NotificationSoundPlayer {
           // Child already exited.
         }
         finish('failed')
-      }, this.timeoutMs)
+      }, timeoutMs)
       timer.unref?.()
 
       const entry: ActiveChild = { child, timer, cancel }

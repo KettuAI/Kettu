@@ -80,6 +80,8 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/editors.test.ts',
   'src/main/host-sessions.test.ts',
   'src/main/ipc.test.ts',
+  'src/main/notification-sound.test.ts',
+  'src/main/notifications.test.ts',
   'src/main/open-file.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',

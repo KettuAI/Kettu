@@ -4528,10 +4528,10 @@
   height: 16px;
 }
 .ks-family__idle-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--border-strong);
+  width: var(--status-dot-size);
+  height: var(--status-dot-size);
+  border-radius: var(--status-dot-radius);
+  background: var(--status-dot-idle);
 }
 .ks-family__done-mark {
   display: grid;
