@@ -1687,4 +1687,160 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(fetched).toEqual(['/Users/dev/tcc-blocked', '/Users/dev/healthy-repo'])
     expect(h.bridge.removeBotWorktree).toHaveBeenCalledTimes(2)
   })
+
+  it('builds authoritative FromSession metadata in workFrom and launchRequest for local and remote dispatches', async () => {
+    const remoteCalls: Array<{ kind: string; from?: FromSession; hostId?: string }> = []
+    const manager = h.makeManager({
+      hostName: () => 'Studio Mac',
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-dev',
+                name: 'Remote Dev',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/repo', name: 'repo' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          remoteCalls.push({ kind: call.kind, from: call.from, hostId: call.hostId })
+          return { ok: true, data: { sessionId: 'remote-work-1', branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    const bot = await manager.create({
+      name: 'Github Issue',
+      handle: 'github-issue',
+      agentId: 'claude-code',
+      avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+      grants: [
+        {
+          kind: 'project',
+          hostId: null,
+          path: '/Users/dev/app',
+          name: 'app',
+          level: 'commands',
+        },
+        {
+          kind: 'project',
+          hostId: 'remote-dev',
+          hostName: 'Remote Dev',
+          path: '/srv/repo',
+          name: 'repo',
+          level: 'write',
+        },
+      ],
+    })
+    const { sessionId: mainId } = await manager.sendMain({
+      botId: bot.id,
+      text: 'Start triage',
+    })
+    const sibling = await manager.openSiblingChat({
+      callerSessionId: mainId,
+      title: 'Issue #6594 Triage',
+      brief: 'Fix Bot attribution',
+      startTurn: false,
+    })
+
+    // 1. Local dispatch from sibling chat carries avatar, sibling sessionId, title, and level.
+    const localReq = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      title: 'Local fix',
+      prompt: 'Fix local bug',
+      projectPath: '/Users/dev/app',
+      source: { kind: 'main', sessionId: sibling.sessionId },
+    })
+    const lastLocalCall = vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+    expect(lastLocalCall?.from).toEqual({
+      sessionId: sibling.sessionId,
+      title: 'Issue #6594 Triage',
+      bot: {
+        id: bot.id,
+        name: 'Github Issue',
+        avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+        level: 'commands',
+      },
+    })
+
+    // 2. workFrom resolves live Bot avatar, originating chat sessionId/title, and falls back cleanly.
+    expect(
+      manager.workFrom(
+        { botId: bot.id, role: 'work', requestId: localReq.id, homeHostId: null },
+        'read',
+      ),
+    ).toEqual({
+      sessionId: sibling.sessionId,
+      title: 'Issue #6594 Triage',
+      bot: {
+        id: bot.id,
+        name: 'Github Issue',
+        avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+        level: 'read',
+      },
+    })
+    expect(manager.workFrom({ botId: bot.id, role: 'work', homeHostId: null })).toEqual({
+      sessionId: mainId,
+      title: 'Start triage',
+      bot: {
+        id: bot.id,
+        name: 'Github Issue',
+        avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+        level: 'commands',
+      },
+    })
+    // Bot without any main session or chat title falls back to bot.name.
+    const freshBot = await manager.create({
+      name: 'Fresh Bot',
+      handle: 'fresh-bot',
+      agentId: 'claude-code',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+    })
+    expect(manager.workFrom({ botId: freshBot.id, role: 'work', homeHostId: null })).toEqual({
+      sessionId: '',
+      title: 'Fresh Bot',
+      bot: {
+        id: freshBot.id,
+        name: 'Fresh Bot',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        level: 'commands',
+      },
+    })
+
+    // 3. Cross-host dispatch forwards full `from` including origin hostName on dispatch_session.
+    await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'remote-dev',
+      title: 'Remote fix',
+      prompt: 'Fix remote bug',
+      projectPath: '/srv/repo',
+      source: { kind: 'main', sessionId: sibling.sessionId },
+    })
+    expect(remoteCalls).toEqual([
+      {
+        kind: 'dispatch_session',
+        hostId: 'remote-dev',
+        from: {
+          sessionId: sibling.sessionId,
+          title: 'Issue #6594 Triage',
+          hostName: 'Studio Mac',
+          bot: {
+            id: bot.id,
+            name: 'Github Issue',
+            avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+            level: 'write',
+          },
+        },
+      },
+    ])
+  })
 })

@@ -609,6 +609,8 @@ export interface BotSessionBridge {
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
+    /** Authoritative origin attribution for the work session's opening prompt. */
+    from?: FromSession
   }): Promise<{ sessionId: string; branch: string | null }>
   /** Sends user or Kettu system content to a local session. */
   sendMessage(
@@ -9561,6 +9563,40 @@ export class BotManager {
     return bot ? { name: bot.name, avatar: bot.avatar } : null
   }
 
+  /** Resolves authoritative `FromSession` metadata for prompts attributed to a Bot's work session. */
+  workFrom(botRef: BotSessionRef, level?: BotGrantLevel): FromSession | null {
+    const bot = this.bots.get(botRef.botId)
+    if (!bot) return null
+    const request = botRef.requestId ? this.requests.get(botRef.requestId) : undefined
+    const resolvedLevel: BotGrantLevel =
+      level ?? request?.level ?? (request ? grantLevelOfScope(request.scope.level) : 'commands')
+    return this.buildWorkFrom(bot, request, resolvedLevel)
+  }
+
+  private buildWorkFrom(
+    bot: Bot,
+    request: BotRequest | undefined,
+    level: BotGrantLevel,
+  ): FromSession {
+    const chatSessionId =
+      (request ? botRequestChatSession(bot, request) : null) ?? bot.mainSessionId ?? ''
+    const chat = chatSessionId ? botChatOfSession(bot, chatSessionId) : null
+    const title =
+      cleanText(chat?.title) ??
+      (chatSessionId ? cleanText(this.deps.sessions.sessionTitle?.(chatSessionId)) : null) ??
+      bot.name
+    return {
+      sessionId: chatSessionId,
+      title,
+      bot: {
+        id: bot.id,
+        name: bot.name,
+        avatar: bot.avatar,
+        level,
+      },
+    }
+  }
+
   /**
    * The level a Bot's session reaches the user's own sessions in a project at: the Bot's grant for
    * it (one-time grants included), no wider than where the caller's work came from; null when no
@@ -10936,6 +10972,7 @@ export class BotManager {
     request.worktree = useWorktree
     const launchRequestedMode =
       botRef.sourceKind === 'main' ? (request.requestedMode ?? null) : null
+    const workFrom = this.buildWorkFrom(bot, request, level)
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     try {
@@ -10970,6 +11007,7 @@ export class BotManager {
             : {}),
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
           bot: botRef,
+          from: workFrom,
         })
         request.sessionId = created.sessionId
         request.branch = created.branch
@@ -10986,6 +11024,11 @@ export class BotManager {
             : level === 'full'
               ? ('full-access' as const)
               : undefined
+        const localHostName = cleanText(this.deps.hostName()) ?? os.hostname()
+        const remoteFrom: FromSession = {
+          ...workFrom,
+          ...(localHostName ? { hostName: localHostName } : {}),
+        }
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
           hostId: request.targetHostId,
@@ -11006,6 +11049,7 @@ export class BotManager {
             : {}),
           ...(request.extraFolder ? { extraFolder: true } : {}),
           bot: botRef,
+          from: remoteFrom,
           ...(useWorktree
             ? {
                 context: deliveryContext({
