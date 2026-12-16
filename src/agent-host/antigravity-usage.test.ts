@@ -536,4 +536,149 @@ describe('parseAntigravityAcpUsage', () => {
       Date.UTC(2026, 11, 22, 16, 22, 4),
     )
   })
+
+  it('disambiguates CST and other ambiguous abbreviations against the host IANA time zone (#6420)', () => {
+    // Asia/Shanghai, Asia/Taipei, Asia/Macau, and PRC return ICU en-US short name "GMT+8", yet
+    // Go/POSIX `agy` prints "CST" for UTC+8.
+    for (const tz of [
+      'Asia/Shanghai',
+      'Asia/Taipei',
+      'Asia/Macau',
+      'Asia/Chongqing',
+      'Asia/Harbin',
+      'PRC',
+      'ROC',
+    ]) {
+      expect(parseAntigravityAcpResetTime('2026-12-16 18:51 CST', { timeZone: tz })).toBe(
+        Date.UTC(2026, 11, 16, 10, 51, 0),
+      )
+    }
+
+    // North American Central Time resolves CST as UTC-6, and EST hosts do not misclaim CST as Cuba.
+    expect(
+      parseAntigravityAcpResetTime('2026-12-16 18:51 CST', { timeZone: 'America/Chicago' }),
+    ).toBe(Date.UTC(2026, 11, 17, 0, 51, 0))
+    expect(
+      parseAntigravityAcpResetTime('2026-12-16 18:51 CST', { timeZone: 'America/New_York' }),
+    ).toBe(Date.UTC(2026, 11, 17, 0, 51, 0))
+    expect(parseAntigravityAcpResetTime('2026-12-16 18:51 CST', { timeZone: 'UTC' })).toBe(
+      Date.UTC(2026, 11, 17, 0, 51, 0),
+    )
+    // Cuba uses UTC-5 for CST and UTC-4 for CDT.
+    expect(
+      parseAntigravityAcpResetTime('2026-12-16 18:51 CST', { timeZone: 'America/Havana' }),
+    ).toBe(Date.UTC(2026, 11, 16, 23, 51, 0))
+    expect(
+      parseAntigravityAcpResetTime('2026-07-16 18:51 CDT', { timeZone: 'America/Havana' }),
+    ).toBe(Date.UTC(2026, 6, 16, 22, 51, 0))
+
+    // Other ambiguous abbreviations whose ICU short name is GMT+/-X.
+    expect(parseAntigravityAcpResetTime('2026-12-16 18:51 IST', { timeZone: 'Asia/Kolkata' })).toBe(
+      Date.UTC(2026, 11, 16, 13, 21, 0),
+    )
+    expect(
+      parseAntigravityAcpResetTime('2026-12-16 18:51 IST', { timeZone: 'Asia/Jerusalem' }),
+    ).toBe(Date.UTC(2026, 11, 16, 16, 51, 0))
+    expect(
+      parseAntigravityAcpResetTime('2026-07-16 18:51 IST', { timeZone: 'Europe/Dublin' }),
+    ).toBe(Date.UTC(2026, 6, 16, 17, 51, 0))
+    expect(parseAntigravityAcpResetTime('2026-12-16 18:51 BST', { timeZone: 'Asia/Dhaka' })).toBe(
+      Date.UTC(2026, 11, 16, 12, 51, 0),
+    )
+    expect(
+      parseAntigravityAcpResetTime('2026-07-16 18:51 BST', { timeZone: 'Europe/London' }),
+    ).toBe(Date.UTC(2026, 6, 16, 17, 51, 0))
+    expect(parseAntigravityAcpResetTime('2026-12-16 18:51 AST', { timeZone: 'Asia/Riyadh' })).toBe(
+      Date.UTC(2026, 11, 16, 15, 51, 0),
+    )
+    // Manila uses PST for UTC+8, whereas Shanghai must keep North American PST as UTC-8.
+    expect(parseAntigravityAcpResetTime('2026-12-16 18:51 PST', { timeZone: 'Asia/Manila' })).toBe(
+      Date.UTC(2026, 11, 16, 10, 51, 0),
+    )
+    expect(
+      parseAntigravityAcpResetTime('2026-12-16 08:22 PST', { timeZone: 'Asia/Shanghai' }),
+    ).toBe(Date.UTC(2026, 11, 16, 16, 22, 0))
+    // Generic UTC+8 zones (e.g. Etc/GMT-8) also match CST's valid offset list.
+    expect(parseAntigravityAcpResetTime('2026-12-16 18:51 CST', { timeZone: 'Etc/GMT-8' })).toBe(
+      Date.UTC(2026, 11, 16, 10, 51, 0),
+    )
+  })
+
+  it('preserves accurate agy usage --json reset timestamps against Asia/Shanghai CST and ambiguous ACP /usage parses (#6420)', () => {
+    const now = Date.UTC(2026, 11, 16, 7, 49, 0)
+    const markdown = [
+      '### Quota',
+      '- **Gemini Models**',
+      '  - Weekly Limit Remaining: 70% (resets 2026-12-20 12:32 CST)',
+      '  - Five Hour Limit Remaining: 60% (resets 2026-12-16 18:51 CST)',
+    ].join('\n')
+
+    const existing = [
+      {
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 25,
+        resetsAt: Date.UTC(2026, 11, 20, 4, 32, 30), // 2026-12-20 12:32:30 +08:00
+        state: 'ok' as const,
+        observedAt: now - 30_000,
+        models: ['Gemini 4 Neon'],
+      },
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 30,
+        resetsAt: Date.UTC(2026, 11, 16, 10, 51, 48), // 2026-12-16 18:51:48 +08:00
+        state: 'ok' as const,
+        observedAt: now - 30_000,
+        models: ['Gemini 4 Neon'],
+      },
+    ]
+
+    // On Asia/Shanghai, CST resolves directly to UTC+8 and keeps --json second precision.
+    const shanghaiParsed = parseAntigravityAcpUsage(markdown, now, existing, {
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(shanghaiParsed?.usage.limits).toEqual([
+      expect.objectContaining({
+        window: 'seven_day_gemini_models',
+        usedPercent: 30,
+        resetsAt: Date.UTC(2026, 11, 20, 4, 32, 30),
+        models: ['Gemini 4 Neon'],
+      }),
+      expect.objectContaining({
+        window: 'five_hour_gemini_models',
+        usedPercent: 40,
+        resetsAt: Date.UTC(2026, 11, 16, 10, 51, 48),
+        models: ['Gemini 4 Neon'],
+      }),
+    ])
+
+    // Even when an ambiguous CST fallback cannot be confirmed by the host TZ (e.g. UTC),
+    // it must not overwrite an active accurate --json reset timestamp with a +14h error.
+    const utcFallbackParsed = parseAntigravityAcpUsage(markdown, now, existing, {
+      timeZone: 'UTC',
+    })
+    expect(utcFallbackParsed?.usage.limits).toEqual([
+      expect.objectContaining({
+        window: 'seven_day_gemini_models',
+        resetsAt: Date.UTC(2026, 11, 20, 4, 32, 30),
+      }),
+      expect.objectContaining({
+        window: 'five_hour_gemini_models',
+        resetsAt: Date.UTC(2026, 11, 16, 10, 51, 48),
+      }),
+    ])
+
+    // Once the previous window has expired, a new reset timestamp does replace it.
+    const afterExpiry = Date.UTC(2026, 11, 16, 11, 0, 0)
+    const refreshedMarkdown = [
+      '### Quota',
+      '- **Gemini Models**',
+      '  - Five Hour Limit Remaining: 95% (resets 2026-12-16 23:55 CST)',
+    ].join('\n')
+    const afterExpiryParsed = parseAntigravityAcpUsage(refreshedMarkdown, afterExpiry, existing, {
+      timeZone: 'Asia/Shanghai',
+    })
+    expect(afterExpiryParsed?.usage.limits[0]?.resetsAt).toBe(Date.UTC(2026, 11, 16, 15, 55, 0))
+  })
 })

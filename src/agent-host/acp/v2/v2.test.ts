@@ -36,7 +36,7 @@ import {
 } from '../../session-updates'
 import { inProcessTransport, type AcpHooks } from '../connection'
 import { DualAcpConnection } from '../negotiate'
-import { AcpV2Connection, v2McpServers } from './connection'
+import { AcpV2Connection, v2ClientCapabilities, v2McpServers } from './connection'
 import {
   mapV2AuthMethod,
   mapV2Commands,
@@ -1599,6 +1599,92 @@ describe('DualAcpConnection protocol negotiation', () => {
     expect(init.protocolVersion).toBe(1)
     expect(init.name).toBe('v1-forced')
     expect(conn.protocolVersion).toBe(1)
+    conn.close()
+  })
+
+  it('advertises elicitation.form in v2ClientCapabilities for antigravity and omp profiles only (#6419)', () => {
+    for (const id of ['antigravity', 'antigravity~work', 'omp', 'omp~work'] as const) {
+      expect(v2ClientCapabilities(id)).toMatchObject({
+        elicitation: { form: {}, url: {} },
+      })
+    }
+    for (const id of [undefined, 'codex', 'claude-code', 'goose', 'cursor'] as const) {
+      expect(v2ClientCapabilities(id).elicitation).toEqual({ url: {} })
+    }
+  })
+
+  it('opens a question card for antigravity form elicitations over ACP v2 (#6419)', async () => {
+    let seenAnswer: unknown = null
+    const app = v2Agent({ name: 'Antigravity ACP Server' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.5.31' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        const messageId = 'msg-ask-1'
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's1',
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            seenAnswer = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 's1',
+              mode: 'form',
+              toolCallId: 'ask-1',
+              message: 'Choose view mode',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  q0: {
+                    type: 'string',
+                    title: 'Preferred view mode?',
+                    oneOf: [
+                      { const: 'reading', title: 'Reading View' },
+                      { const: 'live', title: 'Live Preview' },
+                    ],
+                  },
+                },
+              },
+            } as never)
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's1',
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId }
+      })
+
+    const asked: PermissionRequest[] = []
+    const state = makeTarget({
+      onPermission: async (req) => {
+        asked.push(req)
+        return { answers: [{ question: 0, choices: [0] }] }
+      },
+    })
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    conn.register(sessionId, state.target)
+
+    const result = await conn.prompt(sessionId, [{ type: 'text', text: 'ask me' }])
+    expect(result.stopReason).toBe('end_turn')
+    expect(asked).toHaveLength(1)
+    expect(asked[0]?.questions).toEqual([
+      {
+        header: '',
+        question: 'Preferred view mode?',
+        multiSelect: false,
+        options: [{ label: 'Reading View' }, { label: 'Live Preview' }],
+        allowsText: false,
+        secret: false,
+      },
+    ])
+    expect(seenAnswer).toEqual({ action: 'accept', content: { q0: 'reading' } })
     conn.close()
   })
 })

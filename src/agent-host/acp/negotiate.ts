@@ -2,7 +2,7 @@
 // fallback to ACP v1, then hands the negotiated stream to either `AcpConnection` (v1) or
 // `AcpV2Connection` (v2) without restarting the agent process or re-sending `initialize`.
 
-import { harnessOf } from '@shared/agents'
+import { harnessOf, type AgentId } from '@shared/agents'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
@@ -178,6 +178,27 @@ function createHandedStream(
       void rawReader?.cancel().catch(() => {})
       raw.close()
     },
+  }
+}
+
+/**
+ * Builds the dual-stack `initialize` params sent on the initial ACP probe. Both `capabilities`
+ * (v2) and `clientCapabilities` (v1) carry matching harness-specific `elicitation` capabilities
+ * (such as `elicitation.form` for `antigravity` and `omp`) so v1 peers that reply directly to the
+ * probe without a second `initialize` see consistent capabilities regardless of which field they
+ * read.
+ */
+export function dualInitializeParams(
+  appVersion: string,
+  agentId?: AgentId,
+): Record<string, unknown> {
+  const info = { name: 'Kettu', title: 'Kettu', version: appVersion }
+  return {
+    protocolVersion: 2,
+    info,
+    capabilities: v2ClientCapabilities(agentId),
+    clientInfo: info,
+    clientCapabilities: v1ClientCapabilities(agentId),
   }
 }
 
@@ -495,13 +516,7 @@ export class DualAcpConnection implements AgentConnection {
     const v1Caps = v1ClientCapabilities(this.hooks.agentId)
     const v2Caps = v2ClientCapabilities(this.hooks.agentId)
 
-    const dualParams: Record<string, unknown> = {
-      protocolVersion: 2,
-      info: v1Info,
-      capabilities: v2Caps,
-      clientInfo: v1Info,
-      clientCapabilities: v1Caps,
-    }
+    const dualParams = dualInitializeParams(appVersion, this.hooks.agentId)
     const pureV1Params: Record<string, unknown> = {
       protocolVersion: 1,
       clientInfo: v1Info,

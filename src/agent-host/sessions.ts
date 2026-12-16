@@ -17009,6 +17009,20 @@ export class SessionManager {
       const parent = this.live.get(child.record.parentId)
       if (parent?.turn) return false
     }
+    // Keep Antigravity subagents live while their parent or root turn (or background wait) is
+    // still active so transient SQLite glitches cannot unload them mid-turn and drop live streams.
+    if (harnessOf(child.record.agentId) === 'antigravity' && child.record.parentId) {
+      const parent = this.live.get(child.record.parentId)
+      const root = this.rootOf(child)
+      if (
+        (parent?.turn && !parent.turn.ended) ||
+        parent?.thread.session.waitingBackground === true ||
+        (root?.turn && !root.turn.ended) ||
+        root?.thread.session.waitingBackground === true
+      ) {
+        return false
+      }
+    }
     if (this.inFront(child.id) || this.watchers.has(child.id)) return false
     return true
   }
@@ -31303,6 +31317,12 @@ export class SessionManager {
       turnStartUsed: activeTurn ? knownUsed(live.thread.session.usage) : null,
       updatedAt: now,
     })
+    if (!activeTurn) {
+      for (const desc of this.descendants(live.id, 'subagent')) {
+        const child = this.live.get(desc.id)
+        if (child) this.scheduleSubagentUnload(child)
+      }
+    }
     this.touch(live.id)
     this.syncRunningSnapshot()
   }
@@ -31432,11 +31452,6 @@ export class SessionManager {
     this.disarmSilentStall(turn)
     if (live.turn === turn) live.turn = null
     this.releaseUpdateAutoResumeSlot(live.id)
-    // 父回合结束后，重新为暂缓卸载的已结束子代理（如等待 Claude resized() 的子代理）排期落盘卸载。
-    for (const desc of this.descendants(live.id, 'subagent')) {
-      const child = this.live.get(desc.id)
-      if (child) this.scheduleSubagentUnload(child)
-    }
     live.sendNext = false
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
@@ -31453,6 +31468,11 @@ export class SessionManager {
     this.closeOpenEntries(live)
     live.interruptibleWaits.clear()
     if (live.thread.session.waitingBackground) this.update(live, { waitingBackground: false })
+    // Re-schedule unload for finished subagents that were kept live while the parent turn waited.
+    for (const desc of this.descendants(live.id, 'subagent')) {
+      const child = this.live.get(desc.id)
+      if (child) this.scheduleSubagentUnload(child)
+    }
     live.activity.clear()
     this.clearPermissions(live, 'cancelled', true)
     if (first) this.endBotTurn(live)
@@ -38705,6 +38725,38 @@ export class SessionManager {
     }
   }
 
+  /** Reuses already-live or cached model catalog options when spawning a hidden probe is unsafe. */
+  private reusableLiveCatalogFor(live: Live, scopeKey: string): readonly ConfigOption[] | null {
+    if (live.record.provider) return null
+    const refreshed = this.modelsRefreshed.get(scopeKey)
+    if (refreshed && hasModelOption(refreshed.config)) return refreshed.config
+    let fallback: readonly ConfigOption[] | null = null
+    for (const other of this.live.values()) {
+      if (
+        other.id === live.id ||
+        other.closing ||
+        other.prepared ||
+        other.record.origin === 'subagent' ||
+        other.record.provider ||
+        other.record.agentId !== live.record.agentId
+      ) {
+        continue
+      }
+      const config = other.thread.session.config
+      if (!hasModelOption(config)) continue
+      if (
+        other.connection &&
+        this.modelCatalogScopeKey(other.record.agentId, workDir(other.record)) === scopeKey
+      ) {
+        return config
+      }
+      if (!fallback || other.connection) fallback = config
+    }
+    if (fallback) return fallback
+    const cached = this.cachedCatalogFor(live.record)
+    return cached && hasModelOption(cached) ? cached : null
+  }
+
   /**
    * Lists the models the agent offers now in a session that listed them when it attached, or
    * kept them when its agent was let go, read from a hidden session in its folder.
@@ -38718,6 +38770,16 @@ export class SessionManager {
     if (live.modelsRead) return live.modelsRead
     const folder = workDir(live.record)
     const scopeKey = this.modelCatalogScopeKey(live.record.agentId, folder)
+    if (
+      harnessOf(live.record.agentId) === 'antigravity' &&
+      this.activeTurnCount(live.record.agentId) > 0
+    ) {
+      // Avoid spawning a temporary `agy acp` process in the shared `appDataDir` while active
+      // Antigravity turns or subagents are running; reuse live or cached options instead.
+      const reusable = this.reusableLiveCatalogFor(live, scopeKey)
+      if (reusable) this.applyFreshModels(live, reusable, this.now())
+      return
+    }
     const shared = live.record.provider ? undefined : this.modelsRefreshed.get(scopeKey)
     const sharedFresh = shared !== undefined && this.now() - shared.readAt < MODELS_FRESH_MS
     const ownFresh = live.modelsReadAt !== null && this.now() - live.modelsReadAt < MODELS_FRESH_MS
@@ -38754,6 +38816,13 @@ export class SessionManager {
     }
     const fresh = await inflight
     if (!fresh) {
+      if (harnessOf(agentId) === 'antigravity') {
+        const reusable = this.reusableLiveCatalogFor(live, scopeKey)
+        if (reusable && !live.closing && this.live.get(live.id) === live) {
+          this.applyFreshModels(live, reusable, this.now())
+          return
+        }
+      }
       live.modelsReadAt = this.now()
       return
     }

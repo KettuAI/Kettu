@@ -33620,6 +33620,162 @@ describe('waitingBackground completion notification and unread state (#5478)', (
 
     sessions.shutdown()
   })
+
+  it('reuses live Antigravity models during refreshModels while busy and keeps subagents live during active parent turns (#6392)', async () => {
+    const repo = path.join(dir, 'repo-agy-6392')
+    await mkdir(repo, { recursive: true })
+
+    const hold = makeHoldAgent()
+    const readConfigCalls: Array<{ agentId: string; folder: string }> = []
+    const db = ThreadDb.open(
+      path.join(dir, 'threads-agy-6392.db'),
+      () => {},
+      () => Date.now(),
+    )
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      page: async (id, before, from, images, digest) =>
+        db.page(id, before ?? null, from ?? null, images, digest),
+      tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+      entry: async (id, entryId, images) => db.entry(id, entryId, images),
+      write: async (id, change) => db.write(id, change),
+      find: async () => ({ matches: [], capped: false, indexing: null }),
+    }
+
+    const baseConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+    ]
+    const updatedConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { value: 'gemini-4-pro', name: 'Gemini 4 Pro' },
+        ],
+      },
+    ]
+
+    let sessionConfig = updatedConfig
+    const origEnsureReady = hold.agents.ensureReady!
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ...hold.agents,
+          ensureReady: async () => {
+            const runtime = await origEnsureReady()
+            const origNew = runtime.connection.newSession.bind(runtime.connection)
+            runtime.connection.newSession = async () => {
+              const opened = await origNew()
+              return { ...opened, config: sessionConfig }
+            }
+            return runtime
+          },
+          readConfig: async (agentId: AgentId, folder: string) => {
+            readConfigCalls.push({ agentId, folder })
+            return updatedConfig as ConfigOption[]
+          },
+        },
+        threads,
+        timings: { unloadSubagentMs: 25 },
+      },
+    )
+
+    try {
+      await sessions.load()
+
+      // Open a sibling Antigravity session first with the older model list and complete one turn so
+      // it is a saved live session, then open the main running session with the newer model list.
+      sessionConfig = baseConfig
+      const sibling = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Initial sibling turn' }],
+      })
+      await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+      hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      await vi.waitFor(async () =>
+        expect((await sessions.snapshot(sibling.id)).session.status).toBe('ready'),
+      )
+
+      sessionConfig = updatedConfig
+      const main = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Run parallel subagents' }],
+      })
+      await vi.waitFor(() => expect(hold.prompts).toHaveLength(2))
+      const mainAcpId = hold.prompts[1]!.acpSessionId
+      const mainTarget = hold.targets.get(mainAcpId)!
+
+      // 1. Triggering refreshModels on the sibling session while main has an active turn must NOT
+      //    call agents.readConfig (no temp agy acp process), and reuses main's live model catalog.
+      await sessions.refreshModels(sibling.id)
+      expect(readConfigCalls).toEqual([])
+      const siblingSnap = await sessions.snapshot(sibling.id)
+      const modelOpt = siblingSnap.session.config.find((o) => o.category === 'model')
+      const choices = modelOpt?.type === 'select' ? (modelOpt.choices ?? []) : []
+      expect(choices.map((c) => c.value)).toContain('gemini-4-pro')
+
+      // 2. Spawn a subagent under main, then transition it to idle while main's turn is still open.
+      mainTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: 'child-agy-6392',
+            title: 'Worker A',
+            state: { kind: 'running' },
+          },
+        ],
+      })
+      expect(hold.targets.has('child-agy-6392')).toBe(true)
+
+      mainTarget.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: 'child-agy-6392',
+            state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+          },
+        ],
+      })
+
+      // Wait well past unloadSubagentMs (25ms): child stays attached while parent turn is active.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(hold.targets.has('child-agy-6392')).toBe(true)
+
+      // 3. Once the parent turn finishes, the finished subagent unloads cleanly.
+      hold.prompts[1]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      await vi.waitFor(() => expect(hold.targets.has('child-agy-6392')).toBe(false), {
+        timeout: 2_000,
+      })
+
+      // 4. Now that no active Antigravity turns remain, refreshModels can call readConfig again.
+      await sessions.refreshModels(main.id)
+      expect(readConfigCalls).toHaveLength(1)
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+      db.close()
+    }
+  })
 })
 
 describe('reviving stored sessions ignores stale subagent metadata on non-subagent origins (#5839)', () => {
