@@ -308,6 +308,7 @@ class DualModeMockExtensionClient {
   private readonly decoder = new NativeFrameDecoder()
   private readonly reassembler = new ExtensionChunkReassembler()
   readonly tabs = new Map<number, ExtensionTabRecord>()
+  readonly attachTargetIds = new Map<number, string>()
   readonly attached = new Set<number>()
   readonly events: { method: string; tabId?: number; kind?: string; cdpMethod?: string }[] = []
   readonly receivedStates: Record<string, unknown>[] = []
@@ -390,7 +391,13 @@ class DualModeMockExtensionClient {
       const tabId = Number(params.tabId)
       this.attached.add(tabId)
       this.events.push({ method: 'cdp.attach', tabId })
-      this.send({ type: 'reply', id, ok: true, result: { attached: true } })
+      const targetId = this.attachTargetIds.get(tabId) ?? this.tabs.get(tabId)?.targetId
+      this.send({
+        type: 'reply',
+        id,
+        ok: true,
+        result: { attached: true, ...(targetId ? { targetId } : {}) },
+      })
       return
     }
     if (method === 'cdp.detach') {
@@ -1926,5 +1933,331 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     )
     expect('result' in selectAllowed).toBe(true)
     expect(external.agentTab('s-strict')).toBe('priv-2')
+  })
+
+  it('enforces cross-channel physical tab exclusion between autoconnect and extension across sessions (#6325)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect' },
+      withExtensionHost: true,
+      directOverlayHeartbeatMs: 25,
+    })
+
+    const extServer = external.getExtensionServer()
+    const ext = new DualModeMockExtensionClient()
+    ext.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'Gmail Inbox',
+      url: 'https://mail.google.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+      targetId: 'priv-1',
+    })
+    await ext.connectTcp(extServer.port!, extServer.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-work:55')).toBe('priv-1')
+    })
+
+    // 1. Session A controls physical tab priv-1 over autoconnect in agent state with live heartbeat.
+    external.setSessionEngine('sA', 'autoconnect')
+    await external.shareTab('sA', 'priv-1', { makeActive: true })
+    expect('result' in (await tools.call(1, 'sA', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('sA').kind).toBe('agent')
+    const directCdpSessionA = [...server.sessions.entries()].find(([, tid]) => tid === 'priv-1')![0]
+    await vi.waitFor(() => {
+      expect(
+        server.commands.some(
+          (c) =>
+            c.sessionId === directCdpSessionA &&
+            c.method === 'Runtime.evaluate' &&
+            String(c.params.expression ?? '').includes('__kettuExternalHeartbeat'),
+        ),
+      ).toBe(true)
+    })
+
+    // 2. Session B claims the same physical tab via extension (ext:prof-work:55 -> priv-1):
+    //    must revoke sA, send idle BEFORE Target.detachFromTarget, stop direct heartbeats,
+    //    and attach extension only after direct teardown finishes.
+    const directCmdsBeforeB = server.commands.length
+    external.setSessionEngine('sB', 'extension')
+    await external.shareTab('sB', 'ext:prof-work:55', { makeActive: true })
+    expect('result' in (await tools.call(2, 'sB', 'browser_snapshot', {}))).toBe(true)
+
+    expect(external.agentTab('sA')).toBeNull()
+    expect(tools.control('sA').kind).toBe('idle')
+    expect(external.tabTarget('priv-1')).toBeNull()
+    expect(external.agentTab('sB')).toBe('ext:prof-work:55')
+    expect(tools.control('sB').kind).toBe('agent')
+    expect(ext.attached.has(55)).toBe(true)
+
+    const directTeardown = server.commands.slice(directCmdsBeforeB)
+    const directIdleIdx = directTeardown.findIndex(
+      (c) =>
+        c.sessionId === directCdpSessionA &&
+        c.method === 'Runtime.evaluate' &&
+        String(c.params.expression ?? '').includes('"kind":"idle"'),
+    )
+    const directDetachIdx = directTeardown.findIndex(
+      (c) => c.method === 'Target.detachFromTarget' && c.params.sessionId === directCdpSessionA,
+    )
+    expect(directIdleIdx).toBeGreaterThanOrEqual(0)
+    expect(directDetachIdx).toBeGreaterThan(directIdleIdx)
+
+    // Direct heartbeat stopped and stale direct navigation/binding cannot resurrect direct overlay or affect sB.
+    const heartbeatsAfterEviction = server.commands.filter(
+      (c) =>
+        c.method === 'Runtime.evaluate' &&
+        String(c.params.expression ?? '').includes('__kettuExternalHeartbeat'),
+    ).length
+    const cmdsBeforeStaleDirect = server.commands.length
+    server.emitFrameNavigated(directCdpSessionA, 'https://mail.google.com/next')
+    server.emitBinding(
+      directCdpSessionA,
+      '__kettuExternalControl',
+      JSON.stringify({ type: 'take-over' }),
+    )
+    await new Promise((r) => setTimeout(r, 70))
+    expect(
+      server.commands.filter(
+        (c) =>
+          c.method === 'Runtime.evaluate' &&
+          String(c.params.expression ?? '').includes('__kettuExternalHeartbeat'),
+      ).length,
+    ).toBe(heartbeatsAfterEviction)
+    expect(
+      server.commands
+        .slice(cmdsBeforeStaleDirect)
+        .some((c) => c.method === 'Page.createIsolatedWorld' || c.method === 'Runtime.evaluate'),
+    ).toBe(false)
+    expect(tools.control('sB').kind).toBe('agent')
+
+    // 3. Reverse direction (extension -> autoconnect): Session A re-claims priv-1 over autoconnect.
+    //    Must revoke sB, send extension overlay.update(idle) BEFORE cdp.detach, and leave sA sole owner.
+    const extEventsBeforeReclaim = ext.events.length
+    await external.shareTab('sA', 'priv-1', { makeActive: true })
+    expect('result' in (await tools.call(3, 'sA', 'browser_snapshot', {}))).toBe(true)
+
+    expect(external.agentTab('sB')).toBeNull()
+    expect(tools.control('sB').kind).toBe('idle')
+    expect(ext.attached.has(55)).toBe(false)
+    expect(external.tabTarget('ext:prof-work:55')).toBeNull()
+    expect(external.agentTab('sA')).toBe('priv-1')
+    expect(tools.control('sA').kind).toBe('agent')
+    expect(external.tabTarget('priv-1')).not.toBeNull()
+
+    const extTeardown = ext.events.slice(extEventsBeforeReclaim)
+    const extIdleIdx = extTeardown.findIndex(
+      (e) => e.method === 'overlay.update' && e.tabId === 55 && e.kind === 'idle',
+    )
+    const extDetachIdx = extTeardown.findIndex((e) => e.method === 'cdp.detach' && e.tabId === 55)
+    expect(extIdleIdx).toBeGreaterThanOrEqual(0)
+    expect(extDetachIdx).toBeGreaterThan(extIdleIdx)
+
+    // Stale extension navigation / takeOver events cannot resurrect extension overlay or alter sA.
+    const extEventsAfterTeardown = ext.events.length
+    ext.send({
+      type: 'cdpEvent',
+      tabId: 55,
+      method: 'Page.frameNavigated',
+      params: { frame: { id: 'main', url: 'https://mail.google.com/stale' } },
+    })
+    ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(
+      ext.events
+        .slice(extEventsAfterTeardown)
+        .some((e) => e.method === 'overlay.update' && e.tabId === 55 && e.kind !== 'idle'),
+    ).toBe(false)
+    expect(tools.control('sA').kind).toBe('agent')
+
+    // 4. Late targetId discovery during cdp.attach still evicts the active direct peer before extension overlay sync.
+    ext.tabs.set(56, {
+      tabId: 56,
+      windowId: 1,
+      title: 'Gmail Inbox',
+      url: 'https://mail.google.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    ext.attachTargetIds.set(56, 'priv-1')
+    const directCmdsBeforeLateAttach = server.commands.length
+    await external.shareTab('sB', 'ext:prof-work:56', { makeActive: true })
+    expect(external.resolvedCdpTargetId('ext:prof-work:56')).toBe('priv-1')
+    expect(external.tabTarget('priv-1')).toBeNull()
+    expect(tools.control('sA').kind).toBe('idle')
+    expect(ext.attached.has(56)).toBe(true)
+    expect(
+      server.commands
+        .slice(directCmdsBeforeLateAttach)
+        .some((c) => c.method === 'Target.detachFromTarget'),
+    ).toBe(true)
+  })
+
+  it('ignores spoofed overlay host conflicts while revoking only non-authoritative peers on real conflicts (#6325)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect' },
+      withExtensionHost: true,
+      directOverlayHeartbeatMs: 25,
+    })
+
+    const extServer = external.getExtensionServer()
+    const ext = new DualModeMockExtensionClient()
+    ext.tabs.set(99, {
+      tabId: 99,
+      windowId: 1,
+      title: 'Corporate Banking',
+      url: 'https://bank.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+      targetId: 'priv-2',
+    })
+    await ext.connectTcp(extServer.port!, extServer.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-work:99')).toBe('priv-2')
+    })
+
+    // 1. Two independent physical tabs: sDirect locks priv-1, sExt locks priv-2 (tab 99).
+    external.setSessionEngine('sDirect', 'autoconnect')
+    await external.shareTab('sDirect', 'priv-1', { makeActive: true })
+    expect('result' in (await tools.call(1, 'sDirect', 'browser_snapshot', {}))).toBe(true)
+    const priv1CdpSession = [...server.sessions.entries()].find(([, tid]) => tid === 'priv-1')![0]
+
+    external.setSessionEngine('sExt', 'extension')
+    await external.shareTab('sExt', 'ext:prof-work:99', { makeActive: true })
+    expect('result' in (await tools.call(2, 'sExt', 'browser_snapshot', {}))).toBe(true)
+
+    // 2. Spoofed #__kettu-ext-overlay-root injected by webpage on priv-1 must NOT revoke sDirect or sExt.
+    const cmdsBeforeDirectSpoof = server.commands.length
+    const extEventsBeforeDirectSpoof = ext.events.length
+    server.emitBinding(
+      priv1CdpSession,
+      '__kettuExternalControl',
+      JSON.stringify({ type: 'overlay-conflict', conflictingHostId: '__kettu-ext-overlay-root' }),
+    )
+    await new Promise((r) => setTimeout(r, 40))
+    expect(tools.control('sDirect').kind).toBe('agent')
+    expect(tools.control('sExt').kind).toBe('agent')
+    expect(external.tabTarget('priv-1')).not.toBeNull()
+    expect(ext.attached.has(99)).toBe(true)
+    expect(
+      server.commands
+        .slice(cmdsBeforeDirectSpoof)
+        .some((c) => c.method === 'Target.detachFromTarget'),
+    ).toBe(false)
+    expect(
+      ext.events.slice(extEventsBeforeDirectSpoof).some((e) => e.method === 'cdp.detach'),
+    ).toBe(false)
+
+    // 3. Spoofed #__kettu_ext_overlay_host__ injected by webpage on priv-2 must NOT revoke sExt or sDirect.
+    const cmdsBeforeExtSpoof = server.commands.length
+    const extEventsBeforeExtSpoof = ext.events.length
+    ext.send({
+      type: 'overlayConflict',
+      tabId: 99,
+      targetId: 'priv-2',
+      conflictingHostId: '__kettu_ext_overlay_host__',
+    })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(tools.control('sExt').kind).toBe('agent')
+    expect(tools.control('sDirect').kind).toBe('agent')
+    expect(ext.attached.has(99)).toBe(true)
+    expect(external.tabTarget('priv-1')).not.toBeNull()
+    expect(
+      server.commands.slice(cmdsBeforeExtSpoof).some((c) => c.method === 'Target.detachFromTarget'),
+    ).toBe(false)
+    expect(ext.events.slice(extEventsBeforeExtSpoof).some((e) => e.method === 'cdp.detach')).toBe(
+      false,
+    )
+
+    // 4. Real dual-channel conflict (Direct authoritative on priv-1, idle Extension residual attached
+    //    before targetId was known): reporting overlayConflict revokes ONLY the non-authoritative extension peer.
+    ext.tabs.set(77, {
+      tabId: 77,
+      windowId: 1,
+      title: 'Gmail Inbox',
+      url: 'https://mail.google.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    external.setSessionEngine('sResidualExt', 'extension')
+    await external.shareTab('sResidualExt', 'ext:prof-work:77', { makeActive: true })
+    expect(ext.attached.has(77)).toBe(true)
+    expect(tools.control('sDirect').kind).toBe('agent')
+
+    const extEventsBeforeArb = ext.events.length
+    ext.send({
+      type: 'overlayConflict',
+      tabId: 77,
+      targetId: 'priv-1',
+      conflictingHostId: '__kettu_ext_overlay_host__',
+    })
+    await vi.waitFor(() => {
+      expect(ext.attached.has(77)).toBe(false)
+    })
+    const arbExtEvents = ext.events.slice(extEventsBeforeArb)
+    const arbIdleIdx = arbExtEvents.findIndex(
+      (e) => e.method === 'overlay.update' && e.tabId === 77 && e.kind === 'idle',
+    )
+    const arbDetachIdx = arbExtEvents.findIndex((e) => e.method === 'cdp.detach' && e.tabId === 77)
+    expect(arbIdleIdx).toBeGreaterThanOrEqual(0)
+    expect(arbDetachIdx).toBeGreaterThan(arbIdleIdx)
+    // Authoritative direct session stays untouched.
+    expect(tools.control('sDirect').kind).toBe('agent')
+    expect(external.tabTarget('priv-1')).not.toBeNull()
+
+    // 5. Real dual-channel conflict in reverse (Extension authoritative on priv-2, idle Direct residual attached
+    //    before targetId was known): reporting conflict revokes ONLY the non-authoritative direct peer.
+    server.targets.set('priv-3', {
+      targetId: 'priv-3',
+      type: 'page',
+      title: 'Docs Portal',
+      url: 'https://docs.example.com',
+    })
+    ext.tabs.set(88, {
+      tabId: 88,
+      windowId: 1,
+      title: 'Docs Portal',
+      url: 'https://docs.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    external.setSessionEngine('sResidualDirect', 'autoconnect')
+    await external.shareTab('sResidualDirect', 'priv-3', { makeActive: true })
+    const priv3CdpSession = [...server.sessions.entries()].find(([, tid]) => tid === 'priv-3')![0]
+
+    external.setSessionEngine('sAuthExt', 'extension')
+    await external.shareTab('sAuthExt', 'ext:prof-work:88', { makeActive: true })
+    expect('result' in (await tools.call(3, 'sAuthExt', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('sAuthExt').kind).toBe('agent')
+    expect(external.tabTarget('priv-3')).not.toBeNull()
+
+    const cmdsBeforeDirectArb = server.commands.length
+    ext.send({
+      type: 'overlayConflict',
+      tabId: 88,
+      targetId: 'priv-3',
+      conflictingHostId: '__kettu_ext_overlay_host__',
+    })
+    await vi.waitFor(() => {
+      expect(external.tabTarget('priv-3')).toBeNull()
+    })
+    expect(
+      server.commands
+        .slice(cmdsBeforeDirectArb)
+        .some(
+          (c) => c.method === 'Target.detachFromTarget' && c.params.sessionId === priv3CdpSession,
+        ),
+    ).toBe(true)
+    expect(tools.control('sAuthExt').kind).toBe('agent')
+    expect(ext.attached.has(88)).toBe(true)
   })
 })

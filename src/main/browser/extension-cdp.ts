@@ -1,6 +1,6 @@
 // CdpTarget implementation backed by the Kettu MV3 browser extension (chrome.debugger over Native Messaging).
 
-import type { ExtensionConnection } from './extension-server'
+import { normalizeReportedTargetId, type ExtensionConnection } from './extension-server'
 import type { CdpMessageListener, CdpTarget } from './transport'
 
 export class ExtensionCdpTarget implements CdpTarget {
@@ -9,16 +9,22 @@ export class ExtensionCdpTarget implements CdpTarget {
   private readonly conn: ExtensionConnection
   private url: string
   private title: string
+  private cdpTargetId: string | null
   private attached = false
   private destroyed = false
   private readonly listeners = new Set<CdpMessageListener>()
 
-  constructor(conn: ExtensionConnection, tabId: number, initial: { url: string; title: string }) {
+  constructor(
+    conn: ExtensionConnection,
+    tabId: number,
+    initial: { url: string; title: string; cdpTargetId?: string | null },
+  ) {
     this.conn = conn
     this.tabId = tabId
     this.id = formatExtensionTabId(conn.instanceId, tabId)
     this.url = initial.url
     this.title = initial.title
+    this.cdpTargetId = normalizeReportedTargetId(initial.cdpTargetId) ?? null
   }
 
   get instanceId(): string {
@@ -40,8 +46,16 @@ export class ExtensionCdpTarget implements CdpTarget {
   async ensureAttached(): Promise<void> {
     if (this.isDestroyed()) throw new Error('Extension tab is no longer available')
     if (this.attached) return
-    await this.conn.request('cdp.attach', { tabId: this.tabId })
+    const res = await this.conn.request<{ attached?: boolean; targetId?: string }>('cdp.attach', {
+      tabId: this.tabId,
+    })
     this.attached = true
+    const reported = normalizeReportedTargetId(res?.targetId)
+    if (reported) this.cdpTargetId = reported
+  }
+
+  getCdpTargetId(): string | null {
+    return this.cdpTargetId
   }
 
   async detach(): Promise<void> {
@@ -62,9 +76,12 @@ export class ExtensionCdpTarget implements CdpTarget {
     this.listeners.clear()
   }
 
-  updateMeta(meta: { url?: string; title?: string }): void {
+  updateMeta(meta: { url?: string; title?: string; cdpTargetId?: string | null }): void {
     if (meta.url !== undefined) this.url = meta.url
     if (meta.title !== undefined) this.title = meta.title
+    if (meta.cdpTargetId !== undefined) {
+      this.cdpTargetId = normalizeReportedTargetId(meta.cdpTargetId) ?? null
+    }
   }
 
   getURL(): string {
