@@ -829,11 +829,13 @@ function prepareAll(db: DatabaseSync) {
     ),
     reverseKinds: sql('SELECT pos, kind, json FROM entries WHERE session_id = ? ORDER BY pos DESC'),
     ofKind: sql(
-      'SELECT pos, json FROM entries WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
+      'SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
-    turnStarts: sql(
-      "SELECT pos, json FROM entries WHERE session_id = ? AND kind IN ('user', 'takeover') ORDER BY pos",
-    ),
+    turnStarts: sql(`
+      SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'user'
+      UNION ALL
+      SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'takeover'
+      ORDER BY pos`),
     firstConversationTurn: sql(
       "SELECT turn FROM entries WHERE session_id = ? AND kind IN ('user', 'agent') ORDER BY pos ASC LIMIT 1",
     ),
@@ -847,7 +849,7 @@ function prepareAll(db: DatabaseSync) {
       'SELECT pos, kind, turn FROM entries WHERE session_id = ? AND pos < ? ORDER BY pos DESC LIMIT 1',
     ),
     latestPlan: sql(
-      "SELECT pos, json FROM entries WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
+      "SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
     ),
     byId: sql('SELECT pos FROM entries WHERE session_id = ? AND entry_id = ?'),
     entryById: sql('SELECT pos, json FROM entries WHERE session_id = ? AND entry_id = ?'),
@@ -872,7 +874,7 @@ function prepareAll(db: DatabaseSync) {
             json_extract(part.value, '$.ref.name')), ', ')
           FROM json_each(e.json, '$.content') AS part
           WHERE json_extract(part.value, '$.type') = 'ref') AS names
-      FROM entries e LEFT JOIN outline_titles t ON t.session_id = e.session_id AND t.pos = e.pos
+      FROM entries e INDEXED BY entries_by_kind LEFT JOIN outline_titles t ON t.session_id = e.session_id AND t.pos = e.pos
       WHERE e.session_id = ? AND e.kind = 'user'
         AND json_extract(e.json, '$.from') IS NULL
         AND json_extract(e.json, '$.approval') IS NULL
@@ -890,7 +892,7 @@ function prepareAll(db: DatabaseSync) {
     artifactWrites: sql(`
       SELECT json_extract(json, '$.artifactId') AS id, json_extract(json, '$.title') AS title,
         json_extract(json, '$.action') AS action
-      FROM entries WHERE session_id = ? AND kind = 'artifact' ORDER BY pos DESC`),
+      FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'artifact' ORDER BY pos DESC`),
     linkingReplies: sql(`
       SELECT
         CASE
@@ -924,7 +926,7 @@ function prepareAll(db: DatabaseSync) {
         )
       ORDER BY pos DESC`),
     lastTurnMs: sql(`
-      SELECT json_extract(json, '$.durationMs') AS ms FROM entries
+      SELECT json_extract(json, '$.durationMs') AS ms FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'turn_end' ORDER BY pos DESC LIMIT 1`),
     // 提取会话所有带 `usage` 的 `turn_end` 标量费用字段，供 `usages()` 在缺少协议费用时兜底汇总。
     turnUsageCosts: sql(`
@@ -1328,6 +1330,16 @@ export class ThreadDb {
       throw error
     }
     return store
+  }
+
+  /** Returns SQLite `EXPLAIN QUERY PLAN` detail rows for a prepared statement. */
+  explainQueryPlan(name: keyof Statements): string[] {
+    if (!this.db || !this.sql) return []
+    const statement = this.sql[name]
+    return this.db
+      .prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`)
+      .all()
+      .map((row) => String(row.detail))
   }
 
   private connect(): void {
@@ -2015,7 +2027,7 @@ export class ThreadDb {
       const end = cutRow ? Number(cutRow.pos) : END
       const starts: number[] = []
       const takeovers: { pos: number; agentId: AgentId }[] = []
-      for (const row of sql.turnStarts.iterate(sessionId)) {
+      for (const row of sql.turnStarts.iterate(sessionId, sessionId)) {
         const pos = Number(row.pos)
         if (pos >= end) break
         const entry = this.entryOf(sql, sessionId, row, 'refs')

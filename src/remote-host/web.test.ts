@@ -72,7 +72,7 @@ describe("the direct port's artifact frames", () => {
     expect(sandboxTokens).not.toContain('allow-same-origin')
     const own = `${new URL(base).host}/frame/${TOKEN}/`
     expect(csp).toContain(`script-src ${own} 'unsafe-inline'`)
-    expect(csp).toContain(`connect-src ${own} `)
+    expect(csp).toContain(`connect-src ${own} data: blob: `)
     expect(csp).not.toContain("'self' ")
     expect(csp).toContain("frame-ancestors 'self'")
     expect(page.headers.get('access-control-allow-origin')).toBeNull()
@@ -99,7 +99,7 @@ describe("the direct port's artifact frames", () => {
     expect(tight.split('; ')[0]!.split(/\s+/)).toContain('allow-downloads')
     expect(tight).not.toContain('allow-same-origin')
     expect(tight).not.toContain('https:')
-    expect(tight).toContain(`connect-src ${new URL(base).host}/frame/${TOKEN}/;`)
+    expect(tight).toContain(`connect-src ${new URL(base).host}/frame/${TOKEN}/ data: blob:;`)
   })
 
   it.each([

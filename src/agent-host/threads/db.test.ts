@@ -3663,3 +3663,107 @@ describe('schema v17 maintenance_state migration', () => {
     check.close()
   })
 })
+
+describe('entries_by_kind query plans', () => {
+  it('uses entries_by_kind without PRIMARY KEY scans or temp B-trees across all kind-filtered statements', () => {
+    const file = tempFile()
+    const db = open(file)
+    const entries: PositionedEntry[] = [
+      { pos: 0, entry: user('u0') },
+      ...Array.from({ length: 40 }, (_, i) => ({ pos: i + 1, entry: tool(`t${i}`) })),
+      {
+        pos: 41,
+        entry: {
+          kind: 'artifact',
+          id: 'art-entry-1',
+          artifactId: 'art_1',
+          title: 'Report',
+          version: 1,
+          action: 'create',
+          writes: 1,
+          after: null,
+        },
+      },
+      {
+        pos: 42,
+        entry: {
+          kind: 'plan',
+          id: 'plan-1',
+          items: [{ content: 'ship it', status: 'in_progress', priority: 'high' }],
+        },
+      },
+      { pos: 43, entry: agent('see https://github.com/KettuAI/Kettu/pull/1') },
+      { pos: 44, entry: turnEnd('end0') },
+      {
+        pos: 45,
+        entry: {
+          kind: 'takeover',
+          id: 'tk-1',
+          agentId: 'codex',
+          turns: 1,
+          omitted: 0,
+          carried: '',
+          after: null,
+        },
+      },
+      { pos: 46, entry: user('u1') },
+      { pos: 47, entry: agent('second reply') },
+      { pos: 48, entry: turnEnd('end1') },
+    ]
+    db.write('s1', { head, entries })
+    db.write('s2', { head, entries: turns(3, 5) })
+
+    const indexedStatements = [
+      'ofKind',
+      'latestPlan',
+      'userMessages',
+      'artifactWrites',
+      'lastTurnMs',
+      'turnStarts',
+      'linkingReplies',
+      'lastReply',
+      'turnUsageCosts',
+      'largeToolEntries',
+    ] as const
+
+    const assertPlans = (conn: ThreadDb, label: string) => {
+      for (const name of indexedStatements) {
+        const plan = conn.explainQueryPlan(name)
+        expect(plan.length, `${label}:${name} plan`).toBeGreaterThan(0)
+        expect(
+          plan.some((line) =>
+            /USING INDEX entries_by_kind \(session_id=\? AND kind=\?(?: AND pos>\?)?\)/.test(line),
+          ),
+          `${label}:${name} should use entries_by_kind, got: ${plan.join(' | ')}`,
+        ).toBe(true)
+        expect(
+          plan.some((line) => /\b(?:entries|e)\s+USING PRIMARY KEY/.test(line)),
+          `${label}:${name} must not scan entries via PRIMARY KEY, got: ${plan.join(' | ')}`,
+        ).toBe(false)
+        expect(
+          plan.some((line) => /USE TEMP B-TREE FOR ORDER BY/.test(line)),
+          `${label}:${name} must not sort via temp B-tree, got: ${plan.join(' | ')}`,
+        ).toBe(false)
+      }
+    }
+
+    assertPlans(db, 'writer')
+
+    // Functional sanity check on reader and writer for the updated queries.
+    const reader = ThreadDb.openReader(file, () => {})
+    assertPlans(reader, 'reader')
+
+    expect(reader.outline('s1')?.entries.map((item) => item.entryId)).toEqual(['u0', 'u1'])
+    const storedOutputs = reader.outputs('s1')
+    expect(storedOutputs?.outputs.artifacts).toEqual([{ id: 'art_1', title: 'Report' }])
+    expect(storedOutputs?.outputs.turnMs).toBe(1)
+    expect(storedOutputs?.outputs.plan?.[0]?.content).toBe('ship it')
+    expect(reader.byKind('s1', 'artifact')?.entries.map((e) => e.pos)).toEqual([41])
+    const history = reader.history('s1', null, 1)
+    expect(history).toMatchObject({ total: 2, first: 2, agentId: 'codex' })
+    expect(history?.entries.map((e) => e.pos)).toEqual([46, 47, 48])
+
+    reader.close()
+    db.close()
+  })
+})
