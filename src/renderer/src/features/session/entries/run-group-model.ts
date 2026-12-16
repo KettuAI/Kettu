@@ -223,7 +223,11 @@ export function runSnapshotCacheKey(
   latest: boolean,
   entryIds: readonly string[],
 ): string {
-  return `${sessionId}\0${projectPath}\0${latest ? '1' : '0'}\0${entryIds.join('\x1f')}`
+  const len = entryIds.length
+  const first = len > 0 ? entryIds[0]! : ''
+  const mid = len > 2 ? entryIds[len >> 1]! : ''
+  const last = len > 1 ? entryIds[len - 1]! : ''
+  return `${sessionId}\0${projectPath}\0${latest ? '1' : '0'}\0${len}\0${first}\0${mid}\0${last}`
 }
 
 function readCachedRunSelection(key: string): CachedRunSelection | undefined {
@@ -259,18 +263,18 @@ export function selectCachedRunSnapshot(params: {
 }): CachedRunSelection {
   const { key, sessionId, projectPath, entryIds, latest, byId, localPrev } = params
   const exact = localPrev?.key === key ? localPrev : readCachedRunSelection(key)
-  if (
-    exact &&
+  const exactMatchesIds =
+    exact !== undefined &&
     exact.sessionId === sessionId &&
     exact.projectPath === projectPath &&
     exact.latest === latest &&
-    exact.entryIds.length === entryIds.length
-  ) {
+    sameStrings(exact.entryIds, entryIds)
+  if (exactMatchesIds) {
     if (exact.byId === byId) return exact
     let unchanged = true
     for (let i = 0; i < entryIds.length; i++) {
       const id = entryIds[i]!
-      if (exact.entryIds[i] !== id || exact.rawEntries[i] !== byId?.[id]) {
+      if (exact.rawEntries[i] !== byId?.[id]) {
         unchanged = false
         break
       }
@@ -284,7 +288,7 @@ export function selectCachedRunSnapshot(params: {
 
   const rawEntries = entryIds.map((id) => byId?.[id])
   const candidate = buildRunSnapshot(sessionId, rawEntries, latest, projectPath)
-  const prevSnapshot = exact?.snapshot ?? localPrev?.snapshot
+  const prevSnapshot = (exactMatchesIds ? exact.snapshot : undefined) ?? localPrev?.snapshot
   if (prevSnapshot && sameRunSnapshot(prevSnapshot, candidate)) {
     const kept: CachedRunSelection = {
       key,

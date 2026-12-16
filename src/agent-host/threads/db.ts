@@ -102,11 +102,11 @@ import {
 export const SCHEMA_VERSION = 17
 
 /**
- * Minimum JSON character length before settled tool, thought, and agent entries without stored
- * blob references use transparent gzip+base64 storage (`KTGZ:` prefix), compatible with STRICT
- * TEXT columns and legacy plaintext rows.
+ * Minimum JSON character length (SQLite's 4 KB page size) before settled tool, thought, and agent
+ * entries without stored blob references use transparent gzip+base64 storage (`KTGZ:` prefix),
+ * compatible with STRICT TEXT columns and legacy plaintext rows.
  */
-const COMPRESS_ENTRY_MIN_CHARS = 16 * 1024
+export const COMPRESS_ENTRY_MIN_CHARS = 4 * 1024
 const ENTRY_GZIP_PREFIX = 'KTGZ:'
 
 function isRefWithStoredBlob(ref: Record<string, unknown>): boolean {
@@ -668,12 +668,22 @@ function parseEncodedChunkEntries(
 
 export type ThreadDbLog = (level: 'info' | 'warn' | 'error', message: string) => void
 
+export type CompressibleEntryKind = 'tool' | 'thought' | 'agent'
+
 export interface DiffCompactionBatchResult {
   scanned: number
   compacted: number
   lastPos: number | null
   doneSession: boolean
   rawBytesSaved: number
+  storedBytesSaved: number
+}
+
+export interface KtgzBackfillBatchResult {
+  scanned: number
+  compressed: number
+  lastPos: number | null
+  doneKind: boolean
   storedBytesSaved: number
 }
 
@@ -1235,6 +1245,14 @@ function prepareAll(db: DatabaseSync) {
       FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'tool' AND pos > ?
         AND (octet_length(json) > ? OR substr(json, 1, 5) = 'KTGZ:')
+      ORDER BY pos ASC
+      LIMIT ?`),
+    uncompressedEntries: sql(`
+      SELECT pos, json
+      FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = ? AND pos > ?
+        AND substr(json, 1, 5) <> 'KTGZ:'
+        AND octet_length(json) >= ?
       ORDER BY pos ASC
       LIMIT ?`),
     updateEntryExact: sql(
@@ -3602,6 +3620,84 @@ export class ThreadDb {
             lastPos,
             doneSession: rows.length < batchLimit,
             rawBytesSaved,
+            storedBytesSaved,
+          }
+          const maintenance = saveMaintenance?.(result)
+          if (maintenance) {
+            sql.putMaintenance.run(maintenance.key, maintenance.value, this.now())
+          }
+          return result
+        }),
+      empty,
+    )
+  }
+
+  /**
+   * Scans up to `limit` legacy uncompressed rows of one compressible `kind` (`tool`, `thought`,
+   * or `agent`) for `sessionId` after `afterPos`, backfilling `KTGZ:` compression while preserving
+   * `isCompressibleEntry()`, `!hasStoredBlobRef()`, `COMPRESS_ENTRY_MIN_CHARS`, and the `< 85%`
+   * ratio guard, and optionally persists the updated `maintenance_state` cursor atomically.
+   */
+  backfillKtgzBatch(
+    sessionId: string,
+    kind: CompressibleEntryKind,
+    afterPos: number,
+    limit: number,
+    saveMaintenance?: (result: KtgzBackfillBatchResult) => { key: string; value: string } | null,
+  ): KtgzBackfillBatchResult {
+    const empty: KtgzBackfillBatchResult = {
+      scanned: 0,
+      compressed: 0,
+      lastPos: null,
+      doneKind: true,
+      storedBytesSaved: 0,
+    }
+    if (this.reader) return empty
+    const batchLimit = Math.max(1, Math.floor(limit))
+    return this.guard(
+      (sql, db) =>
+        this.transaction(db, () => {
+          const rows = sql.uncompressedEntries.all(
+            sessionId,
+            kind,
+            afterPos,
+            COMPRESS_ENTRY_MIN_CHARS,
+            batchLimit,
+          )
+          let compressed = 0
+          let storedBytesSaved = 0
+          let lastPos: number | null = null
+
+          for (const row of rows) {
+            const pos = Number(row.pos)
+            lastPos = pos
+            const storedBefore = typeof row.json === 'string' ? row.json : null
+            if (storedBefore === null || storedBefore.startsWith(ENTRY_GZIP_PREFIX)) continue
+            let parsed: unknown
+            try {
+              parsed = JSON.parse(storedBefore)
+            } catch {
+              continue
+            }
+            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+            const entry = parsed as Record<string, unknown>
+            if (!isCompressibleEntry(entry) || hasStoredBlobRef(entry)) continue
+            const storedAfter = encodeStoredEntryJson(entry, storedBefore, false)
+            if (storedAfter === storedBefore || storedAfter.length >= storedBefore.length) {
+              continue
+            }
+            const changed = sql.updateEntryExact.run(storedAfter, sessionId, pos, storedBefore)
+            if (Number(changed.changes ?? 0) > 0) {
+              compressed++
+              storedBytesSaved += storedBefore.length - storedAfter.length
+            }
+          }
+
+          const result: KtgzBackfillBatchResult = {
+            scanned: rows.length,
+            compressed,
+            lastPos,
+            doneKind: rows.length < batchLimit,
             storedBytesSaved,
           }
           const maintenance = saveMaintenance?.(result)

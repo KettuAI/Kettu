@@ -37,6 +37,7 @@ import {
   MAX_THUMBS,
   rememberGoneThumb,
   selectRowThumbs,
+  splitStepPictures,
   type RowPicture,
 } from '@renderer/features/session/entries/row-pictures'
 import {
@@ -705,5 +706,93 @@ describe('media grants cache', () => {
       localPrev: undefined,
     })
     expect(afterForget).not.toBe(unchangedSelection)
+  })
+
+  it('uses a compact structural runSnapshotCacheKey without collisions and scans splitStepPictures backwards (#6358)', () => {
+    // 5,000 IDs must not allocate a ~50 KB joined string key.
+    const hugeIds = Array.from({ length: 5_000 }, (_, i) => `tool-entry-${i}`)
+    const hugeKey = runSnapshotCacheKey('s-huge', '/proj-a', false, hugeIds)
+    expect(hugeKey.length).toBeLessThan(256)
+
+    // Two runs sharing (length, first, mid, last) but differing at index 1 must NOT collide.
+    const makeTool = (id: string, title: string, path?: string): ToolEntry => ({
+      kind: 'tool',
+      id,
+      title,
+      toolKind: title === 'generate image' ? 'other' : 'execute',
+      status: 'completed',
+      content: [],
+      locations: path ? [{ path }] : [],
+      permission: null,
+      permissionResult: null,
+    })
+    const byId: Record<string, ThreadEntry> = {
+      't-0': makeTool('t-0', 'Step 0'),
+      't-a': makeTool('t-a', 'Step A'),
+      't-b': makeTool('t-b', 'Step B'),
+      't-2': makeTool('t-2', 'Step 2'),
+      't-3': makeTool('t-3', 'Step 3'),
+      't-4': makeTool('t-4', 'Step 4'),
+    }
+    const idsA = ['t-0', 't-a', 't-2', 't-3', 't-4']
+    const idsB = ['t-0', 't-b', 't-2', 't-3', 't-4']
+    const keyA = runSnapshotCacheKey('s-col', '/proj-a', false, idsA)
+    const keyB = runSnapshotCacheKey('s-col', '/proj-a', false, idsB)
+    expect(keyA).toBe(keyB)
+
+    const selA = selectCachedRunSnapshot({
+      key: keyA,
+      sessionId: 's-col',
+      projectPath: '/proj-a',
+      entryIds: idsA,
+      latest: false,
+      byId,
+    })
+    const selB = selectCachedRunSnapshot({
+      key: keyB,
+      sessionId: 's-col',
+      projectPath: '/proj-a',
+      entryIds: idsB,
+      latest: false,
+      byId,
+    })
+    expect(selA.snapshot.items[1]?.id).toBe('t-a')
+    expect(selB.snapshot.items[1]?.id).toBe('t-b')
+    expect(selB).not.toBe(selA)
+
+    // splitStepPictures scans backwards, stops extracting ordinary tool media after
+    // MAX_THUMB_CANDIDATES trailing pictures, preserves thread order, and still surfaces
+    // earlier completed image-generation outputs.
+    let earlierLocationsRead = 0
+    const earlyOrdinary: ToolEntry = {
+      kind: 'tool',
+      id: 'early-ordinary',
+      title: 'Run shell',
+      toolKind: 'execute',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: 'ok' }],
+      get locations() {
+        earlierLocationsRead++
+        return [{ path: '/tmp/early.png' }]
+      },
+      permission: null,
+      permissionResult: null,
+    }
+    const earlyGenerated = makeTool('early-gen', 'generate image', '/tmp/generated-0.png')
+    const trailingOrdinary = Array.from({ length: MAX_THUMB_CANDIDATES + 5 }, (_, i) =>
+      makeTool(`ord-${i}`, 'Screenshot', `/tmp/shot-${i}.png`),
+    )
+    const lateGenerated = makeTool('late-gen', 'generate image', '/tmp/generated-1.png')
+
+    const { pictures, generated } = splitStepPictures(
+      [earlyOrdinary, earlyGenerated, ...trailingOrdinary, lateGenerated],
+      '/proj-a',
+    )
+
+    expect(earlierLocationsRead).toBe(0)
+    expect(pictures).toHaveLength(MAX_THUMB_CANDIDATES)
+    expect(pictures[0]?.entryId).toBe('ord-5')
+    expect(pictures.at(-1)?.entryId).toBe(`ord-${MAX_THUMB_CANDIDATES + 4}`)
+    expect(generated.map((pic) => pic.entryId)).toEqual(['early-gen', 'late-gen'])
   })
 })

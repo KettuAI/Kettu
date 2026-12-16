@@ -1791,6 +1791,7 @@
   },
   "thread": {
     "label": "Thread",
+    "loadOlder": "Load earlier messages",
     "olderFailed": "Couldn't load earlier messages",
     "tokens_one": "{{tokens}} token",
     "tokens_other": "{{tokens}} tokens",

@@ -274,6 +274,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const scrollRef = useRef<HTMLDivElement>(null)
   const idRef = useRef<HTMLDivElement>(null)
 
+  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
   const addToSpace = useBotsStore((s) => s.addToSpace)
@@ -297,9 +298,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
 
   useEffect(() => {
-    // 仅预热轻量记忆列表；记忆提案由 BotWorkbench 统一拉取，工作区文件清单延迟至切入「文件」Tab 后按需扫描。
-    void refreshBotMemory(bot.id).catch(() => {})
-  }, [bot.id])
+    // 仅预热轻量记忆列表（命中同版本缓存时零 RPC）；记忆提案由 BotWorkbench 统一拉取，工作区文件清单延迟至切入「文件」Tab 后按需扫描。
+    void refreshBotMemory(bot.id, { home }).catch(() => {})
+  }, [bot.id, home])
 
   useEffect(() => {
     if (!undo || undoHover) return

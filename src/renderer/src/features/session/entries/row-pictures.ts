@@ -12,6 +12,7 @@ export const MAX_THUMBS = 3
 /** Caps backwards fallback probing when a folded row names many deleted image files. */
 export const MAX_THUMB_CANDIDATES = 12
 const MAX_GONE_THUMBS = 2000
+const EMPTY_ROW_PICTURES: RowPicture[] = []
 
 const entryPicturesCache = new WeakMap<ToolEntry, Map<string, RowPicture[]>>()
 const goneThumbs = new Map<string, { sessionId: string; projectPath: string | null }>()
@@ -89,6 +90,7 @@ export type RowPicture =
 
 /** A call's pictures in the order its details show them: those it carries, else the files it names. */
 export function entryPictures(entry: ToolEntry, workspaceRoot?: string | null): RowPicture[] {
+  if (entry.content.length === 0 && entry.locations.length === 0) return EMPTY_ROW_PICTURES
   const rootKey = workspaceRoot || ''
   let byRoot = entryPicturesCache.get(entry)
   const cached = byRoot?.get(rootKey)
@@ -148,20 +150,38 @@ export function stepPictures(
 
 /**
  * Splits a run's pictures into ordinary trailing thumbnails and completed `imageGeneration`
- * outputs, preserving thread order in each list.
+ * outputs, preserving thread order in each list. Scans backwards and stops extracting ordinary
+ * tool media once `MAX_THUMB_CANDIDATES` trailing ordinary pictures are found while still
+ * surfacing every completed image-generation tool output.
  */
 export function splitStepPictures(
   entries: readonly (ThreadEntry | undefined)[],
   workspaceRoot?: string | null,
 ): { pictures: RowPicture[]; generated: RowPicture[] } {
-  const pictures: RowPicture[] = []
-  const generated: RowPicture[] = []
-  for (const entry of entries) {
+  const ordinaryReversed: RowPicture[][] = []
+  let ordinaryCount = 0
+  const generatedReversed: RowPicture[][] = []
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
     if (entry?.kind !== 'tool') continue
+    if (isCompletedImageGenerationTool(entry)) {
+      const found = entryPictures(entry, workspaceRoot)
+      if (found.length > 0) generatedReversed.push(found)
+      continue
+    }
+    if (ordinaryCount >= MAX_THUMB_CANDIDATES) continue
     const found = entryPictures(entry, workspaceRoot)
     if (found.length === 0) continue
-    if (isCompletedImageGenerationTool(entry)) generated.push(...found)
-    else pictures.push(...found)
+    ordinaryReversed.push(found)
+    ordinaryCount += found.length
+  }
+  const pictures: RowPicture[] = []
+  for (let i = ordinaryReversed.length - 1; i >= 0; i--) {
+    pictures.push(...ordinaryReversed[i]!)
+  }
+  const generated: RowPicture[] = []
+  for (let i = generatedReversed.length - 1; i >= 0; i--) {
+    generated.push(...generatedReversed[i]!)
   }
   return { pictures, generated }
 }

@@ -340,7 +340,7 @@ interface BotsStore {
   /** Reads the Bots of the host named, null being this computer. */
   load(hostId?: string | null): Promise<void>
   /** Reads the computers a Bot can work on, as the home host named sees them. */
-  refreshTargets(home?: string | null): Promise<BotHostTarget[]>
+  refreshTargets(home?: string | null, options?: { force?: boolean }): Promise<BotHostTarget[]>
   /** Updates cached target display names in place when the matching home host's names change. */
   syncTargetNames(home: string | null, names: ReadonlyMap<string | null, string>): void
   checkFolder(
@@ -985,10 +985,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
   },
 
-  async refreshTargets(home = null) {
+  async refreshTargets(home = null, options) {
     const seq = ++targetsSeq
     try {
-      const res = await hostAt(home, 'bots.listTargets', undefined)
+      const res = await hostAt(
+        home,
+        'bots.listTargets',
+        options?.force ? { force: true } : undefined,
+      )
       // Lazy-load `./hosts` so importing `stores/bots` in Node unit tests does not pull in
       // `@renderer/lib/platform` (which reads `window.kettu.platform` at module load).
       const { resolveHostLabel } = await import('./hosts')

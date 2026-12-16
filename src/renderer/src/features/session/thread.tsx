@@ -11,6 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
+  type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -56,6 +57,7 @@ import { SubSessionStart } from './subagent/sub-session-start'
 import {
   attachReturnAnchor,
   distanceFromEnd,
+  isLoadOlderAutoPaused,
   itemAtTop,
   leaveThread,
   nearStartAction,
@@ -580,6 +582,25 @@ function OlderLoading({ sessionId }: { sessionId: string }) {
       className="ks-older-loading pointer-events-none absolute inset-x-0 top-3 z-10 flex animate-in justify-center animation-duration-(--duration-base) animation-delay-(--duration-base) fade-in [animation-fill-mode:both]"
     >
       <Spinner className="ks-older-loading__spinner size-4 text-muted-foreground" />
+    </div>
+  )
+}
+
+/** At the top when automatic older-page loading paused (e.g. folded giant turn); lets the user load on demand. */
+function OlderLoadMore({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation('session')
+  const show = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    return Boolean(
+      replica && replica.older !== null && !replica.loadingOlder && !replica.olderFailure,
+    )
+  })
+  if (!show) return null
+  return (
+    <div className="flex items-center justify-center pb-4">
+      <Button size="xs" variant="ghost" onClick={() => void loadOlder(sessionId, true)}>
+        {t('thread.loadOlder')}
+      </Button>
     </div>
   )
 }
@@ -1285,20 +1306,69 @@ export const Thread = memo(function Thread({
   const needsWindowSync =
     gapOpen || items.length - shownFrom > windowConfig.windowThreshold || windowState !== null
   const pendingCheckStart = useRef(false)
+  const restingAutoLoadsRef = useRef(0)
+  const lastAutoLoadRef = useRef<{
+    older: number | null
+    scrollHeight: number
+    resting: boolean
+  } | null>(null)
+  const stalledWithoutScrollRef = useRef(false)
+  const [olderAutoPausedSession, setOlderAutoPausedSession] = useState<string | null>(null)
+  const olderAutoPaused = olderAutoPausedSession === sessionId
+
+  useEffect(() => {
+    restingAutoLoadsRef.current = 0
+    lastAutoLoadRef.current = null
+    stalledWithoutScrollRef.current = false
+  }, [sessionId])
 
   const checkNearStart = useCallback(() => {
+    const view = viewport.current
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    const loadedEntries = replica?.state?.order.length ?? order.length
     const restingAtBottom =
       followBottomRef.current && !detachedRef.current && !userScrolledRef.current
-    const action = nearStartAction(viewport.current, {
+
+    const lastLoad = lastAutoLoadRef.current
+    if (lastLoad && view && !replica?.loadingOlder && replica?.older !== lastLoad.older) {
+      if (!lastLoad.resting && view.scrollHeight - lastLoad.scrollHeight < 80) {
+        stalledWithoutScrollRef.current = true
+      }
+      lastAutoLoadRef.current = null
+    }
+
+    const nearOptions = {
       held,
       returnPending,
       shownFrom,
       hasOlder,
       restingAtBottom,
-    })
-    if (action === 'show-more') startTransition(() => showFrom(shownFrom - MORE_ITEMS))
-    else if (action === 'load-older') loadOlder(sessionId)
-  }, [sessionId, held, returnPending, hasOlder, shownFrom, showFrom])
+      restingAutoLoads: restingAutoLoadsRef.current,
+      loadedEntries,
+      stalledWithoutScroll: stalledWithoutScrollRef.current,
+    }
+    const action = nearStartAction(view, nearOptions)
+    const nextPaused =
+      action === 'none' && isLoadOlderAutoPaused(view, nearOptions) ? sessionId : null
+    setOlderAutoPausedSession((prev) => (prev === nextPaused ? prev : nextPaused))
+
+    if (action === 'show-more') {
+      startTransition(() => showFrom(shownFrom - MORE_ITEMS))
+    } else if (action === 'load-older') {
+      if (replica?.loadingOlder) return
+      const started = loadOlder(sessionId)
+      if (started) {
+        if (restingAtBottom) restingAutoLoadsRef.current += 1
+        if (view) {
+          lastAutoLoadRef.current = {
+            older: replica?.older ?? null,
+            scrollHeight: view.scrollHeight,
+            resting: restingAtBottom,
+          }
+        }
+      }
+    }
+  }, [sessionId, order.length, held, returnPending, hasOlder, shownFrom, showFrom])
 
   const scheduleScrollSync = useCallback(
     (options?: { checkStart?: boolean }) => {
@@ -1316,19 +1386,65 @@ export const Thread = memo(function Thread({
     [canCheckNearStart, needsWindowSync, syncWindowActive, checkNearStart],
   )
 
+  const stepOlderAtNonScrollableTop = useCallback((): boolean => {
+    const view = viewport.current
+    if (!view || view.scrollTop > 0 || view.scrollHeight > view.clientHeight + 80) return false
+    if (held || returnPending) return true
+    if (shownFrom > 0) {
+      startTransition(() => showFrom(shownFrom - MORE_ITEMS))
+      return true
+    }
+    if (hasOlder) {
+      const replica = useThreadsStore.getState().replicas[sessionId]
+      if (!replica?.loadingOlder) void loadOlder(sessionId)
+      return true
+    }
+    return false
+  }, [sessionId, held, returnPending, shownFrom, showFrom, hasOlder])
+
   const markUserScroll = useCallback(() => {
     userScrolledRef.current = true
+    restingAutoLoadsRef.current = 0
+    stalledWithoutScrollRef.current = false
+    lastAutoLoadRef.current = null
   }, [])
+
+  const onViewportWheel = useCallback(
+    (event: ReactWheelEvent<HTMLDivElement>) => {
+      const wasStalled = stalledWithoutScrollRef.current
+      stalledWithoutScrollRef.current = false
+      lastAutoLoadRef.current = null
+      if (event.deltaY < 0 && stepOlderAtNonScrollableTop()) return
+      userScrolledRef.current = true
+      restingAutoLoadsRef.current = 0
+      if (wasStalled && event.deltaY < 0) scheduleScrollSync()
+    },
+    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+  )
 
   const onViewportPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button === 0 && event.target === event.currentTarget) {
       userScrolledRef.current = true
+      restingAutoLoadsRef.current = 0
+      stalledWithoutScrollRef.current = false
+      lastAutoLoadRef.current = null
     }
   }, [])
 
-  const onViewportKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (SCROLL_INTENT_KEYS.has(event.key)) userScrolledRef.current = true
-  }, [])
+  const onViewportKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (!SCROLL_INTENT_KEYS.has(event.key)) return
+      const wasStalled = stalledWithoutScrollRef.current
+      stalledWithoutScrollRef.current = false
+      lastAutoLoadRef.current = null
+      const upward = event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home'
+      if (upward && stepOlderAtNonScrollableTop()) return
+      userScrolledRef.current = true
+      restingAutoLoadsRef.current = 0
+      if (wasStalled && upward) scheduleScrollSync()
+    },
+    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+  )
 
   const onViewportScroll = useCallback(() => {
     const anchor = pendingScrollAnchor.current
@@ -1454,7 +1570,7 @@ export const Thread = memo(function Thread({
         <MessageScrollerViewport
           ref={viewport}
           onScroll={onViewportScroll}
-          onWheel={markUserScroll}
+          onWheel={onViewportWheel}
           onTouchMove={markUserScroll}
           onPointerDown={onViewportPointerDown}
           onKeyDown={onViewportKeyDown}
@@ -1475,6 +1591,9 @@ export const Thread = memo(function Thread({
               {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
               {shownFrom === 0 && !hasOlder && <GroupChatIntro sessionId={sessionId} />}
               {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
+              {shownFrom === 0 && hasOlder && olderAutoPaused && (
+                <OlderLoadMore sessionId={sessionId} />
+              )}
               {items.slice(shownFrom).map((item, shownIndex) => {
                 const index = shownFrom + shownIndex
                 const estimate = estimateOf(item, byId)

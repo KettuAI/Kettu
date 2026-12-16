@@ -4411,13 +4411,19 @@ describe('worktree requests', () => {
       }),
     )
 
-    // bots.listTargets accepts omitted params or a bounded botId
+    // bots.listTargets accepts omitted params, a bounded botId, and/or optional force flag
     expect(posix['bots.listTargets'](undefined)).toBeUndefined()
     expect(posix['bots.listTargets']({})).toBeUndefined()
     expect(posix['bots.listTargets']({ botId: 'bot-aabbcc112233' })).toEqual({
       botId: 'bot-aabbcc112233',
     })
+    expect(posix['bots.listTargets']({ force: true })).toEqual({ force: true })
+    expect(posix['bots.listTargets']({ botId: 'bot-aabbcc112233', force: false })).toEqual({
+      botId: 'bot-aabbcc112233',
+      force: false,
+    })
     rejects(() => posix['bots.listTargets']({ botId: '' }))
+    rejects(() => posix['bots.listTargets']({ force: 'yes' }))
 
     // sessions.create validates title, scope, and bot work metadata strictly
     const botMeta = {
