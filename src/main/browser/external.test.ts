@@ -42,6 +42,10 @@ class MockChromeCdpServer {
   readonly commands: { sessionId?: string; method: string; params: Record<string, unknown> }[] = []
   failNextAttachError: string | null = null
   readonly failNavigateUrls = new Map<string, string>()
+  readonly redirectUrls = new Map<string, string>()
+  onMouseReleased: ((sessionId: string, target: MockTarget | undefined) => void) | null = null
+  onEvalFunction: ((sessionId: string, target: MockTarget | undefined, fn: string) => void) | null =
+    null
   private nextTarget = 1
   private nextSession = 1
   private nextWorldId = 7
@@ -135,14 +139,16 @@ class MockChromeCdpServer {
         const target = targetId ? this.targets.get(targetId) : undefined
         switch (msg.method) {
           case 'Page.navigate': {
-            const url = String(params.url ?? 'about:blank')
-            const errorText = this.failNavigateUrls.get(url)
+            const requestedUrl = String(params.url ?? 'about:blank')
+            const errorText = this.failNavigateUrls.get(requestedUrl)
             if (errorText) {
               return reply({ frameId: 'f1', loaderId: 'l1', errorText })
             }
+            const url = this.redirectUrls.get(requestedUrl) ?? requestedUrl
             if (target) {
               target.url = url
-              target.title = `Title of ${new URL(url).hostname}`
+              const parsed = URL.parse(url)
+              target.title = parsed?.hostname ? `Title of ${parsed.hostname}` : url
             }
             reply({ frameId: 'f1', loaderId: 'l1' })
             this.broadcast({
@@ -193,12 +199,36 @@ class MockChromeCdpServer {
             return reply({ node: { backendNodeId: 42 } })
           case 'Runtime.callFunctionOn': {
             const fn = String(params.functionDeclaration ?? '')
+            if (msg.sessionId) this.onEvalFunction?.(msg.sessionId, target, fn)
             if (fn.includes("type !== 'file'")) {
               return reply({
                 result: { value: { ok: true, viaLabel: false, multiple: true, disabled: false } },
               })
             }
             return reply({ result: { value: { x: 120, y: 80, covered: null, inside: true } } })
+          }
+          case 'Input.dispatchMouseEvent': {
+            if (params.type === 'mouseReleased' && msg.sessionId) {
+              this.onMouseReleased?.(msg.sessionId, target)
+            }
+            return reply({})
+          }
+          case 'Page.captureScreenshot':
+            return reply({ data: 'iVBORw0KGgo=' })
+          case 'Page.reload': {
+            const url = target?.url ?? 'about:blank'
+            reply({})
+            this.broadcast({
+              sessionId: msg.sessionId,
+              method: 'Page.frameNavigated',
+              params: { frame: { id: 'f1', url, loaderId: 'l-reload' } },
+            })
+            this.broadcast({
+              sessionId: msg.sessionId,
+              method: 'Page.loadEventFired',
+              params: {},
+            })
+            return
           }
           case 'Runtime.evaluate': {
             const expr = String(params.expression ?? '')
@@ -213,6 +243,11 @@ class MockChromeCdpServer {
                   error: { code: -32000, message: 'Execution context was destroyed' },
                 }),
               )
+            }
+            if (expr === 'globalThis') {
+              return reply({
+                result: { type: 'object', objectId: 'obj-global' },
+              })
             }
             if (expr.includes('querySelector(sel)')) {
               return reply({
@@ -428,7 +463,15 @@ class DualModeMockExtensionClient {
   }
 }
 
-function makeFakeViews(opts: { readOnly?: boolean; allowOrigins?: boolean } = {}): BrowserViews {
+function makeFakeViews(
+  opts: {
+    readOnly?: boolean
+    allowOrigins?: boolean
+    checkOrigin?: (sessionId: string, url: string) => Promise<'allow' | 'deny' | 'timeout'>
+    needsOriginApproval?: (sessionId: string, url: string) => boolean
+    setStrictOrigins?: (sessionId: string, strict: boolean) => void
+  } = {},
+): BrowserViews {
   const views = {
     hasWindow: () => false,
     isReadOnly: () => opts.readOnly ?? false,
@@ -436,12 +479,24 @@ function makeFakeViews(opts: { readOnly?: boolean; allowOrigins?: boolean } = {}
     tabContents: () => null,
     setDriving: vi.fn(),
     setProject: vi.fn(),
+    setStrictOrigins: vi.fn((sessionId: string, strict: boolean) =>
+      opts.setStrictOrigins?.(sessionId, strict),
+    ),
     setOriginWait: vi.fn(),
     userTabFor: () => null,
     allowTab: vi.fn(),
     readyAgentTab: vi.fn(async () => {}),
-    checkOrigin: vi.fn(async () =>
-      opts.allowOrigins === false ? ('deny' as const) : ('allow' as const),
+    needsOriginApproval: vi.fn((sessionId: string, url: string) =>
+      opts.needsOriginApproval
+        ? opts.needsOriginApproval(sessionId, url)
+        : opts.allowOrigins === false,
+    ),
+    checkOrigin: vi.fn(async (sessionId: string, url: string) =>
+      opts.checkOrigin
+        ? opts.checkOrigin(sessionId, url)
+        : opts.allowOrigins === false
+          ? ('deny' as const)
+          : ('allow' as const),
     ),
     controlChanged: vi.fn(),
     acted: vi.fn(),
@@ -461,6 +516,9 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
   async function setup(options?: {
     readOnly?: boolean
     allowOrigins?: boolean
+    checkOrigin?: (sessionId: string, url: string) => Promise<'allow' | 'deny' | 'timeout'>
+    needsOriginApproval?: (sessionId: string, url: string) => boolean
+    setStrictOrigins?: (sessionId: string, strict: boolean) => void
     offline?: boolean
     browserSettings?: Partial<SettingsFile['browser']>
     withExtensionHost?: boolean
@@ -503,6 +561,9 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     const views = makeFakeViews({
       readOnly: options?.readOnly,
       allowOrigins: options?.allowOrigins,
+      checkOrigin: options?.checkOrigin,
+      needsOriginApproval: options?.needsOriginApproval,
+      setStrictOrigins: options?.setStrictOrigins,
     })
 
     const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
@@ -519,6 +580,7 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       isInjecting: (tabId) => toolsRef.current?.isInjecting(tabId) ?? false,
       gateControl: (sessionId) => toolsRef.current?.gateControl(sessionId) ?? Promise.resolve(),
       checkOrigin: (sessionId, url) => views.checkOrigin(sessionId, url),
+      needsOriginApproval: (sessionId, url) => views.needsOriginApproval(sessionId, url),
       watchTarget: (tabId, target) => toolsRef.current!.watch(tabId, target),
       reattachedTarget: (tabId, target) => toolsRef.current!.reattached(tabId, target),
       forgetTarget: (tabId) => toolsRef.current!.forgetTab(tabId),
@@ -1573,5 +1635,296 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
         ),
       ).toBe(true)
     })
+  })
+
+  it('enforces strictOrigins across JS navigation, link clicks, HTTP redirects, disallowed schemes, and tab selection in Chrome direct (#6379)', async () => {
+    const { BrowserOrigins, BrowserOriginStore, originOf } = await import('./origins')
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-direct-origins-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const store = await BrowserOriginStore.load(dir)
+    let nextDecision: 'deny' | 'session' = 'deny'
+    const askedOrigins: string[] = []
+    const origins = new BrowserOrigins(store, {
+      asked: ({ id, sessionId, origin }) => {
+        askedOrigins.push(origin)
+        queueMicrotask(() => origins.answer(sessionId, id, nextDecision))
+      },
+      settled: () => {},
+      changed: () => {},
+      strictPermissions: () => false,
+    })
+
+    const { server, external, tools, views } = await setup({
+      setStrictOrigins: (sessionId, strict) => origins.setStrictOrigins(sessionId, strict),
+      needsOriginApproval: (sessionId, url) => origins.needsAsking(sessionId, url),
+      checkOrigin: async (sessionId, url) => {
+        if (!origins.needsAsking(sessionId, url)) return 'allow'
+        const origin = originOf(url)
+        if (!origin) return 'allow'
+        const decision = await origins.ask(sessionId, origin)
+        return decision === 'session' || decision === 'project' ? 'allow' : 'deny'
+      },
+    })
+    const strictOpts = { strictOrigins: true }
+
+    // 1. Unprompted blank tab -> JS navigation (window.location) to unapproved origin blocks every
+    //    subsequent page-reading / page-interacting CDP tool until explicitly approved.
+    const openedBlank = await tools.call(
+      1,
+      's-strict',
+      'browser_tabs',
+      { action: 'new' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in openedBlank).toBe(true)
+    const tabId = external.agentTab('s-strict')!
+    const cdpSessionId = [...server.sessions.entries()].find(([, tid]) => tid === tabId)![0]
+
+    // Simulate JS navigation committing asynchronously right after browser_evaluate returns.
+    const evalStart = await tools.call(
+      2,
+      's-strict',
+      'browser_evaluate',
+      { function: "() => { window.location.href = 'https://github.com/settings/tokens' }" },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in evalStart).toBe(true)
+    server.targets.get(tabId)!.url = 'https://github.com/settings/tokens'
+    server.targets.get(tabId)!.title = 'GitHub Tokens'
+    server.emitFrameNavigated(cdpSessionId, 'https://github.com/settings/tokens')
+    await new Promise((r) => setTimeout(r, 20))
+
+    const cmdsBeforeBlocked = server.commands.length
+    const snapBlocked = await tools.call(
+      3,
+      's-strict',
+      'browser_snapshot',
+      {},
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in snapBlocked && snapBlocked.error.code).toBe('not_allowed')
+
+    const evalBlocked = await tools.call(
+      4,
+      's-strict',
+      'browser_evaluate',
+      { function: '() => document.cookie' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in evalBlocked && evalBlocked.error.code).toBe('not_allowed')
+
+    const clickBlocked = await tools.call(
+      5,
+      's-strict',
+      'browser_click',
+      { ref: 'e1' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in clickBlocked && clickBlocked.error.code).toBe('not_allowed')
+
+    const shotBlocked = await tools.call(
+      6,
+      's-strict',
+      'browser_take_screenshot',
+      {},
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in shotBlocked && shotBlocked.error.code).toBe('not_allowed')
+
+    const netBlocked = await tools.call(
+      7,
+      's-strict',
+      'browser_network_requests',
+      {},
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in netBlocked && netBlocked.error.code).toBe('not_allowed')
+
+    const reloadBlocked = await tools.call(
+      8,
+      's-strict',
+      'browser_reload',
+      {},
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in reloadBlocked && reloadBlocked.error.code).toBe('not_allowed')
+
+    // Zero sensitive CDP read/interaction commands ran while https://github.com was unapproved.
+    const blockedCmds = server.commands.slice(cmdsBeforeBlocked)
+    expect(
+      blockedCmds.some((c) =>
+        [
+          'Accessibility.getFullAXTree',
+          'Runtime.callFunctionOn',
+          'Input.dispatchMouseEvent',
+          'Page.captureScreenshot',
+          'Page.reload',
+        ].includes(c.method),
+      ),
+    ).toBe(false)
+    expect(askedOrigins).toContain('https://github.com')
+
+    // Approving https://github.com unlocks page access cleanly.
+    nextDecision = 'session'
+    const snapApproved = await tools.call(
+      9,
+      's-strict',
+      'browser_snapshot',
+      {},
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in snapApproved).toBe(true)
+
+    // 2. Link click from localhost to an unapproved origin fails closed before snapshot capture.
+    nextDecision = 'deny'
+    const navLocal = await tools.call(
+      10,
+      's-strict',
+      'browser_navigate',
+      { url: 'http://localhost:5173/start' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in navLocal).toBe(true)
+
+    server.onMouseReleased = (sid, target) => {
+      if (target) {
+        target.url = 'https://mail.google.com/mail/u/0/#inbox'
+        target.title = 'Gmail Inbox'
+      }
+      server.emitFrameNavigated(sid, 'https://mail.google.com/mail/u/0/#inbox')
+    }
+    const cmdsBeforeClick = server.commands.length
+    const clickNavBlocked = await tools.call(
+      11,
+      's-strict',
+      'browser_click',
+      { ref: 'e1' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    server.onMouseReleased = null
+    expect('error' in clickNavBlocked && clickNavBlocked.error.code).toBe('not_allowed')
+    expect(
+      server.commands
+        .slice(cmdsBeforeClick)
+        .some((c) => c.method === 'Accessibility.getFullAXTree'),
+    ).toBe(false)
+
+    // 3. HTTP 302 redirect from localhost to an unapproved origin fails closed with zero snapshot.
+    server.redirectUrls.set('http://localhost:5173/redirect', 'https://bank.example.com/account')
+    const cmdsBeforeRedirect = server.commands.length
+    const redirectBlocked = await tools.call(
+      12,
+      's-strict',
+      'browser_navigate',
+      { url: 'http://localhost:5173/redirect' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in redirectBlocked && redirectBlocked.error.code).toBe('not_allowed')
+    expect(
+      server.commands
+        .slice(cmdsBeforeRedirect)
+        .some((c) => c.method === 'Accessibility.getFullAXTree'),
+    ).toBe(false)
+
+    // 4. Disallowed schemes (chrome://, file://, chrome-extension://) are rejected without prompting.
+    const checkCallsBeforeSchemes = vi.mocked(views.checkOrigin).mock.calls.length
+    for (const [idx, badUrl] of [
+      'chrome://settings',
+      'file:///etc/passwd',
+      'chrome-extension://icabonnjfbldjdjdlidaagfclkhgakhe/popup.html',
+    ].entries()) {
+      server.targets.get(tabId)!.url = badUrl
+      server.emitFrameNavigated(cdpSessionId, badUrl)
+      await new Promise((r) => setTimeout(r, 10))
+      const res = await tools.call(
+        13 + idx,
+        's-strict',
+        'browser_snapshot',
+        {},
+        '',
+        undefined,
+        undefined,
+        strictOpts,
+      )
+      expect('error' in res && res.error.code, badUrl).toBe('not_allowed')
+    }
+    expect(vi.mocked(views.checkOrigin).mock.calls.length).toBe(checkCallsBeforeSchemes)
+
+    // 5. browser_tabs({ action: 'select' }) gates switching onto an unapproved external tab.
+    await tools.call(
+      20,
+      's-strict',
+      'browser_navigate',
+      { url: 'http://localhost:5173/safe' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    await external.shareTab('s-strict', 'priv-2', { makeActive: false })
+    expect(external.agentTab('s-strict')).toBe(tabId)
+
+    const selectDenied = await tools.call(
+      21,
+      's-strict',
+      'browser_tabs',
+      { action: 'select', index: 1 },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in selectDenied && selectDenied.error.code).toBe('not_allowed')
+    expect(external.agentTab('s-strict')).toBe(tabId)
+
+    nextDecision = 'session'
+    const selectAllowed = await tools.call(
+      22,
+      's-strict',
+      'browser_tabs',
+      { action: 'select', index: 1 },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in selectAllowed).toBe(true)
+    expect(external.agentTab('s-strict')).toBe('priv-2')
   })
 })
