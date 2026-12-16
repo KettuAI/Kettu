@@ -21,6 +21,7 @@ import {
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
+import { writeAgyTokenFile } from './antigravity-token'
 import { Attachments } from './attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
@@ -37628,6 +37629,498 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       await sessions.shutdown()
     } finally {
       db.close()
+    }
+  })
+})
+
+describe('Antigravity ACP OAuth network EOF and process-exit subagent convergence (#6327, #6122)', () => {
+  const agyModelConfig = () => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model' as const,
+      type: 'select' as const,
+      currentValue: 'gemini-3-pro',
+      options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+    },
+  ]
+
+  it('converges running Antigravity subagents and open in_progress tool calls when the process exits (#6122)', async () => {
+    const repo = path.join(dir, 'repo-agy-6122-crash')
+    await mkdir(repo, { recursive: true })
+    const db = ThreadDb.open(path.join(dir, 'threads-6122-crash.db'), log)
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      page: async (id, before, from, images, digest) =>
+        db.page(id, before ?? null, from ?? null, images, digest),
+      write: async (id, change) => {
+        db.write(id, change)
+      },
+      remove: async (ids) => {
+        db.remove(ids)
+      },
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
+
+    let clientCtx: {
+      notify: (method: string, params: unknown) => Promise<void>
+    } | null = null
+    const promptRejects: Array<(error: Error) => void> = []
+    const subagentRows = [
+      {
+        id: 'agy-sub-crash-1',
+        parentId: 'agy-parent-1',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        killed: false,
+        agent: 'research',
+        title: 'Inspecting files',
+      },
+    ]
+
+    const app = agent({ name: 'agy-6122-crash' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-parent-1',
+        configOptions: agyModelConfig(),
+      }))
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        const params = ctx.params as { sessionId: string }
+        if (params.sessionId === 'agy-sub-crash-1') {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: 'agy-sub-crash-1',
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-sub-open',
+              name: 'read_file',
+              kind: 'read',
+              status: 'in_progress',
+              title: 'Read README.md',
+            },
+          })
+        }
+        return { configOptions: agyModelConfig() }
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        clientCtx = ctx.client as unknown as typeof clientCtx
+        return new Promise<{ stopReason: 'end_turn' }>((_resolve, reject) => {
+          promptRejects.push(reject)
+        })
+      })
+
+    const diagnostics = new Diagnostics()
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: (level, message, data) => diagnostics.log(level, message, data),
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyStore: async (parentIds) => subagentRows.filter((row) => parentIds.includes(row.parentId)),
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection }
+    const agents: Record<string, unknown> & { hooks?: AgentSessionHooks } = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, threads, diagnostics })
+    await sessions.load()
+
+    try {
+      const parent = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'delegate work' }],
+      })
+      await vi.waitFor(() => expect(clientCtx).not.toBeNull())
+
+      await clientCtx!.notify(methods.client.session.update, {
+        sessionId: 'agy-parent-1',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-invoke-1',
+          name: 'invoke_subagent',
+          kind: 'other',
+          status: 'completed',
+          title: 'Run invoke_subagent',
+          rawInput: { TypeName: 'research', Role: 'Code Researcher', Prompt: 'Inspect files' },
+        },
+      })
+
+      let childId = ''
+      await vi.waitFor(
+        async () => {
+          const child = sessions
+            .list()
+            .find((s) => s.origin === 'subagent' && s.parentId === parent.id)
+          expect(child?.status).toBe('running')
+          childId = child!.id
+          const snap = await sessions.snapshot(childId)
+          expect(snap.entries.some((e) => e.kind === 'tool' && e.status === 'in_progress')).toBe(
+            true,
+          )
+        },
+        { timeout: 3_000 },
+      )
+
+      // Simulate agy process crash mid-tool-call while conversation_summaries.db remains stale RUNNING.
+      promptRejects.shift()?.(new Error('The agent process exited'))
+      connection.close()
+      agents.hooks?.agentExited('antigravity', { code: 1, signal: null })
+
+      await vi.waitFor(
+        async () => {
+          const childSummary = sessions.summary(childId)
+          expect(childSummary.status).not.toBe('running')
+          const parentSummary = sessions.summary(parent.id)
+          expect(parentSummary.stillRunning).toBeNull()
+          const persisted = db.load(childId)
+          expect(persisted).not.toBeNull()
+          expect(persisted?.session.subagent?.stopReason).toBe('cancelled')
+          const tool = persisted?.entries.find((item) => item.entry.kind === 'tool')?.entry
+          expect(tool?.kind === 'tool' && tool.status).toBe('cancelled')
+          const turnEnd = persisted?.entries.findLast(
+            (item) => item.entry.kind === 'turn_end',
+          )?.entry
+          expect(turnEnd?.kind === 'turn_end' && turnEnd.stopReason).toBe('cancelled')
+        },
+        { timeout: 3_000 },
+      )
+      expect(subagentRows[0]?.status).toBe('CASCADE_RUN_STATUS_RUNNING')
+    } finally {
+      connection.close()
+      await sessions.flush()
+      db.close()
+    }
+  })
+
+  it('reconciles persisted orphaned in_progress Antigravity subagents on reconnect across a fresh connection without resurrecting them (#6122)', async () => {
+    const repo = path.join(dir, 'repo-agy-6122-reconnect')
+    await mkdir(repo, { recursive: true })
+    const db = ThreadDb.open(path.join(dir, 'threads-6122-reconnect.db'), log)
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      page: async (id, before, from, images, digest) =>
+        db.page(id, before ?? null, from ?? null, images, digest),
+      write: async (id, change) => {
+        db.write(id, change)
+      },
+      remove: async (ids) => {
+        db.remove(ids)
+      },
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
+
+    // Pre-populate sessions.json and threads.db with a parent and an orphaned crashed subagent.
+    const parentId = 'parent-6122-reconnect'
+    const orphanChildId = 'child-6122-orphan'
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          id: parentId,
+          agentId: 'antigravity',
+          acpSessionId: 'agy-root-reconnect',
+          projectPath: repo,
+          title: 'Parent session',
+          createdAt: 1_000,
+          updatedAt: 2_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: orphanChildId,
+          agentId: 'antigravity',
+          acpSessionId: 'agy-sub-orphan',
+          projectPath: repo,
+          title: 'Orphaned worker',
+          createdAt: 1_500,
+          updatedAt: 1_900,
+          lastViewedAt: null,
+          parentId,
+          origin: 'subagent',
+          description: 'Crashed mid-tool',
+          branch: null,
+        },
+      ],
+    })
+    await file.flush()
+
+    db.write(parentId, {
+      head: { agentId: 'antigravity', acpSessionId: 'agy-root-reconnect' },
+      session: {
+        title: 'Parent session',
+        config: [],
+        commands: [],
+        usage: null,
+        context: null,
+        sideChat: null,
+        speed: null,
+        lastRequest: null,
+        subagent: null,
+      },
+      entries: [
+        { pos: 0, entry: { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'start' }] } },
+        { pos: 1, entry: { kind: 'subagent', id: `s:${orphanChildId}`, sessionId: orphanChildId } },
+      ],
+    })
+    db.write(orphanChildId, {
+      head: { agentId: 'antigravity', acpSessionId: 'agy-sub-orphan' },
+      session: {
+        title: 'Orphaned worker',
+        config: [],
+        commands: [],
+        usage: null,
+        context: null,
+        sideChat: null,
+        speed: null,
+        lastRequest: null,
+        subagent: {
+          description: 'Crashed mid-tool',
+          canCancel: false,
+          stateKnown: true,
+          stopReason: null,
+        },
+      },
+      entries: [
+        {
+          pos: 0,
+          entry: {
+            kind: 'tool',
+            id: 't:tc-orphan-open',
+            toolKind: 'read',
+            title: 'Read stuck file',
+            status: 'in_progress',
+            content: [],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          },
+        },
+      ],
+    })
+
+    // Fresh agy ACP connection after restart: SQLite still holds stale RUNNING for agy-sub-orphan.
+    let subagentRows = [
+      {
+        id: 'agy-sub-orphan',
+        parentId: 'agy-root-reconnect',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        killed: false,
+        agent: 'research',
+        title: 'Orphaned worker',
+      },
+    ]
+    const app = agent({ name: 'agy-6122-fresh' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.resume, () => ({ configOptions: agyModelConfig() }))
+      .onRequest(methods.agent.session.load, () => ({ configOptions: agyModelConfig() }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        subagentRows = [
+          ...subagentRows,
+          {
+            id: 'agy-sub-fresh-2',
+            parentId: 'agy-root-reconnect',
+            status: 'CASCADE_RUN_STATUS_RUNNING',
+            killed: false,
+            agent: 'research',
+            title: 'Fresh worker',
+          },
+        ]
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: 'agy-root-reconnect',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc-invoke-fresh-2',
+            name: 'invoke_subagent',
+            kind: 'other',
+            status: 'completed',
+            title: 'Run invoke_subagent',
+            rawInput: { TypeName: 'research', Role: 'Fresh Worker', Prompt: 'Resume work' },
+          },
+        })
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const diagnostics = new Diagnostics()
+    const freshConnection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: (level, message, data) => diagnostics.log(level, message, data),
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyStore: async (parentIds) => subagentRows.filter((row) => parentIds.includes(row.parentId)),
+    })
+    const init = await freshConnection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection: freshConnection }
+    const agents = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, threads, diagnostics })
+    await sessions.load()
+
+    try {
+      await sessions.prompt(parentId, [{ type: 'text', text: 'Continue after crash' }])
+
+      // 1. Orphaned persisted subagent is reconciled durably in threads.db and never resurrected.
+      await vi.waitFor(
+        () => {
+          const reconciled = db.load(orphanChildId)
+          expect(reconciled?.session.subagent?.stopReason).toBe('cancelled')
+          const tool = reconciled?.entries.find(
+            (item) => item.entry.id === 't:tc-orphan-open',
+          )?.entry
+          expect(tool?.kind === 'tool' && tool.status).toBe('cancelled')
+          const turnEnd = reconciled?.entries.findLast(
+            (item) => item.entry.kind === 'turn_end',
+          )?.entry
+          expect(turnEnd?.kind === 'turn_end' && turnEnd.stopReason).toBe('cancelled')
+        },
+        { timeout: 3_000 },
+      )
+
+      // 2. Fresh subagent runs cleanly while orphaned child stays non-running.
+      await vi.waitFor(
+        () => {
+          const children = sessions
+            .list()
+            .filter((s) => s.origin === 'subagent' && s.parentId === parentId)
+          const orphan = children.find((s) => s.id === orphanChildId)
+          const fresh = children.find((s) => s.id !== orphanChildId)
+          expect(orphan?.status).not.toBe('running')
+          expect(fresh?.status).toBe('running')
+          expect(sessions.summary(parentId).stillRunning?.subagents).toBe(1)
+        },
+        { timeout: 3_000 },
+      )
+    } finally {
+      freshConnection.close()
+      await sessions.flush()
+      db.close()
+    }
+  })
+
+  it('keeps Antigravity session retryable without calling agents.authRequired on prompt bare -32000 with acp-server EOF (#6327)', async () => {
+    const repo = path.join(dir, 'repo-agy-6327-prompt')
+    const ownHome = path.join(dir, 'agy-home-6327')
+    const logDir = path.join(ownHome, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(repo, { recursive: true })
+    await mkdir(logDir, { recursive: true })
+    await writeAgyTokenFile(
+      ownHome,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.valid',
+          refresh_token: '1//valid-refresh',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+    )
+
+    let promptMode: 'eof' | 'invalid-grant' = 'eof'
+    const app = agent({ name: 'agy-6327-prompt' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.31' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-s-6327',
+        configOptions: agyModelConfig(),
+      }))
+      .onRequest(methods.agent.session.prompt, async () => {
+        if (promptMode === 'eof') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185459-707.log'),
+            'token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF\n',
+          )
+          throw new RequestError(-32000, 'Authentication required')
+        }
+        await writeFile(
+          path.join(logDir, 'acp-server-20261215_185459-707.log'),
+          'oauth2: "invalid_grant" Token has been expired or revoked\n',
+        )
+        throw new RequestError(-32000, 'Authentication required')
+      })
+
+    const diagnostics = new Diagnostics()
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: (level, message, data) => diagnostics.log(level, message, data),
+      agentId: 'antigravity~work',
+      name: 'Work',
+      home: ownHome,
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity~work', init, connection }
+    const authRequired = vi.fn()
+    const agents = {
+      name: () => 'Work',
+      signedIn: () => {},
+      authRequired,
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, diagnostics })
+    await sessions.load()
+
+    try {
+      const created = await sessions.create({ agentId: 'antigravity~work', projectPath: repo })
+
+      // 1. Prompt fails with bare -32000 + recent acp-server EOF: stays ready & retryable, never flips authRequired.
+      promptMode = 'eof'
+      await sessions.prompt(created.id, [{ type: 'text', text: 'first try' }])
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('ready')
+        const notice = snap.entries.findLast((e) => e.kind === 'notice')
+        expect(notice?.kind === 'notice' && notice.cause).toBe('turn_failed')
+      })
+      expect(authRequired).not.toHaveBeenCalled()
+
+      // 2. Genuine invalid_grant on bare -32000 flips session to auth_required and calls agents.authRequired.
+      promptMode = 'invalid-grant'
+      await sessions.prompt(created.id, [{ type: 'text', text: 'second try' }])
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('auth_required')
+      })
+      expect(authRequired).toHaveBeenCalledWith('antigravity~work', { credentialExpired: true })
+    } finally {
+      connection.close()
+      await sessions.flush()
     }
   })
 })

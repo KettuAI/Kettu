@@ -750,4 +750,240 @@ describe('AgySubagents swarm kill and restart convergence (#5490)', () => {
       fx.subagents.stop()
     }
   })
+
+  it('converges running subagents (including nested children) when stop({ converge: true }) runs on ACP exit (#6122)', async () => {
+    vi.useFakeTimers()
+    const fx = setup()
+    try {
+      const childTarget = makeTarget('sub-parent', 'running')
+      const grandChildTarget = makeTarget('sub-nested', 'running')
+      const origTarget = fx.targets.get(fx.coordId)!
+      fx.targets.set('sub-parent', childTarget.target)
+      fx.targets.set('sub-nested', grandChildTarget.target)
+
+      fx.setRows([
+        {
+          id: 'sub-parent',
+          parentId: fx.coordId,
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          killed: false,
+          agent: 'research',
+          title: 'Parent subagent',
+        },
+        {
+          id: 'sub-nested',
+          parentId: 'sub-parent',
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          killed: false,
+          agent: 'research',
+          title: 'Nested subagent',
+        },
+      ])
+
+      fx.subagents.noted(fx.coordId, swarmToolUpdate('tc-start', { action: 'status' }), false)
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS + READ_MS)
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.subagents.memberState('sub-parent')).toEqual({ running: true, killed: false })
+      expect(fx.subagents.memberState('sub-nested')).toEqual({ running: true, killed: false })
+      expect(origTarget).toBeDefined()
+
+      fx.coord.effects.length = 0
+      childTarget.effects.length = 0
+      fx.ended.length = 0
+      fx.settled.length = 0
+
+      fx.subagents.stop({ converge: true })
+
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+      expect(fx.subagents.memberState('sub-parent')).toEqual({ running: false, killed: false })
+      expect(fx.subagents.memberState('sub-nested')).toEqual({ running: false, killed: false })
+      expect(fx.coord.effects).toEqual([
+        {
+          kind: 'subagent',
+          sessionId: 'sub-parent',
+          state: { kind: 'idle', stopReason: 'cancelled', error: null, tokens: null },
+        },
+      ])
+      expect(childTarget.effects).toEqual([
+        {
+          kind: 'subagent',
+          sessionId: 'sub-nested',
+          state: { kind: 'idle', stopReason: 'cancelled', error: null, tokens: null },
+        },
+      ])
+      expect(fx.ended).toEqual([
+        { parentId: fx.coordId, childId: 'sub-parent' },
+        { parentId: 'sub-parent', childId: 'sub-nested' },
+      ])
+      expect(fx.settled).toEqual([fx.coordId])
+    } finally {
+      fx.subagents.stop()
+    }
+  })
+
+  it('reconciles orphaned RUNNING rows across a fresh AgySubagents instance on reconcileRestarted() without resurrecting them (#6122)', async () => {
+    vi.useFakeTimers()
+    const coord = makeTarget('coord-fresh')
+    const orphanChild = makeTarget('sub-crashed', 'running')
+    const targets = new Map<string, SessionTarget>([
+      ['coord-fresh', coord.target],
+      ['sub-crashed', orphanChild.target],
+    ])
+    const ended: Array<{ parentId: string; childId: string }> = []
+    const settled: string[] = []
+    const storedIds = new Set<string>(['sub-crashed'])
+    let rows: AgyChild[] = [
+      {
+        id: 'sub-crashed',
+        parentId: 'coord-fresh',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        killed: false,
+        agent: 'research',
+        title: 'Crashed child',
+      },
+    ]
+    const subagents = new AgySubagents(
+      async (parentIds) => rows.filter((row) => parentIds.includes(row.parentId)),
+      {
+        target: (id) => targets.get(id),
+        prompting: (id) => id === 'coord-fresh',
+        hasStored: (childId) => storedIds.has(childId),
+        load: async () => {},
+        settled: (id) => settled.push(id),
+        childEnded: (parentId, childId) => ended.push({ parentId, childId }),
+        log: () => {},
+      },
+    )
+    try {
+      // Fresh AgySubagents instance (empty `known`) reconciles after process crash + resume.
+      await subagents.reconcileRestarted('coord-fresh')
+
+      expect(subagents.running('coord-fresh')).toBe(false)
+      expect(subagents.memberState('sub-crashed')).toEqual({ running: false, killed: false })
+      expect(coord.effects).toEqual([
+        {
+          kind: 'subagent',
+          sessionId: 'sub-crashed',
+          state: { kind: 'idle', stopReason: 'cancelled', error: null, tokens: null },
+        },
+      ])
+      expect(ended).toEqual([{ parentId: 'coord-fresh', childId: 'sub-crashed' }])
+      expect(settled).toEqual(['coord-fresh'])
+
+      // New prompt spawns a fresh subagent while crashed child remains CASCADE_RUN_STATUS_RUNNING in SQLite.
+      coord.effects.length = 0
+      rows = [
+        ...rows,
+        {
+          id: 'sub-new',
+          parentId: 'coord-fresh',
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          killed: false,
+          agent: 'research',
+          title: 'New child',
+        },
+      ]
+      subagents.noted(
+        'coord-fresh',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-invoke-new',
+          name: 'invoke_subagent',
+          title: 'Run invoke_subagent',
+          kind: 'other',
+          rawInput: { TypeName: 'research', Role: 'Fresh Worker', Prompt: 'Continue work' },
+          status: 'completed',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+
+      expect(subagents.memberState('sub-crashed')).toEqual({ running: false, killed: false })
+      expect(subagents.memberState('sub-new')).toEqual({ running: true, killed: false })
+      expect(coord.effects).toHaveLength(1)
+      expect(coord.effects[0]).toMatchObject({
+        sessionId: 'sub-new',
+        title: 'Fresh Worker',
+        state: { kind: 'running' },
+      })
+
+      // Explicit send_message to the old subagent still clears staleRunning and revives it.
+      subagents.noted('coord-fresh', sendMessageUpdate('tc-revive-old', 'sub-crashed'), false)
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(subagents.memberState('sub-crashed')).toEqual({ running: true, killed: false })
+    } finally {
+      subagents.stop()
+    }
+  })
+
+  it('guards against resurrecting pre-existing stored children when SQLITE_BUSY interrupts reconcileRestarted() (#6122)', async () => {
+    vi.useFakeTimers()
+    const coord = makeTarget('coord-busy')
+    const targets = new Map<string, SessionTarget>([['coord-busy', coord.target]])
+    const storedIds = new Set<string>(['sub-old-stored'])
+    let failRead = true
+    const rows: AgyChild[] = [
+      {
+        id: 'sub-old-stored',
+        parentId: 'coord-busy',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        killed: false,
+        agent: 'research',
+        title: 'Old stored child',
+      },
+      {
+        id: 'sub-brand-new',
+        parentId: 'coord-busy',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        killed: false,
+        agent: 'research',
+        title: 'Brand new child',
+      },
+    ]
+    const subagents = new AgySubagents(
+      async (parentIds) => {
+        if (failRead) throw new Error('SQLITE_BUSY')
+        return rows.filter((row) => parentIds.includes(row.parentId))
+      },
+      {
+        target: (id) => targets.get(id),
+        prompting: (id) => id === 'coord-busy',
+        hasStored: (childId) => storedIds.has(childId),
+        load: async () => {},
+        settled: () => {},
+        log: () => {},
+      },
+    )
+    try {
+      await subagents.reconcileRestarted('coord-busy')
+      failRead = false
+
+      subagents.noted(
+        'coord-busy',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-invoke-fresh',
+          name: 'invoke_subagent',
+          title: 'Run invoke_subagent',
+          kind: 'other',
+          rawInput: { TypeName: 'research', Role: 'Brand New', Prompt: 'Do new work' },
+          status: 'completed',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+
+      expect(subagents.memberState('sub-old-stored')).toEqual({ running: false, killed: false })
+      expect(subagents.memberState('sub-brand-new')).toEqual({ running: true, killed: false })
+      expect(coord.effects).toEqual([
+        expect.objectContaining({
+          sessionId: 'sub-brand-new',
+          title: 'Brand New',
+          state: { kind: 'running' },
+        }),
+      ])
+    } finally {
+      subagents.stop()
+    }
+  })
 })

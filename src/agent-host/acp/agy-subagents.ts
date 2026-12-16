@@ -353,6 +353,14 @@ export class AgySubagents {
   private readonly known = new Map<string, Known>()
   /** Sessions whose running turn called one of the tools that start or message sub-agents. */
   private readonly watching = new Set<string>()
+  /**
+   * Root sessions whose post-restart SQLite baseline seed failed (e.g. SQLITE_BUSY); until a
+   * subsequent read succeeds, pre-existing stored children reporting RUNNING are treated as stale
+   * unless explicitly messaged via `send_message`.
+   */
+  private readonly pendingRestartSeeds = new Set<string>()
+  /** Subagents explicitly messaged since the latest process restart. */
+  private readonly messagedSinceRestart = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private timerDueAt = 0
   private reading = false
@@ -419,6 +427,7 @@ export class AgySubagents {
     const input = record(update.rawInput) ?? record((update as { args?: unknown }).args)
     const recipient = text(input?.Recipient)?.trim() ?? text(input?.recipient)?.trim()
     if (!recipient) return
+    this.messagedSinceRestart.add(recipient)
     const known = this.known.get(recipient)
     if (known && !known.killed) {
       known.staleRunning = false
@@ -759,6 +768,7 @@ export class AgySubagents {
     const stoppedIds: Array<{ id: string; parentId: string }> = []
     for (const [id, known] of this.known) {
       if (this.rootOf(id) !== root) continue
+      this.messagedSinceRestart.delete(id)
       known.loaded = false
       if (!known.running) continue
       known.running = false
@@ -781,22 +791,147 @@ export class AgySubagents {
     }
   }
 
+  /**
+   * Converges in-memory children and seeds pre-restart rows from agy's SQLite store so a fresh
+   * `AgySubagents` instance after a process crash/reconnect never resurrects orphaned
+   * `CASCADE_RUN_STATUS_RUNNING` rows from the dead process.
+   */
+  async reconcileRestarted(sessionId: string): Promise<void> {
+    const root = this.rootOf(sessionId)
+    this.restarted(root)
+    if (this.stopped) return
+    let level = [root]
+    const visited = new Set<string>(level)
+    for (let depth = 0; depth < REPLAY_DEPTH && level.length > 0; depth++) {
+      const rows = await this.read(level)
+      if (this.stopped) return
+      if (rows === null) {
+        this.pendingRestartSeeds.add(root)
+        return
+      }
+      const nextLevel: string[] = []
+      for (const row of rows) {
+        if (!visited.has(row.id)) {
+          visited.add(row.id)
+          nextLevel.push(row.id)
+        }
+        this.seedPreRestartRow(row, root)
+      }
+      level = nextLevel
+    }
+    this.pendingRestartSeeds.delete(root)
+  }
+
+  private seedPreRestartRow(row: AgyChild, root: string): void {
+    const existing = this.known.get(row.id)
+    if (existing) {
+      existing.loaded = false
+      if (row.killed) {
+        existing.killed = true
+        existing.running = false
+        existing.staleRunning = false
+      } else if (!existing.running && RUNNING.has(row.status)) {
+        existing.staleRunning = true
+      }
+      return
+    }
+    const hostSwarm = this.host.swarmMemberFor?.(row.id, row.parentId, row.agent) ?? null
+    const killed =
+      row.killed || hostSwarm?.killed === true || this.isSwarmNameKilled(row.parentId, row.agent)
+    const hostSwarmWaiting =
+      !killed &&
+      !this.host.prompting(row.id) &&
+      (hostSwarm?.state === 'waiting' || hostSwarm?.state === 'stopped')
+    const staleRunning = !killed && !hostSwarmWaiting && RUNNING.has(row.status)
+    const parent = this.host.target(row.parentId)
+    let swarmMember: SwarmMemberInfo | null = null
+    if (hostSwarm) {
+      const rootTarget = this.host.target(root) ?? parent
+      const coordinatorSessionId = rootTarget?.context().thread.session.id ?? root
+      swarmMember = {
+        coordinatorSessionId,
+        name: hostSwarm.name,
+        role: inferSwarmWorkerRole(hostSwarm.name, hostSwarm.role),
+        model: hostSwarm.model ?? null,
+        workspaceMode: hostSwarm.workspaceMode,
+        killed,
+        directPromptable: !killed,
+      }
+    }
+    this.known.set(row.id, {
+      parentId: row.parentId,
+      running: false,
+      killed,
+      loaded: false,
+      staleRunning,
+      swarmWaiting: hostSwarmWaiting,
+      swarmMember,
+    })
+    if (!parent) return
+    const childTarget = this.host.target(row.id)
+    const childSession = childTarget?.context().thread.session
+    const stored = this.host.hasStored?.(row.id, row.parentId) === true
+    const childNeedsConverge =
+      childTarget !== undefined &&
+      (childSession?.status === 'running' ||
+        childSession?.status === 'awaiting_permission' ||
+        (staleRunning && childSession?.subagent?.stopReason === null) ||
+        hasOpenTargetEntries(childTarget) ||
+        (killed && childSession?.subagent?.swarmMember?.killed === false))
+    if (!childNeedsConverge && !(staleRunning && !stored)) return
+    parent.apply(
+      subagent(row.id, {
+        state: cancelledState(),
+        ...(swarmMember ? { swarmMember } : {}),
+      }),
+    )
+    this.host.childStateChanged?.(row.parentId, row.id)
+    this.host.childEnded?.(row.parentId, row.id)
+    if (!this.running(root)) this.host.settled(root)
+  }
+
   /** Forgets a session and what is below it, as it closes or before it is replayed again. */
   forget(sessionId: string): void {
     this.calls.delete(sessionId)
     this.swarmCalls.delete(sessionId)
     this.killedSwarmNames.delete(sessionId)
     this.watching.delete(sessionId)
+    this.pendingRestartSeeds.delete(sessionId)
+    this.messagedSinceRestart.delete(sessionId)
     for (const [id, known] of [...this.known]) {
       if (known.parentId === sessionId && this.known.delete(id)) this.forget(id)
     }
   }
 
-  stop(): void {
+  stop(options?: { converge?: boolean }): void {
     this.stopped = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.timerDueAt = 0
+    this.watching.clear()
+    this.pendingRestartSeeds.clear()
+    this.messagedSinceRestart.clear()
+    if (options?.converge !== true) return
+    const stoppedIds: Array<{ id: string; parentId: string; root: string }> = []
+    for (const [id, known] of this.known) {
+      known.loaded = false
+      if (!known.running) continue
+      const root = this.rootOf(id)
+      known.running = false
+      known.staleRunning = true
+      known.swarmWaiting = false
+      stoppedIds.push({ id, parentId: known.parentId, root })
+    }
+    const affectedRoots = new Set<string>()
+    for (const { id, parentId, root } of stoppedIds) {
+      affectedRoots.add(root)
+      this.host.target(parentId)?.apply(subagent(id, { state: cancelledState() }))
+      this.host.childStateChanged?.(parentId, id)
+      this.host.childEnded?.(parentId, id)
+    }
+    for (const root of affectedRoots) {
+      if (!this.running(root)) this.host.settled(root)
+    }
   }
 
   private rootOf(sessionId: string): string {
@@ -892,6 +1027,9 @@ export class AgySubagents {
         }
         // 若某个先前运行中的子智能体记录已从存储中消失，及时结束其运行态以免永久阻塞模式切换。
         const queried = new Set(parents)
+        for (const parentId of parents) {
+          this.pendingRestartSeeds.delete(this.rootOf(parentId))
+        }
         for (const [id, known] of this.known) {
           if (!known.running || !queried.has(known.parentId) || seen.has(id)) continue
           known.running = false
@@ -1068,12 +1206,23 @@ export class AgySubagents {
     if (!running && row.status !== IDLE && !killed && !hostSwarmWaiting) return false
     const parent = this.host.target(row.parentId)
     if (!parent) return false
-    const runs = running && !replay
     const stored = this.host.hasStored?.(row.id, row.parentId) === true
-    const liveSession = this.host.target(row.id)?.context().thread.session
+    const staleAfterRestart =
+      !replay &&
+      running &&
+      stored &&
+      this.pendingRestartSeeds.has(this.rootOf(row.parentId)) &&
+      !this.messagedSinceRestart.has(row.id)
+    const runs = running && !replay && !staleAfterRestart
+    const liveTarget = this.host.target(row.id)
+    const liveSession = liveTarget?.context().thread.session
     const needsLiveConverge =
       liveSession !== undefined &&
       (liveSession.status === 'running' ||
+        liveSession.status === 'awaiting_permission' ||
+        (staleAfterRestart &&
+          (liveSession.subagent?.stopReason === null ||
+            (liveTarget !== undefined && hasOpenTargetEntries(liveTarget)))) ||
         (killed && liveSession.subagent?.swarmMember?.killed === false))
     // 非全量回放场景下，已结束且宿主已登记的历史子代理直接跳过，既不拉进活跃内存，也不向父 agy 发 session/load。
     if (!runs && !replay && stored && !needsLiveConverge) {
@@ -1082,7 +1231,7 @@ export class AgySubagents {
         running: false,
         killed,
         loaded: false,
-        staleRunning: false,
+        staleRunning: staleAfterRestart,
         swarmWaiting: hostSwarmWaiting,
         swarmMember: null,
       })
@@ -1093,8 +1242,8 @@ export class AgySubagents {
       await this.host.prepareLive?.(row.id, row.parentId)
     }
 
-    const swarmCall = this.swarmStartOf(row)
-    const call = swarmCall || hostSwarm ? null : this.startOf(row)
+    const swarmCall = staleAfterRestart ? null : this.swarmStartOf(row)
+    const call = staleAfterRestart || swarmCall || hostSwarm ? null : this.startOf(row)
 
     let swarmMember: SwarmMemberInfo | null = null
     if (swarmCall || hostSwarm) {
@@ -1119,7 +1268,7 @@ export class AgySubagents {
       running: runs,
       killed: swarmMember?.killed ?? killed,
       loaded: false,
-      staleRunning: replay && running,
+      staleRunning: (replay || staleAfterRestart) && running,
       swarmWaiting: hostSwarmWaiting,
       swarmMember,
     }
@@ -1145,7 +1294,12 @@ export class AgySubagents {
         // A child that ran in an earlier process stopped with it.
         state: runs
           ? { kind: 'running' }
-          : stopped(row, (replay && running) || shown.killed || hostSwarm?.state === 'stopped'),
+          : stopped(
+              row,
+              ((replay || staleAfterRestart) && running) ||
+                shown.killed ||
+                hostSwarm?.state === 'stopped',
+            ),
         ...(swarmMember ? { swarmMember } : {}),
       }),
     )
@@ -1181,6 +1335,21 @@ export class AgySubagents {
       this.host.log('warn', `Could not open agy's sub-agent ${row.id}: ${(error as Error).message}`)
     }
   }
+}
+
+function hasOpenTargetEntries(target: SessionTarget): boolean {
+  const { order, byId } = target.context().thread
+  for (const id of order) {
+    const entry = byId[id]
+    if (!entry) continue
+    if (entry.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')) {
+      return true
+    }
+    if ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming) {
+      return true
+    }
+  }
+  return false
 }
 
 function sameSwarmMemberInfo(a: SwarmMemberInfo | null, b: SwarmMemberInfo | null): boolean {
