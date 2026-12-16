@@ -1070,15 +1070,25 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
       // The choice of an SVG's picture or source changed meanwhile, and its own read follows.
       if (!now.agent && readsSource(targetPath) !== asText) return {}
       const buffer = getBuffer(projectPath, path)
-      if (!shouldRenew && sameMedia(now.content, content)) return { error: null }
+      if (!shouldRenew && sameMedia(now.content, content)) return { error: null, missing: false }
       // An SVG's picture has no text to set the edits against; they wait for its source.
       if (!now.dirty || !buffer || content.kind === 'media') {
-        return { content, error: null }
+        return {
+          content,
+          error: null,
+          missing: false,
+          ...(content.kind !== 'media' && { changedOnDisk: false, diskVersion: null }),
+        }
       }
       // Back from the picture, the source shows, and the bar says if it changed.
-      const shown = now.content?.kind === 'media' ? { content, error: null } : { error: null }
+      const shown =
+        now.content?.kind === 'media'
+          ? { content, error: null, missing: false }
+          : { error: null, missing: false }
       const version = content.kind === 'text' ? content.version : null
-      if (version === buffer.version || (version !== null && version === now.kept)) return shown
+      if (version === buffer.version || (version !== null && version === now.kept)) {
+        return { ...shown, changedOnDisk: false, diskVersion: null }
+      }
       return { ...shown, changedOnDisk: true, diskVersion: version, error: null }
     })
   } catch (error) {
@@ -1155,6 +1165,8 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
         saving: false,
         // Typing during the save left more to save.
         dirty: !buffer.state.doc.eq(doc),
+        error: null,
+        missing: false,
         changedOnDisk: false,
         diskVersion: null,
         kept: null,

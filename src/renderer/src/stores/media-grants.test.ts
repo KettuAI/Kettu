@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MediaGrant, MediaOpenResult } from '@shared/media'
+import type { ThreadEntry, ToolEntry } from '@shared/thread'
 
 const hostMock = vi.fn()
 
@@ -8,14 +9,40 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
+vi.mock('@renderer/lib/platform', () => ({
+  isMac: true,
+  isWindows: false,
+  isLinux: false,
+  isMod: () => false,
+  isWeb: false,
+  platform: 'darwin',
+  hostPlatform: () => 'darwin',
+  hasBand: false,
+  formatShortcut: (shortcut: string) => shortcut,
+}))
+
 import {
   clearMediaGrantCache,
+  forgetSessionMedia,
+  invalidateAllMedia,
   invalidateMediaForProject,
   invalidateMediaForSession,
   openMedia,
   peekMedia,
   subscribeMedia,
 } from '@renderer/features/session/media/grants'
+import {
+  entryPictures,
+  MAX_THUMB_CANDIDATES,
+  MAX_THUMBS,
+  rememberGoneThumb,
+  selectRowThumbs,
+  type RowPicture,
+} from '@renderer/features/session/entries/row-pictures'
+import {
+  runSnapshotCacheKey,
+  selectCachedRunSnapshot,
+} from '@renderer/features/session/entries/run-group-model'
 import {
   createMediaFileState,
   reduceMediaFileState,
@@ -522,5 +549,161 @@ describe('media grants cache', () => {
         size: 3,
       }),
     ).toBe(carried)
+  })
+
+  it('preserves settled negative results across unsubscribe/remount until invalidated (#6502)', async () => {
+    let calls = 0
+    hostMock.mockImplementation(async (method: string) => {
+      if (method !== 'media.open') return undefined
+      calls++
+      return { kind: 'not_found' } satisfies MediaOpenResult
+    })
+
+    const unsub = subscribeMedia('/p', '/tmp/shot-1.png', 's-gone', () => {})
+    expect(await openMedia('/p', '/tmp/shot-1.png', 's-gone')).toEqual({ kind: 'not_found' })
+    expect(calls).toBe(1)
+
+    // Unmounting the last subscriber must keep the settled negative cache entry.
+    unsub()
+    expect(peekMedia('/p', '/tmp/shot-1.png', 's-gone')).toEqual({ kind: 'not_found' })
+    expect(await openMedia('/p', '/tmp/shot-1.png', 's-gone')).toEqual({ kind: 'not_found' })
+    expect(calls).toBe(1)
+
+    // Invalidating the session clears the negative cache so future opens re-check disk.
+    invalidateMediaForSession('s-gone')
+    expect(peekMedia('/p', '/tmp/shot-1.png', 's-gone')).toBeNull()
+    expect(await openMedia('/p', '/tmp/shot-1.png', 's-gone')).toEqual({ kind: 'not_found' })
+    expect(calls).toBe(2)
+
+    // Transport failures (never settled lastResult) are still evicted on unsubscribe.
+    hostMock.mockRejectedValueOnce(new Error('offline'))
+    const unsubErr = subscribeMedia('/p', '/tmp/offline.png', 's-gone', () => {})
+    await expect(openMedia('/p', '/tmp/offline.png', 's-gone')).rejects.toThrow('offline')
+    unsubErr()
+    expect(peekMedia('/p', '/tmp/offline.png', 's-gone')).toBeNull()
+  })
+
+  it('bounds row thumbnail fallback probing and remembers gone keys across remounts (#6502)', () => {
+    const pictures: RowPicture[] = Array.from({ length: 50 }, (_, index) => ({
+      kind: 'file',
+      key: `tool-${index}:file:/tmp/shot-${index}.png`,
+      entryId: `tool-${index}`,
+      path: `/tmp/shot-${index}.png`,
+    }))
+
+    // Initial render shows the last MAX_THUMBS pictures and counts the remaining 47.
+    const initial = selectRowThumbs(pictures, 's-thumbs', '/proj')
+    expect(initial.shown.map((p) => p.entryId)).toEqual(['tool-47', 'tool-48', 'tool-49'])
+    expect(initial.more).toBe(47)
+
+    // Marking the last 2 gone shifts within the trailing candidate window while keeping exact `more`.
+    rememberGoneThumb('s-thumbs', '/proj', pictures[48]!.key)
+    rememberGoneThumb('s-thumbs', '/proj', pictures[49]!.key)
+    const afterTwoGone = selectRowThumbs(pictures, 's-thumbs', '/proj')
+    expect(afterTwoGone.shown.map((p) => p.entryId)).toEqual(['tool-45', 'tool-46', 'tool-47'])
+    expect(afterTwoGone.more).toBe(45)
+
+    // Probing all MAX_THUMB_CANDIDATES trailing files terminates without cascading through the earlier 38.
+    let probed = 2
+    let step = afterTwoGone
+    while (step.shown.length > 0) {
+      for (const pic of step.shown) {
+        rememberGoneThumb('s-thumbs', '/proj', pic.key)
+        probed++
+      }
+      step = selectRowThumbs(pictures, 's-thumbs', '/proj')
+    }
+    expect(probed).toBe(MAX_THUMB_CANDIDATES)
+    expect(step.shown).toEqual([])
+    expect(step.more).toBe(0)
+
+    // Simulated remount with empty component-local state still remembers all gone keys (0 probes).
+    const afterRemount = selectRowThumbs(pictures, 's-thumbs', '/proj', new Set())
+    expect(afterRemount.shown).toEqual([])
+    expect(afterRemount.more).toBe(0)
+
+    // Invalidating another session leaves s-thumbs intact; invalidating s-thumbs or project resets it.
+    invalidateMediaForSession('other-session')
+    expect(selectRowThumbs(pictures, 's-thumbs', '/proj').shown).toEqual([])
+
+    invalidateMediaForProject('/proj')
+    const afterInvalidate = selectRowThumbs(pictures, 's-thumbs', '/proj')
+    expect(afterInvalidate.shown).toHaveLength(MAX_THUMBS)
+    expect(afterInvalidate.more).toBe(47)
+
+    rememberGoneThumb('s-thumbs', '/proj', pictures[49]!.key)
+    invalidateAllMedia()
+    expect(selectRowThumbs(pictures, 's-thumbs', '/proj').shown.at(-1)?.entryId).toBe('tool-49')
+  })
+
+  it('caches entryPictures per ToolEntry reference and caches RunSnapshot across remounts (#6502)', () => {
+    const tool: ToolEntry = {
+      kind: 'tool',
+      id: 't-1',
+      title: 'Run shell',
+      toolKind: 'execute',
+      status: 'completed',
+      content: [],
+      locations: [{ path: '/tmp/out-1.png' }],
+      permission: null,
+      permissionResult: null,
+    }
+
+    const firstPics = entryPictures(tool, '/proj-a')
+    expect(firstPics).toHaveLength(1)
+    expect(entryPictures(tool, '/proj-a')).toBe(firstPics)
+    expect(entryPictures(tool, '/proj-b')).not.toBe(firstPics)
+
+    const byId: Record<string, ThreadEntry> = { 't-1': tool }
+    const entryIds = ['t-1']
+    const key = runSnapshotCacheKey('s-snap', '/proj-a', false, entryIds)
+
+    const firstSelection = selectCachedRunSnapshot({
+      key,
+      sessionId: 's-snap',
+      projectPath: '/proj-a',
+      entryIds,
+      latest: false,
+      byId,
+    })
+
+    // Simulated unmount + remount (`localPrev` undefined) with identical `byId` hits the O(1) cache.
+    const remountSelection = selectCachedRunSnapshot({
+      key,
+      sessionId: 's-snap',
+      projectPath: '/proj-a',
+      entryIds: ['t-1'],
+      latest: false,
+      byId,
+      localPrev: undefined,
+    })
+    expect(remountSelection).toBe(firstSelection)
+    expect(remountSelection.snapshot).toBe(firstSelection.snapshot)
+
+    // Unrelated update to `byId` keeps the same snapshot reference and refreshes cached `byId`.
+    const updatedById: Record<string, ThreadEntry> = { ...byId }
+    const unchangedSelection = selectCachedRunSnapshot({
+      key,
+      sessionId: 's-snap',
+      projectPath: '/proj-a',
+      entryIds: ['t-1'],
+      latest: false,
+      byId: updatedById,
+      localPrev: undefined,
+    })
+    expect(unchangedSelection.snapshot).toBe(firstSelection.snapshot)
+
+    // Forgetting the session drops its cached run snapshot.
+    forgetSessionMedia('s-snap')
+    const afterForget = selectCachedRunSnapshot({
+      key,
+      sessionId: 's-snap',
+      projectPath: '/proj-a',
+      entryIds: ['t-1'],
+      latest: false,
+      byId: updatedById,
+      localPrev: undefined,
+    })
+    expect(afterForget).not.toBe(unchangedSelection)
   })
 })

@@ -1,12 +1,13 @@
 // Settings › Roles host section: manage custom roles (`marketplace/roles/*.md`) and copy plugin roles.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
   Copy01Icon,
   Delete02Icon,
   Folder01Icon,
   PencilEdit02Icon,
+  RefreshIcon,
   UserStar01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -33,7 +34,7 @@ import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { CONFIRM, ControlError, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PlaceAction } from '../places'
-import { PendingCard } from '../rows'
+import { Notice, PendingCard } from '../rows'
 import { RoleEditorPage } from './role-editor'
 import {
   ROLE_EDITOR_ITEM_NEW,
@@ -71,68 +72,165 @@ function renderRoleMetaPills(
   )
 }
 
+export type RolesHostState =
+  | {
+      hostId: string | null
+      status: 'ready'
+      roles: EditableKettuRole[]
+      rolesDir: string | null
+      error: null
+    }
+  | {
+      hostId: string | null
+      status: 'error'
+      roles: []
+      rolesDir: null
+      error: string
+    }
+
+export interface RolesViewState {
+  status: 'loading' | 'ready' | 'error'
+  roles: EditableKettuRole[]
+  rolesDir: string | null
+  error: string | null
+}
+
+/** Resolves the roles view for `hostId`, discarding any state belonging to another host. */
+export function resolveRolesViewState(
+  state: RolesHostState | null,
+  hostId: string | null,
+  active: boolean,
+): RolesViewState {
+  if (state !== null && state.hostId === hostId) {
+    return state.status === 'ready'
+      ? { status: 'ready', roles: state.roles, rolesDir: state.rolesDir, error: null }
+      : { status: 'error', roles: [], rolesDir: null, error: state.error }
+  }
+  return {
+    status: active ? 'loading' : 'ready',
+    roles: [],
+    rolesDir: null,
+    error: null,
+  }
+}
+
 export function useRolesSection(): SectionDef {
   const { t } = useTranslation(['settings', 'common'])
   const onHost = useHostContext()
   const scope = useHostScope()
   const { hostId, request } = scope
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'roles')
-  const [roles, setRoles] = useState<EditableKettuRole[]>([])
-  const [rolesDir, setRolesDir] = useState<string | null>(null)
-  const [loadedHost, setLoadedHost] = useState<string | null | undefined>(undefined)
-  const [error, setError] = useState<string | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<EditableKettuRole | null>(null)
+  const [hostState, setHostState] = useState<RolesHostState | null>(null)
+  const [actionError, setActionError] = useState<{
+    hostId: string | null
+    message: string
+  } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{
+    hostId: string | null
+    role: EditableKettuRole
+  } | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const loadSeqRef = useRef(0)
+  const hostIdRef = useRef(hostId)
 
-  const refresh = useCallback(async () => {
-    try {
-      const result = await request('roles.listEditable', undefined)
-      setRoles(result.roles)
-      setRolesDir(result.rolesDir)
-      setError(null)
-      setLoadedHost(hostId)
-    } catch (err: unknown) {
-      setError(errorMessage(err))
-      setLoadedHost(hostId)
-    }
-  }, [hostId, request])
+  const view = resolveRolesViewState(hostState, hostId, active)
+  const { roles, rolesDir } = view
+  const loading = view.status === 'loading'
+  const unavailable = view.status === 'error'
+  const loadError = view.error
+  const error = actionError?.hostId === hostId ? actionError.message : null
+  const activeDeleteTarget =
+    view.status === 'ready' && deleteTarget?.hostId === hostId ? deleteTarget.role : null
+
+  const refresh = useCallback(
+    async (clearError = false) => {
+      const seq = ++loadSeqRef.current
+      if (clearError) {
+        setHostState((prev) => (prev?.hostId === hostId && prev.status === 'error' ? null : prev))
+      }
+      try {
+        const result = await request('roles.listEditable', undefined)
+        if (loadSeqRef.current !== seq || hostIdRef.current !== hostId) return
+        setHostState({
+          hostId,
+          status: 'ready',
+          roles: result.roles,
+          rolesDir: result.rolesDir,
+          error: null,
+        })
+        setActionError(null)
+        setDeleteTarget((prev) => (prev?.hostId === hostId ? prev : null))
+      } catch (err: unknown) {
+        if (loadSeqRef.current !== seq || hostIdRef.current !== hostId) return
+        setHostState({
+          hostId,
+          status: 'error',
+          roles: [],
+          rolesDir: null,
+          error: errorMessage(err),
+        })
+        setActionError(null)
+        setDeleteTarget(null)
+      }
+    },
+    [hostId, request],
+  )
 
   useEffect(() => {
+    hostIdRef.current = hostId
+    const seq = ++loadSeqRef.current
     if (!active) return
     let alive = true
     void request('roles.listEditable', undefined)
       .then((result) => {
-        if (!alive) return
-        setRoles(result.roles)
-        setRolesDir(result.rolesDir)
-        setError(null)
-        setLoadedHost(hostId)
+        if (!alive || loadSeqRef.current !== seq || hostIdRef.current !== hostId) return
+        setHostState({
+          hostId,
+          status: 'ready',
+          roles: result.roles,
+          rolesDir: result.rolesDir,
+          error: null,
+        })
+        setActionError(null)
+        setDeleteTarget((prev) => (prev?.hostId === hostId ? prev : null))
       })
       .catch((err: unknown) => {
-        if (!alive) return
-        setError(errorMessage(err))
-        setLoadedHost(hostId)
+        if (!alive || loadSeqRef.current !== seq || hostIdRef.current !== hostId) return
+        setHostState({
+          hostId,
+          status: 'error',
+          roles: [],
+          rolesDir: null,
+          error: errorMessage(err),
+        })
+        setActionError(null)
+        setDeleteTarget(null)
       })
     return () => {
       alive = false
+      loadSeqRef.current += 1
     }
   }, [active, hostId, request])
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleting) return
+    if (!activeDeleteTarget || deleting) return
+    const target = activeDeleteTarget
+    const targetHostId = hostId
     setDeleting(true)
-    setError(null)
+    setActionError(null)
     try {
-      await request('roles.delete', { slug: deleteTarget.slug })
+      await request('roles.delete', { slug: target.slug })
+      if (hostIdRef.current !== targetHostId) return
       setDeleteTarget(null)
       await refresh()
       await Promise.allSettled([
-        loadKettuRoles(hostId),
+        loadKettuRoles(targetHostId),
         scope.useMarketplaceStore.getState().loadCommandsAndRoles(),
       ])
-      toast(t('roles.toast.deleted'))
+      if (hostIdRef.current === targetHostId) toast(t('roles.toast.deleted'))
     } catch (err: unknown) {
-      setError(errorMessage(err))
+      if (hostIdRef.current !== targetHostId) return
+      setActionError({ hostId: targetHostId, message: errorMessage(err) })
       setDeleteTarget(null)
     } finally {
       setDeleting(false)
@@ -163,6 +261,7 @@ export function useRolesSection(): SectionDef {
           )}
           <SetButton
             variant="primary"
+            disabled={loading || unavailable}
             icon={<Icon icon={Add01Icon} size={14} />}
             onClick={() => openSettingsItem('roles', ROLE_EDITOR_ITEM_NEW)}
           >
@@ -180,12 +279,14 @@ export function useRolesSection(): SectionDef {
     description: t('pages.roles', onHost),
     icon: UserStar01Icon,
     hero,
-    itemPage: (item: string) => <RoleEditorPage item={item} roles={roles} onChanged={refresh} />,
+    itemPage: (item: string) => (
+      <RoleEditorPage key={hostId ?? 'local'} item={item} roles={roles} onChanged={refresh} />
+    ),
   }
 
   const confirmDialog = (
     <AlertDialog
-      open={deleteTarget !== null}
+      open={activeDeleteTarget !== null}
       onOpenChange={(open) => {
         if (!open) setDeleteTarget(null)
       }}
@@ -193,7 +294,7 @@ export function useRolesSection(): SectionDef {
       <AlertDialogContent className={CONFIRM}>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {t('roles.deleteConfirm.title', { title: deleteTarget?.title ?? '' })}
+            {t('roles.deleteConfirm.title', { title: activeDeleteTarget?.title ?? '' })}
           </AlertDialogTitle>
           <AlertDialogDescription>{t('roles.deleteConfirm.description')}</AlertDialogDescription>
         </AlertDialogHeader>
@@ -211,7 +312,7 @@ export function useRolesSection(): SectionDef {
     </AlertDialog>
   )
 
-  if (active && loadedHost !== hostId) {
+  if (loading || unavailable) {
     return {
       ...base,
       rows: [
@@ -219,7 +320,23 @@ export function useRolesSection(): SectionDef {
       ],
       footer: (
         <>
-          <PendingCard label={t('sections.roles')} />
+          {loading ? (
+            <PendingCard label={t('sections.roles')} />
+          ) : (
+            <Notice
+              variant="error"
+              className="k-pending"
+              title={loadError}
+              action={
+                <SetButton
+                  icon={<Icon icon={RefreshIcon} size={14} />}
+                  onClick={() => void refresh(true)}
+                >
+                  {t('common:actions.retry')}
+                </SetButton>
+              }
+            />
+          )}
           {confirmDialog}
         </>
       ),
@@ -296,7 +413,7 @@ export function useRolesSection(): SectionDef {
                     size="sm"
                     aria-label={t('roles.actions.deleteAria', { title: role.title })}
                     icon={<Icon icon={Delete02Icon} size={14} />}
-                    onClick={() => setDeleteTarget(role)}
+                    onClick={() => setDeleteTarget({ hostId, role })}
                   />
                 </div>
               </div>

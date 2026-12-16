@@ -10,7 +10,6 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { IconSvgElement } from '@hugeicons/react'
-import type { ThreadEntry } from '@shared/thread'
 import type { ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
@@ -23,10 +22,9 @@ import { GeneratedImageGallery } from './generated-images'
 import { runLabels, runSummary, type RunStep, type SummaryPart } from './helpers'
 import { RowThumbs } from './row-thumbs'
 import {
-  buildRunSnapshot,
-  sameDiffs,
-  samePictures,
-  sameRunSnapshot,
+  runSnapshotCacheKey,
+  selectCachedRunSnapshot,
+  type CachedRunSelection,
   type RunItemSnapshot,
   type RunSnapshot,
 } from './run-group-model'
@@ -85,15 +83,6 @@ const LABELLED = new Set(['read', 'search', 'fetch'])
 // A step's row is 30 px tall, so a window this tall shows at most its height over this many.
 const STEP_PX = 30
 
-interface CachedRunSelection {
-  sessionId: string
-  projectPath: string
-  latest: boolean
-  entryIds: readonly string[]
-  rawEntries: (ThreadEntry | undefined)[]
-  snapshot: RunSnapshot
-}
-
 function useRunSnapshot(
   sessionId: string,
   projectPath: string,
@@ -101,61 +90,22 @@ function useRunSnapshot(
   latest: boolean,
 ): RunSnapshot {
   const cache = useRef<CachedRunSelection | undefined>(undefined)
+  const key = useMemo(
+    () => runSnapshotCacheKey(sessionId, projectPath, latest, entryIds),
+    [sessionId, projectPath, latest, entryIds],
+  )
   return useThreadsStore((s) => {
-    const byId = s.replicas[sessionId]?.state?.byId
-    const prev = cache.current
-    if (
-      prev &&
-      prev.sessionId === sessionId &&
-      prev.projectPath === projectPath &&
-      prev.latest === latest &&
-      prev.entryIds.length === entryIds.length
-    ) {
-      let unchanged = true
-      for (let i = 0; i < entryIds.length; i++) {
-        const id = entryIds[i]!
-        if (prev.entryIds[i] !== id || prev.rawEntries[i] !== byId?.[id]) {
-          unchanged = false
-          break
-        }
-      }
-      if (unchanged) return prev.snapshot
-    }
-
-    const rawEntries = entryIds.map((id) => byId?.[id])
-    const candidate = buildRunSnapshot(sessionId, rawEntries, latest, projectPath)
-    if (prev && sameRunSnapshot(prev.snapshot, candidate)) {
-      cache.current = {
-        sessionId,
-        projectPath,
-        latest,
-        entryIds,
-        rawEntries,
-        snapshot: prev.snapshot,
-      }
-      return prev.snapshot
-    }
-
-    const next: RunSnapshot = prev
-      ? {
-          items: candidate.items,
-          diffs: sameDiffs(prev.snapshot.diffs, candidate.diffs)
-            ? prev.snapshot.diffs
-            : candidate.diffs,
-          pictures: samePictures(prev.snapshot.pictures, candidate.pictures)
-            ? prev.snapshot.pictures
-            : candidate.pictures,
-          generatedPictures: samePictures(
-            prev.snapshot.generatedPictures,
-            candidate.generatedPictures,
-          )
-            ? prev.snapshot.generatedPictures
-            : candidate.generatedPictures,
-          lastThoughtTitle: candidate.lastThoughtTitle,
-        }
-      : candidate
-    cache.current = { sessionId, projectPath, latest, entryIds, rawEntries, snapshot: next }
-    return next
+    const next = selectCachedRunSnapshot({
+      key,
+      sessionId,
+      projectPath,
+      entryIds,
+      latest,
+      byId: s.replicas[sessionId]?.state?.byId,
+      localPrev: cache.current,
+    })
+    cache.current = next
+    return next.snapshot
   })
 }
 
@@ -314,7 +264,7 @@ export const RunGroup = memo(function RunGroup({
   const trail = useMemo(
     () =>
       snapshot.pictures.length > 0 ? (
-        <RowThumbs sessionId={sessionId} pictures={[...snapshot.pictures]} />
+        <RowThumbs sessionId={sessionId} pictures={snapshot.pictures} />
       ) : undefined,
     [sessionId, snapshot.pictures],
   )
