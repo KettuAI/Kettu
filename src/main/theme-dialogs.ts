@@ -184,6 +184,8 @@ export async function exportThemePackage(
 
   const slug = themeSlug(built.pkg.theme.name) || safeName(built.pkg.theme.name, 'theme')
 
+  const totalBytes = built.pkg.files.reduce((sum, file) => sum + file.data.byteLength, 0)
+
   if (options.format === 'zip') {
     const dialogOpts: Electron.SaveDialogOptions = {
       title: t('dialogs.exportThemePackage'),
@@ -201,6 +203,7 @@ export async function exportThemePackage(
       path: result.filePath,
       fileName: basename(result.filePath),
       fileCount: built.pkg.files.length,
+      bytes: zipBytes.byteLength,
     }
   }
 
@@ -233,6 +236,7 @@ export async function exportThemePackage(
     path: targetDir,
     fileName: basename(targetDir),
     fileCount: built.pkg.files.length,
+    bytes: totalBytes,
   }
 }
 

@@ -69,6 +69,8 @@
     "exportBot": "Export Bot",
     "chooseAgentFolder": "Choose Agent Folder",
     "chooseMcpbFile": "Choose MCP Bundle (.mcpb)",
+    "chooseExtensionFile": "Choose Extension File (.zip, .json, .yaml, .mcpb)",
+    "choosePublishZip": "Choose Archive (.zip)",
     "chooseEditor": "Choose Editor",
     "chooseSshKey": "Choose SSH Key File",
     "chooseInboxDir": "Choose File Inbox Folder",

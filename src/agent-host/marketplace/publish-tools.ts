@@ -669,13 +669,20 @@ export class MarketTools {
       ask,
       problems,
       ...(plan.check.convertible ? { convertible: plan.check.convertible } : {}),
+      ...(plan.check.candidates.length > 0 ? { candidates: plan.check.candidates } : {}),
     }
   }
 
   /** Publishes a folder the user confirmed in the dialog; a refusal is kept as a draft. */
   async publishFolder(
     target: string,
-    answer: { draftId: string | null; visibility: PublishVisibility | null; notes: string | null },
+    answer: {
+      draftId: string | null
+      visibility: PublishVisibility | null
+      notes: string | null
+      /** True for temporary staged snapshots (GitHub / `.zip`) whose path must not be saved as an origin. */
+      ephemeral?: boolean
+    },
   ): Promise<PublishResult> {
     this.signedIn()
     const draft = this.draftFor(answer.draftId, target)
@@ -702,16 +709,18 @@ export class MarketTools {
       from,
     )
     try {
-      return await this.upload(plan, manifest, draft?.sessionId ?? null)
+      return await this.upload(plan, manifest, draft?.sessionId ?? null, answer.ephemeral === true)
     } catch (error) {
       if (!(error instanceof MarketCallError)) throw error
-      await this.keepDraft(plan, manifest, {
-        sessionId: draft?.sessionId ?? null,
-        sessionTitle: draft?.sessionTitle ?? null,
-        agentId: draft?.agentId ?? null,
-        error: userText(error.failure),
-        problems: error.failure.problems ?? [],
-      })
+      if (!answer.ephemeral) {
+        await this.keepDraft(plan, manifest, {
+          sessionId: draft?.sessionId ?? null,
+          sessionTitle: draft?.sessionTitle ?? null,
+          agentId: draft?.agentId ?? null,
+          error: userText(error.failure),
+          problems: error.failure.problems ?? [],
+        })
+      }
       throw hostFailure(error.failure)
     }
   }
@@ -1181,6 +1190,7 @@ export class MarketTools {
     return {
       ...(check.kind === 'workflow' ? await this.workflowOf(check, from) : {}),
       ...(check.plugin ? this.pluginOf(plan) : {}),
+      ...(check.theme ? { theme: check.theme } : {}),
       action: 'publish',
       item: {
         name: check.name,
@@ -1294,6 +1304,7 @@ export class MarketTools {
     plan: Plan,
     manifest: PublishManifest,
     sessionId: string | null,
+    ephemeral = false,
   ): Promise<PublishResult> {
     const published = await this.deps.call({
       kind: 'publish',
@@ -1303,12 +1314,14 @@ export class MarketTools {
         data: file.data.toString('base64'),
       })),
     })
-    await this.deps.drafts.published(plan.check.path, {
-      listingId: published.id,
-      version: published.held ?? manifest.version,
-      sessionId,
-      path: plan.target,
-    })
+    if (!ephemeral) {
+      await this.deps.drafts.published(plan.check.path, {
+        listingId: published.id,
+        version: published.held ?? manifest.version,
+        sessionId,
+        path: plan.target,
+      })
+    }
     this.deps.changed()
     return published
   }

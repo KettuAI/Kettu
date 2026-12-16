@@ -781,6 +781,15 @@ export interface ThemeMarketplaceSource {
   official?: boolean
 }
 
+/** GitHub repository origin recorded for a theme installed from a GitHub URL. */
+export interface ThemeGithubSource {
+  url: string
+  repo: string
+  ref?: string
+  subpath?: string
+  commit?: string
+}
+
 /** An installed theme, as main reads it from the themes folder. */
 export interface InstalledTheme {
   id: string
@@ -791,6 +800,8 @@ export interface InstalledTheme {
   catalog?: string
   /** Marketplace listing this theme came from; absent for file or plugin themes. */
   marketplace?: ThemeMarketplaceSource
+  /** GitHub repository this theme came from; absent for file, Marketplace or plugin themes. */
+  github?: ThemeGithubSource
   /** The plugin that brings it, which it leaves with; none for a theme installed from a file. */
   plugin?: { id: string; title: string }
   /** True when this theme package includes a validated `theme.css`. */

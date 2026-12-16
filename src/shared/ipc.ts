@@ -451,6 +451,8 @@ export interface IpcInvokeContract {
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
+  'dialog:choose-extension-file': { args: []; result: string | null }
+  'dialog:choose-publish-zip': { args: []; result: string | null }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
     args: [
@@ -1664,6 +1666,10 @@ export interface KettuApi {
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
     chooseMcpbFile(): Promise<string | null>
+    /** Picks a local extension file (.zip, .json, .yaml, .yml, .mcpb) for smart auto-detection. */
+    chooseExtensionFile(): Promise<string | null>
+    /** Picks a local .zip archive for publishing to the Marketplace. */
+    choosePublishZip(): Promise<string | null>
     chooseShell(): Promise<string | null>
     /**
      * Asks where to save a session's conversation as Markdown, named after its title. The path

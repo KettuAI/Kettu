@@ -1,0 +1,121 @@
+// Shared types for smart local/GitHub asset inspection, multi-package discovery,
+// and publish staging (GitHub snapshots, local themes, and .zip archives).
+
+import type { PublishableKind } from './market-publish'
+import type { ThemeGithubSource, ThemeMode } from './themes'
+
+/** Structured facts attached to an inspected package so UI rows can show concise metadata. */
+export interface MarketInspectSummary {
+  /** Plugin: whether it runs a sandbox script. */
+  script?: boolean
+  /** Plugin: number of declared agent tools. */
+  tools?: number
+  /** Plugin: number of declared views / side panels. */
+  views?: number
+  /** Plugin: declared permission strings (e.g. `network:api.atlassian.com`). */
+  permissions?: string[]
+  /** Theme: manifest format version (1 or 2). */
+  format?: 1 | 2
+  /** Theme: supported color modes. */
+  modes?: ThemeMode[]
+  /** Theme: number of declarative theme options. */
+  options?: number
+  /** Theme: whether the package bundles custom font faces. */
+  hasFonts?: boolean
+  /** Theme: whether the package includes validated `theme.css`. */
+  hasCss?: boolean
+  /** Theme: preview accent/background colors for a compact swatch tile. */
+  swatch?: { bg?: string; fg?: string }
+  /** Workflow: total number of steps. */
+  steps?: number
+  /** Workflow: number of steps waiting for user review or action. */
+  waits?: number
+  /** File count & byte size when available. */
+  fileCount?: number
+  bytes?: number
+}
+
+/** One valid or partially-valid candidate discovered inside a GitHub repo or local path. */
+export interface MarketInspectItem {
+  /** Stable selection key within an inspection result (e.g. `agent-plugin:plugins/jira`). */
+  key: string
+  kind: PublishableKind
+  name: string
+  slug?: string | null
+  version: string | null
+  description: string | null
+  /** Relative path inside the inspected repository or folder (`''` for the root itself). */
+  subpath: string
+  /** Canonical GitHub URL suitable for the matching installer RPC. */
+  githubUrl?: string
+  /** Absolute path on the host suitable for the matching local installer or checkFolder RPC. */
+  localPath?: string
+  /** True when this item is a single file (`.yaml`, `.json`, `.zip`, `.mcpb`). */
+  isFile?: boolean
+  /** Verified YAML contents for local workflow files so the UI can hand off to `workflows.add`. */
+  workflowText?: string
+  summary?: MarketInspectSummary
+  /** Whether the manifest passed structural validation. */
+  valid: boolean
+  /** Concise error message if `valid` is false. */
+  problem?: string | null
+}
+
+/** Answer of `market.inspectGithub`. */
+export interface MarketInspectGithubResult {
+  owner: string
+  repo: string
+  ref: string | null
+  commit: string | null
+  rootPath: string
+  canonicalUrl: string
+  items: MarketInspectItem[]
+}
+
+/** Answer of `market.inspectLocal`. */
+export interface MarketInspectLocalResult {
+  path: string
+  isFile: boolean
+  items: MarketInspectItem[]
+}
+
+/** One publishable subpackage discovered inside a multi-package local folder or GitHub repo. */
+export interface PublishCandidate {
+  kind: PublishableKind
+  name: string
+  slug?: string | null
+  version?: string | null
+  description?: string | null
+  /** Relative path inside the chosen root folder or repository. */
+  subpath: string
+  /** Absolute path on the host for local multi-package folders. */
+  path?: string
+}
+
+/** Local user-installed theme that can be sent straight into Publish Wizard Step 2. */
+export interface LocalThemePublishCandidate {
+  id: string
+  name: string
+  version: string | null
+  format: 1 | 2
+  optionsCount: number
+  hasCss: boolean
+  /** Absolute path on the host (`themes/<id>` folder or `themes/<id>.json` file). */
+  path: string
+  /** Optional GitHub metadata if originally installed from GitHub. */
+  github?: ThemeGithubSource
+  /** Compact preview colors (background / text) for rendering the theme tile. */
+  swatch?: { bg?: string; fg?: string }
+}
+
+/** Rich theme pre-flight summary rendered in Publish Wizard Step 2. */
+export interface PublishThemeCheckSummary {
+  format: 1 | 2
+  optionsCount: number
+  fontCount: number
+  imageCount: number
+  hasCss: boolean
+  contrastIssues: number
+  modes: ThemeMode[]
+  swatch?: { bg?: string; fg?: string }
+}

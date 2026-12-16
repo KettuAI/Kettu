@@ -37,7 +37,10 @@ import type {
   HostEvent,
   HostParams,
   HostResult,
+  LocalThemePublishCandidate,
   McpStatus,
+  PublishCandidate,
+  PublishPlan,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
 import { flushLog, logFolder, redactLogText, writeLog } from '@shared/log/process-log'
@@ -116,6 +119,7 @@ import type {
   ArtifactExportResult,
   ArtifactListResult,
   ComputerControlAction,
+  HostThemeSummary,
   HostToMain,
   MainToHost,
   NodeRuntime,
@@ -312,6 +316,8 @@ import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
 import { PublishDrafts } from './marketplace/publish-drafts'
 import { PluginConverter } from './marketplace/plugin-conversions'
+import { extractGithubThemeFiles, inspectGithubRepo, inspectLocalPath } from './marketplace/inspect'
+import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
@@ -1130,6 +1136,8 @@ export class AgentHost {
   private sshSecrets: SshSecretsPush = { byId: {}, plainText: false }
   /** What was put off or refused, to publish later. */
   private readonly publishDrafts: PublishDrafts
+  /** Managed temp staging directories for GitHub snapshots and `.zip` publish flows. */
+  private readonly publishStaging: PublishStaging
   /** The Marketplace tools of Kettu's MCP service. */
   private readonly marketTools: MarketTools
   private readonly pluginConverter: PluginConverter
@@ -1504,6 +1512,7 @@ export class AgentHost {
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
+    this.publishStaging = new PublishStaging()
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
       appVersion: options.appVersion,
@@ -9138,6 +9147,7 @@ export class AgentHost {
         this.marketBundles.flush(),
         this.plugins.flush(),
         this.publishDrafts.flush(),
+        this.publishStaging.disposeAll(),
         this.workflowLibrary.flush(),
         this.workflowSuggestions.flush(),
         this.agentInbox.flush(),
@@ -9540,7 +9550,187 @@ export class AgentHost {
       'market.versionFiles': ({ id, version }) => this.marketTools.versionFiles(id, version),
       'market.checkFolder': async ({ path: folder, draftId }) => {
         await this.publishDrafts.ready
+        if (folder.toLowerCase().endsWith('.zip')) {
+          const stagedDir = await this.publishStaging.stageLocalZipFile(folder)
+          try {
+            const plan = await this.marketTools.checkFolder(stagedDir, draftId ?? null)
+            const keep =
+              Boolean(plan.ask) ||
+              Boolean(plan.convertible) ||
+              Boolean(plan.candidates && plan.candidates.length > 0)
+            if (!keep) {
+              await this.publishStaging.discard(stagedDir)
+              return { ...plan, sourceLabel: path.basename(folder) }
+            }
+            return { ...plan, stagedPath: stagedDir, sourceLabel: path.basename(folder) }
+          } catch (error) {
+            await this.publishStaging.discard(stagedDir)
+            throw error
+          }
+        }
         return this.marketTools.checkFolder(folder, draftId ?? null)
+      },
+      'market.inspectGithub': async ({ url }) => {
+        const { result } = await inspectGithubRepo(url, this.options.appVersion)
+        return result
+      },
+      'market.inspectLocal': ({ path: targetPath }) =>
+        inspectLocalPath(targetPath, this.options.appVersion),
+      'market.installGithubTheme': async ({ url, use }) => {
+        const { files, github } = await extractGithubThemeFiles(url)
+        const res = await this.themeCall({
+          kind: 'installGithub',
+          files,
+          github,
+          use: use !== false,
+        })
+        if (res.kind !== 'installGithub') {
+          throw new HostError('unavailable', 'Unexpected theme install response.')
+        }
+        return res.result
+      },
+      'market.installLocalTheme': async ({ path: targetPath, use }) => {
+        const res = await this.themeCall({
+          kind: 'installLocal',
+          path: targetPath,
+          use: use !== false,
+        })
+        if (res.kind !== 'installLocal') {
+          throw new HostError('unavailable', 'Unexpected theme install response.')
+        }
+        return res.result
+      },
+      'market.localThemes': async () => {
+        const res = await this.themeCall({ kind: 'list' })
+        if (res.kind !== 'list') {
+          throw new HostError('unavailable', 'Unexpected theme list response.')
+        }
+        const themes: LocalThemePublishCandidate[] = res.themes
+          .filter(
+            (item): item is HostThemeSummary & { path: string } =>
+              (item.source === 'file' || item.source === 'github') &&
+              typeof item.path === 'string' &&
+              item.path.length > 0,
+          )
+          .map((item) => ({
+            id: item.id,
+            name: item.name,
+            version: item.version ?? null,
+            format: item.format === 1 ? 1 : 2,
+            optionsCount: item.optionsCount ?? 0,
+            hasCss: item.hasCss === true,
+            path: item.path,
+            ...(item.github ? { github: item.github } : {}),
+            ...(item.swatch ? { swatch: item.swatch } : {}),
+          }))
+        return { themes }
+      },
+      'market.checkGithubPublish': async ({ url, subpath }) => {
+        await this.publishDrafts.ready
+        const { result, tarball } = await inspectGithubRepo(url, this.options.appVersion)
+        const refTag = result.commit ? result.commit.slice(0, 7) : result.ref
+        const sourceLabel = refTag
+          ? `github.com/${result.owner}/${result.repo}@${refTag}`
+          : `github.com/${result.owner}/${result.repo}`
+        const githubBase = {
+          owner: result.owner,
+          repo: result.repo,
+          ref: result.ref,
+          commit: result.commit,
+          canonicalUrl: result.canonicalUrl,
+        }
+
+        const stageAndCheck = async (targetSubpath: string): Promise<PublishPlan> => {
+          const clean = targetSubpath.replace(/^\/+|\/+$/g, '')
+          const directFile =
+            clean !== '' ? tarball.files.find((file) => file.path === clean) : undefined
+          let stagedDir: string
+          if (directFile) {
+            const lower = directFile.path.toLowerCase()
+            if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+              stagedDir = await this.publishStaging.stageSingleFile(
+                'workflow.yaml',
+                directFile.data,
+              )
+            } else if (lower.endsWith('.json')) {
+              stagedDir = await this.publishStaging.stageSingleFile('theme.json', directFile.data)
+            } else {
+              throw new HostError('invalid_params', `Unsupported file in repository: ${clean}`)
+            }
+          } else {
+            const prefix = clean === '' ? '' : `${clean}/`
+            const isThemeFolder = tarball.files.some((file) => file.path === `${prefix}theme.json`)
+            stagedDir = await this.publishStaging.stageTarballFolder(tarball, clean, undefined, {
+              themeOnly: isThemeFolder,
+            })
+          }
+          try {
+            const plan = await this.marketTools.checkFolder(stagedDir, null)
+            const keep = Boolean(plan.ask) || Boolean(plan.convertible)
+            if (!keep) {
+              await this.publishStaging.discard(stagedDir)
+              return { ...plan, sourceLabel, github: { ...githubBase, subpath: clean } }
+            }
+            return {
+              ...plan,
+              stagedPath: stagedDir,
+              sourceLabel,
+              github: { ...githubBase, subpath: clean },
+            }
+          } catch (error) {
+            await this.publishStaging.discard(stagedDir)
+            throw error
+          }
+        }
+
+        if (subpath !== undefined) {
+          return stageAndCheck(subpath)
+        }
+        if (result.items.length > 1) {
+          const candidates: PublishCandidate[] = result.items.map((item) => ({
+            kind: item.kind,
+            name: item.name,
+            slug: item.slug ?? null,
+            version: item.version,
+            description: item.description,
+            subpath: item.subpath,
+          }))
+          return {
+            ask: null,
+            problems: [],
+            candidates,
+            sourceLabel,
+            github: { ...githubBase, subpath: result.rootPath },
+          }
+        }
+        if (result.items.length === 1) {
+          return stageAndCheck(result.items[0]!.subpath)
+        }
+        return stageAndCheck(result.rootPath)
+      },
+      'market.checkZipPublish': async ({ fileName, dataBase64 }) => {
+        await this.publishDrafts.ready
+        const stagedDir = await this.publishStaging.stageZipBuffer(
+          Buffer.from(dataBase64, 'base64'),
+        )
+        try {
+          const plan = await this.marketTools.checkFolder(stagedDir, null)
+          const keep =
+            Boolean(plan.ask) ||
+            Boolean(plan.convertible) ||
+            Boolean(plan.candidates && plan.candidates.length > 0)
+          if (!keep) {
+            await this.publishStaging.discard(stagedDir)
+            return { ...plan, sourceLabel: fileName }
+          }
+          return { ...plan, stagedPath: stagedDir, sourceLabel: fileName }
+        } catch (error) {
+          await this.publishStaging.discard(stagedDir)
+          throw error
+        }
+      },
+      'market.discardPublishStaging': async ({ path: targetPath }) => {
+        await this.publishStaging.discard(targetPath)
       },
       'market.convertFolder': ({ path: folder }) => this.pluginConverter.folder(folder),
       'market.convertListing': ({ id }) => this.pluginConverter.listing(id),
@@ -9548,11 +9738,15 @@ export class AgentHost {
         await this.publishDrafts.ready
         // A first publish sets the publisher name before anything is uploaded, as the card does.
         if (handle !== undefined) await this.setPublisher(handle)
-        return this.marketTools.publishFolder(folder, {
+        const staged = this.publishStaging.isStagedPath(folder)
+        const result = await this.marketTools.publishFolder(folder, {
           draftId: draftId ?? null,
           visibility: visibility ?? null,
           notes: notes ?? null,
+          ...(staged ? { ephemeral: true } : {}),
         })
+        if (staged) await this.publishStaging.discard(folder)
+        return result
       },
       'market.community': ({ refresh, ...query }) =>
         this.marketCommunity.directory(query, refresh === true),

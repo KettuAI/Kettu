@@ -302,7 +302,16 @@ export interface ThemePackageExportOptions {
 
 export type ThemePackageExportResult =
   | { status: 'cancelled' }
-  | { status: 'exported'; path: string | null; fileName: string; fileCount: number }
+  | {
+      status: 'exported'
+      path: string | null
+      fileName: string
+      fileCount: number
+      /** Total byte size of the exported package or archive. */
+      bytes?: number
+      /** Present on Web exports so the completion dialog can offer immediate Marketplace publishing. */
+      zipBase64?: string
+    }
   | { status: 'failed'; error: ThemeFileError | { code: 'unreadable' } }
 
 const MAX_NAME = 64

@@ -331,10 +331,18 @@ export function McpImportDialog({
   )
 }
 
-function AddInput({ close, onAdded }: { close(): void; onAdded(): void }) {
+function AddInput({
+  initialText = '',
+  close,
+  onAdded,
+}: {
+  initialText?: string
+  close(): void
+  onAdded(): void
+}) {
   const { t } = useTranslation('marketplace')
   const { request } = useHostScope()
-  const [text, setText] = useState('')
+  const [text, setText] = useState(initialText)
   const [result, setResult] = useState<{ text: string; rows: McpDiscoveryRow[] }>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -395,10 +403,12 @@ function AddInput({ close, onAdded }: { close(): void; onAdded(): void }) {
 
 export function McpAddDialog({
   open,
+  initialText,
   onOpenChange,
   onAdded,
 }: {
   open: boolean
+  initialText?: string
   onOpenChange(open: boolean): void
   onAdded(): void
 }) {
@@ -406,6 +416,7 @@ export function McpAddDialog({
   return (
     <McpConfirmation open={open} onOpenChange={onOpenChange} title={t('mcp.addTitle')}>
       <AddInput
+        initialText={initialText}
         close={() => onOpenChange(false)}
         onAdded={() => {
           onOpenChange(false)
