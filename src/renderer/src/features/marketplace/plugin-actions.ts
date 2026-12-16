@@ -2,6 +2,7 @@
 // confirmed, and changing an installed one. Each works on the host of the scope it is given.
 
 import type { AgentId } from '@shared/agents'
+import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage } from '@renderer/lib/host'
@@ -174,30 +175,33 @@ export async function applyAvailablePluginUpdate(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
   onNeedsReview?: (pluginId: string) => void,
-): Promise<boolean> {
+  options?: { silentSuccess?: boolean },
+): Promise<Extract<BatchUpdateOutcome, 'updated' | 'needs-review' | 'failed' | 'skipped'>> {
   const market = scope.useMarketplaceStore
   const busy = pluginBusy(plugin.id)
-  if (market.getState().busy.includes(busy)) return false
+  if (market.getState().busy.includes(busy)) return 'skipped'
   setBusy(market, busy, true)
   try {
     const next = await scope.request('plugins.applyUpdate', { pluginId: plugin.id })
     market.getState().putPlugin(next)
-    toast(
-      t('plugin.toast.updated', {
-        name: pluginTitle(next.contents, currentLocale()),
-        version: next.contents.version ?? '',
-      }),
-      undefined,
-      { tone: 'success' },
-    )
-    return true
+    if (!options?.silentSuccess) {
+      toast(
+        t('plugin.toast.updated', {
+          name: pluginTitle(next.contents, currentLocale()),
+          version: next.contents.version ?? '',
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    }
+    return 'updated'
   } catch (error) {
     await market.getState().loadPlugins()
     if (errorCode(error) === 'conflict') {
       const latest = market.getState().plugins?.find((p) => p.id === plugin.id)
-      if (latest?.held && onNeedsReview) {
-        onNeedsReview(plugin.id)
-        return false
+      if (latest?.held) {
+        onNeedsReview?.(plugin.id)
+        return 'needs-review'
       }
     }
     warn(
@@ -206,7 +210,7 @@ export async function applyAvailablePluginUpdate(
         error: errorMessage(error),
       }),
     )
-    return false
+    return 'failed'
   } finally {
     setBusy(market, busy, false)
   }

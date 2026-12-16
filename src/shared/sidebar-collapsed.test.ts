@@ -6,6 +6,7 @@ import {
   classifyCollapsedFolderTask,
   collectCollapsedFolderStatus,
   collectVisibleSidebarOrder,
+  resolveParentRowExpansion,
   type CollapsedSessionNode,
   type CollapsedSidebarRow,
   type VisibleOrderHostEntry,
@@ -595,5 +596,80 @@ describe('collectVisibleSidebarOrder (visibleOrder)', () => {
     })
 
     expect(order).toEqual(['parent', 'child-wait', 'task-1', 'origin-s', 'step-build'])
+  })
+})
+
+describe('resolveParentRowExpansion', () => {
+  it('latches expansion the first time a Swarm becomes active so idle/working flickers stay open', () => {
+    // Initially idle Swarm with no user override stays collapsed without latching.
+    expect(
+      resolveParentRowExpansion({
+        hasChildren: true,
+        userExpanded: undefined,
+        childActive: false,
+        swarmActive: false,
+      }),
+    ).toEqual({ expanded: false, shouldLatch: false })
+
+    // First active Swarm worker expands and requests latching expandedParents[id] = true.
+    expect(
+      resolveParentRowExpansion({
+        hasChildren: true,
+        userExpanded: undefined,
+        childActive: false,
+        swarmActive: true,
+      }),
+    ).toEqual({ expanded: true, shouldLatch: true })
+
+    // Once latched as true, workers briefly going idle never collapse the member list.
+    expect(
+      resolveParentRowExpansion({
+        hasChildren: true,
+        userExpanded: true,
+        childActive: false,
+        swarmActive: false,
+      }),
+    ).toEqual({ expanded: true, shouldLatch: false })
+  })
+
+  it('still latches on active sub-sessions and respects explicit user collapse', () => {
+    expect(
+      resolveParentRowExpansion({
+        hasChildren: true,
+        userExpanded: undefined,
+        childActive: true,
+        swarmActive: false,
+      }),
+    ).toEqual({ expanded: true, shouldLatch: true })
+
+    // Explicit user collapse stays collapsed even while Swarm or sub-session is active.
+    expect(
+      resolveParentRowExpansion({
+        hasChildren: true,
+        userExpanded: false,
+        childActive: true,
+        swarmActive: true,
+      }),
+    ).toEqual({ expanded: false, shouldLatch: false })
+  })
+
+  it('never expands or latches when there are no visible children or Swarm rows', () => {
+    expect(
+      resolveParentRowExpansion({
+        hasChildren: false,
+        userExpanded: true,
+        childActive: false,
+        swarmActive: false,
+      }),
+    ).toEqual({ expanded: false, shouldLatch: false })
+
+    expect(
+      resolveParentRowExpansion({
+        hasChildren: false,
+        userExpanded: undefined,
+        childActive: false,
+        swarmActive: true,
+      }),
+    ).toEqual({ expanded: false, shouldLatch: false })
   })
 })

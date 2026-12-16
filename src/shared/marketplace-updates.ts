@@ -16,10 +16,39 @@ import type { McpToolChanges } from './mcp-insight'
 import type { McpTerminalRow } from './mcp-terminal'
 import { nativePluginLocaleText, type NativePluginRecord } from './native-plugins'
 import { missingSettings, pluginState, pluginText, type InstalledKettuPlugin } from './plugins'
+import type { ThemeMarketplaceInstallResult } from './themes'
 import { workflowText, type WireWorkflowEntry } from './workflow'
 import type { WorkflowSecurityDiff } from './workflow-diff'
 
 export type MarketplaceUpdateKind = 'plugins' | 'skills' | 'mcp' | 'workflows' | 'themes'
+
+export type BatchUpdateOutcome = 'updated' | 'deferred' | 'needs-review' | 'failed' | 'skipped'
+
+export interface BatchUpdateCounts {
+  updated: number
+  deferred: number
+  needsReview: number
+  failed: number
+  skipped: number
+}
+
+export type BatchUpdateSummaryToast =
+  | { kind: 'updatedAndDeferred'; updated: number; deferred: number; tone: 'success' }
+  | { kind: 'updatedAndReview'; updated: number; review: number; tone: 'success' }
+  | { kind: 'updatedAll'; count: number; tone: 'success' }
+  | { kind: 'deferredOnly'; count: number; tone: 'success' }
+  | { kind: 'reviewOnly'; count: number; tone: 'warning' }
+  | null
+
+export interface BatchUpdateTask {
+  name: string
+  run: () => Promise<BatchUpdateOutcome>
+}
+
+export interface BatchUpdateRunResult {
+  counts: BatchUpdateCounts
+  toast: BatchUpdateSummaryToast
+}
 
 export type SidebarMarketplaceSignal =
   { kind: 'attention'; count: number } | { kind: 'updates'; count: number } | null
@@ -360,4 +389,102 @@ export function deriveSidebarMarketplaceSignal(
     return { kind: 'updates', count: summary.updateCount }
   }
   return null
+}
+
+/** Maps a Marketplace theme install/update result status to a batch update outcome. */
+export function mapThemeMarketplaceUpdateOutcome(
+  status: ThemeMarketplaceInstallResult['status'],
+): 'updated' | 'needs-review' | 'failed' {
+  switch (status) {
+    case 'installed':
+      return 'updated'
+    case 'conflict':
+      return 'needs-review'
+    case 'failed':
+      return 'failed'
+  }
+}
+
+/** Aggregates per-item batch update outcomes into category counts. */
+export function summarizeBatchUpdateOutcomes(
+  outcomes: readonly BatchUpdateOutcome[],
+): BatchUpdateCounts {
+  const counts: BatchUpdateCounts = {
+    updated: 0,
+    deferred: 0,
+    needsReview: 0,
+    failed: 0,
+    skipped: 0,
+  }
+  for (const outcome of outcomes) {
+    switch (outcome) {
+      case 'updated':
+        counts.updated++
+        break
+      case 'deferred':
+        counts.deferred++
+        break
+      case 'needs-review':
+        counts.needsReview++
+        break
+      case 'failed':
+        counts.failed++
+        break
+      case 'skipped':
+        counts.skipped++
+        break
+    }
+  }
+  return counts
+}
+
+/** Selects the summary toast for a completed batch update run, or null when nothing succeeded/queued/needs review. */
+export function selectBatchUpdateSummaryToast(counts: BatchUpdateCounts): BatchUpdateSummaryToast {
+  if (counts.updated > 0 && counts.deferred > 0) {
+    return {
+      kind: 'updatedAndDeferred',
+      updated: counts.updated,
+      deferred: counts.deferred,
+      tone: 'success',
+    }
+  }
+  if (counts.updated > 0 && counts.needsReview > 0) {
+    return {
+      kind: 'updatedAndReview',
+      updated: counts.updated,
+      review: counts.needsReview,
+      tone: 'success',
+    }
+  }
+  if (counts.updated > 0) {
+    return { kind: 'updatedAll', count: counts.updated, tone: 'success' }
+  }
+  if (counts.deferred > 0) {
+    return { kind: 'deferredOnly', count: counts.deferred, tone: 'success' }
+  }
+  if (counts.needsReview > 0) {
+    return { kind: 'reviewOnly', count: counts.needsReview, tone: 'warning' }
+  }
+  return null
+}
+
+/** Runs batch update tasks sequentially, counting thrown errors as failed and computing the summary toast. */
+export async function executeBatchUpdates(
+  items: readonly BatchUpdateTask[],
+  onError?: (item: BatchUpdateTask, error: unknown) => void,
+): Promise<BatchUpdateRunResult> {
+  const outcomes: BatchUpdateOutcome[] = []
+  for (const item of items) {
+    try {
+      outcomes.push(await item.run())
+    } catch (error) {
+      outcomes.push('failed')
+      onError?.(item, error)
+    }
+  }
+  const counts = summarizeBatchUpdateOutcomes(outcomes)
+  return {
+    counts,
+    toast: selectBatchUpdateSummaryToast(counts),
+  }
 }
