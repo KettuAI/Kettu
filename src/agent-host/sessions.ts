@@ -496,6 +496,7 @@ import {
 } from './attachments'
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
+import { isAgyExplicitAuthRejection, isAgyTransientNetworkError } from './antigravity-token'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
   agyModelOptionOf,
@@ -16813,20 +16814,25 @@ export class SessionManager {
             tokens: addTokenTotals(usage?.tokens ?? null, state.tokens),
           }
         }
-        if (startedAt !== null && isStopReason(state.stopReason) && !child.replaying) {
+        if (!child.replaying) {
           this.closeOpenEntries(child)
-          this.emit(child, [
-            {
-              op: 'entry.add',
-              entry: {
-                kind: 'turn_end',
-                id: this.nextId(child),
-                stopReason: state.stopReason,
-                durationMs: now - startedAt,
-                after: agentEntryBefore(child.thread),
+          if (
+            isStopReason(state.stopReason) &&
+            (startedAt !== null || this.hasUnendedWork(child))
+          ) {
+            this.emit(child, [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'turn_end',
+                  id: this.nextId(child),
+                  stopReason: state.stopReason,
+                  durationMs: startedAt !== null ? Math.max(0, now - startedAt) : 0,
+                  after: agentEntryBefore(child.thread),
+                },
               },
-            },
-          ])
+            ])
+          }
         }
         if (startedAt !== null && !child.replaying) {
           this.deps.events.subagentEnded?.(child.id)
@@ -18449,7 +18455,7 @@ export class SessionManager {
     } catch (error) {
       attach?.providerLaunch?.bridgeLease?.release()
       if (gone()) throw removedWhileStarting()
-      const mapped = agentError(error)
+      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
       // 第三方模型服务商会话鉴权失败仅影响本会话，严禁调用 agents.authRequired 锁死全局官方登录态。
       if (mapped.code === 'auth_required' && !live.record.provider) {
         this.deps.agents.authRequired(
@@ -20020,7 +20026,7 @@ export class SessionManager {
 
   /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
   private failStart(live: Live, error: unknown, failure: Failure): HostError {
-    const mapped = agentError(error)
+    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
     const codexProvider =
       harnessOf(live.record.agentId) === 'codex' &&
       (failure.codexProvider === true ||
@@ -20222,6 +20228,7 @@ export class SessionManager {
       await connection.loadStandaloneSubagent(record.acpSessionId, projectPath, attach)
       loaded = true
       temp.replaying = false
+      this.closeOpenEntries(temp)
       const priorTurnEnd = priorPage?.entries.findLast((entry) => entry.kind === 'turn_end')
       const lastEntryId = temp.thread.order[temp.thread.order.length - 1]
       const lastEntry = lastEntryId ? temp.thread.byId[lastEntryId] : undefined
@@ -20236,6 +20243,29 @@ export class SessionManager {
             },
           },
         ])
+      } else if (
+        !priorTurnEnd &&
+        temp.thread.session.subagent?.stopReason === null &&
+        this.hasUnendedWork(temp)
+      ) {
+        this.emit(temp, [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'turn_end',
+              id: this.nextId(temp),
+              stopReason: 'cancelled',
+              durationMs: 0,
+              after: agentEntryBefore(temp.thread),
+            },
+          },
+        ])
+        temp.thread.session.subagent = {
+          ...temp.thread.session.subagent,
+          canCancel: false,
+          stateKnown: true,
+          stopReason: 'cancelled',
+        }
       }
       this.update(temp, { status: 'closed', error: null })
       this.persist(temp)
@@ -20821,6 +20851,7 @@ export class SessionManager {
       if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
         await this.reconcileInterruptedTurn(live, connection)
       }
+      await this.reconcileOrphanedSubagents(live, connection, { attachLive: false })
     } else if (!useLoad && !renewed) {
       await this.takeOutside(live, connection)
       if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
@@ -20843,10 +20874,7 @@ export class SessionManager {
           },
         ])
       }
-      for (const child of this.descendants(live.id, 'subagent')) {
-        const childLive = this.live.get(child.id)
-        if (childLive) this.attach(childLive, connection)
-      }
+      await this.reconcileOrphanedSubagents(live, connection, { attachLive: true })
     }
     if (gone()) return
     live.failure = null
@@ -21662,7 +21690,11 @@ export class SessionManager {
         }
       }
       this.clearPermissions(live, 'withdrawn')
-      live.childRunning = false
+      if (live.record.origin === 'subagent' && !turn) {
+        this.convergeStoppedSubagent(live, { notifyEnded: true })
+      } else {
+        live.childRunning = false
+      }
       if (cut) {
         const now = this.now()
         this.update(live, { updatedAt: now })
@@ -24057,18 +24089,9 @@ export class SessionManager {
     if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
       await this.reconcileInterruptedTurn(live, connection)
     }
-    for (const child of this.descendants(live.id, 'subagent')) {
-      const childLive = this.live.get(child.id)
-      if (!childLive) continue
-      this.attach(childLive, connection)
-      if (childLive.thread.session.status === 'closed') {
-        const info = childLive.thread.session.subagent
-        this.update(childLive, {
-          status: 'ready',
-          ...(info ? { subagent: { ...info, stateKnown: false } } : {}),
-        })
-        this.touch(childLive.id)
-      }
+    await this.reconcileOrphanedSubagents(live, connection, { attachLive: true })
+    if (gone() || aborted()) {
+      return connection
     }
     if (!record.provider) this.deps.agents.signedIn(record.agentId)
     // The mode decides what the agent may do unasked, so the session must not run in another
@@ -32774,8 +32797,12 @@ export class SessionManager {
     error: unknown,
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
-    const mapped = agentError(error)
+    const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
     const closed = mapped.code === 'agent_unavailable'
+    const processExited =
+      closed ||
+      (harnessOf(live.record.agentId) === 'antigravity' &&
+        (isAgyProcessLostError(error) || /\bThe agent process exited\b/i.test(mapped.message)))
     if (closed && turn.cancelRequested) {
       // The user had stopped it before the agent exited, so it ends stopped, as on the exit event,
       // and a prompt Send now chose waits first in the paused queue.
@@ -32786,6 +32813,7 @@ export class SessionManager {
       live.sendNext = false
       live.sendNextInterSession = false
       this.endTurn(live, turn, 'cancelled', null)
+      this.convergeSubagentsOnProcessExit(live)
       return
     }
     const conversionFailure = this.resolveConversionFailure(live, error)
@@ -32892,6 +32920,7 @@ export class SessionManager {
       const canReplayDirect = !turn.byAgent && turn.entryId !== null && hadNoAgentOutput
       if (canReplayDirect) turn.attachments = []
       this.finishTurn(live, turn, null)
+      if (processExited) this.convergeSubagentsOnProcessExit(live)
       live.record.lastTurn = nextLastTurn
       if (closed) {
         live.connection = null
@@ -32925,6 +32954,7 @@ export class SessionManager {
       hadNoAgentOutput
     if (givenBack) turn.attachments = []
     this.finishTurn(live, turn, null)
+    if (processExited) this.convergeSubagentsOnProcessExit(live)
     live.record.lastTurn = nextLastTurn
     this.planContinue(live.record)
     const existingNoticeId =
@@ -41415,45 +41445,255 @@ export class SessionManager {
     return true
   }
 
-  /** Converges a stopped native subagent to idle locally so archive checks see it settled. */
-  private forceSubagentStopped(child: Live): void {
+  private hasOpenThreadEntries(live: Live): boolean {
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (!entry) continue
+      if (entry.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')) {
+        return true
+      }
+      if ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private hasUnendedWork(live: Live): boolean {
+    for (let i = live.thread.order.length - 1; i >= 0; i--) {
+      const entry = live.thread.byId[live.thread.order[i]!]
+      if (!entry) continue
+      if (entry.kind === 'turn_end') return false
+      if (entry.kind === 'tool' || entry.kind === 'agent' || entry.kind === 'thought') return true
+    }
+    return false
+  }
+
+  /**
+   * Idempotently converges an interrupted/orphaned live native subagent to a settled terminal state:
+   * closes any `pending`/`in_progress` tool calls and streaming entries, records a `cancelled`
+   * `turn_end` when unended work exists, and updates `subagent.stopReason`.
+   */
+  private convergeStoppedSubagent(
+    child: Live,
+    options: { force?: boolean; targetStatus?: SessionStatus; notifyEnded?: boolean } = {},
+  ): boolean {
+    const status = child.thread.session.status
+    const wasRunning =
+      child.childRunning ||
+      child.childStartedAt !== null ||
+      status === 'running' ||
+      status === 'awaiting_permission' ||
+      status === 'starting'
+    const hasOpen = this.hasOpenThreadEntries(child)
+    const hasUnended = this.hasUnendedWork(child)
+    const missingStopReason =
+      child.thread.session.subagent?.stopReason === null &&
+      (wasRunning || hasOpen || hasUnended || child.thread.session.subagent?.stateKnown === true)
+    if (!options.force && !wasRunning && !hasOpen && !missingStopReason) {
+      return false
+    }
     const now = this.now()
     const startedAt = child.childStartedAt
     child.childRunning = false
     child.childStartedAt = null
-    child.background = false
-    child.backgroundListed = false
-    child.scheduled = 0
+    this.endBackground(child)
+    this.clearPermissions(child, 'withdrawn')
+    this.closeOpenEntries(child)
     const info = child.thread.session.subagent ?? {
       description: child.record.description ?? null,
       canCancel: false,
       stateKnown: true,
       stopReason: null,
     }
-    const changes: Partial<SessionView> = {
-      status: 'ready',
-      error: null,
-      updatedAt: now,
-      subagent: { ...info, stateKnown: true, stopReason: 'cancelled' },
-    }
-    if (startedAt !== null) {
-      this.closeOpenEntries(child)
+    const existingStopReason: StopReason | null = isStopReason(info.stopReason)
+      ? info.stopReason
+      : null
+    const nextStopReason: StopReason =
+      options.force || wasRunning ? 'cancelled' : (existingStopReason ?? 'cancelled')
+    if (startedAt !== null || hasUnended) {
       this.emit(child, [
         {
           op: 'entry.add',
           entry: {
             kind: 'turn_end',
             id: this.nextId(child),
-            stopReason: 'cancelled',
-            durationMs: Math.max(0, now - startedAt),
+            stopReason: nextStopReason,
+            durationMs: startedAt !== null ? Math.max(0, now - startedAt) : 0,
             after: agentEntryBefore(child.thread),
           },
         },
       ])
     }
-    this.update(child, changes)
+    this.update(child, {
+      status: options.targetStatus ?? 'ready',
+      error: null,
+      updatedAt: now,
+      subagent: {
+        ...info,
+        canCancel: false,
+        stateKnown: true,
+        stopReason: nextStopReason,
+      },
+    })
     this.persist(child)
     this.touch(child.id)
+    if (options.notifyEnded && startedAt !== null) {
+      this.deps.events.subagentEnded?.(child.id)
+    }
+    return true
+  }
+
+  /** Converges active live native subagents of `parent` after its backing process exited. */
+  private convergeSubagentsOnProcessExit(parent: Live): void {
+    for (const desc of this.descendants(parent.id, 'subagent')) {
+      const child = this.live.get(desc.id)
+      if (!child || child.turn) continue
+      if (this.convergeStoppedSubagent(child, { notifyEnded: true })) {
+        this.checkpoint(child, { final: true })
+      }
+    }
+  }
+
+  /**
+   * Re-attaches live subagents and reconciles any orphaned/unconverged Antigravity subagents
+   * (both in memory and persisted in `threads.db`) after a parent process crash or reconnect.
+   */
+  private async reconcileOrphanedSubagents(
+    parent: Live,
+    connection: AgentConnection,
+    options: { attachLive: boolean },
+  ): Promise<void> {
+    const isAgy = harnessOf(parent.record.agentId) === 'antigravity'
+    for (const child of this.descendants(parent.id, 'subagent')) {
+      if (parent.closing || this.live.get(parent.id) !== parent) return
+      const childLive = this.live.get(child.id)
+      if (childLive) {
+        if (options.attachLive) this.attach(childLive, connection)
+        if (isAgy) {
+          const converged = this.convergeStoppedSubagent(childLive, {
+            targetStatus: 'ready',
+            notifyEnded: true,
+          })
+          if (converged) {
+            this.checkpoint(childLive, { final: true })
+            continue
+          }
+        }
+        if (options.attachLive && childLive.thread.session.status === 'closed') {
+          const info = childLive.thread.session.subagent
+          this.update(childLive, {
+            status: 'ready',
+            ...(info ? { subagent: { ...info, stateKnown: false } } : {}),
+          })
+          this.touch(childLive.id)
+        }
+        continue
+      }
+      if (isAgy && this.deps.threads) {
+        await this.reconcileStoredAgySubagent(child)
+      }
+    }
+  }
+
+  /**
+   * Reconciles a persisted, unloaded Antigravity subagent in `threads.db` whose process exited
+   * mid-work without settling open `in_progress` tool calls or `subagent.stopReason`.
+   */
+  private async reconcileStoredAgySubagent(record: SessionRecord): Promise<void> {
+    if (!this.deps.threads || this.stopped || this.live.has(record.id) || !this.has(record.id)) {
+      return
+    }
+    const page = await this.readPage(record, (store) => store.page(record.id, null, null, 'refs'))
+    if (!page || this.stopped || this.live.has(record.id) || !this.has(record.id)) return
+    const hasOpen = page.entries.some(
+      (entry) =>
+        (entry.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')) ||
+        ((entry.kind === 'agent' || entry.kind === 'thought') && entry.streaming),
+    )
+    const hasUnended = hasUnendedThreadEntries(page.entries)
+    const missingStopReason =
+      (page.session.subagent == null || page.session.subagent.stopReason === null) &&
+      (hasOpen || hasUnended || page.session.subagent?.stateKnown === true)
+    if (!hasOpen && !missingStopReason) return
+
+    const stored = await this.readThread(record, true)
+    if (!stored || this.stopped || this.live.has(record.id) || !this.has(record.id)) return
+    const now = this.now()
+    const updatedEntries: PositionedEntry[] = []
+    let nextPos = 0
+    let maxId = 0
+    for (const item of stored.entries) {
+      nextPos = Math.max(nextPos, item.pos + 1)
+      maxId = Math.max(maxId, idNumber(item.entry.id))
+      const next = settled(item.entry, now)
+      if (next !== item.entry) updatedEntries.push({ pos: item.pos, entry: next })
+    }
+    for (const item of stored.setAside) {
+      nextPos = Math.max(nextPos, item.pos + 1)
+      maxId = Math.max(maxId, idNumber(item.entry.id))
+    }
+    const left =
+      'left' in stored && Array.isArray(stored.left) ? (stored.left as [string, number][]) : []
+    for (const [id, pos] of left) {
+      nextPos = Math.max(nextPos, pos + 1)
+      maxId = Math.max(maxId, idNumber(id))
+    }
+    const storedEntries = stored.entries.map((item) => item.entry)
+    if (hasUnendedThreadEntries(storedEntries)) {
+      const after =
+        stored.entries.findLast(
+          (item) =>
+            item.entry.kind === 'tool' ||
+            item.entry.kind === 'agent' ||
+            item.entry.kind === 'thought',
+        )?.entry.id ?? null
+      updatedEntries.push({
+        pos: nextPos,
+        entry: {
+          kind: 'turn_end',
+          id: `e:${maxId + 1}`,
+          stopReason: 'cancelled',
+          durationMs: 0,
+          after,
+        },
+      })
+    }
+    const baseSubagent = stored.session.subagent ?? {
+      description: record.description ?? null,
+      canCancel: false,
+      stateKnown: true,
+      stopReason: null,
+    }
+    const nextSubagent = {
+      ...baseSubagent,
+      canCancel: false,
+      stateKnown: true,
+      stopReason: baseSubagent.stopReason ?? 'cancelled',
+    }
+    const sessionChanged =
+      stored.session.subagent?.stopReason !== nextSubagent.stopReason ||
+      stored.session.subagent?.stateKnown !== nextSubagent.stateKnown ||
+      stored.session.subagent?.canCancel !== nextSubagent.canCancel
+    if (updatedEntries.length === 0 && !sessionChanged) return
+    try {
+      await this.deps.threads.write(record.id, {
+        head: stored.head,
+        ...(sessionChanged ? { session: { ...stored.session, subagent: nextSubagent } } : {}),
+        entries: updatedEntries,
+      })
+      this.touch(record.id)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not reconcile orphaned Antigravity subagent ${record.id}: ${(error as Error).message}`,
+      )
+    }
+  }
+
+  /** Converges a stopped native subagent to idle locally so archive checks see it settled. */
+  private forceSubagentStopped(child: Live): void {
+    this.convergeStoppedSubagent(child, { force: true, targetStatus: 'ready' })
   }
 
   /** Detaches the backing agent connection after a cascade stop when uncancellable work remained. */
@@ -45600,6 +45840,43 @@ function downgradeSetAsideImages(
     const downgraded = downgradeEntryImages(item.entry, savedDataToHash)
     if (downgraded !== item.entry) setAside[i] = { pos: item.pos, entry: downgraded }
   }
+}
+
+/** Returns true when a thread has agent/tool/thought work not followed by a `turn_end` marker. */
+function hasUnendedThreadEntries(entries: readonly ThreadEntry[]): boolean {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (!entry) continue
+    if (entry.kind === 'turn_end') return false
+    if (entry.kind === 'tool' || entry.kind === 'agent' || entry.kind === 'thought') return true
+  }
+  return false
+}
+
+/**
+ * Defense-in-depth guard ensuring an Antigravity transient OAuth network/proxy error never trips
+ * `auth_required` or flips the global account sign-in state, while preserving explicit rejections.
+ */
+function normalizeAgyTransientAuthError(
+  agentId: AgentId,
+  raw: unknown,
+  mapped: HostError,
+): HostError {
+  if (harnessOf(agentId) !== 'antigravity' || mapped.code !== 'auth_required') return mapped
+  const rawMessage = raw instanceof Error ? raw.message : ''
+  if (
+    isAgyExplicitAuthRejection(mapped.message) ||
+    (rawMessage !== '' && isAgyExplicitAuthRejection(rawMessage))
+  ) {
+    return mapped
+  }
+  if (
+    isAgyTransientNetworkError(mapped.message) ||
+    (rawMessage !== '' && isAgyTransientNetworkError(rawMessage))
+  ) {
+    return new HostError('agent_error', mapped.message, mapped.data)
+  }
+  return mapped
 }
 
 /** Detects whether an `auth_required` error explicitly reports HTTP 401 or expired credentials. */
