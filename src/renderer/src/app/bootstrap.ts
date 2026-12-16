@@ -996,6 +996,7 @@ export function bootstrap(): Promise<unknown> {
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)
+        rewatchFiles(hostId)
       },
     })
     useHostsStore.subscribe((state, previous) => {

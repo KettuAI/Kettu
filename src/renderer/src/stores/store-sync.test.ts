@@ -3505,4 +3505,251 @@ describe('renderer store async synchronization races', () => {
       unsub3()
     })
   })
+
+  describe('remote reply file links and file index recovery (#5602)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+
+    it('resolves remote host platform from useHostsStore for parseFileRef, previewImagePath, and agentFileRef', async () => {
+      const hostsMod = await import('./hosts')
+      const refsMod = await import('@renderer/features/files/file-refs')
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            name: 'MacA',
+            systemName: 'MacA',
+            platform: 'linux',
+            version: '0.1.79',
+            model: 'Mac',
+          },
+          hosts: [
+            {
+              id: REMOTE_HOST,
+              publicKey: 'pk',
+              name: 'MacB',
+              platform: 'darwin',
+              version: '0.1.79',
+              addresses: [],
+              deviceName: 'MacA',
+              addedAt: 1,
+              lastOnlineAt: 1,
+              removed: false,
+              connection: { state: 'online', peer: true, terminal: true },
+            },
+          ],
+          plainTextKey: false,
+          keyFailed: false,
+        },
+        kept: [],
+      })
+
+      const remoteRoot = `kettu-host:${REMOTE_HOST}:/var/folders/ab/work`
+      expect(
+        refsMod.parseFileRef(
+          '/private/var/folders/ab/work/batch2_skc_review.html',
+          remoteRoot,
+          true,
+        ),
+      ).toEqual({
+        path: 'batch2_skc_review.html',
+        line: null,
+        absolute: true,
+        explicitRelative: false,
+        trailingSlash: false,
+      })
+
+      expect(
+        refsMod.parseFileRef(
+          '/Users/Dev/Project/batch2_skc_review.html',
+          `kettu-host:${REMOTE_HOST}:/Users/dev/project`,
+          true,
+        ),
+      ).toEqual({
+        path: 'batch2_skc_review.html',
+        line: null,
+        absolute: true,
+        explicitRelative: false,
+        trailingSlash: false,
+      })
+
+      expect(
+        refsMod.previewImagePath('/private/tmp/work/img/qa-1.jpg', {
+          projectPath: `kettu-host:${REMOTE_HOST}:/tmp/work`,
+          path: 'docs/report.md',
+        }),
+      ).toBe('img/qa-1.jpg')
+
+      expect(
+        refsMod.agentFileRef('/private/var/folders/agent/plan.md', '/var/folders/agent', 'darwin'),
+      ).toEqual({
+        path: '/var/folders/agent/plan.md',
+        line: null,
+      })
+    })
+
+    it('recovers from transient remote files.list errors without retry loops and defers cooldown misses', async () => {
+      const filesMod = await import('./files')
+      const remoteProject = `kettu-host:${REMOTE_HOST}:/Users/dev/work`
+      let listCalls = 0
+      let mode: 'offline' | 'initial' | 'with-html' = 'offline'
+
+      hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+        if (method === 'files.list' && params?.projectPath === remoteProject) {
+          listCalls++
+          if (mode === 'offline') return Promise.reject(new Error('Host offline'))
+          if (mode === 'initial') {
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              truncated: false,
+            })
+          }
+          return Promise.resolve({
+            paths: ['README.md', 'batch2_skc_review.html'],
+            folders: [],
+            ignored: [],
+            ignoredFolders: [],
+            truncated: false,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Initial mount while remote host is offline stores an error snapshot.
+      const stop = filesMod.keepFilesFresh(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+      const firstErrSnapshot = filesMod.useFilesStore.getState().byProject[remoteProject]
+      expect(firstErrSnapshot?.error).toBe('Host offline')
+
+      // Repeated identical errors reuse the same snapshot and ensureLinkChecked retries at most once.
+      vi.advanceTimersByTime(2_000)
+      filesMod.ensureLinkChecked(remoteProject, 'batch2_skc_review.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+      expect(filesMod.useFilesStore.getState().byProject[remoteProject]).toBe(firstErrSnapshot)
+
+      vi.advanceTimersByTime(2_000)
+      filesMod.ensureLinkChecked(remoteProject, 'other.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+
+      // 2. Once the remote host comes back, keepFilesFresh / ensureFreshFiles recover automatically.
+      mode = 'initial'
+      filesMod.ensureFreshFiles(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(3)
+      expect(filesMod.useFilesStore.getState().byProject[remoteProject]?.error).toBeNull()
+      expect(
+        filesMod.useFilesStore.getState().byProject[remoteProject]?.known.has('README.md'),
+      ).toBe(true)
+
+      // 3. A newly generated link arriving during the 1.5s cooldown is deferred instead of dropped.
+      vi.advanceTimersByTime(2_000)
+      filesMod.ensureLinkChecked(remoteProject, 'missing-first.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(4)
+
+      mode = 'with-html'
+      vi.advanceTimersByTime(300)
+      filesMod.ensureLinkChecked(remoteProject, 'batch2_skc_review.html')
+      await flushMicrotasks()
+      expect(listCalls).toBe(4)
+
+      vi.advanceTimersByTime(1_300)
+      await flushMicrotasks()
+      expect(listCalls).toBe(5)
+      expect(
+        filesMod.useFilesStore
+          .getState()
+          .byProject[remoteProject]?.known.has('batch2_skc_review.html'),
+      ).toBe(true)
+
+      stop()
+    })
+
+    it('marks non-active cached remote projects stale on rewatchFiles so revisiting reloads newly created files', async () => {
+      const filesMod = await import('./files')
+      const remoteProject = `kettu-host:${REMOTE_HOST}:/Users/dev/project-b`
+      let listCalls = 0
+      let includeGenerated = false
+
+      hostMock.mockImplementation((method: string, params?: { projectPath?: string }) => {
+        if (method === 'files.list' && params?.projectPath === remoteProject) {
+          listCalls++
+          return Promise.resolve({
+            paths: includeGenerated ? ['README.md', 'batch2_skc_review.html'] : ['README.md'],
+            folders: [],
+            ignored: [],
+            ignoredFolders: [],
+            truncated: false,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Load and leave the remote session (no longer in activeSessions).
+      const stopFirst = filesMod.keepFilesFresh(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+      stopFirst()
+
+      // Remote host reconnects / resyncs while this project is not mounted.
+      includeGenerated = true
+      filesMod.rewatchFiles(REMOTE_HOST)
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+
+      // Revisiting the session must detect the stale marker and refresh immediately.
+      const stopSecond = filesMod.keepFilesFresh(remoteProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+      expect(
+        filesMod.useFilesStore
+          .getState()
+          .byProject[remoteProject]?.known.has('batch2_skc_review.html'),
+      ).toBe(true)
+      stopSecond()
+    })
+
+    it('sessionWorkspaceRoots includes session folders and multi-repo worktree roots without leaking main checkout', async () => {
+      const { sessionWorkspaceRoots } = await import('@renderer/features/files/multi-root')
+      const remotePrimary = `kettu-host:${REMOTE_HOST}:/Users/dev/a`
+      const remoteSecondary = `kettu-host:${REMOTE_HOST}:/Users/dev/b`
+      expect(
+        sessionWorkspaceRoots(
+          remotePrimary,
+          { folders: [remotePrimary, remoteSecondary], worktree: undefined },
+          [],
+        ),
+      ).toEqual([remotePrimary, remoteSecondary])
+
+      const wtRoot = `kettu-host:${REMOTE_HOST}:/Users/dev/.kettu/worktrees/w1`
+      const wtRepoA = `${wtRoot}/repo-a`
+      const wtRepoB = `${wtRoot}/repo-b`
+      expect(
+        sessionWorkspaceRoots(
+          wtRepoA,
+          {
+            folders: [remotePrimary, remoteSecondary],
+            worktree: {
+              path: wtRoot,
+              cwd: wtRepoA,
+              branch: 'feat',
+              base: 'dev',
+              baseOid: 'abc123',
+              state: 'ready',
+              repositories: [
+                { repo: remotePrimary, path: wtRepoA, base: 'dev', baseOid: 'abc123' },
+                { repo: remoteSecondary, path: wtRepoB, base: 'dev', baseOid: 'def456' },
+              ],
+            },
+          },
+          [],
+        ),
+      ).toEqual([wtRepoA, wtRoot, wtRepoB])
+    })
+  })
 })

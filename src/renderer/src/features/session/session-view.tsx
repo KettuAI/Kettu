@@ -22,7 +22,7 @@ import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import { ProjectPathContext, WorkspaceFoldersContext } from '@renderer/features/files/file-refs'
-import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
+import { sessionWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import {
@@ -246,10 +246,7 @@ function SessionBody({
 
   const folder = sessionFolder(summary)
   const workspaceFolders = useProjectsStore(
-    useShallow((s) => {
-      const roots = resolveWorkspaceRoots(folder, s.projects).map((root) => root.path)
-      return roots[0] === folder ? roots : [folder, ...roots.filter((root) => root !== folder)]
-    }),
+    useShallow((s) => sessionWorkspaceRoots(folder, summary, s.projects)),
   )
   const workspaceRootsKey = workspaceFolders.join('\0')
 
