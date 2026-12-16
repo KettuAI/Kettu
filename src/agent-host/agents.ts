@@ -228,6 +228,7 @@ import {
   fingerprintClaudeUserConfig,
   type ClaudeConfigSnapshot,
 } from './claude/config-fingerprint'
+import { claudeAuthMethods } from './claude/connection'
 import { allowsBypassPermissions } from './claude/config'
 import { claudeUpdateChannel, type ClaudeUpdateChannel } from './agents/claude-code'
 import {
@@ -868,6 +869,8 @@ class Slot {
   optionsRun: Promise<void> | null = null
   /** Queued background options re-read when an account/plan transition occurs mid-start or mid-read. */
   optionsRefreshPending = false
+  /** Deferred options refresh while an Antigravity home has active turns or subagents. */
+  agyOptionsRefreshPending = false
   firstOptionsRun: Promise<void> | null = null
   /** Last OpenCode user-config fingerprint reflected in cached options, or null before baseline. */
   openCodeOptionsFingerprint: string | null = null
@@ -2762,7 +2765,10 @@ export class AgentManager {
     this.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
-    if (!slot.starting) slot.optionsRefreshPending = false
+    if (!slot.starting) {
+      slot.optionsRefreshPending = false
+      slot.agyOptionsRefreshPending = false
+    }
     this.emitProcesses()
     if (slot.intentionalStop || slot.starting) {
       // A stop we asked for, or a start that failed and reports itself.
@@ -5170,6 +5176,9 @@ export class AgentManager {
       this.scheduleUnhealthyPendingFlush(slot)
       return
     }
+    if (slot.def.id === 'antigravity' && !this.stopped) {
+      this.flushPendingAntigravityOptions(slot)
+    }
     if (live > 0 || !slot.runtime) {
       if (slot.idleTimer) {
         clearTimeout(slot.idleTimer)
@@ -5206,6 +5215,9 @@ export class AgentManager {
     // When sessions become idle or pause into background wait, flush deferred reads and follow up
     // on expired or cooldown-eligible Antigravity limits.
     this.scheduleDeferredLimitsFlush(slot, true, becameIdle)
+    if (slot.def.id === 'antigravity' && agyBusy === 0 && !this.stopped) {
+      this.flushPendingAntigravityOptions(slot)
+    }
     if (busy === 0 && slot.proxyRestartPending && !this.stopped) {
       this.scheduleProxyPendingFlush(slot)
     }
@@ -5333,6 +5345,7 @@ export class AgentManager {
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
     slot.optionsRefreshPending = false
+    slot.agyOptionsRefreshPending = false
     this.givenUp.set(launched, slot)
     this.emitProcesses()
     void this.reapTree(slot, launched)
@@ -5505,13 +5518,19 @@ export class AgentManager {
                 if (limit.models && limit.models.length > 0) return limit
                 const existing = slot.limits.get(limit.window)
                 const models = existing?.models
-                const resetsAt =
-                  limit.resetsAt !== null &&
-                  existing?.resetsAt !== null &&
-                  existing?.resetsAt !== undefined &&
-                  Math.abs(existing.resetsAt - limit.resetsAt) < 60_000
+                const existingReset =
+                  existing?.resetsAt !== null && existing?.resetsAt !== undefined
                     ? existing.resetsAt
-                    : limit.resetsAt
+                    : null
+                const keepExistingReset =
+                  limit.resetsAt !== null &&
+                  existingReset !== null &&
+                  (Math.abs(existingReset - limit.resetsAt) < 60_000 ||
+                    (limit.window.startsWith('five_hour_') &&
+                      existingReset > now &&
+                      existingReset <= now + 6 * 60 * 60 * 1_000 &&
+                      limit.resetsAt > now + 6 * 60 * 60 * 1_000))
+                const resetsAt = keepExistingReset ? existingReset : limit.resetsAt
                 return {
                   ...limit,
                   resetsAt,
@@ -8055,6 +8074,18 @@ export class AgentManager {
     return agentError(error)
   }
 
+  private flushPendingAntigravityOptions(slot: Slot): void {
+    if (this.stopped || slot.def.id !== 'antigravity') return
+    const targetHome = pathKey(this.antigravityHome(slot).home, this.deps.platform)
+    for (const candidate of this.slots.values()) {
+      if (candidate.def.id !== 'antigravity' || !candidate.agyOptionsRefreshPending) continue
+      if (pathKey(this.antigravityHome(candidate).home, this.deps.platform) !== targetHome) continue
+      if (this.antigravityBusy(candidate)) continue
+      candidate.agyOptionsRefreshPending = false
+      this.scheduleOptionsRefresh(candidate)
+    }
+  }
+
   /**
    * Schedules a background options re-read after a meaningful account or subscription-plan change
    * on a signed-in running agent. Coalesces concurrent requests so an in-flight read runs one
@@ -8063,6 +8094,10 @@ export class AgentManager {
   private scheduleOptionsRefresh(slot: Slot): void {
     if (this.stopped || !this.has(slot.id) || this.isDisabled(slot.id)) return
     if (slot.signIn === 'required') return
+    if (slot.def.id === 'antigravity' && this.antigravityBusy(slot)) {
+      slot.agyOptionsRefreshPending = true
+      return
+    }
     if (!slot.runtime) {
       if (slot.starting) slot.optionsRefreshPending = true
       return
@@ -8121,6 +8156,13 @@ export class AgentManager {
     // A limits report running meanwhile reads them too.
     await slot.limitsRun?.catch(() => {})
     if (slot.signIn === 'required') return null
+    if (slot.def.id === 'antigravity' && this.antigravityBusy(slot)) {
+      // Spawning a temporary hidden `agy acp` process in the shared `appDataDir` while active
+      // turns or subagents are running triggers startup SQLite recovery on
+      // `conversation_summaries.db`. Defer until the Antigravity home becomes idle.
+      slot.agyOptionsRefreshPending = true
+      return null
+    }
     const prevState = slot.state
     const prevDetail = slot.detail
     const prevFailures = [...slot.failures]
@@ -8361,6 +8403,14 @@ export class AgentManager {
       return
     }
     if (slot.signIn === 'required') return
+    if (
+      slot.def.id === 'antigravity' &&
+      this.antigravityBusy(slot) &&
+      this.hooks.optionsKnown(agentId)
+    ) {
+      slot.agyOptionsRefreshPending = true
+      return
+    }
     if (!runtime.connection.unpromptedSessions) {
       if (genericCheck) slot.genericOptionsUnsupportedFingerprint = genericCheck.fingerprint
       return
@@ -8447,6 +8497,7 @@ export class AgentManager {
       return null
     }
     try {
+      slot.agyOptionsRefreshPending = false
       if (setup.config.length > 0) {
         this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
       }
@@ -11310,6 +11361,36 @@ export class AgentManager {
       authMethods.splice(0, authMethods.length, ...(terminal ? [terminal] : []), ...kept)
     }
     const terminalShell = this.terminalShellKind()
+    if (
+      slot.def.id === 'claude-code' &&
+      this.has(agentId) &&
+      !signsInWithKeyOnly(agentId) &&
+      authMethods.length === 0 &&
+      h.detection?.state === 'available'
+    ) {
+      // Expose terminal login before Claude's SDK connection initializes (including right after
+      // native binary installation when the SDK package has not been downloaded yet).
+      const env = this.deps.env.agentEnv(agentId)
+      const cliVar = slot.def.cli?.variable
+      const cliCommand =
+        (this.running(slot) ? slot.launchSpec?.cli : null)?.trim() ||
+        h.detection.spec?.cli?.trim() ||
+        h.detection.cli?.path?.trim() ||
+        (cliVar ? getEnv(env, cliVar, platform)?.trim() : undefined) ||
+        slot.def.cli?.command ||
+        'claude'
+      for (const method of claudeAuthMethods(env, cliCommand, platform)) {
+        authMethods.push({
+          id: method.id,
+          name: method.name,
+          ...(method.description ? { description: method.description } : {}),
+          type: method.type,
+          ...(method.type === 'terminal'
+            ? { command: this.signInCommand(slot, display, method, folderEnv, folderArgs) }
+            : {}),
+        })
+      }
+    }
     if (slot.def.id === 'gemini' && this.has(agentId) && authMethods.length === 0) {
       const launched = slot.def.launch.kind === 'package' ? (slot.def.launch.args ?? []) : []
       authMethods.push(

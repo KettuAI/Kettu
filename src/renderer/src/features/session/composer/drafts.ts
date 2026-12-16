@@ -12,13 +12,24 @@ import {
 } from '@shared/browser'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import {
+  isAttachedArtifact,
+  isDelegateTarget,
+  isDraftQuote,
+  isPluginMentionRef,
+  isSavedAttachment,
+  type AttachedArtifact,
+  type AttachedArtifactKind,
+  type DelegateTarget,
+  type DraftQuote,
+  type SavedAttachment,
+} from '@shared/prompt-stash'
+import {
   BOT_DRAFT_PREFIX,
   createDebouncedDraftStore,
   isNewSessionDraft,
   NEW_SESSION_DRAFT,
   NEW_SESSION_DRAFT_PREFIX,
 } from '@shared/sidebar-drafts'
-import { isAgentId, isAttachment, type AgentId, type Attachment } from '@shared/thread'
 import { normalizeLineBreaks } from './editor-selection'
 
 // Unsent composer text, attachments, attached artifact references, browser element references,
@@ -55,35 +66,17 @@ export function botDraftId(botId: string): string {
   return `${BOT_DRAFT_PREFIX}${botId}`
 }
 
-/** Selected target agent for manually delegating the composer's task into a child session. */
-export interface DelegateTarget {
-  agentId: AgentId
-  name: string
-  /** Another host that owns the agent; omitted for this computer. */
-  hostId?: string
-}
-
-/** The artifact kind badge shown on an attached artifact chip and reference block. */
-export type AttachedArtifactKind = 'document' | 'slides' | 'web' | 'canvas' | 'sheet'
-
-/** A project artifact attached to a composer draft as a lightweight reference. */
-export interface AttachedArtifact {
-  id: string
-  title: string
-  kind: AttachedArtifactKind
-  /** Another host that holds the artifact; omitted for this computer. */
-  hostId?: string
-}
-
-/**
- * A draft's attachment as stored: the host's record of it, and what the tile shows about it;
- * `hostId` names another host that holds the record.
- */
-export interface SavedAttachment {
-  attachment: Attachment
-  pixels: { width: number; height: number } | null
-  scaled: { width: number; height: number } | null
-  hostId?: string
+export {
+  isAttachedArtifact,
+  isDelegateTarget,
+  isDraftQuote,
+  isPluginMentionRef,
+  isSavedAttachment,
+  type AttachedArtifact,
+  type AttachedArtifactKind,
+  type DelegateTarget,
+  type DraftQuote,
+  type SavedAttachment,
 }
 
 /** File location metadata when a composer comment comes from the Files pane's inline review. */
@@ -108,23 +101,6 @@ export interface DraftComment {
   end: number
   comment: string
   file?: DraftFileComment
-}
-
-/**
- * An inline passage quote held in a composer draft and rendered as a compact atomic chip inside
- * the editor, then serialized to standard Markdown blockquote semantics when sent.
- */
-export interface DraftQuote {
-  id: string
-  text: string
-  /** Source thread entry ID, when quoted from an agent message in the session thread. */
-  entryId?: string
-  /** Character start offset inside the source entry's text content, for jumping back to it. */
-  start?: number
-  /** Character end offset inside the source entry's text content, for jumping back to it. */
-  end?: number
-  /** 1-based conversation turn number of the source reply, when known. */
-  turnNumber?: number
 }
 
 interface Draft {
@@ -157,20 +133,6 @@ const EMPTY: Draft = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const isSize = (value: unknown): value is { width: number; height: number } | null =>
-  value === null ||
-  (isRecord(value) && typeof value.width === 'number' && typeof value.height === 'number')
-
-export function isSavedAttachment(value: unknown): value is SavedAttachment {
-  return (
-    isRecord(value) &&
-    isAttachment(value.attachment) &&
-    isSize(value.pixels) &&
-    isSize(value.scaled) &&
-    (value.hostId === undefined || typeof value.hostId === 'string')
-  )
-}
-
 function isFileComment(value: unknown): value is DraftFileComment {
   return (
     isRecord(value) &&
@@ -192,65 +154,6 @@ function isComment(value: unknown): value is DraftComment {
     typeof value.end === 'number' &&
     typeof value.comment === 'string' &&
     (value.file === undefined || isFileComment(value.file))
-  )
-}
-
-export function isPluginMentionRef(value: unknown): value is PluginMentionRef {
-  return (
-    isRecord(value) &&
-    typeof value.pluginId === 'string' &&
-    typeof value.source === 'string' &&
-    typeof value.item === 'string' &&
-    typeof value.word === 'string' &&
-    typeof value.name === 'string'
-  )
-}
-
-export function isDraftQuote(value: unknown): value is DraftQuote {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    /^[A-Za-z0-9_-]+$/.test(value.id) &&
-    typeof value.text === 'string' &&
-    value.text.trim().length > 0 &&
-    (value.entryId === undefined || typeof value.entryId === 'string') &&
-    (value.start === undefined ||
-      (typeof value.start === 'number' && Number.isFinite(value.start))) &&
-    (value.end === undefined || (typeof value.end === 'number' && Number.isFinite(value.end))) &&
-    (value.turnNumber === undefined ||
-      (typeof value.turnNumber === 'number' &&
-        Number.isInteger(value.turnNumber) &&
-        value.turnNumber >= 1))
-  )
-}
-
-const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
-  'document',
-  'slides',
-  'web',
-  'canvas',
-  'sheet',
-])
-
-export function isAttachedArtifact(value: unknown): value is AttachedArtifact {
-  return (
-    isRecord(value) &&
-    typeof value.id === 'string' &&
-    value.id.length > 0 &&
-    typeof value.title === 'string' &&
-    typeof value.kind === 'string' &&
-    ARTIFACT_KINDS.has(value.kind) &&
-    (value.hostId === undefined || typeof value.hostId === 'string')
-  )
-}
-
-function isDelegateTarget(value: unknown): value is DelegateTarget {
-  return (
-    isRecord(value) &&
-    isAgentId(value.agentId) &&
-    typeof value.name === 'string' &&
-    value.name.trim().length > 0 &&
-    (value.hostId === undefined || typeof value.hostId === 'string')
   )
 }
 

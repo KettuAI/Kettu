@@ -1,3 +1,10 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import {
+  agent as v2Agent,
+  methods as v2Methods,
+  RequestError as V2RequestError,
+} from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import {
   agent,
   methods,
@@ -8,9 +15,12 @@ import {
   type CreateElicitationResponse,
 } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
+import { writeAgyTokenFile } from '../antigravity-token'
 import type { ConnectionHooks } from '../connection'
+import { tempFolder } from '../testing/temp'
 import { AcpConnection, inProcessTransport } from './connection'
 import { delegatedSignInStart, requestUrlElicitation } from './sign-in'
+import { AcpV2Connection } from './v2/connection'
 
 // Mistral Vibe 3.0.1's answer to `authenticate` with `action: "start"`.
 const VIBE_START = {
@@ -373,6 +383,249 @@ describe('signing in through the client', () => {
       message: expect.stringMatching(
         /OAuth Client ID.*unauthorized_client|unauthorized_client.*OAuth Client ID/i,
       ),
+    })
+    connection.close()
+  })
+
+  it('classifies Antigravity ACP v1 transient OAuth network EOF on -32000 as retryable agent_error while preserving real auth rejections (#6327)', async () => {
+    const usableToken = JSON.stringify({
+      token: {
+        access_token: 'ya29.test',
+        refresh_token: '1//test-refresh',
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+      id_token_email: 'user@example.com',
+    })
+    const home = await tempFolder('kettu-acp-v1-eof-')
+    await writeAgyTokenFile(home, usableToken)
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(logDir, { recursive: true })
+
+    let mode: 'inline-eof' | 'bare-eof' | 'bare-invalid-grant' | 'inline-401' = 'inline-eof'
+    const app = agent({ name: 'agy-v1-auth-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { resume: {} } },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-agy-v1' }))
+      .onRequest(methods.agent.session.resume, async () => {
+        if (mode === 'inline-eof') {
+          throw new RequestError(-32000, 'Authentication required', {
+            details:
+              'token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF',
+          })
+        }
+        if (mode === 'bare-eof') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185352-101.log'),
+            'token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF\n',
+          )
+          throw new RequestError(-32000, 'Authentication required')
+        }
+        if (mode === 'bare-invalid-grant') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185352-101.log'),
+            'oauth2: "invalid_grant" Token has been expired or revoked\n',
+          )
+          throw new RequestError(-32000, 'Authentication required')
+        }
+        throw new RequestError(-32000, 'Authentication required', {
+          details: 'HTTP 401 Unauthorized',
+        })
+      })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      ...hooks,
+      agentId: 'antigravity~work',
+      name: 'Work',
+      home,
+    })
+    await connection.initialize('1.0.0')
+
+    // 1. Inline transient EOF on -32000 maps synchronously to retryable agent_error.
+    mode = 'inline-eof'
+    await expect(
+      connection.resumeSession('s-agy-v1', '/tmp/agy', { mcpServers: [] }),
+    ).rejects.toMatchObject({
+      kind: 'agent_error',
+      code: -32000,
+      message: expect.stringContaining('EOF'),
+    })
+
+    // 2. Bare -32000 backed by recent acp-server-*.log OAuth EOF + usable local token maps to agent_error.
+    mode = 'bare-eof'
+    await expect(
+      connection.resumeSession('s-agy-v1', '/tmp/agy', { mcpServers: [] }),
+    ).rejects.toMatchObject({
+      kind: 'agent_error',
+      code: -32000,
+      message: expect.stringContaining('token refresh failed due to network error'),
+    })
+
+    // 3. Bare -32000 with explicit invalid_grant in acp-server-*.log remains auth_required.
+    mode = 'bare-invalid-grant'
+    await expect(
+      connection.resumeSession('s-agy-v1', '/tmp/agy', { mcpServers: [] }),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      code: -32000,
+    })
+
+    // 4. Inline HTTP 401 Unauthorized on -32000 remains auth_required.
+    mode = 'inline-401'
+    await expect(
+      connection.resumeSession('s-agy-v1', '/tmp/agy', { mcpServers: [] }),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      code: -32000,
+    })
+    connection.close()
+  })
+
+  it('classifies Antigravity ACP v2 transient OAuth network EOF on -32000 as retryable agent_error across RPC calls and idle state errors (#6327)', async () => {
+    const usableToken = JSON.stringify({
+      token: {
+        access_token: 'ya29.test',
+        refresh_token: '1//test-refresh',
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+      id_token_email: 'user@example.com',
+    })
+    const home = await tempFolder('kettu-acp-v2-eof-')
+    await writeAgyTokenFile(home, usableToken)
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(logDir, { recursive: true })
+
+    let callMode: 'inline-eof' | 'bare-eof' | 'bare-401' = 'inline-eof'
+    let promptMode: 'bare-eof' | 'invalid-grant' = 'bare-eof'
+    const app = v2Agent({ name: 'agy-v2-auth-test' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'agy-v2-auth-test', version: '1.5.31' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, async () => {
+        if (callMode === 'inline-eof') {
+          throw new V2RequestError(-32000, 'Authentication required', {
+            details:
+              'token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF',
+          })
+        }
+        if (callMode === 'bare-eof') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185459-202.log'),
+            'token refresh failed due to network error: dial tcp: lookup oauth2.googleapis.com: no such host\n',
+          )
+          throw new V2RequestError(-32000, 'Authentication required')
+        }
+        if (callMode === 'bare-401') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185459-202.log'),
+            'HTTP 401 Unauthorized\n',
+          )
+          throw new V2RequestError(-32000, 'Authentication required')
+        }
+        return { sessionId: 's-agy-v2' }
+      })
+      .onRequest(v2Methods.agent.session.resume, () => ({
+        sessionId: 's-agy-v2',
+        configOptions: [
+          {
+            configId: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'gemini-3-pro',
+            options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+          },
+        ],
+      }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        const messageId = 'msg-1'
+        if (promptMode === 'bare-eof') {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185459-202.log'),
+            'token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": EOF\n',
+          )
+        } else {
+          await writeFile(
+            path.join(logDir, 'acp-server-20261215_185459-202.log'),
+            'oauth2: "invalid_grant" Token has been expired or revoked\n',
+          )
+        }
+        queueMicrotask(() => {
+          void ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'error',
+              error: { code: -32000, message: 'Authentication required' },
+            },
+          })
+        })
+        return { messageId }
+      })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const connection = AcpV2Connection.connect(inProcessTransport(app), {
+      ...hooks,
+      agentId: 'antigravity~work',
+      name: 'Work',
+      home,
+    })
+    await connection.initialize('1.0.0')
+
+    callMode = 'inline-eof'
+    await expect(connection.newSession('/tmp/agy', { mcpServers: [] })).rejects.toMatchObject({
+      kind: 'agent_error',
+      code: -32000,
+    })
+
+    callMode = 'bare-eof'
+    await expect(connection.newSession('/tmp/agy', { mcpServers: [] })).rejects.toMatchObject({
+      kind: 'agent_error',
+      code: -32000,
+      message: expect.stringContaining('no such host'),
+    })
+
+    callMode = 'bare-401'
+    await expect(connection.newSession('/tmp/agy', { mcpServers: [] })).rejects.toMatchObject({
+      kind: 'auth_required',
+      code: -32000,
+    })
+
+    await connection.resumeSession('s-agy-v2', '/tmp/agy', { mcpServers: [] })
+
+    promptMode = 'bare-eof'
+    await expect(
+      connection.prompt('s-agy-v2', [{ type: 'text', text: 'ping' }]),
+    ).rejects.toMatchObject({
+      kind: 'agent_error',
+      code: -32000,
+      message: expect.stringContaining('EOF'),
+    })
+
+    promptMode = 'invalid-grant'
+    await expect(
+      connection.prompt('s-agy-v2', [{ type: 'text', text: 'ping' }]),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      code: -32000,
     })
     connection.close()
   })

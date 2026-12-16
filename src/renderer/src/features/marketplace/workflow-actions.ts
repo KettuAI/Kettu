@@ -3,7 +3,11 @@
 
 import { communityName } from '@shared/market-community'
 import type { MarketLocaleText } from '@shared/market-publish'
-import { classifyWorkflowUpdateRisk, type WorkflowUpdateRisk } from '@shared/marketplace-updates'
+import {
+  classifyWorkflowUpdateRisk,
+  type BatchUpdateOutcome,
+  type WorkflowUpdateRisk,
+} from '@shared/marketplace-updates'
 import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry, type Workflow } from '@shared/workflow'
 import { diffWorkflows, type WorkflowSecurityDiff } from '@shared/workflow-diff'
 import { toast } from '@renderer/components/ui/toast'
@@ -103,11 +107,17 @@ export async function inspectCommunityWorkflowUpdate(
 export async function addCommunityWorkflow(
   scope: HostScope,
   listing: { id: string; name: string; locales?: Record<string, MarketLocaleText> },
-  how: { update?: boolean; tab?: MarketplaceTab; stay?: boolean; approve?: boolean } = {},
-): Promise<void> {
+  how: {
+    update?: boolean
+    tab?: MarketplaceTab
+    stay?: boolean
+    approve?: boolean
+    silentSuccess?: boolean
+  } = {},
+): Promise<Extract<BatchUpdateOutcome, 'updated' | 'failed' | 'skipped'>> {
   const busy = busyKey('community', listing.id)
   const market = scope.useMarketplaceStore
-  if (market.getState().busy.includes(busy)) return
+  if (market.getState().busy.includes(busy)) return 'skipped'
   setBusy(market, busy, true)
   try {
     let entry = await scope.request('market.addCommunityWorkflow', {
@@ -139,22 +149,26 @@ export async function addCommunityWorkflow(
       entry.workflow,
       currentLocale(),
     )
-    toast(
-      how.update
-        ? tm('toast.workflowUpdated', { name: displayName, version })
-        : how.approve && entry.approval === 'approved'
-          ? tm('toast.workflowInstalledApproved', { name: displayName })
-          : tm('toast.workflowAdded', { name: displayName }),
-      undefined,
-      { tone: 'success' },
-    )
+    if (!how.silentSuccess) {
+      toast(
+        how.update
+          ? tm('toast.workflowUpdated', { name: displayName, version })
+          : how.approve && entry.approval === 'approved'
+            ? tm('toast.workflowInstalledApproved', { name: displayName })
+            : tm('toast.workflowAdded', { name: displayName }),
+        undefined,
+        { tone: 'success' },
+      )
+    }
     if (!how.update && !how.stay) {
       openMarketplace({
         item: itemKey({ kind: 'workflow', id: entry.id }),
         tab: how.tab ?? 'workflow',
       })
     }
+    return 'updated'
   } catch (error) {
+    const retryHow = how.silentSuccess ? { ...how, silentSuccess: false } : how
     toast(
       tm(how.update ? 'toast.updateFailed' : 'toast.installFailed', {
         name: communityName(listing, currentLocale()),
@@ -162,10 +176,11 @@ export async function addCommunityWorkflow(
       }),
       {
         label: i18n.t('common:actions.retry'),
-        onClick: () => void addCommunityWorkflow(scope, listing, how),
+        onClick: () => void addCommunityWorkflow(scope, listing, retryHow),
       },
       { tone: 'warning' },
     )
+    return 'failed'
   } finally {
     setBusy(market, busy, false)
   }

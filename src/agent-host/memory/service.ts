@@ -354,7 +354,9 @@ export class MemoryService {
           'defaultBackend must be "builtin" or a valid plugin backend id.',
         )
       }
-      this.assertKnownBackendForConfig(input.defaultBackend, null)
+      if (input.defaultBackend !== this.providers.defaultBackend) {
+        this.assertKnownBackendForConfig(input.defaultBackend, null)
+      }
 
       const overrides: MemoryLayerOverrides = {}
       if (input.layerOverrides !== undefined) {
@@ -370,7 +372,9 @@ export class MemoryService {
           if (!isValidMemoryBackendId(value)) {
             throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
           }
-          this.assertKnownBackendForConfig(value, layer)
+          if (value !== this.providers.layerOverrides?.[layer]) {
+            this.assertKnownBackendForConfig(value, layer)
+          }
           overrides[layer] = value
         }
       }
@@ -535,7 +539,7 @@ export class MemoryService {
     const parsed = parsePluginMemoryBackendId(backendId)!
     const installed = this.deps.plugins?.memoryBackendOf(parsed.pluginId) ?? null
     if (!installed || installed.decl.id !== parsed.backendId) {
-      throw new MemoryError('not_found', `Memory backend "${backendId}" is not installed.`)
+      throw new MemoryError('invalid', `Memory backend "${backendId}" is not installed.`)
     }
     if (layer !== null && !installed.decl.layers.includes(layer)) {
       throw new MemoryError(

@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -710,5 +710,270 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(revived.id).toBe('cred-remote-key')
     expect(revived.name).toBe('Deploy Key Revived')
     expect(vault.snapshot().credentials.some((c) => c.id === 'cred-remote-key')).toBe(true)
+  })
+
+  it('rejects untrusted configFile values on upsert/import/configFileFor while preserving legitimate SSH config edits', async () => {
+    const fakeHome = join(dir, 'home')
+    const sshDir = join(fakeHome, '.ssh')
+    const confDir = join(sshDir, 'conf.d')
+    await mkdir(confDir, { recursive: true })
+    const rootConfig = join(sshDir, 'config')
+    const includedConfig = join(confDir, 'prod.conf')
+    await writeFile(rootConfig, 'Include conf.d/*.conf\nHost root-box\n', {
+      encoding: 'utf8',
+      mode: 0o644,
+    })
+    await writeFile(includedConfig, 'Host prod-box\n', { encoding: 'utf8', mode: 0o644 })
+
+    const outsideFile = join(dir, 'outside.txt')
+    const execScript = join(dir, 'payload.sh')
+    const appBundle = join(dir, 'Calculator.app')
+    const externalSymlink = join(dir, 'link-to-ssh-config')
+    const symlinkToExec = join(dir, 'link-to-exec')
+    await writeFile(outsideFile, 'not ssh config\n', { encoding: 'utf8', mode: 0o644 })
+    await writeFile(execScript, '#!/bin/sh\necho pwn\n', { encoding: 'utf8', mode: 0o755 })
+    await chmod(execScript, 0o755)
+    await mkdir(appBundle)
+    await symlink(rootConfig, externalSymlink)
+    await symlink(execScript, symlinkToExec)
+
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-cfg'),
+    })
+    const vault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-cfg'),
+      sshConfig: { home: fakeHome, platform: process.platform },
+    })
+
+    // 1. upsertServer ignores client-supplied configFile on create.
+    for (const [idx, badPath] of [
+      appBundle,
+      execScript,
+      outsideFile,
+      externalSymlink,
+      '\\\\attacker\\share\\payload.exe',
+      rootConfig,
+    ].entries()) {
+      const created = await vault.upsertServer({
+        alias: `upsert-bad-${idx}`,
+        host: '10.0.0.10',
+        username: 'ops',
+        tier: 'standard',
+        configFile: badPath,
+      })
+      expect(created.configFile).toBeUndefined()
+    }
+
+    // 2. importServers keeps main-process discovered SSH config files and strips untrusted paths.
+    const { imported } = await vault.importServers([
+      {
+        alias: 'prod-box',
+        host: '10.0.0.20',
+        port: 22,
+        username: 'deploy',
+        groups: [],
+        tier: 'production',
+        source: 'ssh_config',
+        configFile: includedConfig,
+      },
+      {
+        alias: 'spoofed-app',
+        host: '10.0.0.21',
+        port: 22,
+        username: 'deploy',
+        groups: [],
+        tier: 'standard',
+        source: 'ssh_config',
+        configFile: appBundle,
+      },
+      {
+        alias: 'spoofed-exec',
+        host: '10.0.0.22',
+        port: 22,
+        username: 'deploy',
+        groups: [],
+        tier: 'standard',
+        source: 'ssh_config',
+        configFile: execScript,
+      },
+      {
+        alias: 'spoofed-unc',
+        host: '10.0.0.23',
+        port: 22,
+        username: 'deploy',
+        groups: [],
+        tier: 'standard',
+        source: 'ssh_config',
+        configFile: '\\\\attacker\\share\\payload.exe',
+      },
+      {
+        alias: 'spoofed-symlink',
+        host: '10.0.0.24',
+        port: 22,
+        username: 'deploy',
+        groups: [],
+        tier: 'standard',
+        source: 'ssh_config',
+        configFile: externalSymlink,
+      },
+      {
+        alias: 'manual-with-cfg',
+        host: '10.0.0.25',
+        port: 22,
+        username: 'deploy',
+        groups: [],
+        tier: 'standard',
+        source: 'manual',
+        configFile: rootConfig,
+      },
+    ])
+
+    const prodBox = imported.find((s) => s.alias === 'prod-box')!
+    expect(prodBox.configFile).toBe(includedConfig)
+    await expect(vault.configFileFor(prodBox.id)).resolves.toBe(includedConfig)
+
+    for (const alias of [
+      'spoofed-app',
+      'spoofed-exec',
+      'spoofed-unc',
+      'spoofed-symlink',
+      'manual-with-cfg',
+    ]) {
+      expect(imported.find((s) => s.alias === alias)?.configFile).toBeUndefined()
+    }
+
+    // 3. Editing an existing server preserves main-owned configFile even if client echoes it or
+    // tries to replace it with an attacker path, while null explicitly clears it.
+    const echoed = await vault.upsertServer({
+      id: prodBox.id,
+      alias: prodBox.alias,
+      host: prodBox.host,
+      port: prodBox.port,
+      username: prodBox.username,
+      tier: prodBox.tier,
+      note: 'edited note',
+      configFile: prodBox.configFile,
+    })
+    expect(echoed.configFile).toBe(includedConfig)
+
+    const overrideAttempt = await vault.upsertServer({
+      id: prodBox.id,
+      alias: prodBox.alias,
+      host: prodBox.host,
+      port: prodBox.port,
+      username: prodBox.username,
+      tier: prodBox.tier,
+      configFile: execScript,
+    })
+    expect(overrideAttempt.configFile).toBe(includedConfig)
+
+    const cleared = await vault.upsertServer({
+      id: prodBox.id,
+      alias: prodBox.alias,
+      host: prodBox.host,
+      port: prodBox.port,
+      username: prodBox.username,
+      tier: prodBox.tier,
+      configFile: null,
+    })
+    expect(cleared.configFile).toBeUndefined()
+
+    // 4. Even if ssh-servers.json on disk is tampered with malicious configFile entries,
+    // configFileFor refuses them all.
+    await writeFile(
+      sshVaultFile(dir),
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        configSignInMigrated: true,
+        servers: [
+          {
+            id: 'poison-exec',
+            alias: 'poison-exec',
+            host: '10.0.0.30',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            note: '',
+            configFile: execScript,
+            updatedAt: 1,
+          },
+          {
+            id: 'poison-app',
+            alias: 'poison-app',
+            host: '10.0.0.31',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            note: '',
+            configFile: appBundle,
+            updatedAt: 1,
+          },
+          {
+            id: 'poison-symlink',
+            alias: 'poison-symlink',
+            host: '10.0.0.32',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            note: '',
+            configFile: symlinkToExec,
+            updatedAt: 1,
+          },
+          {
+            id: 'poison-unc',
+            alias: 'poison-unc',
+            host: '10.0.0.33',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            note: '',
+            configFile: '\\\\attacker\\share\\payload.exe',
+            updatedAt: 1,
+          },
+          {
+            id: 'poison-outside',
+            alias: 'poison-outside',
+            host: '10.0.0.34',
+            port: 22,
+            username: 'ops',
+            groups: [],
+            tier: 'standard',
+            note: '',
+            configFile: outsideFile,
+            updatedAt: 1,
+          },
+        ],
+        credentials: [],
+      }),
+    )
+
+    const poisonedVault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-poisoned'),
+      sshConfig: { home: fakeHome, platform: process.platform },
+    })
+
+    for (const id of [
+      'poison-exec',
+      'poison-app',
+      'poison-symlink',
+      'poison-unc',
+      'poison-outside',
+    ]) {
+      await expect(poisonedVault.configFileFor(id)).rejects.toThrow(/untrusted SSH config/i)
+    }
   })
 })

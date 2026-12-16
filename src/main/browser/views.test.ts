@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import type { BrowserBounds, BrowserState } from '@shared/browser'
+import { MAX_SESSION_TABS, type BrowserBounds, type BrowserState } from '@shared/browser'
 import type { SurfaceControl } from '@shared/control'
 
 class FakeDebugger extends EventEmitter {
@@ -48,6 +48,8 @@ class FakeWebContents extends EventEmitter {
   focused = false
   devToolsTarget: FakeWebContents | null = null
   devToolsOpen = false
+  windowOpenHandler:
+    ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | null = null
 
   constructor() {
     super()
@@ -103,7 +105,11 @@ class FakeWebContents extends EventEmitter {
 
   setBackgroundThrottling(): void {}
 
-  setWindowOpenHandler(): void {}
+  setWindowOpenHandler(
+    handler: (details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse,
+  ): void {
+    this.windowOpenHandler = handler
+  }
 
   setDevToolsWebContents(target: FakeWebContents): void {
     this.devToolsTarget = target
@@ -242,6 +248,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     let currentControl: SurfaceControl = { kind: 'idle' }
     const hiddenWindows: FakeBrowserWindow[] = []
     const states: BrowserState[] = []
+    const originRequests: { id: number; sessionId: string; origin: string }[] = []
 
     const views = new BrowserViews({
       window: () => activeWindow as unknown as BrowserWindow | null,
@@ -253,6 +260,9 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       },
       canEnsureWindow: () => true,
       origins,
+      originAsked: (request) => {
+        originRequests.push(request)
+      },
       control: () => currentControl,
       send: (state) => {
         states.push(state)
@@ -310,6 +320,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       tools,
       states,
       hiddenWindows,
+      originRequests,
       setVisibleWindow(next: FakeBrowserWindow | null) {
         activeWindow = next
       },
@@ -575,5 +586,121 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(view.bounds.width).toBe(390)
     expect(view.bounds.height).toBe(844)
     expect(view.bounds.x).toBe(400 + Math.floor((600 - 390) / 2))
+  })
+
+  it('enforces strictOrigins on MAX_SESSION_TABS opener reuse in windowOpen (#6380)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, setControl } = await setup(win)
+    const sessionId = 'sess-window-open-max-tabs'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+
+    for (let i = 0; i < MAX_SESSION_TABS; i++) {
+      expect(views.agentNewTab(sessionId)).toBeTruthy()
+    }
+    views.navigate(sessionId, 'http://127.0.0.1:3000/app')
+    const openerView = createdViews[0]!
+    expect(openerView.webContents.windowOpenHandler).not.toBeNull()
+    const loadsBefore = openerView.webContents.loadedUrls.length
+
+    setControl({ kind: 'agent', acting: true })
+    const result = openerView.webContents.windowOpenHandler!({
+      url: 'https://unapproved.example/secret',
+      frameName: '',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: undefined,
+    } as Electron.HandlerDetails)
+
+    expect(result).toEqual({ action: 'deny' })
+    expect(openerView.webContents.loadedUrls).toHaveLength(loadsBefore)
+    expect(originRequests).toHaveLength(1)
+    expect(originRequests[0]).toMatchObject({
+      sessionId,
+      origin: 'https://unapproved.example',
+    })
+
+    // Denying the prompt leaves the opener untouched on its original local page.
+    views.answerOrigin(sessionId, originRequests[0]!.id, 'deny')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(openerView.webContents.loadedUrls).toHaveLength(loadsBefore)
+
+    // Non-web schemes stay unconditionally denied without opening or prompting.
+    const badScheme = openerView.webContents.windowOpenHandler!({
+      url: 'file:///etc/passwd',
+      frameName: '',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: undefined,
+    } as Electron.HandlerDetails)
+    expect(badScheme).toEqual({ action: 'deny' })
+    expect(openerView.webContents.loadedUrls).toHaveLength(loadsBefore)
+    expect(originRequests).toHaveLength(1)
+
+    // Approved / local origins at MAX_SESSION_TABS still reuse the opener tab cleanly.
+    const allowedLocal = openerView.webContents.windowOpenHandler!({
+      url: 'http://127.0.0.1:3000/next',
+      frameName: '',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: undefined,
+    } as Electron.HandlerDetails)
+    expect(allowedLocal).toEqual({ action: 'deny' })
+    expect(openerView.webContents.loadedUrls.at(-1)).toBe('http://127.0.0.1:3000/next')
+  })
+
+  it('enforces strictOrigins on delayed window.open when agentDrives is true and agentActing is false (#6380)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, setControl } = await setup(win)
+    const sessionId = 'sess-window-open-delayed'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+
+    expect(views.agentNewTab(sessionId)).toBeTruthy()
+    views.navigate(sessionId, 'http://127.0.0.1:3000/app')
+    const openerView = createdViews[0]!
+    expect(openerView.webContents.windowOpenHandler).not.toBeNull()
+    const viewsBefore = createdViews.length
+
+    // Simulate post-click delayed setTimeout(() => window.open(...), 800) after settle() reset acting=false.
+    setControl({ kind: 'agent', acting: false })
+    const result = openerView.webContents.windowOpenHandler!({
+      url: 'https://unapproved.example/delayed',
+      frameName: '',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: undefined,
+    } as Electron.HandlerDetails)
+
+    expect(result).toEqual({ action: 'deny' })
+    expect(originRequests).toHaveLength(1)
+    expect(originRequests[0]).toMatchObject({
+      sessionId,
+      origin: 'https://unapproved.example',
+    })
+    // The gated placeholder tab must not have loaded the unapproved URL prior to approval.
+    const popupView = createdViews[viewsBefore]!
+    expect(popupView.webContents.loadedUrls).toEqual([])
+
+    // Explicit approval loads the requested URL in the gated tab; user-driven control still allows popups.
+    views.answerOrigin(sessionId, originRequests[0]!.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(popupView.webContents.loadedUrls).toEqual(['https://unapproved.example/delayed'])
+
+    setControl({ kind: 'idle' })
+    const userPopup = openerView.webContents.windowOpenHandler!({
+      url: 'https://user-opened.example/page',
+      frameName: '',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: undefined,
+    } as Electron.HandlerDetails)
+    expect(userPopup.action).toBe('allow')
+    expect(originRequests).toHaveLength(1)
   })
 })

@@ -1454,6 +1454,98 @@ describe('sessions', () => {
     await expect(connection.unarchiveSession('thread-old-2')).resolves.toBeUndefined()
     expect(unarchiveUnsupportedCalls).toBe(1)
   })
+
+  it('auto-unarchives and retries thread/resume once when Codex reports an archived session (#6369)', async () => {
+    const { server, connection } = await connect()
+
+    // 1. thread/resume fails with `session <id> is archived` -> auto thread/unarchive -> retry succeeds.
+    let resumeCalls = 0
+    server.on('thread/resume', (params) => {
+      resumeCalls++
+      const threadId = params.threadId as string
+      if (resumeCalls === 1) {
+        throw new FakeRpcError(
+          -32600,
+          `session ${threadId} is archived. Run \`codex resume --unarchive ${threadId}\``,
+        )
+      }
+      return threadResponse(threadId)
+    })
+
+    await expect(connection.resumeSession('thread-arch-1', '/project')).resolves.toBeDefined()
+    expect(resumeCalls).toBe(2)
+    expect(server.sent('thread/unarchive')).toEqual([{ threadId: 'thread-arch-1' }])
+
+    // Follow-up prompt works cleanly on the recovered thread.
+    const followUp = connection.prompt('thread-arch-1', [{ type: 'text', text: 'continue' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/completed', {
+      threadId: 'thread-arch-1',
+      turn: turn('turn-1', 'completed'),
+    })
+    expect((await followUp).stopReason).toBe('end_turn')
+
+    // 2. If thread/unarchive reports `not archived`, still retries thread/resume once cleanly.
+    let secondResumeCalls = 0
+    server.on('thread/resume', (params) => {
+      secondResumeCalls++
+      const threadId = params.threadId as string
+      if (secondResumeCalls === 1) {
+        throw new FakeRpcError(-32600, `thread ${threadId} is archived`)
+      }
+      return threadResponse(threadId)
+    })
+    server.on('thread/unarchive', () => {
+      throw new FakeRpcError(-32600, 'thread is not archived')
+    })
+    await expect(connection.resumeSession('thread-arch-2', '/project')).resolves.toBeDefined()
+    expect(secondResumeCalls).toBe(2)
+
+    // 3. Persistent archived error after one retry stops immediately (no infinite loop).
+    let persistentResumeCalls = 0
+    let persistentUnarchiveCalls = 0
+    server.on('thread/resume', (params) => {
+      persistentResumeCalls++
+      throw new FakeRpcError(-32600, `session ${String(params.threadId)} is archived`)
+    })
+    server.on('thread/unarchive', () => {
+      persistentUnarchiveCalls++
+      return {}
+    })
+    await expect(connection.resumeSession('thread-arch-3', '/project')).rejects.toThrow(
+      /is archived/,
+    )
+    expect(persistentUnarchiveCalls).toBe(1)
+    expect(persistentResumeCalls).toBe(2)
+
+    // 4. Real thread/unarchive failure propagates without retrying thread/resume.
+    let failResumeCalls = 0
+    server.on('thread/resume', (params) => {
+      failResumeCalls++
+      throw new FakeRpcError(-32600, `session ${String(params.threadId)} is archived`)
+    })
+    server.on('thread/unarchive', () => {
+      throw new FakeRpcError(-32600, 'thread thread-arch-4 already has an active writer')
+    })
+    await expect(connection.resumeSession('thread-arch-4', '/project')).rejects.toThrow(
+      /another Codex program/,
+    )
+    expect(failResumeCalls).toBe(1)
+
+    // 5. Unsupported thread/unarchive latches and preserves the original archived error.
+    let unsupportedUnarchiveCalls = 0
+    server.on('thread/unarchive', () => {
+      unsupportedUnarchiveCalls++
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    await expect(connection.resumeSession('thread-arch-5', '/project')).rejects.toThrow(
+      /is archived/,
+    )
+    await expect(connection.resumeSession('thread-arch-6', '/project')).rejects.toThrow(
+      /is archived/,
+    )
+    expect(unsupportedUnarchiveCalls).toBe(1)
+  })
 })
 
 describe('a turn', () => {
@@ -1660,6 +1752,167 @@ describe('a turn', () => {
     expect(server.sent('turn/interrupt')[0]).toEqual({ threadId: 'thread-1', turnId: 'turn-9' })
     server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-9', 'interrupted') })
     expect((await prompt).stopReason).toBe('cancelled')
+  })
+
+  it('aborts before sending turn/start or review/start when cancelled during listModels or thread/settings/update (#6426)', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+
+    // 1. Cancel prompt() while listModels() is paused (re-opened by account/updated).
+    let releaseModels: (() => void) | null = null
+    let modelsStarted!: () => void
+    const modelsEntered = new Promise<void>((resolve) => {
+      modelsStarted = resolve
+    })
+    server.on('model/list', async () => {
+      modelsStarted()
+      await new Promise<void>((resolve) => {
+        releaseModels = resolve
+      })
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+    server.notify('account/updated', { authMode: 'chatgpt', planType: 'plus' })
+    await modelsEntered
+
+    const cancelledPrompt = connection.prompt('thread-1', [{ type: 'text', text: 'do not send' }])
+    await tick()
+    await connection.cancel('thread-1')
+    await connection.cancel('thread-1') // Repeated Stop is idempotent.
+    releaseModels!()
+    expect((await cancelledPrompt).stopReason).toBe('cancelled')
+    expect(server.sent('turn/start')).toHaveLength(0)
+    expect(server.sent('turn/interrupt')).toHaveLength(0)
+
+    // 2. Cancel /review while listModels() is paused -> 0 thread/settings/update and 0 review/start.
+    let releaseReviewModels: (() => void) | null = null
+    let reviewModelsStarted!: () => void
+    const reviewModelsEntered = new Promise<void>((resolve) => {
+      reviewModelsStarted = resolve
+    })
+    server.on('model/list', async () => {
+      reviewModelsStarted()
+      await new Promise<void>((resolve) => {
+        releaseReviewModels = resolve
+      })
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+    server.notify('account/updated', { authMode: 'chatgpt', planType: 'plus' })
+    await reviewModelsEntered
+
+    const cancelledReview1 = connection.prompt('thread-1', [{ type: 'text', text: '/review' }])
+    await tick()
+    await connection.cancel('thread-1')
+    releaseReviewModels!()
+    expect((await cancelledReview1).stopReason).toBe('cancelled')
+    expect(server.sent('thread/settings/update')).toHaveLength(0)
+    expect(server.sent('review/start')).toHaveLength(0)
+
+    // 3. Cancel /review while thread/settings/update is paused -> 0 review/start.
+    server.on('model/list', () => ({ data: FAKE_MODELS, nextCursor: null }))
+    let releaseSettings!: () => void
+    server.on('thread/settings/update', async () => {
+      await new Promise<void>((resolve) => {
+        releaseSettings = resolve
+      })
+      return {}
+    })
+    const cancelledReview2 = connection.prompt('thread-1', [{ type: 'text', text: '/review' }])
+    await until(() => server.sent('thread/settings/update').length === 1)
+    await connection.cancel('thread-1')
+    releaseSettings()
+    expect((await cancelledReview2).stopReason).toBe('cancelled')
+    expect(server.sent('review/start')).toHaveLength(0)
+    expect(server.sent('turn/interrupt')).toHaveLength(0)
+
+    // 4. Subsequent prompt works cleanly on the same thread.
+    const nextTurn = connection.prompt('thread-1', [{ type: 'text', text: 'carry on' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    expect((await nextTurn).stopReason).toBe('end_turn')
+  })
+
+  it('deduplicates deferred turn/interrupt across turn/started and turn/start, handles rejection without unhandledRejection, and keeps session usable (#6426)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const { server, connection, logs } = await connect()
+      await connection.newSession('/project')
+
+      // 1. turn/started arrives BEFORE turn/start response -> turn/interrupt fires at most once.
+      let releaseStart1!: () => void
+      server.on('turn/start', async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart1 = resolve
+        })
+        return { turn: turn('turn-10') }
+      })
+      const p1 = connection.prompt('thread-1', [{ type: 'text', text: 'one' }])
+      await until(() => server.sent('turn/start').length === 1)
+      await connection.cancel('thread-1')
+      server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-10') })
+      await until(() => server.sent('turn/interrupt').length === 1)
+      await connection.cancel('thread-1') // Repeated Stop after turnId arrived stays deduplicated.
+      releaseStart1()
+      await tick()
+      expect(server.sent('turn/interrupt')).toHaveLength(1)
+      server.notify('turn/completed', {
+        threadId: 'thread-1',
+        turn: turn('turn-10', 'interrupted'),
+      })
+      expect((await p1).stopReason).toBe('cancelled')
+
+      // 2. turn/start response arrives BEFORE turn/started AND turn/interrupt rejects with a real error.
+      let releaseStart2!: () => void
+      server.on('turn/start', async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart2 = resolve
+        })
+        return { turn: turn('turn-11') }
+      })
+      server.on('turn/interrupt', () => {
+        throw new FakeRpcError(-32600, 'interrupt rpc failure')
+      })
+
+      const p2 = connection.prompt('thread-1', [{ type: 'text', text: 'two' }])
+      await until(() => server.sent('turn/start').length === 2)
+      await connection.cancel('thread-1')
+      releaseStart2()
+      expect((await p2).stopReason).toBe('cancelled')
+      await tick()
+      expect(server.sent('turn/interrupt')).toHaveLength(2)
+      expect(logs.some((line) => line.includes('deferred turn/interrupt failed'))).toBe(true)
+
+      // 3. Session remains usable immediately, and late turn/started + turn/completed for turn-11
+      //    do not corrupt the next turn while its turnId is still pending.
+      let releaseStart3!: () => void
+      server.on('turn/start', async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart3 = resolve
+        })
+        return { turn: turn('turn-12') }
+      })
+      const p3 = connection.prompt('thread-1', [{ type: 'text', text: 'three' }])
+      await until(() => server.sent('turn/start').length === 3)
+      // Stale notifications from abandoned turn-11 arrive while turn-12 has not returned its id yet.
+      server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-11') })
+      server.notify('turn/completed', {
+        threadId: 'thread-1',
+        turn: turn('turn-11', 'interrupted'),
+      })
+      await tick()
+      releaseStart3()
+      await tick()
+      server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-12', 'completed') })
+      const res3 = await p3
+      expect(res3.stopReason).toBe('end_turn')
+      expect(res3.turnId).toBe('turn-12')
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 
   it('rejects the turn of a connection that closed', async () => {

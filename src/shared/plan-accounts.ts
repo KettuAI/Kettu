@@ -1,6 +1,6 @@
 // Pure subscription-account merge helpers and associated-profile summaries for Plan limits.
 
-import type { AgentStatus } from './agent-host'
+import type { AgentStatus, PlanLimit } from './agent-host'
 import type { AgentId } from './thread'
 
 /** A configured agent profile on a host (null being this computer) associated with a plan card. */
@@ -161,4 +161,145 @@ export function associatedProfilesSummary(
     crossHost,
     entries,
   }
+}
+
+/** A computer's agent a refresh can read a card's limits through. */
+export interface PlanLimitReadWay {
+  hostId: string | null
+  agentId: AgentId
+}
+
+/** Fields inspected when deciding which visible plan-limit cards need a refresh on the Usage page. */
+export type PlanLimitReadAgent = Pick<
+  AgentStatus,
+  | 'id'
+  | 'harnessId'
+  | 'state'
+  | 'disabled'
+  | 'registered'
+  | 'account'
+  | 'limits'
+  | 'balances'
+  | 'providers'
+> & { capabilities: Pick<AgentStatus['capabilities'], 'reports'> }
+
+/** One host's agents as inspected by Usage page plan-limit read selection, null being this computer. */
+export interface PlanLimitReadHostList {
+  hostId: string | null
+  agents: readonly PlanLimitReadAgent[]
+}
+
+/** Minimal newest-reading snapshot needed to check whether an account already has cached limits. */
+export interface PlanLimitReadingSnapshot {
+  limits: readonly PlanLimit[]
+}
+
+/** Deduplicated per-mount ledger of plan-limit reads already enqueued by the Usage page. */
+export interface RequestedPlanLimitReads {
+  keys: ReadonlySet<string>
+  ways: ReadonlySet<string>
+  entries: ReadonlyMap<string, readonly PlanLimitReadWay[]>
+}
+
+export const EMPTY_REQUESTED_PLAN_LIMITS: RequestedPlanLimitReads = {
+  keys: new Set(),
+  ways: new Set(),
+  entries: new Map(),
+}
+
+/** A key for what is one computer's own, such as an agent whose account cannot be told. */
+export const planOwnKey = (hostId: string | null, id: string): string => `${hostId ?? ''}/${id}`
+
+/** The key of an account's card or read, the same on every computer. */
+export const planAccountCardKey = (account: string): string => `account:${account}`
+
+/**
+ * Selects newly-visible plan-limit card keys to read for the current Usage page mount.
+ *
+ * Unlike a mount-only snapshot, this can be called reactively as `used`, `shownHosts`, `readings`,
+ * or remote host reachability populate asynchronously: keys and `(hostId, agentId)` ways already
+ * present in `requested` are skipped so each visible account is read at most once per mount and
+ * late account-identity discovery cannot trigger a duplicate refresh.
+ */
+export function selectPlanLimitReads(input: {
+  away: boolean
+  shownHosts: readonly PlanLimitReadHostList[]
+  readings: ReadonlyMap<string, PlanLimitReadingSnapshot>
+  used: Readonly<Record<string, readonly AgentId[]>>
+  waysByKey: ReadonlyMap<string, readonly PlanLimitReadWay[]>
+  requested: RequestedPlanLimitReads
+}): Map<string, readonly PlanLimitReadWay[]> {
+  const selected = new Map<string, readonly PlanLimitReadWay[]>()
+  if (input.away) return selected
+
+  const targetKeys = new Set<string>()
+  for (const { hostId, agents } of input.shownHosts) {
+    const usedHere = input.used[hostId ?? ''] ?? []
+    for (const agent of agents) {
+      if (
+        agent.harnessId === 'opencode' &&
+        agent.registered !== false &&
+        !agent.disabled &&
+        (agent.state === 'ready' || agent.state === 'available')
+      ) {
+        targetKeys.add(planOwnKey(hostId, agent.id))
+      }
+      const providers = (agent.providers ?? []).filter(
+        (provider) => (provider.usage?.limits.length ?? 0) > 0 || provider.usage?.state === 'error',
+      )
+      if (agent.harnessId === 'opencode' && providers.length > 0) {
+        for (const provider of providers) {
+          targetKeys.add(planOwnKey(hostId, `${agent.id}:${provider.id}`))
+        }
+        continue
+      }
+      const account = planAccountKey(agent)
+      const limits =
+        (account === null ? undefined : input.readings.get(account)?.limits) ?? agent.limits
+      const balances = agent.balances ?? []
+      const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
+      if (!shown) continue
+      const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
+      if (
+        limits.length === 0 &&
+        balances.length === 0 &&
+        (perRequest || !agent.capabilities.reports)
+      ) {
+        continue
+      }
+      const key = account === null ? planOwnKey(hostId, agent.id) : planAccountCardKey(account)
+      targetKeys.add(key)
+    }
+  }
+
+  for (const [key, ways] of input.waysByKey) {
+    if (ways.length === 0) continue
+    const matchesTarget =
+      targetKeys.has(key) || [...targetKeys].some((cardKey) => cardKey.startsWith(`${key}:`))
+    if (!matchesTarget) continue
+    if (input.requested.keys.has(key)) continue
+    if (ways.some((way) => input.requested.ways.has(planOwnKey(way.hostId, way.agentId)))) continue
+    selected.set(key, ways)
+  }
+
+  return selected
+}
+
+/** Merges newly selected plan-limit reads into the per-mount deduplication ledger. */
+export function mergeRequestedPlanLimits(
+  previous: RequestedPlanLimitReads,
+  nextReads: ReadonlyMap<string, readonly PlanLimitReadWay[]>,
+): RequestedPlanLimitReads {
+  if (nextReads.size === 0) return previous
+  const keys = new Set(previous.keys)
+  const ways = new Set(previous.ways)
+  const entries = new Map(previous.entries)
+  for (const [key, readWays] of nextReads) {
+    keys.add(key)
+    entries.set(key, readWays)
+    for (const way of readWays) {
+      ways.add(planOwnKey(way.hostId, way.agentId))
+    }
+  }
+  return { keys, ways, entries }
 }

@@ -28,8 +28,18 @@ export const AGY_LEGACY_TOKEN_FILENAME = 'jetski-standalone-oauth-token'
 const MAX_TOKEN_FILE_BYTES = 1024 * 1024
 const MAX_LOG_READ_BYTES = 64 * 1024
 const MAX_LOG_CANDIDATES_PER_KIND = 6
+const MAX_ACP_LOG_TAIL_BYTES = 32 * 1024
+const MAX_ACP_LOG_CANDIDATES = 8
+const ACP_LOG_LOOKBACK_MS = 2_000
 const LOG_FILENAME_TS_RE = /(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})/
 const GLOG_LINE_TS_RE = /^[IWEF](\d{2})(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?\s/
+const ISO_LOG_LINE_TS_RE =
+  /^\[?(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?\]?\s/
+const GO_STD_LOG_LINE_TS_RE = /^(\d{4})\/(\d{2})\/(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?\s/
+const TIME_ONLY_BRACKET_TS_RE = /^\[(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?\]\s/
+const GLOG_PREFIX_RE = /^[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+\d+\s+[^\]]+\]\s*/
+const AGY_AUTH_LOG_CONTEXT_RE =
+  /\b(?:oauth2?|keyring(?:auth)?|auth|token|credentials?)\b|oauth2\.googleapis\.com|server_oauth\.go|auth\.go/i
 
 /**
  * Ambient auth and gateway variables that can hijack or corrupt an isolated Antigravity OAuth
@@ -731,4 +741,241 @@ export async function readDefaultAgyObservedIdentity(
     sourceKey: log.sourceKey,
     tokenUsable: tokenFileUsable,
   }
+}
+
+export interface AgyRecentAcpTransientOptions {
+  home: string | null
+  platform?: Platform
+  sinceMs: number
+  /** Whether file-backed OAuth token storage is required for this account (isolated ownHome or forced file storage). */
+  fileTokenRequired?: boolean
+  /** Optional active `agy acp` process PIDs to prioritize matching `acp-*-<pid>.log` files. */
+  pids?: readonly number[]
+  /** Optional non-default `<home>/.gemini/<dir>` folder names to also inspect. */
+  appDataDirs?: readonly string[]
+  now?: number
+}
+
+function parseFracMs(raw: string | undefined): number {
+  return raw ? Math.floor(Number(raw.slice(0, 3).padEnd(3, '0'))) : 0
+}
+
+function parseAgyLogLineTimestamp(
+  line: string,
+  refYear: number,
+  refMonth: number,
+  refDay: number,
+): number | null {
+  const glog = parseGlogLineTimestamp(line, refYear, refMonth)
+  if (glog !== null) return glog
+
+  const iso = ISO_LOG_LINE_TS_RE.exec(line)
+  if (iso) {
+    const [, y, mo, d, h, mi, s, frac, tz] = iso
+    if (tz) {
+      const parsed = Date.parse(
+        `${y}-${mo}-${d}T${h}:${mi}:${s}.${(frac ?? '0').slice(0, 3).padEnd(3, '0')}${tz}`,
+      )
+      return Number.isFinite(parsed) ? parsed : null
+    }
+    const ts = new Date(
+      Number(y),
+      Number(mo) - 1,
+      Number(d),
+      Number(h),
+      Number(mi),
+      Number(s),
+      parseFracMs(frac),
+    ).getTime()
+    return Number.isFinite(ts) ? ts : null
+  }
+
+  const goStd = GO_STD_LOG_LINE_TS_RE.exec(line)
+  if (goStd) {
+    const [, y, mo, d, h, mi, s, frac] = goStd
+    const ts = new Date(
+      Number(y),
+      Number(mo) - 1,
+      Number(d),
+      Number(h),
+      Number(mi),
+      Number(s),
+      parseFracMs(frac),
+    ).getTime()
+    return Number.isFinite(ts) ? ts : null
+  }
+
+  const timeOnly = TIME_ONLY_BRACKET_TS_RE.exec(line)
+  if (timeOnly) {
+    const [, h, mi, s, frac] = timeOnly
+    const ts = new Date(
+      refYear,
+      refMonth - 1,
+      refDay,
+      Number(h),
+      Number(mi),
+      Number(s),
+      parseFracMs(frac),
+    ).getTime()
+    return Number.isFinite(ts) ? ts : null
+  }
+
+  return null
+}
+
+function cleanAgyTransientLogLine(line: string): string {
+  const stripped = line
+    .replace(GLOG_PREFIX_RE, '')
+    .replace(ISO_LOG_LINE_TS_RE, '')
+    .replace(GO_STD_LOG_LINE_TS_RE, '')
+    .replace(TIME_ONLY_BRACKET_TS_RE, '')
+    .trim()
+  return (stripped || line.trim()).slice(0, 180)
+}
+
+function isSafeGeminiSubdir(dir: string): boolean {
+  return dir.length > 0 && dir !== '.' && dir !== '..' && !/[/\\]/.test(dir)
+}
+
+async function readAcpLogTail(file: string, size: number): Promise<string | null> {
+  if (size <= MAX_ACP_LOG_TAIL_BYTES) {
+    return readFile(file, 'utf8').catch(() => null)
+  }
+  let handle: Awaited<ReturnType<typeof open>> | null = null
+  try {
+    handle = await open(file, 'r')
+    const tail = await readLogRange(
+      handle,
+      Math.max(0, size - MAX_ACP_LOG_TAIL_BYTES),
+      MAX_ACP_LOG_TAIL_BYTES,
+    )
+    const firstNewline = tail.indexOf('\n')
+    return firstNewline >= 0 ? tail.slice(firstNewline + 1) : tail
+  } catch {
+    return null
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+function extractRecentLogLines(tail: string, mtimeMs: number, cutoffMs: number): string[] {
+  const refDate = new Date(mtimeMs)
+  const refYear = refDate.getFullYear()
+  const refMonth = refDate.getMonth() + 1
+  const refDay = refDate.getDate()
+  const parsed: Array<{ line: string; ts: number | null }> = []
+  let sawAnyTimestamp = false
+  let currentTs: number | null = null
+  for (const rawLine of tail.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const ts = parseAgyLogLineTimestamp(line, refYear, refMonth, refDay)
+    if (ts !== null) {
+      sawAnyTimestamp = true
+      currentTs = ts
+    }
+    parsed.push({ line, ts: currentTs })
+  }
+  if (!sawAnyTimestamp) return parsed.map((item) => item.line)
+  return parsed.filter((item) => item.ts !== null && item.ts >= cutoffMs).map((item) => item.line)
+}
+
+/**
+ * Verifies whether a bare `-32000 Authentication required` returned by `agy acp` was caused by a
+ * transient OAuth refresh network/proxy error recorded in the account's own recent `acp-*.log`
+ * files during the failed request window.
+ *
+ * Strictly scoped to `options.home` and `[sinceMs - 2s, now]`. Never downgrades when:
+ * - a file-backed account has no usable local OAuth token (`readAgyTokenSummary().usable === false`),
+ * - any line in the recent log window carries an explicit auth rejection (`invalid_grant`, `401`, etc.), or
+ * - a keyring account without a file token only shows non-auth log noise.
+ */
+export async function detectAgyRecentAcpTransientNetworkError(
+  options: AgyRecentAcpTransientOptions,
+): Promise<string | null> {
+  if (!options.home) return null
+  const platform = options.platform ?? (process.platform as Platform)
+  const now = options.now ?? Date.now()
+  const tokenSummary = await readAgyTokenSummary(antigravityTokenFile(options.home, platform), now)
+  if (options.fileTokenRequired && !tokenSummary.usable) return null
+  if (tokenSummary.exists && !tokenSummary.usable) return null
+
+  const p = pathMod(platform)
+  const subdirs = new Set<string>(['antigravity-cli'])
+  for (const extra of options.appDataDirs ?? []) {
+    if (isSafeGeminiSubdir(extra)) subdirs.add(extra)
+  }
+
+  const cutoffMs = options.sinceMs - ACP_LOG_LOOKBACK_MS
+  const pidSuffixes = (options.pids ?? [])
+    .filter((pid) => Number.isInteger(pid) && pid > 0)
+    .map((pid) => `-${pid}.log`)
+
+  let authTransientMatch: { mtimeMs: number; line: string } | null = null
+  let genericTransientMatch: { mtimeMs: number; line: string } | null = null
+
+  for (const subdir of subdirs) {
+    const logDir = p.join(options.home, '.gemini', subdir, 'log')
+    let entries: string[]
+    try {
+      entries = await readdir(logDir)
+    } catch {
+      continue
+    }
+    const acpLogs = entries.filter((name) => name.startsWith('acp-') && name.endsWith('.log'))
+    if (acpLogs.length === 0) continue
+
+    const picked = new Set<string>()
+    for (const suffix of pidSuffixes) {
+      for (const name of acpLogs) {
+        if (name.endsWith(suffix)) picked.add(name)
+      }
+    }
+    for (const name of [...acpLogs].sort(compareCandidateNames).slice(0, MAX_ACP_LOG_CANDIDATES)) {
+      picked.add(name)
+    }
+
+    const candidates: Array<{ file: string; mtimeMs: number; size: number }> = []
+    for (const name of picked) {
+      const file = p.join(logDir, name)
+      const info = await stat(file).catch(() => null)
+      if (!info || !info.isFile() || info.size <= 0 || info.mtimeMs < cutoffMs) continue
+      candidates.push({ file, mtimeMs: info.mtimeMs, size: info.size })
+    }
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs)
+
+    for (const candidate of candidates) {
+      const tail = await readAcpLogTail(candidate.file, candidate.size)
+      if (!tail) continue
+      const recentLines = extractRecentLogLines(tail, candidate.mtimeMs, cutoffMs)
+      if (recentLines.length === 0) continue
+
+      let fileAuthLine: string | null = null
+      let fileGenericLine: string | null = null
+      for (const line of recentLines) {
+        // Explicit OAuth/HTTP rejection on any recent line takes absolute precedence over transient errors.
+        if (isAgyExplicitAuthRejection(line)) return null
+        if (!isAgyTransientNetworkError(line)) continue
+        if (AGY_AUTH_LOG_CONTEXT_RE.test(line)) {
+          fileAuthLine = line
+        } else if (tokenSummary.usable) {
+          fileGenericLine = line
+        }
+      }
+      if (
+        fileAuthLine !== null &&
+        (!authTransientMatch || candidate.mtimeMs > authTransientMatch.mtimeMs)
+      ) {
+        authTransientMatch = { mtimeMs: candidate.mtimeMs, line: fileAuthLine }
+      } else if (
+        fileGenericLine !== null &&
+        (!genericTransientMatch || candidate.mtimeMs > genericTransientMatch.mtimeMs)
+      ) {
+        genericTransientMatch = { mtimeMs: candidate.mtimeMs, line: fileGenericLine }
+      }
+    }
+  }
+
+  const best = authTransientMatch ?? (tokenSummary.usable ? genericTransientMatch : null)
+  return best ? cleanAgyTransientLogLine(best.line) : null
 }

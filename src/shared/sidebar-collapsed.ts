@@ -465,3 +465,26 @@ export function collectVisibleSidebarOrder<
 
   return out
 }
+
+export interface ParentRowExpansionInput {
+  hasChildren: boolean
+  userExpanded: boolean | undefined
+  childActive: boolean
+  swarmActive: boolean
+}
+
+/**
+ * Resolves a parent sidebar row's expanded state and whether auto-expansion should latch into
+ * `expandedParents`. Latching on either sub-session or Swarm activity keeps Swarm member lists
+ * from flickering open and shut as workers alternate between working and idle, while still
+ * honoring explicit user collapse (`userExpanded === false`).
+ */
+export function resolveParentRowExpansion(input: ParentRowExpansionInput): {
+  expanded: boolean
+  shouldLatch: boolean
+} {
+  const autoExpand = input.childActive || input.swarmActive
+  const expanded = input.hasChildren && (input.userExpanded ?? autoExpand)
+  const shouldLatch = input.hasChildren && autoExpand && input.userExpanded === undefined
+  return { expanded, shouldLatch }
+}

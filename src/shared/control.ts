@@ -104,6 +104,8 @@ export interface SurfaceControlsDeps {
   changed(key: string, state: SurfaceControl): void
   /** The user handed a surface back after holding it for `durationMs`. */
   handedBack?(key: string, durationMs: number): void
+  /** The user answered a step the agent asked for while no `ask()` call waited for it. */
+  askAnswered?(key: string, outcome: ControlOutcome): void
   now?(): number
 }
 
@@ -299,6 +301,7 @@ export class SurfaceControls {
     for (const asker of askers) asker.resolve(outcome)
     this.release(surface)
     this.emit(key)
+    if (askers.length === 0) this.deps.askAnswered?.(key, outcome)
     return true
   }
 

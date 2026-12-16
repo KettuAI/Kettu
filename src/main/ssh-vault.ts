@@ -2,8 +2,9 @@
 // secrets isolated in `SshSecretsStore` and emits safe snapshots to clients and agent-host.
 
 import { randomUUID } from 'node:crypto'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import path, { dirname, isAbsolute, join } from 'node:path'
 import {
   isValidSshAgentProvider,
   isValidSshAlias,
@@ -37,6 +38,7 @@ import {
   type SshTrustHostKeyEntry,
   type SshVaultSnapshot,
 } from '@shared/ssh-vault'
+import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import {
@@ -63,6 +65,62 @@ import {
 const VERSION = 1
 const MAX_NOTE_CHARS = 240
 const MAX_CRED_NAME_CHARS = 80
+const MAX_CONFIG_FILE_CHARS = 4_096
+const POSIX_EXEC_MASK = 0o111
+
+interface SshConfigLocationOptions {
+  home?: string
+  file?: string
+  platform?: NodeJS.Platform
+}
+
+interface TrustedSshConfigSet {
+  byPath: Map<string, { file: string; real: string }>
+  byReal: Map<string, string>
+}
+
+function isLocalAbsoluteConfigPath(
+  value: unknown,
+  platform: NodeJS.Platform = process.platform,
+): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_CONFIG_FILE_CHARS &&
+    !/[\0\r\n]/.test(value) &&
+    isLocalAbsolutePath(value, platform)
+  )
+}
+
+function normalizeComparablePath(filePath: string, platform: NodeJS.Platform): string {
+  const api = platform === 'win32' ? path.win32 : path.posix
+  const resolved = api.resolve(filePath)
+  return platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+async function resolveSafeRegularConfigFile(
+  filePath: string,
+  platform: NodeJS.Platform,
+): Promise<string | null> {
+  if (!isLocalAbsoluteConfigPath(filePath, platform)) return null
+  if (isBlockedExecutablePath(filePath, platform)) return null
+  let real: string
+  try {
+    real = await realpath(filePath)
+  } catch {
+    return null
+  }
+  if (!isLocalAbsoluteConfigPath(real, platform)) return null
+  if (isBlockedExecutablePath(real, platform)) return null
+  try {
+    const info = await stat(real)
+    if (!info.isFile()) return null
+    if (platform !== 'win32' && (info.mode & POSIX_EXEC_MASK) !== 0) return null
+    return real
+  } catch {
+    return null
+  }
+}
 
 interface VaultFile {
   version: 1
@@ -124,6 +182,7 @@ function isValidStoredServer(raw: unknown): raw is ManagedSshServer {
     Array.isArray(raw.groups) &&
     (raw.tier === 'standard' || raw.tier === 'production') &&
     typeof raw.note === 'string' &&
+    (raw.configFile === undefined || typeof raw.configFile === 'string') &&
     typeof raw.updatedAt === 'number'
   )
 }
@@ -152,6 +211,7 @@ export class SshVault {
   private credentials: SshCredentialMeta[]
   private writeQueue: Promise<void> = Promise.resolve()
   private readonly knownHostsFile: string
+  private readonly sshConfigOptions?: SshConfigLocationOptions
 
   private constructor(
     private readonly file: string,
@@ -160,8 +220,10 @@ export class SshVault {
     private readonly onChanged: (snapshot: SshVaultSnapshot) => void,
     _log: Logger,
     state: VaultFile,
+    sshConfigOptions?: SshConfigLocationOptions,
   ) {
     this.knownHostsFile = knownHostsFile
+    this.sshConfigOptions = sshConfigOptions
     this.enabled = state.enabled
     this.configSignInMigrated = state.configSignInMigrated === true
     this.servers = state.servers
@@ -182,6 +244,15 @@ export class SshVault {
     }
   }): Promise<SshVault> {
     const knownHostsFile = options.knownHostsFile ?? sshKnownHostsFile(dirname(options.file))
+    const sshConfigLocation: SshConfigLocationOptions | undefined = options.sshConfig
+      ? {
+          ...(options.sshConfig.home !== undefined ? { home: options.sshConfig.home } : {}),
+          ...(options.sshConfig.file !== undefined ? { file: options.sshConfig.file } : {}),
+          ...(options.sshConfig.platform !== undefined
+            ? { platform: options.sshConfig.platform }
+            : {}),
+        }
+      : undefined
     const read = await readJsonFile(options.file)
     if (read.kind === 'missing') {
       return new SshVault(
@@ -197,6 +268,7 @@ export class SshVault {
           servers: [],
           credentials: [],
         },
+        sshConfigLocation,
       )
     }
     if (read.kind === 'ok') {
@@ -213,6 +285,7 @@ export class SshVault {
           options.changed,
           options.log,
           parsed,
+          sshConfigLocation,
         )
         if (!vault.configSignInMigrated) {
           await vault.migrateCredentialLessConfigServers(options.sshConfig)
@@ -236,6 +309,7 @@ export class SshVault {
         servers: [],
         credentials: [],
       },
+      sshConfigLocation,
     )
   }
 
@@ -290,7 +364,9 @@ export class SshVault {
           if (!resolved) continue
           item.server.signIn = 'ssh_config'
           item.server.source = 'ssh_config'
-          item.server.configFile = item.entry.file
+          if (await resolveSafeRegularConfigFile(item.entry.file, platform)) {
+            item.server.configFile = item.entry.file
+          }
           if (resolved.proxyJump && !item.server.proxyJump) {
             item.server.proxyJump = resolved.proxyJump
           }
@@ -334,13 +410,85 @@ export class SshVault {
     }
   }
 
-  /** Returns the trusted SSH config file path for a server (or default `~/.ssh/config`). */
-  configFileFor(serverId?: string): string {
+  private resolveSshConfigLocation(): {
+    home: string
+    platform: NodeJS.Platform
+    rootFile: string
+  } {
+    const home = this.sshConfigOptions?.home ?? homedir()
+    const platform = this.sshConfigOptions?.platform ?? process.platform
+    const rootFile = this.sshConfigOptions?.file ?? defaultSshConfigFile(home, platform)
+    return { home, platform, rootFile }
+  }
+
+  private async discoverTrustedSshConfigSet(): Promise<TrustedSshConfigSet> {
+    const { home, platform, rootFile } = this.resolveSshConfigLocation()
+    const byPath = new Map<string, { file: string; real: string }>()
+    const byReal = new Map<string, string>()
+
+    const register = async (candidate: string): Promise<void> => {
+      const key = normalizeComparablePath(candidate, platform)
+      if (byPath.has(key)) return
+      const real = await resolveSafeRegularConfigFile(candidate, platform)
+      if (!real) return
+      byPath.set(key, { file: candidate, real })
+      const realKey = normalizeComparablePath(real, platform)
+      if (!byReal.has(realKey)) byReal.set(realKey, candidate)
+    }
+
+    await register(rootFile)
+    const read = await readConfigAliasesWithSource(rootFile, { home, platform })
+    if (!('failed' in read)) {
+      for (const entry of read.entries) {
+        await register(entry.file)
+      }
+    }
+    return { byPath, byReal }
+  }
+
+  private async verifyTrustedConfigFile(
+    candidate: string,
+    preloaded?: TrustedSshConfigSet,
+  ): Promise<string | null> {
+    const { platform } = this.resolveSshConfigLocation()
+    const trimmed = candidate.trim()
+    if (!isLocalAbsoluteConfigPath(trimmed, platform)) return null
+    if (isBlockedExecutablePath(trimmed, platform)) return null
+
+    const trusted = preloaded ?? (await this.discoverTrustedSshConfigSet())
+    const direct = trusted.byPath.get(normalizeComparablePath(trimmed, platform))
+    if (direct) return direct.file
+
+    // Reject symlinks located outside the discovered SSH config tree even if they point to one.
+    try {
+      const info = await lstat(trimmed)
+      if (info.isSymbolicLink()) return null
+    } catch {
+      return null
+    }
+    const real = await resolveSafeRegularConfigFile(trimmed, platform)
+    if (!real) return null
+    return trusted.byReal.get(normalizeComparablePath(real, platform)) ?? null
+  }
+
+  /**
+   * Returns a verified SSH config file path for a server (or default `~/.ssh/config`).
+   * Rejects any stored `configFile` that is not a regular non-executable file in the
+   * main-process discovered SSH config tree.
+   */
+  async configFileFor(serverId?: string): Promise<string> {
+    const { rootFile } = this.resolveSshConfigLocation()
     if (serverId) {
       const found = this.servers.find((s) => s.id === serverId && !s.deletedAt)
-      if (found?.configFile) return found.configFile
+      if (found?.configFile !== undefined) {
+        const verified = await this.verifyTrustedConfigFile(found.configFile)
+        if (!verified) {
+          throw new Error('Refused to open untrusted SSH config file.')
+        }
+        return verified
+      }
     }
-    return defaultSshConfigFile()
+    return rootFile
   }
 
   async setEnabled(enabled: boolean): Promise<SshVaultSnapshot> {
@@ -420,12 +568,16 @@ export class SshVault {
         : input.proxyJump !== undefined
           ? input.proxyJump.trim() || undefined
           : existing?.proxyJump
-    const configFile =
-      input.configFile === null
-        ? undefined
-        : input.configFile !== undefined
-          ? input.configFile.trim() || undefined
-          : existing?.configFile
+    const { platform } = this.resolveSshConfigLocation()
+    // Never trust arbitrary client-supplied configFile paths: preserve existing main-owned
+    // configFile on edits (unless explicitly cleared with null), and ignore overrides.
+    const preservedConfigFile =
+      existing?.configFile &&
+      isLocalAbsoluteConfigPath(existing.configFile, platform) &&
+      !isBlockedExecutablePath(existing.configFile, platform)
+        ? existing.configFile
+        : undefined
+    const configFile = input.configFile === null ? undefined : preservedConfigFile
 
     // Clear trusted host key if host or port changed so the new endpoint must be verified.
     const endpointChanged = existing && (existing.host !== host || existing.port !== port)
@@ -988,7 +1140,9 @@ export class SshVault {
   }): Promise<
     { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
   > {
-    const result = await listSshConfigEntries(options)
+    const mergedOptions =
+      this.sshConfigOptions || options ? { ...this.sshConfigOptions, ...options } : undefined
+    const result = await listSshConfigEntries(mergedOptions)
     if (result.state !== 'ok') {
       return { state: 'failed', reason: result.reason }
     }
@@ -1029,8 +1183,27 @@ export class SshVault {
     )
 
     const pendingJumps: { server: ManagedSshServer; jumpAlias: string }[] = []
+    const needsConfigCheck = candidates.some(
+      (c) =>
+        isRecord(c) &&
+        c.source === 'ssh_config' &&
+        typeof c.configFile === 'string' &&
+        c.configFile.trim().length > 0,
+    )
+    const trustedConfigFiles = needsConfigCheck
+      ? await this.discoverTrustedSshConfigSet()
+      : undefined
 
     for (const c of candidates) {
+      if (
+        !isRecord(c) ||
+        typeof c.alias !== 'string' ||
+        typeof c.host !== 'string' ||
+        typeof c.username !== 'string' ||
+        typeof c.port !== 'number'
+      ) {
+        continue
+      }
       if (this.activeServerCount() >= MAX_MANAGED_SSH_SERVERS) {
         skipped.push(c.alias)
         continue
@@ -1047,11 +1220,18 @@ export class SshVault {
         continue
       }
       existingAliases.add(lower)
-      const groups = normalizeSshGroups([...c.groups, ...(options.group ? [options.group] : [])])
+      const rawGroups = Array.isArray(c.groups)
+        ? c.groups.filter((g): g is string => typeof g === 'string')
+        : []
+      const groups = normalizeSshGroups([...rawGroups, ...(options.group ? [options.group] : [])])
       const fromConfig = c.source === 'ssh_config'
       const signIn: SshSignInMode =
         options.signIn ??
         (options.credentialId ? 'credential' : fromConfig ? 'ssh_config' : 'credential')
+      const verifiedConfigFile =
+        fromConfig && typeof c.configFile === 'string' && c.configFile.trim().length > 0
+          ? await this.verifyTrustedConfigFile(c.configFile, trustedConfigFiles)
+          : null
       const record: ManagedSshServer = {
         id: randomUUID(),
         alias: c.alias,
@@ -1059,12 +1239,14 @@ export class SshVault {
         port: c.port,
         username: c.username,
         groups,
-        tier: options.tier ?? c.tier,
-        note: (c.note ?? '').trim().slice(0, MAX_NOTE_CHARS),
+        tier: options.tier ?? (c.tier === 'production' ? 'production' : 'standard'),
+        note: (typeof c.note === 'string' ? c.note : '').trim().slice(0, MAX_NOTE_CHARS),
         signIn,
         source: fromConfig ? 'ssh_config' : 'manual',
-        ...(fromConfig && c.jumpAlias ? { proxyJump: c.jumpAlias } : {}),
-        ...(c.configFile ? { configFile: c.configFile } : {}),
+        ...(fromConfig && typeof c.jumpAlias === 'string' && c.jumpAlias
+          ? { proxyJump: c.jumpAlias }
+          : {}),
+        ...(verifiedConfigFile ? { configFile: verifiedConfigFile } : {}),
         ...(signIn === 'credential' && options.credentialId
           ? { credentialId: options.credentialId }
           : {}),
@@ -1072,7 +1254,9 @@ export class SshVault {
       }
       this.servers.push(record)
       imported.push(record)
-      if (c.jumpAlias) pendingJumps.push({ server: record, jumpAlias: c.jumpAlias })
+      if (typeof c.jumpAlias === 'string' && c.jumpAlias) {
+        pendingJumps.push({ server: record, jumpAlias: c.jumpAlias })
+      }
     }
 
     // Second pass: resolve jump host references by alias if present.

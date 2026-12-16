@@ -123,7 +123,7 @@ import {
   keepsCompletedSlash,
   orderSlashMatches,
   slashAt,
-  slashPopoverAt,
+  SlashPopoverTracker,
   type CompletedSlash,
 } from './slash'
 import { slashKeys } from './slash-list'
@@ -321,6 +321,7 @@ export const PromptBox = memo(function PromptBox({
   // The `#` whose GitHub reference picker Esc or a click elsewhere closed.
   const [hashDismissed, setHashDismissed] = useState<number | null>(null)
   const [compositionStore] = useState(() => new CompositionStore())
+  const [slashTracker] = useState(() => new SlashPopoverTracker(draft, source.text, source.caret))
   const [popover, setPopover] = useState<PopoverView | null>(null)
   const [viewing, setViewing] = useState<TextDialogTarget | null>(null)
   const otherHost = useOtherHost(hostId)
@@ -429,8 +430,9 @@ export const PromptBox = memo(function PromptBox({
     keepsCompletedSlash(text, completedSlash, slashAt(text, caret)),
   )
   if (completedSlash !== null && !completedAlive) setCompletedSlash(null)
+  const effectiveCompletedSlash = completedAlive ? completedSlash : null
   const slashKey = useBoxText(box, (text, caret) => {
-    const found = slashPopoverAt(text, caret, commands, completedSlash)
+    const found = slashTracker.sync(draft, text, caret, commands, effectiveCompletedSlash)
     return found ? `${found.start}:${found.query}` : null
   })
   const slash = useMemo(() => {
@@ -926,6 +928,7 @@ export const PromptBox = memo(function PromptBox({
       const insertedStart = isSkillCommand(item) ? slash.start : 0
       setCompletedSlash({ start: insertedStart, name: item.name })
       setSlashDismissed(insertedStart)
+      slashTracker.reset(draft, next.text, next.caret)
       update(next.text, next.caret)
     }
   }

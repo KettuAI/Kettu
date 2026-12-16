@@ -1186,4 +1186,70 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(refused.isError).toBe(true)
     expect(refused.structuredContent).toMatchObject({ code: 'read_only' })
   })
+
+  it('allows resetting a layer or default back to builtin when other layers reference uninstalled plugins, and rejects new missing backends with invalid instead of not_found (#6399)', async () => {
+    const MISSING_A = pluginMemoryBackendId('p333333333333', 'mem')
+    const MISSING_B = pluginMemoryBackendId('p444444444444', 'kb')
+    const MISSING_C = pluginMemoryBackendId('p555555555555', 'other')
+    const storeA = makeBackendStore(PLUGIN_A, 'mem0')
+    const { memory } = serviceWithPlugins([storeA])
+
+    // Simulate cloud-synced config referencing two uninstalled plugins at once.
+    await memory.syncApplyProviders({
+      defaultBackend: MISSING_A,
+      layerOverrides: { project: MISSING_B },
+    })
+
+    // 1. Resetting Bot layer back to builtin succeeds without being blocked by unchanged MISSING_A / MISSING_B.
+    const afterBotReset = await memory.setProviders({
+      defaultBackend: MISSING_A,
+      layerOverrides: { project: MISSING_B, bot: 'builtin' },
+    })
+    expect(afterBotReset).toEqual({
+      defaultBackend: MISSING_A,
+      layerOverrides: { project: MISSING_B, bot: 'builtin' },
+    })
+    expect(memory.isBuiltinLayer('bot')).toBe(true)
+
+    // 2. Switching defaultBackend back to builtin succeeds even while project override still holds MISSING_B.
+    const afterDefaultReset = await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { project: MISSING_B },
+    })
+    expect(afterDefaultReset).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { project: MISSING_B },
+    })
+
+    // 3. Assigning an installed plugin to global succeeds while unchanged MISSING_B stays on project.
+    const afterInstalledGlobal = await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_A, project: MISSING_B },
+    })
+    expect(afterInstalledGlobal).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_A, project: MISSING_B },
+    })
+
+    // 4. Clearing the project override back to builtin completes recovery cleanly.
+    const afterFullReset = await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_A },
+    })
+    expect(afterFullReset).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_A },
+    })
+
+    // 5. Assigning a NEW uninstalled plugin must still be refused — with `invalid`, NEVER `not_found`.
+    expect(await code(memory.setProviders({ defaultBackend: MISSING_C }))).toBe('invalid')
+    expect(
+      await code(
+        memory.setProviders({
+          defaultBackend: 'builtin',
+          layerOverrides: { global: MISSING_C },
+        }),
+      ),
+    ).toBe('invalid')
+  })
 })

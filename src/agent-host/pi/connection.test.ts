@@ -45,6 +45,7 @@ import {
   NAVIGATE_COMMAND,
   NAVIGATE_READY_STATUS,
   NAVIGATE_STATUS,
+  NAVIGATE_VARIABLE,
   PERMISSION_AUTO_ALLOW_VARIABLE,
   PERMISSION_ENFORCED_VARIABLE,
   PERMISSION_GATE_VARIABLE,
@@ -53,7 +54,11 @@ import {
   PERMISSION_TITLE,
   PLAN_CHECK_TITLE,
   PROJECT_TRUST_VARIABLE,
+  PROVIDERS_VARIABLE,
+  SCOPE_VARIABLE,
+  SERVERS_VARIABLE,
 } from './extension'
+import { PiRpc } from './rpc'
 import { PI_SESSION_ALLOW_OPTION_ID } from './policy'
 import { scopeAnswer } from '../routines/scope'
 import stored from './fixtures/entries.json'
@@ -3374,6 +3379,208 @@ describe('Pi managed-session gate decoupling when permissionModes is disabled (#
     await connection.closeSession(full.sessionId)
     await connection.closeSession(managedOn.sessionId)
   })
+
+  it('enforces enforcedPermissionMode tiers (auto/accept-edits/full-access/ask) and PLUG-7 plugins when permissionModes is disabled (#6375, #6390)', async () => {
+    let enabled = false
+    const { connection, spawned, cwd } = await connect({
+      version: '1.10.0',
+      piPermissionModes: () => enabled,
+    })
+    await writeFile(path.join(cwd, 'package.json'), '{"name":"demo"}\n')
+
+    // 1. enforcedPermissionMode: 'auto' (e.g. Pi bot_work with level: 'commands'):
+    //    auto-allows workspace reads and safe git/npm commands while prompting on destructive commands.
+    const autoSession = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'auto',
+    })
+    expect(autoSession.config.some((o) => o.category === 'mode')).toBe(false)
+    const autoPi = spawned[0]!
+    expect(autoPi.options.args).toContain('--no-approve')
+    expect(autoPi.options.env[PERMISSION_GATE_VARIABLE]).toBe('1')
+    expect(autoPi.options.env[PERMISSION_ENFORCED_VARIABLE]).toBe('1')
+    expect(autoPi.options.env[PERMISSION_MODES_VARIABLE]).toBeUndefined()
+    const autoNonce = autoPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    const autoSeen = watch(() => Promise.resolve({ optionId: 'reject' }))
+    connection.register(autoSession.sessionId, autoSeen.target)
+
+    autoPi.send({
+      type: 'extension_ui_request',
+      id: 'auto-read',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: autoNonce,
+        toolCallId: 'c-auto-read',
+        toolName: 'read',
+        input: { path: 'package.json' },
+        parentToolCallId: null,
+      }),
+    })
+    autoPi.send({
+      type: 'extension_ui_request',
+      id: 'auto-git',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: autoNonce,
+        toolCallId: 'c-auto-git',
+        toolName: 'bash',
+        input: { command: 'git log --oneline -3' },
+        parentToolCallId: null,
+      }),
+    })
+    autoPi.send({
+      type: 'extension_ui_request',
+      id: 'auto-destructive',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: autoNonce,
+        toolCallId: 'c-auto-rm',
+        toolName: 'bash',
+        input: { command: 'rm -rf /tmp/nonexistent-test-dir' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(autoPi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'auto-read', confirmed: true },
+          { type: 'extension_ui_response', id: 'auto-git', confirmed: true },
+          { type: 'extension_ui_response', id: 'auto-destructive', confirmed: false },
+        ]),
+      ),
+    )
+    expect(autoSeen.asked).toHaveLength(1)
+
+    // 2. enforcedPermissionMode: 'accept-edits' (e.g. Pi bot_work with level: 'write'):
+    //    auto-allows workspace reads and edits while prompting on bash commands.
+    const editSession = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'accept-edits',
+    })
+    const editPi = spawned[1]!
+    const editNonce = editPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    const editSeen = watch(() => Promise.resolve({ optionId: 'reject' }))
+    connection.register(editSession.sessionId, editSeen.target)
+
+    editPi.send({
+      type: 'extension_ui_request',
+      id: 'edit-read',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: editNonce,
+        toolCallId: 'c-edit-read',
+        toolName: 'read',
+        input: { path: 'package.json' },
+        parentToolCallId: null,
+      }),
+    })
+    editPi.send({
+      type: 'extension_ui_request',
+      id: 'edit-bash',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: editNonce,
+        toolCallId: 'c-edit-bash',
+        toolName: 'bash',
+        input: { command: 'git log --oneline -3' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(editPi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'edit-read', confirmed: true },
+          { type: 'extension_ui_response', id: 'edit-bash', confirmed: false },
+        ]),
+      ),
+    )
+    expect(editSeen.asked).toHaveLength(1)
+
+    // 3. enforcedPermissionMode: 'full-access' (same-scope full-access parent -> Pi):
+    //    auto-allows without prompting, AND still invokes PLUG-7 permission plugins when installed.
+    const fullSession = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'full-access',
+    })
+    const fullPi = spawned[2]!
+    const fullNonce = fullPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    let pluginDenies = false
+    const pluginChecks: string[] = []
+    const fullSeen = watch()
+    connection.register(fullSession.sessionId, {
+      ...fullSeen.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async (request) => {
+        pluginChecks.push(request.toolCallId)
+        return pluginDenies ? { optionId: 'reject' } : null
+      },
+    })
+
+    fullPi.send({
+      type: 'extension_ui_request',
+      id: 'full-allow',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: fullNonce,
+        toolCallId: 'c-full-allow',
+        toolName: 'bash',
+        input: { command: 'npm test' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(fullPi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'full-allow',
+        confirmed: true,
+      }),
+    )
+    expect(pluginChecks).toContain('c-full-allow')
+    expect(fullSeen.asked).toHaveLength(0)
+
+    pluginDenies = true
+    fullPi.send({
+      type: 'extension_ui_request',
+      id: 'full-deny',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: fullNonce,
+        toolCallId: 'c-full-deny',
+        toolName: 'bash',
+        input: { command: 'npm test' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(fullPi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'full-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginChecks).toContain('c-full-deny')
+    expect(fullSeen.asked).toHaveLength(0)
+
+    // 4. When permissionModes is turned ON, enforcedPermissionMode initializes the exposed mode option.
+    enabled = true
+    const autoOn = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'auto',
+    })
+    expect(autoOn.config.find((o) => o.category === 'mode')?.value).toBe('auto')
+
+    await connection.closeSession(autoSession.sessionId)
+    await connection.closeSession(editSession.sessionId)
+    await connection.closeSession(fullSession.sessionId)
+    await connection.closeSession(autoOn.sessionId)
+  })
 })
 
 describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone offline load (#5556)', () => {
@@ -4964,5 +5171,620 @@ describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
       ['low', 'high', 'max'],
     )
     await second.connection.closeSession(openedPlain.sessionId)
+  })
+})
+
+describe('Pi process lifecycle races (#6336)', () => {
+  it('keeps replacement turn, dialogs, treeNavReady, and subagent watchers intact when a stale process exits', async () => {
+    let releaseStaleExit!: () => void
+    const staleExitGate = new Promise<void>((resolve) => {
+      releaseStaleExit = resolve
+    })
+
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 1) {
+          // P1 fails post-spawn handshake so ready() calls unawaited stop(session, P1)
+          // while delaying P1's actual RPC close until P2 is live.
+          const realExit = pi.exit.bind(pi)
+          pi.exit = (code) => {
+            void staleExitGate.then(() => realExit(code))
+          }
+          pi.handlers.get_available_models = () => {
+            throw new Error('models boom')
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    let resolveDialog!: (answer: PermissionAnswer) => void
+    let dialogAborted = false
+    const seen = watch(
+      (_req, signal) =>
+        new Promise<PermissionAnswer>((resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            dialogAborted = true
+            reject(signal.reason)
+          })
+          resolveDialog = resolve
+        }),
+    )
+    connection.register(opened.sessionId, seen.target)
+
+    // Drop P0 cleanly so session is cold.
+    spawned[0]!.exit(0)
+    await tick()
+
+    // P1 fails post-spawn initialization, leaving P1 shutting down slowly in the background.
+    await expect(
+      connection.setConfigOption(opened.sessionId, 'thought_level', 'low'),
+    ).rejects.toThrow(/models boom/)
+    expect(spawned).toHaveLength(2)
+
+    // P2 starts cleanly and opens an active turn, dialog, treeNavReady, and running async subagent.
+    const p2Turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'live on P2' }])
+    await vi.waitFor(() => expect(spawned).toHaveLength(3))
+    const p2 = spawned[2]!
+    await vi.waitFor(() => expect(p2.sent('prompt')).toHaveLength(1))
+
+    p2.send({
+      type: 'extension_ui_request',
+      id: 'nav-ready-p2',
+      method: 'setStatus',
+      statusKey: NAVIGATE_READY_STATUS,
+      statusText: '1',
+    })
+    p2.send({
+      type: 'extension_ui_request',
+      id: 'dlg-p2',
+      method: 'confirm',
+      title: 'Confirm action',
+      message: 'Keep running?',
+    })
+    p2.send({
+      type: 'extension_ui_request',
+      id: 'w-async-p2',
+      method: 'setWidget',
+      widgetKey: SUBAGENT_ASYNC_WIDGET_KEY,
+      widgetLines: [
+        `${SUBAGENT_ASYNC_PREFIX}${JSON.stringify({
+          kind: 'pi-subagents.async-status-snapshot',
+          version: 1,
+          omitted: { runs: 0, children: 0, byteLimitExceeded: false },
+          runs: [
+            {
+              id: 'run-p2-1',
+              kind: 'subagent',
+              label: 'P2 worker',
+              state: 'running',
+              children: [],
+            },
+          ],
+        })}`,
+      ],
+    })
+
+    const subAcpId = piSubagentSessionId(opened.sessionId, ['run-p2-1'])
+    await vi.waitFor(() => expect(seen.asked).toHaveLength(1))
+    await vi.waitFor(() =>
+      expect(
+        seen.effects.some(
+          (e) => e.kind === 'subagent' && e.sessionId === subAcpId && e.state?.kind === 'running',
+        ),
+      ).toBe(true),
+    )
+
+    type InternalPi = {
+      sessions: Map<string, { proc: { treeNavReady: boolean } | null; turn: unknown }>
+      subagentWatchers: Map<string, unknown>
+    }
+    const internal = connection as unknown as InternalPi
+    expect(internal.sessions.get(opened.sessionId)?.proc?.treeNavReady).toBe(true)
+
+    // Deliver stale P1 exit while P2 is active.
+    releaseStaleExit()
+    await tick()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    // P2's turn, dialog, treeNavReady, and async subagent must all remain intact.
+    expect(dialogAborted).toBe(false)
+    expect(internal.sessions.get(opened.sessionId)?.proc?.treeNavReady).toBe(true)
+    expect(internal.sessions.get(opened.sessionId)?.turn).not.toBeNull()
+    expect(
+      seen.effects.some(
+        (e) =>
+          e.kind === 'subagent' &&
+          e.sessionId === subAcpId &&
+          e.state?.kind === 'idle' &&
+          e.state.stopReason === 'cancelled',
+      ),
+    ).toBe(false)
+
+    // Complete P2's dialog and turn normally.
+    resolveDialog({ optionId: 'confirm' })
+    await tick()
+    p2.send({ type: 'agent_settled', aborted: false })
+    expect((await p2Turn).stopReason).toBe('end_turn')
+
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('rejects active turn on unexpected exit and resolves detached turn once when cancel falls back to stop()', async () => {
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 1) {
+          pi.handlers.abort = () => {
+            throw new Error('abort unsupported')
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+
+    // 1. Unexpected crash of active process rejects the active turn.
+    const crashTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'crash' }])
+    await vi.waitFor(() => expect(spawned[0]!.sent('prompt')).toHaveLength(1))
+    spawned[0]!.exit(1)
+    await expect(crashTurn).rejects.toThrow(/Pi exited mid-turn/)
+
+    // 2. Cancel fallback calls stop(session, proc) which detaches session.proc before exit,
+    //    yet exited() still resolves that proc's turn once as cancelled.
+    const cancelTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'cancel' }])
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
+    await vi.waitFor(() => expect(spawned[1]!.sent('prompt')).toHaveLength(1))
+    await connection.cancel(opened.sessionId)
+    expect((await cancelTurn).stopReason).toBe('cancelled')
+
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('deduplicates concurrent cold ready() calls, clears failed startups for retry, and never publishes after close', async () => {
+    let failSecond = false
+    const { connection, spawned, cwd } = await connect({
+      script: (pi, index) => {
+        if (index === 2 && failSecond) {
+          pi.handlers.get_available_models = () => {
+            throw new Error('transient startup failure')
+          }
+        }
+      },
+    })
+
+    const opened = await connection.newSession(cwd)
+    spawned[0]!.exit(0)
+    await tick()
+
+    type InternalPi = {
+      sessions: Map<string, { proc: unknown; starting: unknown }>
+      fileOf: (id: string, cwd: string | null) => Promise<string | null>
+      launch: (session: unknown, start: unknown) => Promise<unknown>
+    }
+    const internal = connection as unknown as InternalPi
+    const session = internal.sessions.get(opened.sessionId)!
+
+    // 1. Concurrent prompt() + setConfigOption() on a cold session spawn only one process.
+    const origFileOf = internal.fileOf.bind(connection)
+    let releaseFileOf!: () => void
+    const fileOfGate = new Promise<void>((resolve) => {
+      releaseFileOf = resolve
+    })
+    let fileOfCalls = 0
+    const fileOfSpy = vi.spyOn(internal, 'fileOf').mockImplementation(async (id, dir) => {
+      fileOfCalls++
+      await fileOfGate
+      return await origFileOf(id, dir)
+    })
+
+    const promptPromise = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+    const configPromise = connection.setConfigOption(opened.sessionId, 'thought_level', 'max')
+    await Promise.resolve()
+    expect(fileOfCalls).toBe(1)
+    releaseFileOf()
+
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
+    await vi.waitFor(() => expect(spawned[1]!.sent('prompt')).toHaveLength(1))
+    spawned[1]!.send({ type: 'agent_settled', aborted: false })
+
+    const [promptResult, configResult] = await Promise.all([promptPromise, configPromise])
+    expect(promptResult.stopReason).toBe('end_turn')
+    expect(configResult.find((o) => o.id === 'thought_level')?.value).toBe('max')
+    expect(spawned).toHaveLength(2)
+    expect(session.starting).toBeNull()
+    fileOfSpy.mockRestore()
+
+    // 2. Startup failure clears shared startup promise so a subsequent retry succeeds.
+    spawned[1]!.exit(0)
+    await tick()
+    failSecond = true
+    await expect(
+      connection.setConfigOption(opened.sessionId, 'thought_level', 'low'),
+    ).rejects.toThrow(/transient startup failure/)
+    expect(session.starting).toBeNull()
+    expect(spawned).toHaveLength(3)
+
+    failSecond = false
+    const retried = await connection.setConfigOption(opened.sessionId, 'thought_level', 'low')
+    expect(retried.find((o) => o.id === 'thought_level')?.value).toBe('low')
+    expect(spawned).toHaveLength(4)
+
+    // 3. Closing session mid-startup never publishes the late process.
+    spawned[3]!.exit(0)
+    await tick()
+    const origLaunch = internal.launch.bind(connection)
+    let launchStarted!: () => void
+    const launchWaiting = new Promise<void>((resolve) => {
+      launchStarted = resolve
+    })
+    let resumeLaunch!: () => void
+    const launchGate = new Promise<void>((resolve) => {
+      resumeLaunch = resolve
+    })
+    const launchSpy = vi.spyOn(internal, 'launch').mockImplementation(async (s, start) => {
+      launchStarted()
+      await launchGate
+      return await origLaunch(s, start)
+    })
+
+    const pendingConfig = connection.setConfigOption(opened.sessionId, 'thought_level', 'high')
+    await launchWaiting
+    await connection.closeSession(opened.sessionId)
+    resumeLaunch()
+
+    await expect(pendingConfig).rejects.toThrow(/Pi stopped/)
+    expect(session.proc).toBeNull()
+    await vi.waitFor(() => expect(spawned.at(-1)!.exitCode).not.toBeNull())
+    launchSpy.mockRestore()
+  })
+})
+
+describe('Pi custom provider fail-closed enforcement (#6425)', () => {
+  const secretKey = 'sk-secret-provider-token-do-not-log'
+  const customProviderSpec = (model = 'custom-model') => ({
+    env: {},
+    effortLevels: ['low', 'high', 'max'],
+    piProvider: {
+      providerKey: 'kettu_demo',
+      name: 'Demo Relay',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: secretKey,
+      api: 'openai-completions' as const,
+      model,
+      models: [
+        {
+          id: model,
+          name: 'Custom Model',
+          reasoning: true,
+          input: ['text', 'image'] as ('text' | 'image')[],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 32_000,
+        },
+      ],
+    },
+  })
+
+  it('fails closed on missing target model, set_model rejection, or post-refresh mismatch across new, resume, restart, and fork', async () => {
+    type FailureMode = 'missing' | 'reject' | 'mismatch' | 'ok'
+    let mode: FailureMode = 'missing'
+    const customModel = {
+      provider: 'kettu_demo',
+      id: 'custom-model',
+      name: 'Custom Model',
+      contextWindow: 128_000,
+    }
+    const { connection, cwd, spawned, logs } = await connect({
+      script: (pi) => {
+        if (mode === 'missing') {
+          pi.models = MODELS
+        } else {
+          pi.models = [...MODELS, customModel]
+        }
+        pi.handlers.set_model = (command) => {
+          if (mode === 'reject') throw new Error('provider key rejected')
+          if (mode === 'mismatch') {
+            // Leave pi.state.model on native MODELS[0] even though set_model resolved.
+            return customModel
+          }
+          const found = [...MODELS, customModel].find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error(`Model not found: ${String(command.modelId)}`)
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+      },
+    })
+
+    // 1. Target missing from get_available_models -> newSession fails closed, no prompt sent.
+    mode = 'missing'
+    await expect(
+      connection.newSession(cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('set_model')).toHaveLength(0)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // 2. set_model RPC rejected -> newSession fails closed, no prompt sent.
+    mode = 'reject'
+    await expect(
+      connection.newSession(cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('set_model')).toHaveLength(1)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // 3. set_model resolves but post-refresh get_state stays on native model -> fails closed.
+    mode = 'mismatch'
+    await expect(
+      connection.newSession(cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('set_model')).toHaveLength(1)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // 4. Open validly on custom provider, then verify cold restart, resume, and fork all fail closed.
+    mode = 'ok'
+    const opened = await connection.newSession(cwd, { providerLaunch: customProviderSpec() })
+    const validProc = spawned.at(-1)!
+    validProc.runs.push([{ type: 'agent_settled', aborted: false }])
+    expect(
+      (await connection.prompt(opened.sessionId, [{ type: 'text', text: 'ok' }])).stopReason,
+    ).toBe('end_turn')
+    expect(validProc.sent('prompt')).toHaveLength(1)
+
+    // Cold process restart during prompt() with failing custom provider -> 0 outbound prompt RPCs.
+    validProc.exit(0)
+    await tick()
+    mode = 'mismatch'
+    await expect(
+      connection.prompt(opened.sessionId, [{ type: 'text', text: 'must not send on native' }]),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // resumeSession and forkSession with failing custom provider also fail closed.
+    mode = 'missing'
+    await expect(
+      connection.resumeSession(opened.sessionId, cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    mode = 'reject'
+    await expect(
+      connection.forkSession(opened.sessionId, cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(spawned.at(-1)!.sent('prompt')).toHaveLength(0)
+
+    // Logging hygiene: API key never appears in diagnostic logs.
+    expect(logs.join('\n')).not.toContain(secretKey)
+  })
+
+  it('skips redundant set_model when already active on target and propagates START_TIMEOUT_MS into refresh()', async () => {
+    const customModel = {
+      provider: 'kettu_demo',
+      id: 'custom-model',
+      name: 'Custom Model',
+      contextWindow: 128_000,
+    }
+    let startActive = true
+    const { connection, cwd, spawned } = await connect({
+      script: (pi) => {
+        pi.models = [...MODELS, customModel]
+        if (startActive) {
+          pi.state = { ...pi.state, model: customModel }
+        }
+        pi.handlers.set_model = (command) => {
+          const found = [...MODELS, customModel].find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error('not found')
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+      },
+    })
+
+    // Already active on custom model -> zero set_model calls, prompt succeeds once.
+    const active = await connection.newSession(cwd, { providerLaunch: customProviderSpec() })
+    expect(spawned[0]!.sent('set_model')).toHaveLength(0)
+    spawned[0]!.runs.push([{ type: 'agent_settled', aborted: false }])
+    expect(
+      (await connection.prompt(active.sessionId, [{ type: 'text', text: 'hi' }])).stopReason,
+    ).toBe('end_turn')
+    expect(spawned[0]!.sent('prompt')).toHaveLength(1)
+
+    // When switching from native model, refresh() passes a bounded timeout to get_state.
+    startActive = false
+    const rpcSpy = vi.spyOn(PiRpc.prototype, 'request')
+    try {
+      const switched = await connection.newSession(cwd, { providerLaunch: customProviderSpec() })
+      expect(spawned[1]!.sent('set_model')).toHaveLength(1)
+      const getStateTimeouts = rpcSpy.mock.calls
+        .filter(([cmd]) => cmd.type === 'get_state')
+        .map(([, timeoutMs]) => timeoutMs)
+      expect(getStateTimeouts.length).toBeGreaterThanOrEqual(2)
+      for (const timeoutMs of getStateTimeouts) {
+        expect(typeof timeoutMs).toBe('number')
+        expect(timeoutMs).toBeGreaterThan(0)
+      }
+      await connection.closeSession(switched.sessionId)
+    } finally {
+      rpcSpy.mockRestore()
+    }
+    await connection.closeSession(active.sessionId)
+  })
+
+  it('loads minimal provider extension for hidden suggest/titles/side sessions and fails closed on Pi < 1.0.0', async () => {
+    const customModel = {
+      provider: 'kettu_demo',
+      id: 'custom-model',
+      name: 'Custom Model',
+      contextWindow: 128_000,
+    }
+    const { connection, cwd, spawned } = await connect({
+      script: (pi) => {
+        pi.models = [...MODELS, customModel]
+        pi.handlers.set_model = (command) => {
+          const found = [...MODELS, customModel].find(
+            (m) => m.provider === command.provider && m.id === command.modelId,
+          )
+          if (!found) throw new Error('not found')
+          pi.state = { ...pi.state, model: found }
+          return found
+        }
+      },
+    })
+
+    for (const hidden of ['suggest', 'titles', 'side'] as const) {
+      const opened = await connection.newSession(cwd, {
+        hidden,
+        providerLaunch: customProviderSpec(),
+      })
+      const proc = spawned.at(-1)!
+      if (hidden === 'suggest' || hidden === 'titles') {
+        expect(proc.options.args).toContain('--no-extensions')
+      } else {
+        expect(proc.options.args).not.toContain('--no-extensions')
+      }
+      expect(proc.options.args).toContain('-e')
+      expect(proc.options.env?.[PROVIDERS_VARIABLE]).toContain('kettu_demo')
+      expect(proc.options.env?.[SCOPE_VARIABLE]).toBeUndefined()
+      expect(proc.options.env?.[NAVIGATE_VARIABLE]).toBeUndefined()
+      expect(proc.options.env?.[PERMISSION_GATE_VARIABLE]).toBeUndefined()
+      expect(proc.options.env?.[SERVERS_VARIABLE]).toBeUndefined()
+      expect(proc.sent('set_model')).toHaveLength(1)
+      await connection.closeSession(opened.sessionId)
+    }
+
+    // Pi < 1.0.0 cannot load Kettu's extension -> fails closed before spawning Pi.
+    const legacy = await connect({ version: '0.81.0' })
+    await expect(
+      legacy.connection.newSession(legacy.cwd, { providerLaunch: customProviderSpec() }),
+    ).rejects.toBeInstanceOf(AgentRequestError)
+    expect(legacy.spawned).toHaveLength(0)
+
+    // Native Pi session on Pi < 1.0.0 without custom provider remains unaffected.
+    const native = await legacy.connection.newSession(legacy.cwd)
+    expect(native.sessionId).toBeTruthy()
+    expect(legacy.spawned).toHaveLength(1)
+    await legacy.connection.closeSession(native.sessionId)
+  })
+})
+
+describe('Pi cancellation during ready() preparation (#6426)', () => {
+  it('cancels before dispatching prompt or slash command when paused in fileOf, launch, or handshake while keeping shared startup alive', async () => {
+    const { connection, cwd, spawned } = await connect()
+
+    const opened = await connection.newSession(cwd)
+    type InternalPi = {
+      fileOf: (id: string, dir: string | null) => Promise<string | null>
+      launch: (session: unknown, start: unknown) => Promise<unknown>
+      handshake: (session: unknown, proc: unknown, start: unknown) => Promise<void>
+    }
+    const internal = connection as unknown as InternalPi
+
+    // 1. Stop during fileOf() while a concurrent setConfigOption() shares session.starting.
+    spawned[0]!.exit(0)
+    await tick()
+    const origFileOf = internal.fileOf.bind(connection)
+    let fileOfStarted!: () => void
+    const fileOfWaiting = new Promise<void>((resolve) => {
+      fileOfStarted = resolve
+    })
+    let releaseFileOf!: () => void
+    const fileOfGate = new Promise<void>((resolve) => {
+      releaseFileOf = resolve
+    })
+    const fileOfSpy = vi.spyOn(internal, 'fileOf').mockImplementation(async (id, dir) => {
+      fileOfStarted()
+      await fileOfGate
+      return await origFileOf(id, dir)
+    })
+
+    const prompt1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'stop in fileOf' }])
+    const config1 = connection.setConfigOption(opened.sessionId, 'thought_level', 'low')
+    await fileOfWaiting
+    await connection.cancel(opened.sessionId)
+    await connection.cancel(opened.sessionId) // Repeated Stop is idempotent.
+
+    expect((await prompt1).stopReason).toBe('cancelled')
+    releaseFileOf()
+    const configResult = await config1
+    expect(configResult.find((o) => o.id === 'thought_level')?.value).toBe('low')
+    expect(spawned).toHaveLength(2)
+    expect(spawned[1]!.sent('prompt')).toHaveLength(0)
+    expect(spawned[1]!.sent('abort')).toHaveLength(0)
+    fileOfSpy.mockRestore()
+
+    // 2. Stop during launch() for a slash command -> 0 compact RPCs dispatched.
+    spawned[1]!.exit(0)
+    await tick()
+    const origLaunch = internal.launch.bind(connection)
+    let launchStarted!: () => void
+    const launchWaiting = new Promise<void>((resolve) => {
+      launchStarted = resolve
+    })
+    let releaseLaunch!: () => void
+    const launchGate = new Promise<void>((resolve) => {
+      releaseLaunch = resolve
+    })
+    const launchSpy = vi.spyOn(internal, 'launch').mockImplementation(async (s, start) => {
+      launchStarted()
+      await launchGate
+      return await origLaunch(s, start)
+    })
+
+    const cmdPrompt = connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
+    await launchWaiting
+    await connection.cancel(opened.sessionId)
+    expect((await cmdPrompt).stopReason).toBe('cancelled')
+    releaseLaunch()
+    await vi.waitFor(() => expect(spawned).toHaveLength(3))
+    await tick()
+    expect(spawned[2]!.sent('compact')).toHaveLength(0)
+    expect(spawned[2]!.sent('prompt')).toHaveLength(0)
+    expect(spawned[2]!.sent('abort')).toHaveLength(0)
+    launchSpy.mockRestore()
+
+    // 3. Stop during handshake() -> 0 prompt/abort RPCs, and next prompt succeeds cleanly.
+    spawned[2]!.exit(0)
+    await tick()
+    const origHandshake = internal.handshake.bind(connection)
+    let handshakeEntered!: () => void
+    const handshakeWait = new Promise<void>((resolve) => {
+      handshakeEntered = resolve
+    })
+    let releaseHandshake!: () => void
+    const handshakeGate = new Promise<void>((resolve) => {
+      releaseHandshake = resolve
+    })
+    const handshakeSpy = vi
+      .spyOn(internal, 'handshake')
+      .mockImplementation(async (s, proc, start) => {
+        handshakeEntered()
+        await handshakeGate
+        return await origHandshake(s, proc, start)
+      })
+
+    const prompt3 = connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'stop in handshake' },
+    ])
+    await handshakeWait
+    await connection.cancel(opened.sessionId)
+    expect((await prompt3).stopReason).toBe('cancelled')
+    releaseHandshake()
+    await tick()
+    await vi.waitFor(() => expect(spawned).toHaveLength(4))
+    expect(spawned[3]!.sent('prompt')).toHaveLength(0)
+    expect(spawned[3]!.sent('abort')).toHaveLength(0)
+    handshakeSpy.mockRestore()
+
+    // Next turn on the same session runs cleanly.
+    spawned[3]!.runs.push([{ type: 'agent_settled', aborted: false }])
+    const followUp = await connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'next turn' },
+    ])
+    expect(followUp.stopReason).toBe('end_turn')
+    expect(spawned[3]!.sent('prompt')).toHaveLength(1)
+
+    await connection.closeSession(opened.sessionId)
   })
 })

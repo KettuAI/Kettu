@@ -6,6 +6,7 @@
 
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
+import type { LookupFunction } from 'node:net'
 import { pipeline, Readable, type Transform } from 'node:stream'
 import zlib from 'node:zlib'
 import type { Platform } from '@shared/platform'
@@ -24,6 +25,8 @@ export type Fetch = typeof fetch
 export interface ProxyFetchOptions {
   /** Optional OS system proxy resolver used when no env/custom proxy applies. */
   resolveSystemProxy?: SystemProxyResolver
+  /** Optional DNS lookup function applied to direct (non-proxied) connections. */
+  lookup?: LookupFunction
 }
 
 const MAX_REDIRECTS = 20
@@ -37,8 +40,25 @@ const DEFAULT_HEADERS: Record<string, string> = {
   'user-agent': 'node',
   'accept-encoding': 'gzip, deflate',
 }
-// Dropped on a redirect to another origin, and with the body on one that turns into a GET.
-const ORIGIN_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'host']
+// Standard non-secret headers that may survive a cross-origin redirect. Everything else --
+// including Authorization, Cookie, Host, and custom secret headers such as X-API-Key -- is
+// stripped whenever a redirect changes origin.
+const CROSS_ORIGIN_SAFE_HEADERS: ReadonlySet<string> = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'cache-control',
+  'content-encoding',
+  'content-language',
+  'content-length',
+  'content-location',
+  'content-type',
+  'if-modified-since',
+  'if-none-match',
+  'range',
+  'sec-fetch-mode',
+  'user-agent',
+])
 const BODY_HEADERS = [
   'content-type',
   'content-length',
@@ -46,6 +66,28 @@ const BODY_HEADERS = [
   'content-language',
   'content-location',
 ]
+
+/**
+ * Removes all origin-bound headers (credentials, cookies, Host, and custom headers such as
+ * X-API-Key) before following a redirect to a different origin.
+ */
+export function stripCrossOriginHeaders(headers: Headers): void {
+  for (const name of [...headers.keys()]) {
+    if (!CROSS_ORIGIN_SAFE_HEADERS.has(name.toLowerCase())) headers.delete(name)
+  }
+}
+
+function hasOriginBoundHeaders(input: Parameters<Fetch>[0], init?: RequestInit): boolean {
+  const hasUnsafe = (headers: RequestInit['headers'] | undefined): boolean => {
+    if (!headers) return false
+    for (const name of new Headers(headers).keys()) {
+      if (!CROSS_ORIGIN_SAFE_HEADERS.has(name.toLowerCase())) return true
+    }
+    return false
+  }
+  if (input instanceof Request && hasUnsafe(input.headers)) return true
+  return hasUnsafe(init?.headers)
+}
 
 /** Whether a URL's host is this computer, which a request never reaches through a proxy. */
 export function isLoopback(hostname: string): boolean {
@@ -95,13 +137,21 @@ export function proxyFetch(
       platform,
       options.resolveSystemProxy,
     )
-    if (!initialProxy.url) return globalThis.fetch(input, init)
+    const redirectMode = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow')
+    if (
+      !options.lookup &&
+      !initialProxy.url &&
+      (redirectMode !== 'follow' || !hasOriginBoundHeaders(input, init))
+    ) {
+      return globalThis.fetch(input, init)
+    }
     return send(
       new Request(input, init),
       variables,
       platform,
       initialProxy,
       options.resolveSystemProxy,
+      options.lookup,
     )
   }) as Fetch
 }
@@ -112,35 +162,58 @@ async function send(
   platform: Platform,
   initialProxy: ResolvedProxy,
   resolveSystemProxy?: SystemProxyResolver,
+  lookup?: LookupFunction,
 ): Promise<Response> {
   const { signal } = request
   signal.throwIfAborted()
   let body = request.body ? Buffer.from(await request.arrayBuffer()) : null
   let method = request.method
   const headers = new Headers(request.headers)
-  for (const [name, value] of Object.entries(DEFAULT_HEADERS)) {
-    if (!headers.has(name)) headers.set(name, value)
-  }
   let url = new URL(request.url)
   for (let redirects = 0; ; redirects++) {
     const resolvedProxy =
       redirects === 0
         ? initialProxy
         : await resolveProxyForUrl(url, env, platform, resolveSystemProxy)
-    const answer = await exchange({
-      url,
-      method,
-      headers,
-      body,
-      proxyUrl: resolvedProxy.url,
-      signal,
-    })
-    const status = answer.statusCode ?? 0
-    const location = answer.headers.location
-    if (!REDIRECTS.has(status) || location === undefined || request.redirect === 'manual') {
-      return toResponse(answer, url, redirects > 0, method, signal)
+    let status: number
+    let location: string | undefined
+    if (!resolvedProxy.url && !lookup) {
+      const response = await globalThis.fetch(url, {
+        method,
+        headers,
+        ...(body !== null ? { body: new Uint8Array(body) } : {}),
+        redirect: 'manual',
+        signal,
+      })
+      status = response.status
+      location = response.headers.get('location') ?? undefined
+      if (!REDIRECTS.has(status) || location === undefined || request.redirect === 'manual') {
+        if (redirects > 0) {
+          Object.defineProperties(response, {
+            url: { value: url.href, configurable: true },
+            redirected: { value: true, configurable: true },
+          })
+        }
+        return response
+      }
+      void response.body?.cancel()
+    } else {
+      const answer = await exchange({
+        url,
+        method,
+        headers,
+        body,
+        proxyUrl: resolvedProxy.url,
+        signal,
+        ...(lookup ? { lookup } : {}),
+      })
+      status = answer.statusCode ?? 0
+      location = answer.headers.location
+      if (!REDIRECTS.has(status) || location === undefined || request.redirect === 'manual') {
+        return toResponse(answer, url, redirects > 0, method, signal)
+      }
+      discard(answer)
     }
-    discard(answer)
     if (request.redirect === 'error') throw new TypeError('unexpected redirect')
     if (redirects >= MAX_REDIRECTS) throw new TypeError('redirect count exceeded')
     const next = URL.parse(location, url.href)
@@ -155,7 +228,7 @@ async function send(
       body = null
       for (const name of BODY_HEADERS) headers.delete(name)
     }
-    if (next.origin !== url.origin) for (const name of ORIGIN_HEADERS) headers.delete(name)
+    if (next.origin !== url.origin) stripCrossOriginHeaders(headers)
     url = next
   }
 }
@@ -167,27 +240,37 @@ interface Exchange {
   body: Buffer | null
   proxyUrl: string | null
   signal: AbortSignal
+  lookup?: LookupFunction
 }
 
 /** One request, through the proxy its own URL takes, so a redirect can change it. */
 function exchange(options: Exchange): Promise<IncomingMessage> {
-  const { url, signal, proxyUrl } = options
+  const { url, signal, proxyUrl, lookup } = options
   const isHttps = url.protocol === 'https:'
   const client = isHttps ? https : http
   const agent = proxyUrl ? createProxyAgent(proxyUrl, isHttps) : false
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = { ...DEFAULT_HEADERS }
   options.headers.forEach((value, name) => {
     headers[name] = value
   })
   if (options.body) headers['content-length'] = String(options.body.length)
   return new Promise((resolve, reject) => {
-    const outgoing = client.request(url, { method: options.method, headers, agent }, (answer) => {
-      signal.removeEventListener('abort', abort)
-      if (agent) {
-        answer.once('close', () => agent.destroy())
-      }
-      resolve(answer)
-    })
+    const outgoing = client.request(
+      url,
+      {
+        method: options.method,
+        headers,
+        agent,
+        ...(!agent && lookup ? { lookup } : {}),
+      },
+      (answer) => {
+        signal.removeEventListener('abort', abort)
+        if (agent) {
+          answer.once('close', () => agent.destroy())
+        }
+        resolve(answer)
+      },
+    )
     const abort = (): void => {
       outgoing.destroy(signal.reason as Error)
       if (agent) agent.destroy()

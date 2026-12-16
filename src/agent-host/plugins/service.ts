@@ -689,14 +689,15 @@ export class PluginsService {
     return record?.enabled ? record.contents.permissions : []
   }
 
-  /** Normalized origins (`http(s)://host[:port]`) explicitly entered in `url` settings of a plugin. */
+  /** Normalized origins (`http(s)://host[:port]`) explicitly saved in `url` settings of a plugin. */
   customOrigins(pluginId: string): string[] {
     const record = this.data?.plugins[pluginId]
     if (!record) return []
     const origins: string[] = []
     for (const setting of record.contents.settings) {
       if (setting.type !== 'url') continue
-      const value = effectiveSetting(setting, record.values[setting.key])
+      // Only explicitly user-saved values authorize custom origins; never trust manifest defaults.
+      const value = record.values[setting.key]
       if (typeof value !== 'string' || !value.trim()) continue
       const origin = customUrlOrigin(value)
       if (origin && !origins.includes(origin)) origins.push(origin)
@@ -782,7 +783,9 @@ export class PluginsService {
       if (!setting) throw new HostError('invalid_params', t('plugins.noSetting', { key }))
       const checked = checkSetting(setting, value)
       if ('error' in checked) throw new HostError('invalid_params', checked.error)
-      if (effectiveSetting(setting, record.values[key]) !== checked.value) {
+      const needsExplicitUrlSave =
+        setting.type === 'url' && record.values[key] === undefined && checked.value !== ''
+      if (needsExplicitUrlSave || effectiveSetting(setting, record.values[key]) !== checked.value) {
         record.values[key] = checked.value
         this.touch(record)
         await this.deps.settingChanged?.(id, key)
@@ -1083,7 +1086,9 @@ export class PluginsService {
       if (!setting || setting.type === 'secret') continue
       const checked = checkSetting(setting, rawValue)
       if ('error' in checked) continue
-      if (effectiveSetting(setting, record.values[key]) !== checked.value) {
+      const needsExplicitUrlSave =
+        setting.type === 'url' && record.values[key] === undefined && checked.value !== ''
+      if (needsExplicitUrlSave || effectiveSetting(setting, record.values[key]) !== checked.value) {
         record.values[key] = checked.value
         settingKeys.push(key)
       }

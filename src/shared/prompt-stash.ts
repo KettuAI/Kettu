@@ -1,8 +1,26 @@
-// Pure shared helpers for session-scoped Prompt Stash: storage constants, scope isolation with
-// legacy unscoped backward compatibility, atomic swap/clear/delete transitions, and shortcut
-// matching / focus isolation for the single dual-purpose `Alt+Shift+S` shortcut.
+// Pure shared helpers for session-scoped Prompt Stash: storage constants, snapshot types and
+// fault-tolerant v1 serialization, scope isolation with legacy unscoped backward compatibility,
+// preview formatting (expanding quote and session tokens), mention counting, atomic swap/clear/
+// delete transitions, and shortcut matching / focus isolation for `Alt+Shift+S`.
 
+import { ATTACHMENT_LIMIT } from './attachments'
+import {
+  findSessionMentionTokens,
+  isSessionMentionRef,
+  referencedSessionMentions,
+  SESSION_MENTION_LIMIT,
+  type SessionMentionRef,
+} from './bot-session-mentions'
+import {
+  browserAnnotationKey,
+  isBrowserElementAnnotation,
+  MAX_BROWSER_ANNOTATIONS,
+  type BrowserElementAnnotation,
+} from './browser'
+import { PLUGIN_REF_LIMITS, type PluginMentionRef } from './plugin-refs'
 import { matchesShortcutEvent, type ShortcutKeyEventLike } from './shortcuts'
+import { BOT_DRAFT_PREFIX } from './sidebar-drafts'
+import { isAgentId, isAttachment, type AgentId, type Attachment } from './thread'
 
 /** LocalStorage key shared across desktop and web (kept v1 for 100% backward compatibility). */
 export const PROMPT_STASH_STORAGE_KEY = 'kettu.prompt-stash.v1'
@@ -27,6 +45,518 @@ export interface ScopedStashedPrompt {
   readonly id: string
   readonly createdAt: number
   readonly scopeKey?: string | null
+}
+
+/** Selected target agent for manually delegating the composer's task into a child session. */
+export interface DelegateTarget {
+  agentId: AgentId
+  name: string
+  /** Another host that owns the agent; omitted for this computer. */
+  hostId?: string
+}
+
+/** The artifact kind badge shown on an attached artifact chip and reference block. */
+export type AttachedArtifactKind = 'document' | 'slides' | 'web' | 'canvas' | 'sheet'
+
+/** A project artifact attached to a composer draft as a lightweight reference. */
+export interface AttachedArtifact {
+  id: string
+  title: string
+  kind: AttachedArtifactKind
+  /** Another host that holds the artifact; omitted for this computer. */
+  hostId?: string
+}
+
+/**
+ * A draft's attachment as stored: the host's record of it, and what the tile shows about it;
+ * `hostId` names another host that holds the record.
+ */
+export interface SavedAttachment {
+  attachment: Attachment
+  pixels: { width: number; height: number } | null
+  scaled: { width: number; height: number } | null
+  hostId?: string
+}
+
+/**
+ * An inline passage quote held in a composer draft and rendered as a compact atomic chip inside
+ * the editor, then serialized to standard Markdown blockquote semantics when sent.
+ */
+export interface DraftQuote {
+  id: string
+  text: string
+  /** Source thread entry ID, when quoted from an agent message in the session thread. */
+  entryId?: string
+  /** Character start offset inside the source entry's text content, for jumping back to it. */
+  start?: number
+  /** Character end offset inside the source entry's text content, for jumping back to it. */
+  end?: number
+  /** 1-based conversation turn number of the source reply, when known. */
+  turnNumber?: number
+}
+
+/** Snapshot of a single stashed prompt entry. */
+export interface StashedPrompt {
+  id: string
+  createdAt: number
+  /** Composer draft scope key (`sessionId`, `new:*`, `bot:*`); `null` for legacy unscoped items. */
+  scopeKey?: string | null
+  text: string
+  attachments: SavedAttachment[]
+  mentions: PluginMentionRef[]
+  quotes: DraftQuote[]
+  sessionMentions: SessionMentionRef[]
+  artifacts: AttachedArtifact[]
+  browserAnnotations: BrowserElementAnnotation[]
+  delegateTarget: DelegateTarget | null
+}
+
+/** Input payload written into Prompt Stash. */
+export interface StashedPromptInput {
+  /** Composer draft scope key for isolation; omitted/`null` creates a legacy unscoped entry. */
+  scopeKey?: string | null
+  text: string
+  attachments: readonly SavedAttachment[]
+  mentions: readonly PluginMentionRef[]
+  quotes: readonly DraftQuote[]
+  sessionMentions?: readonly SessionMentionRef[]
+  artifacts: readonly AttachedArtifact[]
+  browserAnnotations: readonly BrowserElementAnnotation[]
+  delegateTarget?: DelegateTarget | null
+}
+
+interface PersistedPromptStash {
+  version: 1
+  items: StashedPrompt[]
+}
+
+const TOKEN_ID_RE = /^[A-Za-z0-9_-]+$/
+const QUOTE_TOKEN_RE = /\[\[quote:([A-Za-z0-9_-]+)\]\]/g
+const SESSION_TOKEN_RE = /\[\[session:([A-Za-z0-9_-]+)\]\]/g
+// Match standalone `@` mentions (excluding email addresses preceded by alphanumeric characters).
+const INLINE_MENTION_RE =
+  /(?:^|[\s([{"'\u201C\u2018\uFF0C\u3002\u3001\uFF1A\uFF1B\uFF01\uFF1F])[@\uFF20]([^\s@]+)/g
+
+const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
+  'document',
+  'slides',
+  'web',
+  'canvas',
+  'sheet',
+])
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isSize = (value: unknown): value is { width: number; height: number } | null =>
+  value === null ||
+  (isRecord(value) && typeof value.width === 'number' && typeof value.height === 'number')
+
+function normalizeLineBreaks(text: string): string {
+  return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
+}
+
+export function isSavedAttachment(value: unknown): value is SavedAttachment {
+  return (
+    isRecord(value) &&
+    isAttachment(value.attachment) &&
+    isSize(value.pixels) &&
+    isSize(value.scaled) &&
+    (value.hostId === undefined || typeof value.hostId === 'string')
+  )
+}
+
+export function isPluginMentionRef(value: unknown): value is PluginMentionRef {
+  return (
+    isRecord(value) &&
+    typeof value.pluginId === 'string' &&
+    typeof value.source === 'string' &&
+    typeof value.item === 'string' &&
+    typeof value.word === 'string' &&
+    typeof value.name === 'string'
+  )
+}
+
+export function isDraftQuote(value: unknown): value is DraftQuote {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    TOKEN_ID_RE.test(value.id) &&
+    typeof value.text === 'string' &&
+    value.text.trim().length > 0 &&
+    (value.entryId === undefined || typeof value.entryId === 'string') &&
+    (value.start === undefined ||
+      (typeof value.start === 'number' && Number.isFinite(value.start))) &&
+    (value.end === undefined || (typeof value.end === 'number' && Number.isFinite(value.end))) &&
+    (value.turnNumber === undefined ||
+      (typeof value.turnNumber === 'number' &&
+        Number.isInteger(value.turnNumber) &&
+        value.turnNumber >= 1))
+  )
+}
+
+export function isAttachedArtifact(value: unknown): value is AttachedArtifact {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    typeof value.title === 'string' &&
+    typeof value.kind === 'string' &&
+    ARTIFACT_KINDS.has(value.kind) &&
+    (value.hostId === undefined || typeof value.hostId === 'string')
+  )
+}
+
+export function isDelegateTarget(value: unknown): value is DelegateTarget {
+  return (
+    isRecord(value) &&
+    isAgentId(value.agentId) &&
+    typeof value.name === 'string' &&
+    value.name.trim().length > 0 &&
+    (value.hostId === undefined || typeof value.hostId === 'string')
+  )
+}
+
+function dedupeAttachments(items: readonly SavedAttachment[]): SavedAttachment[] {
+  const seen = new Set<string>()
+  const out: SavedAttachment[] = []
+  for (const item of items) {
+    if (seen.has(item.attachment.id)) continue
+    seen.add(item.attachment.id)
+    out.push(item)
+    if (out.length >= ATTACHMENT_LIMIT) break
+  }
+  return out
+}
+
+function dedupeMentions(items: readonly PluginMentionRef[], text: string): PluginMentionRef[] {
+  const seen = new Set<string>()
+  const out: PluginMentionRef[] = []
+  for (const item of items) {
+    if (!text.includes(`@${item.word}`) && !text.includes(`\uFF20${item.word}`)) continue
+    if (seen.has(item.word)) continue
+    seen.add(item.word)
+    out.push(item)
+    if (out.length >= PLUGIN_REF_LIMITS.perMessage) break
+  }
+  return out
+}
+
+function referencedQuotesInText(text: string, quotes: readonly DraftQuote[]): DraftQuote[] {
+  if (quotes.length === 0 || !text.includes('[[quote:')) return []
+  const byId = new Map<string, DraftQuote>()
+  for (const quote of quotes) {
+    if (!byId.has(quote.id)) byId.set(quote.id, quote)
+  }
+  const seen = new Set<string>()
+  const out: DraftQuote[] = []
+  QUOTE_TOKEN_RE.lastIndex = 0
+  for (const match of text.matchAll(QUOTE_TOKEN_RE)) {
+    const id = match[1]!
+    if (seen.has(id)) continue
+    const quote = byId.get(id)
+    if (!quote) continue
+    seen.add(id)
+    out.push(quote)
+  }
+  return out
+}
+
+/**
+ * Deduplicated list of draft `SessionMentionRef` items referenced by `[[session:<id>]]` tokens in
+ * `text`, in order of appearance, preserving every distinct token id needed for chip resolution.
+ */
+export function referencedDraftSessionMentions(
+  text: string,
+  refs: readonly SessionMentionRef[],
+): SessionMentionRef[] {
+  if (refs.length === 0 || !text.includes('[[session:')) return []
+  const byId = new Map<string, SessionMentionRef>()
+  for (const ref of refs) {
+    if (!byId.has(ref.id)) byId.set(ref.id, ref)
+  }
+  const seen = new Set<string>()
+  const out: SessionMentionRef[] = []
+  const maxRefs = SESSION_MENTION_LIMIT * 2
+  SESSION_TOKEN_RE.lastIndex = 0
+  for (const match of text.matchAll(SESSION_TOKEN_RE)) {
+    const id = match[1]!
+    if (seen.has(id)) continue
+    const ref = byId.get(id)
+    if (!ref) continue
+    seen.add(id)
+    out.push(ref)
+    if (out.length >= maxRefs) break
+  }
+  return out
+}
+
+function dedupeArtifacts(items: readonly AttachedArtifact[]): AttachedArtifact[] {
+  const seen = new Set<string>()
+  const out: AttachedArtifact[] = []
+  for (const item of items) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    out.push(item)
+  }
+  return out
+}
+
+function dedupeBrowserAnnotations(
+  items: readonly BrowserElementAnnotation[],
+): BrowserElementAnnotation[] {
+  const seen = new Set<string>()
+  const out: BrowserElementAnnotation[] = []
+  for (const item of items) {
+    const key = browserAnnotationKey(item)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+    if (out.length >= MAX_BROWSER_ANNOTATIONS) break
+  }
+  return out
+}
+
+/** Whether an input payload contains stashable content (non-empty text, attachments, artifacts, or page annotations). */
+export function hasStashableContent(
+  input: Pick<StashedPromptInput, 'text' | 'attachments' | 'artifacts' | 'browserAnnotations'>,
+): boolean {
+  return (
+    input.text.trim().length > 0 ||
+    input.attachments.length > 0 ||
+    input.artifacts.length > 0 ||
+    input.browserAnnotations.length > 0
+  )
+}
+
+/** Normalizes and deduplicates a `StashedPromptInput` into a storable entry payload. */
+export function normalizeStashedPromptInput(
+  input: StashedPromptInput,
+): Omit<StashedPrompt, 'id' | 'createdAt'> {
+  const scopeKey = normalizePromptStashScopeKey(input.scopeKey)
+  const text = normalizeLineBreaks(input.text)
+  const attachments = dedupeAttachments(input.attachments)
+  const mentions = dedupeMentions(input.mentions, text)
+  const quotes = referencedQuotesInText(text, input.quotes)
+  const sessionMentions = referencedDraftSessionMentions(text, input.sessionMentions ?? [])
+  const artifacts = dedupeArtifacts(input.artifacts)
+  const browserAnnotations = dedupeBrowserAnnotations(input.browserAnnotations)
+  const delegateTarget = isDelegateTarget(input.delegateTarget) ? input.delegateTarget : null
+  return {
+    scopeKey,
+    text,
+    attachments,
+    mentions,
+    quotes,
+    sessionMentions,
+    artifacts,
+    browserAnnotations,
+    delegateTarget,
+  }
+}
+
+function parseEntry(value: unknown): StashedPrompt | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    value.id.trim().length === 0 ||
+    typeof value.createdAt !== 'number' ||
+    !Number.isFinite(value.createdAt) ||
+    typeof value.text !== 'string'
+  ) {
+    return null
+  }
+  const scopeKey = normalizePromptStashScopeKey(value.scopeKey)
+  const text = normalizeLineBreaks(value.text)
+  const attachments = Array.isArray(value.attachments)
+    ? dedupeAttachments(value.attachments.filter(isSavedAttachment))
+    : []
+  const mentions = Array.isArray(value.mentions)
+    ? dedupeMentions(value.mentions.filter(isPluginMentionRef), text)
+    : []
+  const seenQuotes = new Set<string>()
+  const rawQuotes = Array.isArray(value.quotes)
+    ? value.quotes.filter((item): item is DraftQuote => {
+        if (!isDraftQuote(item) || seenQuotes.has(item.id)) return false
+        seenQuotes.add(item.id)
+        return true
+      })
+    : []
+  const quotes = referencedQuotesInText(text, rawQuotes)
+  const rawSessionMentions = Array.isArray(value.sessionMentions)
+    ? value.sessionMentions.filter(isSessionMentionRef)
+    : []
+  const sessionMentions = referencedDraftSessionMentions(text, rawSessionMentions)
+  const artifacts = Array.isArray(value.artifacts)
+    ? dedupeArtifacts(value.artifacts.filter(isAttachedArtifact))
+    : []
+  const browserAnnotations = Array.isArray(value.browserAnnotations)
+    ? dedupeBrowserAnnotations(value.browserAnnotations.filter(isBrowserElementAnnotation))
+    : []
+  const delegateTarget = isDelegateTarget(value.delegateTarget) ? value.delegateTarget : null
+
+  if (!hasStashableContent({ text, attachments, artifacts, browserAnnotations })) return null
+
+  return {
+    id: value.id,
+    createdAt: value.createdAt,
+    scopeKey,
+    text,
+    attachments,
+    mentions,
+    quotes,
+    sessionMentions,
+    artifacts,
+    browserAnnotations,
+    delegateTarget,
+  }
+}
+
+/** Fault-tolerant JSON parser for persisted stashed prompts: skips corrupt items, dedupes, and bounds count. */
+export function parseStashedPrompts(raw: unknown): StashedPrompt[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : isRecord(raw) && Array.isArray(raw.items)
+      ? raw.items
+      : null
+  if (!list) return []
+  const seen = new Set<string>()
+  const out: StashedPrompt[] = []
+  for (const item of list) {
+    const parsed = parseEntry(item)
+    if (!parsed || seen.has(parsed.id)) continue
+    seen.add(parsed.id)
+    out.push(parsed)
+    if (out.length >= MAX_STASHED_PROMPTS) break
+  }
+  return out
+}
+
+/** Serializes stashed prompts, evicting oldest entries when over the storage byte budget (keeping at least 1). */
+export function serializeStashedPrompts(
+  items: readonly StashedPrompt[],
+  maxBytes = MAX_STASH_BYTES,
+): { raw: string; kept: StashedPrompt[]; evicted: StashedPrompt[] } {
+  const kept = [...items]
+  const evicted: StashedPrompt[] = []
+  let raw = JSON.stringify({ version: 1, items: kept } satisfies PersistedPromptStash)
+  while (raw.length * 2 > maxBytes && kept.length > 1) {
+    const oldest = kept.pop()
+    if (oldest) evicted.push(oldest)
+    raw = JSON.stringify({ version: 1, items: kept } satisfies PersistedPromptStash)
+  }
+  return { raw, kept, evicted }
+}
+
+/** Partitions attachments into host-compatible ones and cross-host ones that cannot be restored directly. */
+export function partitionAttachmentsForHost(
+  attachments: readonly SavedAttachment[],
+  targetHostId: string | null,
+): { compatible: SavedAttachment[]; otherHost: SavedAttachment[] } {
+  const compatible: SavedAttachment[] = []
+  const otherHost: SavedAttachment[] = []
+  for (const item of attachments) {
+    const itemHostId = item.hostId ?? null
+    if (itemHostId === targetHostId) compatible.push(item)
+    else otherHost.push(item)
+  }
+  return { compatible, otherHost }
+}
+
+/**
+ * Returns the entry's `delegateTarget` only when the stashed entry belongs to the exact same
+ * composer scope; legacy unscoped entries (`scopeKey: null`) or mismatched scopes return `null`.
+ */
+export function resolveRestoredDelegateTarget(
+  entry: Pick<StashedPrompt, 'scopeKey' | 'delegateTarget'>,
+  targetScopeKey: string | null | undefined,
+): DelegateTarget | null {
+  if (!entry.delegateTarget) return null
+  const entryScope = normalizePromptStashScopeKey(entry.scopeKey)
+  const targetScope = normalizePromptStashScopeKey(targetScopeKey)
+  if (entryScope === null || targetScope === null || entryScope !== targetScope) return null
+  return entry.delegateTarget
+}
+
+/** Produces a single-line compact preview with inline quote and session tokens expanded. */
+export function formatStashedPromptPreview(
+  entry: Pick<StashedPrompt, 'text' | 'quotes'> & {
+    sessionMentions?: readonly SessionMentionRef[]
+  },
+): string {
+  return formatStashedPromptFullText(entry).replace(/\s+/g, ' ').trim()
+}
+
+/** Produces multi-line readable preview text with inline quote and session tokens expanded. */
+export function formatStashedPromptFullText(
+  entry: Pick<StashedPrompt, 'text' | 'quotes'> & {
+    sessionMentions?: readonly SessionMentionRef[]
+  },
+): string {
+  const raw = entry.text
+  if (!raw.trim()) return ''
+
+  const replacements: Array<{ from: number; to: number; replacement: string }> = []
+
+  if (entry.quotes.length > 0 && raw.includes('[[quote:')) {
+    const quotesById = new Map(entry.quotes.map((quote) => [quote.id, quote]))
+    QUOTE_TOKEN_RE.lastIndex = 0
+    for (const match of raw.matchAll(QUOTE_TOKEN_RE)) {
+      const quote = quotesById.get(match[1]!)
+      if (!quote) continue
+      const label = quote.text.replace(/\s+/g, ' ').trim()
+      replacements.push({
+        from: match.index,
+        to: match.index + match[0].length,
+        replacement: `\u201C${label}\u201D`,
+      })
+    }
+  }
+
+  const sessionRefs = entry.sessionMentions ?? []
+  if (sessionRefs.length > 0 && raw.includes('[[session:')) {
+    const sessionsById = new Map(sessionRefs.map((ref) => [ref.id, ref]))
+    for (const token of findSessionMentionTokens(raw, (id) => sessionsById.get(id) ?? null)) {
+      replacements.push({
+        from: token.from,
+        to: token.to,
+        replacement: `@${token.label}`,
+      })
+    }
+  }
+
+  if (replacements.length === 0) return raw
+  replacements.sort((a, b) => a.from - b.from)
+
+  const parts: string[] = []
+  let cursor = 0
+  for (const item of replacements) {
+    if (item.from < cursor) continue
+    parts.push(raw.slice(cursor, item.from))
+    parts.push(item.replacement)
+    cursor = item.to
+  }
+  parts.push(raw.slice(cursor))
+  return parts.join('')
+}
+
+/** Counts deduplicated `@` mentions (inline file/context/bot mentions, plugin mentions, and referenced session mentions). */
+export function countStashedMentions(
+  entry: Pick<StashedPrompt, 'text' | 'mentions'> & {
+    sessionMentions?: readonly SessionMentionRef[]
+  },
+): number {
+  const words = new Set<string>()
+  INLINE_MENTION_RE.lastIndex = 0
+  for (const match of entry.text.matchAll(INLINE_MENTION_RE)) {
+    const word = match[1]?.trim()
+    if (word) words.add(word)
+  }
+  for (const mention of entry.mentions) {
+    if (mention.word) words.add(mention.word)
+  }
+  const sessions = referencedSessionMentions(entry.text, entry.sessionMentions ?? [])
+  return words.size + sessions.length
 }
 
 /**
@@ -99,6 +629,203 @@ export function partitionRemoveStashedPromptsByScope<
     else remaining.push(item)
   }
   return { remaining, removed }
+}
+
+/**
+ * Atomically rebinds every stashed entry strictly owned by `fromScope` to `toScope` (for example,
+ * when an empty Bot composer sends its first message and transitions in-place to the new session).
+ * Preserves ordering, other scopes, and legacy unscoped (`scopeKey: null`) entries untouched.
+ */
+export function migratePromptStashScope<T extends ScopedStashedPrompt>(
+  items: readonly T[],
+  fromScope: string | null | undefined,
+  toScope: string | null | undefined,
+): { items: T[]; migrated: number } {
+  const from = normalizePromptStashScopeKey(fromScope)
+  const to = normalizePromptStashScopeKey(toScope)
+  if (from === null || to === null || from === to) {
+    return { items: [...items], migrated: 0 }
+  }
+  let migrated = 0
+  const next = items.map((item) => {
+    if (normalizePromptStashScopeKey(item.scopeKey) !== from) return item
+    migrated++
+    return { ...item, scopeKey: to }
+  })
+  return { items: next, migrated }
+}
+
+export interface BotPromptStashChatSnapshot {
+  readonly id: string
+  readonly kind: string
+  readonly sessionId: string | null
+  readonly archived?: boolean
+}
+
+export interface BotPromptStashSnapshot {
+  readonly id: string
+  readonly mainSessionId: string | null
+  readonly chats: readonly BotPromptStashChatSnapshot[]
+}
+
+/**
+ * Builds the prompt stash scope key used by `BotEmptyComposer` before a Bot chat creates its first
+ * session: `"bot:<botId>"` for the main chat, or `"bot:<botId>:<chatId>"` for a sub-chat.
+ */
+export function botEmptyPromptStashScopeKey(
+  botId: string,
+  chat?: { readonly id: string; readonly kind: string } | null,
+): string {
+  if (!chat || chat.kind === 'main') return `${BOT_DRAFT_PREFIX}${botId}`
+  return `${BOT_DRAFT_PREFIX}${botId}:${chat.id}`
+}
+
+/**
+ * Returns whether `scopeKey` is an empty-composer draft scope owned by `botId` (either its main
+ * `"bot:<botId>"` scope or any sub-chat `"bot:<botId>:<chatId>"` scope), avoiding prefix
+ * collisions between IDs like `"bot-1"` and `"bot-10"`.
+ */
+export function matchesBotEmptyPromptStashScope(
+  scopeKey: string | null | undefined,
+  botId: string,
+): boolean {
+  const normalizedScope = normalizePromptStashScopeKey(scopeKey)
+  const normalizedBotId = normalizePromptStashScopeKey(botId)
+  if (normalizedScope === null || normalizedBotId === null) return false
+  const mainScope = `${BOT_DRAFT_PREFIX}${normalizedBotId}`
+  return normalizedScope === mainScope || normalizedScope.startsWith(`${mainScope}:`)
+}
+
+/**
+ * Resolves the renderer-scoped session ID for a Bot chat after its first message creates a
+ * session, preferring the host-scoped `BotView` snapshot (`chat.sessionId` or `mainSessionId`)
+ * that `<SessionView>` binds to over a raw RPC `sessionId` fallback.
+ */
+export function resolveBotChatSessionId(
+  bot: Pick<BotPromptStashSnapshot, 'mainSessionId' | 'chats'>,
+  chat: { readonly id: string; readonly kind: string },
+  fallbackSessionId?: string | null,
+): string | null {
+  const matched = bot.chats.find((item) => item.id === chat.id)?.sessionId ?? null
+  if (chat.kind === 'main') {
+    return matched ?? bot.mainSessionId ?? fallbackSessionId ?? null
+  }
+  return matched ?? fallbackSessionId ?? null
+}
+
+/**
+ * Removes all stashed entries owned by a deleted Bot's empty draft scopes (`bot:<botId>` and
+ * `bot:<botId>:*`) as well as any explicitly listed Bot chat session IDs, leaving other Bots,
+ * unrelated sessions, and legacy unscoped (`scopeKey: null`) entries untouched.
+ */
+export function partitionRemoveStashedPromptsForBot<
+  T extends Pick<ScopedStashedPrompt, 'scopeKey'>,
+>(
+  items: readonly T[],
+  botId: string,
+  sessionIds?: readonly (string | null | undefined)[],
+): { remaining: T[]; removed: T[] } {
+  const normalizedBotId = normalizePromptStashScopeKey(botId)
+  const sessionSet = new Set<string>()
+  if (sessionIds) {
+    for (const id of sessionIds) {
+      const normalized = normalizePromptStashScopeKey(id)
+      if (normalized !== null) sessionSet.add(normalized)
+    }
+  }
+  if (normalizedBotId === null && sessionSet.size === 0) {
+    return { remaining: [...items], removed: [] }
+  }
+  const remaining: T[] = []
+  const removed: T[] = []
+  for (const item of items) {
+    const scope = normalizePromptStashScopeKey(item.scopeKey)
+    const ownedByBot =
+      normalizedBotId !== null && matchesBotEmptyPromptStashScope(scope, normalizedBotId)
+    const ownedByChatSession = scope !== null && sessionSet.has(scope)
+    if (ownedByBot || ownedByChatSession) removed.push(item)
+    else remaining.push(item)
+  }
+  return { remaining, removed }
+}
+
+export interface BotPromptStashReconciliationPlan {
+  readonly migrations: Array<{ readonly fromScope: string; readonly toScope: string }>
+  readonly removeScopes: string[]
+}
+
+/**
+ * Computes prompt-stash scope migrations and orphan cleanups when a Bot snapshot updates:
+ * - Empty Bot chats that receive a brand-new `sessionId` migrate from their `bot:*` draft scope
+ *   to that `sessionId` (never migrating into an already-existing chat's session promoted to main).
+ * - Empty Bot chats that are removed/closed drop their orphaned `bot:*` draft scope.
+ */
+export function planBotPromptStashReconciliation(
+  previous: BotPromptStashSnapshot,
+  next: BotPromptStashSnapshot,
+): BotPromptStashReconciliationPlan {
+  const botId = normalizePromptStashScopeKey(previous.id)
+  if (botId === null || botId !== normalizePromptStashScopeKey(next.id)) {
+    return { migrations: [], removeScopes: [] }
+  }
+  const prevSessionIds = new Set<string>()
+  const prevMain = normalizePromptStashScopeKey(previous.mainSessionId)
+  if (prevMain !== null) prevSessionIds.add(prevMain)
+  for (const chat of previous.chats) {
+    const sid = normalizePromptStashScopeKey(chat.sessionId)
+    if (sid !== null) prevSessionIds.add(sid)
+  }
+
+  const nextById = new Map(next.chats.map((chat) => [chat.id, chat]))
+  const migrations: Array<{ readonly fromScope: string; readonly toScope: string }> = []
+  const migratedFrom = new Set<string>()
+  const removeScopes: string[] = []
+  const removedSet = new Set<string>()
+
+  // 1. Migrate empty chats that gained a brand-new sessionId in place.
+  for (const prevChat of previous.chats) {
+    if (prevChat.archived || prevChat.sessionId !== null) continue
+    const nextChat = nextById.get(prevChat.id)
+    const nextSessionId = normalizePromptStashScopeKey(nextChat?.sessionId)
+    if (nextSessionId !== null && !prevSessionIds.has(nextSessionId)) {
+      const fromScope = botEmptyPromptStashScopeKey(botId, prevChat)
+      if (!migratedFrom.has(fromScope)) {
+        migratedFrom.add(fromScope)
+        migrations.push({ fromScope, toScope: nextSessionId })
+      }
+    }
+  }
+
+  // 2. Fallback for a synthetic empty main chat whose chat ID changed when its first session opened.
+  const mainScope = botEmptyPromptStashScopeKey(botId)
+  const nextMain = normalizePromptStashScopeKey(next.mainSessionId)
+  if (
+    !migratedFrom.has(mainScope) &&
+    prevMain === null &&
+    nextMain !== null &&
+    !prevSessionIds.has(nextMain)
+  ) {
+    migratedFrom.add(mainScope)
+    migrations.push({ fromScope: mainScope, toScope: nextMain })
+  }
+
+  // 3. Remove empty draft scopes for empty chats that were closed or deleted.
+  const hasOpenEmptyMain = next.chats.some(
+    (chat) => !chat.archived && chat.kind === 'main' && chat.sessionId === null,
+  )
+  for (const prevChat of previous.chats) {
+    if (prevChat.archived || prevChat.sessionId !== null) continue
+    if (nextById.has(prevChat.id)) continue
+    const scope = botEmptyPromptStashScopeKey(botId, prevChat)
+    if (migratedFrom.has(scope)) continue
+    if (prevChat.kind === 'main' && hasOpenEmptyMain) continue
+    if (!removedSet.has(scope)) {
+      removedSet.add(scope)
+      removeScopes.push(scope)
+    }
+  }
+
+  return { migrations, removeScopes }
 }
 
 /**

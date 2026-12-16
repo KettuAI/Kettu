@@ -2,13 +2,16 @@
 // 覆盖 plugins、skills.custom、optional.bots、optional.routines、optional.providers 的
 // 真实读取、安全应用、删除同步、广播事件与单模块故障降级隔离。
 
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
+import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { DEFAULT_BOT_LIMITS, type BotRemoteAnswer } from '@shared/bots'
+import type { AgentId } from '@shared/thread'
 import { decodeSyncItemId, encodeSyncItemId, isValidSyncItemId } from '@shared/config-sync'
 import type {
   HostSyncBotPersonaItem,
@@ -24,11 +27,13 @@ import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BotManager, type BotSessionBridge } from './bots/manager'
+import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from './marketplace/skills'
 import { MemoryService } from './memory/service'
 import { PluginsService } from './plugins/service'
 import { emptyPluginsFile, type PluginsFile } from './plugins/store'
 import { ProviderLibrary } from './providers/library'
+import { AgentProviderManager } from './providers/manager'
 import { RoutinesManager } from './routines/manager'
 import { routinesFile } from './storage'
 import {
@@ -882,6 +887,7 @@ describe('AgentHostSyncBridge', () => {
         effort: null,
         roleMarkdown: '# 文档规范\n保持简洁准确。',
         limits: { ...DEFAULT_BOT_LIMITS },
+        syncMode: 'replica',
       }
 
       const res = await h.bridge.applyChanges({
@@ -918,9 +924,10 @@ describe('AgentHostSyncBridge', () => {
         '# 文档规范\n保持简洁准确。',
       )
 
-      // 删除同步移除对应模板 Bot 并广播 bot.removed
-      await h.bridge.applyChanges({ botDeletes: ['bot-remotetpl1'] })
+      // Remote delete removes replica Bots and emits bot.removed while protecting active local single-host Bots.
+      await h.bridge.applyChanges({ botDeletes: ['bot-remotetpl1', created.id] })
       expect(await getBotOrNull(h.bots, 'bot-remotetpl1')).toBeNull()
+      expect(await getBotOrNull(h.bots, created.id)).not.toBeNull()
       expect(h.events.some((e) => e.type === 'bot.removed' && e.botId === 'bot-remotetpl1')).toBe(
         true,
       )
@@ -2214,6 +2221,168 @@ describe('AgentHostSyncBridge', () => {
       expect(memory.isBuiltinLayer('global')).toBe(true)
     } finally {
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('cleans up agent provider bindings, defaultSelection fallback, and isolates per-provider errors on providerDeletes', async () => {
+    const h = await createTestHarness()
+    try {
+      const providerA = await h.providers.create({
+        name: 'Primary Synced Provider',
+        icon: 'anthropic',
+        endpoints: { anthropic: 'https://primary.example.com' },
+        authKind: 'bearer',
+        headers: {},
+        apiKey: 'sk-primary-test-key',
+        models: [
+          {
+            id: 'claude-sonnet-4-5',
+            contextWindow: 200_000,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+        ],
+      })
+      const providerB = await h.providers.create({
+        name: 'Fallback Synced Provider',
+        icon: 'anthropic',
+        endpoints: { anthropic: 'https://fallback.example.com' },
+        authKind: 'bearer',
+        headers: {},
+        apiKey: 'sk-fallback-test-key',
+        models: [
+          {
+            id: 'claude-opus-4-5',
+            contextWindow: 200_000,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+        ],
+      })
+
+      const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+        'claude-code': {
+          bindings: [
+            { providerId: providerA.id, mainModel: 'claude-sonnet-4-5' },
+            { providerId: providerB.id, mainModel: 'claude-opus-4-5' },
+          ],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: providerA.id,
+            model: 'claude-sonnet-4-5',
+          },
+          officialDisabled: true,
+        },
+      }
+      const changedConfigs: AgentProvidersConfig[] = []
+      const agentProviders = new AgentProviderManager({
+        agents: {
+          harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+          nameOf: () => 'Claude Code',
+          envOf: () => ({}),
+          configDirOf: () => null,
+          listAgentIds: () => ['claude-code'],
+        },
+        persistence: {
+          read: (id) => persisted[id] ?? { bindings: [] },
+          write: async (id, cfg) => {
+            persisted[id] = cfg
+          },
+          readAll: () => ({ ...persisted }),
+        },
+        platform: 'darwin',
+        home: h.userDataPath,
+        port: {
+          listProviders: async () => h.providers.list(),
+          getProvider: async (id) => h.providers.get(id),
+          getProviderSync: (id) => h.providers.get(id),
+          listPresets: async () => [],
+          readProviderKey: async (id) => h.providerKeys[id] ?? null,
+          importProvider: async () => providerA,
+        },
+        backups: new SealedConfigBackups({
+          folder: path.join(h.userDataPath, 'provider-backups'),
+          ledger: configBackupsLedgerFile(path.join(h.userDataPath, 'provider-backups.json'), log),
+          log,
+          key: () => randomBytes(32),
+        }),
+        onChange: (_agentId, cfg) => changedConfigs.push(cfg),
+      })
+
+      const bridgeWithCleanup = new AgentHostSyncBridge({
+        plugins: h.plugins,
+        marketSkills: h.marketSkills,
+        bots: h.bots,
+        routines: h.routines,
+        providers: h.providers,
+        listProjects: () => [],
+        onProviderRemoved: (providerId) => agentProviders.handleProviderRemoved(providerId),
+        log,
+      })
+
+      // Deleting the active default provider cleans its binding, falls back defaultSelection to providerB,
+      // preserves officialDisabled, and emits an agent-provider change event.
+      const res1 = await bridgeWithCleanup.applyChanges({ providerDeletes: [providerA.id] })
+      expect(res1.warnings).toEqual([])
+      expect(h.providers.get(providerA.id)).toBeNull()
+      expect(agentProviders.getConfig('claude-code')).toEqual({
+        bindings: [{ providerId: providerB.id, mainModel: 'claude-opus-4-5' }],
+        defaultSelection: {
+          kind: 'provider',
+          providerId: providerB.id,
+          model: 'claude-opus-4-5',
+        },
+        officialDisabled: true,
+      })
+      expect(changedConfigs).toHaveLength(1)
+
+      // Deleting the last bound provider clears bindings and defaultSelection cleanly.
+      const res2 = await bridgeWithCleanup.applyChanges({ providerDeletes: [providerB.id] })
+      expect(res2.warnings).toEqual([])
+      expect(h.providers.get(providerB.id)).toBeNull()
+      expect(agentProviders.getConfig('claude-code')).toEqual({
+        bindings: [],
+        officialDisabled: true,
+      })
+      expect(changedConfigs).toHaveLength(2)
+
+      // Per-provider cleanup failure must not abort subsequent providerDeletes, and a failed
+      // syncRemoveStructure must skip onProviderRemoved for that failed id while continuing.
+      const removedIds: string[] = []
+      const cleanedIds: string[] = []
+      const isolatedBridge = new AgentHostSyncBridge({
+        plugins: h.plugins,
+        marketSkills: h.marketSkills,
+        bots: h.bots,
+        routines: h.routines,
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncRemoveStructure: async (id) => {
+            if (id === 'prov-remove-fails') throw new Error('disk write failed')
+            removedIds.push(id)
+            return true
+          },
+        },
+        listProjects: () => [],
+        onProviderRemoved: async (id) => {
+          cleanedIds.push(id)
+          if (id === 'prov-cleanup-fails') throw new Error('terminal restore failed')
+        },
+        log,
+      })
+
+      const res3 = await isolatedBridge.applyChanges({
+        providerDeletes: ['prov-cleanup-fails', 'prov-remove-fails', 'prov-ok'],
+      })
+      expect(removedIds).toEqual(['prov-cleanup-fails', 'prov-ok'])
+      expect(cleanedIds).toEqual(['prov-cleanup-fails', 'prov-ok'])
+      expect(res3.warnings.some((w) => w.includes('prov-cleanup-fails'))).toBe(true)
+      expect(res3.warnings.some((w) => w.includes('prov-remove-fails'))).toBe(true)
+    } finally {
+      await h.dispose()
     }
   })
 })

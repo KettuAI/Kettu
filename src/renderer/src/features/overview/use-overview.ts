@@ -9,6 +9,7 @@ import { isBotRequestAwaitingApproval, isBotWorkProjectVisible } from '@shared/b
 import {
   buildRunningNowTasks,
   countBlockingHomeBadge,
+  matchesOverviewHostFilter,
   type HomeTagTone,
   type OverviewTab,
   type RunningNowTaskItem,
@@ -30,7 +31,7 @@ import {
 } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openOverview, THIS_COMPUTER } from '@renderer/stores/view'
+import { openOverview } from '@renderer/stores/view'
 import { liveActivityOf, type OverviewBadgeCounts } from './inbox-model'
 import { overviewRows, type OverviewRow } from './model'
 
@@ -200,15 +201,7 @@ export function useTaskViews(rows: readonly OverviewRow[]): void {
   }, [ids])
 }
 
-/** Whether a hostId (`null` = local host) passes Overview's host scope filter. */
-export function matchesOverviewHostFilter(
-  itemHostId: string | null,
-  hostFilter: string | null,
-): boolean {
-  if (hostFilter === null) return true
-  if (hostFilter === THIS_COMPUTER) return itemHostId === null
-  return itemHostId === hostFilter
-}
+export { matchesOverviewHostFilter }
 
 /** Projects all currently running/paused jobs across workflows, Bots, sessions, and routines. */
 export function usePanoramaLiveJobs(hostFilter: string | null): PanoramaLiveJob[] {

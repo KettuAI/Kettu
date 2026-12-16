@@ -34,6 +34,7 @@ import type {
   RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
+import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
@@ -69,11 +70,15 @@ import {
   FULL_ACCESS_RANK,
   inheritedMode,
   isRanked,
+  isSafeUnrankedMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
+  STARTED_MAX,
   startableModes,
   startedCeiling,
+  unrankedCeiling,
+  unrankedModeAllowed,
   type ModeRank,
   type RankedHarness,
   type StartedScope,
@@ -2812,7 +2817,9 @@ export class SessionTools {
               allowFullAccess: scope === 'same-scope' && entry.offersFullAccess,
             },
           ).map((id) => ({ id, ...modeLabel(harness, id) }))
-        : (entry.modes ?? [])
+        : (entry.modes ?? []).filter((mode) =>
+            unrankedModeAllowed(mode.id, unrankedCeiling(starter, scope)),
+          )
       return {
         id: entry.id,
         name: entry.name,
@@ -2975,7 +2982,9 @@ export class SessionTools {
     const harness = harnessOf(agentId)
     if (!this.isRankedTarget(harness)) {
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
-      return unranked ? unranked.modes : []
+      if (!unranked) return []
+      const ceiling = unrankedCeiling(starter, scope)
+      return unranked.modes.filter((mode) => unrankedModeAllowed(mode.id, ceiling))
     }
     const allowFullAccess = this.allowsFullAccess(agentId)
     if (scope === 'same-scope') {
@@ -3038,6 +3047,8 @@ export class SessionTools {
   private async resolveWantedMode(
     agentId: AgentId,
     value: string,
+    starter: ModeRank | null,
+    scope: StartedScope,
   ): Promise<
     { kind: 'ranked'; mode: string } | { kind: 'unranked'; optionId: string; value: string }
   > {
@@ -3063,6 +3074,14 @@ export class SessionTools {
         throw new SessionToolError(
           'not_allowed',
           `${name} has no mode ${value} that a session you start can have. ` +
+            'list_agents gives the modes you can choose.',
+        )
+      }
+      const ceiling = unrankedCeiling(starter, scope)
+      if (!unrankedModeAllowed(matched.id, ceiling)) {
+        throw new SessionToolError(
+          'not_allowed',
+          `${name} mode ${matched.id} exceeds your session's permission ceiling. ` +
             'list_agents gives the modes you can choose.',
         )
       }
@@ -4394,7 +4413,14 @@ export class SessionTools {
       const resolvedWanted =
         rawWantedMode === undefined
           ? undefined
-          : await this.resolveWantedMode(target, rawWantedMode)
+          : await this.resolveWantedMode(
+              target,
+              rawWantedMode,
+              this.deps.starterRank(caller.sessionId),
+              this.scopeOf(caller, {
+                projectPath: targetProjectPath === undefined ? caller.project : targetProjectPath,
+              }),
+            )
       wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
       const carried = external ? {} : this.deps.carried(caller.sessionId, target)
       const wished =
@@ -4946,13 +4972,16 @@ export class SessionTools {
     let resolvedMode: ToolMode | null = null
     const scope = this.scopeOf(caller, { hostId: remoteHost.hostId })
     const starter = this.deps.starterRank(caller.sessionId)
+    const rankedTarget = this.isRankedTarget(targetHarness, chosenAgent)
     const allowRemoteFull = scope === 'same-scope' && chosenAgent.offersFullAccess
     const remoteCeiling: ModeRank =
       scope === 'same-scope'
         ? (starter ?? FULL_ACCESS_RANK)
-        : (Math.min(starter ?? 3, 3) as ModeRank)
+        : (Math.min(starter ?? STARTED_MAX, STARTED_MAX) as ModeRank)
+    const unrankedCap = unrankedCeiling(starter, scope)
+    let remotePermissionMode: WorkflowPermissionMode | undefined
     if (params.rawWantedMode !== undefined) {
-      if (!this.isRankedTarget(targetHarness, chosenAgent)) {
+      if (!rankedTarget) {
         const unrankedModes = chosenAgent.modes ?? []
         if (unrankedModes.length === 0) {
           throw new SessionToolError(
@@ -4971,8 +5000,17 @@ export class SessionTools {
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
+        if (!unrankedModeAllowed(matched.id, unrankedCap)) {
+          throw new SessionToolError(
+            'not_allowed',
+            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} exceeds your session's permission ceiling.`,
+          )
+        }
         options.mode = matched.id
         resolvedMode = { id: matched.id, name: matched.name }
+        remotePermissionMode = isSafeUnrankedMode(matched.id)
+          ? 'ask'
+          : workflowPermissionForRank(unrankedCap)
       } else {
         const normalized = normalizeModeAlias(targetHarness, params.rawWantedMode)
         if (!startableModes(targetHarness, FULL_ACCESS_RANK).includes(normalized)) {
@@ -4993,13 +5031,19 @@ export class SessionTools {
             ).at(-1) ?? normalized)
         options.mode = effective
         resolvedMode = { id: effective, name: modeLabel(targetHarness, effective).name }
+        remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, effective) ?? 1)
       }
-    } else if (this.isRankedTarget(targetHarness, chosenAgent) && starter !== null) {
+    } else if (rankedTarget && starter !== null) {
       const inherited = inheritedMode(targetHarness, remoteCeiling, {
         allowFullAccess: allowRemoteFull,
       })
       options.mode = inherited
       resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
+      remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, inherited) ?? 1)
+    } else if (!rankedTarget) {
+      if (starter !== null || harnessOf(chosenAgent.id) === 'pi') {
+        remotePermissionMode = workflowPermissionForRank(unrankedCap)
+      }
     }
 
     let created: SessionSummary
@@ -5014,6 +5058,7 @@ export class SessionTools {
         prompt: params.prompt,
         ...(params.title ? { title: params.title } : {}),
         ...(Object.keys(options).length > 0 ? { options } : {}),
+        ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
         ...(params.roleRef ? { role: params.roleRef } : {}),
         worktree: params.worktree,
         ...(params.repositories ? { repositories: params.repositories } : {}),

@@ -641,6 +641,18 @@ describe('what Kettu adds to a session', () => {
     expect(JSON.stringify(setup.traffic)).not.toContain('folder-token')
   })
 
+  it('reuses the mounted kettu MCP entry across Windows path casing variants and session close/reopen (#6422)', async () => {
+    const setup = await connect(new FakeServer(), { platform: 'win32' })
+    const first = await setup.connection.newSession('C:\\Work\\DemoRepo', {
+      mcpServers: [KETTU],
+    })
+    await setup.connection.closeSession(first.sessionId)
+    await setup.connection.newSession('c:/work/demorepo/', {
+      mcpServers: [KETTU],
+    })
+    expect(setup.server.posts(/\/api\/experimental\/mcp\//)).toHaveLength(1)
+  })
+
   it('names each kind of server as OpenCode configures it', () => {
     expect(
       mcpConfig({

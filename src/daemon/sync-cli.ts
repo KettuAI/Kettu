@@ -96,6 +96,10 @@ export function syncStatusReport(state: ConfigSyncState): string {
         '  kettu sync handoff [host-id]   Pull the master key from an online paired computer',
       )
     }
+  } else if (state.status === 'generation_mismatch') {
+    lines.push('')
+    lines.push('Next steps:')
+    lines.push('  kettu sync now --accept-reset  Accept the remote vault generation and re-sync')
   }
 
   return `${lines.join('\n')}\n`

@@ -975,6 +975,131 @@ describe('deriveFleetCombinedView & self restart holding', () => {
     expect(settledClients.shouldHoldSelfRestart).toBe(false)
     expect(settledClients.overallPhase).toBe('self_ready')
   })
+
+  it('excludes non-participating available/ready Kettu clients from totalScope and progressPercent when retrying a single failed harness (#6131)', () => {
+    const makeClientNode = (
+      id: string | null,
+      name: string,
+      state: 'available' | 'ready' | 'downloading',
+      inBatch = false,
+    ) =>
+      deriveFleetNode({
+        id,
+        name,
+        platform: id === null ? 'win32' : 'linux',
+        isSelf: id === null,
+        currentVersion: '0.1.74',
+        connection: id === null ? null : { state: 'online', relay: 'self' },
+        hasSsh: false,
+        hostInfo: null,
+        status: {
+          current: '0.1.74',
+          mode: 'install',
+          readOnly: false,
+          dismissed: null,
+          updatedFrom: null,
+          restartWhenIdle: null,
+          state:
+            state === 'available'
+              ? { kind: 'available', version: '0.1.75', mode: 'install' }
+              : state === 'ready'
+                ? { kind: 'ready', version: '0.1.75' }
+                : { kind: 'downloading', version: '0.1.75', percent: 50, manual: true },
+        },
+        sshUpdate: null,
+        restartSession: null,
+        completedFromVersion: null,
+        completedToVersion: null,
+        localError: null,
+        busySessions: 0,
+        fleetLatestVersion: '0.1.75',
+        inBatch,
+        batchSkipped: false,
+        now: 1_700_000_000_000,
+      })
+
+    const claudeKey = fleetHarnessKey('h1', 'claude-code')
+    const singleRetryHarness = deriveFleetHarnessSummary({
+      hosts: [
+        makeHostInput({
+          hostId: 'h1',
+          hostName: 'Linux Box',
+          online: true,
+          statuses: [
+            makeAgent('claude-code', {
+              harnessId: 'claude-code',
+              harnessName: 'Claude Code',
+              version: '2.0.0',
+              task: {
+                kind: 'update',
+                state: 'running',
+                command: 'npm install -g @anthropic-ai/claude-code@latest',
+                method: null,
+                progress: [],
+                error: null,
+              },
+            }),
+          ],
+        }),
+      ],
+      waiting: [],
+      queued: [],
+      installing: [claudeKey],
+      batch: [
+        {
+          key: claudeKey,
+          hostId: 'h1',
+          hostName: 'Linux Box',
+          agentId: 'claude-code',
+          harnessId: 'claude-code',
+          name: 'Claude Code',
+          from: '2.0.0',
+          to: '2.0.1',
+          command: null,
+          ended: null,
+        },
+      ],
+    })
+
+    // 0, 1, or 2 untouched `available` Kettu clients (and non-batch `ready` clients) must NOT
+    // inflate totalScope to 2/3 or dilute progressPercent below 50%.
+    for (const nodes of [
+      [],
+      [makeClientNode('h1', 'Linux Box', 'available')],
+      [
+        makeClientNode(null, 'Windows PC', 'available'),
+        makeClientNode('h1', 'Linux Box', 'available'),
+      ],
+      [makeClientNode(null, 'Windows PC', 'ready'), makeClientNode('h1', 'Linux Box', 'available')],
+    ]) {
+      const clients = deriveFleetSummary(nodes, { checkingAll: false, batchActive: false })
+      const view = deriveFleetCombinedView(clients, singleRetryHarness, {
+        dismissedKey: null,
+        batchActive: false,
+      })
+      expect(view.overallPhase).toBe('running')
+      expect(view.totalActive).toBe(1)
+      expect(view.totalScope).toBe(1)
+      expect(view.progressPercent).toBe(50)
+    }
+
+    // When Kettu clients ARE actively participating in a coordinated fleet batch alongside the
+    // harness, all participating items remain included in totalScope and weighted progress.
+    const activeBatchClients = deriveFleetSummary(
+      [
+        makeClientNode(null, 'Windows PC', 'downloading', true),
+        makeClientNode('h1', 'Linux Box', 'available', true),
+      ],
+      { checkingAll: false, batchActive: true },
+    )
+    const activeBatchView = deriveFleetCombinedView(activeBatchClients, singleRetryHarness, {
+      dismissedKey: null,
+      batchActive: true,
+    })
+    expect(activeBatchView.totalScope).toBe(3)
+    // downloading(50% -> weight 40) + inBatch available(0) + installing harness(50) = 90 / 3 = 30
+    expect(activeBatchView.progressPercent).toBe(30)
+  })
 })
 
 describe('deriveFleetCardGroups, popover sections, navigation target, and surface unmount', () => {

@@ -649,6 +649,7 @@ export class OpenCodeConnection implements AgentConnection {
       session.turn?.reject(new AgentRequestError('closed', 'OpenCode stopped'))
       session.turn = null
     }
+    this.mounted.clear()
     this.server?.stop()
     this.resolveClosed()
   }
@@ -1129,7 +1130,7 @@ export class OpenCodeConnection implements AgentConnection {
           // Headers and variables hold tokens, which stay out of the records.
           { config: { type: config.type, ...(server.type === 'http' ? { url: server.url } : {}) } },
         )
-        mounted.set(server.name, signature)
+        if (!this.done) mounted.set(server.name, signature)
       } catch (error) {
         this.hooks.log(
           'warn',

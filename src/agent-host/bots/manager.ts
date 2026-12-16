@@ -56,6 +56,7 @@ import {
   isBotDefaultChat,
   botProjectBasename,
   botRequestChatSession,
+  botSyncMode,
   isBotGrantLevel,
   isBotOutsideChat,
   checkBotExtraFolderSafety,
@@ -4388,8 +4389,15 @@ export class BotManager {
       else delete next.showWorkInProjects
     }
     if (changes.syncMode !== undefined) {
-      if (changes.syncMode === 'replica') next.syncMode = 'replica'
-      else delete next.syncMode
+      if (changes.syncMode === 'replica') {
+        next.syncMode = 'replica'
+        if (current.relocatedTo) {
+          delete next.relocatedTo
+          if (changes.paused === undefined) next.paused = false
+        }
+      } else {
+        delete next.syncMode
+      }
     }
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
@@ -4630,9 +4638,18 @@ export class BotManager {
         limits,
         updatedAt: now,
       }
+      const wasRelocated = Boolean(current.relocatedTo)
       if (isBotSyncMode(item.syncMode)) {
-        if (item.syncMode === 'replica') next.syncMode = 'replica'
-        else delete next.syncMode
+        if (item.syncMode === 'replica') {
+          next.syncMode = 'replica'
+          // Replica mode reactivates former single-host copies on this host so edits resume syncing.
+          delete next.relocatedTo
+          if (wasRelocated) {
+            next.paused = false
+          }
+        } else {
+          delete next.syncMode
+        }
       }
       if (
         typeof item.homeClaimedAt === 'number' &&
@@ -4744,6 +4761,12 @@ export class BotManager {
           this.deps.sessions.markBotContextDirty?.(sessionId)
         }
       }
+      if (current.paused !== next.paused) {
+        await this.channels.syncAll()
+        if (!next.paused) {
+          this.scheduleDrainForBots([current.id])
+        }
+      }
       await this.emitBotChanged(this.bots.get(current.id) ?? next)
       return {
         status: 'updated',
@@ -4798,10 +4821,18 @@ export class BotManager {
     return { status: 'created' }
   }
 
-  /** 安全删除远端同步移除的 Bot 人设（默认保留项目工作会话，不破坏本机已有关键资源）。 */
+  /** Safely deletes a Bot removed via remote sync, protecting active single-host Bots owned locally. */
   async syncDeletePersona(botId: string): Promise<boolean> {
     await this.load()
-    if (!this.bots.has(botId)) return false
+    const bot = this.bots.get(botId)
+    if (!bot) return false
+    if (botSyncMode(bot) === 'single_host' && !bot.relocatedTo) {
+      this.deps.log(
+        'warn',
+        `Refused remote sync deletion for active single-host Bot "${bot.name}" (${bot.id}) owned by this host`,
+      )
+      return false
+    }
     await this.delete(botId, true)
     return true
   }
@@ -9604,7 +9635,8 @@ export class BotManager {
     if (!title || !prompt) throw invalidParams('Dispatch requires a non-empty title and prompt.')
     const retried =
       params.retryOf !== undefined ? this.retriedRequest(bot.id, params.retryOf) : null
-    const before = params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : null
+    let before = params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : null
+    this.assertNoDependencyCycle(retried, before)
 
     const parent =
       params.parentSessionId !== undefined
@@ -9757,6 +9789,13 @@ export class BotManager {
     const requestedRole =
       typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
 
+    // Re-evaluate `after` and check for cycles after all earlier awaits, right before registering
+    // or superseding so concurrent dispatches cannot slip a cycle in across async boundaries.
+    if (params.after !== undefined) {
+      before = this.awaitedRequest(bot.id, params.after)
+    }
+    this.assertNoDependencyCycle(retried, before)
+
     // Work that would wait in line is not taken once the line is full.
     const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
     const writesInPlace = isExtraFolder && level !== 'read'
@@ -9820,6 +9859,7 @@ export class BotManager {
     this.requests.set(request.id, request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
+    if (before) this.waitBehind(request, before, false)
     const titleSync = await this.syncChatTitleFromTask(bot, request)
     const titledBot = titleSync.bot
     this.syncRemoteEventsNeeded()
@@ -9928,10 +9968,55 @@ export class BotManager {
     return before
   }
 
+  /**
+   * Walks non-writer `waitsFor` edges (resolving `latestAttempt()` at each hop) to detect whether
+   * queuing behind `before` while optionally superseding `retried` would form or enter a cycle.
+   * Side-effect-free so rejected dispatches never mutate existing requests or `supersededBy` links.
+   */
+  private findDependencyCycle(
+    retried: BotRequest | null,
+    before: BotRequest | null,
+  ): BotRequest | null {
+    if (!before) return null
+    const retriedTaskId = retried ? botTaskIdOf(retried) : null
+    const visitedIds = new Set<string>()
+    const visitedTasks = new Set<string>()
+    let current: BotRequest | undefined = this.latestAttempt(before)
+    while (current) {
+      const taskId = botTaskIdOf(current)
+      if (retriedTaskId !== null && taskId === retriedTaskId) return current
+      if (visitedIds.has(current.id) || visitedTasks.has(taskId)) return current
+      visitedIds.add(current.id)
+      visitedTasks.add(taskId)
+      if (!current.waitsFor || current.waitsForWriter) return null
+      const named = this.requests.get(current.waitsFor)
+      if (!named) return null
+      current = this.latestAttempt(named)
+    }
+    return null
+  }
+
+  private assertNoDependencyCycle(retried: BotRequest | null, before: BotRequest | null): void {
+    const cycle = this.findDependencyCycle(retried, before)
+    if (!cycle) return
+    if (retried && botTaskIdOf(cycle) === botTaskIdOf(retried)) {
+      throw invalidParams(
+        `Circular dependency: retry_of ${retried.id} cannot wait after ${before!.id} because "${cycle.title}" (${cycle.id}) depends on the same task.`,
+      )
+    }
+    throw invalidParams(
+      `Circular dependency: after ${before!.id} leads into a circular dependency at "${cycle.title}" (${cycle.id}).`,
+    )
+  }
+
   /** Where queued work stands with the work it waits for: still waiting, free to go, or stranded. */
   private awaitedState(
     request: BotRequest,
-  ): { kind: 'wait' } | { kind: 'go' } | { kind: 'fail'; before: BotRequest } {
+  ):
+    | { kind: 'wait' }
+    | { kind: 'go' }
+    | { kind: 'fail'; before: BotRequest }
+    | { kind: 'cycle'; before: BotRequest } {
     if (!request.waitsFor) return { kind: 'go' }
     const named = this.requests.get(request.waitsFor)
     if (request.waitsForWriter) {
@@ -9942,6 +10027,7 @@ export class BotManager {
     const before = this.latestAttempt(named)
     if (before.status === 'delivered') return { kind: 'go' }
     if (BOT_TERMINAL_STATUSES.has(before.status)) return { kind: 'fail', before }
+    if (this.findDependencyCycle(request, before)) return { kind: 'cycle', before }
     return { kind: 'wait' }
   }
 
@@ -9973,6 +10059,17 @@ export class BotManager {
     const now = this.now()
     request.status = 'failed'
     request.error = `The work it waited for ("${before.title}") was not done.`
+    request.endedAt = now
+    request.updatedAt = now
+    this.clearWait(request)
+    await this.finishRequest(bot, request, 'queued')
+  }
+
+  /** Queued work belongs to a circular `after` dependency chain and can never start. */
+  private async failCyclicWait(bot: Bot, request: BotRequest, before: BotRequest): Promise<void> {
+    const now = this.now()
+    request.status = 'failed'
+    request.error = `Circular dependency with "${before.title}" (${before.id}) prevents queued work from starting.`
     request.endedAt = now
     request.updatedAt = now
     this.clearWait(request)
@@ -10087,7 +10184,11 @@ export class BotManager {
     const requestedRole =
       typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
     const effort = this.effortFor(bot, agentId, params.effort)
-    if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
+    const projectPath = await this.storage.ensureWorkspace(bot.id)
+    const resolvedBefore =
+      params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : before
+    this.assertNoDependencyCycle(retried, resolvedBefore)
+    if (resolvedBefore || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
     const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') || params.source?.kind === 'handoff'
@@ -10110,7 +10211,7 @@ export class BotManager {
       targetHostId: null,
       targetHostName: this.deps.hostName().trim() || os.hostname(),
       targetPlatform: this.deps.platform,
-      projectPath: await this.storage.ensureWorkspace(bot.id),
+      projectPath,
       projectName: bot.name,
       workspace: true,
       agentId,
@@ -10138,6 +10239,7 @@ export class BotManager {
     this.requests.set(request.id, request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
+    if (resolvedBefore) this.waitBehind(request, resolvedBefore, false)
     const titleSync = await this.syncChatTitleFromTask(bot, request)
     const titledBot = titleSync.bot
     const linkedHandoff = served
@@ -10145,8 +10247,8 @@ export class BotManager {
       : fromMainChat
         ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id)
         : null
-    if (before) {
-      await this.queueBehind(titledBot, request, before, linkedHandoff)
+    if (resolvedBefore) {
+      await this.queueBehind(titledBot, request, resolvedBefore, linkedHandoff)
       return request
     }
     if (!this.hasConcurrencySlot(titledBot)) {
@@ -10961,6 +11063,10 @@ export class BotManager {
       }
       if (wait.kind === 'fail') {
         await this.failAwaited(bot, request, wait.before)
+        return request
+      }
+      if (wait.kind === 'cycle') {
+        await this.failCyclicWait(bot, request, wait.before)
         return request
       }
       this.clearWait(request)
@@ -15214,6 +15320,10 @@ export class BotManager {
           await this.failAwaited(bot, next, wait.before)
           continue
         }
+        if (wait.kind === 'cycle') {
+          await this.failCyclicWait(bot, next, wait.before)
+          continue
+        }
         this.clearWait(next)
       }
       if (!this.hasConcurrencySlot(bot)) continue
@@ -16809,6 +16919,10 @@ export class BotManager {
         if (wait.kind === 'wait') continue
         if (wait.kind === 'fail') {
           await this.failAwaited(bot, next, wait.before)
+          continue
+        }
+        if (wait.kind === 'cycle') {
+          await this.failCyclicWait(bot, next, wait.before)
           continue
         }
         this.clearWait(next)

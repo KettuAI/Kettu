@@ -32,7 +32,7 @@ import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
-import { artifactHost, errorMessage, host, routineHost } from '@renderer/lib/host'
+import { artifactHost, botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -340,14 +340,19 @@ export function PanoramaView({
   }, [artifactsList, cutoff24h, hostFilter])
 
   // Enabled Bots & Upcoming Routines (Section 4).
+  const botsHomes = useBotsStore((s) => s.homes)
   const enabledBots = useMemo(() => {
     return Object.values(botsById)
-      .filter((bot) => !bot.paused)
+      .filter((bot) => {
+        if (bot.paused) return false
+        const hid = botsHomes[bot.id] ?? botHost(bot.id)
+        return matchesOverviewHostFilter(hid, hostFilter)
+      })
       .sort(
         (a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.name.localeCompare(b.name),
       )
       .slice(0, 6)
-  }, [botsById])
+  }, [botsById, botsHomes, hostFilter])
 
   const routinesById = useRoutinesStore((s) => s.byId)
   const upcomingRoutines = useMemo(() => {

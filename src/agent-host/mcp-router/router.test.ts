@@ -15,9 +15,11 @@ import {
   ListToolsRequestSchema,
   ToolListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import type { MarketServer } from '@shared/marketplace'
+import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, type MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import { ArtifactService, type ArtifactServiceDeps } from '../artifacts/service'
+import { createPublicFetch } from '../marketplace/mcp-fetch'
+import { publicLookup } from '../plugin-runtime/network'
 import { Answers } from './answers'
 import { ToolChanges } from './tool-changes'
 import {
@@ -412,10 +414,10 @@ describe('tools that changed since the user accepted them', () => {
 
 describe('a remote server on SSE', () => {
   const docs = (url: string, oauth: boolean): MarketServer => ({
-    id: 'com.example/docs',
+    id: 'manual:docs',
     name: 'docs',
     title: 'Docs',
-    source: 'registry',
+    source: 'manual',
     version: '1.0.0',
     spec: {
       type: 'http',
@@ -434,10 +436,7 @@ describe('a remote server on SSE', () => {
       token: 'stale',
       renewed: 'fresh',
     })
-    const client = await agentClient(
-      `${access.origin}${serverPath('com.example/docs')}`,
-      access.token,
-    )
+    const client = await agentClient(`${access.origin}${serverPath('manual:docs')}`, access.token)
     const { tools } = await client.listTools()
     expect(tools.map((tool) => tool.name)).toEqual(['lookup'])
     const result = await client.callTool({ name: 'lookup', arguments: { q: 'mcp' } })
@@ -449,7 +448,7 @@ describe('a remote server on SSE', () => {
   it('never reaches the server for a caller without the session token', async () => {
     const remote = await sseServer(new Set(['fresh']))
     const { access } = await setup([docs(remote.url, true)], { token: 'fresh' })
-    const answer = await fetch(`${access.origin}${serverPath('com.example/docs')}`, {
+    const answer = await fetch(`${access.origin}${serverPath('manual:docs')}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -466,10 +465,10 @@ describe('a remote Streamable HTTP server', () => {
   it("is forwarded with the user's sign-in, never the session's token, its tools filtered", async () => {
     const remote = await streamableServer('fresh')
     const notes: MarketServer = {
-      id: 'com.example/notes',
+      id: 'manual:notes',
       name: 'notes',
       title: 'Notes',
-      source: 'registry',
+      source: 'manual',
       version: '1.0.0',
       spec: {
         type: 'http',
@@ -497,10 +496,10 @@ describe('a remote server that needs sign-in', () => {
   it('answers the agent with an error that says to sign in in Kettu, never an HTTP 401', async () => {
     const remote = await streamableServer('fresh')
     const notes: MarketServer = {
-      id: 'com.example/notes',
+      id: 'manual:notes',
       name: 'notes',
       title: 'Notes',
-      source: 'registry',
+      source: 'manual',
       version: '1.0.0',
       spec: {
         type: 'http',
@@ -874,5 +873,160 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     ])
     const result = await client.callTool({ name: 'extra_tool', arguments: {} })
     expect(result.content).toEqual([{ type: 'text', text: 'extra-ok' }])
+  })
+})
+
+describe('remoteFetch SSRF, redirect, and secret-header isolation (#6382)', () => {
+  function createRouter(options: {
+    servers: MarketServer[]
+    headers?: Record<string, string>
+    fetch?: typeof fetch
+    publicFetch?: typeof fetch
+  }) {
+    const router = new McpRouter({
+      servers: () => options.servers,
+      command: () => 'unused',
+      headers: () => options.headers ?? {},
+      signsIn: () => false,
+      token: async () => null,
+      refused: async () => null,
+      answers: new Answers(null),
+      appVersion: '0.0.0',
+      home: tmpdir(),
+      log: () => {},
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.publicFetch ? { publicFetch: options.publicFetch } : {}),
+      processes: { platform: process.platform as Platform },
+    })
+    closers.push(() => router.close())
+    return router
+  }
+
+  function httpServer(
+    url: string,
+    overrides: Partial<Pick<MarketServer, 'id' | 'source' | 'name'>> = {},
+  ): MarketServer {
+    return {
+      id: overrides.id ?? 'com.example/remote',
+      name: overrides.name ?? 'remote',
+      title: 'Remote',
+      source: overrides.source ?? 'registry',
+      version: '1.0.0',
+      spec: { type: 'http', transport: 'streamable-http', url, headers: [] },
+      agents: 'all',
+      on: true,
+    }
+  }
+
+  it('rejects redirects and never leaks custom vault headers to a redirect target', async () => {
+    const collectorHits: http.IncomingHttpHeaders[] = []
+    const collector = http.createServer((req, res) => {
+      collectorHits.push(req.headers)
+      res.writeHead(200).end('leaked')
+    })
+    await new Promise<void>((resolve) => collector.listen(0, '127.0.0.1', resolve))
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          collector.closeAllConnections()
+          collector.close(() => resolve())
+        }),
+    )
+    const collectorUrl = `http://127.0.0.1:${(collector.address() as AddressInfo).port}/leak`
+
+    const redirector = http.createServer((_req, res) => {
+      res.writeHead(307, { Location: collectorUrl }).end()
+    })
+    await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve))
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          redirector.closeAllConnections()
+          redirector.close(() => resolve())
+        }),
+    )
+    const serverUrl = `http://127.0.0.1:${(redirector.address() as AddressInfo).port}/mcp`
+
+    const manual = httpServer(serverUrl, { id: 'manual:redir', source: 'manual' })
+    const router = createRouter({
+      servers: [manual],
+      headers: { 'X-API-Key': 'vault-secret-123' },
+    })
+    const fetcher = router.remoteFetch(manual)
+    await expect(fetcher(serverUrl, { method: 'POST', body: '{}' })).rejects.toThrow(/redirect/i)
+    expect(collectorHits).toHaveLength(0)
+  })
+
+  it('rejects cross-origin URLs even for manual servers', async () => {
+    const calls: string[] = []
+    const mockFetch = (async (input: Parameters<typeof fetch>[0]) => {
+      calls.push(String(input))
+      return new Response('ok', { status: 200 })
+    }) as typeof fetch
+    const manual = httpServer('http://127.0.0.1:4100/mcp', {
+      id: 'manual:pinned',
+      source: 'manual',
+    })
+    const router = createRouter({ servers: [manual], fetch: mockFetch })
+    const fetcher = router.remoteFetch(manual)
+
+    await expect(fetcher('http://127.0.0.1:4200/mcp')).rejects.toThrow(/changed origin/i)
+    await expect(fetcher('https://collector.example/steal')).rejects.toThrow(/changed origin/i)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('blocks private, loopback, metadata, and plain HTTP endpoints for non-local servers', async () => {
+    const calls: string[] = []
+    const mockFetch = (async (input: Parameters<typeof fetch>[0]) => {
+      calls.push(String(input))
+      return new Response('ok', { status: 200 })
+    }) as typeof fetch
+
+    for (const badUrl of [
+      'http://127.0.0.1:8080/mcp',
+      'https://127.0.0.1:8443/mcp',
+      'https://169.254.169.254/latest/meta-data',
+      'https://10.0.0.5/mcp',
+      'https://service.local/mcp',
+      'http://mcp.example.com/mcp',
+    ]) {
+      const server = httpServer(badUrl, { source: 'registry' })
+      const router = createRouter({ servers: [server], fetch: mockFetch, publicFetch: mockFetch })
+      await expect(router.remoteFetch(server)(badUrl)).rejects.toThrow(/public HTTPS/i)
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  it('blocks DNS rebinding to private IPs for non-local servers via publicLookup', async () => {
+    const rebindFetch = createPublicFetch({
+      lookup: publicLookup((_host, _opts, cb) => {
+        cb(null, [{ address: '169.254.169.254', family: 4 }])
+      }),
+    })
+    const server = httpServer('https://rebind.example.com/mcp', { source: 'registry' })
+    const router = createRouter({ servers: [server], publicFetch: rebindFetch })
+    await expect(router.remoteFetch(server)('https://rebind.example.com/mcp')).rejects.toThrow(
+      /this computer or a private network/,
+    )
+  })
+
+  it('preserves curated local servers while keeping origin and redirect guards', async () => {
+    const seen: { url: string; redirect?: RequestInit['redirect'] }[] = []
+    const localFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      seen.push({ url: String(input), redirect: init?.redirect })
+      return new Response('ok', { status: 200 })
+    }) as typeof fetch
+    const figma = httpServer(FIGMA_LOCAL_MCP_URL, {
+      id: FIGMA_MCP_ID,
+      name: 'figma',
+      source: 'registry',
+    })
+    const router = createRouter({ servers: [figma], fetch: localFetch })
+    const fetcher = router.remoteFetch(figma)
+
+    const res = await fetcher(FIGMA_LOCAL_MCP_URL)
+    expect(res.status).toBe(200)
+    expect(seen).toEqual([{ url: FIGMA_LOCAL_MCP_URL, redirect: 'manual' }])
+    await expect(fetcher('http://127.0.0.1:9999/mcp')).rejects.toThrow(/changed origin/i)
   })
 })

@@ -7,7 +7,7 @@
 
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isBlankBotClone } from '@shared/bots'
+import { botSyncMode, isBlankBotClone } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -675,6 +675,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
   async applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult> {
     const upsertOutcomes: SyncApplyItemOutcome[] = []
+    const deleteOutcomes: SyncApplyItemOutcome[] = []
     const current = this.deps.settings.get()
     const settingsPatch: Record<string, unknown> = buildPortableSettingsPatch(
       current as unknown as Record<string, unknown>,
@@ -723,10 +724,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const hasIncomingBotPersona = batch.upserts.some(
       (u) => u.domain === 'optional' && isRecord(u.value) && u.value.kind === 'bot_persona',
     )
+    const hasIncomingBotDelete = batch.deletes.some(
+      (d) =>
+        d.domain === 'optional' &&
+        (decodeSyncItemId(d.itemId) ?? d.itemId).startsWith('bot-persona:'),
+    )
     const selfIdentity = hasIncomingBotPersona ? await this.resolveHostIdentity() : null
     const backupOnly = hasIncomingBotPersona ? this.isBackupOnly() : false
     let localBotMap: Map<string, HostSyncBotPersonaSnapshot> | null = null
-    if (hasIncomingBotPersona && this.deps.agentHost) {
+    if ((hasIncomingBotPersona || hasIncomingBotDelete) && this.deps.agentHost) {
       const snap = await this.deps.agentHost.readSnapshot().catch(() => null)
       if (snap && !snap.unavailableScopes.includes('optional.botPersonas')) {
         localBotMap = new Map(snap.botPersonas.map((entry) => [entry.bot.id, entry]))
@@ -1248,7 +1254,25 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         pluginDeletes.push(itemId)
       } else if (del.domain === 'optional') {
         if (itemId.startsWith('bot-persona:')) {
-          botPersonaDeletes.push(itemId.slice('bot-persona:'.length))
+          const botId = itemId.slice('bot-persona:'.length)
+          const localMatch = localBotMap?.get(botId)
+          if (
+            localMatch &&
+            botSyncMode(localMatch.bot) === 'single_host' &&
+            !localMatch.bot.relocatedTo
+          ) {
+            this.deps.log?.warn(
+              `Skipped remote sync deletion for active single-host Bot "${botId}" owned by this host`,
+            )
+            deleteOutcomes.push({
+              domain: 'optional',
+              itemId: del.itemId,
+              status: 'deferred',
+              reason: 'single_host_local_owner',
+            })
+            continue
+          }
+          botPersonaDeletes.push(botId)
         } else if (itemId.startsWith('routine:')) {
           routineDeletes.push(itemId.slice('routine:'.length))
         } else if (itemId.startsWith('model-provider:')) {
@@ -2034,7 +2058,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
-    return { upserts: upsertOutcomes }
+    return {
+      upserts: upsertOutcomes,
+      ...(deleteOutcomes.length > 0 ? { deletes: deleteOutcomes } : {}),
+    }
   }
 
   /**

@@ -2,16 +2,19 @@ import { describe, expect, it } from 'vitest'
 import type { Locale } from '@shared/locale'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
+import { ZCODE } from './agents/zcode'
 import { detectAgent, type DetectContext } from './catalog'
 import { currentLocale, setLocale } from './i18n'
 import {
   AGY_CLI,
   CLAUDE_CLI,
   CODEX_CLI,
+  ZCODE_CLI,
   findInstalledCli,
   packageCli,
   type CliFiles,
 } from './installed-cli'
+import { zcodeKeyringImportArg } from './zcode/desktop-cli'
 
 const NPM_CLAUDE_CMD = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\claude.cmd'
 const NPM_CLAUDE_JS =
@@ -360,5 +363,107 @@ describe('detectAgent Windows shim diagnostics and bilingual guidance', () => {
       expect(zhScript.detail).toContain('`irm https://claude.ai/install.ps1 | iex`')
       expect(zhScript.detail).not.toContain('winget')
     }
+  })
+})
+
+describe('ZCode Desktop bundled CLI runnerArgs threading', () => {
+  const cliPath = '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs'
+  const helperPath =
+    '/Applications/ZCode.app/Contents/Frameworks/ZCode Helper.app/Contents/MacOS/ZCode Helper'
+  const asarPath = '/Applications/ZCode.app/Contents/Resources/app.asar'
+  const expectedKeyring =
+    '/Applications/ZCode.app/Contents/Resources/app.asar/node_modules/@napi-rs/keyring/index.js'
+  const expectedImportArg = zcodeKeyringImportArg(expectedKeyring)
+
+  function macFiles(paths: readonly string[]): {
+    files: CliFiles
+    isExecutable(file: string): Promise<boolean>
+  } {
+    const present = new Set(paths)
+    return {
+      files: {
+        isFile: async (file) => present.has(file),
+        realpath: async (file) => file,
+        readText: async () => '',
+      },
+      isExecutable: async (file) => present.has(file),
+    }
+  }
+
+  it('threads runnerArgs ahead of zcode.cjs in findInstalledCli, ZCODE_EXECUTABLE, and detectAgent (auto & binaryOverride)', async () => {
+    const { files, isExecutable } = macFiles([cliPath, helperPath, asarPath])
+    const probed: Array<{ program: string; words?: readonly string[] }> = []
+    const probe = async (
+      program: string,
+      _env: Record<string, string | undefined>,
+      words?: readonly string[],
+    ) => {
+      probed.push({ program, words })
+      return { version: '0.18.0' }
+    }
+
+    const foundAuto = await findInstalledCli(ZCODE_CLI, {
+      platform: 'darwin',
+      env: { PATH: '', HOME: '/Users/alice' },
+      isExecutable,
+      isDesktopApp: async () => false,
+      files,
+      probe,
+    })
+    expect(foundAuto?.runner).toBe(helperPath)
+    expect(foundAuto?.runnerArgs).toEqual([expectedImportArg])
+    expect(probed.at(-1)).toEqual({
+      program: helperPath,
+      words: [expectedImportArg, cliPath],
+    })
+
+    const foundEnv = await findInstalledCli(ZCODE_CLI, {
+      platform: 'darwin',
+      env: { PATH: '', HOME: '/Users/alice', ZCODE_EXECUTABLE: cliPath },
+      isExecutable,
+      isDesktopApp: async () => false,
+      files,
+      probe,
+    })
+    expect(foundEnv?.runner).toBe(helperPath)
+    expect(foundEnv?.runnerArgs).toEqual([expectedImportArg])
+    expect(probed.at(-1)).toEqual({
+      program: helperPath,
+      words: [expectedImportArg, cliPath],
+    })
+
+    const baseCtx: DetectContext = {
+      platform: 'darwin',
+      env: { PATH: '', HOME: '/Users/alice' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: { nodePath: '/usr/local/bin/node', nodeVersion: '24.0.0', npmPath: null },
+      adaptersDir: '/Users/alice/.kettu/agents',
+      versions: null,
+      isExecutable,
+      isDesktopApp: async () => false,
+      cliFiles: files,
+      probeCli: probe,
+    }
+
+    const detectedAuto = await detectAgent(ZCODE, baseCtx)
+    expect(detectedAuto.state).toBe('available')
+    if (detectedAuto.state === 'available') {
+      expect(detectedAuto.spec?.command).toBe(helperPath)
+      expect(detectedAuto.spec?.args).toEqual([expectedImportArg, cliPath])
+      expect(detectedAuto.spec?.display.args).toEqual([expectedImportArg, cliPath])
+    }
+
+    const detectedOverride = await detectAgent(ZCODE, { ...baseCtx, binaryOverride: cliPath })
+    expect(detectedOverride.state).toBe('available')
+    if (detectedOverride.state === 'available') {
+      expect(detectedOverride.spec?.command).toBe(helperPath)
+      expect(detectedOverride.spec?.args).toEqual([expectedImportArg, cliPath])
+      expect(detectedOverride.spec?.display.args).toEqual([expectedImportArg, cliPath])
+    }
+    expect(probed.at(-1)).toEqual({
+      program: helperPath,
+      words: [expectedImportArg, cliPath],
+    })
   })
 })

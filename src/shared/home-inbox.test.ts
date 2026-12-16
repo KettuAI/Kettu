@@ -18,16 +18,21 @@ import {
   groupOverviewDecisions,
   homeMessageViewModeOf,
   isPendingBotWorktreeDelivery,
+  matchesOverviewHostFilter,
   messageTagToneOf,
+  OVERVIEW_THIS_COMPUTER,
   orderBlockingItems,
+  overviewHostFilterTarget,
   removeAgentInboxHost,
   resolveDefaultOverviewTab,
   resolveHomeKeyAction,
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
+  resolveOverviewRefreshHosts,
   resolveTaskPanelStatus,
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
+  selectOverviewSignInAgents,
   selectPendingBotWorktreeDeliveries,
   type HomeKeyInput,
   type OverviewDecisionSource,
@@ -671,10 +676,80 @@ describe('keyboard shortcut resolution', () => {
     expect(resolveHomeKeyAction(baseKeyInput({ key: 'l', tab: 'panorama' }))).toBeNull()
     expect(resolveHomeKeyAction(baseKeyInput({ key: 'e', tab: 'panorama' }))).toBeNull()
     expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'Escape', tab: 'panorama', isBatching: true })),
+    ).toBeNull()
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'Enter', mod: true, tab: 'panorama', isBatching: true }),
+      ),
+    ).toBeNull()
+    expect(
       resolveHomeKeyAction(
         baseKeyInput({ key: 'z', mod: true, meta: true, tab: 'panorama', hasUndoHold: true }),
       ),
     ).toEqual({ type: 'undo' })
+  })
+
+  it('ignores review-queue navigation and open shortcuts on the done (Resolved) tab', () => {
+    for (const key of [
+      'ArrowDown',
+      'ArrowUp',
+      'j',
+      'J',
+      'k',
+      'K',
+      'e',
+      'E',
+      'f',
+      'i',
+      'l',
+      'r',
+      '/',
+      '1',
+      'Enter',
+    ]) {
+      expect(
+        resolveHomeKeyAction(
+          baseKeyInput({
+            key,
+            tab: 'done',
+            hasSelected: true,
+            canEnlarge: true,
+            hasOptions: true,
+          }),
+        ),
+      ).toBeNull()
+    }
+
+    // Hidden Review batch selection must not fire from done either.
+    expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'Escape', tab: 'done', isBatching: true })),
+    ).toBeNull()
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'Enter', mod: true, tab: 'done', isBatching: true }),
+      ),
+    ).toBeNull()
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'Enter', mod: true, tab: 'done', hasSelected: true }),
+      ),
+    ).toBeNull()
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'Enter', tab: 'done', typing: true, inReplyInput: true }),
+      ),
+    ).toBeNull()
+
+    // Undo during the hold window and blurring an active input still work on done.
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'z', mod: true, meta: true, tab: 'done', hasUndoHold: true }),
+      ),
+    ).toEqual({ type: 'undo' })
+    expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'Escape', tab: 'done', typing: true })),
+    ).toEqual({ type: 'blur-reply' })
   })
 })
 
@@ -1105,5 +1180,131 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(resolveDefaultOverviewTab(0)).toBe('panorama')
     expect(resolveDefaultOverviewTab(-1)).toBe('panorama')
     expect(resolveDefaultOverviewTab(Number.NaN)).toBe('panorama')
+  })
+
+  it('scopes bulk archiveReports strictly to the filtered host without touching other hosts', () => {
+    let state = createEmptyAgentInboxState()
+    state = applyAgentInboxList(state, null, [
+      makeInboxItem({ id: 'rep-local', kind: 'report', renderKind: 'report', unread: true }),
+      makeInboxItem({ id: 'hand-local', kind: 'hand_off', unread: true }),
+    ])
+    state = applyAgentInboxList(state, 'host-b', [
+      makeInboxItem({ id: 'rep-b', kind: 'report', renderKind: 'report', unread: true }),
+    ])
+    state = applyAgentInboxList(state, 'host-c', [
+      makeInboxItem({ id: 'rep-c', kind: 'report', renderKind: 'report', unread: true }),
+    ])
+
+    expect(overviewHostFilterTarget(null)).toBeUndefined()
+    expect(overviewHostFilterTarget(OVERVIEW_THIS_COMPUTER)).toBeNull()
+    expect(overviewHostFilterTarget('host-b')).toBe('host-b')
+
+    // Filtering to "This computer" archives only local reports and leaves remote hosts untouched.
+    const localOnly = applyAgentInboxArchiveReports(state, {
+      hostId: overviewHostFilterTarget(OVERVIEW_THIS_COMPUTER),
+      at: 30_000,
+    })
+    expect(localOnly.count).toBe(1)
+    expect(localOnly.affectedHosts).toEqual([null])
+    expect(localOnly.state.byId['rep-local']?.status).toBe('done')
+    expect(localOnly.state.byId['hand-local']?.status).toBe('open')
+    expect(localOnly.state.byId['rep-b']?.status).toBe('open')
+    expect(localOnly.state.byId['rep-b']?.unread).toBe(true)
+    expect(localOnly.state.byId['rep-c']?.status).toBe('open')
+
+    // Filtering to a single remote host archives only that remote host's reports.
+    const remoteOnly = applyAgentInboxArchiveReports(state, {
+      hostId: overviewHostFilterTarget('host-b'),
+      at: 31_000,
+    })
+    expect(remoteOnly.count).toBe(1)
+    expect(remoteOnly.affectedHosts).toEqual(['host-b'])
+    expect(remoteOnly.state.byId['rep-b']?.status).toBe('done')
+    expect(remoteOnly.state.byId['rep-local']?.status).toBe('open')
+    expect(remoteOnly.state.byId['rep-c']?.status).toBe('open')
+
+    // Filtering to "All computers" archives across all hosts with open reports.
+    const allHosts = applyAgentInboxArchiveReports(state, {
+      hostId: overviewHostFilterTarget(null),
+      at: 32_000,
+    })
+    expect(allHosts.count).toBe(3)
+    expect(allHosts.affectedHosts.sort()).toEqual(['host-b', 'host-c', null].sort())
+    expect(allHosts.state.byId['hand-local']?.status).toBe('open')
+  })
+
+  it('resolves Panorama refresh targets, host filter matches, and sign-in alerts per host scope', () => {
+    expect(matchesOverviewHostFilter(null, null)).toBe(true)
+    expect(matchesOverviewHostFilter('host-b', null)).toBe(true)
+    expect(matchesOverviewHostFilter(null, OVERVIEW_THIS_COMPUTER)).toBe(true)
+    expect(matchesOverviewHostFilter('host-b', OVERVIEW_THIS_COMPUTER)).toBe(false)
+    expect(matchesOverviewHostFilter(null, 'host-b')).toBe(false)
+    expect(matchesOverviewHostFilter('host-b', 'host-b')).toBe(true)
+    expect(matchesOverviewHostFilter('host-c', 'host-b')).toBe(false)
+
+    const remotes = [
+      { id: 'host-b', online: true },
+      { id: 'host-c', online: false },
+      { id: 'host-d', online: true },
+    ]
+    expect(resolveOverviewRefreshHosts(null, remotes)).toEqual([null, 'host-b', 'host-d'])
+    expect(resolveOverviewRefreshHosts(OVERVIEW_THIS_COMPUTER, remotes)).toEqual([null])
+    expect(resolveOverviewRefreshHosts('host-b', remotes)).toEqual(['host-b'])
+    expect(resolveOverviewRefreshHosts('host-c', remotes)).toEqual([])
+
+    const hosts = [
+      {
+        hostId: null,
+        online: true,
+        agents: [
+          { id: 'claude-code', name: 'Claude Code', signIn: 'required' },
+          { id: 'codex', name: 'Codex', signIn: 'required' },
+          { id: 'disabled-agent', name: 'Disabled', disabled: true, signIn: 'required' },
+        ],
+      },
+      {
+        hostId: 'host-b',
+        online: true,
+        agents: [
+          { id: 'claude-code', name: 'Claude Code', signIn: 'required' },
+          { id: 'gemini', name: 'Gemini', signIn: 'signed-in' },
+        ],
+      },
+      {
+        hostId: 'host-c',
+        online: false,
+        agents: [{ id: 'codex', name: 'Codex', signIn: 'required' }],
+      },
+    ]
+
+    // Local filter: respects local sidebar dismissals and ignores remote hosts.
+    expect(
+      selectOverviewSignInAgents({
+        hostFilter: OVERVIEW_THIS_COMPUTER,
+        hosts,
+        dismissedLocalAgentIds: ['claude-code'],
+      }).map((entry) => [entry.hostId, entry.agent.id]),
+    ).toEqual([[null, 'codex']])
+
+    // Remote filter: excludes local agents and does not let local dismissals hide remote sign-ins.
+    expect(
+      selectOverviewSignInAgents({
+        hostFilter: 'host-b',
+        hosts,
+        dismissedLocalAgentIds: ['claude-code'],
+      }).map((entry) => [entry.hostId, entry.agent.id]),
+    ).toEqual([['host-b', 'claude-code']])
+
+    // All computers: includes local (minus local dismissals) + online remotes, skips offline remotes.
+    expect(
+      selectOverviewSignInAgents({
+        hostFilter: null,
+        hosts,
+        dismissedLocalAgentIds: ['claude-code'],
+      }).map((entry) => [entry.hostId, entry.agent.id]),
+    ).toEqual([
+      [null, 'codex'],
+      ['host-b', 'claude-code'],
+    ])
   })
 })

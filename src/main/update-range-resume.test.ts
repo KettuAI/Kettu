@@ -1,17 +1,22 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildRangeHeaders,
   cleanupStaleParts,
+  ensurePrivateResumeDir,
   evaluateRangeResponse,
+  openResumePartForWrite,
   parseContentRange,
   parseStrongEtag,
   partFilePaths,
   prepareResumePart,
+  readPartMeta,
+  removePartEntry,
+  UnsafeResumePathError,
   writePartMeta,
 } from './update-range-resume'
 
@@ -204,5 +209,138 @@ describe('update-range-resume primitives (#5804)', () => {
 
     await cleanupStaleParts(dir, { now: 6000, maxVersion: '0.2.0' })
     expect(existsSync(current.partPath)).toBe(false)
+  })
+})
+
+describe('update-range-resume security boundaries (#6384)', () => {
+  const isPosix = process.platform !== 'win32'
+
+  it('refuses pre-existing symlinks at partPath or metaPath without truncating or modifying target', async () => {
+    const dir = await makeTempDir()
+    const victimDir = await makeTempDir()
+    const victimPart = path.join(victimDir, 'victim-bashrc')
+    const victimMeta = path.join(victimDir, 'victim-meta')
+    await writeFile(victimPart, 'precious-victim-content', 'utf8')
+    await writeFile(victimMeta, 'precious-meta-content', 'utf8')
+
+    const expectedHash = 'b'.repeat(64)
+    const { partPath, metaPath } = partFilePaths(dir, {
+      version: '0.2.0',
+      fileName: 'kettu-daemon-linux-x64.tar.gz',
+      expectedHash,
+    })
+
+    await symlink(victimPart, partPath)
+    await expect(
+      prepareResumePart(dir, {
+        version: '0.2.0',
+        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        expectedHash,
+        hashAlgorithm: 'sha256',
+        hashEncoding: 'hex',
+        maxBytes: 1024 * 1024,
+        now: 10_000,
+      }),
+    ).rejects.toThrow(UnsafeResumePathError)
+    await expect(openResumePartForWrite(partPath, 'truncate')).rejects.toThrow(
+      UnsafeResumePathError,
+    )
+    await expect(openResumePartForWrite(partPath, 'append')).rejects.toThrow(UnsafeResumePathError)
+    expect(await readFile(victimPart, 'utf8')).toBe('precious-victim-content')
+
+    await rm(partPath, { force: true })
+    await symlink(victimMeta, metaPath)
+    await expect(readPartMeta(metaPath)).rejects.toThrow(UnsafeResumePathError)
+    await expect(
+      writePartMeta(metaPath, {
+        version: '0.2.0',
+        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        expectedHash,
+        hashAlgorithm: 'sha256',
+        hashEncoding: 'hex',
+        totalLength: 100,
+        etag: null,
+        sourceUrl: null,
+        updatedAt: 10_000,
+      }),
+    ).rejects.toThrow(UnsafeResumePathError)
+    await expect(
+      prepareResumePart(dir, {
+        version: '0.2.0',
+        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        expectedHash,
+        hashAlgorithm: 'sha256',
+        hashEncoding: 'hex',
+        maxBytes: 1024 * 1024,
+        now: 10_000,
+      }),
+    ).rejects.toThrow(UnsafeResumePathError)
+    expect(await readFile(victimMeta, 'utf8')).toBe('precious-meta-content')
+  })
+
+  it('rejects symlink, group/world-writable, or foreign-owned resumeDir and tightens 0755 to 0700', async () => {
+    const root = await makeTempDir()
+    const realTarget = path.join(root, 'target')
+    await mkdir(realTarget, { mode: 0o700 })
+    const linkDir = path.join(root, 'link-resume')
+    await symlink(realTarget, linkDir)
+
+    await expect(ensurePrivateResumeDir(linkDir)).rejects.toThrow(UnsafeResumePathError)
+
+    if (!isPosix) return
+
+    const worldWritable = path.join(root, 'world-writable')
+    await mkdir(worldWritable, { mode: 0o777 })
+    await chmod(worldWritable, 0o777)
+    await expect(ensurePrivateResumeDir(worldWritable)).rejects.toThrow(UnsafeResumePathError)
+
+    const groupWritable = path.join(root, 'group-writable')
+    await mkdir(groupWritable, { mode: 0o775 })
+    await chmod(groupWritable, 0o775)
+    await expect(ensurePrivateResumeDir(groupWritable)).rejects.toThrow(UnsafeResumePathError)
+
+    const ownedDir = path.join(root, 'owned-dir')
+    await mkdir(ownedDir, { mode: 0o700 })
+    const wrongUid = (process.getuid?.() ?? 0) + 1
+    await expect(ensurePrivateResumeDir(ownedDir, { expectedUid: wrongUid })).rejects.toThrow(
+      UnsafeResumePathError,
+    )
+
+    const legacyDir = path.join(root, 'legacy-0755')
+    await mkdir(legacyDir, { mode: 0o755 })
+    await chmod(legacyDir, 0o755)
+    await ensurePrivateResumeDir(legacyDir)
+    const st = await lstat(legacyDir)
+    expect(st.mode & 0o777).toBe(0o700)
+  })
+
+  it('propagates EACCES/EPERM from removePartEntry instead of swallowing removal failures', async () => {
+    if (!isPosix || process.getuid?.() === 0) return
+
+    const root = await makeTempDir()
+    const lockedDir = path.join(root, 'locked')
+    await mkdir(lockedDir, { mode: 0o700 })
+    const { partPath, metaPath } = partFilePaths(lockedDir, {
+      version: '0.2.0',
+      fileName: 'kettu-daemon-linux-x64.tar.gz',
+      expectedHash: 'c'.repeat(64),
+    })
+    await writeFile(partPath, 'stale')
+    await chmod(lockedDir, 0o500)
+    try {
+      await expect(removePartEntry(partPath, metaPath)).rejects.toMatchObject({
+        code: expect.stringMatching(/^E(?:ACCES|PERM)$/),
+      })
+    } finally {
+      await chmod(lockedDir, 0o700)
+    }
+
+    // ENOENT is still ignored cleanly.
+    const missing = partFilePaths(lockedDir, {
+      version: '0.2.1',
+      fileName: 'kettu-daemon-linux-x64.tar.gz',
+      expectedHash: 'd'.repeat(64),
+    })
+    await expect(removePartEntry(missing.partPath, missing.metaPath)).resolves.toBeUndefined()
   })
 })

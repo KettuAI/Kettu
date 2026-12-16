@@ -1,17 +1,28 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  defaultDaemonResumeDir,
   downloadVerifiedPackage,
   PackageDownloadError,
   RESUME_CACHE_DIR_NAME,
   STAGE_DIR_PREFIX,
   type PackageDownloadProgress,
 } from './package-download'
-import { partFilePaths, writePartMeta } from '../main/update-range-resume'
+import { partFilePaths, UnsafeResumePathError, writePartMeta } from '../main/update-range-resume'
 
 const FILE_NAME = 'kettu-daemon-linux-x64.tar.gz'
 const SOURCE_A = 'https://download.kettu.sh'
@@ -656,7 +667,9 @@ describe('downloadVerifiedPackage HTTP Range resume over local mock HTTP server 
     })
     // Seed a corrupted prefix whose byte length matches splitAt.
     const corruptPrefix = Buffer.alloc(splitAt, 0x58)
-    await import('node:fs/promises').then((fs) => fs.mkdir(resumeDir, { recursive: true }))
+    await import('node:fs/promises').then((fs) =>
+      fs.mkdir(resumeDir, { recursive: true, mode: 0o700 }),
+    )
     writeFileSync(partPath, corruptPrefix)
     await writePartMeta(metaPath, {
       version: '0.2.0',
@@ -719,7 +732,9 @@ describe('downloadVerifiedPackage HTTP Range resume over local mock HTTP server 
       fileName: FILE_NAME,
       expectedHash: PAYLOAD_SHA256,
     })
-    await import('node:fs/promises').then((fs) => fs.mkdir(resumeDir, { recursive: true }))
+    await import('node:fs/promises').then((fs) =>
+      fs.mkdir(resumeDir, { recursive: true, mode: 0o700 }),
+    )
     writeFileSync(oldPaths.partPath, Buffer.from('old-version-bytes'))
     await writePartMeta(oldPaths.metaPath, {
       version: '0.1.9',
@@ -768,5 +783,158 @@ describe('downloadVerifiedPackage HTTP Range resume over local mock HTTP server 
     expect(existsSync(oldPaths.partPath)).toBe(false)
     expect(existsSync(oldPaths.metaPath)).toBe(false)
     expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+  })
+})
+
+describe('downloadVerifiedPackage resume directory security (#6384)', () => {
+  it('defaults to a user-private cache directory rather than shared /tmp/kettu-daemon-resume', () => {
+    expect(
+      defaultDaemonResumeDir({
+        platform: 'linux',
+        env: { XDG_CACHE_HOME: '/home/alice/.xdg-cache' },
+        home: '/home/alice',
+        tmpDir: '/tmp',
+        uid: 1000,
+      }),
+    ).toBe(path.join('/home/alice/.xdg-cache', RESUME_CACHE_DIR_NAME))
+
+    expect(
+      defaultDaemonResumeDir({
+        platform: 'linux',
+        env: { XDG_CACHE_HOME: 'relative/ignored' },
+        home: '/home/alice',
+        tmpDir: '/tmp',
+        uid: 1000,
+      }),
+    ).toBe(path.join('/home/alice', '.cache', RESUME_CACHE_DIR_NAME))
+
+    expect(
+      defaultDaemonResumeDir({
+        platform: 'linux',
+        env: {},
+        home: '',
+        tmpDir: '/tmp',
+        uid: 1001,
+      }),
+    ).toBe(path.join('/tmp', `${RESUME_CACHE_DIR_NAME}-1001`))
+
+    expect(
+      defaultDaemonResumeDir({
+        platform: 'darwin',
+        env: {},
+        home: '/Users/alice',
+        tmpDir: '/tmp',
+        uid: 501,
+      }),
+    ).toBe(path.join('/Users/alice', 'Library', 'Caches', RESUME_CACHE_DIR_NAME))
+
+    expect(
+      defaultDaemonResumeDir({
+        platform: 'win32',
+        env: { LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' },
+        home: 'C:\\Users\\alice',
+        tmpDir: 'C:\\Temp',
+      }),
+    ).toBe(path.join('C:\\Users\\alice\\AppData\\Local', RESUME_CACHE_DIR_NAME))
+  })
+
+  it('falls back to an isolated private directory when resumeDir is a symlink or world-writable', async () => {
+    const tmpDir = makeTmpRoot()
+    const attackerTarget = makeTmpRoot()
+    const victimFile = path.join(attackerTarget, 'victim.txt')
+    writeFileSync(victimFile, 'untouched-victim', 'utf8')
+
+    // Case 1: Pre-created symlink at <tmpDir>/kettu-daemon-resume
+    const symlinkResumeDir = path.join(tmpDir, RESUME_CACHE_DIR_NAME)
+    symlinkSync(attackerTarget, symlinkResumeDir)
+    const { partPath: plantedPart } = partFilePaths(attackerTarget, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+    symlinkSync(victimFile, plantedPart)
+
+    const logs: string[] = []
+    const mockFetch = (async () =>
+      new Response(PAYLOAD, {
+        headers: { 'content-length': String(PAYLOAD.byteLength) },
+      })) as typeof fetch
+
+    const result = await downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [SOURCE_A],
+      userAgent: 'test',
+      fetch: mockFetch,
+      tmpDir,
+      onLog: (msg) => logs.push(msg),
+    })
+
+    expect(readFileSync(result.filePath).equals(PAYLOAD)).toBe(true)
+    expect(readFileSync(victimFile, 'utf8')).toBe('untouched-victim')
+    expect(logs.some((line) => line.includes('isolated fallback'))).toBe(true)
+    rmSync(result.stageDir, { recursive: true, force: true })
+    // Ephemeral fallback directory must be cleaned up, leaving only the pre-existing symlink untouched.
+    expect(readdirSync(tmpDir)).toEqual([RESUME_CACHE_DIR_NAME])
+
+    // Case 2: Group/world-writable resumeDir on POSIX
+    if (process.platform !== 'win32') {
+      const worldWritableDir = path.join(tmpDir, 'world-writable-resume')
+      mkdirSync(worldWritableDir, { mode: 0o777 })
+      chmodSync(worldWritableDir, 0o777)
+      const worldLogs: string[] = []
+
+      const res2 = await downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [SOURCE_A],
+        userAgent: 'test',
+        fetch: mockFetch,
+        tmpDir,
+        resumeDir: worldWritableDir,
+        onLog: (msg) => worldLogs.push(msg),
+      })
+
+      expect(readFileSync(res2.filePath).equals(PAYLOAD)).toBe(true)
+      expect(readdirSync(worldWritableDir)).toEqual([])
+      expect(worldLogs.some((line) => line.includes('isolated fallback'))).toBe(true)
+      rmSync(res2.stageDir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a pre-existing symlink at partPath inside resumeDir without truncating target', async () => {
+    const tmpDir = makeTmpRoot()
+    const resumeDir = path.join(tmpDir, RESUME_CACHE_DIR_NAME)
+    mkdirSync(resumeDir, { mode: 0o700 })
+    const victimDir = makeTmpRoot()
+    const victimFile = path.join(victimDir, 'secret-file')
+    writeFileSync(victimFile, 'do-not-truncate', 'utf8')
+
+    const { partPath } = partFilePaths(resumeDir, {
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedHash: PAYLOAD_SHA256,
+    })
+    symlinkSync(victimFile, partPath)
+
+    const mockFetch = (async () =>
+      new Response(PAYLOAD, {
+        headers: { 'content-length': String(PAYLOAD.byteLength) },
+      })) as typeof fetch
+
+    await expect(
+      downloadVerifiedPackage({
+        version: '0.2.0',
+        fileName: FILE_NAME,
+        expectedSha256: PAYLOAD_SHA256,
+        sources: [SOURCE_A, SOURCE_B],
+        userAgent: 'test',
+        fetch: mockFetch,
+        tmpDir,
+      }),
+    ).rejects.toThrow(UnsafeResumePathError)
+    expect(readFileSync(victimFile, 'utf8')).toBe('do-not-truncate')
   })
 })

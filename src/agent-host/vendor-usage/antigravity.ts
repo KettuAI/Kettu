@@ -275,6 +275,7 @@ const TZ_OFFSETS_MINUTES: Readonly<Record<string, number>> = {
   CDT: -5 * 60,
   EST: -5 * 60,
   EDT: -4 * 60,
+  AST: -4 * 60,
   BST: 60,
   CET: 60,
   CEST: 2 * 60,
@@ -289,14 +290,105 @@ const TZ_OFFSETS_MINUTES: Readonly<Record<string, number>> = {
   AEDT: 11 * 60,
 }
 
+/**
+ * Valid UTC offsets (in minutes) for ambiguous POSIX/tzdb abbreviations whose ICU `en-US` short
+ * name is generic (`GMT+/-X`) rather than the abbreviation itself.
+ */
+const AMBIGUOUS_TZ_OFFSETS_MINUTES: Readonly<Record<string, readonly number[]>> = {
+  CST: [-6 * 60, -5 * 60, 8 * 60], // North America Central, Cuba, China/Taipei/Macau
+  CDT: [-5 * 60, -4 * 60], // North America Central Daylight, Cuba Daylight
+  IST: [60, 2 * 60, 5 * 60 + 30], // Ireland, Israel, India
+  BST: [60, 6 * 60, 11 * 60], // British Summer Time, Bangladesh, Bougainville
+  AST: [-4 * 60, 3 * 60], // Atlantic Standard Time, Arabia Standard Time
+}
+
+/**
+ * Explicit IANA time zones (lowercased) whose POSIX abbreviation collides with another region's
+ * fallback in `TZ_OFFSETS_MINUTES` or shares an offset with unrelated zones (such as `PST` in
+ * `Asia/Manila` vs `Asia/Shanghai`).
+ */
+const IANA_TZ_ABBREV_OFFSETS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  CST: {
+    'asia/shanghai': 8 * 60,
+    'asia/taipei': 8 * 60,
+    'asia/macau': 8 * 60,
+    'asia/macao': 8 * 60,
+    'asia/chongqing': 8 * 60,
+    'asia/chungking': 8 * 60,
+    'asia/harbin': 8 * 60,
+    'asia/urumqi': 8 * 60,
+    prc: 8 * 60,
+    roc: 8 * 60,
+    'america/havana': -5 * 60,
+    cuba: -5 * 60,
+  },
+  CDT: {
+    'america/havana': -4 * 60,
+    cuba: -4 * 60,
+  },
+  IST: {
+    'asia/kolkata': 5 * 60 + 30,
+    'asia/calcutta': 5 * 60 + 30,
+    'asia/jerusalem': 2 * 60,
+    'asia/tel_aviv': 2 * 60,
+    israel: 2 * 60,
+    'europe/dublin': 60,
+    eire: 60,
+  },
+  BST: {
+    'europe/london': 60,
+    'europe/belfast': 60,
+    gb: 60,
+    'gb-eire': 60,
+    'asia/dhaka': 6 * 60,
+    'asia/dacca': 6 * 60,
+    'pacific/bougainville': 11 * 60,
+  },
+  AST: {
+    'asia/riyadh': 3 * 60,
+    'asia/kuwait': 3 * 60,
+    'asia/qatar': 3 * 60,
+    'asia/bahrain': 3 * 60,
+    'asia/baghdad': 3 * 60,
+    'asia/aden': 3 * 60,
+  },
+  PST: {
+    'asia/manila': 8 * 60,
+  },
+}
+
+const GENERIC_SHORT_TZ_RE = /^(?:GMT|UTC)[+-]/i
+
+/** Optional host time zone context for deterministic parsing of local `agy acp /usage` times. */
+export interface AntigravityAcpTimeOptions {
+  /** IANA time zone name to treat as the local host time zone (defaults to system time zone). */
+  timeZone?: string
+}
+
+interface ResolvedLocalZone {
+  localMs: number
+  offsetMinutes: number
+  short: string | null
+  iana: string | null
+}
+
+interface ParsedResetTime {
+  ms: number
+  ambiguous: boolean
+  candidateMs?: readonly number[]
+}
+
 function parseIntTokens(raw: string): number | null {
   const value = Number(raw.replaceAll(',', ''))
   return Number.isFinite(value) && value >= 0 ? Math.round(value) : null
 }
 
-function localShortTimeZoneAt(at: Date): string | null {
+function shortTimeZoneAt(at: Date, timeZone?: string): string | null {
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(at)
+    const parts = new Intl.DateTimeFormat('en-US', {
+      ...(timeZone ? { timeZone } : {}),
+      timeZoneName: 'short',
+    }).formatToParts(at)
     const tz = parts.find((part) => part.type === 'timeZoneName')?.value.trim()
     return tz ? tz.toUpperCase() : null
   } catch {
@@ -304,21 +396,88 @@ function localShortTimeZoneAt(at: Date): string | null {
   }
 }
 
-/**
- * Parses `agy acp` `/usage` reset timestamps such as `2026-12-22 08:22 PST`, `2026-12-22 16:22 UTC`,
- * `2026-12-22 16:22 GMT+8`, or RFC 3339 strings into epoch milliseconds.
- */
-export function parseAntigravityAcpResetTime(raw: string): number | null {
+function offsetMinutesInTimeZone(at: Date, timeZone: string): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      timeZoneName: 'shortOffset',
+    }).formatToParts(at)
+    const value = parts.find((part) => part.type === 'timeZoneName')?.value.trim()
+    if (!value) return null
+    const upper = value.toUpperCase()
+    if (upper === 'GMT' || upper === 'UTC') return 0
+    const match = NUMERIC_OFFSET_RE.exec(upper)
+    if (!match) return null
+    const sign = match[1] === '-' ? -1 : 1
+    const offsetH = Number(match[2])
+    const offsetM = match[3] ? Number(match[3]) : 0
+    if (offsetH > 14 || offsetM >= 60) return null
+    const offset = sign * (offsetH * 60 + offsetM)
+    return offset === 0 ? 0 : offset
+  } catch {
+    return null
+  }
+}
+
+function localIanaTimeZone(): string | null {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim()
+    return tz ? tz : null
+  } catch {
+    return null
+  }
+}
+
+function resolveLocalZone(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  timeZone?: string,
+): ResolvedLocalZone | null {
+  if (timeZone) {
+    const wallUtcMs = Date.UTC(year, month - 1, day, hour, minute, second)
+    const firstOffset = offsetMinutesInTimeZone(new Date(wallUtcMs), timeZone)
+    if (firstOffset === null) return null
+    const refinedOffset =
+      offsetMinutesInTimeZone(new Date(wallUtcMs - firstOffset * 60_000), timeZone) ?? firstOffset
+    const localMs = wallUtcMs - refinedOffset * 60_000
+    if (!Number.isFinite(localMs) || localMs <= 0) return null
+    return {
+      localMs,
+      offsetMinutes: refinedOffset,
+      short: shortTimeZoneAt(new Date(localMs), timeZone),
+      iana: timeZone,
+    }
+  }
+  const localCandidate = new Date(year, month - 1, day, hour, minute, second)
+  const localMs = localCandidate.getTime()
+  if (!Number.isFinite(localMs) || localMs <= 0) return null
+  const rawOffset = -localCandidate.getTimezoneOffset()
+  return {
+    localMs,
+    offsetMinutes: rawOffset === 0 ? 0 : rawOffset,
+    short: shortTimeZoneAt(localCandidate),
+    iana: localIanaTimeZone(),
+  }
+}
+
+function parseAntigravityAcpResetTimeDetailed(
+  raw: string,
+  options?: AntigravityAcpTimeOptions,
+): ParsedResetTime | null {
   const trimmed = raw.trim()
   if (!trimmed) return null
   if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
     const parsed = time(trimmed)
-    return parsed !== null && parsed > 0 ? parsed : null
+    return parsed !== null && parsed > 0 ? { ms: parsed, ambiguous: false } : null
   }
   const match = ACP_DATETIME_RE.exec(trimmed)
   if (!match) {
     const parsed = time(trimmed)
-    return parsed !== null && parsed > 0 ? parsed : null
+    return parsed !== null && parsed > 0 ? { ms: parsed, ambiguous: false } : null
   }
   const year = Number(match[1])
   const month = Number(match[2])
@@ -329,15 +488,15 @@ export function parseAntigravityAcpResetTime(raw: string): number | null {
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
     return null
   }
+  const wallUtcMs = Date.UTC(year, month - 1, day, hour, minute, second)
   const tz = match[7]?.trim()
   if (!tz) {
-    const localMs = new Date(year, month - 1, day, hour, minute, second).getTime()
-    return Number.isFinite(localMs) && localMs > 0 ? localMs : null
+    const local = resolveLocalZone(year, month, day, hour, minute, second, options?.timeZone)
+    return local ? { ms: local.localMs, ambiguous: false } : null
   }
   const upper = tz.toUpperCase()
   if (upper === 'UTC' || upper === 'GMT' || upper === 'Z') {
-    const utcMs = Date.UTC(year, month - 1, day, hour, minute, second)
-    return Number.isFinite(utcMs) && utcMs > 0 ? utcMs : null
+    return Number.isFinite(wallUtcMs) && wallUtcMs > 0 ? { ms: wallUtcMs, ambiguous: false } : null
   }
   const numeric = NUMERIC_OFFSET_RE.exec(upper)
   if (numeric) {
@@ -346,36 +505,68 @@ export function parseAntigravityAcpResetTime(raw: string): number | null {
     const offsetM = numeric[3] ? Number(numeric[3]) : 0
     if (offsetH <= 14 && offsetM < 60) {
       const offsetMinutes = sign * (offsetH * 60 + offsetM)
-      const utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - offsetMinutes * 60_000
-      return Number.isFinite(utcMs) && utcMs > 0 ? utcMs : null
+      const utcMs = wallUtcMs - offsetMinutes * 60_000
+      return Number.isFinite(utcMs) && utcMs > 0 ? { ms: utcMs, ambiguous: false } : null
     }
   }
-  // Prefer local host timezone when its short name matches `tz` so ambiguous abbreviations such as
-  // `CST` (UTC+8 in China vs UTC-6 in North America) resolve accurately for the local `agy` binary.
-  const localCandidate = new Date(year, month - 1, day, hour, minute, second)
-  const localShort = localShortTimeZoneAt(localCandidate)
-  if (localShort && localShort === upper) {
-    const localMs = localCandidate.getTime()
-    return Number.isFinite(localMs) && localMs > 0 ? localMs : null
+  // Prefer the host's local timezone when `tz` matches its short name, IANA zone mapping, or
+  // valid ambiguous-abbreviation offset set (ICU `en-US` returns `GMT+8` for `Asia/Shanghai`, so
+  // `local.short === upper` alone fails for POSIX `CST`, `IST`, `BST`, `AST`, etc.).
+  const local = resolveLocalZone(year, month, day, hour, minute, second, options?.timeZone)
+  if (local) {
+    if (local.short && local.short === upper) {
+      return { ms: local.localMs, ambiguous: false }
+    }
+    const ianaKey = local.iana?.toLowerCase()
+    const ianaOffset = ianaKey ? IANA_TZ_ABBREV_OFFSETS[upper]?.[ianaKey] : undefined
+    if (ianaOffset !== undefined && ianaOffset === local.offsetMinutes) {
+      return { ms: local.localMs, ambiguous: false }
+    }
+    const ambiguousOffsets = AMBIGUOUS_TZ_OFFSETS_MINUTES[upper]
+    const shortIsGeneric = local.short === null || GENERIC_SHORT_TZ_RE.test(local.short)
+    if (ambiguousOffsets && shortIsGeneric && ambiguousOffsets.includes(local.offsetMinutes)) {
+      return { ms: local.localMs, ambiguous: false }
+    }
   }
   const knownOffset = TZ_OFFSETS_MINUTES[upper]
   if (knownOffset !== undefined) {
-    const utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - knownOffset * 60_000
-    return Number.isFinite(utcMs) && utcMs > 0 ? utcMs : null
+    const utcMs = wallUtcMs - knownOffset * 60_000
+    if (!Number.isFinite(utcMs) || utcMs <= 0) return null
+    const ambiguousOffsets = AMBIGUOUS_TZ_OFFSETS_MINUTES[upper]
+    if (ambiguousOffsets) {
+      return {
+        ms: utcMs,
+        ambiguous: true,
+        candidateMs: ambiguousOffsets.map((offset) => wallUtcMs - offset * 60_000),
+      }
+    }
+    return { ms: utcMs, ambiguous: false }
   }
   const fallback = Date.parse(trimmed)
-  return Number.isFinite(fallback) && fallback > 0 ? fallback : null
+  return Number.isFinite(fallback) && fallback > 0 ? { ms: fallback, ambiguous: true } : null
+}
+
+/**
+ * Parses `agy acp` `/usage` reset timestamps such as `2026-12-22 08:22 PST`, `2026-12-22 16:22 UTC`,
+ * `2026-12-22 16:22 GMT+8`, `2026-12-16 18:51 CST`, or RFC 3339 strings into epoch milliseconds.
+ */
+export function parseAntigravityAcpResetTime(
+  raw: string,
+  options?: AntigravityAcpTimeOptions,
+): number | null {
+  return parseAntigravityAcpResetTimeDetailed(raw, options)?.ms ?? null
 }
 
 /**
  * Parses `agy acp` 1.5.31+ `/usage` markdown output into session context/token counts and
  * `VendorUsage` plan limits. When `existingLimits` is supplied, matching windows preserve their
- * cached `models` lists and second-level reset timestamps within the same minute.
+ * cached `models` lists and accurate reset timestamps from `agy usage --json`.
  */
 export function parseAntigravityAcpUsage(
   markdown: string,
   now: number,
   existingLimits?: readonly PlanLimit[],
+  options?: AntigravityAcpTimeOptions,
 ): AntigravityAcpUsageReport | null {
   let section: 'session' | 'quota' | null = null
   let sawSessionHeading = false
@@ -440,7 +631,10 @@ export function parseAntigravityAcpUsage(
     if (/unavailable/i.test(detailPart)) continue
 
     const resetMatch = ACP_RESET_RE.exec(detailPart)
-    let resetsAt = resetMatch?.[1] ? parseAntigravityAcpResetTime(resetMatch[1]) : null
+    const parsedReset = resetMatch?.[1]
+      ? parseAntigravityAcpResetTimeDetailed(resetMatch[1], options)
+      : null
+    let resetsAt = parsedReset?.ms ?? null
     const kind = inferBucketWindow({ name: labelPart }, resetsAt, now)
     if (!kind) continue
 
@@ -456,14 +650,27 @@ export function parseAntigravityAcpUsage(
 
     const window = `${kind.window}_${slug(currentGroup)}`
     const existing = existingByWindow.get(window)
-    // ACP `/usage` prints reset times to the minute; keep cached second precision when unchanged.
-    if (
-      resetsAt !== null &&
-      existing?.resetsAt !== null &&
-      existing?.resetsAt !== undefined &&
-      Math.abs(existing.resetsAt - resetsAt) < 60_000
-    ) {
-      resetsAt = existing.resetsAt
+    const existingReset =
+      existing?.resetsAt !== null && existing?.resetsAt !== undefined ? existing.resetsAt : null
+    // ACP `/usage` prints local minute-level strings; preserve accurate cached `agy usage --json`
+    // timestamps when the minute matches or when an ambiguous/implausible parse would clobber an
+    // active future reset window.
+    if (resetsAt !== null && existingReset !== null) {
+      const sameMinute = Math.abs(existingReset - resetsAt) < 60_000
+      const matchesCandidate =
+        parsedReset?.candidateMs?.some(
+          (candidate) => Math.abs(existingReset - candidate) < 60_000,
+        ) === true
+      const activeExisting = existingReset > now
+      const ambiguousCoarse = parsedReset?.ambiguous === true && activeExisting
+      const implausibleFiveHour =
+        kind.window === 'five_hour' &&
+        activeExisting &&
+        existingReset <= now + SIX_HOURS_MS &&
+        resetsAt > now + SIX_HOURS_MS
+      if (sameMinute || matchesCandidate || ambiguousCoarse || implausibleFiveHour) {
+        resetsAt = existingReset
+      }
     }
 
     const limit = percentLimit(

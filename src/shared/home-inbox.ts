@@ -801,7 +801,7 @@ export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null 
     if (input.isEnlarged) return { type: 'close-enlarge' }
     if (input.typing) return { type: 'blur-reply' }
     if (input.drawerOpen) return { type: 'close-drawer' }
-    if (input.isBatching) return { type: 'clear-batch' }
+    if (isReviewTab && input.isBatching) return { type: 'clear-batch' }
     if (isReviewTab && input.hasSelected && !input.isSentAnimation) {
       return { type: 'decline' }
     }
@@ -810,13 +810,14 @@ export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null 
 
   // Mod+Enter submits from anywhere (including the reply input or batch mode).
   if (input.key === 'Enter' && input.mod && !input.alt && !input.isSentAnimation) {
-    if (input.isBatching) return { type: 'primary' }
+    if (isReviewTab && input.isBatching) return { type: 'primary' }
     if (isReviewTab && input.hasSelected && !input.isEnlarged) return { type: 'primary' }
     return null
   }
 
   // Plain Enter inside the reply input (without Shift) sends the answer.
   if (
+    isReviewTab &&
     input.typing &&
     input.inReplyInput &&
     input.key === 'Enter' &&
@@ -831,8 +832,9 @@ export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null 
 
   if (input.typing || input.meta || input.ctrl || input.alt) return null
 
-  // Panorama view does not bind single-letter review desk shortcuts.
-  if (input.tab === 'panorama') return null
+  // Non-review views (Panorama and Resolved/done) do not bind review desk shortcuts so native
+  // keyboard scrolling works and hidden Review items are never mutated or navigated to.
+  if (!isReviewTab) return null
 
   // F: toggle enlarge visual decision/pick comparison.
   if (lower === 'f') {
@@ -897,6 +899,83 @@ export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null 
 /* ---------- Overview Stage 2 Shared Contracts: Bot Deliveries, 3-Tier Grouping, Default Tab ---------- */
 
 export type OverviewTab = 'review' | 'panorama' | 'done'
+
+/** Host filter sentinel for filtering Overview strictly to the local computer (`hostId === null`). */
+export const OVERVIEW_THIS_COMPUTER = 'this-computer'
+
+/** Whether an item on `itemHostId` (`null` = local host) passes Overview's host scope filter. */
+export function matchesOverviewHostFilter(
+  itemHostId: string | null,
+  hostFilter: string | null,
+): boolean {
+  if (hostFilter === null) return true
+  if (hostFilter === OVERVIEW_THIS_COMPUTER) return itemHostId === null
+  return itemHostId === hostFilter
+}
+
+/**
+ * Translates Overview's host filter (`null` = all computers, `'this-computer'` = local computer,
+ * or a remote host id) into the scoped `hostId` option expected by multi-host store actions:
+ * `undefined` for all hosts, `null` for the local host only, or a remote host id string.
+ */
+export function overviewHostFilterTarget(hostFilter: string | null): string | null | undefined {
+  if (hostFilter === null) return undefined
+  if (hostFilter === OVERVIEW_THIS_COMPUTER) return null
+  return hostFilter
+}
+
+/**
+ * Resolves the target host ids (`null` = local host, `string` = online remote host id) that an
+ * Overview manual refresh should query under `hostFilter`.
+ */
+export function resolveOverviewRefreshHosts(
+  hostFilter: string | null,
+  remoteHosts: readonly { id: string; online: boolean }[],
+): Array<string | null> {
+  const targets: Array<string | null> = []
+  if (matchesOverviewHostFilter(null, hostFilter)) {
+    targets.push(null)
+  }
+  for (const remote of remoteHosts) {
+    if (!remote.online) continue
+    if (matchesOverviewHostFilter(remote.id, hostFilter)) {
+      targets.push(remote.id)
+    }
+  }
+  return targets
+}
+
+export interface OverviewSignInAgent<T = { id: string }> {
+  hostId: string | null
+  agent: T
+}
+
+/**
+ * Collects active agents requiring sign-in across hosts matching Overview's host scope filter.
+ * Respects local sidebar sign-in dismissals only for the local host (`null`) and skips offline
+ * remote hosts.
+ */
+export function selectOverviewSignInAgents<
+  T extends { id: string; registered?: boolean; disabled?: boolean; signIn?: string },
+>(input: {
+  hostFilter: string | null
+  hosts: readonly { hostId: string | null; online?: boolean; agents: readonly T[] }[]
+  dismissedLocalAgentIds?: readonly string[]
+}): OverviewSignInAgent<T>[] {
+  const dismissed = new Set(input.dismissedLocalAgentIds ?? [])
+  const out: OverviewSignInAgent<T>[] = []
+  for (const host of input.hosts) {
+    if (!matchesOverviewHostFilter(host.hostId, input.hostFilter)) continue
+    if (host.hostId !== null && host.online === false) continue
+    for (const agent of host.agents) {
+      if (agent.registered === false || agent.disabled) continue
+      if (agent.signIn !== 'required') continue
+      if (host.hostId === null && dismissed.has(agent.id)) continue
+      out.push({ hostId: host.hostId, agent })
+    }
+  }
+  return out
+}
 
 /**
  * Resolves the smart default landing tab when opening Overview:

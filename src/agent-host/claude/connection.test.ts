@@ -293,6 +293,49 @@ describe('the Claude Agent SDK driver', () => {
     expect(init).toMatchObject({ authMethods: [{ id: 'claude-login', args: [] }] })
   })
 
+  it('resolves Windows CLAUDE_CODE_EXECUTABLE case-insensitively and falls back to bare claude command (#6100)', async () => {
+    const winCli = 'C:\\Users\\alice\\.local\\bin\\claude.exe'
+    const { init: initWin } = await setup(
+      { PATH: 'C:\\Windows\\System32', claude_code_executable: winCli },
+      { env: {} },
+      { platform: 'win32' },
+    )
+    expect(initWin.authMethods).toMatchObject([
+      {
+        id: 'claude-ai-login',
+        type: 'terminal',
+        command: winCli,
+        args: ['auth', 'login', '--claudeai'],
+      },
+      {
+        id: 'console-login',
+        type: 'terminal',
+        command: winCli,
+        args: ['auth', 'login', '--console'],
+      },
+    ])
+
+    const { init: initFallback } = await setup(
+      { PATH: 'C:\\Windows\\System32' },
+      { env: {} },
+      { platform: 'win32' },
+    )
+    expect(initFallback.authMethods).toMatchObject([
+      {
+        id: 'claude-ai-login',
+        type: 'terminal',
+        command: 'claude',
+        args: ['auth', 'login', '--claudeai'],
+      },
+      {
+        id: 'console-login',
+        type: 'terminal',
+        command: 'claude',
+        args: ['auth', 'login', '--console'],
+      },
+    ])
+  })
+
   it('opens a session as a query with the agent environment and Claude Code spawned by the host', async () => {
     const { sdk, connection, spawned } = await setup({
       CLAUDE_CONFIG_DIR: '/home/ada/.claude-work',

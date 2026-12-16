@@ -9,6 +9,7 @@ import { setLogLevel, setVerboseRecords, writeLog } from '@shared/log/process-lo
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
+import { isControlOutcome } from '@shared/control'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { AgentToPluginHost } from '@shared/plugin-host'
 import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
@@ -542,6 +543,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           message.durationMs >= 0
         ) {
           withHost((h) => h.browserHandedBack(message.sessionId, message.durationMs))
+        }
+        break
+      case 'host:browser-ask-answered':
+        if (typeof message.sessionId === 'string' && isControlOutcome(message.outcome)) {
+          withHost((h) => h.browserAskAnswered(message.sessionId, message.outcome))
         }
         break
       case 'host:browser-tabs': {

@@ -1598,6 +1598,14 @@
       "requiresExtension": "需要 Pi {{version}} 或更高版本，Kettu 才能强制执行工具权限。",
       "disabled": "Pi 的 Kettu 权限模式未开启。请在「设置 › 智能体 › Pi」中开启后再切换模式。"
     },
+    "provider": {
+      "requiresExtension": "需要 Pi {{version}} 或更高版本，才能使用自定义模型服务商。",
+      "extensionUnavailable": "Kettu 的 Pi 扩展未能加载，无法启用自定义模型服务商。",
+      "noModel": "自定义模型服务商 {{provider}} 未为 Pi 配置可用模型。",
+      "modelUnavailable": "Pi 中未注册来自 {{provider}} 的自定义模型 {{model}}。请检查模型服务商配置后重试。",
+      "activationFailed": "Pi 无法切换到来自 {{provider}} 的自定义模型 {{model}}：{{reason}}",
+      "mismatch": "Pi 未能激活来自 {{provider}} 的自定义模型 {{model}}。"
+    },
     "noAnswer": "pi 没有在 {{seconds}} 秒内响应 {{command}}",
     "refused": "pi 拒绝了这个请求"
   },

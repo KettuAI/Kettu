@@ -14,7 +14,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
-import type { MarketplaceUpdateKind } from '@shared/marketplace-updates'
+import {
+  executeBatchUpdates,
+  mapThemeMarketplaceUpdateOutcome,
+  type BatchUpdateOutcome,
+  type MarketplaceUpdateKind,
+} from '@shared/marketplace-updates'
 import { displayTitle, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
 import {
@@ -31,6 +36,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { useReason } from '@renderer/features/settings/theme-reason'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -123,13 +129,11 @@ interface AttentionEntry {
   onOpen: () => void
 }
 
-type UpdateRunOutcome = 'updated' | 'deferred' | 'needs-review' | 'skipped'
-
 interface UpdateCandidate {
   key: string
   kind: MarketplaceUpdateKind
   name: string
-  run: () => Promise<UpdateRunOutcome>
+  run: () => Promise<BatchUpdateOutcome>
 }
 
 /** Shared agent switch row reused by BuiltinServerPage. */
@@ -230,6 +234,7 @@ export function InstalledView({
   const locale = currentLocale()
   const agentName = useAgentName()
   const pluginPublisher = usePluginPublisher()
+  const themeReason = useReason()
 
   useEffect(() => {
     void loadMcp()
@@ -388,14 +393,7 @@ export function InstalledView({
           key,
           kind: 'plugins',
           name: pluginTitle(plugin.contents, locale),
-          run: async () => {
-            let needsReview = false
-            const ok = await applyAvailablePluginUpdate(scope, plugin, () => {
-              needsReview = true
-            })
-            if (needsReview) return 'needs-review'
-            return ok ? 'updated' : 'skipped'
-          },
+          run: () => applyAvailablePluginUpdate(scope, plugin, undefined, { silentSuccess: true }),
         })
       }
     }
@@ -411,11 +409,10 @@ export function InstalledView({
             key,
             kind: 'skills',
             name: displayTitle(skill.name),
-            run: async () => {
-              if (skill.source === 'kettu') await updateCommunitySkill(scope, skill)
-              else await updateManagedSkill(scope, skill)
-              return 'updated'
-            },
+            run: () =>
+              skill.source === 'kettu'
+                ? updateCommunitySkill(scope, skill, { silentSuccess: true })
+                : updateManagedSkill(scope, skill, { silentSuccess: true }),
           })
         }
       }
@@ -435,8 +432,7 @@ export function InstalledView({
           run: async () => {
             const page = await scope.request('market.communityListing', { id: listingId })
             if (page.state === 'listed' && page.server && !asksFirst(page.server.spec)) {
-              await updateCommunityServer(scope, server, page.server)
-              return 'updated'
+              return updateCommunityServer(scope, server, page.server, {}, { silentSuccess: true })
             }
             openMarketplace({ item: keptItemKey('mcp', server.id), tab: 'installed' })
             return 'needs-review'
@@ -467,17 +463,16 @@ export function InstalledView({
                 undefined,
                 { tone: 'warning' },
               )
-              return 'skipped'
+              return 'failed'
             }
             if (inspected.risk === 'review') {
               return 'needs-review'
             }
-            await addCommunityWorkflow(
+            return addCommunityWorkflow(
               scope,
               { id: origin.listingId, name },
-              { update: true, approve: true, stay: true, tab: 'installed' },
+              { update: true, approve: true, stay: true, tab: 'installed', silentSuccess: true },
             )
-            return 'updated'
           },
         })
       }
@@ -496,10 +491,24 @@ export function InstalledView({
             kind: 'themes',
             name: theme.theme.name,
             run: async () => {
-              await window.kettu.themes.installMarketplace(listingId, { update: true })
-              receiveThemes(await window.kettu.themes.get())
-              void useMarketplaceStore.getState().loadCommunityInstalled(true)
-              return 'updated'
+              const result = await window.kettu.themes.installMarketplace(listingId, {
+                update: true,
+              })
+              const outcome = mapThemeMarketplaceUpdateOutcome(result.status)
+              if (result.status === 'installed') {
+                receiveThemes(await window.kettu.themes.get())
+                void useMarketplaceStore.getState().loadCommunityInstalled(true)
+              } else if (result.status === 'failed') {
+                toast(
+                  t('marketplace:toast.updateFailed', {
+                    name: theme.theme.name,
+                    error: themeReason(result.error),
+                  }),
+                  undefined,
+                  { tone: 'warning' },
+                )
+              }
+              return outcome
             },
           })
         }
@@ -520,6 +529,7 @@ export function InstalledView({
     scope,
     useMarketplaceStore,
     locale,
+    themeReason,
     t,
   ])
 
@@ -889,48 +899,63 @@ export function InstalledView({
   const runBatchUpdates = async (items: readonly UpdateCandidate[], scopeKey: string) => {
     if (updatingScope !== null || items.length === 0) return
     setUpdatingScope(scopeKey)
-    let updated = 0
-    let deferred = 0
-    let needsReview = 0
     try {
-      for (const item of items) {
-        try {
-          const outcome = await item.run()
-          if (outcome === 'updated') updated++
-          else if (outcome === 'deferred') deferred++
-          else if (outcome === 'needs-review') needsReview++
-        } catch (err) {
-          toast(
-            t('marketplace:toast.updateFailed', { name: item.name, error: errorMessage(err) }),
-            undefined,
-            { tone: 'warning' },
-          )
-        }
-      }
-      if (updated > 0 && deferred > 0) {
-        toast(t('marketplace:updates.batchUpdatedAndDeferred', { updated, deferred }), undefined, {
-          tone: 'success',
-        })
-      } else if (updated > 0 && needsReview > 0) {
+      const { toast: summaryToast } = await executeBatchUpdates(items, (item, err) => {
         toast(
-          t('marketplace:updates.batchUpdatedAndReview', { updated, review: needsReview }),
+          t('marketplace:toast.updateFailed', { name: item.name, error: errorMessage(err) }),
           undefined,
-          {
-            tone: 'success',
-          },
+          { tone: 'warning' },
         )
-      } else if (updated > 0) {
-        toast(t('marketplace:redesign.installed.updatedAll', { count: updated }), undefined, {
-          tone: 'success',
-        })
-      } else if (deferred > 0) {
-        toast(t('marketplace:updates.batchDeferredOnly', { count: deferred }), undefined, {
-          tone: 'success',
-        })
-      } else if (needsReview > 0) {
-        toast(t('marketplace:updates.batchReviewOnly', { count: needsReview }), undefined, {
-          tone: 'warning',
-        })
+      })
+      if (!summaryToast) return
+      switch (summaryToast.kind) {
+        case 'updatedAndDeferred':
+          toast(
+            t('marketplace:updates.batchUpdatedAndDeferred', {
+              updated: summaryToast.updated,
+              deferred: summaryToast.deferred,
+            }),
+            undefined,
+            { tone: summaryToast.tone },
+          )
+          break
+        case 'updatedAndReview':
+          toast(
+            t('marketplace:updates.batchUpdatedAndReview', {
+              updated: summaryToast.updated,
+              review: summaryToast.review,
+            }),
+            undefined,
+            { tone: summaryToast.tone },
+          )
+          break
+        case 'updatedAll':
+          toast(
+            t('marketplace:redesign.installed.updatedAll', { count: summaryToast.count }),
+            undefined,
+            {
+              tone: summaryToast.tone,
+            },
+          )
+          break
+        case 'deferredOnly':
+          toast(
+            t('marketplace:updates.batchDeferredOnly', { count: summaryToast.count }),
+            undefined,
+            {
+              tone: summaryToast.tone,
+            },
+          )
+          break
+        case 'reviewOnly':
+          toast(
+            t('marketplace:updates.batchReviewOnly', { count: summaryToast.count }),
+            undefined,
+            {
+              tone: summaryToast.tone,
+            },
+          )
+          break
       }
     } finally {
       setUpdatingScope(null)

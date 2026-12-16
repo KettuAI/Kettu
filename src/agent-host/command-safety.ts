@@ -360,6 +360,456 @@ const FIND_ACTIONS = new Set([
   '-fls',
 ])
 
+/**
+ * Python modules allowed under `python -m <module>` because they do not run arbitrary
+ * user-supplied inline code or mutate packages/servers on their own.
+ */
+export const SAFE_PYTHON_MODULES = new Set([
+  'pytest',
+  'unittest',
+  'json.tool',
+  'mypy',
+  'ruff',
+  'flake8',
+  'py_compile',
+])
+
+export interface SedScriptInspection {
+  readonly unsafe: boolean
+  readonly readFiles: readonly string[]
+}
+
+/**
+ * Scans a sed script for command execution (`e`, `s///e`), file writes (`w`, `W`, `s///w`),
+ * file reads (`r`, `R`), and malformed/unknown constructs. Fails closed (`unsafe: true`) on
+ * anything it cannot parse with confidence.
+ */
+export function inspectSedScript(script: string): SedScriptInspection {
+  const readFiles: string[] = []
+  let i = 0
+  const n = script.length
+
+  const skipSpaces = (): void => {
+    while (i < n && (script[i] === ' ' || script[i] === '\t')) i++
+  }
+
+  const scanRegex = (delim: string): boolean => {
+    let inBracket = false
+    let bracketStart = -1
+    while (i < n) {
+      const ch = script[i]!
+      if (ch === '\n') return false
+      if (inBracket) {
+        if (ch === '\\' && i + 1 < n) {
+          i += 2
+          continue
+        }
+        if (ch === '[' && i + 1 < n && ':='.includes(script[i + 1]!)) {
+          const marker = script[i + 1]!
+          const close = script.indexOf(`${marker}]`, i + 2)
+          if (close === -1) return false
+          i = close + 2
+          continue
+        }
+        if (ch === '[' && i + 1 < n && script[i + 1] === '.') {
+          const close = script.indexOf('.]', i + 2)
+          if (close === -1) return false
+          i = close + 2
+          continue
+        }
+        if (ch === ']' && i > bracketStart) {
+          inBracket = false
+        }
+        i++
+        continue
+      }
+      if (ch === '\\') {
+        if (i + 1 >= n) return false
+        i += 2
+        continue
+      }
+      if (ch === '[') {
+        inBracket = true
+        i++
+        if (i < n && script[i] === '^') i++
+        bracketStart = i
+        if (i < n && script[i] === ']') i++
+        continue
+      }
+      if (ch === delim) {
+        i++
+        return true
+      }
+      i++
+    }
+    return false
+  }
+
+  const scanAddress = (): boolean | 'error' => {
+    skipSpaces()
+    if (i >= n) return false
+    const ch = script[i]!
+    if (ch >= '0' && ch <= '9') {
+      while (i < n && script[i]! >= '0' && script[i]! <= '9') i++
+      if (i < n && script[i] === '~') {
+        i++
+        const start = i
+        while (i < n && script[i]! >= '0' && script[i]! <= '9') i++
+        if (i === start) return 'error'
+      }
+      return true
+    }
+    if (ch === '$') {
+      i++
+      return true
+    }
+    if (ch === '+' || ch === '~') {
+      i++
+      const start = i
+      while (i < n && script[i]! >= '0' && script[i]! <= '9') i++
+      return i === start ? 'error' : true
+    }
+    if (ch === '/') {
+      i++
+      if (!scanRegex('/')) return 'error'
+      while (i < n && 'IiMm'.includes(script[i]!)) i++
+      return true
+    }
+    if (ch === '\\') {
+      const delim = script[i + 1]
+      if (delim === undefined || delim === '\n') return 'error'
+      i += 2
+      if (!scanRegex(delim)) return 'error'
+      while (i < n && 'IiMm'.includes(script[i]!)) i++
+      return true
+    }
+    return false
+  }
+
+  const skipTextBlock = (): void => {
+    if (i < n && script[i] === '\\' && script[i + 1] === '\n') {
+      i += 2
+    }
+    while (i < n) {
+      const nl = script.indexOf('\n', i)
+      const lineEnd = nl === -1 ? n : nl
+      let backslashes = 0
+      for (let k = lineEnd - 1; k >= i && script[k] === '\\'; k--) backslashes++
+      i = nl === -1 ? n : nl + 1
+      if (backslashes % 2 === 0) break
+    }
+  }
+
+  while (i < n) {
+    while (
+      i < n &&
+      (script[i] === ' ' ||
+        script[i] === '\t' ||
+        script[i] === '\r' ||
+        script[i] === '\n' ||
+        script[i] === ';' ||
+        script[i] === '}')
+    ) {
+      i++
+    }
+    if (i >= n) break
+    if (script[i] === '#') {
+      const nl = script.indexOf('\n', i)
+      i = nl === -1 ? n : nl + 1
+      continue
+    }
+
+    const firstAddr = scanAddress()
+    if (firstAddr === 'error') return { unsafe: true, readFiles }
+    if (firstAddr) {
+      skipSpaces()
+      if (i < n && script[i] === ',') {
+        i++
+        const secondAddr = scanAddress()
+        if (secondAddr !== true) return { unsafe: true, readFiles }
+      }
+    }
+
+    for (;;) {
+      skipSpaces()
+      if (i < n && script[i] === '!') {
+        i++
+        continue
+      }
+      break
+    }
+
+    if (i >= n) break
+    const cmd = script[i]!
+    if (cmd === ';' || cmd === '\n' || cmd === '\r' || cmd === '}') {
+      i++
+      continue
+    }
+    if (cmd === '{') {
+      i++
+      continue
+    }
+    if (cmd === '#') {
+      const nl = script.indexOf('\n', i)
+      i = nl === -1 ? n : nl + 1
+      continue
+    }
+
+    if (cmd === 'e' || cmd === 'w' || cmd === 'W') {
+      return { unsafe: true, readFiles }
+    }
+
+    if (cmd === 'r' || cmd === 'R') {
+      i++
+      skipSpaces()
+      const nl = script.indexOf('\n', i)
+      const end = nl === -1 ? n : nl
+      const target = script.slice(i, end).trim()
+      if (target === '') return { unsafe: true, readFiles }
+      readFiles.push(target)
+      i = nl === -1 ? n : nl + 1
+      continue
+    }
+
+    if (cmd === 's') {
+      const delim = script[i + 1]
+      if (delim === undefined || delim === '\n' || delim === '\\') {
+        return { unsafe: true, readFiles }
+      }
+      i += 2
+      if (!scanRegex(delim)) return { unsafe: true, readFiles }
+      let closed = false
+      while (i < n) {
+        const ch = script[i]!
+        if (ch === '\\') {
+          if (i + 1 >= n) return { unsafe: true, readFiles }
+          i += 2
+          continue
+        }
+        if (ch === '\n') return { unsafe: true, readFiles }
+        if (ch === delim) {
+          i++
+          closed = true
+          break
+        }
+        i++
+      }
+      if (!closed) return { unsafe: true, readFiles }
+      while (i < n) {
+        const flag = script[i]!
+        if (flag === ';' || flag === '\n' || flag === '\r' || flag === '}' || flag === '#') break
+        if (flag === ' ' || flag === '\t') {
+          i++
+          continue
+        }
+        if (flag === 'e' || flag === 'w' || flag === 'W') {
+          return { unsafe: true, readFiles }
+        }
+        if ('gpiImM0123456789'.includes(flag)) {
+          i++
+          continue
+        }
+        return { unsafe: true, readFiles }
+      }
+      continue
+    }
+
+    if (cmd === 'y') {
+      const delim = script[i + 1]
+      if (delim === undefined || delim === '\n' || delim === '\\') {
+        return { unsafe: true, readFiles }
+      }
+      i += 2
+      for (let part = 0; part < 2; part++) {
+        let closed = false
+        while (i < n) {
+          const ch = script[i]!
+          if (ch === '\\') {
+            if (i + 1 >= n) return { unsafe: true, readFiles }
+            i += 2
+            continue
+          }
+          if (ch === '\n') return { unsafe: true, readFiles }
+          if (ch === delim) {
+            i++
+            closed = true
+            break
+          }
+          i++
+        }
+        if (!closed) return { unsafe: true, readFiles }
+      }
+      continue
+    }
+
+    if (cmd === 'a' || cmd === 'i' || cmd === 'c') {
+      i++
+      skipTextBlock()
+      continue
+    }
+
+    if (cmd === ':' || cmd === 'b' || cmd === 't' || cmd === 'T') {
+      i++
+      while (i < n && !';\n\r}#'.includes(script[i]!)) i++
+      continue
+    }
+
+    if (cmd === 'q' || cmd === 'Q' || cmd === 'l') {
+      i++
+      skipSpaces()
+      while (i < n && script[i]! >= '0' && script[i]! <= '9') i++
+      continue
+    }
+
+    if ('pPdDnNhHgGxzF='.includes(cmd)) {
+      i++
+      continue
+    }
+
+    return { unsafe: true, readFiles }
+  }
+
+  return { unsafe: false, readFiles }
+}
+
+const SED_SAFE_LONG_FLAGS = new Set([
+  '--quiet',
+  '--silent',
+  '--regexp-extended',
+  '--posix',
+  '--separate',
+  '--unbuffered',
+  '--null-data',
+  '--zero-terminated',
+  '--sandbox',
+  '--binary',
+  '--help',
+  '--version',
+])
+
+export interface ParsedSedArgs {
+  readonly inPlace: boolean
+  readonly hasFileFlag: boolean
+  readonly unknownFlag: boolean
+  readonly scripts: readonly string[]
+  readonly files: readonly string[]
+  /** Dot-prefixed arg consumed as BSD `-i <suffix>` that GNU sed would treat as a file target. */
+  readonly ambiguousInPlaceArgs: readonly string[]
+}
+
+/** Parses BSD and GNU `sed` flags, scripts, and file operands conservatively. */
+export function parseSedArgs(args: readonly string[]): ParsedSedArgs {
+  let inPlace = false
+  let hasFileFlag = false
+  let unknownFlag = false
+  const explicitScripts: string[] = []
+  const positionals: string[] = []
+  const ambiguousInPlaceArgs: string[] = []
+  let endOfOptions = false
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (endOfOptions || !arg.startsWith('-') || arg === '-') {
+      positionals.push(arg)
+      continue
+    }
+    if (arg === '--') {
+      endOfOptions = true
+      continue
+    }
+    if (arg.startsWith('--')) {
+      if (arg === '--in-place' || arg.startsWith('--in-place=')) {
+        inPlace = true
+      } else if (arg === '--file' || arg.startsWith('--file=')) {
+        hasFileFlag = true
+        if (arg === '--file') i++
+      } else if (arg === '--expression') {
+        const next = args[i + 1]
+        if (next === undefined) unknownFlag = true
+        else {
+          explicitScripts.push(next)
+          i++
+        }
+      } else if (arg.startsWith('--expression=')) {
+        explicitScripts.push(arg.slice('--expression='.length))
+      } else if (SED_SAFE_LONG_FLAGS.has(arg) || /^--line-length=\d+$/.test(arg)) {
+        // Known read-only option.
+      } else if (arg === '--line-length') {
+        const next = args[i + 1]
+        if (next === undefined || !/^\d+$/.test(next)) unknownFlag = true
+        else i++
+      } else {
+        unknownFlag = true
+      }
+      continue
+    }
+
+    for (let j = 1; j < arg.length; j++) {
+      const flag = arg[j]!
+      if ('nrEuzsa'.includes(flag)) continue
+      if (flag === 'e') {
+        if (j < arg.length - 1) {
+          explicitScripts.push(arg.slice(j + 1))
+        } else {
+          const next = args[i + 1]
+          if (next === undefined) unknownFlag = true
+          else {
+            explicitScripts.push(next)
+            i++
+          }
+        }
+        break
+      }
+      if (flag === 'f') {
+        hasFileFlag = true
+        if (j === arg.length - 1) i++
+        break
+      }
+      if (flag === 'i') {
+        inPlace = true
+        if (j === arg.length - 1) {
+          const next = args[i + 1]
+          const remainingAfterNext = args.length - (i + 2)
+          const minNeededAfterSuffix = explicitScripts.length > 0 ? 1 : 2
+          if (next === '') {
+            i++
+          } else if (
+            next !== undefined &&
+            /^\.[A-Za-z0-9_-]+$/.test(next) &&
+            remainingAfterNext >= minNeededAfterSuffix
+          ) {
+            ambiguousInPlaceArgs.push(next)
+            i++
+          }
+        }
+        break
+      }
+      if (flag === 'l') {
+        if (j < arg.length - 1) {
+          if (!/^\d+$/.test(arg.slice(j + 1))) unknownFlag = true
+          break
+        }
+        continue
+      }
+      unknownFlag = true
+      break
+    }
+  }
+
+  const scripts = explicitScripts.length > 0 ? explicitScripts : positionals.slice(0, 1)
+  const files = explicitScripts.length > 0 ? positionals : positionals.slice(1)
+  return { inPlace, hasFileFlag, unknownFlag, scripts, files, ambiguousInPlaceArgs }
+}
+
+function unsafeSed(args: readonly string[]): boolean {
+  if (args.length === 1 && (args[0] === '--version' || args[0] === '--help')) return false
+  const parsed = parseSedArgs(args)
+  if (parsed.inPlace || parsed.hasFileFlag || parsed.unknownFlag || parsed.scripts.length === 0) {
+    return true
+  }
+  return parsed.scripts.some((script) => inspectSedScript(script).unsafe)
+}
+
 /** A command word as the program it runs: its file name, in lower case, without `.exe`. */
 function commandName(word: string): string {
   const base = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)
@@ -396,6 +846,8 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
     case 'mawk':
     case 'nawk':
       return open || args.some((arg) => /system|getline|[|>]/.test(arg))
+    case 'sed':
+      return open || unsafeSed(args)
     case 'npx':
     case 'pnpx':
     case 'bunx':
@@ -411,12 +863,16 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
 }
 
 /**
- * An interpreter is safe only running a script file named first, so no option before it can
- * take code from its words or from standard input.
+ * An interpreter is safe only running a script file named first (or an allowlisted Python module
+ * via `-m`), so no option before it can take code from its words or from standard input.
  */
 function unsafeInterpreter(args: readonly string[], open: boolean, python: boolean): boolean {
   if (!open && args.length === 1 && args[0] === '--version') return false
-  const first = python && args[0] === '-m' ? args[1] : args[0]
+  if (python && args[0] === '-m') {
+    const mod = args[1]
+    return mod === undefined || !SAFE_PYTHON_MODULES.has(mod)
+  }
+  const first = args[0]
   return (
     first === undefined ||
     first.startsWith('-') ||
@@ -593,7 +1049,7 @@ const GIT_OPTIONS = new Set([
   '--no-optional-locks',
   '--no-advice',
 ])
-const GIT_VALUE_OPTIONS = new Set(['-C', '--git-dir', '--work-tree', '--namespace'])
+const GIT_VALUE_OPTIONS = new Set(['-C', '--namespace'])
 
 /** Subcommands that only read or add, whatever follows them. */
 const GIT_OPEN = new Set([
@@ -654,7 +1110,7 @@ function unsafeGit(args: readonly string[], open: boolean): boolean {
   for (; i < args.length && args[i]!.startsWith('-'); i++) {
     const arg = args[i]!
     if (GIT_VALUE_OPTIONS.has(arg)) i++
-    else if (!GIT_OPTIONS.has(arg) && !/^--(?:git-dir|work-tree|namespace)=/.test(arg)) return true
+    else if (!GIT_OPTIONS.has(arg) && !/^--namespace=/.test(arg)) return true
   }
   const sub = args[i]
   if (sub === undefined) return open

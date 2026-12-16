@@ -3945,6 +3945,8 @@ export interface HostContract {
   }
   // The desktop app's user handed its page back after taking it over in the session's turn.
   'browser.handedBack': { params: { sessionId: string; durationMs: number }; result: void }
+  // The desktop app's user answered a step on its page while no ask call waited for it.
+  'browser.askSettled': { params: { sessionId: string; outcome: ControlOutcome }; result: void }
   // The session's browser tabs reported by a desktop app, for any client to list and reference.
   'browser.tabs': { params: { sessionId: string }; result: { tabs: SessionBrowserTab[] } }
   // A paired desktop app reports its current browser tabs for one session; empty clears them.
@@ -3980,7 +3982,7 @@ export interface HostContract {
   }
   // Promotes an inline GenUI card (especially Tier-2 HTML) into a versioned project Artifact.
   'genui.promote': {
-    params: { sessionId: string; entryId: string }
+    params: { sessionId: string; entryId: string; state?: GenUiState }
     result: { artifactId: string; version: number }
   }
   // Answers a visual decision card (`pick`, `revise` with required note, or `none`); first answer wins.
@@ -4916,6 +4918,7 @@ export const HOST_METHODS = [
   'browser.origin',
   'browser.originSettled',
   'browser.handedBack',
+  'browser.askSettled',
   'browser.tabs',
   'browser.reportTabs',
   'control.answerAsk',

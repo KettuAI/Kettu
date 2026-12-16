@@ -1,6 +1,4 @@
 import path from 'node:path'
-import https from 'node:https'
-import { Readable } from 'node:stream'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -13,12 +11,9 @@ import { createRedactor, REDACTED } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
-import { isPublicHost, publicLookup } from '../plugin-runtime/network'
-import { isCuratedLocalServer } from './catalog'
+import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
 import { resolveMcpReference } from './servers'
-
-const publicAddress = publicLookup()
 
 interface CheckOptions {
   env: Env
@@ -27,39 +22,10 @@ interface CheckOptions {
   platform: Platform
   node?: NodeRuntime
   bearer?: string
+  fetch?: typeof fetch
+  publicFetch?: typeof fetch
   /** Every tool the server listed, once all pages were read. */
   listed?(tools: readonly unknown[]): void
-}
-
-async function publicRequest(url: URL, init: RequestInit): Promise<Response> {
-  if (url.protocol !== 'https:' || !isPublicHost(url.hostname) || url.username || url.password) {
-    throw new Error('The MCP endpoint must use a public HTTPS address.')
-  }
-  return new Promise((resolve, reject) => {
-    const request = https.request(
-      url,
-      {
-        method: init.method ?? 'GET',
-        headers: Object.fromEntries(new Headers(init.headers)),
-        signal: init.signal ?? undefined,
-        lookup: publicAddress,
-      },
-      (response) => {
-        const status = response.statusCode ?? 500
-        const headers = new Headers()
-        for (const [name, value] of Object.entries(response.headers)) {
-          if (value !== undefined)
-            headers.set(name, Array.isArray(value) ? value.join(', ') : value)
-        }
-        const noBody = [204, 205, 304].includes(status)
-        if (noBody) response.resume()
-        const stream = noBody ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>)
-        resolve(new Response(stream, { status, headers }))
-      },
-    )
-    request.on('error', reject)
-    request.end(typeof init.body === 'string' ? init.body : undefined)
-  })
 }
 
 function resultError(
@@ -141,18 +107,23 @@ export async function checkMcp(
       const address = new URL(spec.url)
       if (options.bearer) values.Authorization = 'Bearer ' + options.bearer
       const requestInit = { headers: values }
+      const allowLocalFetch = allowsLocalMcpFetch(server)
+      const localFetch = options.fetch ?? fetch
+      const publicFetch =
+        options.publicFetch ??
+        createPublicFetch({ env: () => options.env, platform: options.platform })
       const fetcher = async (target: string | URL, init: RequestInit = {}): Promise<Response> => {
         const url = new URL(target)
         if (url.origin !== address.origin) throw new Error('MCP endpoint changed origin.')
+        assertMcpUrl(url, allowLocalFetch, 'MCP endpoint')
         const request = {
           ...init,
           redirect: 'manual' as const,
           signal: init.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal,
         }
-        const allowLocalFetch = server.source === 'manual' || isCuratedLocalServer(server)
         const response = allowLocalFetch
-          ? await fetch(url, request)
-          : await publicRequest(url, request)
+          ? await localFetch(url, request)
+          : await publicFetch(url, request)
         httpStatus = response.ok ? undefined : response.status
         return response
       }

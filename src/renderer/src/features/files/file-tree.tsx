@@ -36,6 +36,7 @@ import {
   Scissor01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { filterProjectPaths } from '@shared/file-location'
 import { collectVisibleExternalSymlinks, folderEntryCount } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import {
@@ -301,18 +302,20 @@ export function FileTree({
   const reads = useFilesStore((s) => s.folderReads[projectPath] ?? NO_READS)
   const effectiveFiles = useMemo<ProjectFiles>(() => {
     if (!onlyPaths) return files
-    const kept = files.paths.filter((path) => onlyPaths.has(path))
+    const kept = filterProjectPaths(files.paths, onlyPaths, projectPath)
+    const keptIgnored = hideIgnored ? [] : filterProjectPaths(files.ignored, onlyPaths, projectPath)
+    const allKept = [...kept, ...keptIgnored]
     return {
       ...files,
       paths: kept,
       folders: [],
-      ignored: [],
+      ignored: keptIgnored,
       ignoredFolders: [],
       externalSymlinks: [],
-      known: new Set(kept),
-      knownFolders: collectKnownFolders(kept),
+      known: new Set(allKept),
+      knownFolders: collectKnownFolders(allKept),
     }
-  }, [files, onlyPaths])
+  }, [files, onlyPaths, projectPath, hideIgnored])
   const base = treeIndex(effectiveFiles, hideIgnored)
   const unread = (folder: string) => isUnread(base, folder)
   const index = withOpened(base, reads)

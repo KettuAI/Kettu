@@ -116,6 +116,10 @@ describe('macOS Remote Desktop helper .app materialization & cleanup', () => {
       initialCatalog: [createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')],
       bundledSource: (id) => (id === REMOTE_DESKTOP_PLUGIN_ID ? bundledSrc : null),
       route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      // Keep the unit test offline so host.install exercises bundledSource without live network I/O.
+      fetcher: async () => {
+        throw new Error('offline')
+      },
     })
 
     host.registerDriver({
