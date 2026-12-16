@@ -526,9 +526,151 @@ describe('summarizeAgentPlanLimits', () => {
       'seven_day_gemini_models',
       'five_hour_gemini_models',
     ])
+    expect(summary.primary?.window).toBe('seven_day_gemini_models')
+    expect(summary.primary?.usedPercent).toBe(100)
+    expect(summary.primary?.state).toBe('reached')
     expect(summary.poolLabel).toBeNull()
     expect(summary.primaryReached).toBe(true)
     expect(summary.exhaustedSecondary).toEqual([])
+  })
+
+  it('selects exhausted Gemini weekly window over 0% 5-hour window in multi-pool Antigravity summaries', () => {
+    const limits: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 0,
+        resetsAt: NOW + 5 * HOUR,
+        state: 'ok',
+        models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 100,
+        resetsAt: NOW + 4 * DAY,
+        state: 'reached',
+        models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+      }),
+      makeLimit({
+        window: 'five_hour_claude_and_gpt_models',
+        label: '5-hour · Claude and GPT models',
+        usedPercent: 33,
+        resetsAt: NOW + 3 * HOUR,
+        state: 'ok',
+        models: ['Claude Opus 4.6', 'GPT-OSS 120B'],
+      }),
+      makeLimit({
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 49,
+        resetsAt: NOW + 5 * DAY,
+        state: 'ok',
+        models: ['Claude Opus 4.6', 'GPT-OSS 120B'],
+      }),
+    ]
+
+    const summary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'antigravity',
+      now: NOW,
+    })
+    expect(summary.primary?.window).toBe('seven_day_gemini_models')
+    expect(summary.primary?.usedPercent).toBe(100)
+    expect(summary.primary?.state).toBe('reached')
+    expect(summary.primaryReached).toBe(true)
+    expect(summary.poolLabel).toBe('Gemini')
+    expect(summary.exhaustedSecondary).toEqual([])
+  })
+
+  it('prefers the later-resetting exhausted window within Gemini pool and escalates warning weekly over ok 5-hour without leaking secondary pools', () => {
+    const bothExhausted: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 100,
+        resetsAt: NOW + 2 * HOUR,
+        state: 'reached',
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 100,
+        resetsAt: NOW + 4 * DAY,
+        state: 'reached',
+      }),
+      makeLimit({
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 100,
+        resetsAt: NOW + 6 * DAY,
+        state: 'reached',
+      }),
+    ]
+    const exhaustedSummary = summarizeAgentPlanLimits(bothExhausted, {
+      harnessId: 'antigravity',
+      now: NOW,
+    })
+    expect(exhaustedSummary.primary?.window).toBe('seven_day_gemini_models')
+    expect(exhaustedSummary.primaryReached).toBe(true)
+    expect(exhaustedSummary.exhaustedSecondary.map((entry) => entry.pool)).toEqual([
+      'Claude and GPT',
+    ])
+
+    const weeklyWarning: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 0,
+        resetsAt: NOW + 5 * HOUR,
+        state: 'ok',
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 92,
+        resetsAt: NOW + 4 * DAY,
+        state: 'warning',
+      }),
+      makeLimit({
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 100,
+        resetsAt: NOW + 6 * DAY,
+        state: 'reached',
+      }),
+    ]
+    const warningSummary = summarizeAgentPlanLimits(weeklyWarning, {
+      harnessId: 'antigravity',
+      now: NOW,
+    })
+    expect(warningSummary.primary?.window).toBe('seven_day_gemini_models')
+    expect(warningSummary.primary?.usedPercent).toBe(92)
+    expect(warningSummary.primaryReached).toBe(false)
+    expect(warningSummary.exhaustedSecondary.map((entry) => entry.pool)).toEqual(['Claude and GPT'])
+
+    const extraUsageWeekly: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 10,
+        resetsAt: NOW + 4 * HOUR,
+        state: 'ok',
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 100,
+        resetsAt: NOW + 4 * DAY,
+        state: 'reached',
+        extraUsage: true,
+      }),
+    ]
+    const extraUsageSummary = summarizeAgentPlanLimits(extraUsageWeekly, {
+      harnessId: 'antigravity',
+      now: NOW,
+    })
+    expect(extraUsageSummary.primary?.window).toBe('five_hour_gemini_models')
+    expect(extraUsageSummary.primaryReached).toBe(false)
   })
 
   it('keeps both timed windows in poolWindows when one window expired under keepExpired', () => {
