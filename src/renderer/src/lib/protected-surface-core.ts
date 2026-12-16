@@ -864,6 +864,18 @@ export function resolveToastAnchorLayout({
   }
 }
 
+export const PROTECTED_SUPPRESSED_ATTR = 'data-protected-suppressed'
+
+export const HARD_SUPPRESSION_SELECTOR = `[inert], [data-closed], [aria-hidden="true"], [${PROTECTED_SUPPRESSED_ATTR}]`
+
+export const SUPPRESSION_OBSERVED_ATTRS = [
+  'inert',
+  'data-base-ui-inert',
+  'data-closed',
+  'aria-hidden',
+  PROTECTED_SUPPRESSED_ATTR,
+] as const
+
 // Base UI focus-managed overlays rendered inside an ElevatedInlineSurface's own shadow root
 // (Popover, Menu, Select, Combobox, Dialog) mark `#root` with `data-base-ui-inert`.
 // Tooltips and hover cards do not invoke FloatingFocusManager and are excluded.
@@ -873,7 +885,7 @@ export const OWN_BASE_UI_OVERLAY_SELECTOR =
 export interface PlaceholderSuppressionSignals {
   /** False when the flow placeholder is detached from the document. */
   connected: boolean
-  /** True when an ancestor carries native `inert`, `[data-closed]`, or `aria-hidden="true"`. */
+  /** True when an ancestor carries native `inert`, `[data-closed]`, `aria-hidden="true"`, or `[data-protected-suppressed]`. */
   hardSuppressed: boolean
   /** True when an ancestor carries Base UI's `[data-base-ui-inert]` marker. */
   baseUiInert: boolean
@@ -883,10 +895,11 @@ export interface PlaceholderSuppressionSignals {
 
 /**
  * Decides whether an ElevatedInlineSurface should suppress (hide) its Top Layer.
- * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, or modal
- * `aria-hidden="true"`) always hide the surface. Base UI's `data-base-ui-inert` alone is ignored
- * while this surface itself hosts an open overlay in its own shadow root, preventing a card from
- * hiding itself and its own Popover when Base UI marks `#root` inert.
+ * Hard suppression signals (detached placeholder, native `inert`, `[data-closed]`, modal
+ * `aria-hidden="true"`, or `[data-protected-suppressed]`) always hide the surface. Base UI's
+ * `data-base-ui-inert` alone is ignored while this surface itself hosts an open overlay in its
+ * own shadow root, preventing a card from hiding itself and its own Popover when Base UI marks
+ * `#root` inert.
  */
 export function shouldSuppressElevatedPlaceholder(signals: PlaceholderSuppressionSignals): boolean {
   if (!signals.connected) return true

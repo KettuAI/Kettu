@@ -4,6 +4,7 @@ import {
   computeClippedViewportRect,
   createToastFloorStore,
   createTopLayerCoordinator,
+  HARD_SUPPRESSION_SELECTOR,
   HOST_RESET_INLINE_CSS,
   HOST_RESET_OVERLAY_CSS,
   HOST_RESET_SLOT_CSS,
@@ -11,11 +12,13 @@ import {
   OWN_BASE_UI_OVERLAY_SELECTOR,
   PROTECTED_MIRRORED_ATTRS,
   PROTECTED_ROOT_CLASS,
+  PROTECTED_SUPPRESSED_ATTR,
   PROTECTED_SURFACE_BASE_CSS,
   resolveToastAnchorLayout,
   resolveToastFloorTop,
   rewriteBuiltinCssForShadow,
   shouldSuppressElevatedPlaceholder,
+  SUPPRESSION_OBSERVED_ATTRS,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
 
@@ -713,5 +716,23 @@ describe('shouldSuppressElevatedPlaceholder (#5760)', () => {
     expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([hidden])')
     expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="tooltip-content"])')
     expect(OWN_BASE_UI_OVERLAY_SELECTOR).toContain(':not([data-slot="hover-card-content"])')
+  })
+
+  it('keeps hard suppression selector and observed attributes in sync (#6500)', () => {
+    expect(PROTECTED_SUPPRESSED_ATTR).toBe('data-protected-suppressed')
+    expect(HARD_SUPPRESSION_SELECTOR).toBe(
+      '[inert], [data-closed], [aria-hidden="true"], [data-protected-suppressed]',
+    )
+    expect(SUPPRESSION_OBSERVED_ATTRS).toContain('inert')
+    expect(SUPPRESSION_OBSERVED_ATTRS).toContain('data-base-ui-inert')
+    expect(SUPPRESSION_OBSERVED_ATTRS).toContain('data-closed')
+    expect(SUPPRESSION_OBSERVED_ATTRS).toContain('aria-hidden')
+    expect(SUPPRESSION_OBSERVED_ATTRS).toContain(PROTECTED_SUPPRESSED_ATTR)
+    expect(new Set(SUPPRESSION_OBSERVED_ATTRS).size).toBe(SUPPRESSION_OBSERVED_ATTRS.length)
+    for (const part of HARD_SUPPRESSION_SELECTOR.split(',')) {
+      const match = /^\[([a-z0-9-]+)(?:=.*)?\]$/i.exec(part.trim())
+      expect(match).not.toBeNull()
+      expect(SUPPRESSION_OBSERVED_ATTRS).toContain(match![1])
+    }
   })
 })

@@ -3,8 +3,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { BrandFox } from '@renderer/components/brand'
 import { preloadWhenIdle } from '@renderer/features/session/markdown/preload'
-import { useProjectsStore } from '@renderer/stores/projects'
-import { useViewStore } from '@renderer/stores/view'
+import { useLaunchCoverShown } from './use-launch-cover'
 
 // --duration-slow and --ease-out-quart.
 const SLOW = 0.3
@@ -15,14 +14,12 @@ const EASE = [0.165, 0.84, 0.44, 1] as const
  * background, fading out over the shell laid out beneath. A failed load lifts it for the main
  * area's Retry.
  */
-export function LaunchCover() {
+export function LaunchCover({ onExitComplete }: { onExitComplete?: () => void }) {
   const { t } = useTranslation('shell')
-  const launching = useViewStore((s) => s.main.kind === 'launch')
-  const failed = useProjectsStore((s) => s.error !== null)
-  const shown = launching && !failed
+  const shown = useLaunchCoverShown()
   useLifted(shown)
   return (
-    <AnimatePresence>
+    <AnimatePresence onExitComplete={onExitComplete}>
       {shown && (
         <motion.div
           key="launch-cover"
