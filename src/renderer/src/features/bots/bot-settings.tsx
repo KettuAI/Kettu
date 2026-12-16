@@ -15,7 +15,6 @@ import {
   ArrowLeft01Icon,
   BubbleChatIcon,
   Cancel01Icon,
-  Clock01Icon,
   Download04Icon,
   Edit02Icon,
   File01Icon,
@@ -78,7 +77,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
+import { minutesLabel } from '@renderer/features/routines/model'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -88,7 +87,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
 import { ensureBotHostRoute } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
-import { botHost, errorMessage, host } from '@renderer/lib/host'
+import { botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -102,7 +101,6 @@ import {
   closeBotManage,
   openMarketplace,
   openNewSession,
-  openRoutine,
   openSession,
   type BotManagePage,
 } from '@renderer/stores/view'
@@ -123,6 +121,7 @@ import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
 import { AddGrantRow, GrantRow, GrantsCard, LevelMenu } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
+import { BotRoutinePage, BotRoutineRows, NewBotRoutinePage } from './routine-entries'
 import {
   NewWebhookPage,
   WebhookPage,
@@ -148,6 +147,8 @@ type EntryView =
   | { kind: 'channel'; key: string }
   | { kind: 'hook'; id: string }
   | { kind: 'new-hook' }
+  | { kind: 'routine'; id: string }
+  | { kind: 'new-routine' }
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -176,8 +177,15 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   const homePlatform =
     homeInfo.platform ||
     (targetsHome === home ? (targets.find((h) => h.hostId === null)?.platform ?? '') : '')
-  const entryCount = useEntryCount(bot)
+  const entryCount = useEntryCount(bot, home)
   const initialSection = resolveBotSettingsSection(page)
+
+  // Ensure the home host's routines are loaded so Bot-scoped routines appear immediately.
+  useEffect(() => {
+    const store = useRoutinesStore.getState()
+    const loaded = home === null ? store.loaded : Boolean(store.others[home]?.loaded)
+    if (!loaded) void store.load(home)
+  }, [home])
 
   const [activeSection, setActiveSection] = useState<BotSettingsSectionId>(initialSection)
   const [entryView, setEntryView] = useState<EntryView>({ kind: 'list' })
@@ -288,8 +296,16 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   const secretDialog = <WebhookSecretDialog made={madeSecret} onClose={() => setMadeSecret(null)} />
 
   if (entryView.kind !== 'list') {
+    const subKey =
+      entryView.kind === 'channel'
+        ? `channel:${entryView.key}`
+        : entryView.kind === 'hook'
+          ? `hook:${entryView.id}`
+          : entryView.kind === 'routine'
+            ? `routine:${entryView.id}`
+            : entryView.kind
     return (
-      <div className="kbs-scroll">
+      <div key={subKey} className="kbs-scroll">
         <BotSettingsStyles />
         <div className="kettu-settings kbs">
           <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm">
@@ -320,6 +336,22 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                   setMadeSecret(next)
                   window.requestAnimationFrame(() => scrollToSection('callers', true))
                 }}
+              />
+            )}
+            {entryView.kind === 'routine' && (
+              <BotRoutinePage
+                bot={bot}
+                home={home}
+                routineId={entryView.id}
+                onBack={backToCallers}
+              />
+            )}
+            {entryView.kind === 'new-routine' && (
+              <NewBotRoutinePage
+                bot={bot}
+                home={home}
+                onBack={backToCallers}
+                onCreated={(routineId) => setEntryView({ kind: 'routine', id: routineId })}
               />
             )}
           </div>
@@ -426,6 +458,8 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                 onOpenChannel={(key) => setEntryView({ kind: 'channel', key })}
                 onOpenHook={(id) => setEntryView({ kind: 'hook', id })}
                 onNewHook={() => setEntryView({ kind: 'new-hook' })}
+                onOpenRoutine={(id) => setEntryView({ kind: 'routine', id })}
+                onNewRoutine={() => setEntryView({ kind: 'new-routine' })}
               />
             </SettingsAnchorSection>
 
@@ -538,18 +572,21 @@ function useHomeName(botId: string): string {
 }
 
 /** 归属于当前 Bot 的定时任务列表。 */
-function useBotRoutines(botId: string | undefined) {
+function useBotRoutines(botId: string | undefined, home: string | null) {
   const routinesById = useRoutinesStore((s) => s.byId)
   return useMemo(
-    () => Object.values(routinesById).filter((r) => r.botId === botId),
-    [routinesById, botId],
+    () =>
+      botId
+        ? Object.values(routinesById).filter((r) => r.botId === botId && routineHost(r.id) === home)
+        : [],
+    [routinesById, botId, home],
   )
 }
 
 /** 「谁能叫它」目录计数：已接入外部渠道 + Webhook + 定时任务。 */
-function useEntryCount(bot: BotView | undefined): number {
+function useEntryCount(bot: BotView | undefined, home: string | null): number {
   const channels = useBotChannels(bot?.id ?? '')
-  const routines = useBotRoutines(bot?.id)
+  const routines = useBotRoutines(bot?.id, home)
   if (!bot) return 0
   const outside = channels.filter(
     (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
@@ -1366,19 +1403,23 @@ function CallersSection({
   onOpenChannel,
   onOpenHook,
   onNewHook,
+  onOpenRoutine,
+  onNewRoutine,
 }: {
   bot: BotView
   homeName: string
   onOpenChannel: (key: string) => void
   onOpenHook: (id: string) => void
   onNewHook: () => void
+  onOpenRoutine: (id: string) => void
+  onNewRoutine: () => void
 }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const botsById = useBotsStore((s) => s.byId)
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const homes = useBotsStore((s) => s.homes)
-  const routines = useBotRoutines(bot.id)
+  const routines = useBotRoutines(bot.id, home)
   const channels = useBotChannels(bot.id)
   const outside = channels.filter(
     (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
@@ -1570,43 +1611,14 @@ function CallersSection({
         <WebhookRows bot={bot} home={home} onOpen={onOpenHook} onNew={onNewHook} />
       </section>
 
-      {/* 5. Routines */}
-      <Section label={t('manage.routines')} count={routines.length || undefined}>
-        {routines.map((routine) => (
-          <PlainRow
-            key={routine.id}
-            lead={<Icon icon={Clock01Icon} size={16} />}
-            name={routine.name}
-            line={[
-              scheduleWords(routine.trigger.schedule),
-              ...(routine.enabled ? [] : [t('manage.routineOff')]),
-            ].join(' · ')}
-          >
-            <SetButton
-              variant="ghost"
-              onClick={() => {
-                closeBotManage()
-                openRoutine(routine.id)
-              }}
-            >
-              {t('manage.routineEdit')}
-            </SetButton>
-          </PlainRow>
-        ))}
-        <div className="k-row kbg-add">
-          <button
-            type="button"
-            className="kbg-add__row"
-            onClick={() => {
-              closeBotManage()
-              openRoutine(null, { botId: bot.id })
-            }}
-          >
-            <Icon icon={Add01Icon} size={15} />
-            {t('manage.routineAssign', { name: bot.name })}
-          </button>
-        </div>
-      </Section>
+      {/* 5. Routines (closed-loop subpage management inside Bot settings) */}
+      <BotRoutineRows
+        bot={bot}
+        home={home}
+        routines={routines}
+        onOpen={onOpenRoutine}
+        onNew={onNewRoutine}
+      />
 
       {/* 6. Recent handoffs (only shown when handoffs exist to avoid clutter) */}
       {pairs.length > 0 && (

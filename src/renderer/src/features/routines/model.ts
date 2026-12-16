@@ -220,7 +220,8 @@ export function runEntries(runs: readonly RunView[]): RunEntry[] {
     if (
       run.status === 'skipped' &&
       last?.run.status === 'skipped' &&
-      last.run.reason === run.reason
+      last.run.reason === run.reason &&
+      (last.run.error?.message ?? null) === (run.error?.message ?? null)
     ) {
       last.skipped++
     } else {
@@ -259,9 +260,12 @@ export function runStatus(run: RoutineRun): string {
     case 'interrupted':
       return i18n.t('routines:run.interrupted')
     case 'skipped':
-      return run.reason === 'plan_limit'
-        ? i18n.t('routines:run.skippedLimit')
-        : i18n.t('routines:run.skippedOverlap')
+      if (run.reason === 'plan_limit') return i18n.t('routines:run.skippedLimit')
+      if (run.reason === 'overlap') return i18n.t('routines:run.skippedOverlap')
+      if (run.error?.message) {
+        return i18n.t('routines:run.skippedReason', { reason: run.error.message })
+      }
+      return i18n.t('routines:run.skippedOverlap')
   }
 }
 
@@ -653,6 +657,7 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
       ? { readRoots: [...routine.readRoots] }
       : {}),
     ...(routine.botId !== undefined ? { botId: routine.botId } : {}),
+    ...(routine.inheritBotAgent ? { inheritBotAgent: true } : {}),
     options: routine.options.map((option) => ({ id: option.id, value: option.value })),
     trigger: { kind: 'schedule', schedule: cloneSchedule(routine.trigger.schedule) },
     scope: { level: routine.scope.level, web: routine.scope.web },

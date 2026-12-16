@@ -1243,6 +1243,21 @@ describe('the host files', () => {
       routines: [routine],
     })
 
+    // Optional inheritBotAgent persists only when true; false is omitted and non-booleans fail.
+    const inheriting = { ...routine, botId: 'bot-1', inheritBotAgent: true }
+    store.save({ version: 1, routines: [inheriting] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [inheriting] })
+    expect(
+      parseRoutinesFile({ routines: [{ ...routine, botId: 'bot-1', inheritBotAgent: false }] }),
+    ).toEqual({
+      version: 1,
+      routines: [withBot],
+    })
+    expect(parseRoutinesFile({ routines: [{ ...routine, inheritBotAgent: 'yes' }] })).toBe(
+      'routine 0 is malformed',
+    )
+
     // 额外可读文件夹：非空数组持久化，空数组省略，非法值判为文件损坏。
     const withRoots = { ...routine, readRoots: ['/extra/docs', '/extra/notes'] }
     store.save({ version: 1, routines: [withRoots] })

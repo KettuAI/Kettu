@@ -1811,6 +1811,23 @@ describe('routine requests', () => {
       changes: { name: 'Daily' },
     })
     rejects(() => posix['routines.update']({ routineId, changes: { botId: 123 } }))
+
+    expect(posix['routines.create']({ ...draft, inheritBotAgent: true })).toMatchObject({
+      inheritBotAgent: true,
+    })
+    expect(posix['routines.create']({ ...draft, inheritBotAgent: false })).toMatchObject({
+      inheritBotAgent: false,
+    })
+    rejects(() => posix['routines.create']({ ...draft, inheritBotAgent: 'yes' }))
+    expect(posix['routines.update']({ routineId, changes: { inheritBotAgent: true } })).toEqual({
+      routineId,
+      changes: { inheritBotAgent: true },
+    })
+    expect(posix['routines.update']({ routineId, changes: { inheritBotAgent: false } })).toEqual({
+      routineId,
+      changes: { inheritBotAgent: false },
+    })
+    rejects(() => posix['routines.update']({ routineId, changes: { inheritBotAgent: 1 } }))
   })
 
   it('validates optional schedule.timeZone on routine create and update (#5979)', () => {

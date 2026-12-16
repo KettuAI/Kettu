@@ -4845,3 +4845,94 @@ button.kbs-crumb:hover {
   flex: 1;
   min-height: 0;
 }
+
+/* ---------- Bot-scoped Routines subpages (#6588) ---------- */
+
+.kbr-inherit-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  border: var(--border-width) solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+.kbr-inherit-banner__ico {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--accent);
+}
+.kbr-inherit-banner__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+}
+.kbr-inherit-banner__title {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.kbr-inherit-banner__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.kbr-guardrails {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.kbr-schedule-group {
+  display: flex;
+  flex-direction: column;
+}
+.kbr-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(8px * var(--spacing-scale));
+  padding-top: 4px;
+}
+.kbr-hero-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+}
+.kbr-runs-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--spacing-scale));
+  padding: 10px 14px;
+}
+.kbr-run-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+.kbr-run-mark[data-tone='ok'] {
+  color: var(--tone-green);
+}
+.kbr-run-mark[data-tone='fail'] {
+  color: var(--tone-red);
+}
+.kbr-run-mark[data-tone='wait'] {
+  color: var(--tone-amber);
+}
+.kbr-run-mark[data-tone='busy'] {
+  color: var(--attention-dot);
+}
