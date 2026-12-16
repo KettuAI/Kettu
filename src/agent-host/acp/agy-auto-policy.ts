@@ -15,7 +15,7 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import type { PermissionOption } from '@shared/thread'
 import { realpathWithMissingTailSync } from '../canonical-path'
-import type { Shell } from '../command-safety'
+import { inspectSedScript, parseSedArgs, SAFE_PYTHON_MODULES, type Shell } from '../command-safety'
 import { t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
 import {
@@ -1037,7 +1037,12 @@ export function matchesCommandGrant(
   options?: { readonly singleClauseOnly?: boolean },
 ): boolean {
   const parsed = parseShellCommand(command, shell)
-  if (parsed.unparseable || parsed.clauses.length === 0 || parsed.substitutions.length > 0) {
+  if (
+    parsed.unparseable ||
+    parsed.hasHiddenExpansion ||
+    parsed.clauses.length === 0 ||
+    parsed.substitutions.length > 0
+  ) {
     return false
   }
   if (options?.singleClauseOnly && parsed.clauses.length !== 1) {
@@ -1099,6 +1104,8 @@ interface ParsedCommand {
   substitutions: string[]
   /** 无法安全解析的语法（未闭合引号、未知重定向、函数定义等）。 */
   unparseable: boolean
+  /** Command or side-effecting parameter expansion hidden inside `$((...))` or an unquoted heredoc. */
+  hasHiddenExpansion?: boolean
 }
 
 /**
@@ -1111,16 +1118,32 @@ interface ParsedCommand {
 export function parseShellCommand(command: string, shell: Shell = 'posix'): ParsedCommand {
   const clauses: ParsedClause[] = []
   const substitutions: string[] = []
+  let hasHiddenExpansion = false
   let words: string[] = []
   let writeRedirects: string[] = []
   let readRedirects: string[] = []
-  let heredocDelimiter: string | null = null
+  interface PendingHeredoc {
+    clauseIndex: number
+    delimiter: string
+    quoted: boolean
+    stripTabs: boolean
+  }
+  const pendingHeredocs: PendingHeredoc[] = []
+  let pendingHeredocStripTabs = false
   let heredocBody: string | null = null
   let word: string | null = null
+  let wordQuoted = false
   let pipedFromPrev = false
   let pendingRedirect: 'read' | 'write' | 'heredoc' | null = null
 
-  const pushWord = (text: string): void => {
+  const unparseableResult = (): ParsedCommand => ({
+    clauses,
+    substitutions,
+    unparseable: true,
+    hasHiddenExpansion,
+  })
+
+  const pushWord = (text: string, quoted: boolean): void => {
     if (pendingRedirect === 'write') {
       if (text !== '/dev/null' && !/^&[12]$/.test(text)) writeRedirects.push(text)
       pendingRedirect = null
@@ -1128,7 +1151,13 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
       if (text !== '/dev/null') readRedirects.push(text)
       pendingRedirect = null
     } else if (pendingRedirect === 'heredoc') {
-      heredocDelimiter = text
+      pendingHeredocs.push({
+        clauseIndex: clauses.length,
+        delimiter: text,
+        quoted,
+        stripTabs: pendingHeredocStripTabs,
+      })
+      pendingHeredocStripTabs = false
       pendingRedirect = null
     } else {
       words.push(text)
@@ -1137,8 +1166,9 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
 
   const endWord = (): void => {
     if (word !== null) {
-      pushWord(word)
+      pushWord(word, wordQuoted)
       word = null
+      wordQuoted = false
     }
   }
 
@@ -1156,39 +1186,275 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     return true
   }
 
-  // 解析命令替换 $(...)，返回闭合括号位置，失败返回 -1。
-  const readDollarParen = (start: number): number => {
+  // Parse backtick command substitution starting right after the opening backtick.
+  const readBacktickIn = (src: string, start: number): number => {
+    let k = start
+    let inner = ''
+    while (k < src.length) {
+      const ch = src[k]!
+      if (ch === '\\' && shell === 'posix' && k + 1 < src.length) {
+        const nextCh = src[k + 1]!
+        if (nextCh === '$' || nextCh === '`' || nextCh === '\\') {
+          inner += nextCh
+          k += 2
+          continue
+        }
+      }
+      if (ch === '`') {
+        substitutions.push(inner)
+        return k
+      }
+      inner += ch
+      k++
+    }
+    return -1
+  }
+
+  // Parse command substitution $(...) starting right after `$(`; returns closing `)` index or -1.
+  const readDollarParenIn = (src: string, start: number): number => {
     let depth = 1
-    let i = start
-    while (i < command.length && depth > 0) {
-      const ch = command[i]!
+    let k = start
+    while (k < src.length && depth > 0) {
+      const ch = src[k]!
       if (ch === "'") {
-        const close = command.indexOf("'", i + 1)
+        const close = src.indexOf("'", k + 1)
         if (close === -1) return -1
-        i = close + 1
+        k = close + 1
         continue
       }
       if (ch === '"') {
-        i++
-        while (i < command.length && command[i] !== '"') {
-          if (command[i] === '\\' && shell === 'posix') i += 2
-          else i++
+        k++
+        while (k < src.length && src[k] !== '"') {
+          if (src[k] === '\\' && shell === 'posix') k += 2
+          else k++
         }
-        if (i >= command.length) return -1
-        i++
+        if (k >= src.length) return -1
+        k++
+        continue
+      }
+      if (ch === '`') {
+        k++
+        while (k < src.length && src[k] !== '`') {
+          if (src[k] === '\\' && shell === 'posix') k += 2
+          else k++
+        }
+        if (k >= src.length) return -1
+        k++
         continue
       }
       if (ch === '\\' && shell === 'posix') {
-        i += 2
+        k += 2
         continue
       }
       if (ch === '(') depth++
       else if (ch === ')') depth--
-      i++
+      k++
     }
     if (depth !== 0) return -1
-    substitutions.push(command.slice(start, i - 1))
-    return i - 1
+    substitutions.push(src.slice(start, k - 1))
+    return k - 1
+  }
+
+  // Parse double-quoted string starting right after the opening `"`.
+  const readDoubleQuotedIn = (
+    src: string,
+    start: number,
+  ): {
+    end: number
+    text: string
+    hasAnyCommandSub: boolean
+    hasArithCommandSub: boolean
+  } | null => {
+    let text = ''
+    let hasAnyCommandSub = false
+    let hasArithCommandSub = false
+    let j = start
+    while (j < src.length && src[j] !== '"') {
+      const d = src[j]!
+      const dn = src[j + 1]
+      if (d === '\\' && shell === 'posix' && dn !== undefined) {
+        text += dn
+        j += 2
+      } else if (d === '$' && dn === '(') {
+        if (src[j + 2] === '(') {
+          const arith = readArithmeticIn(src, j + 3)
+          if (arith === null) return null
+          if (arith.hasCommandSub) {
+            hasAnyCommandSub = true
+            hasArithCommandSub = true
+          }
+          text += src.slice(j, arith.end + 1)
+          j = arith.end + 1
+        } else {
+          const close = readDollarParenIn(src, j + 2)
+          if (close === -1) return null
+          hasAnyCommandSub = true
+          text += src.slice(j, close + 1)
+          j = close + 1
+        }
+      } else if (d === '`') {
+        const close = readBacktickIn(src, j + 1)
+        if (close === -1) return null
+        hasAnyCommandSub = true
+        text += src.slice(j, close + 1)
+        j = close + 1
+      } else {
+        text += d
+        j++
+      }
+    }
+    if (j >= src.length) return null
+    return { end: j, text, hasAnyCommandSub, hasArithCommandSub }
+  }
+
+  // Parse arithmetic expansion $((...)) starting right after `$((`, scanning nested `$(...)`,
+  // backticks, nested `$((...))`, and rejecting `$((cmd); ...)` subshell ambiguity.
+  const readArithmeticIn = (
+    src: string,
+    start: number,
+  ): { end: number; hasCommandSub: boolean } | null => {
+    let parenDepth = 0
+    let hasCommandSub = false
+    let k = start
+    while (k < src.length) {
+      const ch = src[k]!
+      const nextCh = src[k + 1]
+      if (ch === '\\' && shell === 'posix') {
+        if (nextCh === undefined) return null
+        k += 2
+        continue
+      }
+      if (ch === "'") {
+        const close = src.indexOf("'", k + 1)
+        if (close === -1) return null
+        k = close + 1
+        continue
+      }
+      if (ch === '"') {
+        const dq = readDoubleQuotedIn(src, k + 1)
+        if (dq === null) return null
+        if (dq.hasAnyCommandSub) hasCommandSub = true
+        k = dq.end + 1
+        continue
+      }
+      if (ch === '$' && nextCh === '(') {
+        if (src[k + 2] === '(') {
+          const nested = readArithmeticIn(src, k + 3)
+          if (nested === null) return null
+          if (nested.hasCommandSub) hasCommandSub = true
+          k = nested.end + 1
+          continue
+        }
+        const close = readDollarParenIn(src, k + 2)
+        if (close === -1) return null
+        hasCommandSub = true
+        k = close + 1
+        continue
+      }
+      if (ch === '`') {
+        const close = readBacktickIn(src, k + 1)
+        if (close === -1) return null
+        hasCommandSub = true
+        k = close + 1
+        continue
+      }
+      if (ch === '(') {
+        parenDepth++
+        k++
+        continue
+      }
+      if (ch === ')') {
+        if (parenDepth === 0) {
+          if (nextCh === ')') return { end: k + 1, hasCommandSub }
+          return null
+        }
+        parenDepth--
+        k++
+        continue
+      }
+      k++
+    }
+    return null
+  }
+
+  // Scan an unquoted heredoc body for command, arithmetic, and active parameter expansions.
+  // Quotes inside an unquoted heredoc are literal and do not suppress shell expansion.
+  const scanUnquotedHeredocBody = (body: string): boolean => {
+    let k = 0
+    while (k < body.length) {
+      const ch = body[k]!
+      const nextCh = body[k + 1]
+      if (ch === '\\' && shell === 'posix' && nextCh !== undefined) {
+        if (nextCh === '$' || nextCh === '`' || nextCh === '\\' || nextCh === '\n') {
+          k += 2
+          continue
+        }
+      }
+      if (ch === '$' && nextCh === '(') {
+        if (body[k + 2] === '(') {
+          const arith = readArithmeticIn(body, k + 3)
+          if (arith === null) return false
+          if (arith.hasCommandSub) hasHiddenExpansion = true
+          k = arith.end + 1
+          continue
+        }
+        const close = readDollarParenIn(body, k + 2)
+        if (close === -1) return false
+        hasHiddenExpansion = true
+        k = close + 1
+        continue
+      }
+      if (ch === '`') {
+        const close = readBacktickIn(body, k + 1)
+        if (close === -1) return false
+        hasHiddenExpansion = true
+        k = close + 1
+        continue
+      }
+      if (ch === '$' && nextCh === '{') {
+        let braceDepth = 1
+        k += 2
+        while (k < body.length && braceDepth > 0) {
+          const bc = body[k]!
+          const bn = body[k + 1]
+          if (bc === '\\' && shell === 'posix' && bn !== undefined) {
+            k += 2
+            continue
+          }
+          if (bc === '$' && bn === '(') {
+            if (body[k + 2] === '(') {
+              const arith = readArithmeticIn(body, k + 3)
+              if (arith === null) return false
+              if (arith.hasCommandSub) hasHiddenExpansion = true
+              k = arith.end + 1
+              continue
+            }
+            const close = readDollarParenIn(body, k + 2)
+            if (close === -1) return false
+            hasHiddenExpansion = true
+            k = close + 1
+            continue
+          }
+          if (bc === '`') {
+            const close = readBacktickIn(body, k + 1)
+            if (close === -1) return false
+            hasHiddenExpansion = true
+            k = close + 1
+            continue
+          }
+          if (bc === '@' || bc === '[' || bc === '=') {
+            hasHiddenExpansion = true
+          }
+          if (bc === '{') braceDepth++
+          else if (bc === '}') braceDepth--
+          k++
+        }
+        if (braceDepth !== 0) return false
+        continue
+      }
+      k++
+    }
+    return true
   }
 
   let i = 0
@@ -1196,28 +1462,40 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     const c = command[i]!
     const next = command[i + 1]
 
-    // 行尾若存在挂起的 heredoc，直接吞入直到单独一行的分隔符。
+    // At end of line, consume any queued heredocs in declaration order.
     if (c === '\n') {
-      if (!endClause(false)) return { clauses, substitutions, unparseable: true }
+      if (!endClause(false)) return unparseableResult()
       i++
-      if (heredocDelimiter !== null) {
-        const delim = heredocDelimiter
-        heredocDelimiter = null
+      while (pendingHeredocs.length > 0) {
+        const heredoc = pendingHeredocs.shift()!
         const bodyLines: string[] = []
         let closed = false
         while (i < command.length) {
           const nl = command.indexOf('\n', i)
           const line = nl === -1 ? command.slice(i) : command.slice(i, nl)
           i = nl === -1 ? command.length : nl + 1
-          if (line.trim() === delim) {
+          const rawLine = line.endsWith('\r') ? line.slice(0, -1) : line
+          const matched = heredoc.stripTabs
+            ? rawLine.replace(/^\t+/, '') === heredoc.delimiter
+            : rawLine === heredoc.delimiter
+          if (matched) {
             closed = true
             break
           }
-          bodyLines.push(line)
+          bodyLines.push(rawLine)
         }
-        if (!closed) return { clauses, substitutions, unparseable: true }
-        const lastClause = clauses.at(-1)
-        if (lastClause) lastClause.heredocBody = bodyLines.join('\n')
+        if (!closed) return unparseableResult()
+        const bodyText = bodyLines.join('\n')
+        if (!heredoc.quoted && !scanUnquotedHeredocBody(bodyText)) {
+          return unparseableResult()
+        }
+        const targetClause = clauses[heredoc.clauseIndex]
+        if (targetClause) {
+          targetClause.heredocBody =
+            targetClause.heredocBody === null
+              ? bodyText
+              : `${targetClause.heredocBody}\n${bodyText}`
+        }
       }
       continue
     }
@@ -1243,49 +1521,21 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     // 单引号字面量。
     if (c === "'") {
       const close = command.indexOf("'", i + 1)
-      if (close === -1) return { clauses, substitutions, unparseable: true }
+      if (close === -1) return unparseableResult()
       word = (word ?? '') + command.slice(i + 1, close)
+      wordQuoted = true
       i = close + 1
       continue
     }
 
-    // 双引号字符串（提取其中的 $(...) 与反引号）。
+    // 双引号字符串（提取其中的 $(...)、$((...)) 内嵌替换与反引号）。
     if (c === '"') {
-      let text = ''
-      let j = i + 1
-      while (j < command.length && command[j] !== '"') {
-        const d = command[j]!
-        const dn = command[j + 1]
-        if (d === '\\' && shell === 'posix' && dn !== undefined) {
-          text += dn
-          j += 2
-        } else if (d === '$' && dn === '(') {
-          if (command[j + 2] === '(') {
-            // 算术展开 $((...))，跳过至 ))。
-            const endArith = command.indexOf('))', j + 3)
-            if (endArith === -1) return { clauses, substitutions, unparseable: true }
-            text += command.slice(j, endArith + 2)
-            j = endArith + 2
-          } else {
-            const close = readDollarParen(j + 2)
-            if (close === -1) return { clauses, substitutions, unparseable: true }
-            text += command.slice(j, close + 1)
-            j = close + 1
-          }
-        } else if (d === '`') {
-          const close = command.indexOf('`', j + 1)
-          if (close === -1) return { clauses, substitutions, unparseable: true }
-          substitutions.push(command.slice(j + 1, close))
-          text += command.slice(j, close + 1)
-          j = close + 1
-        } else {
-          text += d
-          j++
-        }
-      }
-      if (j >= command.length) return { clauses, substitutions, unparseable: true }
-      word = (word ?? '') + text
-      i = j + 1
+      const dq = readDoubleQuotedIn(command, i + 1)
+      if (dq === null) return unparseableResult()
+      if (dq.hasArithCommandSub) hasHiddenExpansion = true
+      word = (word ?? '') + dq.text
+      wordQuoted = true
+      i = dq.end + 1
       continue
     }
 
@@ -1296,8 +1546,9 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
         i += 2
         continue
       }
-      if (next === undefined) return { clauses, substitutions, unparseable: true }
+      if (next === undefined) return unparseableResult()
       word = (word ?? '') + next
+      wordQuoted = true
       i += 2
       continue
     }
@@ -1305,14 +1556,15 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     // 裸命令替换 $(...) 或算术 $((...))。
     if (c === '$' && next === '(') {
       if (command[i + 2] === '(') {
-        const endArith = command.indexOf('))', i + 3)
-        if (endArith === -1) return { clauses, substitutions, unparseable: true }
-        word = (word ?? '') + command.slice(i, endArith + 2)
-        i = endArith + 2
+        const arith = readArithmeticIn(command, i + 3)
+        if (arith === null) return unparseableResult()
+        if (arith.hasCommandSub) hasHiddenExpansion = true
+        word = (word ?? '') + command.slice(i, arith.end + 1)
+        i = arith.end + 1
         continue
       }
-      const close = readDollarParen(i + 2)
-      if (close === -1) return { clauses, substitutions, unparseable: true }
+      const close = readDollarParenIn(command, i + 2)
+      if (close === -1) return unparseableResult()
       word = (word ?? '') + command.slice(i, close + 1)
       i = close + 1
       continue
@@ -1320,26 +1572,42 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
 
     // 裸反引号命令替换。
     if (c === '`') {
-      const close = command.indexOf('`', i + 1)
-      if (close === -1) return { clauses, substitutions, unparseable: true }
-      substitutions.push(command.slice(i + 1, close))
+      const close = readBacktickIn(command, i + 1)
+      if (close === -1) return unparseableResult()
       word = (word ?? '') + command.slice(i, close + 1)
       i = close + 1
       continue
     }
 
-    // fd 重定向前缀（如 2>/dev/null、2>&1、1>&2、&>/dev/null）。
-    if ((word === null || /^[012]$/.test(word)) && (c === '>' || c === '<')) {
-      const fd = word
-      word = null
+    // Redirections and process substitutions (`<`, `>`, `<(...)`, `>(...)`) anywhere outside quotes.
+    if (c === '>' || c === '<') {
+      // Process substitution `<(...)` / `>(...)` anywhere outside quotes fails closed.
+      if (next === '(') return unparseableResult()
+      // Read-write `<>` and input fd duplication `<&` fail closed.
+      if (c === '<' && (next === '>' || next === '&')) return unparseableResult()
+
+      let fd: string | null = null
+      if (pendingRedirect === null && word !== null && !wordQuoted && /^\d+$/.test(word)) {
+        fd = word
+        word = null
+      } else {
+        if (pendingRedirect !== null && word === null) return unparseableResult()
+        endWord()
+      }
+
       if (c === '>' && next === '&') {
-        // 如 2>&1、1>&2、>&2。
         const targetFd = command[i + 2]
-        if (targetFd === '1' || targetFd === '2') {
+        const afterTarget = command[i + 3]
+        const atBoundary = afterTarget === undefined || /[\s;&|)\n\r]/.test(afterTarget)
+        if (
+          (fd === null || fd === '1' || fd === '2') &&
+          (targetFd === '1' || targetFd === '2' || targetFd === '-') &&
+          atBoundary
+        ) {
           i += 3
           continue
         }
-        // &>/dev/null 之外的 >&file 写入重定向。
+        if (fd !== null) return unparseableResult()
         pendingRedirect = 'write'
         i += 2
         continue
@@ -1350,31 +1618,26 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
         pendingRedirect = 'write'
         continue
       }
-      if (c === '<') {
-        if (fd !== null) return { clauses, substitutions, unparseable: true }
-        if (next === '<') {
-          if (command[i + 2] === '<') {
-            // here-string <<<，把后续词当作普通输入跳过。
-            i += 3
-            pendingRedirect = 'read'
-            continue
-          }
-          i += command[i + 2] === '-' ? 3 : 2
-          pendingRedirect = 'heredoc'
+      if (fd !== null && fd !== '0') return unparseableResult()
+      if (next === '<') {
+        if (command[i + 2] === '<') {
+          i += 3
+          pendingRedirect = 'read'
           continue
         }
-        if (next === '(') {
-          // 进程替换 <(...)，无法保证安全，保守标记不可解析。
-          return { clauses, substitutions, unparseable: true }
-        }
-        pendingRedirect = 'read'
-        i += 1
+        pendingHeredocStripTabs = command[i + 2] === '-'
+        i += pendingHeredocStripTabs ? 3 : 2
+        pendingRedirect = 'heredoc'
         continue
       }
+      pendingRedirect = 'read'
+      i += 1
+      continue
     }
 
     // &>/file 或 &>>/file 重定向。
     if (c === '&' && next === '>') {
+      if (pendingRedirect !== null && word === null) return unparseableResult()
       endWord()
       i += command[i + 2] === '>' ? 3 : 2
       pendingRedirect = 'write'
@@ -1384,34 +1647,34 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     // 分隔符 &&、||、;、|、&。
     if (c === '&' || c === '|' || c === ';') {
       if (c === '&' && next === '&') {
-        if (!endClause(false)) return { clauses, substitutions, unparseable: true }
+        if (!endClause(false)) return unparseableResult()
         i += 2
         continue
       }
       if (c === '&') {
         // 单个 & 后台执行。
-        if (!endClause(false)) return { clauses, substitutions, unparseable: true }
+        if (!endClause(false)) return unparseableResult()
         i += 1
         continue
       }
       if (c === '|' && next === '|') {
-        if (!endClause(false)) return { clauses, substitutions, unparseable: true }
+        if (!endClause(false)) return unparseableResult()
         i += 2
         continue
       }
       if (c === '|' && next === '&') {
-        if (!endClause(true)) return { clauses, substitutions, unparseable: true }
+        if (!endClause(true)) return unparseableResult()
         i += 2
         continue
       }
       if (c === '|') {
-        if (!endClause(true)) return { clauses, substitutions, unparseable: true }
+        if (!endClause(true)) return unparseableResult()
         i += 1
         continue
       }
       if (c === ';') {
-        if (next === ';') return { clauses, substitutions, unparseable: true }
-        if (!endClause(false)) return { clauses, substitutions, unparseable: true }
+        if (next === ';') return unparseableResult()
+        if (!endClause(false)) return unparseableResult()
         i += 1
         continue
       }
@@ -1419,21 +1682,21 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
 
     // 子 shell / 代码块分组 / 函数定义（() { ... }）：保守标记不可安全解析。
     if ((c === '(' || c === ')' || c === '{' || c === '}') && word === null) {
-      return { clauses, substitutions, unparseable: true }
+      return unparseableResult()
     }
     if (c === '(' && next === ')') {
       // 函数定义 foo()。
-      return { clauses, substitutions, unparseable: true }
+      return unparseableResult()
     }
 
     word = (word ?? '') + c
     i++
   }
 
-  if (!endClause(false) || heredocDelimiter !== null) {
-    return { clauses, substitutions, unparseable: true }
+  if (!endClause(false) || pendingHeredocs.length > 0) {
+    return unparseableResult()
   }
-  return { clauses, substitutions, unparseable: false }
+  return { clauses, substitutions, unparseable: false, hasHiddenExpansion }
 }
 
 /** 提取可执行程序的基础名（小写，去掉路径与 Windows 脚本后缀）。 */
@@ -1469,6 +1732,59 @@ function worseVerdict(a: CommandVerdict, b: CommandVerdict): CommandVerdict {
     return { ...a, grantPrefix: null }
   }
   return a
+}
+
+/** Unwraps `xargs` options, failing closed on replacement/arg-file/unknown flags and flagging long value options conservatively. */
+function unwrapXargs(
+  args: readonly string[],
+): { readonly inner: readonly string[]; readonly conservative: boolean } | null {
+  let i = 0
+  let conservative = false
+  while (i < args.length) {
+    const arg = args[i]!
+    if (arg === '--') return { inner: args.slice(i + 1), conservative }
+    if (!arg.startsWith('-') || arg === '-') break
+    if (arg.startsWith('--')) {
+      const name = arg.replace(/=.*$/, '')
+      if (
+        [
+          '--null',
+          '--no-run-if-empty',
+          '--verbose',
+          '--interactive',
+          '--exit',
+          '--open-tty',
+        ].includes(arg)
+      ) {
+        i++
+      } else if (['--max-args', '--max-procs', '--max-chars', '--delimiter'].includes(name)) {
+        conservative = true
+        const skip = name === arg ? 2 : 1
+        if (i + skip > args.length) return null
+        i += skip
+      } else if (['--eof', '--max-lines'].includes(name)) {
+        conservative = true
+        i++
+      } else {
+        return null
+      }
+      continue
+    }
+    let skip = 1
+    for (let j = 1; j < arg.length; j++) {
+      const flag = arg[j]!
+      if ('0rtpxo'.includes(flag)) continue
+      if ('nPLsdE'.includes(flag)) {
+        if (j === arg.length - 1) skip = 2
+        break
+      }
+      if ('el'.includes(flag)) break
+      return null
+    }
+    if (i + skip > args.length) return null
+    i += skip
+  }
+  return { inner: args.slice(i), conservative }
 }
 
 /** 解包常见命令包装器（env / timeout / nice / nohup / xargs 等）。 */
@@ -1511,17 +1827,8 @@ function unwrapWrapper(head: string, args: readonly string[]): readonly string[]
   } else if (head === 'time' || head === 'command') {
     while (args[i] === '-p') i++
   } else if (head === 'xargs') {
-    while (i < args.length) {
-      const arg = args[i]!
-      if (arg === '--') {
-        i++
-        break
-      }
-      if (!arg.startsWith('-') || arg === '-') break
-      if (arg === '-I' || arg === '-i' || arg.startsWith('-I')) return null
-      if (['-n', '-P', '-L', '-s', '-d', '-E', '-a'].includes(arg)) i += 2
-      else i++
-    }
+    const unwrapped = unwrapXargs(args)
+    return unwrapped ? unwrapped.inner : null
   }
   if (args[i] === '--') i++
   return args.slice(i)
@@ -1574,6 +1881,14 @@ export function evaluateAgyCommand(
   for (const sub of parsed.substitutions) {
     const subVerdict = evaluateAgyCommand(sub, ctx, depth + 1)
     verdict = worseVerdict(verdict, subVerdict)
+  }
+  if (parsed.hasHiddenExpansion) {
+    verdict = worseVerdict(verdict, {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.complexCommand'),
+      grantPrefix: null,
+    })
   }
 
   // 2. 检测高危管道组合（如 curl/wget | sh/bash/python/node）。
@@ -1773,6 +2088,30 @@ function evaluateClauseWords(
 
   // 5. 透明包装器解包（env / timeout / nice / xargs 等）。
   if (WRAPPERS.has(head)) {
+    if (head === 'xargs') {
+      const unwrapped = unwrapXargs(args)
+      if (!unwrapped || unwrapped.inner.length === 0) {
+        return {
+          safe: false,
+          risk: 'risky',
+          reason: t('antigravity.auto.reason.complexCommand'),
+          grantPrefix: null,
+        }
+      }
+      const innerVerdict = evaluateClauseWords(unwrapped.inner, heredocBody, ctx, depth + 1)
+      if (unwrapped.conservative) {
+        return worseVerdict(
+          {
+            safe: false,
+            risk: 'risky',
+            reason: t('antigravity.auto.reason.complexCommand'),
+            grantPrefix: null,
+          },
+          innerVerdict,
+        )
+      }
+      return innerVerdict
+    }
     const inner = unwrapWrapper(head, args)
     if (!inner || inner.length === 0) {
       return {
@@ -1798,7 +2137,7 @@ function evaluateClauseWords(
   // 8. 具体高关注 CLI 精细判定。
   switch (head) {
     case 'git':
-      return evaluateGitCommand(args)
+      return evaluateGitCommand(args, ctx)
     case 'gh':
       return evaluateGhCommand(args)
     case 'find':
@@ -1927,9 +2266,47 @@ function evaluateShellInterpreter(
 
 /** 扫描内联脚本中是否存在破坏性删除、子进程执行、敏感凭据访问或文件写入。 */
 const INLINE_DESTRUCTIVE =
-  /\b(?:rmtree|unlink|unlinkSync|rmSync|rmdir|rmdirSync|remove\s*\(|shutil\.|os\.system|subprocess\.|child_process|execSync|execFileSync|spawnSync|spawn\(|sudo|chmod|chown|kill|pkill|osascript|DELETE\s+FROM|DROP\s+TABLE|TRUNCATE\s+TABLE)\b|(?:~\/\.ssh|\/\.ssh\/|\/\.aws\/|\/\.gnupg\/|Keychain|\/etc\/shadow|\/etc\/passwd|\.env\b)/i
+  /\b(?:rmtree|unlink|unlinkSync|rmSync|rmdir|rmdirSync|shutil\.|os\.system|subprocess\.|child_process|execSync|execFileSync|spawnSync|sudo|chmod|chown|kill|pkill|osascript|DELETE\s+FROM|DROP\s+TABLE|TRUNCATE\s+TABLE)\b|\b(?:remove|spawn|system|popen|shell_exec|passthru)\s*\(|(?:~\/\.ssh|\/\.ssh\/|\/\.aws\/|\/\.gnupg\/|Keychain|\/etc\/shadow|\/etc\/passwd|\.env\b)/i
 const INLINE_WRITE =
   /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|open\([^)]*['"`][wax+]|INSERT\s+INTO|UPDATE\s+\w+\s+SET)\b/i
+
+const NODE_LIKE_INTERPRETERS = new Set(['node', 'nodejs', 'tsx', 'ts-node', 'bun'])
+const NODE_VALUE_FLAGS = new Set([
+  '-r',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '-C',
+  '--conditions',
+  '--env-file',
+  '--env-file-if-exists',
+  '--max-old-space-size',
+  '--inspect-port',
+  '--title',
+])
+
+function evaluateInlineSnippets(head: string, snippets: readonly string[]): CommandVerdict {
+  let verdict: CommandVerdict = SAFE_VERDICT
+  for (const code of snippets) {
+    if (INLINE_DESTRUCTIVE.test(code)) {
+      verdict = worseVerdict(verdict, {
+        safe: false,
+        risk: 'destructive',
+        reason: t('antigravity.auto.reason.destructiveScript', { command: head }),
+        grantPrefix: null,
+      })
+    } else if (INLINE_WRITE.test(code)) {
+      verdict = worseVerdict(verdict, {
+        safe: false,
+        risk: 'risky',
+        reason: t('antigravity.auto.reason.sensitiveScript', { command: head }),
+        grantPrefix: null,
+      })
+    }
+  }
+  return verdict
+}
 
 function evaluateScriptInterpreter(
   head: string,
@@ -1940,57 +2317,122 @@ function evaluateScriptInterpreter(
   if (args.length === 1 && ['--version', '-v', '-V', '--help', '-h'].includes(args[0]!)) {
     return SAFE_VERDICT
   }
-  // 提取 -c / -e / --eval 或 heredoc 内联代码进行安全检查。
-  let inlineCode: string | null = heredocBody
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (
-      (arg === '-c' || arg === '-e' || arg === '--eval' || arg === '-p') &&
-      args[i + 1] !== undefined
-    ) {
-      inlineCode = args[i + 1]!
-      break
-    }
-  }
-  if (inlineCode !== null) {
-    if (INLINE_DESTRUCTIVE.test(inlineCode)) {
-      return {
-        safe: false,
-        risk: 'destructive',
-        reason: t('antigravity.auto.reason.destructiveScript', { command: head }),
-        grantPrefix: null,
-      }
-    }
-    if (INLINE_WRITE.test(inlineCode)) {
-      return {
-        safe: false,
-        risk: 'risky',
-        reason: t('antigravity.auto.reason.sensitiveScript', { command: head }),
-        grantPrefix: null,
-      }
-    }
-    return SAFE_VERDICT
-  }
-
-  // 执行工作区或临时目录下的脚本文件（如 `node /tmp/verify.mjs`、`python3 scripts/check.py`）。
-  if (head === 'bun' || head === 'deno') {
-    const sub = args[0]
-    if (sub === 'eval' || sub === 'repl') {
-      return {
-        safe: false,
-        risk: 'risky',
-        reason: t('antigravity.auto.reason.opaqueCommand', { command: `${head} ${sub}` }),
-        grantPrefix: null,
-      }
-    }
-    if (sub === 'x') {
-      return evaluateClauseWords(args.slice(1), null, ctx, 1)
-    }
-  }
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
-  const scriptFile = args.find((a) => !a.startsWith('-'))
-  if (scriptFile) {
+  const opaqueVerdict = (label: string = head): CommandVerdict => ({
+    safe: false,
+    risk: 'risky',
+    reason: t('antigravity.auto.reason.opaqueCommand', { command: label }),
+    grantPrefix: null,
+  })
+
+  const inlineSnippets: string[] = heredocBody !== null ? [heredocBody] : []
+
+  if (PYTHON_CMD.test(head)) {
+    let hasModule = false
+    let pythonModule: string | null = null
+    let scriptFile: string | null = null
+    const extraFileArgs: string[] = []
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!
+      if (arg === '--') {
+        const next = args[i + 1]
+        if (next !== undefined) scriptFile = next
+        break
+      }
+      if (arg === '-' || !arg.startsWith('-')) {
+        scriptFile = arg
+        break
+      }
+      if (arg.startsWith('--')) {
+        if (
+          arg === '--version' ||
+          arg === '--help' ||
+          /^--check-hash-based-pycs=(?:default|always|never)$/.test(arg)
+        ) {
+          continue
+        }
+        return opaqueVerdict()
+      }
+      let done = false
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg[j]!
+        if ('bBdEhiIJOqRsSuvVx'.includes(flag)) continue
+        if (flag === 'c') {
+          const code = j < arg.length - 1 ? arg.slice(j + 1) : args[++i]
+          if (code === undefined) return opaqueVerdict()
+          inlineSnippets.push(code)
+          done = true
+          break
+        }
+        if (flag === 'm') {
+          const mod = j < arg.length - 1 ? arg.slice(j + 1) : args[++i]
+          if (mod === undefined || !SAFE_PYTHON_MODULES.has(mod)) {
+            return opaqueVerdict(mod ? `${head} -m ${mod}` : `${head} -m`)
+          }
+          hasModule = true
+          pythonModule = mod
+          for (let k = i + 1; k < args.length; k++) {
+            const candidate = args[k]!
+            if (!candidate.startsWith('-')) extraFileArgs.push(candidate)
+          }
+          done = true
+          break
+        }
+        if (flag === 'W' || flag === 'X') {
+          if (j === arg.length - 1) {
+            if (args[i + 1] === undefined) return opaqueVerdict()
+            i++
+          }
+          break
+        }
+        return opaqueVerdict()
+      }
+      if (done) break
+    }
+
+    if (inlineSnippets.length > 0) {
+      const inlineVerdict = evaluateInlineSnippets(head, inlineSnippets)
+      if (!inlineVerdict.safe) return inlineVerdict
+      if (!hasModule && (scriptFile === null || scriptFile === '-')) return SAFE_VERDICT
+    }
+    if (hasModule) {
+      for (const candidate of extraFileArgs) {
+        if (isSensitiveReadPath(candidate, ctx.cwd, platform, home)) {
+          return {
+            safe: false,
+            risk: 'risky',
+            reason: t('antigravity.auto.reason.sensitiveRead', { target: candidate }),
+            grantPrefix: null,
+          }
+        }
+      }
+      if (pythonModule === 'json.tool' && extraFileArgs.length >= 2) {
+        for (const outTarget of extraFileArgs.slice(1)) {
+          const sensitive = isSensitiveWritePath(outTarget, ctx.cwd, platform, home, ctx.agentHome)
+          if (sensitive.sensitive) {
+            return {
+              safe: false,
+              risk: 'destructive',
+              reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
+              grantPrefix: null,
+            }
+          }
+          if (!isInSafeWriteArea(outTarget, ctx)) {
+            return {
+              safe: false,
+              risk: 'risky',
+              reason: t('antigravity.auto.reason.outsideWrite', { target: outTarget }),
+              grantPrefix: null,
+            }
+          }
+        }
+      }
+      return SAFE_VERDICT
+    }
+    if (scriptFile === null || scriptFile === '-') {
+      return opaqueVerdict()
+    }
     if (isSensitiveReadPath(scriptFile, ctx.cwd, platform, home)) {
       return {
         safe: false,
@@ -2004,12 +2446,189 @@ function evaluateScriptInterpreter(
         ? /^[A-Za-z]:[/\\]|^\\\\/.test(scriptFile)
         : scriptFile.startsWith('/') || scriptFile.startsWith('~/')
     if (isAbs && !isInSafeWriteArea(scriptFile, ctx)) {
+      return opaqueVerdict()
+    }
+    return SAFE_VERDICT
+  }
+
+  // Handle bun/deno subcommands before flag scanning.
+  let scanStart = 0
+  if (head === 'bun' || head === 'deno') {
+    const sub = args[0]
+    if (sub === 'eval' || sub === 'repl') {
+      return opaqueVerdict(`${head} ${sub}`)
+    }
+    if (sub === 'x') {
+      return evaluateClauseWords(args.slice(1), null, ctx, 1)
+    }
+    if (sub === 'run') {
+      scanStart = 1
+    }
+  }
+
+  // Scan ALL inline-code flags (both separate and attached) without breaking on the first match.
+  let scriptFile: string | null = null
+  const isNodeLike = NODE_LIKE_INTERPRETERS.has(head)
+  const isPerlOrRuby = head === 'perl' || head === 'ruby'
+  const isPhp = head === 'php'
+
+  for (let i = scanStart; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--') {
+      const next = args[i + 1]
+      if (next !== undefined) scriptFile = next
+      break
+    }
+    if (arg === '-' || !arg.startsWith('-')) {
+      scriptFile = arg
+      break
+    }
+
+    // Long inline-code flags (`--eval`, `--eval=...`, `--print`, `--print=...`, etc.).
+    const longInlineEq =
+      /^--(?:eval|print|run|execute|command|process-begin|process-code|process-end)=(.*)$/s.exec(
+        arg,
+      )
+    if (longInlineEq) {
+      inlineSnippets.push(longInlineEq[1]!)
+      continue
+    }
+    if (
+      [
+        '--eval',
+        '--print',
+        '--run',
+        '--execute',
+        '--command',
+        '--process-begin',
+        '--process-code',
+        '--process-end',
+      ].includes(arg)
+    ) {
+      const code = args[++i]
+      if (code === undefined) return opaqueVerdict()
+      inlineSnippets.push(code)
+      continue
+    }
+
+    if (isNodeLike) {
+      const loaderEq = /^--(?:require|import|loader|experimental-loader)=(.+)$/i.exec(arg)
+      if (loaderEq) {
+        const val = loaderEq[1]!
+        const isAbsLoader =
+          platform === 'win32'
+            ? /^[A-Za-z]:[/\\]|^\\\\/.test(val)
+            : val.startsWith('/') || val.startsWith('~/')
+        if (/^data:/i.test(val) || (isAbsLoader && !isInSafeWriteArea(val, ctx))) {
+          return opaqueVerdict()
+        }
+        continue
+      }
+      if (NODE_VALUE_FLAGS.has(arg)) {
+        const val = args[++i]
+        if (val === undefined) return opaqueVerdict()
+        const isAbsLoader =
+          platform === 'win32'
+            ? /^[A-Za-z]:[/\\]|^\\\\/.test(val)
+            : val.startsWith('/') || val.startsWith('~/')
+        if (
+          /^data:/i.test(val) ||
+          ((arg === '-r' ||
+            arg === '--require' ||
+            arg === '--import' ||
+            arg === '--loader' ||
+            arg === '--experimental-loader') &&
+            isAbsLoader &&
+            !isInSafeWriteArea(val, ctx))
+        ) {
+          return opaqueVerdict()
+        }
+        continue
+      }
+      if (arg === '-e' || arg === '-p' || arg === '-pe' || arg === '-ep') {
+        const code = args[++i]
+        if (code === undefined) return opaqueVerdict()
+        inlineSnippets.push(code)
+        continue
+      }
+      if (arg.startsWith('-pe') || arg.startsWith('-ep')) {
+        inlineSnippets.push(arg.slice(3))
+        continue
+      }
+      if (arg.startsWith('-e') || arg.startsWith('-p')) {
+        inlineSnippets.push(arg.slice(2))
+        continue
+      }
+      continue
+    }
+
+    if (isPerlOrRuby) {
+      if (!arg.startsWith('--')) {
+        for (let j = 1; j < arg.length; j++) {
+          const flag = arg[j]!
+          if (flag === 'e' || (head === 'perl' && flag === 'E')) {
+            const code = j < arg.length - 1 ? arg.slice(j + 1) : args[++i]
+            if (code === undefined) return opaqueVerdict()
+            inlineSnippets.push(code)
+            break
+          }
+          if (flag === 'i') {
+            return opaqueVerdict()
+          }
+        }
+      }
+      continue
+    }
+
+    if (isPhp) {
+      if (!arg.startsWith('--') && arg.length >= 2 && 'rRBEF'.includes(arg[1]!)) {
+        const code = arg.length > 2 ? arg.slice(2) : args[++i]
+        if (code === undefined) return opaqueVerdict()
+        inlineSnippets.push(code)
+        continue
+      }
+      continue
+    }
+
+    // Generic fallback for any other script interpreter (`-c`, `-e`, `-p`, attached or separate).
+    if (!arg.startsWith('--') && arg.length >= 2 && 'cep'.includes(arg[1]!)) {
+      const code = arg.length > 2 ? arg.slice(2) : args[++i]
+      if (code === undefined) return opaqueVerdict()
+      inlineSnippets.push(code)
+      continue
+    }
+  }
+
+  if (inlineSnippets.length > 0) {
+    const inlineVerdict = evaluateInlineSnippets(head, inlineSnippets)
+    if (!inlineVerdict.safe) return inlineVerdict
+    if (scriptFile === null || scriptFile === '-') return SAFE_VERDICT
+  }
+
+  if (scriptFile === null || scriptFile === '-') {
+    return opaqueVerdict()
+  }
+  if (scriptFile) {
+    if (
+      /^[A-Za-z][\w+.-]*:/.test(scriptFile) &&
+      !(platform === 'win32' && /^[A-Za-z]:[/\\]/.test(scriptFile))
+    ) {
+      return opaqueVerdict()
+    }
+    if (isSensitiveReadPath(scriptFile, ctx.cwd, platform, home)) {
       return {
         safe: false,
         risk: 'risky',
-        reason: t('antigravity.auto.reason.opaqueCommand', { command: head }),
+        reason: t('antigravity.auto.reason.sensitiveRead', { target: scriptFile }),
         grantPrefix: null,
       }
+    }
+    const isAbs =
+      platform === 'win32'
+        ? /^[A-Za-z]:[/\\]|^\\\\/.test(scriptFile)
+        : scriptFile.startsWith('/') || scriptFile.startsWith('~/')
+    if (isAbs && !isInSafeWriteArea(scriptFile, ctx)) {
+      return opaqueVerdict()
     }
   }
   return SAFE_VERDICT
@@ -2029,7 +2648,7 @@ const GIT_SAFE_OPTIONS = new Set([
   '--no-optional-locks',
   '--no-advice',
 ])
-const GIT_VALUE_OPTIONS = new Set(['-C', '--git-dir', '--work-tree', '--namespace'])
+const GIT_VALUE_OPTIONS = new Set(['-C', '--namespace'])
 const GIT_SAFE_SUBCOMMANDS = new Set([
   'status',
   'diff',
@@ -2063,18 +2682,163 @@ const GIT_SAFE_SUBCOMMANDS = new Set([
   'add',
   'commit',
   'init',
-  'clone',
 ])
 const GIT_FORCE_FLAG = /^(?:--force|--hard|-f|-D|--delete)$|^--force-/
 
-function evaluateGitCommand(args: readonly string[]): CommandVerdict {
+const GIT_CLONE_VALUE_LONG_OPTIONS = new Set([
+  '--origin',
+  '--branch',
+  '--depth',
+  '--shallow-since',
+  '--shallow-exclude',
+  '--reference',
+  '--reference-if-able',
+  '--filter',
+  '--jobs',
+  '--revision',
+  '--ref-format',
+  '--object-format',
+  '--server-option',
+  '--bundle-uri',
+])
+const GIT_CLONE_VALUE_SHORT_OPTIONS = new Set(['-o', '-b', '-j'])
+
+function deriveGitCloneDirName(repo: string): string | null {
+  const trimmed = repo.replace(/[/\\]+$/, '')
+  if (!trimmed) return null
+  const lastSep = Math.max(
+    trimmed.lastIndexOf('/'),
+    trimmed.lastIndexOf('\\'),
+    trimmed.lastIndexOf(':'),
+  )
+  let name = lastSep >= 0 ? trimmed.slice(lastSep + 1) : trimmed
+  if (name.endsWith('.git')) name = name.slice(0, -'.git'.length)
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    return null
+  }
+  return name
+}
+
+function evaluateGitCloneCommand(
+  rest: readonly string[],
+  effectiveCwd: string | null,
+  ctx: AgyEvalContext,
+): CommandVerdict {
+  const platform = ctx.platform ?? (process.platform as Platform)
+  const home = ctx.homeDir ?? os.homedir()
+  const dangerousFlag = (reasonKey: 'gitConfigFlag' | 'complexCommand'): CommandVerdict => ({
+    safe: false,
+    risk: 'risky',
+    reason: t(
+      reasonKey === 'gitConfigFlag'
+        ? 'antigravity.auto.reason.gitConfigFlag'
+        : 'antigravity.auto.reason.complexCommand',
+    ),
+    grantPrefix: null,
+  })
+
+  const positionals: string[] = []
+  let endOfOptions = false
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!
+    if (endOfOptions || !arg.startsWith('-') || arg === '-') {
+      positionals.push(arg)
+      continue
+    }
+    if (arg === '--') {
+      endOfOptions = true
+      continue
+    }
+    if (arg.startsWith('--')) {
+      if (/^--(?:config|git-dir|work-tree)(?:=|$)/.test(arg)) {
+        return dangerousFlag('gitConfigFlag')
+      }
+      if (/^--(?:upload-pack|template|separate-git-dir|output)(?:=|$)/.test(arg)) {
+        return dangerousFlag('complexCommand')
+      }
+      if (GIT_CLONE_VALUE_LONG_OPTIONS.has(arg)) {
+        if (rest[i + 1] === undefined) return dangerousFlag('complexCommand')
+        i++
+      }
+      continue
+    }
+    // Short options: reject `-c` (`--config`) and `-u` (`--upload-pack`), including bundled/attached forms.
+    for (let j = 1; j < arg.length; j++) {
+      const flag = arg[j]!
+      if (flag === 'c') return dangerousFlag('gitConfigFlag')
+      if (flag === 'u') return dangerousFlag('complexCommand')
+      if (GIT_CLONE_VALUE_SHORT_OPTIONS.has(`-${flag}`)) {
+        if (j === arg.length - 1) {
+          if (rest[i + 1] === undefined) return dangerousFlag('complexCommand')
+          i++
+        }
+        break
+      }
+    }
+  }
+
+  if (positionals.length === 0 || positionals.length > 2) {
+    return dangerousFlag('complexCommand')
+  }
+
+  const rawDest =
+    positionals.length === 2 ? positionals[1]! : deriveGitCloneDirName(positionals[0]!)
+  if (rawDest === null) {
+    return dangerousFlag('complexCommand')
+  }
+
+  const resolvedDest = canonicalizePathSync(rawDest, effectiveCwd, platform, home)
+  if (resolvedDest === null) {
+    return {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.outsideWrite', { target: rawDest }),
+      grantPrefix: null,
+    }
+  }
+  const sensitive = isSensitiveWritePath(resolvedDest, ctx.cwd, platform, home, ctx.agentHome)
+  if (sensitive.sensitive) {
+    return {
+      safe: false,
+      risk: 'destructive',
+      reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
+      grantPrefix: null,
+    }
+  }
+  if (!isInSafeWriteArea(resolvedDest, ctx)) {
+    return {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.outsideWrite', { target: rawDest }),
+      grantPrefix: null,
+    }
+  }
+  return SAFE_VERDICT
+}
+
+function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): CommandVerdict {
+  const platform = ctx.platform ?? (process.platform as Platform)
+  const home = ctx.homeDir ?? os.homedir()
+  let effectiveCwd = ctx.cwd
   let i = 0
   for (; i < args.length && args[i]!.startsWith('-'); i++) {
     const arg = args[i]!
     if (GIT_VALUE_OPTIONS.has(arg)) {
+      const val = args[i + 1]
+      if (val === undefined) {
+        return {
+          safe: false,
+          risk: 'risky',
+          reason: t('antigravity.auto.reason.gitConfigFlag'),
+          grantPrefix: null,
+        }
+      }
+      if (arg === '-C') {
+        effectiveCwd = canonicalizePathSync(val, effectiveCwd, platform, home)
+      }
       i++
-    } else if (!GIT_SAFE_OPTIONS.has(arg) && !/^--(?:git-dir|work-tree|namespace)=/.test(arg)) {
-      // 如 `git -c core.pager=...` 可能借配置执行任意命令。
+    } else if (!GIT_SAFE_OPTIONS.has(arg) && !/^--namespace=/.test(arg)) {
+      // Top-level `-c`, `--git-dir`, `--work-tree`, etc. can redirect repo config or execute hooks/pagers.
       return {
         safe: false,
         risk: 'risky',
@@ -2086,6 +2850,10 @@ function evaluateGitCommand(args: readonly string[]): CommandVerdict {
   const sub = args[i]
   if (!sub) return SAFE_VERDICT
   const rest = args.slice(i + 1)
+
+  if (sub === 'clone') {
+    return evaluateGitCloneCommand(rest, effectiveCwd, ctx)
+  }
 
   // 明确破坏性的 git 子命令（不提供本会话允许）。
   if (sub === 'clean' || sub === 'rm' || sub === 'filter-branch' || sub === 'filter-repo') {
@@ -2442,8 +3210,41 @@ function evaluateFindCommand(args: readonly string[]): CommandVerdict {
 function evaluateAwkCommand(args: readonly string[], ctx: AgyEvalContext): CommandVerdict {
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
+  let endOfOptions = false
+  let expectFieldSep = false
   for (const arg of args) {
-    if (/\bsystem\s*\(|\bgetline\b/.test(arg)) {
+    if (expectFieldSep) {
+      expectFieldSep = false
+      continue
+    }
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true
+      continue
+    }
+    if (!endOfOptions && arg.startsWith('-') && arg !== '-') {
+      if (arg === '-F' || arg === '--field-separator') {
+        expectFieldSep = true
+        continue
+      }
+      if (arg.startsWith('-F') || arg.startsWith('--field-separator=')) {
+        continue
+      }
+      if (
+        /^--(?:file|include|load|exec)(?:=|$)/.test(arg) ||
+        (!arg.startsWith('--') &&
+          !arg.startsWith('-v') &&
+          !arg.startsWith('-e') &&
+          /[filEW]/.test(arg.slice(1)))
+      ) {
+        return {
+          safe: false,
+          risk: 'risky',
+          reason: t('antigravity.auto.reason.opaqueCommand', { command: 'awk' }),
+          grantPrefix: null,
+        }
+      }
+    }
+    if (/\bsystem\s*\(|\bgetline\b|[|>]/.test(arg)) {
       return {
         safe: false,
         risk: 'risky',
@@ -2464,49 +3265,74 @@ function evaluateAwkCommand(args: readonly string[], ctx: AgyEvalContext): Comma
 }
 
 function evaluateSedCommand(args: readonly string[], ctx: AgyEvalContext): CommandVerdict {
-  const inPlace = args.some((a) => a === '-i' || a.startsWith('-i') || a === '--in-place')
-  if (!inPlace) return SAFE_VERDICT
-  const platform = ctx.platform ?? (process.platform as Platform)
-  const home = ctx.homeDir ?? os.homedir()
-  // 提取 sed -i 真正要原地修改的目标文件（跳过 -e/-f 表达式和 BSD sed -i '' 备份后缀）。
-  const targets: string[] = []
-  let hasExplicitScript = false
-  let skippedScript = false
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (arg === '-e' || arg === '-f' || arg === '--expression' || arg === '--file') {
-      hasExplicitScript = true
-      i++
-      continue
-    }
-    if (arg === '-i') {
-      // BSD sed 的 `-i ''` 或 `-i .bak` 形式：若后一参数为空字符串或明显扩展名备份，则跳过。
-      const next = args[i + 1]
-      if (next !== undefined && (next === '' || /^\.[A-Za-z0-9_-]+$/.test(next))) i++
-      continue
-    }
-    if (arg.startsWith('-')) continue
-    if (!hasExplicitScript && !skippedScript) {
-      skippedScript = true
-      continue
-    }
-    targets.push(arg)
+  if (args.length === 1 && (args[0] === '--version' || args[0] === '--help')) {
+    return SAFE_VERDICT
   }
-  for (const candidate of targets) {
-    const sensitive = isSensitiveWritePath(candidate, ctx.cwd, platform, home, ctx.agentHome)
-    if (sensitive.sensitive) {
-      return {
-        safe: false,
-        risk: 'destructive',
-        reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
-        grantPrefix: null,
-      }
+  const parsed = parseSedArgs(args)
+  if (parsed.hasFileFlag || parsed.unknownFlag || parsed.scripts.length === 0) {
+    return {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.opaqueCommand', { command: 'sed' }),
+      grantPrefix: null,
     }
-    if (!isInSafeWriteArea(candidate, ctx)) {
+  }
+  const scriptReadFiles: string[] = []
+  for (const script of parsed.scripts) {
+    const inspected = inspectSedScript(script)
+    if (inspected.unsafe) {
       return {
         safe: false,
         risk: 'risky',
-        reason: t('antigravity.auto.reason.outsideWrite', { target: candidate }),
+        reason: t('antigravity.auto.reason.opaqueCommand', { command: 'sed' }),
+        grantPrefix: null,
+      }
+    }
+    scriptReadFiles.push(...inspected.readFiles)
+  }
+  const platform = ctx.platform ?? (process.platform as Platform)
+  const home = ctx.homeDir ?? os.homedir()
+  if (parsed.inPlace) {
+    if (parsed.files.length === 0) {
+      return {
+        safe: false,
+        risk: 'risky',
+        reason: t('antigravity.auto.reason.opaqueCommand', { command: 'sed' }),
+        grantPrefix: null,
+      }
+    }
+    for (const candidate of [...parsed.files, ...parsed.ambiguousInPlaceArgs]) {
+      const sensitive = isSensitiveWritePath(candidate, ctx.cwd, platform, home, ctx.agentHome)
+      if (sensitive.sensitive) {
+        return {
+          safe: false,
+          risk: 'destructive',
+          reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
+          grantPrefix: null,
+        }
+      }
+      if (!isInSafeWriteArea(candidate, ctx)) {
+        return {
+          safe: false,
+          risk: 'risky',
+          reason: t('antigravity.auto.reason.outsideWrite', { target: candidate }),
+          grantPrefix: null,
+        }
+      }
+    }
+  }
+  for (const candidate of [...parsed.files, ...scriptReadFiles]) {
+    if (candidate === '-') continue
+    const canonical = canonicalizePathSync(candidate, ctx.cwd, platform, home)
+    if (
+      canonical === null ||
+      isSensitiveReadPath(candidate, ctx.cwd, platform, home) ||
+      !isInSafeWriteArea(candidate, ctx)
+    ) {
+      return {
+        safe: false,
+        risk: 'risky',
+        reason: t('antigravity.auto.reason.sensitiveRead', { target: candidate }),
         grantPrefix: null,
       }
     }

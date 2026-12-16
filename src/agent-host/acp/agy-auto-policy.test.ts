@@ -18,6 +18,7 @@ import {
   isInTempDir,
   isSensitiveReadPath,
   isSensitiveWritePath,
+  matchesCommandGrant,
   normalizePath,
   parseAgyRule,
   parseShellCommand,
@@ -733,5 +734,363 @@ describe('agy-auto-policy: symlink canonicalization and command-grant redirect p
     expect(
       evaluateAgyPermission(call('read_file', { Path: 'relative.txt' }), { ...ctx, cwd: null }),
     ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+  })
+})
+
+describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => {
+  it('scans nested command substitutions and backticks inside $((...)) arithmetic expansions', () => {
+    const ctx = makeCtx()
+    const grants = new AgySessionGrants('darwin')
+    grants.add({ kind: 'command_prefix', prefix: ['echo'], display: 'echo' })
+
+    for (const cmd of [
+      'echo $(( $(id) + 1 ))',
+      'echo "$(( $(id) + 1 ))"',
+      'echo $(( `id` + 1 ))',
+      'echo "$(( `id` + 1 ))"',
+      'echo $(( $(( $(id) )) + 1 ))',
+      'echo $(( a[$(id)] ))',
+      'echo $((id); echo hi)',
+    ]) {
+      const verdict = evaluateAgyCommand(cmd, ctx)
+      expect(verdict.safe, `expected arithmetic expansion blocked: ${cmd}`).toBe(false)
+      expect(verdict.grantPrefix, cmd).toBeNull()
+      expect(matchesCommandGrant(cmd, 'posix', grants), `grant must reject: ${cmd}`).toBe(false)
+    }
+
+    // Destructive inner commands inside $((...)) retain destructive severity.
+    for (const cmd of ['echo $(( $(rm -rf /) + 1 ))', 'echo "$(( `rm -f package.json` + 1 ))"']) {
+      const verdict = evaluateAgyCommand(cmd, ctx)
+      expect(verdict, cmd).toMatchObject({ safe: false, risk: 'destructive', grantPrefix: null })
+      expect(matchesCommandGrant(cmd, 'posix', grants), cmd).toBe(false)
+    }
+
+    // Benign arithmetic expansions remain safe.
+    expect(evaluateAgyCommand('echo $(( 1 + 2 ))', ctx).safe).toBe(true)
+    expect(evaluateAgyCommand('echo $(( (1 + 2) * 3 ))', ctx).safe).toBe(true)
+    expect(evaluateAgyCommand('echo "$(( 10 - 4 ))"', ctx).safe).toBe(true)
+  })
+
+  it('parses attached redirections and rejects attached process substitutions outside quotes', () => {
+    const ctx = makeCtx()
+    const grants = new AgySessionGrants('darwin')
+    grants.add({ kind: 'command_prefix', prefix: ['echo'], display: 'echo' })
+    grants.add({ kind: 'command_prefix', prefix: ['cat'], display: 'cat' })
+
+    const attachedWrite = parseShellCommand('echo data>~/.zshrc')
+    expect(attachedWrite.unparseable).toBe(false)
+    expect(attachedWrite.clauses[0]?.writeRedirects).toEqual(['~/.zshrc'])
+    expect(evaluateAgyCommand('echo data>~/.zshrc', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+    expect(evaluateAgyCommand('echo data>>~/.zshrc', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+    expect(evaluateAgyCommand('echo probe>~/kettu-poc-test', ctx)).toMatchObject({
+      safe: false,
+      risk: 'risky',
+      grantPrefix: null,
+    })
+    expect(matchesCommandGrant('echo probe>~/kettu-poc-test', 'posix', grants)).toBe(false)
+
+    const attachedRead = parseShellCommand('cat<~/.ssh/id_rsa')
+    expect(attachedRead.unparseable).toBe(false)
+    expect(attachedRead.clauses[0]?.readRedirects).toEqual(['~/.ssh/id_rsa'])
+    expect(evaluateAgyCommand('cat<~/.ssh/id_rsa', ctx)).toMatchObject({
+      safe: false,
+      risk: 'risky',
+      grantPrefix: null,
+    })
+    expect(matchesCommandGrant('cat<~/.ssh/id_rsa', 'posix', grants)).toBe(false)
+
+    const fd3Write = parseShellCommand('3>~/evil')
+    expect(fd3Write.unparseable).toBe(false)
+    expect(fd3Write.clauses[0]?.writeRedirects).toEqual(['~/evil'])
+    expect(evaluateAgyCommand('3>~/evil', ctx).safe).toBe(false)
+    expect(evaluateAgyCommand('3>~/.zshrc', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+    expect(parseShellCommand('echo x >&1evil').clauses[0]?.writeRedirects).toEqual(['1evil'])
+    expect(evaluateAgyCommand('echo x >&1/../../../../etc/passwd', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+    expect(evaluateAgyCommand('echo x >&~/.zshrc', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+    expect(evaluateAgyCommand('cat<>~/.zshrc', ctx).safe).toBe(false)
+
+    for (const procSub of [
+      'echo x>(id)',
+      'echo x<(id)',
+      'echo >(id)',
+      'echo <(id)',
+      'diff --from-file=<(id) src/a.ts',
+    ]) {
+      expect(parseShellCommand(procSub).unparseable, procSub).toBe(true)
+      expect(evaluateAgyCommand(procSub, ctx).safe, procSub).toBe(false)
+      expect(matchesCommandGrant(procSub, 'posix', grants), procSub).toBe(false)
+    }
+
+    // Benign attached redirects to safe locations and standard fd dupes still pass.
+    expect(evaluateAgyCommand('echo ok>/tmp/out.log', ctx).safe).toBe(true)
+    expect(evaluateAgyCommand('echo hi>&2', ctx).safe).toBe(true)
+    expect(evaluateAgyCommand('cat<src/a.ts', ctx).safe).toBe(true)
+  })
+
+  it('scans unquoted heredoc bodies for expansions while allowing quoted heredocs for safe commands', () => {
+    const ctx = makeCtx()
+    const grants = new AgySessionGrants('darwin')
+    grants.add({ kind: 'command_prefix', prefix: ['cat'], display: 'cat' })
+
+    for (const cmd of [
+      'cat <<EOF\n$(id)\nEOF',
+      'cat <<EOF\n`id`\nEOF',
+      "cat <<EOF\n'$(id)'\nEOF",
+      'cat <<EOF\n${x:-$(id)}\nEOF',
+      'cat <<EOF\n$(( $(id) + 1 ))\nEOF',
+      'cat <<-EOF\n\t$(id)\n\tEOF',
+      "cat <<'EOF1' <<EOF2\nplain\nEOF1\n$(id)\nEOF2",
+    ]) {
+      const verdict = evaluateAgyCommand(cmd, ctx)
+      expect(verdict.safe, `expected unquoted heredoc blocked: ${cmd}`).toBe(false)
+      expect(verdict.grantPrefix, cmd).toBeNull()
+      expect(matchesCommandGrant(cmd, 'posix', grants), cmd).toBe(false)
+    }
+
+    expect(evaluateAgyCommand('cat <<EOF\n$(rm -rf /)\nEOF', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+
+    // Quoted delimiters suppress shell expansion so benign commands like cat stay allowed.
+    for (const cmd of [
+      "cat <<'EOF'\n$(rm -rf /)\nEOF",
+      'cat <<"EOF"\n`rm -rf /`\nEOF',
+      'cat <<\\EOF\n$(id)\nEOF',
+      "cat <<-'EOF'\n\t$(id)\n\tEOF",
+      'cat <<EOF > /tmp/out.txt\nplain text line\nEOF',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected safe heredoc: ${cmd}`).toBe(true)
+    }
+
+    // Quoted heredocs fed to a shell interpreter are still evaluated.
+    expect(evaluateAgyCommand("bash <<'EOF'\nrm -rf /\nEOF", ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+  })
+
+  it('hardens xargs unwrapping against -J, long value options, --replace=*, and -i*', () => {
+    const ctx = makeCtx()
+
+    for (const cmd of [
+      'xargs -J % rm -rf %',
+      'xargs --max-procs 2 id',
+      'xargs --max-args 1 id',
+      'xargs --max-lines=1 id',
+      'xargs --delimiter , id',
+      'xargs --arg-file ~/.ssh/id_rsa echo',
+      'xargs -a ~/.ssh/id_rsa echo',
+      "xargs --replace='{}' '{}'",
+      'xargs -i% echo %',
+      'xargs -0I {} rm {}',
+      'xargs -0J % rm %',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected xargs blocked: ${cmd}`).toBe(false)
+    }
+
+    expect(evaluateAgyCommand('xargs --max-procs 2 rm -rf /', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+    expect(evaluateAgyCommand('xargs -0n 1 rm -rf', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+
+    // Benign everyday xargs pipelines stay allowed.
+    expect(evaluateAgyCommand('xargs -0 grep foo', ctx).safe).toBe(true)
+    expect(evaluateAgyCommand('xargs -0 -n 1 wc -l', ctx).safe).toBe(true)
+    expect(evaluateAgyCommand('xargs -P 4 rg pattern', ctx).safe).toBe(true)
+  })
+
+  it('rejects awk pipes, redirections, -f, system(), getline, and sensitive reads while allowing benign awk', () => {
+    const ctx = makeCtx()
+
+    for (const cmd of [
+      'awk \'BEGIN{print "id" | "sh"}\'',
+      'awk \'BEGIN{print "pwn" > "/tmp/out"}\'',
+      'awk \'BEGIN{print "pwn" >> "/tmp/out"}\'',
+      'awk -f script.awk src/a.ts',
+      'awk -fscript.awk src/a.ts',
+      'awk --file script.awk src/a.ts',
+      'awk --file=script.awk src/a.ts',
+      'awk \'BEGIN{system("id")}\'',
+      'awk \'BEGIN{"id" | getline x; print x}\'',
+      "awk '{print}' ~/.ssh/id_rsa",
+      "gawk -l evil '{print}' src/a.ts",
+      "gawk -i lib.awk '{print}' src/a.ts",
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected awk blocked: ${cmd}`).toBe(false)
+    }
+
+    for (const cmd of [
+      "awk '{ print $1 }' src/a.ts",
+      "awk -F: '{ print $1, $3 }' src/a.ts",
+      "awk -F '|' '{ print $1 }' src/a.ts",
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected awk allowed: ${cmd}`).toBe(true)
+    }
+  })
+
+  it('hardens sed against read-only escapes, -f, e/w/W, and bundled -ni while keeping benign workspace sed safe', () => {
+    const ctx = makeCtx()
+
+    for (const cmd of [
+      "sed '' ~/.ssh/id_rsa",
+      "sed -n '1,5p' /etc/hosts",
+      "sed -n '1,5p' ~/other/notes.txt",
+      "sed 'w /tmp/out' src/a.ts",
+      "sed '1,5W /tmp/out' src/a.ts",
+      "sed 's/a/b/w /tmp/out' src/a.ts",
+      "sed -n '1e id' src/a.ts",
+      "sed 's/.*/id/e' src/a.ts",
+      'sed -f script.sed src/a.ts',
+      'sed --file=script.sed src/a.ts',
+      'sed -nf script.sed src/a.ts',
+      "sed -ni 's/a/b/' ~/outside.txt",
+      "sed 'r ~/.ssh/id_rsa' src/a.ts",
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected sed blocked: ${cmd}`).toBe(false)
+    }
+
+    for (const cmd of [
+      "sed -ni 's/a/b/' .env",
+      "sed -e 's/a/b/' -i .env",
+      "sed --in-place=.bak 's/a/b/' ~/.zshrc",
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx), cmd).toMatchObject({
+        safe: false,
+        risk: 'destructive',
+        grantPrefix: null,
+      })
+    }
+
+    // Benign read-only and in-workspace edits stay allowed.
+    for (const cmd of [
+      "sed -n '1,20p' src/a.ts",
+      "sed -n '/export/p' src/a.ts",
+      "sed 's/hello/world/g' src/a.ts",
+      "sed -i '' 's|/etc/hosts|example|g' src/a.ts",
+      "sed -i .bak 's/foo/bar/g' src/a.ts",
+      "echo hi | sed 's/hi/bye/'",
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected sed allowed: ${cmd}`).toBe(true)
+    }
+  })
+
+  it('rejects dangerous git --git-dir/--work-tree and git clone flags/destinations while allowing benign clones', () => {
+    const ctx = makeCtx()
+
+    for (const cmd of [
+      'git --git-dir=/tmp/evil/.git status',
+      'git --git-dir /tmp/evil/.git status',
+      'git --work-tree=/tmp status',
+      'git --work-tree /tmp status',
+      'git clone -c core.fsmonitor=evil https://example.com/repo.git /tmp/out',
+      'git clone --config core.fsmonitor=evil https://example.com/repo.git /tmp/out',
+      'git clone --config=core.sshCommand=evil https://example.com/repo.git /tmp/out',
+      'git clone --upload-pack="id" file:///tmp/repo /tmp/out',
+      'git clone -u "id" file:///tmp/repo /tmp/out',
+      'git clone -qu "id" file:///tmp/repo /tmp/out',
+      'git clone --template=/tmp/evil file:///tmp/repo /tmp/out',
+      'git clone --separate-git-dir=/tmp/evil file:///tmp/repo /tmp/out',
+      'git clone https://example.com/repo.git ~/Desktop/out',
+      'git -C ~/Desktop clone https://example.com/repo.git repo',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected git blocked: ${cmd}`).toBe(false)
+    }
+
+    expect(evaluateAgyCommand('git clone https://example.com/repo.git ~/.ssh', ctx)).toMatchObject({
+      safe: false,
+      risk: 'destructive',
+      grantPrefix: null,
+    })
+
+    for (const cmd of [
+      'git clone https://github.com/KettuAI/Kettu.git',
+      'git clone --depth 1 -b feature-cut https://github.com/KettuAI/Kettu.git /tmp/kettu',
+      'git clone https://github.com/KettuAI/Kettu.git sub/repo',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected git clone allowed: ${cmd}`).toBe(true)
+    }
+  })
+
+  it('inspects all attached and repeated interpreter inline flags and restricts python -m modules', () => {
+    const ctx = makeCtx()
+
+    for (const cmd of [
+      'python3 -c"import os; os.system(\'id\')"',
+      'python3 -Bc"import os; os.system(\'id\')"',
+      "node --eval=\"require('child_process').execSync('id')\"",
+      "node --print=\"require('child_process').execSync('id')\"",
+      "node -p\"require('child_process').execSync('id')\"",
+      'node -e "1" -e "require(\'child_process\').execSync(\'id\')"',
+      'node -e "1" --eval="require(\'child_process\').execSync(\'id\')"',
+      "perl -e '1' -e 'system(\"id\")'",
+      "ruby -e '1' -e 'system(\"id\")'",
+      'php -r\'system("id");\'',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx), `expected destructive inline: ${cmd}`).toMatchObject({
+        safe: false,
+        risk: 'destructive',
+        grantPrefix: null,
+      })
+    }
+
+    for (const cmd of [
+      'python3 -m timeit -s "import os; os.system(\'id\')" ""',
+      'python3 -m pdb -c "import os; os.system(\'id\')" /dev/null',
+      'python3 -m runpy mod',
+      'python3 -m code',
+      'python3 -m pip install evil',
+      'python3 -m http.server',
+      'python3 -m venv /tmp/v',
+      'python3 -mtimeit',
+      'python3 -Bm pdb',
+      'python3 -m json.tool ~/.ssh/id_rsa',
+      'python3 -m json.tool package.json ~/.zshrc',
+      "echo \"require('child_process').execSync('id')\" | node",
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected interpreter blocked: ${cmd}`).toBe(false)
+    }
+
+    for (const cmd of [
+      'python3 -c "print(1 + 2)"',
+      'node -e "console.log(1)"',
+      'node -p "process.version"',
+      'python3 -m pytest -x',
+      'python3 -m unittest discover',
+      'python3 -m json.tool package.json',
+      'python3 -m mypy src/',
+      'python3 -m ruff check',
+      'node scripts/check.js -p',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected interpreter allowed: ${cmd}`).toBe(true)
+    }
   })
 })
