@@ -489,38 +489,150 @@ type SetPendingJobStage = (
   extra?: { startedRunningAt?: number; canaryAlias?: string },
 ) => void
 
+const SSH_EXEC_CONTENT_MAX_CHARS = 16_000
+const SSH_EXEC_NODE_MAX_CHARS = 6_000
+const SSH_JOB_NOTIFY_MAX_CHARS = 1_500
+const SSH_JOB_NOTIFY_NODE_MAX_CHARS = 400
+const SSH_SERVER_NOTE_MAX_CHARS = 160
+
+function clipText(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value
+  const suffix = '... (truncated)'
+  if (maxChars <= suffix.length) return value.slice(0, Math.max(0, maxChars))
+  return `${value.slice(0, maxChars - suffix.length)}${suffix}`
+}
+
+function formatListedServer(item: {
+  alias: string
+  groups: readonly string[]
+  tier: string
+  note: string
+  fingerprintVerified: boolean
+  activeLease: { leaseId: string; level: string; expiresAt: number | null } | null
+}): string {
+  const parts: string[] = [`tier=${item.tier}`]
+  if (item.groups.length > 0) parts.push(`groups=${item.groups.join(',')}`)
+  parts.push(`fingerprint=${item.fingerprintVerified ? 'verified' : 'unverified'}`)
+  if (item.activeLease) {
+    const expiry =
+      item.activeLease.expiresAt === null
+        ? 'session'
+        : `until ${new Date(item.activeLease.expiresAt).toISOString()}`
+    parts.push(`lease=${item.activeLease.level} (${expiry})`)
+  } else {
+    parts.push('lease=none')
+  }
+  const note = item.note.trim().replace(/\s+/g, ' ')
+  if (note) parts.push(`note=${clipText(note, SSH_SERVER_NOTE_MAX_CHARS)}`)
+  return `- ${item.alias} (${parts.join(', ')})`
+}
+
+function formatNodeBody(node: SshExecNodeOutcome, maxChars: number): string {
+  const stdout = node.stdout?.trimEnd() ?? ''
+  const stderr = node.stderr?.trimEnd() ?? ''
+  const error = node.error?.trim() ?? ''
+  if (!stdout && !stderr && !error) return ''
+
+  let remaining = maxChars
+
+  // Preserve diagnostic metadata (`error`, then `stderr`) before allocating the rest to `stdout`
+  // so large command output never hides why a command failed or timed out.
+  let errorPart = ''
+  if (error) {
+    const label = 'error: '
+    const cap = stdout || stderr ? Math.min(remaining, Math.floor(maxChars * 0.25)) : remaining
+    if (cap > label.length) {
+      errorPart = `${label}${clipText(error, cap - label.length)}`
+      remaining = Math.max(0, remaining - errorPart.length - 1)
+    }
+  }
+
+  let stderrPart = ''
+  if (stderr && remaining > 0) {
+    const label = 'stderr:\n'
+    const cap = stdout ? Math.min(remaining, Math.floor(maxChars * 0.35)) : remaining
+    if (cap > label.length) {
+      stderrPart = `${label}${clipText(stderr, cap - label.length)}`
+      remaining = Math.max(0, remaining - stderrPart.length - 1)
+    }
+  }
+
+  let stdoutPart = ''
+  if (stdout && remaining > 0) {
+    const label = 'stdout:\n'
+    if (remaining > label.length) {
+      stdoutPart = `${label}${clipText(stdout, remaining - label.length)}`
+    }
+  }
+
+  const parts: string[] = []
+  if (stdoutPart) parts.push(stdoutPart)
+  if (stderrPart) parts.push(stderrPart)
+  if (errorPart) parts.push(errorPart)
+  return parts.join('\n')
+}
+
+function formatNodeOutcomes(
+  nodes: readonly SshExecNodeOutcome[],
+  options: { totalBudget: number; perNodeBudget: number },
+): string {
+  if (nodes.length === 0) return ''
+  const entries: string[] = []
+  let remaining = options.totalBudget
+  for (const node of nodes) {
+    const header = `${node.alias} (${node.status}${node.exitCode !== null ? `, exit ${node.exitCode}` : ''}${node.truncated ? ', truncated' : ''})`
+    const hasBody = Boolean(node.stdout?.trimEnd() || node.stderr?.trimEnd() || node.error?.trim())
+    if (!hasBody) {
+      entries.push(header)
+      remaining = Math.max(0, remaining - header.length - 1)
+      continue
+    }
+    const maxBody = Math.min(options.perNodeBudget, Math.max(0, remaining - header.length - 2))
+    if (maxBody <= 16) {
+      entries.push(`${header} (output omitted due to length limit)`)
+      continue
+    }
+    const body = formatNodeBody(node, maxBody)
+    if (!body) {
+      entries.push(header)
+      remaining = Math.max(0, remaining - header.length - 1)
+      continue
+    }
+    const entry = `${header}:\n${body}`
+    entries.push(entry)
+    remaining = Math.max(0, remaining - entry.length - 1)
+  }
+  return entries.join('\n')
+}
+
 function formatJobOutcome(result: CallToolResult): string {
   const text = result.content
     .flatMap((item) => (item.type === 'text' ? [item.text] : []))
     .join('\n')
     .trim()
   const structured = result.structuredContent as
-    { results?: readonly SshExecNodeOutcome[] } | undefined
+    { message?: unknown; results?: readonly SshExecNodeOutcome[] } | undefined
   if (!structured?.results || structured.results.length === 0) return text
-  const snippets: string[] = []
-  let budget = 1_500
-  for (const node of structured.results) {
-    const body = [node.stdout, node.stderr, node.error].filter(Boolean).join('\n').trim()
-    const header = `${node.alias} (${node.status}${node.exitCode !== null ? `, exit ${node.exitCode}` : ''})`
-    if (!body) {
-      snippets.push(header)
-      continue
-    }
-    const maxBody = Math.min(400, Math.max(0, budget - header.length - 4))
-    if (maxBody <= 0) {
-      snippets.push(header)
-      continue
-    }
-    const preview = body.length > maxBody ? `${body.slice(0, maxBody)}...` : body
-    const entry = `${header}:\n${preview}`
-    snippets.push(entry)
-    budget -= entry.length
-  }
-  return snippets.length > 0 ? `${text}\n${snippets.join('\n')}` : text
+  const summary =
+    typeof structured.message === 'string' && structured.message.trim()
+      ? structured.message.trim()
+      : (text.split('\n')[0]?.trim() ?? text)
+  const details = formatNodeOutcomes(structured.results, {
+    totalBudget: SSH_JOB_NOTIFY_MAX_CHARS,
+    perNodeBudget: SSH_JOB_NOTIFY_NODE_MAX_CHARS,
+  })
+  return details ? `${summary}\n${details}` : summary
 }
 
-function reply(text: string, data: Record<string, unknown>): CallToolResult {
-  return { content: [{ type: 'text', text }], structuredContent: { message: text, ...data } }
+function reply(
+  text: string,
+  data: Record<string, unknown>,
+  structuredMessage = text,
+): CallToolResult {
+  return {
+    content: [{ type: 'text', text }],
+    structuredContent: { message: structuredMessage, ...data },
+  }
 }
 
 function failed(message: string, data?: Record<string, unknown>): CallToolResult {
@@ -824,7 +936,9 @@ export class SshTools {
       items.length === 0
         ? 'No managed SSH servers matched.'
         : `Found ${items.length} managed SSH server${items.length === 1 ? '' : 's'}.`
-    return reply(summary, { count: items.length, servers: items })
+    const contentText =
+      items.length === 0 ? summary : `${summary}\n${items.map(formatListedServer).join('\n')}`
+    return reply(contentText, { count: items.length, servers: items }, summary)
   }
 
   /**
@@ -1454,9 +1568,15 @@ export class SshTools {
             deviceLabel(rollout.device ?? answer.device, this.deps.hostName()),
             canaryNode.status === 'ok',
           )
-          return reply(
+          const summary =
             `Canary finished on ${canaryNode.alias} (status: ${canaryNode.status}, exit ${canaryNode.exitCode ?? 'null'}). ` +
-              `Rollout stopped before remaining ${remaining.length} server(s).`,
+            `Rollout stopped before remaining ${remaining.length} server(s).`
+          const details = formatNodeOutcomes(allNodes, {
+            totalBudget: SSH_EXEC_CONTENT_MAX_CHARS,
+            perNodeBudget: SSH_EXEC_NODE_MAX_CHARS,
+          })
+          return reply(
+            details ? `${summary}\n${details}` : summary,
             {
               status: 'canary_stopped',
               remoteStarted: canaryResult.remoteStarted,
@@ -1464,6 +1584,7 @@ export class SshTools {
               canary: canaryNode,
               results: allNodes,
             },
+            summary,
           )
         }
 
@@ -1702,20 +1823,29 @@ export class SshTools {
       termination: r.termination,
     }))
 
-    return reply(summary, {
-      status: toolStatus,
-      remoteStarted: anyRemoteStarted,
-      maybeStillRunning: anyMaybeStillRunning,
-      timedOut: timedOutNodes.length,
-      abortedAfterLaunch: abortedAfterLaunchNodes.length,
-      disconnectedAfterLaunch: disconnectedNodes.length,
-      succeeded,
-      failed: failedCount,
-      skipped: skippedCount,
-      stoppedAtAlias: options.trippedAt ?? null,
-      durationMs,
-      results: enrichedResults,
+    const details = formatNodeOutcomes(allNodes, {
+      totalBudget: SSH_EXEC_CONTENT_MAX_CHARS,
+      perNodeBudget: SSH_EXEC_NODE_MAX_CHARS,
     })
+
+    return reply(
+      details ? `${summary}\n${details}` : summary,
+      {
+        status: toolStatus,
+        remoteStarted: anyRemoteStarted,
+        maybeStillRunning: anyMaybeStillRunning,
+        timedOut: timedOutNodes.length,
+        abortedAfterLaunch: abortedAfterLaunchNodes.length,
+        disconnectedAfterLaunch: disconnectedNodes.length,
+        succeeded,
+        failed: failedCount,
+        skipped: skippedCount,
+        stoppedAtAlias: options.trippedAt ?? null,
+        durationMs,
+        results: enrichedResults,
+      },
+      summary,
+    )
   }
 
   private async execSingleNode(options: {

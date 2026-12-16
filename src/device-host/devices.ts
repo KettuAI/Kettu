@@ -129,6 +129,7 @@ interface DeviceTurn {
 
 export class DeviceManager {
   private tools: Tools | null = null
+  private toolsLoading: Promise<Tools> | null = null
   private found = new Map<DeviceId, FoundDevice>()
   private readonly leases = new Map<DeviceId, string>()
   /** Monotonic per-device lease/lifecycle generation to invalidate stale close/shutdown paths. */
@@ -899,9 +900,18 @@ export class DeviceManager {
     return this.loadTools()
   }
 
-  private async loadTools(): Promise<Tools> {
-    if (!this.tools) this.tools = await findTools(await this.deps.env(), this.deps.platform)
-    return this.tools
+  private loadTools(): Promise<Tools> {
+    if (this.tools) return Promise.resolve(this.tools)
+    if (!this.toolsLoading) {
+      this.toolsLoading = (async () => {
+        const tools = await findTools(await this.deps.env(), this.deps.platform)
+        this.tools = tools
+        return tools
+      })().finally(() => {
+        this.toolsLoading = null
+      })
+    }
+    return this.toolsLoading
   }
 
   private async pollProvider(

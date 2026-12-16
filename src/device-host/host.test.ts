@@ -44,6 +44,9 @@ const fake = vi.hoisted(() => {
       message: string
     } | null,
     /** Number of periodic/on-demand discovery list refreshes executed. */
+    findToolsCalls: 0,
+    findToolsPending: null as Promise<void> | null,
+    findToolsError: null as Error | null,
     listCalls: 0,
     physicalIosCalls: 0,
     androidCalls: 0,
@@ -92,11 +95,16 @@ const fake = vi.hoisted(() => {
 })
 
 vi.mock('./discovery', () => ({
-  findTools: async () => ({
-    xcrun: '/usr/bin/xcrun',
-    adb: '/sdk/adb',
-    emulator: '/sdk/emulator/emulator',
-  }),
+  findTools: async () => {
+    fake.findToolsCalls += 1
+    if (fake.findToolsPending) await fake.findToolsPending
+    if (fake.findToolsError) throw fake.findToolsError
+    return {
+      xcrun: '/usr/bin/xcrun',
+      adb: '/sdk/adb',
+      emulator: '/sdk/emulator/emulator',
+    }
+  },
   listSimulators: async () => {
     fake.listCalls += 1
     if (fake.simulatorsError) throw fake.simulatorsError
@@ -395,6 +403,9 @@ beforeEach(async () => {
   fake.bootFails = false
   fake.physicalProbeResult = { ok: true }
   fake.physicalActionError = null
+  fake.findToolsCalls = 0
+  fake.findToolsPending = null
+  fake.findToolsError = null
   fake.listCalls = 0
   fake.physicalIosCalls = 0
   fake.androidCalls = 0
@@ -1661,5 +1672,68 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
     // Subsequent 5s poll runs without backoff.
     await vi.advanceTimersByTimeAsync(5_000)
     expect(fake.listCalls).toBe(3)
+  })
+})
+
+describe('DeviceManager concurrent tool discovery coalescing (#6566)', () => {
+  it('coalesces parallel cold-start loadTools() calls into a single findTools() probe and retries after failure', async () => {
+    const envCalls: number[] = []
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => {
+        envCalls.push(1)
+        return {}
+      },
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: () => {},
+    })
+    managers.push(devices)
+
+    let releaseProbe!: () => void
+    fake.findToolsPending = new Promise<void>((resolve) => {
+      releaseProbe = resolve
+    })
+
+    // Cold startup triggers environment(), list(), and toolPaths() concurrently.
+    const pending = Promise.all([devices.environment(), devices.list(), devices.toolPaths()])
+    await vi.waitFor(() => expect(fake.findToolsCalls).toBe(1))
+    releaseProbe()
+
+    const [envInfo, listed, tools] = await pending
+    expect(fake.findToolsCalls).toBe(1)
+    expect(envInfo.ios).toBe(true)
+    expect(listed.length).toBeGreaterThan(0)
+    expect(tools.xcrun).toBe('/usr/bin/xcrun')
+
+    // Subsequent calls reuse the cached tools without invoking findTools() again.
+    await devices.environment()
+    await devices.toolPaths()
+    expect(fake.findToolsCalls).toBe(1)
+
+    // Failure during cold probe must clear the in-flight promise without caching so retries succeed.
+    const retryManager = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => ({}),
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: () => {},
+    })
+    managers.push(retryManager)
+
+    fake.findToolsCalls = 0
+    fake.findToolsPending = null
+    fake.findToolsError = new Error('transient env failure')
+    await expect(
+      Promise.all([retryManager.environment(), retryManager.toolPaths()]),
+    ).rejects.toThrow('transient env failure')
+    expect(fake.findToolsCalls).toBe(1)
+
+    fake.findToolsError = null
+    const recovered = await retryManager.toolPaths()
+    expect(fake.findToolsCalls).toBe(2)
+    expect(recovered.xcrun).toBe('/usr/bin/xcrun')
   })
 })
