@@ -12203,20 +12203,28 @@ button.kettu-ctx__part-row:focus-visible {
 }
 .kettu-ctx__mcp-toggle {
   display: inline-flex;
-  flex: 1;
+  flex: 0 1 auto;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   min-width: 0;
   min-height: 24px;
   margin: -1px 0 -1px -6px;
-  padding: 0 6px;
+  padding: 0 7px 0 6px;
   border-radius: var(--radius);
   text-align: left;
+  user-select: none;
   cursor: pointer;
-  transition: background-color var(--duration-fast);
+  transition:
+    background-color var(--duration-xs) var(--ease-standard),
+    color var(--duration-xs) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
 }
 .kettu-ctx__mcp-toggle:hover {
   background: var(--bg-hover);
+}
+.kettu-ctx__mcp-toggle:active {
+  background: var(--bg-selected);
+  transform: scale(0.985);
 }
 .kettu-ctx__mcp-count {
   flex: none;
@@ -12240,7 +12248,12 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-ctx__mcp-chevron {
   flex: none;
   color: var(--composer-muted);
-  transition: transform var(--duration-slow) var(--ease-out-quint);
+  transition:
+    transform var(--duration-slow) var(--ease-out-quint),
+    color var(--duration-xs) var(--ease-standard);
+}
+.kettu-ctx__mcp-toggle:hover .kettu-ctx__mcp-chevron {
+  color: var(--composer-ink);
 }
 .kettu-ctx__mcp-manage {
   display: inline-flex;
@@ -12959,12 +12972,16 @@ button.kettu-ctx__part-row:focus-visible {
   .kettu-ctx__collapse[data-ending-style] > .kettu-ctx__collapse-inner,
   .kettu-ctx__details-chevron,
   .kettu-ctx__part-chevron,
+  .kettu-ctx__mcp-toggle,
   .kettu-ctx__mcp-chevron,
   .kettu-ctx__plan-thumb,
   .kettu-ctx__plan-opt,
   .kettu-wave__level,
   .kettu-wave__glint {
     transition: none;
+  }
+  .kettu-ctx__mcp-toggle:active {
+    transform: none;
   }
   .kettu-wave__front,
   .kettu-wave__back {
@@ -12979,6 +12996,7 @@ button.kettu-ctx__part-row:focus-visible {
     .kettu-ctx__collapse[data-ending-style] > .kettu-ctx__collapse-inner,
     .kettu-ctx__details-chevron,
     .kettu-ctx__part-chevron,
+    .kettu-ctx__mcp-toggle,
     .kettu-ctx__mcp-chevron,
     .kettu-ctx__plan-thumb,
     .kettu-ctx__plan-opt,
@@ -12986,6 +13004,9 @@ button.kettu-ctx__part-row:focus-visible {
     .kettu-wave__glint
   ) {
   transition: none;
+}
+:root[data-reduce-motion='always'] .kettu-ctx__mcp-toggle:active {
+  transform: none;
 }
 :root[data-reduce-motion='always'] :is(.kettu-wave__front, .kettu-wave__back) {
   animation: none;
