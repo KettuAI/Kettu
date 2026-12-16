@@ -3469,3 +3469,227 @@ describe('OpenCode FolderGrant lifecycle across close/reopen, Windows casing, an
     }
   })
 })
+
+describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
+  const VALID_SCALAR_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object'])
+
+  function assertGeminiSchema(node: unknown, context: string): void {
+    expect(typeof node === 'object' && node !== null && !Array.isArray(node), context).toBe(true)
+    const schema = node as Record<string, unknown>
+    expect(typeof schema.type, `${context}.type`).toBe('string')
+    expect(VALID_SCALAR_TYPES.has(schema.type as string), `${context}.type`).toBe(true)
+    for (const combinator of ['anyOf', 'oneOf', 'allOf', 'not']) {
+      expect(schema[combinator], `${context}.${combinator}`).toBeUndefined()
+    }
+    if (schema.enum !== undefined) {
+      expect(schema.type, `${context}.enum`).toBe('string')
+      expect(Array.isArray(schema.enum), `${context}.enum`).toBe(true)
+      const values = schema.enum as unknown[]
+      expect(values.length, `${context}.enum`).toBeGreaterThan(0)
+      for (const value of values) {
+        expect(typeof value === 'string' && value.length > 0, `${context}.enum`).toBe(true)
+      }
+    }
+    if (schema.type === 'array') {
+      assertGeminiSchema(schema.items, `${context}.items`)
+    }
+    if (schema.properties && typeof schema.properties === 'object') {
+      for (const [key, prop] of Object.entries(schema.properties as Record<string, unknown>)) {
+        assertGeminiSchema(prop, `${context}.properties.${key}`)
+      }
+    }
+    if (
+      schema.additionalProperties &&
+      typeof schema.additionalProperties === 'object' &&
+      !Array.isArray(schema.additionalProperties)
+    ) {
+      assertGeminiSchema(schema.additionalProperties, `${context}.additionalProperties`)
+    }
+  }
+
+  async function listWithGrant(
+    service: ArtifactService,
+    sessionId: string,
+    listing: ToolListing,
+    geminiSchema: boolean,
+  ): Promise<Tool[]> {
+    const [server] = service.servers(sessionId, '/repo', listing, false, true, false, geminiSchema)
+    if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+    const response = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        ...Object.fromEntries(server.headers.map((header) => [header.name, header.value])),
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    })
+    const body = (await response.json()) as { result: { tools: Tool[] } }
+    return body.result.tools
+  }
+
+  it('projects tools/list inputSchemas when geminiSchema=true while keeping CORE_TOOLS and STEP_CORE_TOOLS within 16,800 bytes', async () => {
+    const service = await everythingOn()
+
+    const coreTools = await listWithGrant(service, 's-gemini-core', 'core', true)
+    expect(coreTools.length).toBeGreaterThan(0)
+    for (const tool of coreTools) {
+      assertGeminiSchema(tool.inputSchema, `core:${tool.name}`)
+    }
+    const coreBytes = coreTools.reduce(
+      (sum, tool) => sum + JSON.stringify(declared(tool)).length,
+      0,
+    )
+    expect(coreBytes).toBeLessThanOrEqual(16_800)
+
+    const listAgents = coreTools.find((tool) => tool.name === 'list_agents')!
+    const listAgentsProps = listAgents.inputSchema.properties as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(listAgentsProps.host.type).toBe('string')
+    expect(listAgentsProps.host.nullable).toBeUndefined()
+
+    const startSession = coreTools.find((tool) => tool.name === 'start_session')!
+    const startProps = startSession.inputSchema.properties as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(startProps.project.type).toBe('string')
+    expect(startProps.project.nullable).toBe(true)
+    expect(startProps.replaces).toEqual({
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Idle child id(s) to auto-archive.',
+    })
+
+    // Step-core tools under Gemini projection also stay valid and within 16,800 bytes.
+    const stepService = new ArtifactService({
+      log: () => {},
+      appVersion: '0.1.77',
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {
+        info: (id: string) => ({ id, origin: 'task', startedBy: null, agentId: 'antigravity' }),
+      },
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      computer: { call: () => Promise.reject(new Error('not in this test')) },
+      workflow: { library: { suggest: true }, isStep: () => true },
+      genui: {},
+      fileAccess: {},
+      skills: { of: () => [] },
+    } as unknown as ArtifactServiceDeps)
+    services.push(stepService)
+    await stepService.start()
+
+    const stepTools = await listWithGrant(stepService, 's-gemini-step', 'core', true)
+    for (const name of STEP_CORE_TOOLS) {
+      expect(stepTools.map((tool) => tool.name)).toContain(name)
+    }
+    for (const tool of stepTools) {
+      assertGeminiSchema(tool.inputSchema, `step:${tool.name}`)
+    }
+    const stepBytes = stepTools.reduce(
+      (sum, tool) => sum + JSON.stringify(declared(tool)).length,
+      0,
+    )
+    expect(stepBytes).toBeLessThanOrEqual(16_800)
+
+    // On-demand gateway tool docs (`call_kettu_tool` without arguments) keep canonical JSON Schema.
+    const [gwServer] = service.servers('s-gemini-core', '/repo', 'core', false, true, false, true)
+    if (!gwServer || gwServer.type !== 'http') throw new Error('Expected HTTP server')
+    const describedRes = await fetch(gwServer.url, {
+      method: 'POST',
+      headers: {
+        ...Object.fromEntries(gwServer.headers.map((header) => [header.name, header.value])),
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: GATEWAY_TOOL, arguments: { tool: 'start_session' } },
+      }),
+    })
+    const describedBody = (await describedRes.json()) as { result: CallToolResult }
+    expect(texts(describedBody.result)).toContain('"type":["string","null"]')
+  })
+
+  it('preserves canonical JSON Schema when geminiSchema=false', async () => {
+    const service = await everythingOn()
+    const tools = await listWithGrant(service, 's-canonical', 'all', false)
+    const startSession = tools.find((tool) => tool.name === 'start_session')!
+    const startProps = startSession.inputSchema.properties as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(startProps.project.type).toEqual(['string', 'null'])
+    expect(startProps.project.nullable).toBeUndefined()
+  })
+
+  it('applies Gemini projection over External MCP for Gemini/Antigravity clients and preserves canonical schema for other clients', async () => {
+    const service = new ArtifactService({
+      log: () => {},
+      appVersion: '0.1.77',
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {},
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      extensions: {},
+      settings: {},
+      routines: {},
+      mcp: {},
+      bots: {},
+      workflow: { library: { suggest: true }, isStep: () => false },
+      skills: { of: () => [] },
+    } as unknown as ArtifactServiceDeps)
+    services.push(service)
+    await service.start()
+    const token = 'kettu_mcp_gemini_test_token_0123456789'
+    const configured = await service.configureExternal(
+      { enabled: true, httpEnabled: true, port: 0 },
+      token,
+    )
+    expect(configured.error).toBeNull()
+    const url = service.externalHttpUrl!
+
+    const listAsClient = async (clientName: string): Promise<Tool[]> => {
+      const client = new Client({ name: clientName, version: '1.0.0' })
+      const transport = new StreamableHTTPClientTransport(new URL(url), {
+        requestInit: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-Kettu-Project': '/repo',
+          },
+        },
+      })
+      await client.connect(transport)
+      try {
+        return (await client.listTools()).tools
+      } finally {
+        await client.close()
+      }
+    }
+
+    for (const geminiClientName of ['gemini-cli', 'Antigravity CLI']) {
+      const geminiTools = await listAsClient(geminiClientName)
+      expect(geminiTools.length).toBeGreaterThan(0)
+      for (const tool of geminiTools) {
+        assertGeminiSchema(tool.inputSchema, `external(${geminiClientName}):${tool.name}`)
+      }
+      const startProps = geminiTools.find((tool) => tool.name === 'start_session')!.inputSchema
+        .properties as Record<string, Record<string, unknown>>
+      expect(startProps.project.type).toBe('string')
+      expect(startProps.project.nullable).toBe(true)
+    }
+
+    const claudeTools = await listAsClient('claude-code')
+    const claudeStartProps = claudeTools.find((tool) => tool.name === 'start_session')!.inputSchema
+      .properties as Record<string, Record<string, unknown>>
+    expect(claudeStartProps.project.type).toEqual(['string', 'null'])
+    expect(claudeStartProps.project.nullable).toBeUndefined()
+  })
+})
