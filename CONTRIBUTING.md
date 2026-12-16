@@ -31,6 +31,7 @@ Starting with v0.2, Kettu welcomes community pull requests alongside bug reports
    ```
 
    For UI changes, verify both light and dark themes and attach screenshots in the PR description.
+
 4. Open a pull request targeting **`dev`** (never `main`; `main` only receives release promotions from `dev`). Use an English Conventional Commits 1.0.0 PR title (e.g. `fix(sidebar): keep pinned group collapsed on restart`) because squash merge turns it into the commit message.
 5. **Sign the CLA**: first-time contributors will receive a comment linking to the [KettuAI Contributor License Agreement (CLA)](https://github.com/KettuAI/.github/blob/main/CLA.md). Reply with the exact confirmation sentence shown in the comment to complete electronic signing once per repository.
 6. **Maintainer review**: external fork CI runs after maintainer approval, and every pull request requires approval from `@Amigoer` plus green required checks before squash merge into `dev`. Pushing new commits after approval dismisses the previous approval for re-review.

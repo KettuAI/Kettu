@@ -31,6 +31,7 @@
    ```
 
    涉及界面改动时，请同时检查浅色与深色主题，并在 PR 描述中附上对比截图。
+
 4. 将 Pull Request 的目标分支设为 **`dev`**（不要向 `main` 提 PR；`main` 仅用于 `dev → main` 正式发版晋升）。PR 标题请遵循英文 Conventional Commits 1.0.0（例如 `fix(sidebar): keep pinned group collapsed on restart`），因为仓库采用 Squash Merge，PR 标题会直接成为合并后的 commit 信息。
 5. **签署 CLA**：首次提交 PR 时，机器人会在 PR 下贴出 [KettuAI 贡献者许可协议（CLA）](https://github.com/KettuAI/.github/blob/main/CLA.md) 链接。阅读后按评论指引回复那句英文确认语即可完成电子签署（同一仓库只需签一次）。
 6. **维护者审核合并**：外部 Fork 的 CI 需维护者批准后运行；所有 PR 均须通过 `CI`、`CLA`、`PR Guard` 并获得 `@Amigoer` 的 Approve 后才会以 Squash Merge 合入 `dev`。审批后若再次推送新提交，旧的 Approve 会自动失效并重新审核。
