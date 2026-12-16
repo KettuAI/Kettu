@@ -7708,4 +7708,223 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
     await turn
     connection.close()
   })
+
+  it('formats agy inline media budget warnings, error notices, and RPC errors by CLI version (#6533)', async () => {
+    const rawError =
+      'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+    const rawCompactError =
+      'agent executor error: pre-invocation hook: context summarization: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+
+    // 1. Inline warning on agy 1.5.31 shows the 1.5.32+ upgrade hint on both notice and rejected error.
+    {
+      const { connection } = connect('1.5.31', async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `\n\u26a0 ${rawError}\n` },
+          }),
+        )
+      })
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const base = threadTarget()
+      connection.register(sessionId, base.target)
+
+      const failure = await connection
+        .prompt(sessionId, text('follow up'))
+        .catch((err: unknown) => err)
+      expect(failure).toBeInstanceOf(AgentRequestError)
+      const notice = base.entries().find((entry) => entry.kind === 'notice')
+      expect(notice).toMatchObject({ kind: 'notice', severity: 'error' })
+      expect((failure as AgentRequestError).noticeId).toBe(notice?.id)
+      expect((failure as AgentRequestError).message).toContain('(agy 1.5.31)')
+      expect((failure as AgentRequestError).message).toContain('1.5.32')
+      expect((failure as AgentRequestError).message).toContain('Settings › Harnesses')
+      expect((notice as Extract<ThreadEntry, { kind: 'notice' }>).title).toBe(
+        (failure as AgentRequestError).message,
+      )
+      connection.close()
+    }
+
+    // 2. Inline warning on agy 1.5.32 shows single-turn media reduction guidance without upgrade hint.
+    {
+      const { connection } = connect('1.5.32', async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `\n\u26a0 ${rawError}\n` },
+          }),
+        )
+      })
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const base = threadTarget()
+      connection.register(sessionId, base.target)
+
+      const failure = await connection
+        .prompt(sessionId, text('large turn'))
+        .catch((err: unknown) => err)
+      expect(failure).toBeInstanceOf(AgentRequestError)
+      expect((failure as AgentRequestError).message).toContain('24 MiB')
+      expect((failure as AgentRequestError).message).toContain('single turn')
+      expect((failure as AgentRequestError).message).not.toContain('agy update')
+      connection.close()
+    }
+
+    // 3. Error notice update carrying raw mediaresolve text is rewritten in-place.
+    {
+      const { connection } = connect('1.5.31', async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'notice',
+            severity: 'error',
+            title: 'Turn failed',
+            description: rawCompactError,
+          }),
+        )
+      })
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const base = threadTarget()
+      connection.register(sessionId, base.target)
+
+      const failure = await connection
+        .prompt(sessionId, text('/compact'))
+        .catch((err: unknown) => err)
+      expect(failure).toBeInstanceOf(AgentRequestError)
+      const notice = base.entries().find((entry) => entry.kind === 'notice') as
+        Extract<ThreadEntry, { kind: 'notice' }> | undefined
+      expect(notice?.severity).toBe('error')
+      expect(notice?.description).toContain('(agy 1.5.31)')
+      expect(notice?.description).not.toContain('mediaresolve')
+      expect((failure as AgentRequestError).noticeId).toBe(notice?.id)
+      expect((failure as AgentRequestError).message).toBe(notice?.description)
+      connection.close()
+    }
+
+    // 4. JSON-RPC RequestError maps media budget failures according to CLI version.
+    for (const [version, expectedFragment, forbiddenFragment] of [
+      ['1.5.31', '(agy 1.5.31)', 'single turn'],
+      ['1.5.32', 'single turn', 'agy update'],
+    ] as const) {
+      const { connection } = connect(version, async () => {
+        throw new RequestError(-32603, 'Internal error', { details: rawError })
+      })
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const base = threadTarget()
+      connection.register(sessionId, base.target)
+
+      const failure = await connection
+        .prompt(sessionId, text('send media'))
+        .catch((err: unknown) => err)
+      expect(failure).toBeInstanceOf(AgentRequestError)
+      expect((failure as AgentRequestError).kind).toBe('agent_error')
+      expect((failure as AgentRequestError).message).toContain('24 MiB')
+      expect((failure as AgentRequestError).message).toContain(expectedFragment)
+      expect((failure as AgentRequestError).message).not.toContain(forbiddenFragment)
+      connection.close()
+    }
+  })
+
+  it('clamps stale thinking effort on Antigravity model switch and refreshes full effort choices (#6452)', async () => {
+    let activeModel = 'gemini-4-neon'
+    let activeThought = 'xhigh'
+    const calls: { configId: string; value: string }[] = []
+
+    const configOptions = () => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: activeModel,
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        currentValue: activeThought,
+        options:
+          activeModel === 'gemini-4-neon'
+            ? [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+                { value: 'xhigh', name: 'XHigh' },
+              ]
+            : [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+      },
+    ]
+
+    const app = agent()
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+        agentInfo: { name: 'antigravity', version: '1.5.32' },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-effort-1',
+        configOptions: configOptions(),
+      }))
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { configId, value } = ctx.params as { configId: string; value: string }
+        calls.push({ configId, value })
+        if (configId === 'model') activeModel = value
+        if (configId === 'thought_level') activeThought = value
+        // Simulate agy returning Carbon's [low, medium, high] choices with stale currentValue: xhigh.
+        return { configOptions: configOptions() }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+    const opened = await connection.newSession('/repo')
+    expect(opened.config.find((o) => o.id === 'thought_level')?.value).toBe('xhigh')
+
+    // Switching Neon (xhigh) -> Carbon clamps xhigh -> high and sends follow-up setConfigOption.
+    const carbonCfg = await connection.setConfigOption(opened.sessionId, 'model', 'gemini-4-carbon')
+    expect(carbonCfg.find((o) => o.id === 'model')?.value).toBe('gemini-4-carbon')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.value).toBe('high')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(calls).toEqual([
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+    ])
+
+    // Switching Carbon (high) -> Neon refreshes the full option list including xhigh.
+    const neonCfg = await connection.setConfigOption(opened.sessionId, 'model', 'gemini-4-neon')
+    expect(neonCfg.find((o) => o.id === 'model')?.value).toBe('gemini-4-neon')
+    expect(neonCfg.find((o) => o.id === 'thought_level')?.value).toBe('high')
+    expect(neonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+
+    connection.close()
+  })
 })

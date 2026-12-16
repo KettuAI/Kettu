@@ -36,8 +36,10 @@ import { ToolFailure, type LoadOutcome } from './cdp'
 import { ExtensionCdpTarget, formatExtensionTabId, parseExtensionTabId } from './extension-cdp'
 import {
   ExtensionServer,
+  normalizeReportedTargetId,
   type ExtensionConnection,
   type ExtensionDesktopStatePayload,
+  type ExtensionOverlayConflict,
   type ExtensionTabRecord,
   type ExtensionUserAction,
 } from './extension-server'
@@ -46,10 +48,13 @@ import {
   buildExternalHeartbeatScript,
   buildExternalOverlayScript,
   buildExternalSetInjectingScript,
+  EXTENSION_OVERLAY_HOST_ID,
   EXTERNAL_CONTROL_BINDING,
   EXTERNAL_ISOLATED_WORLD,
+  EXTERNAL_OVERLAY_HOST_ID,
 } from './external-overlay'
 import { registerNativeMessagingHosts, type NativeHostRegistrationResult } from './native-messaging'
+import { opensFreely, originOf } from './origins'
 import { isAllowedNavigation, isHttp, isNeverOpened } from './policy'
 import { listTabs, tabsText, type ListedTab } from './tabs'
 import type { CdpTarget } from './transport'
@@ -79,6 +84,8 @@ interface ExternalSession {
   allowedTabs: Set<string>
   /** 本会话已获准切换使用的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
   allowedTargets: Set<string>
+  /** Session-approved http(s) origins tracked as fallback when `needsOriginApproval` is omitted. */
+  approvedOrigins: Set<string>
   agentTab: string | null
   idleTimer: ReturnType<typeof setTimeout> | null
   /** Extension profile pinned to this session once it starts using one. */
@@ -115,6 +122,13 @@ interface ExtensionKnownTab extends ExtensionTabRecord {
   instanceId: string
 }
 
+interface PhysicalTabOwner {
+  sessionId: string
+  tabId: string
+  engine: 'autoconnect' | 'extension'
+  generation: number
+}
+
 export interface ExternalBrowserDeps {
   env: AutoConnectEnv
   appVersion?: string
@@ -125,6 +139,8 @@ export interface ExternalBrowserDeps {
   /** 在异步导航/标签操作的关键步骤前二次核验控制权，用户接管后立即挂起等待。 */
   gateControl?(sessionId: string): Promise<void>
   checkOrigin(sessionId: string, url: string): Promise<'allow' | 'deny' | 'timeout'>
+  /** Synchronous check for whether `url` currently requires origin approval for `sessionId`. */
+  needsOriginApproval?(sessionId: string, url: string): boolean
   watchTarget(tabId: string, target: CdpTarget): void
   reattachedTarget(tabId: string, target: CdpTarget): void
   forgetTarget(tabId: string): void
@@ -152,14 +168,18 @@ export interface ExternalBrowserDeps {
   directOverlayHeartbeatMs?: number
 }
 
-function isControllablePageUrl(url: string): boolean {
-  if (!url || url === 'about:blank') return true
+function isAllowedExternalUrl(url: string): boolean {
+  if (url === 'about:blank') return true
   try {
     const parsed = new URL(url)
-    return !isNeverOpened(parsed) && isAllowedNavigation(url)
+    return !isNeverOpened(parsed) && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
   } catch {
     return false
   }
+}
+
+function isControllablePageUrl(url: string): boolean {
+  return !url || isAllowedExternalUrl(url)
 }
 
 /** 生成与设置页一致的外部扩展 Profile 显示名（如 `Google Chrome · test2`）。 */
@@ -245,6 +265,11 @@ export class ExternalBrowserManager {
   private readonly extensionServer: ExtensionServer
   private readonly extTargets = new Map<string, ExtensionCdpTarget>()
   private readonly extKnownTabs = new Map<string, ExtensionKnownTab>()
+  /** Bidirectional mapping between extension tab IDs (ext:<instanceId>:<tabId>) and CDP targetIds. */
+  private readonly extToCdpTargetId = new Map<string, string>()
+  private readonly cdpToExtTabIds = new Map<string, Set<string>>()
+  /** Authoritative active controller keyed by canonical physical tab ID (CDP targetId when mapped). */
+  private readonly physicalTabOwners = new Map<string, PhysicalTabOwner>()
   private nativeHostRegistered = false
   private nativeHostBrowsers: string[] = []
   private nativeHostPath: string | null = null
@@ -269,6 +294,8 @@ export class ExternalBrowserManager {
   private nextGeneration = 1
   private readonly targetGenerations = new Map<string, number>()
   private readonly pendingDetaches = new Map<string, Promise<void>>()
+  private readonly pendingOriginChecks = new Map<string, Promise<'allow' | 'deny' | 'timeout'>>()
+  private readonly unapprovedOverlayTabs = new Set<string>()
   private lastDefaultEngine: SessionBrowserEngine
   /** Chrome 144+ 直连模式每个目标当前隔离世界 ID 与归属代次，供输入通行门与心跳续约复用。 */
   private readonly directOverlayWorlds = new Map<string, DirectOverlayWorld>()
@@ -290,6 +317,7 @@ export class ExternalBrowserManager {
         onTabRemoved: (conn, tabId) => this.handleExtensionTabRemoved(conn, tabId),
         onUserInteract: () => this.handleExtensionUserInteract(),
         onUserAction: (conn, action, data) => this.handleExtensionUserAction(conn, action, data),
+        onOverlayConflict: (conn, conflict) => this.handleExtensionOverlayConflict(conn, conflict),
         initialState: (conn) => this.buildExtensionDesktopState(conn),
         log: (level, message, data) =>
           deps.log(level, data ? `${message} ${JSON.stringify(data)}` : message),
@@ -976,6 +1004,9 @@ export class ExternalBrowserManager {
       target.markDestroyed()
     }
     this.extTargets.clear()
+    this.extToCdpTargetId.clear()
+    this.cdpToExtTabIds.clear()
+    this.physicalTabOwners.clear()
     this.client?.close()
     this.client = null
     this.activePort = null
@@ -1005,8 +1036,14 @@ export class ExternalBrowserManager {
   /** Returns the attached `CdpTarget` for an external tab (AutoConnect or Extension), or null. */
   tabTarget(tabId: string): CdpTarget | null {
     const ext = this.extTargets.get(tabId)
-    if (ext && !ext.isDestroyed()) return ext
+    if (ext && !ext.isDestroyed() && ext.isAttached()) return ext
     return this.client?.attachedTarget(tabId) ?? null
+  }
+
+  /** Returns the mapped CDP targetId for an extension tab ID, or null when unmapped (e.g. 0.1.3). */
+  resolvedCdpTargetId(tabId: string): string | null {
+    if (parseExtensionTabId(tabId) === null) return null
+    return this.extToCdpTargetId.get(tabId) ?? null
   }
 
   /** Ensures the session's agent tab is attached before a CDP tool call runs. */
@@ -1015,6 +1052,186 @@ export class ExternalBrowserManager {
     const tabId = this.agentTab(sessionId)
     if (!tabId) return
     await this.ensureAttached(sessionId, tabId)
+  }
+
+  /**
+   * Verifies that the active external tab's current top-level URL/origin is allowed for `sessionId`.
+   * Rejects disallowed schemes (`chrome://`, `file://`, `chrome-extension://`, etc.) and enforces
+   * `checkOrigin()` under `strictOrigins` before or after page-reading/interacting CDP actions.
+   */
+  async verifyActiveTabOrigin(
+    sessionId: string,
+    approvedOrigin?: string | null,
+  ): Promise<string | null> {
+    const tabId = this.agentTab(sessionId)
+    if (!tabId) return null
+    const target = this.tabTarget(tabId)
+    return this.verifyTargetOrigin(sessionId, tabId, target, undefined, approvedOrigin)
+  }
+
+  private knownTabUrl(tabId: string): string {
+    if (parseExtensionTabId(tabId) !== null) {
+      return this.extKnownTabs.get(tabId)?.url ?? ''
+    }
+    return this.directTargetInfo(tabId)?.url ?? ''
+  }
+
+  private urlNeedsOriginApproval(sessionId: string, url: string): boolean {
+    if (url === 'about:blank' || opensFreely(url)) return false
+    if (!url || !isAllowedExternalUrl(url)) return true
+    if (this.deps.needsOriginApproval) {
+      return this.deps.needsOriginApproval(sessionId, url)
+    }
+    const origin = originOf(url)
+    if (origin === null) return true
+    return !this.sessions.get(sessionId)?.approvedOrigins.has(origin)
+  }
+
+  private async checkOriginDeduped(
+    sessionId: string,
+    url: string,
+  ): Promise<'allow' | 'deny' | 'timeout'> {
+    const origin = originOf(url)
+    const key = origin === null ? null : `${sessionId}\0${origin}`
+    if (key !== null) {
+      const existing = this.pendingOriginChecks.get(key)
+      if (existing) return existing
+    }
+    const pending = Promise.resolve()
+      .then(() => this.deps.checkOrigin(sessionId, url))
+      .then((decision) => {
+        if (decision === 'allow' && origin !== null) {
+          this.sessions.get(sessionId)?.approvedOrigins.add(origin)
+        }
+        return decision
+      })
+    if (key !== null) {
+      this.pendingOriginChecks.set(key, pending)
+    }
+    try {
+      return await pending
+    } finally {
+      if (key !== null && this.pendingOriginChecks.get(key) === pending) {
+        this.pendingOriginChecks.delete(key)
+      }
+    }
+  }
+
+  private assertSchemeAllowed(url: string): URL | null {
+    if (url === 'about:blank') return null
+    if (!url) {
+      throw new ToolFailure('not_allowed', 'Cannot verify the active browser tab URL.')
+    }
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new ToolFailure('not_allowed', `The browser cannot access invalid URL: ${url}`)
+    }
+    if (!isAllowedExternalUrl(url)) {
+      throw new ToolFailure('not_allowed', `The browser cannot open ${parsed.protocol} URLs.`)
+    }
+    return parsed
+  }
+
+  private async assertUrlAllowedForAgent(
+    sessionId: string,
+    url: string,
+    approvedOrigin?: string | null,
+  ): Promise<string | null> {
+    const parsed = this.assertSchemeAllowed(url)
+    if (!parsed || opensFreely(url)) return parsed ? parsed.origin : null
+    const origin = parsed.origin
+    if (approvedOrigin !== undefined && approvedOrigin !== null && origin === approvedOrigin) {
+      return origin
+    }
+    const decision = await this.checkOriginDeduped(sessionId, url)
+    if (decision !== 'allow') {
+      throw new ToolFailure(
+        'not_allowed',
+        decision === 'timeout'
+          ? `No answer was given in time to open ${origin}.`
+          : `The user did not allow opening ${origin}.`,
+      )
+    }
+    return origin
+  }
+
+  private async verifyTargetOrigin(
+    sessionId: string,
+    tabId: string,
+    target: CdpTarget | null,
+    extraUrls?: readonly string[],
+    approvedOrigin?: string | null,
+  ): Promise<string | null> {
+    const cachedUrl = target?.getURL() || this.knownTabUrl(tabId) || ''
+    let liveUrl = ''
+    if (target && !target.isDestroyed()) {
+      const tree = await target
+        .sendCommand<{ frameTree?: { frame?: { url?: string } } }>('Page.getFrameTree', {})
+        .catch(() => null)
+      if (typeof tree?.frameTree?.frame?.url === 'string' && tree.frameTree.frame.url !== '') {
+        liveUrl = tree.frameTree.frame.url
+      }
+    }
+    const candidates: string[] = []
+    const pushUnique = (value: string | undefined): void => {
+      if (!value || candidates.includes(value)) return
+      candidates.push(value)
+    }
+    pushUnique(liveUrl)
+    pushUnique(cachedUrl)
+    if (extraUrls) {
+      for (const value of extraUrls) pushUnique(value)
+    }
+    if (candidates.length === 0) {
+      throw new ToolFailure('not_allowed', 'Cannot verify the active browser tab origin.')
+    }
+    // Fail closed immediately on any disallowed scheme before issuing any origin prompts.
+    for (const candidate of candidates) {
+      this.assertSchemeAllowed(candidate)
+    }
+    let verifiedOrigin: string | null = null
+    for (const candidate of candidates) {
+      const origin = await this.assertUrlAllowedForAgent(sessionId, candidate, approvedOrigin)
+      if (origin !== null && !opensFreely(candidate)) {
+        verifiedOrigin = origin
+      } else if (verifiedOrigin === null && origin !== null) {
+        verifiedOrigin = origin
+      }
+    }
+    if (liveUrl && target && !target.isDestroyed()) {
+      const prevUrl = target.getURL()
+      if (!prevUrl || prevUrl === 'about:blank') {
+        if (target instanceof ExtensionCdpTarget || target instanceof ExternalCdpTarget) {
+          target.updateMeta({ url: liveUrl })
+        }
+        this.recordTabUrlMeta(tabId, liveUrl)
+      }
+    }
+    if (this.unapprovedOverlayTabs.delete(tabId) && target && !target.isDestroyed()) {
+      const session = this.sessions.get(sessionId)
+      if (session && session.agentTab === tabId) {
+        void this.syncOverlayForTab(sessionId, target, undefined, {
+          sessionGeneration: session.generation,
+          targetGeneration: this.targetGeneration(tabId),
+        })
+      }
+    }
+    return verifiedOrigin
+  }
+
+  private recordTabUrlMeta(tabId: string, url: string): void {
+    if (!url) return
+    if (parseExtensionTabId(tabId) !== null) {
+      const known = this.extKnownTabs.get(tabId)
+      if (known) known.url = url
+      return
+    }
+    const known = this.allKnownPageTargets.get(tabId)
+    if (known) {
+      this.allKnownPageTargets.set(tabId, { ...known, url })
+    }
   }
 
   /**
@@ -1464,18 +1681,10 @@ export class ExternalBrowserManager {
     } catch {
       throw new ToolFailure('invalid', `Invalid URL: ${url}`)
     }
-    if (isNeverOpened(parsed) || !isAllowedNavigation(url)) {
+    if (!isAllowedExternalUrl(url)) {
       throw new ToolFailure('not_allowed', `The browser cannot open ${parsed.protocol} URLs.`)
     }
-    const decision = await this.deps.checkOrigin(sessionId, url)
-    if (decision !== 'allow') {
-      throw new ToolFailure(
-        'not_allowed',
-        decision === 'timeout'
-          ? `No answer was given in time to open ${parsed.origin}.`
-          : `The user did not allow opening ${parsed.origin}.`,
-      )
-    }
+    const requestedOrigin = await this.assertUrlAllowedForAgent(sessionId, url)
     // 站点审批可能耗时较长，审批通过后再次校验控制权：若期间用户已接管，立即暂停等待交还。
     await this.deps.gateControl?.(sessionId)
 
@@ -1504,20 +1713,22 @@ export class ExternalBrowserManager {
         createdNewTab = true
       }
       let target: ExternalCdpTarget | ExtensionCdpTarget
+      let observedUrls: string[]
       try {
         target = await this.ensureAttached(sessionId, tabId)
         await this.deps.gateControl?.(sessionId)
-        await this.navigateAndWait(target, url)
+        observedUrls = await this.navigateAndWait(target, url)
+        const resolvedUrl = observedUrls.at(-1) || target.getURL() || url
+        if (target instanceof ExtensionCdpTarget && resolvedUrl) {
+          target.updateMeta({ url: resolvedUrl })
+          this.recordTabUrlMeta(tabId, resolvedUrl)
+        }
+        await this.verifyTargetOrigin(sessionId, tabId, target, observedUrls, requestedOrigin)
       } catch (error) {
         if (createdNewTab) {
           await this.rollbackCreatedTab(session, tabId)
         }
         throw error
-      }
-      if (target instanceof ExtensionCdpTarget) {
-        target.updateMeta({ url })
-        const known = this.extKnownTabs.get(tabId)
-        if (known) known.url = url
       }
       await this.syncOverlayForTab(sessionId, target, undefined, {
         sessionGeneration: sessionGen,
@@ -1526,7 +1737,7 @@ export class ExternalBrowserManager {
       this.emitSession(sessionId)
       this.syncExtensionStates()
       return {
-        url: target.getURL() || url,
+        url: target.getURL() || observedUrls.at(-1) || url,
         title: target.getTitle() || null,
       }
     }
@@ -1548,10 +1759,12 @@ export class ExternalBrowserManager {
       createdNewTab = true
     }
     let target: ExternalCdpTarget | ExtensionCdpTarget
+    let observedUrls: string[]
     try {
       target = await this.ensureAttached(sessionId, tabId)
       await this.deps.gateControl?.(sessionId)
-      await this.navigateAndWait(target, url)
+      observedUrls = await this.navigateAndWait(target, url)
+      await this.verifyTargetOrigin(sessionId, tabId, target, observedUrls, requestedOrigin)
     } catch (error) {
       if (createdNewTab) {
         await this.rollbackCreatedTab(session, tabId)
@@ -1564,7 +1777,7 @@ export class ExternalBrowserManager {
     })
     this.emitSession(sessionId)
     return {
-      url: target.getURL() || url,
+      url: target.getURL() || observedUrls.at(-1) || url,
       title: target.getTitle() || null,
     }
   }
@@ -1584,21 +1797,23 @@ export class ExternalBrowserManager {
     if (!prev) {
       throw new ToolFailure('navigation_failed', 'There is no previous page in this tab.')
     }
-    if (prev.url) {
-      const decision = await this.deps.checkOrigin(sessionId, prev.url)
-      if (decision !== 'allow') {
-        throw new ToolFailure('not_allowed', `The user did not allow going back to ${prev.url}.`)
-      }
-    }
+    const prevOrigin = await this.assertUrlAllowedForAgent(sessionId, prev.url ?? '')
     await this.deps.gateControl?.(sessionId)
-    await target.sendCommand('Page.navigateToHistoryEntry', { entryId: prev.id })
-    await this.waitForLoadEvent(target)
+    const observedUrls = await this.runAndWaitForLoad(target, () =>
+      target.sendCommand('Page.navigateToHistoryEntry', { entryId: prev.id }),
+    )
+    if (targetId) {
+      await this.verifyTargetOrigin(sessionId, targetId, target, observedUrls, prevOrigin)
+    }
     await this.syncOverlayForTab(sessionId, target, undefined, {
       sessionGeneration: sessionGen,
       targetGeneration: targetGen,
     })
     this.emitSession(sessionId)
-    return { url: target.getURL(), title: target.getTitle() || null }
+    return {
+      url: target.getURL() || observedUrls.at(-1) || prev.url || '',
+      title: target.getTitle() || null,
+    }
   }
 
   async reload(sessionId: string): Promise<LoadOutcome> {
@@ -1607,14 +1822,18 @@ export class ExternalBrowserManager {
     const sessionGen = this.sessions.get(sessionId)?.generation
     const targetId = this.targetIdOf(target)
     const targetGen = targetId ? this.targetGeneration(targetId) : undefined
-    await target.sendCommand('Page.reload', {})
-    await this.waitForLoadEvent(target)
+    const observedUrls = await this.runAndWaitForLoad(target, () =>
+      target.sendCommand('Page.reload', {}),
+    )
+    if (targetId) {
+      await this.verifyTargetOrigin(sessionId, targetId, target, observedUrls)
+    }
     await this.syncOverlayForTab(sessionId, target, undefined, {
       sessionGeneration: sessionGen,
       targetGeneration: targetGen,
     })
     this.emitSession(sessionId)
-    return { url: target.getURL(), title: target.getTitle() || null }
+    return { url: target.getURL() || observedUrls.at(-1) || '', title: target.getTitle() || null }
   }
 
   /**
@@ -1715,10 +1934,30 @@ export class ExternalBrowserManager {
       }
       case 'select': {
         await this.deps.gateControl?.(sessionId)
-        const id = at(args.index)
+        const visible = this.visibleTabs(sessionId)
+        const chosen = typeof args.index === 'number' ? visible[args.index] : undefined
+        if (!chosen) {
+          throw new ToolFailure(
+            'invalid',
+            `There is no tab ${String(args.index)}. List the tabs with browser_tabs to see their indexes.`,
+          )
+        }
+        const id = chosen.id
+        const chosenOrigin = await this.assertUrlAllowedForAgent(sessionId, chosen.url)
+        await this.deps.gateControl?.(sessionId)
+        const prevAgentTab = session.agentTab
         this.setAgentTab(session, id)
         const sessionGen = session.generation
-        const selectedTarget = await this.ensureAttached(sessionId, id)
+        let selectedTarget: ExternalCdpTarget | ExtensionCdpTarget
+        try {
+          selectedTarget = await this.ensureAttached(sessionId, id)
+          await this.verifyTargetOrigin(sessionId, id, selectedTarget, undefined, chosenOrigin)
+        } catch (error) {
+          if (session.agentTab === id) {
+            this.setAgentTab(session, prevAgentTab)
+          }
+          throw error
+        }
         await this.syncOverlayForTab(sessionId, selectedTarget, undefined, {
           sessionGeneration: sessionGen,
           targetGeneration: this.targetGeneration(id),
@@ -1758,12 +1997,29 @@ export class ExternalBrowserManager {
   controlChanged(sessionId: string, state: SurfaceControl): void {
     const session = this.sessions.get(sessionId)
     if (session?.agentTab && this.isTabCompatibleWithSession(session, session.agentTab)) {
-      const target = this.tabTarget(session.agentTab)
+      const agentTabId = session.agentTab
+      const sessionGen = session.generation
+      const peerTeardown =
+        state.kind !== 'idle'
+          ? (() => {
+              this.claimPhysicalTabOwner(session, agentTabId)
+              return this.evictCrossChannelPeers(sessionId, agentTabId)
+            })()
+          : null
+      const target = this.tabTarget(agentTabId)
       if (target && !target.isDestroyed()) {
-        void this.syncOverlayForTab(sessionId, target, state, {
-          sessionGeneration: session.generation,
-          targetGeneration: this.targetGeneration(session.agentTab),
-        })
+        const targetGen = this.targetGeneration(agentTabId)
+        const sync = (): void => {
+          void this.syncOverlayForTab(sessionId, target, state, {
+            sessionGeneration: sessionGen,
+            targetGeneration: targetGen,
+          })
+        }
+        if (peerTeardown) {
+          void peerTeardown.then(sync)
+        } else {
+          sync()
+        }
       }
     }
     if (state.kind === 'idle') {
@@ -1906,6 +2162,11 @@ export class ExternalBrowserManager {
     }
     if (this.focusedSession?.sessionId === fromSessionId) {
       this.focusedSession = { ...this.focusedSession, sessionId: toSessionId }
+    }
+    for (const [physicalId, owner] of this.physicalTabOwners) {
+      if (owner.sessionId === fromSessionId) {
+        this.physicalTabOwners.set(physicalId, { ...owner, sessionId: toSessionId })
+      }
     }
 
     this.deps.onSessionState(this.sessionState(toSessionId))
@@ -2085,13 +2346,38 @@ export class ExternalBrowserManager {
   private async refreshExtensionTabs(conn: ExtensionConnection): Promise<ExtensionTabRecord[]> {
     const res = await conn.request<{ tabs?: ExtensionTabRecord[] }>('tabs.list')
     const tabs = Array.isArray(res?.tabs) ? res.tabs : []
+    const liveIds = new Set<string>()
+    for (const tab of tabs) {
+      liveIds.add(formatExtensionTabId(conn.instanceId, tab.tabId))
+    }
     for (const [id, info] of this.extKnownTabs) {
-      if (info.instanceId === conn.instanceId) this.extKnownTabs.delete(id)
+      if (info.instanceId === conn.instanceId) {
+        this.extKnownTabs.delete(id)
+        if (!liveIds.has(id)) {
+          this.clearExtensionTargetMapping(id)
+        }
+      }
+    }
+    for (const id of [...this.extToCdpTargetId.keys()]) {
+      if (parseExtensionTabId(id)?.instanceId === conn.instanceId && !liveIds.has(id)) {
+        this.clearExtensionTargetMapping(id)
+      }
     }
     for (const tab of tabs) {
       const id = formatExtensionTabId(conn.instanceId, tab.tabId)
-      this.extKnownTabs.set(id, { ...tab, instanceId: conn.instanceId })
-      this.extTargets.get(id)?.updateMeta({ url: tab.url, title: tab.title })
+      const normalizedTargetId = normalizeReportedTargetId(tab.targetId)
+      const entry: ExtensionKnownTab = { ...tab, instanceId: conn.instanceId }
+      if (normalizedTargetId) entry.targetId = normalizedTargetId
+      else delete entry.targetId
+      this.extKnownTabs.set(id, entry)
+      this.extTargets.get(id)?.updateMeta({
+        url: tab.url,
+        title: tab.title,
+        ...(normalizedTargetId ? { cdpTargetId: normalizedTargetId } : {}),
+      })
+      if (normalizedTargetId) {
+        this.recordExtensionTargetMapping(id, normalizedTargetId)
+      }
     }
     return tabs
   }
@@ -2106,7 +2392,14 @@ export class ExternalBrowserManager {
       throw new ToolFailure('unavailable', 'Browser extension failed to create a new tab.')
     }
     const id = formatExtensionTabId(conn.instanceId, tab.tabId)
-    this.extKnownTabs.set(id, { ...tab, url: tab.url || url, instanceId: conn.instanceId })
+    const normalizedTargetId = normalizeReportedTargetId(tab.targetId)
+    const entry: ExtensionKnownTab = { ...tab, url: tab.url || url, instanceId: conn.instanceId }
+    if (normalizedTargetId) entry.targetId = normalizedTargetId
+    else delete entry.targetId
+    this.extKnownTabs.set(id, entry)
+    if (normalizedTargetId) {
+      this.recordExtensionTargetMapping(id, normalizedTargetId)
+    }
     return id
   }
 
@@ -2142,11 +2435,14 @@ export class ExternalBrowserManager {
       }
     }
     for (const id of new Set(deadIds)) {
+      this.clearExtensionTargetMapping(id)
+      this.clearPhysicalTabOwnerByTabId(id)
       this.bumpTargetGeneration(id)
       this.targetCleanups.get(id)?.()
       this.targetCleanups.delete(id)
       this.deps.forgetTarget(id)
     }
+    this.clearMappingsForInstance(conn.instanceId)
     for (const session of this.sessions.values()) {
       if (session.extensionInstanceId !== conn.instanceId) continue
       const hadAgent = session.agentTab !== null
@@ -2208,13 +2504,27 @@ export class ExternalBrowserManager {
     const extId = formatExtensionTabId(conn.instanceId, tab.tabId)
     const prev = this.extKnownTabs.get(extId)
     const url = tab.url || prev?.url || ''
-    this.extKnownTabs.set(extId, { ...tab, url, instanceId: conn.instanceId })
-    this.extTargets.get(extId)?.updateMeta({ url, title: tab.title })
+    const normalizedTargetId = normalizeReportedTargetId(tab.targetId)
+    const entry: ExtensionKnownTab = { ...tab, url, instanceId: conn.instanceId }
+    if (normalizedTargetId) entry.targetId = normalizedTargetId
+    else if (prev?.targetId) entry.targetId = prev.targetId
+    else delete entry.targetId
+    this.extKnownTabs.set(extId, entry)
+    this.extTargets.get(extId)?.updateMeta({
+      url,
+      title: tab.title,
+      ...(normalizedTargetId ? { cdpTargetId: normalizedTargetId } : {}),
+    })
+    if (normalizedTargetId) {
+      this.recordExtensionTargetMapping(extId, normalizedTargetId)
+    }
     this.emitAllSessions()
   }
 
   private handleExtensionTabRemoved(conn: ExtensionConnection, tabId: number): void {
     const extId = formatExtensionTabId(conn.instanceId, tabId)
+    this.clearExtensionTargetMapping(extId)
+    this.clearPhysicalTabOwnerByTabId(extId)
     this.bumpTargetGeneration(extId)
     this.pendingSharedTabs = this.pendingSharedTabs.filter((id) => id !== extId)
     this.extKnownTabs.delete(extId)
@@ -2252,7 +2562,7 @@ export class ExternalBrowserManager {
   private handleExtensionUserAction(
     conn: ExtensionConnection,
     action: ExtensionUserAction,
-    data: { tabId?: number; profileName?: string },
+    data: { tabId?: number; targetId?: string; profileName?: string },
   ): void {
     if (action === 'focusKettu') {
       this.deps.focusKettu?.()
@@ -2264,6 +2574,11 @@ export class ExternalBrowserManager {
     }
     const extId =
       typeof data.tabId === 'number' ? formatExtensionTabId(conn.instanceId, data.tabId) : null
+    if (extId && data.targetId) {
+      this.recordExtensionTargetMapping(extId, data.targetId, {
+        deferReconcile: action === 'shareTab',
+      })
+    }
 
     if (action === 'shareTab' && extId) {
       void this.handlePopupShareTab(conn, extId)
@@ -2735,6 +3050,11 @@ export class ExternalBrowserManager {
       throw new ToolFailure('no_page', 'This browser tab is no longer active in this session.')
     }
     const sessionGen = session.generation
+    if (session.agentTab === targetId) {
+      this.claimPhysicalTabOwner(session, targetId)
+    }
+    const peerTeardown = this.evictCrossChannelPeers(sessionId, targetId)
+    if (peerTeardown) await peerTeardown
     await this.waitForPendingTeardown(sessionId, targetId)
     if (!this.sessionActivelyOwnsTab(sessionId, targetId, sessionGen)) {
       throw new ToolFailure('no_page', 'This browser tab is no longer active in this session.')
@@ -2758,10 +3078,27 @@ export class ExternalBrowserManager {
         target = new ExtensionCdpTarget(conn, extRef.tabId, {
           url: known?.url ?? 'about:blank',
           title: known?.title ?? '',
+          cdpTargetId: known?.targetId ?? this.extToCdpTargetId.get(targetId) ?? null,
         })
         this.extTargets.set(targetId, target)
       }
       await target.ensureAttached()
+      const reportedCdpId = target.getCdpTargetId()
+      if (reportedCdpId) {
+        this.recordExtensionTargetMapping(targetId, reportedCdpId, { deferReconcile: true })
+      }
+      if (!this.sessionActivelyOwnsTab(sessionId, targetId, sessionGen) || target.isDestroyed()) {
+        if (!this.isTabActivelyReferenced(targetId)) {
+          void this.detachTargetClean(targetId)
+        }
+        throw new ToolFailure('no_page', 'This browser tab is no longer active in this session.')
+      }
+      if (session.agentTab === targetId) {
+        this.claimPhysicalTabOwner(session, targetId)
+      }
+      const latePeerTeardown = this.evictCrossChannelPeers(sessionId, targetId)
+      if (latePeerTeardown) await latePeerTeardown
+      await this.waitForPendingTeardown(sessionId, targetId)
       if (!this.sessionActivelyOwnsTab(sessionId, targetId, sessionGen) || target.isDestroyed()) {
         if (!this.isTabActivelyReferenced(targetId)) {
           void this.detachTargetClean(targetId)
@@ -2782,31 +3119,32 @@ export class ExternalBrowserManager {
         if (method === 'Page.frameNavigated') {
           const frame = params.frame as { parentId?: string; url?: string } | undefined
           if (frame && !frame.parentId) {
-            if (typeof frame.url === 'string') target.updateMeta({ url: frame.url })
-            const owner = this.findActiveControllerSession(targetId)
-            if (
-              !owner ||
-              owner.agentTab !== targetId ||
-              this.engineOf(owner.sessionId) !== 'extension'
-            ) {
-              return
-            }
-            void this.syncOverlayForTab(owner.sessionId, target, undefined, {
-              sessionGeneration: owner.generation,
-              targetGeneration: attachGen,
-            })
-            this.emitSession(owner.sessionId)
+            this.handleMainFrameNavigated('extension', targetId, target, attachGen, frame.url)
           }
+          return
+        }
+        if (method === 'Page.navigatedWithinDocument' && typeof params.url === 'string') {
+          target.updateMeta({ url: params.url })
+          this.recordTabUrlMeta(targetId, params.url)
         }
       })
       this.targetCleanups.get(targetId)?.()
       this.targetCleanups.set(targetId, off)
       this.deps.watchTarget(targetId, target)
       this.deps.reattachedTarget(targetId, target)
-      await this.syncOverlayForTab(sessionId, target, undefined, {
-        sessionGeneration: sessionGen,
-        targetGeneration: attachGen,
-      })
+      const initialUrl = target.getURL() || this.knownTabUrl(targetId)
+      const skipInitialOverlay =
+        (initialUrl !== '' && !isAllowedExternalUrl(initialUrl)) ||
+        (this.deps.control(sessionId).kind === 'agent' &&
+          this.urlNeedsOriginApproval(sessionId, initialUrl))
+      if (skipInitialOverlay) {
+        this.unapprovedOverlayTabs.add(targetId)
+      } else {
+        await this.syncOverlayForTab(sessionId, target, undefined, {
+          sessionGeneration: sessionGen,
+          targetGeneration: attachGen,
+        })
+      }
       if (!this.sessionActivelyOwnsTab(sessionId, targetId, sessionGen)) {
         throw new ToolFailure('no_page', 'This browser tab is no longer active in this session.')
       }
@@ -2858,26 +3196,9 @@ export class ExternalBrowserManager {
         return
       }
       if (method === 'Page.frameNavigated') {
-        const frame = params.frame as { parentId?: string } | undefined
+        const frame = params.frame as { parentId?: string; url?: string } | undefined
         if (frame && !frame.parentId) {
-          const currentWorld = this.directOverlayWorlds.get(targetId)
-          if (currentWorld && currentWorld.generation === attachGen) {
-            this.directOverlayWorlds.delete(targetId)
-          }
-          const owner = this.findActiveControllerSession(targetId)
-          if (
-            !owner ||
-            owner.agentTab !== targetId ||
-            this.engineOf(owner.sessionId) !== 'autoconnect'
-          ) {
-            this.syncDirectHeartbeatTimer()
-            return
-          }
-          void this.syncOverlayForTab(owner.sessionId, target, undefined, {
-            sessionGeneration: owner.generation,
-            targetGeneration: attachGen,
-          })
-          this.emitSession(owner.sessionId)
+          this.handleMainFrameNavigated('autoconnect', targetId, target, attachGen, frame.url)
         }
       }
     })
@@ -2885,14 +3206,68 @@ export class ExternalBrowserManager {
     this.targetCleanups.set(targetId, off)
     this.deps.watchTarget(targetId, target)
     this.deps.reattachedTarget(targetId, target)
-    await this.syncOverlayForTab(sessionId, target, undefined, {
-      sessionGeneration: sessionGen,
-      targetGeneration: attachGen,
-    })
+    const initialUrl = target.getURL() || this.knownTabUrl(targetId)
+    const skipInitialOverlay =
+      (initialUrl !== '' && !isAllowedExternalUrl(initialUrl)) ||
+      (this.deps.control(sessionId).kind === 'agent' &&
+        this.urlNeedsOriginApproval(sessionId, initialUrl))
+    if (skipInitialOverlay) {
+      this.unapprovedOverlayTabs.add(targetId)
+    } else {
+      await this.syncOverlayForTab(sessionId, target, undefined, {
+        sessionGeneration: sessionGen,
+        targetGeneration: attachGen,
+      })
+    }
     if (!this.sessionActivelyOwnsTab(sessionId, targetId, sessionGen)) {
       throw new ToolFailure('no_page', 'This browser tab is no longer active in this session.')
     }
     return target
+  }
+
+  private handleMainFrameNavigated(
+    sessionEngine: 'extension' | 'autoconnect',
+    targetId: string,
+    target: ExternalCdpTarget | ExtensionCdpTarget,
+    attachGen: number,
+    url: string | undefined,
+  ): void {
+    if (typeof url === 'string' && url !== '') {
+      target.updateMeta({ url })
+      this.recordTabUrlMeta(targetId, url)
+    }
+    if (sessionEngine === 'autoconnect') {
+      const currentWorld = this.directOverlayWorlds.get(targetId)
+      if (currentWorld && currentWorld.generation === attachGen) {
+        this.directOverlayWorlds.delete(targetId)
+      }
+    }
+    const owner = this.findActiveControllerSession(targetId)
+    if (!owner || owner.agentTab !== targetId || this.engineOf(owner.sessionId) !== sessionEngine) {
+      if (sessionEngine === 'autoconnect') this.syncDirectHeartbeatTimer()
+      return
+    }
+    const currentUrl = url || target.getURL() || this.knownTabUrl(targetId)
+    const controlKind = this.deps.control(owner.sessionId).kind
+    if (currentUrl !== '' && !isAllowedExternalUrl(currentUrl)) {
+      this.unapprovedOverlayTabs.add(targetId)
+      if (controlKind === 'agent') {
+        void target.sendCommand('Page.stopLoading', {}).catch(() => {})
+      }
+      this.emitSession(owner.sessionId)
+      return
+    }
+    if (controlKind === 'agent' && this.urlNeedsOriginApproval(owner.sessionId, currentUrl)) {
+      this.unapprovedOverlayTabs.add(targetId)
+      this.emitSession(owner.sessionId)
+      return
+    }
+    this.unapprovedOverlayTabs.delete(targetId)
+    void this.syncOverlayForTab(owner.sessionId, target, undefined, {
+      sessionGeneration: owner.generation,
+      targetGeneration: attachGen,
+    })
+    this.emitSession(owner.sessionId)
   }
 
   private handleOverlayMessage(
@@ -2903,16 +3278,22 @@ export class ExternalBrowserManager {
   ): void {
     if (parseExtensionTabId(targetId) !== null) return
     if (this.targetGeneration(targetId) !== expectedTargetGeneration) return
-    const owner = this.findActiveControllerSession(targetId)
-    if (!owner || owner.agentTab !== targetId || this.engineOf(owner.sessionId) !== 'autoconnect') {
-      return
-    }
     const attached = this.client?.attachedTarget(targetId)
     if (!attached || attached.isDestroyed()) return
-    let parsed: { type?: string }
+    let parsed: { type?: string; conflictingHostId?: unknown }
     try {
-      parsed = JSON.parse(raw) as { type?: string }
+      parsed = JSON.parse(raw) as { type?: string; conflictingHostId?: unknown }
     } catch {
+      return
+    }
+    if (parsed.type === 'overlay-conflict') {
+      if (typeof parsed.conflictingHostId === 'string') {
+        this.arbitrateOverlayConflict('autoconnect', targetId, parsed.conflictingHostId)
+      }
+      return
+    }
+    const owner = this.findActiveControllerSession(targetId)
+    if (!owner || owner.agentTab !== targetId || this.engineOf(owner.sessionId) !== 'autoconnect') {
       return
     }
     // 严格锁屏互斥：仅接受用户显式点击「接管 / 交还 / 完成」触发的状态变更，忽略历史自动交互消息。
@@ -3106,6 +3487,7 @@ export class ExternalBrowserManager {
     const prevTabId = session.agentTab
     session.agentTab = nextTabId
     if (prevTabId && prevTabId !== nextTabId) {
+      this.clearPhysicalTabOwnerIfMatches(prevTabId, session.sessionId)
       this.reconcileOverlayForReleasedTab(prevTabId, session.sessionId)
     }
     if (
@@ -3113,12 +3495,23 @@ export class ExternalBrowserManager {
       nextTabId !== prevTabId &&
       this.isTabCompatibleWithSession(session, nextTabId)
     ) {
+      this.claimPhysicalTabOwner(session, nextTabId)
+      const peerTeardown = this.evictCrossChannelPeers(session.sessionId, nextTabId)
       const nextTarget = this.tabTarget(nextTabId)
       if (nextTarget && !nextTarget.isDestroyed()) {
-        void this.syncOverlayForTab(session.sessionId, nextTarget, undefined, {
-          sessionGeneration: session.generation,
-          targetGeneration: this.targetGeneration(nextTabId),
-        })
+        const sessionGen = session.generation
+        const targetGen = this.targetGeneration(nextTabId)
+        const sync = (): void => {
+          void this.syncOverlayForTab(session.sessionId, nextTarget, undefined, {
+            sessionGeneration: sessionGen,
+            targetGeneration: targetGen,
+          })
+        }
+        if (peerTeardown) {
+          void peerTeardown.then(sync)
+        } else {
+          sync()
+        }
       }
     }
     this.syncDirectHeartbeatTimer()
@@ -3128,6 +3521,8 @@ export class ExternalBrowserManager {
     if (this.engineOf(session.sessionId) !== 'autoconnect') return false
     if (!session.agentTab || parseExtensionTabId(session.agentTab)) return false
     if (this.deps.control(session.sessionId).kind !== 'agent') return false
+    const physicalOwner = this.activePhysicalTabOwner(this.canonicalPhysicalTabId(session.agentTab))
+    if (physicalOwner && physicalOwner.tabId !== session.agentTab) return false
     const target = this.client?.attachedTarget(session.agentTab)
     return Boolean(target && !target.isDestroyed())
   }
@@ -3193,7 +3588,8 @@ export class ExternalBrowserManager {
     }
   }
 
-  private async navigateAndWait(target: CdpTarget, url: string): Promise<void> {
+  private async navigateAndWait(target: CdpTarget, url: string): Promise<string[]> {
+    const observedUrls: string[] = []
     let cancelWait = (): void => {}
     const loadDone = new Promise<void>((resolve) => {
       let settled = false
@@ -3206,7 +3602,14 @@ export class ExternalBrowserManager {
       }
       cancelWait = finish
       const timer = setTimeout(finish, NAV_WAIT_MS)
-      const off = target.onMessage((method) => {
+      const off = target.onMessage((method, params) => {
+        if (method === 'Page.frameNavigated') {
+          const frame = params.frame as { parentId?: string; url?: string } | undefined
+          if (frame && !frame.parentId && typeof frame.url === 'string' && frame.url !== '') {
+            observedUrls.push(frame.url)
+          }
+          return
+        }
         if (method === 'Page.loadEventFired' || method === 'Page.frameStoppedLoading') {
           finish()
         }
@@ -3221,10 +3624,16 @@ export class ExternalBrowserManager {
     } finally {
       cancelWait()
     }
+    return observedUrls
   }
 
-  private waitForLoadEvent(target: CdpTarget): Promise<void> {
-    return new Promise((resolve) => {
+  private async runAndWaitForLoad(
+    target: CdpTarget,
+    action: () => Promise<unknown>,
+  ): Promise<string[]> {
+    const observedUrls: string[] = []
+    let cancelWait = (): void => {}
+    const loadDone = new Promise<void>((resolve) => {
       let settled = false
       const finish = (): void => {
         if (settled) return
@@ -3233,13 +3642,28 @@ export class ExternalBrowserManager {
         off()
         resolve()
       }
+      cancelWait = finish
       const timer = setTimeout(finish, NAV_WAIT_MS)
-      const off = target.onMessage((method) => {
+      const off = target.onMessage((method, params) => {
+        if (method === 'Page.frameNavigated') {
+          const frame = params.frame as { parentId?: string; url?: string } | undefined
+          if (frame && !frame.parentId && typeof frame.url === 'string' && frame.url !== '') {
+            observedUrls.push(frame.url)
+          }
+          return
+        }
         if (method === 'Page.loadEventFired' || method === 'Page.frameStoppedLoading') {
           finish()
         }
       })
     })
+    try {
+      await action()
+      await loadDone
+    } finally {
+      cancelWait()
+    }
+    return observedUrls
   }
 
   private async requireAttachedAgentTab(
@@ -3258,8 +3682,8 @@ export class ExternalBrowserManager {
   private handleTargetCreated(info: RemoteTargetInfo): void {
     if (info.type !== 'page') return
     this.allKnownPageTargets.set(info.targetId, info)
-    // Popups opened from a session's tab join that session automatically.
-    if (info.openerId) {
+    // Popups opened from a session's tab join that session automatically unless disallowed scheme.
+    if (info.openerId && (!info.url || isAllowedExternalUrl(info.url))) {
       for (const session of this.sessions.values()) {
         if (this.engineOf(session.sessionId) !== 'autoconnect') continue
         if (
@@ -3299,6 +3723,8 @@ export class ExternalBrowserManager {
   }
 
   private handleTargetDestroyed(targetId: string): void {
+    this.clearMappingsForCdpTarget(targetId)
+    this.clearPhysicalTabOwnerByTabId(targetId)
     this.bumpTargetGeneration(targetId)
     this.allKnownPageTargets.delete(targetId)
     this.directOverlayWorlds.delete(targetId)
@@ -3372,6 +3798,8 @@ export class ExternalBrowserManager {
 
     const extRef = parseExtensionTabId(targetId)
     if (extRef) {
+      this.clearExtensionTargetMapping(targetId)
+      this.clearPhysicalTabOwnerByTabId(targetId)
       const target = this.extTargets.get(targetId)
       target?.markDestroyed()
       this.extTargets.delete(targetId)
@@ -3383,6 +3811,8 @@ export class ExternalBrowserManager {
       return
     }
 
+    this.clearMappingsForCdpTarget(targetId)
+    this.clearPhysicalTabOwnerByTabId(targetId)
     this.allKnownPageTargets.delete(targetId)
     if (this.client?.isConnected()) {
       await this.client.closeTarget(targetId).catch(() => {})
@@ -3450,6 +3880,7 @@ export class ExternalBrowserManager {
   private bumpTargetGeneration(targetId: string): number {
     const next = ++this.nextGeneration
     this.targetGenerations.set(targetId, next)
+    this.unapprovedOverlayTabs.delete(targetId)
     return next
   }
 
@@ -3533,7 +3964,10 @@ export class ExternalBrowserManager {
     if (!session) return false
     if (expectedSessionGen !== undefined && session.generation !== expectedSessionGen) return false
     if (!this.isTabCompatibleWithSession(session, targetId)) return false
-    return session.agentTab === targetId
+    if (session.agentTab !== targetId) return false
+    const physicalOwner = this.activePhysicalTabOwner(this.canonicalPhysicalTabId(targetId))
+    if (physicalOwner && physicalOwner.tabId !== targetId) return false
+    return true
   }
 
   private isTabActivelyReferenced(targetId: string, excludeSessionId?: string): boolean {
@@ -3549,24 +3983,440 @@ export class ExternalBrowserManager {
     return false
   }
 
-  private findActiveControllerSession(targetId: string): ExternalSession | null {
+  private findChannelControllerSession(targetId: string): ExternalSession | null {
+    let activeAgent: ExternalSession | null = null
+    let idleAgent: ExternalSession | null = null
     let fallback: ExternalSession | null = null
     for (const session of this.sessions.values()) {
       if (!this.isTabCompatibleWithSession(session, targetId)) continue
-      if (session.agentTab === targetId) return session
-      if (!fallback && this.sessionReferencesTab(session, targetId)) fallback = session
+      if (session.agentTab === targetId) {
+        const isActive = this.deps.control(session.sessionId).kind !== 'idle'
+        if (isActive) {
+          if (!activeAgent || session.generation > activeAgent.generation) {
+            activeAgent = session
+          }
+        } else if (!idleAgent || session.generation > idleAgent.generation) {
+          idleAgent = session
+        }
+      } else if (!fallback && this.sessionReferencesTab(session, targetId)) {
+        fallback = session
+      }
     }
-    return fallback
+    return activeAgent ?? idleAgent ?? fallback
+  }
+
+  private findActiveControllerSession(targetId: string): ExternalSession | null {
+    const physicalOwner = this.activePhysicalTabOwner(this.canonicalPhysicalTabId(targetId))
+    if (physicalOwner) {
+      if (physicalOwner.tabId !== targetId) return null
+      const ownerSession = this.sessions.get(physicalOwner.sessionId)
+      if (
+        ownerSession &&
+        this.isTabCompatibleWithSession(ownerSession, targetId) &&
+        ownerSession.agentTab === targetId
+      ) {
+        return ownerSession
+      }
+    }
+    return this.findChannelControllerSession(targetId)
   }
 
   private async waitForPendingTeardown(sessionId: string, targetId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
     const waits: Promise<void>[] = []
     if (session?.pendingTeardown) waits.push(session.pendingTeardown)
-    const targetDetach = this.pendingDetaches.get(targetId)
-    if (targetDetach) waits.push(targetDetach)
+    for (const eqId of this.equivalentTabIds(targetId)) {
+      const targetDetach = this.pendingDetaches.get(eqId)
+      if (targetDetach) waits.push(targetDetach)
+    }
     if (waits.length === 0) return
     await Promise.allSettled(waits)
+  }
+
+  private canonicalPhysicalTabId(tabId: string): string {
+    if (parseExtensionTabId(tabId) !== null) {
+      return this.extToCdpTargetId.get(tabId) ?? tabId
+    }
+    return tabId
+  }
+
+  private equivalentTabIds(tabId: string): string[] {
+    if (parseExtensionTabId(tabId) !== null) {
+      const cdpId = this.extToCdpTargetId.get(tabId)
+      if (!cdpId) return [tabId]
+      const out = new Set<string>([tabId, cdpId])
+      const peers = this.cdpToExtTabIds.get(cdpId)
+      if (peers) {
+        for (const peerId of peers) out.add(peerId)
+      }
+      return [...out]
+    }
+    const extIds = this.cdpToExtTabIds.get(tabId)
+    if (!extIds || extIds.size === 0) return [tabId]
+    return [tabId, ...extIds]
+  }
+
+  private peerChannelTabIds(tabId: string): string[] {
+    return this.equivalentTabIds(tabId).filter((id) => id !== tabId)
+  }
+
+  private isChannelTargetLive(tabId: string): boolean {
+    const ext = this.extTargets.get(tabId)
+    if (ext) return !ext.isDestroyed() && ext.isAttached()
+    const direct = this.client?.attachedTarget(tabId)
+    return Boolean(direct && !direct.isDestroyed())
+  }
+
+  private activePhysicalTabOwner(physicalTabId: string): PhysicalTabOwner | null {
+    const owner = this.physicalTabOwners.get(physicalTabId)
+    if (!owner) return null
+    const session = this.sessions.get(owner.sessionId)
+    if (
+      !session ||
+      session.generation !== owner.generation ||
+      this.engineOf(session.sessionId) !== owner.engine ||
+      session.agentTab !== owner.tabId ||
+      !this.isTabCompatibleWithSession(session, owner.tabId) ||
+      this.canonicalPhysicalTabId(owner.tabId) !== physicalTabId
+    ) {
+      this.physicalTabOwners.delete(physicalTabId)
+      return null
+    }
+    return owner
+  }
+
+  private claimPhysicalTabOwner(session: ExternalSession, tabId: string): void {
+    const engine = this.engineOf(session.sessionId)
+    if (engine !== 'autoconnect' && engine !== 'extension') return
+    if (!this.isTabCompatibleWithSession(session, tabId)) return
+    const physicalId = this.canonicalPhysicalTabId(tabId)
+    this.physicalTabOwners.set(physicalId, {
+      sessionId: session.sessionId,
+      tabId,
+      engine,
+      generation: session.generation,
+    })
+  }
+
+  private clearPhysicalTabOwnerIfMatches(tabId: string, sessionId: string): void {
+    const physicalId = this.canonicalPhysicalTabId(tabId)
+    const owner = this.physicalTabOwners.get(physicalId)
+    if (owner && owner.tabId === tabId && owner.sessionId === sessionId) {
+      this.physicalTabOwners.delete(physicalId)
+    }
+  }
+
+  private clearPhysicalTabOwnerByTabId(tabId: string): void {
+    for (const [physicalId, owner] of this.physicalTabOwners) {
+      if (owner.tabId === tabId || physicalId === tabId) {
+        this.physicalTabOwners.delete(physicalId)
+      }
+    }
+  }
+
+  private recordExtensionTargetMapping(
+    extId: string,
+    rawTargetId: unknown,
+    options?: { deferReconcile?: boolean },
+  ): void {
+    const nextTargetId = normalizeReportedTargetId(rawTargetId)
+    if (!nextTargetId) return
+    const parsed = parseExtensionTabId(extId)
+    if (!parsed) return
+
+    const prevTargetId = this.extToCdpTargetId.get(extId)
+    if (prevTargetId === nextTargetId) {
+      this.extTargets.get(extId)?.updateMeta({ cdpTargetId: nextTargetId })
+      const known = this.extKnownTabs.get(extId)
+      if (known) known.targetId = nextTargetId
+      return
+    }
+
+    if (prevTargetId) {
+      const prevSet = this.cdpToExtTabIds.get(prevTargetId)
+      if (prevSet) {
+        prevSet.delete(extId)
+        if (prevSet.size === 0) this.cdpToExtTabIds.delete(prevTargetId)
+      }
+    }
+
+    // Within the same browser profile instance, one CDP page target belongs to one tabId at a time.
+    const existingForCdp = this.cdpToExtTabIds.get(nextTargetId)
+    if (existingForCdp) {
+      for (const otherExtId of [...existingForCdp]) {
+        if (
+          otherExtId !== extId &&
+          parseExtensionTabId(otherExtId)?.instanceId === parsed.instanceId
+        ) {
+          existingForCdp.delete(otherExtId)
+          if (this.extToCdpTargetId.get(otherExtId) === nextTargetId) {
+            this.extToCdpTargetId.delete(otherExtId)
+          }
+        }
+      }
+    }
+
+    this.extToCdpTargetId.set(extId, nextTargetId)
+    let extSet = this.cdpToExtTabIds.get(nextTargetId)
+    if (!extSet) {
+      extSet = new Set<string>()
+      this.cdpToExtTabIds.set(nextTargetId, extSet)
+    }
+    extSet.add(extId)
+    this.extTargets.get(extId)?.updateMeta({ cdpTargetId: nextTargetId })
+    const known = this.extKnownTabs.get(extId)
+    if (known) known.targetId = nextTargetId
+
+    // Migrate any unmapped or previous-targetId physical ownership entry onto the new CDP targetId.
+    const unmappedOwner = this.physicalTabOwners.get(extId)
+    const prevOwner = prevTargetId ? this.physicalTabOwners.get(prevTargetId) : undefined
+    const migrated =
+      unmappedOwner && unmappedOwner.tabId === extId
+        ? unmappedOwner
+        : prevOwner && prevOwner.tabId === extId
+          ? prevOwner
+          : null
+    if (unmappedOwner && unmappedOwner.tabId === extId) {
+      this.physicalTabOwners.delete(extId)
+    }
+    if (prevTargetId && prevOwner && prevOwner.tabId === extId) {
+      this.physicalTabOwners.delete(prevTargetId)
+    }
+    if (migrated) {
+      const existingOwner = this.activePhysicalTabOwner(nextTargetId)
+      if (!existingOwner) {
+        this.physicalTabOwners.set(nextTargetId, migrated)
+      } else {
+        const migratedActive = this.deps.control(migrated.sessionId).kind !== 'idle'
+        const existingActive = this.deps.control(existingOwner.sessionId).kind !== 'idle'
+        if (
+          (migratedActive && !existingActive) ||
+          (migratedActive === existingActive && migrated.generation > existingOwner.generation)
+        ) {
+          this.physicalTabOwners.set(nextTargetId, migrated)
+        }
+      }
+    }
+
+    if (!options?.deferReconcile) {
+      this.reconcileCrossChannelConflictIfLive(extId)
+    }
+  }
+
+  private clearExtensionTargetMapping(extId: string): void {
+    const cdpId = this.extToCdpTargetId.get(extId)
+    this.extToCdpTargetId.delete(extId)
+    if (cdpId) {
+      const set = this.cdpToExtTabIds.get(cdpId)
+      if (set) {
+        set.delete(extId)
+        if (set.size === 0) this.cdpToExtTabIds.delete(cdpId)
+      }
+    }
+  }
+
+  private clearMappingsForCdpTarget(cdpTargetId: string): void {
+    const extIds = this.cdpToExtTabIds.get(cdpTargetId)
+    if (!extIds) return
+    for (const extId of extIds) {
+      if (this.extToCdpTargetId.get(extId) === cdpTargetId) {
+        this.extToCdpTargetId.delete(extId)
+      }
+    }
+    this.cdpToExtTabIds.delete(cdpTargetId)
+  }
+
+  private clearMappingsForInstance(instanceId: string): void {
+    for (const extId of [...this.extToCdpTargetId.keys()]) {
+      if (parseExtensionTabId(extId)?.instanceId === instanceId) {
+        this.clearExtensionTargetMapping(extId)
+      }
+    }
+  }
+
+  private revokeTabFromSessions(tabId: string): boolean {
+    let changed = false
+    for (const session of this.sessions.values()) {
+      const wasAgent = session.agentTab === tabId
+      const had =
+        wasAgent || session.ownedTabs.includes(tabId) || session.sharedTabs.includes(tabId)
+      if (!had) continue
+      changed = true
+      this.bumpSessionGeneration(session)
+      session.ownedTabs = session.ownedTabs.filter((id) => id !== tabId)
+      session.sharedTabs = session.sharedTabs.filter((id) => id !== tabId)
+      session.allowedTabs.delete(tabId)
+      if (wasAgent) {
+        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        this.deps.agentTabClosed(session.sessionId)
+      }
+      this.emitSession(session.sessionId)
+    }
+    return changed
+  }
+
+  /**
+   * Enforces cross-channel physical tab exclusion before a channel attaches or locks a tab:
+   * revokes peer-channel controllers/references on the same CDP targetId, sends idle overlays,
+   * removes listeners, and detaches peer targets. Returns null when no peer teardown is needed.
+   */
+  private evictCrossChannelPeers(
+    _claimingSessionId: string,
+    claimingTabId: string,
+  ): Promise<void> | null {
+    const peers = this.peerChannelTabIds(claimingTabId)
+    if (peers.length === 0) return null
+
+    const teardownTasks: Promise<void>[] = []
+    let mutatedSessions = false
+    for (const peerId of peers) {
+      const currentOwner = this.physicalTabOwners.get(this.canonicalPhysicalTabId(peerId))
+      if (currentOwner?.tabId === peerId) {
+        this.physicalTabOwners.delete(this.canonicalPhysicalTabId(peerId))
+      }
+      if (this.revokeTabFromSessions(peerId)) {
+        mutatedSessions = true
+      }
+      if (
+        this.isChannelTargetLive(peerId) ||
+        this.targetCleanups.has(peerId) ||
+        this.directOverlayWorlds.has(peerId) ||
+        this.pendingDetaches.has(peerId)
+      ) {
+        teardownTasks.push(this.detachTargetClean(peerId))
+      }
+    }
+
+    if (mutatedSessions || teardownTasks.length > 0) {
+      this.syncDirectHeartbeatTimer()
+      this.syncExtensionStates()
+    }
+    if (teardownTasks.length === 0) return null
+    return Promise.all(teardownTasks).then(() => {})
+  }
+
+  private handleExtensionOverlayConflict(
+    conn: ExtensionConnection,
+    conflict: ExtensionOverlayConflict,
+  ): void {
+    const extId = formatExtensionTabId(conn.instanceId, conflict.tabId)
+    const target = this.extTargets.get(extId)
+    if (!target || target.isDestroyed() || !target.isAttached()) return
+    if (conflict.targetId) {
+      this.recordExtensionTargetMapping(extId, conflict.targetId, { deferReconcile: true })
+    }
+    this.arbitrateOverlayConflict('extension', extId, conflict.conflictingHostId)
+  }
+
+  /**
+   * Arbitrates an overlay conflict reported over either trusted isolated-world channel.
+   * Verifies main-process authoritative state so webpage-spoofed DOM host IDs never revoke a
+   * legitimate controller; only tears down non-authoritative channels that actually exist.
+   */
+  private arbitrateOverlayConflict(
+    reporterChannel: 'autoconnect' | 'extension',
+    reporterTabId: string,
+    conflictingHostId: string,
+  ): void {
+    const expectedPeerHostId =
+      reporterChannel === 'autoconnect' ? EXTENSION_OVERLAY_HOST_ID : EXTERNAL_OVERLAY_HOST_ID
+    if (conflictingHostId !== expectedPeerHostId) return
+    if (!this.isChannelTargetLive(reporterTabId)) return
+
+    const livePeers = this.peerChannelTabIds(reporterTabId).filter(
+      (id) => this.isChannelTargetLive(id) || this.findChannelControllerSession(id) !== null,
+    )
+    if (livePeers.length === 0) return
+
+    this.reconcileConflictingChannelTargets(this.canonicalPhysicalTabId(reporterTabId), [
+      reporterTabId,
+      ...livePeers,
+    ])
+  }
+
+  private reconcileCrossChannelConflictIfLive(tabId: string): void {
+    const candidates = this.equivalentTabIds(tabId).filter(
+      (id) => this.isChannelTargetLive(id) || this.findChannelControllerSession(id) !== null,
+    )
+    if (candidates.length < 2) return
+    this.reconcileConflictingChannelTargets(this.canonicalPhysicalTabId(tabId), candidates)
+  }
+
+  private resolveAuthoritativeTabId(
+    physicalId: string,
+    candidates: readonly string[],
+  ): string | null {
+    if (candidates.length === 0) return null
+    const owner = this.activePhysicalTabOwner(physicalId)
+    const activeControllers: { tabId: string; session: ExternalSession; active: boolean }[] = []
+    for (const tabId of candidates) {
+      const controller = this.findChannelControllerSession(tabId)
+      if (controller && controller.agentTab === tabId) {
+        activeControllers.push({
+          tabId,
+          session: controller,
+          active: this.deps.control(controller.sessionId).kind !== 'idle',
+        })
+      }
+    }
+    if (owner && candidates.includes(owner.tabId)) {
+      const ownerActive = this.deps.control(owner.sessionId).kind !== 'idle'
+      if (ownerActive || !activeControllers.some((entry) => entry.active)) {
+        return owner.tabId
+      }
+    }
+    if (activeControllers.length > 0) {
+      activeControllers.sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1
+        if (a.session.generation !== b.session.generation) {
+          return b.session.generation - a.session.generation
+        }
+        return this.targetGeneration(b.tabId) - this.targetGeneration(a.tabId)
+      })
+      return activeControllers[0]!.tabId
+    }
+    const sorted = [...candidates].sort((a, b) => {
+      const aRef = this.isTabActivelyReferenced(a)
+      const bRef = this.isTabActivelyReferenced(b)
+      if (aRef !== bRef) return aRef ? -1 : 1
+      return this.targetGeneration(b) - this.targetGeneration(a)
+    })
+    return sorted[0] ?? null
+  }
+
+  private reconcileConflictingChannelTargets(
+    physicalId: string,
+    candidates: readonly string[],
+  ): void {
+    const unique = [...new Set(candidates)]
+    if (unique.length < 2) return
+    const winner = this.resolveAuthoritativeTabId(physicalId, unique)
+    if (!winner) return
+
+    let mutatedSessions = false
+    for (const tabId of unique) {
+      if (tabId === winner) continue
+      this.clearPhysicalTabOwnerByTabId(tabId)
+      if (this.revokeTabFromSessions(tabId)) {
+        mutatedSessions = true
+      }
+      if (
+        this.isChannelTargetLive(tabId) ||
+        this.targetCleanups.has(tabId) ||
+        this.directOverlayWorlds.has(tabId)
+      ) {
+        void this.detachTargetClean(tabId)
+      }
+    }
+
+    const winnerController = this.findChannelControllerSession(winner)
+    if (winnerController && winnerController.agentTab === winner) {
+      this.claimPhysicalTabOwner(winnerController, winner)
+    }
+    this.syncDirectHeartbeatTimer()
+    if (mutatedSessions) {
+      this.syncExtensionStates()
+    }
   }
 
   private async sendIdleOverlay(
@@ -3750,6 +4600,7 @@ export class ExternalBrowserManager {
 
     const teardownTasks: Promise<void>[] = []
     for (const tabId of tabsToRelease) {
+      this.clearPhysicalTabOwnerIfMatches(tabId, sessionId)
       if (!this.isTabActivelyReferenced(tabId)) {
         teardownTasks.push(this.detachTargetClean(tabId))
       } else if (tabId === prevAgentTab) {
@@ -3763,12 +4614,24 @@ export class ExternalBrowserManager {
       session.agentTab !== prevAgentTab &&
       this.isTabCompatibleWithSession(session, session.agentTab)
     ) {
+      this.claimPhysicalTabOwner(session, session.agentTab)
+      const peerTeardown = this.evictCrossChannelPeers(sessionId, session.agentTab)
       const nextTarget = this.tabTarget(session.agentTab)
       if (nextTarget && !nextTarget.isDestroyed()) {
-        void this.syncOverlayForTab(sessionId, nextTarget, undefined, {
-          sessionGeneration: session.generation,
-          targetGeneration: this.targetGeneration(session.agentTab),
-        })
+        const nextTabId = session.agentTab
+        const sessionGen = session.generation
+        const targetGen = this.targetGeneration(nextTabId)
+        const sync = (): void => {
+          void this.syncOverlayForTab(sessionId, nextTarget, undefined, {
+            sessionGeneration: sessionGen,
+            targetGeneration: targetGen,
+          })
+        }
+        if (peerTeardown) {
+          void peerTeardown.then(sync)
+        } else {
+          sync()
+        }
       }
     }
 
@@ -3799,8 +4662,9 @@ export class ExternalBrowserManager {
   }
 
   private isTabReferencedAnywhere(targetId: string): boolean {
+    const ids = this.equivalentTabIds(targetId)
     for (const session of this.sessions.values()) {
-      if (session.ownedTabs.includes(targetId) || session.sharedTabs.includes(targetId)) {
+      if (ids.some((id) => session.ownedTabs.includes(id) || session.sharedTabs.includes(id))) {
         return true
       }
     }
@@ -3977,6 +4841,7 @@ export class ExternalBrowserManager {
         sharedTabs: [],
         allowedTabs: new Set(),
         allowedTargets: new Set(),
+        approvedOrigins: new Set(),
         agentTab: null,
         idleTimer: null,
         extensionInstanceId: null,

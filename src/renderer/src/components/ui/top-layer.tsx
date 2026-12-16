@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from '@renderer/lib/top-layer'
-import { useProtectedContainer } from './protected-surface-context'
+import { useProtectedContainer, useProtectedHostMode } from './protected-surface-context'
 import { HostModalLayerContext, useHostModalLayerId } from './top-layer-context'
 
 export { HostModalLayerContext, useHostModalLayerId }
@@ -108,11 +108,13 @@ export function useHostModalContainer(
 
 /**
  * Promotes portaled non-modal overlays (Popover, Menu, Select, Combobox, HoverCard, Tooltip)
- * into the controlled host Top Layer while mounted, passing through unchanged inside ProtectedSurface.
+ * into the controlled host Top Layer while mounted, passing through unchanged only inside
+ * protected overlay modals (which already sit in the highest top-layer tier).
  */
 export function HostPopoverTopLayer({ children }: { children: ReactNode }) {
   const protectedContainer = useProtectedContainer()
-  if (protectedContainer) return <>{children}</>
+  const protectedMode = useProtectedHostMode()
+  if (protectedContainer !== null && protectedMode === 'overlay') return <>{children}</>
   return <HostPopoverTopLayerInner>{children}</HostPopoverTopLayerInner>
 }
 

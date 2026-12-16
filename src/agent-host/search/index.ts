@@ -11,7 +11,7 @@ import type { IndexedMessage } from './messages'
 import { snippetOf } from './snippet'
 
 /** 索引库表与存储格式版本；升级格式时使用独立文件名，便于安全重建并释放旧版膨胀库空间。 */
-export const INDEX_FORMAT = 3
+export const INDEX_FORMAT = 4
 export const INDEX_FILE = `search-${INDEX_FORMAT}.db`
 
 // A word of fewer characters has no trigram, so it is matched by `instr` instead.
@@ -30,7 +30,7 @@ const SQLITE_CANTOPEN = 14
 // `source` holds when each session's thread last changed as the index last saw it: the index of
 // a session is current when that matches the thread database's own mark. `global` is 1 for
 // user/agent messages and conversational cards indexed in FTS5, and 0 for in-session-only tool
-// steps and thoughts scanned by `findIn`.
+// steps and thoughts scanned by `findIn` (which only reads `folded`, so `text` stays empty).
 const TABLES = `
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
   CREATE TABLE source (session_id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
@@ -291,7 +291,9 @@ export class SearchIndex {
         OR text IS NOT excluded.text
         OR folded IS NOT excluded.folded`)
     for (const { pos, entryId, role, text, global } of messages) {
-      insert.run(sessionId, pos, entryId, role, global === false ? 0 : 1, text, foldBulk(text))
+      const isGlobal = global === false ? 0 : 1
+      const storedText = isGlobal === 1 ? text : ''
+      insert.run(sessionId, pos, entryId, role, isGlobal, storedText, foldBulk(text))
     }
   }
 
@@ -523,12 +525,14 @@ export class SearchIndex {
     for (const { sessionId, pos } of picks) {
       const row = read.get(sessionId, pos)
       if (!row) continue
+      const folded = String(row.folded)
+      const text = String(row.text) || folded
       out.push({
         sessionId,
         pos,
         entryId: String(row.entry_id),
         role: row.role === 'user' ? 'user' : 'agent',
-        snippet: snippetOf(String(row.text), String(row.folded), words[0]!),
+        snippet: snippetOf(text, folded, words[0]!),
       })
     }
     return out

@@ -2,19 +2,32 @@
 // anti-loop / anti-spam guardrails, brief seeding, work routing isolation, and
 // SessionManager.isUserBotMainTurn gating.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
-import { botChatOfSession, botChats, botRequestChatSession } from '@shared/bots'
+import { botChatOfSession, botChats, botRequestChatSession, type BotRequest } from '@shared/bots'
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, FromSession, UserContent } from '@shared/thread'
 import type { InstalledBotChannel } from '../plugins/service'
 import { SessionManager } from '../sessions'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import {
+  BotManager,
+  DELIVERY_CLEANUP_MAX_RETRIES,
+  isPermanentDeliveryCleanupError,
+  type BotManagerDeps,
+  type BotSessionBridge,
+} from './manager'
+import {
+  BotStorage,
+  STORED_TERMINAL_ASKED_CHARS,
+  STORED_TERMINAL_ERROR_CHARS,
+  STORED_TERMINAL_PROMPT_CHARS,
+  STORED_TERMINAL_SUMMARY_CHARS,
+} from './storage'
 
 const TG_PLUGIN = 'p111111111111'
 const TG_KEY = botChannelKey(TG_PLUGIN, 'telegram')
@@ -1281,5 +1294,397 @@ describe('BotManager circular dependency protection for retry_of + after (#6335)
     expect(xRec.status).toBe('failed')
     expect(xRec.error).toMatch(/Circular dependency/i)
     expect(yRec.status).toBe('failed')
+  })
+})
+
+describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-persist-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('coalesces concurrent persistRequests and persistHandoffs writes into one in-flight + one trailing write', async () => {
+    const manager = h.makeManager()
+    await manager.load()
+    type InternalPersist = {
+      storage: BotStorage
+      requests: Map<string, BotRequest>
+      persistRequests: () => Promise<void>
+      persistHandoffs: () => Promise<void>
+    }
+    const internal = manager as unknown as InternalPersist
+    const origSaveRequests = internal.storage.saveRequests.bind(internal.storage)
+    const origSaveHandoffs = internal.storage.saveHandoffs.bind(internal.storage)
+
+    let releaseFirstReq!: () => void
+    const firstReqGate = new Promise<void>((resolve) => {
+      releaseFirstReq = resolve
+    })
+    let reqWrites = 0
+    const reqSpy = vi
+      .spyOn(internal.storage, 'saveRequests')
+      .mockImplementation(async (requests, pinned) => {
+        reqWrites += 1
+        if (reqWrites === 1) await firstReqGate
+        return origSaveRequests(requests, pinned)
+      })
+
+    let releaseFirstHo!: () => void
+    const firstHoGate = new Promise<void>((resolve) => {
+      releaseFirstHo = resolve
+    })
+    let hoWrites = 0
+    const hoSpy = vi
+      .spyOn(internal.storage, 'saveHandoffs')
+      .mockImplementation(async (handoffs, history) => {
+        hoWrites += 1
+        if (hoWrites === 1) await firstHoGate
+        return origSaveHandoffs(handoffs, history)
+      })
+
+    try {
+      // Trigger first request write so it enters the in-flight gate.
+      const firstReq = internal.persistRequests()
+      await vi.waitFor(() => expect(reqWrites).toBe(1))
+
+      // Queue 8 rapid mutations while write #1 is in flight -> all share ONE trailing write.
+      const burstReqs = Array.from({ length: 8 }, () => internal.persistRequests())
+      releaseFirstReq()
+      await Promise.all([firstReq, ...burstReqs])
+      expect(reqWrites).toBe(2)
+
+      // Same coalescing guarantee for persistHandoffs.
+      const firstHo = internal.persistHandoffs()
+      await vi.waitFor(() => expect(hoWrites).toBe(1))
+      const burstHos = Array.from({ length: 8 }, () => internal.persistHandoffs())
+      releaseFirstHo()
+      await Promise.all([firstHo, ...burstHos])
+      expect(hoWrites).toBe(2)
+    } finally {
+      reqSpy.mockRestore()
+      hoSpy.mockRestore()
+    }
+  })
+
+  it('writes compact JSON and trims prompts only on non-retryable terminal records while preserving retryable prompts', async () => {
+    const storage = new BotStorage(tmpDir, () => {})
+    const bigPrompt = 'P'.repeat(5_000)
+    const bigSummary = 'S'.repeat(3_000)
+    const bigError = 'E'.repeat(3_000)
+    const bigAsked = 'A'.repeat(1_500)
+    const base = (id: string, overrides: Partial<BotRequest>): BotRequest => ({
+      id,
+      botId: 'bot-persist1',
+      title: id,
+      prompt: bigPrompt,
+      source: { kind: 'channel', asked: bigAsked },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'edit', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: `sess-${id}`,
+      status: 'delivered',
+      summary: bigSummary,
+      error: bigError,
+      dedupKey: null,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      startedAt: 1_100,
+      endedAt: 2_000,
+      archivedAt: null,
+      ...overrides,
+    })
+
+    const records: BotRequest[] = [
+      base('req-running', { status: 'running', endedAt: null }),
+      base('req-queued', { status: 'queued', startedAt: null, endedAt: null }),
+      base('req-failed-retryable', { status: 'failed' }),
+      base('req-expired-retryable', { status: 'expired' }),
+      base('req-cancelled-unarchived', { status: 'cancelled', archivedAt: null }),
+      base('req-cancelled-archived', { status: 'cancelled', archivedAt: 2_500 }),
+      base('req-failed-superseded', { status: 'failed', supersededBy: 'req-running' }),
+      base('req-delivered', { status: 'delivered' }),
+      base('req-delivered-pinned', { status: 'delivered' }),
+    ]
+
+    await storage.saveRequests(records, new Set(['req-delivered-pinned']))
+
+    // Raw JSON must be compact (no 2-space pretty-printing).
+    const raw = await readFile(path.join(tmpDir, 'state', 'bots-requests.json'), 'utf8')
+    expect(raw.includes('\n  ')).toBe(false)
+
+    // In-memory request objects must never be mutated by saveRequests.
+    for (const r of records) {
+      expect(r.prompt.length).toBe(5_000)
+      expect(r.summary?.length).toBe(3_000)
+    }
+
+    const loaded = new Map((await storage.loadRequests()).map((r) => [r.id, r]))
+
+    // Active, queued, pinned, and retryable records keep full prompts.
+    for (const id of [
+      'req-running',
+      'req-queued',
+      'req-failed-retryable',
+      'req-expired-retryable',
+      'req-cancelled-unarchived',
+      'req-delivered-pinned',
+    ]) {
+      expect(loaded.get(id)?.prompt).toBe(bigPrompt)
+    }
+    // Pinned handoff records also preserve full summary.
+    expect(loaded.get('req-delivered-pinned')?.summary).toBe(bigSummary)
+
+    // Non-retryable terminal records trim prompt, summary, error, and source.asked.
+    for (const id of ['req-delivered', 'req-failed-superseded', 'req-cancelled-archived']) {
+      const item = loaded.get(id)!
+      expect(item.prompt.length).toBe(STORED_TERMINAL_PROMPT_CHARS)
+      expect(item.prompt.endsWith('…')).toBe(true)
+      expect(item.summary?.length).toBe(STORED_TERMINAL_SUMMARY_CHARS)
+      expect(item.error?.length).toBe(STORED_TERMINAL_ERROR_CHARS)
+      expect(item.source.asked?.length).toBe(STORED_TERMINAL_ASKED_CHARS)
+    }
+
+    // Retryable terminal records keep full prompt/asked while capping display-only summary/error.
+    expect(loaded.get('req-failed-retryable')?.source.asked).toBe(bigAsked)
+    expect(loaded.get('req-failed-retryable')?.summary?.length).toBe(STORED_TERMINAL_SUMMARY_CHARS)
+    expect(loaded.get('req-failed-retryable')?.error?.length).toBe(STORED_TERMINAL_ERROR_CHARS)
+  })
+})
+
+describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#6522)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-sweep-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('classifies permanent vs transient worktree cleanup errors accurately', () => {
+    const eperm = Object.assign(new Error('permission issue'), { code: 'EPERM' })
+    const enoent = Object.assign(new Error('missing dir'), { code: 'ENOENT' })
+    expect(isPermanentDeliveryCleanupError(eperm)).toBe(true)
+    expect(isPermanentDeliveryCleanupError(enoent)).toBe(true)
+    expect(
+      isPermanentDeliveryCleanupError(
+        new Error(
+          'git worktree list: fatal: Unable to read current working directory: Operation not permitted',
+        ),
+      ),
+    ).toBe(true)
+    expect(isPermanentDeliveryCleanupError(new Error('fatal: not a git repository: .git'))).toBe(
+      true,
+    )
+    expect(
+      isPermanentDeliveryCleanupError(new Error("fatal: '/tmp/wt' is not a working tree")),
+    ).toBe(true)
+    expect(isPermanentDeliveryCleanupError(new Error('git status: timed out'))).toBe(false)
+    expect(
+      isPermanentDeliveryCleanupError(new Error("Unable to create '.git/index.lock': File exists")),
+    ).toBe(false)
+  })
+
+  it('backs off exponentially on transient errors, caps retries, and skips fetchProject while backed off or stopped', async () => {
+    let clock = 1_000_000_000
+    const fetched: string[] = []
+    const removeCalls: string[] = []
+    h.bridge.removeBotWorktree = vi.fn(async (sessionId: string) => {
+      removeCalls.push(sessionId)
+      throw new Error('git status: timed out')
+    })
+    const manager = h.makeManager({
+      now: () => clock,
+      fetchProject: async (projectPath) => {
+        fetched.push(projectPath)
+      },
+    })
+    const bot = await manager.create({ name: 'Sweeper', handle: 'sweeper', agentId: 'claude-code' })
+    type InternalSweep = {
+      requests: Map<string, BotRequest>
+      sweepDeliveries: () => Promise<void>
+    }
+    const internal = manager as unknown as InternalSweep
+    internal.requests.set('req-timeout', {
+      id: 'req-timeout',
+      botId: bot.id,
+      title: 'Timeout worktree',
+      prompt: 'test',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/slow-repo',
+      projectName: 'slow-repo',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'edit', web: true },
+      worktree: true,
+      branch: 'bot/timeout',
+      sessionId: 'sess-timeout',
+      status: 'delivered',
+      summary: 'done',
+      error: null,
+      dedupKey: null,
+      createdAt: clock - 10_000,
+      updatedAt: clock - 5_000,
+      startedAt: clock - 9_000,
+      endedAt: clock - 5_000,
+      archivedAt: null,
+      delivery: {
+        summary: 'done',
+        checks: [],
+        checksMs: null,
+        rule: null,
+        steps: [],
+        base: 'main',
+        added: 1,
+        removed: 0,
+        files: 1,
+        reportedAt: clock - 5_000,
+      },
+    })
+
+    const MIN = 60_000
+    // Attempt 1 fails -> next retry in 30m (15m * 2^1).
+    await internal.sweepDeliveries()
+    expect(removeCalls).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+
+    // 15m later: backed off -> neither fetchProject nor removeBotWorktree runs.
+    clock += 15 * MIN
+    await internal.sweepDeliveries()
+    expect(removeCalls).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+
+    // +15m (30m total): attempt 2 runs and fails -> next retry in 60m.
+    clock += 15 * MIN
+    await internal.sweepDeliveries()
+    expect(removeCalls).toHaveLength(2)
+    expect(fetched).toHaveLength(2)
+
+    // +30m (< 60m): still backed off.
+    clock += 30 * MIN
+    await internal.sweepDeliveries()
+    expect(removeCalls).toHaveLength(2)
+    expect(fetched).toHaveLength(2)
+
+    // Run remaining transient retries up to DELIVERY_CLEANUP_MAX_RETRIES.
+    for (let attempt = 3; attempt <= DELIVERY_CLEANUP_MAX_RETRIES; attempt++) {
+      clock += 24 * 60 * MIN
+      await internal.sweepDeliveries()
+      expect(removeCalls).toHaveLength(attempt)
+    }
+
+    // Once DELIVERY_CLEANUP_MAX_RETRIES is reached, automatic sweeps stop completely.
+    clock += 24 * 60 * MIN
+    await internal.sweepDeliveries()
+    expect(removeCalls).toHaveLength(DELIVERY_CLEANUP_MAX_RETRIES)
+    expect(fetched).toHaveLength(DELIVERY_CLEANUP_MAX_RETRIES)
+
+    // An explicit user delivery action clears the failure state so cleanup can proceed.
+    h.bridge.removeBotWorktree = vi.fn(async () => 'removed' as const)
+    await manager.deliveryAction('req-timeout', 'merge')
+    expect(internal.requests.get('req-timeout')?.delivery?.cleanedAt).toBe(clock)
+  })
+
+  it('stops retrying immediately on permanent errors while healthy projects continue sweeping', async () => {
+    let clock = 2_000_000_000
+    const fetched: string[] = []
+    const removed: string[] = []
+    h.bridge.removeBotWorktree = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'sess-eperm') {
+        throw new Error(
+          'git worktree list: fatal: Unable to read current working directory: Operation not permitted',
+        )
+      }
+      removed.push(sessionId)
+      return 'removed' as const
+    })
+    const manager = h.makeManager({
+      now: () => clock,
+      fetchProject: async (projectPath) => {
+        fetched.push(projectPath)
+      },
+    })
+    const bot = await manager.create({ name: 'PermBot', handle: 'permbot', agentId: 'claude-code' })
+    type InternalSweep = {
+      requests: Map<string, BotRequest>
+      sweepDeliveries: () => Promise<void>
+    }
+    const internal = manager as unknown as InternalSweep
+    const makeDelivered = (id: string, projectPath: string, sessionId: string): BotRequest => ({
+      id,
+      botId: bot.id,
+      title: id,
+      prompt: 'test',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath,
+      projectName: path.basename(projectPath),
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'edit', web: true },
+      worktree: true,
+      branch: `bot/${id}`,
+      sessionId,
+      status: 'delivered',
+      summary: 'done',
+      error: null,
+      dedupKey: null,
+      createdAt: clock - 10_000,
+      updatedAt: clock - 5_000,
+      startedAt: clock - 9_000,
+      endedAt: clock - 5_000,
+      archivedAt: null,
+      delivery: {
+        summary: 'done',
+        checks: [],
+        checksMs: null,
+        rule: null,
+        steps: [],
+        base: 'main',
+        added: 1,
+        removed: 0,
+        files: 1,
+        reportedAt: clock - 5_000,
+      },
+    })
+    internal.requests.set(
+      'req-eperm',
+      makeDelivered('req-eperm', '/Users/dev/tcc-blocked', 'sess-eperm'),
+    )
+    internal.requests.set('req-ok', makeDelivered('req-ok', '/Users/dev/healthy-repo', 'sess-ok'))
+
+    await internal.sweepDeliveries()
+    expect(removed).toEqual(['sess-ok'])
+    expect(fetched).toEqual(['/Users/dev/tcc-blocked', '/Users/dev/healthy-repo'])
+
+    // Even days later, the permanently failed project is never fetched or retried again.
+    clock += 24 * 60 * 60_000
+    await internal.sweepDeliveries()
+    expect(fetched).toEqual(['/Users/dev/tcc-blocked', '/Users/dev/healthy-repo'])
+    expect(h.bridge.removeBotWorktree).toHaveBeenCalledTimes(2)
   })
 })

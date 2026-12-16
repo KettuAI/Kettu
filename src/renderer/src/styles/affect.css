@@ -717,7 +717,7 @@
   height: 16px;
   margin-left: auto;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--attention-dot);
   font-size: calc(10.5px * var(--type-scale-caption));
   font-weight: var(--weight-semibold);
@@ -762,7 +762,7 @@
   border-radius: var(--status-dot-radius);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
-/* 侧边栏「定时任务」和「Bot」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
+/* 侧边栏「定时任务」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
 .kettu-nav-running {
   display: inline-flex;
   flex: none;
@@ -771,7 +771,7 @@
   height: 16px;
   margin-left: auto;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--thread-fox) 12%, transparent);
   font-size: calc(10.5px * var(--type-scale-caption));
   font-weight: var(--weight-semibold);
@@ -807,25 +807,7 @@
   background: var(--status-dot-active);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
-/* Subtle neutral pill variant for collapsed section headers (e.g. sidebar Bots header). */
-.kettu-nav-running.kettu-nav-running--subtle {
-  height: 18px;
-  padding: 0 6px;
-  border: var(--border-width) solid var(--border-default);
-  background: var(--bg-subtle);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
-}
-.kettu-nav-running--subtle .kettu-nav-running__dot {
-  width: 5px;
-  height: 5px;
-  background: var(--control-on);
-  box-shadow: none;
-}
 .kettu-bot-section-running {
-  margin-block: -1px;
-  margin-right: 0;
   transition: opacity var(--duration-fast) ease;
 }
 .ui-as.ui-as .ui-as-side__item:hover {
@@ -1144,6 +1126,7 @@
   .kettu-draft-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
+  .kettu-bot-row__top-end,
   .kettu-projects-sort,
   .kettu-host-label__state,
   .kettu-project-pin-mark,
@@ -1170,6 +1153,7 @@
     .kettu-draft-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
+    .kettu-bot-row__top-end,
     .kettu-projects-sort,
     .kettu-host-label__state,
     .kettu-project-pin-mark,
@@ -1631,7 +1615,7 @@ li[data-row-exit='dust'] > * {
   }
 }
 /* Overlay the hover-only size button on fine-pointer desktops in single-host Bots header so the
-   collapsed running pill aligns flush with the trailing action instead of leaving a 26px gap. */
+   collapsed running indicator aligns flush with the trailing action instead of leaving a 26px gap. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
   .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool {
     position: absolute;
@@ -1648,12 +1632,10 @@ li[data-row-exit='dust'] > * {
     > .kettu-bot-size-tool {
     pointer-events: auto;
   }
-  .kettu-bots-head:has(> .kettu-add-project) .kettu-bot-section-running {
-    margin-right: -2px;
-  }
   .kettu-bots-head:has(> .kettu-bot-size-tool):is(:hover, :has(:focus-visible), [data-menu])
     .kettu-bot-section-running {
     opacity: 0;
+    transition: none;
   }
 }
 /*
@@ -1799,6 +1781,10 @@ li[data-row-exit='dust'] > * {
   gap: var(--space-1);
   margin-left: auto;
   transition: opacity var(--duration-fast) ease;
+}
+.kettu-bot-row[data-has-tools] .kettu-bot-row__top-end > .kettu-row-end {
+  min-width: 0;
+  margin-left: 0;
 }
 .kettu-bot-row__top-end > .kettu-row-end[data-empty] {
   display: none;
@@ -2459,6 +2445,9 @@ li[data-row-exit='dust'] > * {
 .kettu-search {
   max-width: none;
   font-family: var(--font-sans);
+}
+.kettu-search .ui-cmc__card {
+  border-radius: var(--radius-modal);
 }
 .kettu-search .ui-cmc__list {
   max-height: min(420px, calc(100vh - 240px));
@@ -5374,7 +5363,7 @@ li[data-row-exit='dust'] > * {
   display: flex;
   align-items: center;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--tooltip-bg);
   box-shadow:
     inset 0 0 0 1px var(--tooltip-border),
@@ -5384,7 +5373,7 @@ li[data-row-exit='dust'] > * {
   height: 24px;
   gap: calc(5px * var(--spacing-scale));
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: none;
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
@@ -6310,7 +6299,7 @@ li[data-row-exit='dust'] > * {
   height: calc(100% - 112px);
   translate: -50% 0;
   overflow: hidden;
-  border-radius: calc(var(--radius) * 8 / 3);
+  border-radius: calc(var(--radius-modal) * 4 / 3);
   background: var(--panel);
   box-shadow:
     inset 0 0 0 0.5px var(--line-strong),
@@ -7055,6 +7044,7 @@ li[data-row-exit='dust'] > * {
   display: inline-flex;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
+  border-radius: var(--radius-pill);
   white-space: nowrap;
 }
 /* A state that only says all is well: a green dot and its words, not a pill. */
@@ -10725,7 +10715,7 @@ body[data-composer-menu-open] .kettu-toasts {
   height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 9999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--viewer-scrim) 72%, transparent);
   color: color-mix(in srgb, var(--on-fill) 92%, transparent);
   box-shadow:
@@ -11519,58 +11509,213 @@ body[data-composer-menu-open] .kettu-toasts {
   font-size: var(--text-small);
   color: var(--composer-faint);
 }
+/* The output speed popover: the turn's average, the last requests as bars and the latest request
+   split into its wait for the first token and its generating, coloured like the context popover. */
 .kettu-speed {
-  gap: calc(2px * var(--spacing-scale));
+  --speed-bar: var(--context-1);
+  --speed-wait: var(--context-4);
+  --speed-tint: color-mix(in srgb, var(--context-1) 28%, transparent);
+  --speed-average: color-mix(in srgb, var(--composer-ink) 34%, transparent);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px;
+}
+[data-theme='dark'] .kettu-speed {
+  --speed-tint: color-mix(in srgb, var(--context-1) 42%, transparent);
+}
+.kettu-speed__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 20px;
+}
+.kettu-speed__head b {
+  font-weight: var(--weight-medium);
+  color: var(--composer-strong);
+}
+.kettu-speed__info {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: -5px;
+  border-radius: calc(var(--radius) * 5 / 6);
+  color: var(--composer-faint);
+}
+.kettu-speed__info:is(:hover, :focus-visible, [data-popup-open]) {
+  background: var(--composer-chip-hover);
+  color: var(--composer-ink);
 }
 .kettu-speed__big {
-  margin-top: 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 8px;
+  line-height: 1;
   color: var(--composer-muted);
 }
 .kettu-speed__big strong {
-  margin-right: 2px;
   font-size: calc(28px * var(--type-scale-display));
   font-weight: var(--weight-semibold);
-  line-height: 1;
   letter-spacing: -0.02em;
   color: var(--composer-ink);
+}
+.kettu-speed__big em {
+  margin-right: 3px;
+  font-size: 0.64em;
+  font-style: normal;
+  font-weight: var(--weight-medium);
+  letter-spacing: 0;
+  color: var(--composer-muted);
+}
+.kettu-speed__basis {
+  margin-top: 6px;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--composer-muted);
+}
+.kettu-speed__plot {
+  position: relative;
+  height: 44px;
+  margin-top: 14px;
 }
 .kettu-speed__bars {
   display: grid;
   grid-template-rows: 100%;
   align-items: end;
-  gap: calc(3px * var(--spacing-scale));
-  height: 34px;
-  margin-top: 10px;
+  gap: calc(4px * var(--spacing-scale));
+  height: 100%;
 }
 .kettu-speed__bars i {
+  --speed-fill: var(--speed-tint);
+  height: max(3px, var(--h));
   border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--composer-ink) 12%, transparent);
+  background: var(--speed-fill);
+  transition: background-color var(--duration-fast);
 }
 .kettu-speed__bars i[data-on] {
-  background: var(--composer-ink);
+  --speed-fill: var(--speed-bar);
 }
-.kettu-speed__bars i[data-on][data-approx] {
-  background: color-mix(in srgb, var(--composer-ink) 45%, transparent);
+.kettu-speed__bars i:not([data-empty]):hover {
+  --speed-fill: color-mix(in srgb, var(--speed-bar) 62%, transparent);
+}
+/* Speed an older host timed from sending. */
+.kettu-speed__bars i[data-approx] {
+  background:
+    repeating-linear-gradient(-45deg, var(--speed-fill) 0 1.6px, transparent 1.6px 3.6px),
+    color-mix(in srgb, var(--speed-fill) 40%, transparent);
+}
+.kettu-speed__bars i[data-empty] {
+  height: 3px;
+  background: var(--composer-chip-hover);
+}
+.kettu-speed__avg {
+  position: absolute;
+  inset-inline: -2px;
+  bottom: var(--y);
+  border-top: var(--border-width) dashed var(--speed-average);
+  pointer-events: none;
 }
 .kettu-speed__caption {
-  margin-top: 2px;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 6px;
   font-size: var(--text-small);
-  color: var(--composer-muted);
+  line-height: 16px;
+  color: var(--composer-faint);
 }
-.kettu-speed__rows {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: calc(6px * var(--spacing-scale)) var(--space-4);
-  margin: 10px 0 0;
-  padding-top: 10px;
+.kettu-speed__legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.kettu-speed__legend::before {
+  content: '';
+  width: 12px;
+  border-top: var(--border-width) dashed var(--speed-average);
+}
+.kettu-speed__section {
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
 }
-.kettu-speed__rows dt {
+.kettu-speed__section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.kettu-speed__section-head > span:first-child {
+  font-weight: var(--weight-medium);
+  color: var(--composer-ink);
+}
+.kettu-speed__section-head > span:last-child {
+  font-size: var(--text-small);
+  color: var(--composer-muted);
+  white-space: nowrap;
+}
+.kettu-speed__split {
+  display: flex;
+  gap: calc(1px * var(--spacing-scale));
+  height: 6px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--composer-chip-hover);
+}
+.kettu-speed__split i {
+  flex-basis: 0;
+  min-width: 4px;
+  height: 100%;
+}
+:is(.kettu-speed__split i, .kettu-speed__swatch)[data-part='wait'] {
+  background: var(--speed-wait);
+}
+:is(.kettu-speed__split i, .kettu-speed__swatch)[data-part='generate'] {
+  background: var(--speed-bar);
+}
+.kettu-speed__parts {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 6px;
+  font-size: var(--text-small);
+  line-height: 16px;
   color: var(--composer-muted);
 }
-.kettu-speed__rows dd {
+.kettu-speed__parts > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.kettu-speed__parts b {
+  font-weight: var(--weight-medium);
+  color: var(--composer-ink);
+}
+.kettu-speed__swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.kettu-speed__foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: calc(var(--border-width) * 0.5) solid var(--composer-line);
+  font-size: var(--text-small);
+  line-height: 16px;
+}
+.kettu-speed__foot dt {
+  color: var(--composer-muted);
+}
+.kettu-speed__foot dd {
   margin: 0;
-  text-align: right;
   color: var(--composer-ink);
 }
 /* Anchor the top-opening context popover's bottom edge to the tray so animated collapsible height

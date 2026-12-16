@@ -125,19 +125,39 @@ export function syncViewportScrollFollow(
 }
 
 /**
+ * Maximum automatic `load-older` page fetches while `restingAtBottom` (short/auto-folded thread
+ * on session entry) before pausing and waiting for explicit user scroll or button interaction.
+ */
+export const MAX_RESTING_AUTO_LOAD_OLDER = 1
+
+/**
+ * Maximum already-loaded entries for which `restingAtBottom` will automatically fetch an extra
+ * older page (matches a single `PAGE_LIMIT` page so giant folded turns never cascade).
+ */
+export const MAX_RESTING_AUTO_LOAD_ENTRIES = 500
+
+export interface NearStartOptions {
+  held: boolean
+  returnPending: boolean
+  shownFrom: number
+  hasOlder: boolean
+  restingAtBottom?: boolean
+  /** Automatic `load-older` requests already fired while `restingAtBottom` since entry/interaction. */
+  restingAutoLoads?: number
+  /** Total entries currently loaded in the thread replica (caps autofill past a full page). */
+  loadedEntries?: number
+  /** True when the last non-resting `load-older` did not grow viewport height (e.g. collapsed giant turn). */
+  stalledWithoutScroll?: boolean
+}
+
+/**
  * 判断视口是否接近顶部并需要渲染或拉取更早历史。
- * 无更多历史或加载被暂停时跳过布局读取；刚切入会话且停在底部时仅在内容不足一屏时补齐，
- * 避免切换长会话瞬间连续级联渲染多批离屏消息。
+ * 无更多历史或加载被暂停时跳过布局读取；刚切入会话且停在底部时仅在内容不足一屏且未超出自动补屏
+ * 预算时补齐，避免自动折叠巨型轮次瞬间级联触发数十次历史翻页。
  */
 export function nearStartAction(
   viewport: (Pick<HTMLElement, 'scrollTop' | 'clientHeight'> & { scrollHeight?: number }) | null,
-  options: {
-    held: boolean
-    returnPending: boolean
-    shownFrom: number
-    hasOlder: boolean
-    restingAtBottom?: boolean
-  },
+  options: NearStartOptions,
 ): 'none' | 'show-more' | 'load-older' {
   if (options.held || options.returnPending) return 'none'
   if (options.shownFrom <= 0 && !options.hasOlder) return 'none'
@@ -149,7 +169,42 @@ export function nearStartAction(
     const threshold = Math.min(viewport.clientHeight * 0.85, 720)
     if (viewport.scrollTop >= threshold) return 'none'
   }
-  return options.shownFrom > 0 ? 'show-more' : 'load-older'
+  if (options.shownFrom > 0) return 'show-more'
+  if (options.restingAtBottom) {
+    if (
+      (options.restingAutoLoads ?? 0) >= MAX_RESTING_AUTO_LOAD_OLDER ||
+      (options.loadedEntries ?? 0) >= MAX_RESTING_AUTO_LOAD_ENTRIES
+    ) {
+      return 'none'
+    }
+  } else if (options.stalledWithoutScroll) {
+    return 'none'
+  }
+  return 'load-older'
+}
+
+/**
+ * Whether automatic older-page loading paused at the top of the viewport because the auto-fill
+ * budget was reached (or a collapsed giant turn added no height), so a manual "Load earlier"
+ * button should be surfaced.
+ */
+export function isLoadOlderAutoPaused(
+  viewport: (Pick<HTMLElement, 'scrollTop' | 'clientHeight'> & { scrollHeight?: number }) | null,
+  options: NearStartOptions,
+): boolean {
+  if (options.held || options.returnPending) return false
+  if (options.shownFrom > 0 || !options.hasOlder) return false
+  if (!viewport) return false
+  if (options.restingAtBottom) {
+    const scrollHeight = viewport.scrollHeight ?? 0
+    if (scrollHeight > viewport.clientHeight + 80) return false
+    return (
+      (options.restingAutoLoads ?? 0) >= MAX_RESTING_AUTO_LOAD_OLDER ||
+      (options.loadedEntries ?? 0) >= MAX_RESTING_AUTO_LOAD_ENTRIES
+    )
+  }
+  const threshold = Math.min(viewport.clientHeight * 0.85, 720)
+  return Boolean(options.stalledWithoutScroll && viewport.scrollTop < threshold)
 }
 
 /**

@@ -3,13 +3,17 @@
 // its settings, the notices it is sent, its own views and actions, where else it shows up, what
 // its script may do, and Uninstall.
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   AiBrain01Icon,
   ArrowDown01Icon,
+  ArrowReloadHorizontalIcon,
+  ArrowRight01Icon,
   AtIcon,
+  CloudUploadIcon,
   CommandLineIcon,
+  Copy01Icon,
   Download01Icon,
   FlashIcon,
   Link01Icon,
@@ -24,10 +28,12 @@ import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   missingSettings,
+  PLUGIN_LOG_BUFFER_LIMIT,
   pluginItemId,
   pluginState,
   pluginViewRevision,
   type InstalledKettuPlugin,
+  type PluginLogEntry,
   type PluginState,
   type PluginTemplateSummary,
 } from '@shared/plugins'
@@ -45,6 +51,7 @@ import { FlashContext } from '@renderer/features/settings/model'
 import { PlaceAction } from '@renderer/features/settings/places'
 import { focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -55,6 +62,7 @@ import {
   openMarketplace,
   openPluginPane,
   openSession,
+  openSettingsRow,
   setMarketplaceTab,
   useViewStore,
   type MarketplaceTab,
@@ -63,7 +71,7 @@ import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
-import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
+import { applyAvailablePluginUpdate, pluginBusy, setPluginOn } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
@@ -101,6 +109,7 @@ const WHERE_ICON = {
   action: Search01Icon,
   tools: AiBrain01Icon,
   bots: Message01Icon,
+  sync: CloudUploadIcon,
 } as const satisfies Record<string, IconSvgElement>
 
 /** One place the plugin shows up: where, what it adds there, and a way to it. */
@@ -148,7 +157,7 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   const [choosing, setChoosing] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
-  if (!contents.script && !contents.memoryBackend) return null
+  if (!contents.script && !contents.memoryBackend && !contents.syncBackend) return null
   const rows: ReactNode[] = []
   for (const pane of contents.views.filter((view) => view.pane)) {
     rows.push(
@@ -240,6 +249,31 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
           plugin.enabled && (
             <button type="button" className="k-plug-go" onClick={openBotsEntries}>
               {t('plugin.where.openBots')}
+            </button>
+          )
+        }
+      />,
+    )
+  }
+  if (contents.syncBackend) {
+    const sb = contents.syncBackend
+    const sbTitle = languageText(sb.title, locale) || sb.id
+    const sbDesc = sb.description ? languageText(sb.description, locale) : null
+    rows.push(
+      <WhereRow
+        key="syncBackend"
+        icon={WHERE_ICON.sync}
+        place={t('plugin.where.sync')}
+        title={t('plugin.where.syncProvider')}
+        note={sbDesc ? `${sbTitle} · ${sbDesc}` : sbTitle}
+        end={
+          !isWeb && (
+            <button
+              type="button"
+              className="k-plug-go"
+              onClick={() => openSettingsRow('sync', null, 'backend')}
+            >
+              {t('plugin.where.openSync')}
             </button>
           )
         }
@@ -378,14 +412,299 @@ export function StatusSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   )
 }
 
+type DiagnosticFilter = 'all' | 'warn' | 'error'
+
+function formatLogTime(at: number): string {
+  const d = new Date(at)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+function logLevelTag(level: PluginLogEntry['level']): string {
+  switch (level) {
+    case 'error':
+      return 'ERR'
+    case 'warn':
+      return 'WARN'
+    case 'debug':
+      return 'DBG'
+    default:
+      return 'INFO'
+  }
+}
+
+/** Picks the most informative recent error line for the crash banner. */
+function latestErrorSummary(logs: readonly PluginLogEntry[]): string | null {
+  let fallback: string | null = null
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const entry = logs[i]!
+    if (entry.level !== 'error') continue
+    if (fallback === null) fallback = entry.text
+    if (!/disabled after \d+ crashes/i.test(entry.text)) return entry.text
+  }
+  return fallback
+}
+
+interface PluginLogsHandle {
+  logs: PluginLogEntry[]
+  limit: number
+  loading: boolean
+  clearing: boolean
+  refresh: () => void
+  clear: () => Promise<void>
+}
+
+function usePluginLogs(plugin: InstalledKettuPlugin | null): PluginLogsHandle {
+  const scope = useHostScope()
+  const pluginId = plugin?.contents.script ? plugin.id : null
+  const revision = plugin
+    ? `${plugin.id}:${plugin.enabled}:${plugin.scriptState ?? ''}:${plugin.updatedAt}`
+    : null
+  const [tick, setTick] = useState(0)
+  const fetchKey = pluginId ? `${pluginId}:${revision ?? ''}:${tick}` : null
+  const [state, setState] = useState<{
+    key: string
+    pluginId: string
+    logs: PluginLogEntry[]
+    limit: number
+  } | null>(null)
+  const [clearing, setClearing] = useState(false)
+
+  useEffect(() => {
+    if (!pluginId || !fetchKey) return
+    let live = true
+    scope
+      .request('plugins.logs', { pluginId })
+      .then((res) => {
+        if (!live) return
+        setState({ key: fetchKey, pluginId, logs: res.logs, limit: res.limit })
+      })
+      .catch(() => {
+        if (!live) return
+        setState((prev) =>
+          prev?.pluginId === pluginId
+            ? { ...prev, key: fetchKey }
+            : { key: fetchKey, pluginId, logs: [], limit: PLUGIN_LOG_BUFFER_LIMIT },
+        )
+      })
+    return () => {
+      live = false
+    }
+  }, [scope, pluginId, fetchKey])
+
+  const refresh = useCallback(() => setTick((n) => n + 1), [])
+
+  const clear = useCallback(async () => {
+    if (!pluginId || !fetchKey || clearing) return
+    setClearing(true)
+    try {
+      await scope.request('plugins.clearLogs', { pluginId })
+      setState((prev) => ({
+        key: fetchKey,
+        pluginId,
+        logs: [],
+        limit: prev?.pluginId === pluginId ? prev.limit : PLUGIN_LOG_BUFFER_LIMIT,
+      }))
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setClearing(false)
+    }
+  }, [scope, pluginId, fetchKey, clearing])
+
+  return {
+    logs: state?.pluginId === pluginId ? state.logs : [],
+    limit: state?.pluginId === pluginId ? state.limit : PLUGIN_LOG_BUFFER_LIMIT,
+    loading: Boolean(fetchKey && state?.key !== fetchKey),
+    clearing,
+    refresh,
+    clear,
+  }
+}
+
+/** Collapsible runtime logs & diagnostics section: quiet single line when healthy, auto-open on crash. */
+function PluginDiagnosticsSection({
+  plugin,
+  state,
+  logsHandle,
+}: {
+  plugin: InstalledKettuPlugin
+  state: PluginState
+  logsHandle: PluginLogsHandle
+}) {
+  const { t } = useTranslation('marketplace')
+  const crashed = state === 'error'
+  const [open, setOpen] = useState(crashed)
+  const [filter, setFilter] = useState<DiagnosticFilter>('all')
+  const prevPluginId = useRef(plugin.id)
+  const prevCrashed = useRef(crashed)
+
+  useEffect(() => {
+    if (prevPluginId.current !== plugin.id) {
+      prevPluginId.current = plugin.id
+      prevCrashed.current = crashed
+      setOpen(crashed)
+      setFilter('all')
+      return
+    }
+    if (crashed && !prevCrashed.current) {
+      setOpen(true)
+    }
+    prevCrashed.current = crashed
+  }, [plugin.id, crashed])
+
+  const { logs, limit, loading, clearing, refresh, clear } = logsHandle
+  const errorCount = useMemo(() => logs.filter((entry) => entry.level === 'error').length, [logs])
+  const filtered = useMemo(() => {
+    if (filter === 'all') return logs
+    return logs.filter((entry) => entry.level === filter)
+  }, [logs, filter])
+
+  if (!plugin.contents.script) return null
+
+  const toggleOpen = () => {
+    const next = !open
+    setOpen(next)
+    if (next) refresh()
+  }
+
+  const copyDiagnostics = async () => {
+    const title = pluginTitle(plugin.contents, currentLocale())
+    const header = [
+      `Plugin: ${title} (${plugin.id})`,
+      ...(plugin.contents.version ? [`Version: ${plugin.contents.version}`] : []),
+      `State: ${state} (enabled=${plugin.enabled}, scriptState=${plugin.scriptState ?? 'none'})`,
+      `Logs (${logs.length}/${limit}):`,
+    ]
+    const lines = logs.map(
+      (entry) => `[${formatLogTime(entry.at)}] ${logLevelTag(entry.level)} ${entry.text}`,
+    )
+    try {
+      await navigator.clipboard.writeText([...header, ...lines].join('\n'))
+      toast(t('plugin.diagnostics.copied'), undefined, { tone: 'success' })
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    }
+  }
+
+  return (
+    <section className="k-plug-sec">
+      <h3>{t('plugin.diagnostics.heading')}</h3>
+      <div className="k-plug-diag">
+        <button
+          type="button"
+          className="k-plug-diag__head"
+          aria-expanded={open}
+          onClick={toggleOpen}
+        >
+          <span className="k-plug-diag__title">
+            <span className="k-plug-diag__caret">
+              <Icon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={14} />
+            </span>
+            <span>{t('plugin.diagnostics.recentOutput')}</span>
+            <span className="k-plug-diag__tag">
+              {t('plugin.diagnostics.entryCount', { count: logs.length })}
+            </span>
+            {errorCount > 0 && (
+              <span className="k-plug-diag__tag" data-tone="danger">
+                {t('plugin.diagnostics.errorCount', { count: errorCount })}
+              </span>
+            )}
+          </span>
+          <span className="k-plug-diag__hint">{t('plugin.diagnostics.hint', { limit })}</span>
+        </button>
+
+        {open && (
+          <div className="k-plug-diag__body">
+            <div className="k-plug-diag__toolbar">
+              <div
+                className="k-plug-diag__seg"
+                role="group"
+                aria-label={t('plugin.diagnostics.filterLabel')}
+              >
+                {(['all', 'warn', 'error'] as const).map((level) => (
+                  <button
+                    key={level}
+                    type="button"
+                    className="k-plug-diag__seg-btn"
+                    data-active={filter === level}
+                    aria-pressed={filter === level}
+                    onClick={() => setFilter(level)}
+                  >
+                    {t(`plugin.diagnostics.filter.${level}`)}
+                  </button>
+                ))}
+              </div>
+              <div className="k-plug-diag__actions">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<Icon icon={ArrowReloadHorizontalIcon} size={13} />}
+                  aria-label={t('plugin.diagnostics.refresh')}
+                  disabled={loading}
+                  onClick={refresh}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Icon icon={Copy01Icon} size={13} />}
+                  onClick={() => void copyDiagnostics()}
+                >
+                  {t('plugin.diagnostics.copy')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={clearing || logs.length === 0}
+                  onClick={() => void clear()}
+                >
+                  {t('plugin.diagnostics.clear')}
+                </Button>
+              </div>
+            </div>
+
+            <div className="k-plug-diag__box" role="log" aria-live="polite">
+              {filtered.length === 0 ? (
+                <p className="k-plug-diag__empty">
+                  {loading && logs.length === 0
+                    ? t('plugin.diagnostics.loading')
+                    : logs.length === 0
+                      ? t('plugin.diagnostics.empty')
+                      : t('plugin.diagnostics.emptyFilter')}
+                </p>
+              ) : (
+                filtered.map((entry) => (
+                  <div key={entry.id} className="k-plug-diag__line">
+                    <span className="k-plug-diag__ts">{formatLogTime(entry.at)}</span>
+                    <span className="k-plug-diag__lvl" data-level={entry.level}>
+                      {logLevelTag(entry.level)}
+                    </span>
+                    <span className="k-plug-diag__msg" data-selectable="">
+                      {entry.text}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
 /** The page's sections under its head, in the order the page reads. */
 function PluginBody({
   plugin,
+  state,
+  logsHandle,
   focus,
   flash,
   onRemoved,
 }: {
   plugin: InstalledKettuPlugin
+  state: PluginState
+  logsHandle: PluginLogsHandle
   /** The setting to put the caret in, the first missing one on landing. */
   focus: string | null
   flash: string | null
@@ -466,6 +785,7 @@ function PluginBody({
   return (
     <FlashContext.Provider value={flash}>
       <div className="k-mkt-body__main kettu-sd k-plug-home">
+        <PluginDiagnosticsSection plugin={plugin} state={state} logsHandle={logsHandle} />
         {contents.settings.length > 0 && (
           <section className="k-plug-sec" data-attention={attention || undefined}>
             <h3>{t('plugin.page.settings')}</h3>
@@ -649,18 +969,9 @@ function PluginCommandsAndRolesSection({
   )
 }
 
-/** The line under the head: what the script says about itself, or why the script was stopped. */
+/** The line under the head: what the script says about itself (errors use the crash banner). */
 function StatusLine({ plugin, state }: { plugin: InstalledKettuPlugin; state: PluginState }) {
-  const { t } = useTranslation('marketplace')
-  if (state === 'error') {
-    return (
-      <p className="k-plug-status" data-state="error" role="status">
-        <Icon icon={Alert02Icon} size={14} />
-        {t('plugin.page.crashed')}
-      </p>
-    )
-  }
-  if (!plugin.status) return null
+  if (state === 'error' || !plugin.status) return null
   return (
     <p className="k-plug-status" data-selectable="">
       <Icon icon={Tick02Icon} size={14} />
@@ -756,6 +1067,7 @@ export function PluginHome({
   const [updating, setUpdating] = useState(false)
   const plugin = plugins?.find((item) => item.id === id) ?? null
   const pluginUpdating = useBusy(plugin ? pluginBusy(plugin.id) : '')
+  const logsHandle = usePluginLogs(plugin)
   const { focus, flash } = useLanding(plugin, hostId)
   if (!plugin) {
     return (
@@ -769,6 +1081,7 @@ export function PluginHome({
   const title = pluginTitle(contents, locale)
   const description = pluginDescription(contents, locale)
   const state = pluginState(plugin)
+  const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
   return (
     <ListingFrame back={back} label={backLabel} rise>
       <header className="k-mkt-head">
@@ -799,6 +1112,27 @@ export function PluginHome({
         </span>
       </header>
       <StatusLine plugin={plugin} state={state} />
+      {state === 'error' && (
+        <div className="k-plug-banner" data-tone="danger" role="status">
+          <Icon icon={Alert02Icon} size={16} />
+          <span>
+            <b>{t('plugin.diagnostics.crashBannerTitle')}</b>
+            <small>
+              {crashSummary
+                ? t('plugin.diagnostics.latestError', { error: crashSummary })
+                : t('plugin.page.crashed')}
+            </small>
+          </span>
+          <Button
+            size="md"
+            variant="primary"
+            loading={pluginUpdating}
+            onClick={() => void setPluginOn(scope, plugin, true)}
+          >
+            {t('plugin.diagnostics.reEnable')}
+          </Button>
+        </div>
+      )}
 
       {plugin.held && (
         <div className="k-plug-banner" role="status">
@@ -857,7 +1191,14 @@ export function PluginHome({
       )}
 
       <div className="k-mkt-body">
-        <PluginBody plugin={plugin} focus={focus} flash={flash} onRemoved={back} />
+        <PluginBody
+          plugin={plugin}
+          state={state}
+          logsHandle={logsHandle}
+          focus={focus}
+          flash={flash}
+          onRemoved={back}
+        />
         <PluginInstalledSide plugin={plugin} publisher={publisher(plugin)} />
       </div>
     </ListingFrame>

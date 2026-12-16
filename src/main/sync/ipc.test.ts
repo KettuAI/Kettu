@@ -33,7 +33,12 @@ import {
   type LocalWorkflowInput,
 } from './provider'
 import { OwnRelayCapabilities } from '../webhook-route'
-import { ConfigSyncService, resolveConfigSyncPlan, resolveOwnRelaySyncConfig } from './service'
+import {
+  ConfigSyncService,
+  ConfigSyncServiceError,
+  resolveConfigSyncPlan,
+  resolveOwnRelaySyncConfig,
+} from './service'
 
 /** 内存版零知识密文库后端，完整模拟 ETag 乐观锁、代次隔离与重置操作。 */
 class FakeCloudVaultBackend implements SyncStorageBackend {
@@ -1704,6 +1709,168 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       serviceA.stop()
       serviceB.stop()
       serviceC.stop()
+    }
+  })
+
+  it('refuses enableFresh when a local master key already exists, even while sync is disabled', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+
+    const adapterA = new MemoryLocalAdapter()
+    adapterA.commandsRoles.set('keep-me', {
+      id: 'keep-me',
+      kind: 'command',
+      name: 'keep-me',
+      content: 'Encrypted with original key',
+    })
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a',
+      getDeviceName: () => 'Mac A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      createBackend: () => backend,
+    })
+
+    const adapterB = new MemoryLocalAdapter()
+    adapterB.commandsRoles.clear()
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b',
+      getDeviceName: () => 'Mac B',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreB,
+      adapter: adapterB,
+      createBackend: () => backend,
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+
+      // Device A creates a fresh key; Device B imports it and disables sync.
+      const { recovery: original } = await serviceA.enableFresh()
+      await serviceB.restoreWithRecoveryCode(original.recoveryCode)
+      const beforeKeyB = (await keyStoreB.loadKey('acc_pro_1'))!.masterKey
+      await serviceB.setEnabled(false)
+
+      // Calling enableFresh on Device A (enabled) or Device B (disabled, key present) must fail
+      // without overwriting either master key or flipping enabled back on.
+      await expect(serviceA.enableFresh()).rejects.toMatchObject({
+        name: 'ConfigSyncServiceError',
+        code: 'master_key_exists',
+      })
+
+      const ipcB = buildHarness(serviceB)
+      await expect(ipcB.invoke('config-sync:enable-fresh')).rejects.toMatchObject({
+        name: 'ConfigSyncServiceError',
+        code: 'master_key_exists',
+      })
+
+      const afterKeyB = (await keyStoreB.loadKey('acc_pro_1'))!.masterKey
+      expect(Buffer.from(afterKeyB).equals(Buffer.from(beforeKeyB))).toBe(true)
+      const disabledStateB = await serviceB.getState()
+      expect(disabledStateB.enabled).toBe(false)
+      expect(disabledStateB.keyInitialized).toBe(true)
+      expect(disabledStateB.keyFingerprint).toBe(original.fingerprint)
+
+      // Re-enabling sync still decrypts new vault writes with the preserved original key.
+      adapterA.commandsRoles.set('after-guard', {
+        id: 'after-guard',
+        kind: 'command',
+        name: 'after-guard',
+        content: 'Still readable after blocked enableFresh',
+      })
+      await serviceA.syncNow()
+      const resumedStateB = await serviceB.setEnabled(true)
+      expect(resumedStateB.status).toBe('idle')
+      expect(resumedStateB.error).toBeNull()
+      expect(adapterB.commandsRoles.get('after-guard')?.content).toBe(
+        'Still readable after blocked enableFresh',
+      )
+
+      // Explicit resetCloudVault clears the key so a subsequent enableFresh succeeds cleanly.
+      await serviceA.resetCloudVault()
+      const { recovery: afterReset } = await serviceA.enableFresh()
+      expect(afterReset.fingerprint).not.toBe(original.fingerprint)
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
+
+  it('rejects concurrent enableFresh calls and fails closed when keyStore lookup errors', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const keyStoreA = new InMemorySyncKeyStore()
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-concurrent',
+      getDeviceName: () => 'Mac Concurrent',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreA,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+    })
+
+    const saveKeySpy = vi.fn(async () => ({ plainText: false }))
+    let keychainLocked = false
+    const lockedKeyStore = {
+      hasKey: vi.fn(async () => {
+        if (keychainLocked) throw new Error('OS keychain locked')
+        return false
+      }),
+      loadKey: vi.fn(async () => {
+        if (keychainLocked) throw new Error('OS keychain locked')
+        return null
+      }),
+      saveKey: saveKeySpy,
+      deleteKey: vi.fn(async () => {}),
+    }
+    const serviceLocked = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-locked',
+      getDeviceName: () => 'Mac Locked',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: lockedKeyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+    })
+
+    try {
+      await serviceA.start()
+      const [first, second] = await Promise.allSettled([
+        serviceA.enableFresh(),
+        serviceA.enableFresh(),
+      ])
+      expect(first.status).toBe('fulfilled')
+      expect(second.status).toBe('rejected')
+      if (second.status === 'rejected') {
+        expect(second.reason).toBeInstanceOf(ConfigSyncServiceError)
+        expect((second.reason as ConfigSyncServiceError).code).toBe('master_key_exists')
+      }
+
+      await serviceLocked.start()
+      keychainLocked = true
+      await expect(serviceLocked.enableFresh()).rejects.toThrow('OS keychain locked')
+      expect(saveKeySpy).not.toHaveBeenCalled()
+    } finally {
+      serviceA.stop()
+      serviceLocked.stop()
     }
   })
 })

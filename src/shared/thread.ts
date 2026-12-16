@@ -2,6 +2,7 @@
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
 import { isAgentId, type AgentId } from './agents'
+import type { PublishThemeCheckSummary } from './market-inspect'
 import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
   normalizeBotAvatar,
@@ -1910,6 +1911,8 @@ export interface MarketPublishEntry {
     permissions: string[]
     notes: string[]
   }
+  /** Theme package verification metadata for the publish wizard; absent for non-theme kinds. */
+  theme?: PublishThemeCheckSummary
   /** A plugin Kettu made from a Claude Code or Codex plugin: what came over and what did not. */
   converted?: PluginConversion
   /**

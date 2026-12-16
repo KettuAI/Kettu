@@ -5,7 +5,13 @@
 import { useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PLUGIN_NOTICE_KINDS, type PluginNoticeKind } from '@shared/plugin-channels'
-import type { InstalledKettuPlugin, PluginSetting, PluginSettingValue } from '@shared/plugins'
+import {
+  settingDescription,
+  settingTitle,
+  type InstalledKettuPlugin,
+  type PluginSetting,
+  type PluginSettingValue,
+} from '@shared/plugins'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import {
   ControlError,
@@ -17,6 +23,7 @@ import {
 } from '@renderer/features/settings/controls'
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { settingRow } from './plugin-model'
 
@@ -49,6 +56,7 @@ export function PluginSettingRow({
   focus?: boolean
 }) {
   const { t } = useTranslation('marketplace')
+  const locale = currentLocale()
   const scope = useHostScope()
   const [error, setError] = useState<string | null>(null)
   const set = (value: PluginSettingValue): void => {
@@ -57,15 +65,17 @@ export function PluginSettingRow({
     ).then(setError)
   }
   const stored = plugin.values?.[setting.key]
+  const title = settingTitle(setting, locale)
+  const description = settingDescription(setting, locale) || undefined
   const text = (
     <RowText
       name={
         <>
-          {setting.title}
+          {title}
           {setting.required && <span className="k-plug-required">{t('plugin.page.required')}</span>}
         </>
       }
-      description={setting.description}
+      description={description}
     />
   )
   const id = settingRow(setting.key)
@@ -74,7 +84,7 @@ export function PluginSettingRow({
       return (
         <RowFrame id={id} text={text}>
           <ControlError error={error} />
-          <SettingSwitch label={setting.title} checked={stored === true} onChange={set} />
+          <SettingSwitch label={title} checked={stored === true} onChange={set} />
         </RowFrame>
       )
     case 'select':
@@ -82,11 +92,11 @@ export function PluginSettingRow({
         <RowFrame id={id} text={text}>
           <ControlError error={error} />
           <SettingSelect
-            label={setting.title}
+            label={title}
             value={typeof stored === 'string' ? stored : ''}
             options={(setting.options ?? []).map((option) => ({
               value: option.value,
-              label: option.title,
+              label: settingTitle(option, locale),
             }))}
             onChange={set}
           />
@@ -98,7 +108,7 @@ export function PluginSettingRow({
         <RowFrame id={id} text={text}>
           <ControlError error={error} />
           <TextField
-            label={setting.title}
+            label={title}
             value={typeof stored === 'string' ? stored : ''}
             focus={focus}
             onCommit={set}
@@ -217,7 +227,7 @@ function SecretField({
       <SetInput
         type="password"
         autoFocus
-        aria-label={setting.title}
+        aria-label={settingTitle(setting, currentLocale())}
         placeholder={t('plugin.secret.placeholder')}
         value={draft}
         autoComplete="off"

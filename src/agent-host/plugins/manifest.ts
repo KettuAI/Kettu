@@ -890,8 +890,7 @@ function parseBotChannelConnection(
   ) {
     throw badField(`${at}.fields`)
   }
-  // Unlike a plugin's own settings, a connection's fields may be written by language, as its noun
-  // and help are.
+  // Connection fields may be written by language, as its noun and help are.
   const fields = settings(raw.fields, `${at}.fields`, warnings, true)
   if (fields.length === 0) throw badField(`${at}.fields`)
   fields.forEach((field, index) => {
@@ -1151,7 +1150,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     native,
     titles: texts(raw.title, `${where}.title`),
     descriptions: texts(raw.description, `${where}.description`),
-    settings: settings(raw.settings, `${where}.settings`, warnings),
+    settings: settings(raw.settings, `${where}.settings`, warnings, true),
     tools: toolList,
     views,
     actions,

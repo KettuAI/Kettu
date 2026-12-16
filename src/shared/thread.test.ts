@@ -55,6 +55,7 @@ import {
 import {
   estimateSessionCostFromTurns,
   hasValidSessionCost,
+  isUsageExemptWorkflowContainer,
   resolveSessionUsageCost,
   rollupSessionCosts,
 } from './turn-usage'
@@ -2606,5 +2607,77 @@ describe('isMemoryProposal and isMemoryStep', () => {
       expect(isMemoryProposal({ layer, status: 'declined' })).toBe(true)
       expect(isMemoryStep({ layer, status: 'declined' })).toBe(false)
     }
+  })
+})
+
+describe('isUsageExemptWorkflowContainer (#6560)', () => {
+  it('exempts only pure Pi subagent workflow orchestration containers with child subagents and no own usage', () => {
+    const children = new Map<string, readonly unknown[]>([
+      ['wf-1', [{ id: 'step-1' }, { id: 'step-2' }]],
+      ['agy-parent', [{ id: 'agy-child' }]],
+      ['root-1', [{ id: 'wf-1' }]],
+    ])
+
+    // Pure Pi workflow container with subagent children and no own usage -> exempt.
+    expect(
+      isUsageExemptWorkflowContainer(
+        { id: 'wf-1', agentId: 'pi', origin: 'subagent' },
+        null,
+        children,
+      ),
+    ).toBe(true)
+    expect(
+      isUsageExemptWorkflowContainer(
+        { id: 'wf-1', agentId: 'pi~work', origin: 'subagent' },
+        { used: 0, size: 0, cost: null, tokens: null },
+        children,
+      ),
+    ).toBe(true)
+
+    // Leaf Pi subagent (no children) -> NOT exempt.
+    expect(
+      isUsageExemptWorkflowContainer(
+        { id: 'step-1', agentId: 'pi', origin: 'subagent' },
+        null,
+        children,
+      ),
+    ).toBe(false)
+
+    // Pi container that actually carries its own usage -> NOT exempt.
+    expect(
+      isUsageExemptWorkflowContainer(
+        { id: 'wf-1', agentId: 'pi', origin: 'subagent' },
+        {
+          used: 500,
+          size: 0,
+          cost: null,
+          tokens: {
+            total: 500,
+            input: 400,
+            output: 100,
+            thought: null,
+            cacheRead: null,
+            cacheWrite: null,
+          },
+        },
+        children,
+      ),
+    ).toBe(false)
+
+    // Non-Pi subagent or root user session -> NOT exempt.
+    expect(
+      isUsageExemptWorkflowContainer(
+        { id: 'agy-parent', agentId: 'antigravity', origin: 'subagent' },
+        null,
+        children,
+      ),
+    ).toBe(false)
+    expect(
+      isUsageExemptWorkflowContainer(
+        { id: 'root-1', agentId: 'pi', origin: 'user' },
+        null,
+        children,
+      ),
+    ).toBe(false)
   })
 })

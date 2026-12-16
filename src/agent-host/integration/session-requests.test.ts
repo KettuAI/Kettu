@@ -681,6 +681,74 @@ it('routes notification answerPermission for bot_work through BotManager and sur
     sessionId: workId,
     outcome: 'done',
   })
+
+  // 5. sessions.cancelContinue is allowed on bot_private bot_work sessions (never rejected with
+  //    `restricted`), while write actions like sessions.prompt remain restricted (#6531).
+  const cancelContinueTarget = (
+    host.host as unknown as {
+      sessions: {
+        records: Map<
+          string,
+          {
+            lastTurn?: {
+              reason: string
+              endedAt: number
+              error?: string
+              limit?: { window: string; label: string; account: string; resetsAt: number | null }
+              continuesAt?: number | null
+            }
+          }
+        >
+        live: Map<
+          string,
+          {
+            record: {
+              lastTurn?: {
+                reason: string
+                endedAt: number
+                error?: string
+                limit?: { window: string; label: string; account: string; resetsAt: number | null }
+                continuesAt?: number | null
+              }
+            }
+          }
+        >
+        touch: (sessionId: string) => void
+      }
+    }
+  ).sessions
+  const resetAt = Date.now() + 72 * 3_600_000
+  const limitLastTurn = {
+    reason: 'limit',
+    endedAt: Date.now(),
+    error: 'Third-party quota reached. Resets in 72h31m53s.',
+    limit: {
+      window: 'seven_day',
+      label: 'Weekly',
+      account: 'fake-agent',
+      resetsAt: resetAt,
+    },
+    continuesAt: resetAt,
+  }
+  const workRecord =
+    cancelContinueTarget.live.get(workId)?.record ?? cancelContinueTarget.records.get(workId)
+  if (!workRecord) throw new Error('Expected bot_work record')
+  workRecord.lastTurn = limitLastTurn
+  cancelContinueTarget.touch(workId)
+  await window.until(() => window.summary(workId)?.lastTurn?.continuesAt === resetAt)
+
+  await expect(
+    window.request('sessions.cancelContinue', { sessionId: workId }),
+  ).resolves.toBeUndefined()
+  await window.until(() => window.summary(workId)?.lastTurn?.continuesAt === null)
+
+  // Write actions on bot_private bot_work still fail closed with `restricted`.
+  await expect(
+    window.request('sessions.prompt', {
+      sessionId: workId,
+      content: [{ type: 'text', text: 'unauthorized write' }],
+    }),
+  ).rejects.toMatchObject({ code: 'restricted' })
 }, 20_000)
 
 it('silences bot_work turn-ended and error attention by default, restores with opt-in and subtask sound, and keeps user and bot_main unaffected (#5503)', async () => {

@@ -21,6 +21,7 @@ import {
 } from '@shared/thread'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  AgentRequestError,
   RewindPointMissingError,
   type PermissionAnswer,
   type PermissionRequest,
@@ -1459,6 +1460,328 @@ describe('ACP v2 connection end-to-end', () => {
       await rm(home, { recursive: true, force: true })
     }
   })
+
+  it('aborts prompt before sending session/prompt when cancelled during ensureAgyModelBeforePrompt (#6477)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let clientCtx: { notify: (method: string, params: unknown) => Promise<void> } | null = null
+      let setConfigEntered!: () => void
+      let setConfigGate!: () => void
+      let waitingForSetConfig = new Promise<void>((resolve) => {
+        setConfigEntered = resolve
+      })
+      let releaseSetConfig = new Promise<void>((resolve) => {
+        setConfigGate = resolve
+      })
+      const resetSetConfigGate = (): void => {
+        waitingForSetConfig = new Promise<void>((resolve) => {
+          setConfigEntered = resolve
+        })
+        releaseSetConfig = new Promise<void>((resolve) => {
+          setConfigGate = resolve
+        })
+      }
+
+      let failNextSetConfig = false
+      let currentModel = 'gemini-4-neon'
+      const promptCalls: string[] = []
+      let cancelNotifications = 0
+
+      const modelConfig = (value: string) => [
+        {
+          configId: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          currentValue: value,
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          ],
+        },
+      ]
+
+      const app = v2Agent({ name: 'agy-v2-prep-cancel' })
+        .onConnect((conn) => {
+          clientCtx = conn.client as unknown as typeof clientCtx
+        })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'v2-agy-prep-1',
+          configOptions: modelConfig(currentModel),
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, async (ctx) => {
+          setConfigEntered()
+          await releaseSetConfig
+          if (failNextSetConfig) {
+            throw new V2RequestError(-32603, 'Temporary setConfigOption failure')
+          }
+          currentModel = String(ctx.params.value)
+          return { configOptions: modelConfig(currentModel) }
+        })
+        .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+          promptCalls.push(ctx.params.sessionId)
+          queueMicrotask(() => {
+            void (async () => {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: { sessionUpdate: 'state_update', state: 'running' },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+              })
+            })()
+          })
+          return { messageId: `u-prep-${promptCalls.length}` }
+        })
+        .onNotification(v2Methods.agent.session.cancel, () => {
+          cancelNotifications += 1
+        })
+
+      const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      const state = makeTarget()
+      try {
+        await conn.initialize('1.0.0')
+        const opened = await conn.newSession('/repo')
+        conn.register(opened.sessionId, state.target)
+
+        const invalidateModel = async (badValue: string): Promise<void> => {
+          currentModel = badValue
+          await clientCtx!.notify(v2Methods.client.session.update, {
+            sessionId: opened.sessionId,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: modelConfig(badValue),
+            },
+          })
+          await vi.waitFor(() => {
+            expect(state.thread().session.config.find((o) => o.id === 'model')?.value).toBe(
+              badValue,
+            )
+          })
+        }
+
+        // 1. Cancel while pre-prompt fallback setConfigOption is in flight.
+        await invalidateModel('')
+        const sentIds: string[] = []
+        const cancelledPrompt = conn.prompt(
+          opened.sessionId,
+          [{ type: 'text', text: 'do not dispatch' }],
+          (id) => sentIds.push(id),
+        )
+        await waitingForSetConfig
+        await conn.cancel(opened.sessionId)
+        expect(await cancelledPrompt).toEqual({
+          stopReason: 'cancelled',
+          tokens: null,
+          models: [],
+        })
+        expect(sentIds).toEqual([])
+        expect(promptCalls).toEqual([])
+        expect(cancelNotifications).toBe(0)
+
+        // Letting the in-flight fallback finish afterwards still must not dispatch session/prompt.
+        setConfigGate()
+        await vi.waitFor(() => {
+          expect(state.thread().session.config.find((o) => o.id === 'model')?.value).toBe(
+            'gemini-4-neon',
+          )
+        })
+        expect(promptCalls).toEqual([])
+        expect(cancelNotifications).toBe(0)
+
+        // 2. Cancel before a failing fallback settles -> no unhandled rejection or false poisoning.
+        resetSetConfigGate()
+        failNextSetConfig = true
+        await invalidateModel('MODEL_UNSPECIFIED')
+        const cancelledBeforeError = conn.prompt(opened.sessionId, [
+          { type: 'text', text: 'cancel before error' },
+        ])
+        await waitingForSetConfig
+        await conn.cancel(opened.sessionId)
+        expect((await cancelledBeforeError).stopReason).toBe('cancelled')
+        setConfigGate()
+        await new Promise((r) => setTimeout(r, 20))
+        expect(promptCalls).toEqual([])
+        expect(cancelNotifications).toBe(0)
+        expect(conn.isAgySessionPoisoned(opened.sessionId)).toBe(false)
+
+        // 3. Subsequent prompt recovers via fallback and runs cleanly.
+        resetSetConfigGate()
+        failNextSetConfig = false
+        const followUp = conn.prompt(opened.sessionId, [{ type: 'text', text: 'run normally' }])
+        await waitingForSetConfig
+        setConfigGate()
+        expect((await followUp).stopReason).toBe('end_turn')
+        expect(promptCalls).toEqual([opened.sessionId])
+
+        // 4. Connection close while preparing rejects with closed instead of hanging or poisoning.
+        resetSetConfigGate()
+        await invalidateModel('')
+        const closedWhilePreparing = conn.prompt(opened.sessionId, [
+          { type: 'text', text: 'closed during prep' },
+        ])
+        await waitingForSetConfig
+        conn.close()
+        const closedErr = await closedWhilePreparing.catch((err: unknown) => err)
+        expect(closedErr).toBeInstanceOf(AgentRequestError)
+        expect((closedErr as AgentRequestError).kind).toBe('closed')
+        setConfigGate()
+        await new Promise((r) => setTimeout(r, 20))
+      } finally {
+        conn.close()
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('defers fast idle completion and error state_updates arriving before session/prompt responds without running (#6477)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let mode: 'fast-ok' | 'fast-error' | 'fast-bare' | 'stale-then-running' = 'fast-ok'
+      let releaseRealTurn!: () => void
+      let realTurnPromptAccepted!: () => void
+      const realTurnReady = new Promise<void>((resolve) => {
+        releaseRealTurn = resolve
+      })
+      const realTurnSeen = new Promise<void>((resolve) => {
+        realTurnPromptAccepted = resolve
+      })
+
+      const app = v2Agent({ name: 'v2-fast-idle' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'fast-agent', version: '1.0.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-fast' }))
+        .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+          if (mode === 'fast-ok') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+                usage: { totalTokens: 42, inputTokens: 30, outputTokens: 12 },
+              },
+            })
+            return { messageId: 'fast-ok-1' }
+          }
+          if (mode === 'fast-error') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'error',
+                error: { code: -32001, message: 'Immediate fast failure' },
+              },
+            })
+            return { messageId: 'fast-err-1' }
+          }
+          if (mode === 'fast-bare') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle' },
+            })
+            return { messageId: 'fast-bare-1' }
+          }
+          // Stale idle snapshot arrives first, followed by running before prompt returns.
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'idle', background: [] },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'running', background: [] },
+          })
+          void realTurnReady.then(async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'max_tokens',
+                background: [],
+              },
+            })
+          })
+          return { messageId: 'stale-then-running-1' }
+        })
+
+      const { hooks } = makeHooks()
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      const state = makeTarget()
+      try {
+        await conn.initialize('1.0.0')
+        const { sessionId } = await conn.newSession('/repo')
+        conn.register(sessionId, state.target)
+
+        // 1. Fast idle end_turn before session/prompt response (no running update).
+        const sentOk: string[] = []
+        const okResult = await conn.prompt(sessionId, [{ type: 'text', text: 'fast ok' }], (id) =>
+          sentOk.push(id),
+        )
+        expect(sentOk).toEqual(['fast-ok-1'])
+        expect(okResult.stopReason).toBe('end_turn')
+        expect(okResult.tokens).toMatchObject({ total: 42, input: 30, output: 12 })
+
+        // 2. Fast idle error before session/prompt response (no running update).
+        mode = 'fast-error'
+        const sentErr: string[] = []
+        const errResult = await conn
+          .prompt(sessionId, [{ type: 'text', text: 'fast error' }], (id) => sentErr.push(id))
+          .catch((err: unknown) => err)
+        expect(sentErr).toEqual(['fast-err-1'])
+        expect(errResult).toBeInstanceOf(AgentRequestError)
+        expect((errResult as AgentRequestError).message).toContain('Immediate fast failure')
+
+        // 3. Fast idle without stopReason before session/prompt response (no running update).
+        mode = 'fast-bare'
+        const bareResult = await conn.prompt(sessionId, [{ type: 'text', text: 'fast bare' }])
+        expect(bareResult.stopReason).toBe('end_turn')
+
+        // 4. Stale pre-running idle is cleared once running arrives before prompt responds.
+        mode = 'stale-then-running'
+        let settledEarly = false
+        const runningTurn = conn
+          .prompt(sessionId, [{ type: 'text', text: 'stale then running' }], () => {
+            realTurnPromptAccepted()
+          })
+          .then((res) => {
+            settledEarly = true
+            return res
+          })
+        await realTurnSeen
+        await new Promise((r) => setTimeout(r, 20))
+        expect(settledEarly).toBe(false)
+        releaseRealTurn()
+        expect((await runningTurn).stopReason).toBe('max_tokens')
+      } finally {
+        conn.close()
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })
 
 describe('DualAcpConnection protocol negotiation', () => {
@@ -1685,6 +2008,172 @@ describe('DualAcpConnection protocol negotiation', () => {
       },
     ])
     expect(seenAnswer).toEqual({ action: 'accept', content: { q0: 'reading' } })
+    conn.close()
+  })
+
+  it('formats antigravity inline media budget RPC errors and notices over ACP v2 (#6533)', async () => {
+    const rawError =
+      'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+
+    for (const [version, expectedFragment, forbiddenFragment] of [
+      ['1.5.31', '(agy 1.5.31)', 'single turn'],
+      ['1.5.32', 'single turn', 'agy update'],
+    ] as const) {
+      let promptCalls = 0
+      const app = v2Agent({ name: 'Antigravity ACP Server' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+        .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+          promptCalls += 1
+          if (promptCalls === 1) {
+            throw new V2RequestError(-32603, 'Internal error', { details: rawError })
+          }
+          setTimeout(() => {
+            void (async () => {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: { sessionUpdate: 'state_update', state: 'running' },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: {
+                  sessionUpdate: 'notice',
+                  severity: 'error',
+                  title: 'Turn failed',
+                  description: rawError,
+                },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: {
+                  sessionUpdate: 'state_update',
+                  state: 'idle',
+                  stopReason: 'error',
+                  error: { code: -32603, message: 'Internal error', data: { details: rawError } },
+                },
+              })
+            })()
+          }, 0)
+          return { messageId: `msg-${promptCalls}` }
+        })
+
+      const state = makeTarget()
+      const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      await conn.initialize('1.0.0')
+      const { sessionId } = await conn.newSession('/repo')
+      conn.register(sessionId, state.target)
+
+      const rpcFailure = await conn
+        .prompt(sessionId, [{ type: 'text', text: 'first' }])
+        .catch((err: unknown) => err)
+      expect(rpcFailure).toBeInstanceOf(AgentRequestError)
+      expect((rpcFailure as AgentRequestError).kind).toBe('agent_error')
+      expect((rpcFailure as AgentRequestError).message).toContain('24 MiB')
+      expect((rpcFailure as AgentRequestError).message).toContain(expectedFragment)
+      expect((rpcFailure as AgentRequestError).message).not.toContain(forbiddenFragment)
+
+      const idleFailure = await conn
+        .prompt(sessionId, [{ type: 'text', text: 'second' }])
+        .catch((err: unknown) => err)
+      expect(idleFailure).toBeInstanceOf(AgentRequestError)
+      expect((idleFailure as AgentRequestError).message).toContain(expectedFragment)
+      expect((idleFailure as AgentRequestError).message).not.toContain(forbiddenFragment)
+      const notice = state.entries().find((entry) => entry.kind === 'notice')
+      expect(notice?.kind).toBe('notice')
+      if (notice?.kind === 'notice') {
+        expect(notice.description).toContain(expectedFragment)
+        expect(notice.description).not.toContain('mediaresolve')
+      }
+      conn.close()
+    }
+  })
+
+  it('clamps stale thinking effort on Antigravity v2 model switch and restores xhigh on Neon (#6452)', async () => {
+    let activeModel = 'gemini-4-neon'
+    let activeThought = 'xhigh'
+    const calls: { configId: string; value: string }[] = []
+
+    const configOptions = () => [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select' as const,
+        currentValue: activeModel,
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+      {
+        configId: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select' as const,
+        currentValue: activeThought,
+        options:
+          activeModel === 'gemini-4-neon'
+            ? [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+                { value: 'xhigh', name: 'XHigh' },
+              ]
+            : [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+      },
+    ]
+
+    const app = v2Agent()
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: 'v2-effort-1',
+        configOptions: configOptions(),
+      }))
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        const params = ctx.params as { configId: string; value: string }
+        calls.push({ configId: params.configId, value: params.value })
+        if (params.configId === 'model') activeModel = params.value
+        if (params.configId === 'thought_level') activeThought = params.value
+        return { configOptions: configOptions() }
+      })
+
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const opened = await conn.newSession('/repo')
+
+    const carbonCfg = await conn.setConfigOption(opened.sessionId, 'model', 'gemini-4-carbon')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.value).toBe('high')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(calls).toEqual([
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+    ])
+
+    const neonCfg = await conn.setConfigOption(opened.sessionId, 'model', 'gemini-4-neon')
+    expect(neonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
     conn.close()
   })
 })

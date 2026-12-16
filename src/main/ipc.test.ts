@@ -51,6 +51,7 @@ const {
   isValidBrowserSessionId,
   mayUse,
   notificationSoundPresetArg,
+  optionalNotificationSoundScenarioArg,
   openSessionBrowserLink,
   openSshConfigFile,
   registerTrayIpc,
@@ -621,6 +622,19 @@ describe('notificationSoundPresetArg', () => {
     }
     for (const bad of [undefined, null, '', 'Glass', '../glass.wav', 'beep', 42, {}]) {
       expect(() => notificationSoundPresetArg(bad)).toThrow()
+    }
+  })
+})
+
+describe('optionalNotificationSoundScenarioArg', () => {
+  it('accepts null/undefined and valid scenarios, rejecting arbitrary values', () => {
+    expect(optionalNotificationSoundScenarioArg(null)).toBeUndefined()
+    expect(optionalNotificationSoundScenarioArg(undefined)).toBeUndefined()
+    for (const scenario of ['approval', 'turnEnded', 'bot', 'subtask', 'error'] as const) {
+      expect(optionalNotificationSoundScenarioArg(scenario)).toBe(scenario)
+    }
+    for (const bad of ['', 'Approval', '../approval', 'other', 42, {}]) {
+      expect(() => optionalNotificationSoundScenarioArg(bad)).toThrow()
     }
   })
 })

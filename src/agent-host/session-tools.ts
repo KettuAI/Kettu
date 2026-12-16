@@ -34,6 +34,7 @@ import type {
   RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
+import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   autoArchiveRefusalMessage,
@@ -624,7 +625,8 @@ export function startLimit(
   return null
 }
 
-export type SessionToolErrorCode = 'not_found' | 'not_allowed' | 'busy' | 'limit' | 'invalid'
+export type SessionToolErrorCode =
+  'not_found' | 'not_allowed' | 'busy' | 'limit' | 'invalid' | 'unavailable' | 'failed'
 
 /** A refusal, returned as a tool error whose text says what to do next. */
 export class SessionToolError extends Error {
@@ -649,7 +651,7 @@ const ID: Schema = {
   description: 'Session id from list_sessions.',
 }
 const HOST: Schema = {
-  type: ['string', 'null'],
+  type: 'string',
   maxLength: HOST_CHARS,
   description: 'Host id/name from list_targets; omit for local.',
 }
@@ -758,7 +760,8 @@ const VISIBILITY: Schema = {
 }
 // Kept short: start_session is a core tool under the tool-declaration budget; replacesArg checks it.
 const REPLACES: Schema = {
-  anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+  type: 'array',
+  items: { type: 'string' },
   description: 'Idle child id(s) to auto-archive.',
 }
 const REPORT: Schema = {
@@ -791,7 +794,15 @@ function object(properties: Record<string, Schema>, required: string[] = []): Ob
   return { type: 'object', properties, required, additionalProperties: false }
 }
 
-const ERROR_CODES: SessionToolErrorCode[] = ['not_found', 'not_allowed', 'busy', 'limit', 'invalid']
+const ERROR_CODES: SessionToolErrorCode[] = [
+  'not_found',
+  'not_allowed',
+  'busy',
+  'limit',
+  'invalid',
+  'unavailable',
+  'failed',
+]
 
 // The message too, since the agents give the model the structured value rather than the text.
 const ERROR = object(
@@ -799,6 +810,9 @@ const ERROR = object(
     code: { type: 'string', enum: ERROR_CODES },
     message: { type: 'string' },
     reason: { type: 'string' },
+    host_id: { type: 'string' },
+    host_name: { type: 'string' },
+    remote_code: { type: 'string' },
     worktree_gone: { type: 'boolean' },
   },
   ['code', 'message'],
@@ -1837,37 +1851,98 @@ function basenameOf(filePath: string): string {
 
 function mapHostError(
   error: unknown,
-  context?: { worktreeGone?: boolean; sessionError?: string | null },
+  context?: {
+    worktreeGone?: boolean
+    sessionError?: string | null
+    host?: { hostId: string | null; name: string }
+  },
 ): never {
   if (error instanceof SessionToolError) throw error
-  if (error instanceof HostError) {
+  if (error instanceof HostError || isPortError(error)) {
     const data =
-      error.data !== null && typeof error.data === 'object'
+      error.data !== null && typeof error.data === 'object' && !Array.isArray(error.data)
         ? (error.data as Record<string, unknown>)
         : null
     const worktreeGone = data?.worktreeGone === true || context?.worktreeGone === true
     const dataError =
-      typeof data?.error === 'string' && data.error.trim() !== '' ? data.error : null
+      typeof data?.error === 'string' && data.error.trim() !== '' ? data.error.trim() : null
+    const dataReason =
+      typeof data?.reason === 'string' && data.reason.trim() !== '' ? data.reason.trim() : null
     const fallbackError =
       context?.sessionError && context.sessionError.trim() !== ''
         ? context.sessionError.trim()
         : null
-    const extraError = dataError ?? fallbackError
+    const hostId =
+      (context?.host?.hostId && context.host.hostId.trim() !== '' ? context.host.hostId : null) ??
+      (typeof data?.hostId === 'string' && data.hostId.trim() !== '' ? data.hostId : null)
+    const hostName =
+      (context?.host?.name && context.host.name.trim() !== '' ? context.host.name : null) ??
+      (typeof data?.hostName === 'string' && data.hostName.trim() !== '' ? data.hostName : null)
+    const remoteCode =
+      typeof data?.remoteCode === 'string' && data.remoteCode.trim() !== ''
+        ? data.remoteCode
+        : hostId !== null
+          ? error.code
+          : null
+    const rawMessage = formatPortErrorMessage(error)
+    const baseMessage =
+      rawMessage.trim() === '' || rawMessage === '[object Object]'
+        ? (dataError ??
+          dataReason ??
+          fallbackError ??
+          (remoteCode ? `Remote request failed (${remoteCode}).` : 'Host request failed.'))
+        : rawMessage
+    const extraError = dataError ?? dataReason ?? fallbackError
+    const combinedMessage =
+      extraError && !baseMessage.includes(extraError)
+        ? `${baseMessage}: ${extraError}`
+        : baseMessage
+    const mentionsHost =
+      (hostName !== null && combinedMessage.toLowerCase().includes(hostName.toLowerCase())) ||
+      (hostId !== null && combinedMessage.toLowerCase().includes(hostId.toLowerCase()))
+    const hostLabel =
+      hostName && hostId && hostName !== hostId
+        ? `"${hostName}" (${hostId})`
+        : hostName || hostId
+          ? `"${hostName ?? hostId}"`
+          : null
     const message =
-      extraError && !error.message.includes(extraError)
-        ? `${error.message}: ${extraError}`
-        : error.message
+      hostLabel !== null && !mentionsHost
+        ? `Remote host ${hostLabel}: ${combinedMessage}`
+        : combinedMessage
+    const reason = extraError ?? (hostId !== null ? baseMessage : null)
     const details: Record<string, unknown> = {
-      ...(extraError ? { reason: extraError } : {}),
+      ...(reason ? { reason } : {}),
+      ...(hostId ? { host_id: hostId } : {}),
+      ...(hostName ? { host_name: hostName } : {}),
+      ...(remoteCode ? { remote_code: remoteCode } : {}),
       ...(worktreeGone ? { worktree_gone: true } : {}),
     }
     const extra = Object.keys(details).length > 0 ? details : undefined
     if (error.code === 'not_found') throw new SessionToolError('not_found', message, extra)
-    if (error.code === 'invalid_params') throw new SessionToolError('invalid', message, extra)
+    if (error.code === 'invalid_params' || error.code === 'git_error') {
+      throw new SessionToolError('invalid', message, extra)
+    }
     if (error.code === 'conflict' || error.code === 'busy') {
       throw new SessionToolError('busy', message, extra)
     }
-    throw new SessionToolError('not_allowed', message, extra)
+    if (
+      error.code === 'restricted' ||
+      error.code === 'forbidden' ||
+      error.code === 'terminal_not_allowed'
+    ) {
+      throw new SessionToolError('not_allowed', message, extra)
+    }
+    if (
+      error.code === 'unavailable' ||
+      error.code === 'host_offline' ||
+      error.code === 'host_restarted' ||
+      error.code === 'agent_unavailable' ||
+      error.code === 'timeout'
+    ) {
+      throw new SessionToolError('unavailable', message, extra)
+    }
+    throw new SessionToolError('failed', message, extra)
   }
   throw error
 }
@@ -3537,7 +3612,7 @@ export class SessionTools {
           ok: false,
           id: session.id,
           title,
-          reason: error instanceof Error ? error.message : String(error),
+          reason: formatPortErrorMessage(error),
         }
       }
     }
@@ -3619,7 +3694,7 @@ export class SessionTools {
           skipped.push({
             id: check.session.id,
             title: titleOf(check.session),
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatPortErrorMessage(error),
           })
         }
         continue
@@ -3678,7 +3753,7 @@ export class SessionTools {
       } catch (error) {
         skipped.push({
           id: targetId,
-          reason: error instanceof Error ? error.message : String(error),
+          reason: formatPortErrorMessage(error),
         })
       }
     }
@@ -3781,7 +3856,7 @@ export class SessionTools {
           skipped.push({
             id: session.id,
             title,
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatPortErrorMessage(error),
           })
         }
       }
@@ -3812,7 +3887,7 @@ export class SessionTools {
           skipped.push({
             id: check.session.id,
             title: titleOf(check.session),
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatPortErrorMessage(error),
           })
         }
       }
@@ -4899,14 +4974,14 @@ export class SessionTools {
     try {
       resolvedProject = dispatcher.resolveProject(remoteHost, params.projectParam, null)
     } catch (error) {
-      mapHostError(error)
+      mapHostError(error, { host: remoteHost })
     }
 
     let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
     try {
       catalog = await dispatcher.listRemoteAgents(remoteHost.hostId!, params.askedAgent)
     } catch (error) {
-      mapHostError(error)
+      mapHostError(error, { host: remoteHost })
     }
     const usable = catalog.agents.filter((a) => a.status !== 'not_installed')
     let chosenAgent: RemoteAgentCatalogEntry | undefined
@@ -5067,7 +5142,7 @@ export class SessionTools {
       created = started.summary
       params.onStarted?.()
     } catch (error) {
-      mapHostError(error)
+      mapHostError(error, { host: remoteHost })
     }
 
     const session = summaryToToolSession(created, true, ownerId)

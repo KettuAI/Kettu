@@ -3924,6 +3924,208 @@ describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone off
     ).toBe(false)
   })
 
+  it('reads cumulative usage for unopened terminal Pi subagents without counting forked parent prefix (#6560)', async () => {
+    const { connection, spawned, cwd, agentDir } = await connect({ version: '1.10.0' })
+    const sessionsDir = path.join(agentDir, 'sessions')
+    const cwdDir = path.join(sessionsDir, folderName(await realpath(cwd).catch(() => cwd)))
+    await mkdir(cwdDir, { recursive: true })
+
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const parentFile = path.join(cwdDir, `2026-12-16T10-00-00-000Z_${opened.sessionId}.jsonl`)
+    const parentBase = parentFile.slice(0, -'.jsonl'.length)
+    pi.state = { ...pi.state, sessionFile: parentFile }
+
+    const forkFile = path.join(
+      parentBase,
+      'forks',
+      'run-usage-fork',
+      '2026-12-16T10-01-00-000Z_child-usage-fork.jsonl',
+    )
+    const freshFile = path.join(parentBase, 'run-usage-wf', 'scout', 'run-0', 'session.jsonl')
+    await mkdir(path.dirname(forkFile), { recursive: true })
+    await mkdir(path.dirname(freshFile), { recursive: true })
+
+    await writeFile(
+      parentFile,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: opened.sessionId, cwd }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_u1',
+          parentId: null,
+          message: { role: 'user', content: 'Parent prompt' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_a1',
+          parentId: 'p_u1',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-6',
+            content: [{ type: 'text', text: 'Parent reply' }],
+            usage: {
+              input: 9_000,
+              output: 500,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 9_500,
+              cost: { total: 0.99 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // Forked subagent inherits p_u1 + p_a1 (must be excluded from subagent totals).
+    await writeFile(
+      forkFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-usage-fork',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_u1',
+          parentId: null,
+          message: { role: 'user', content: 'Parent prompt' },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'p_a1',
+          parentId: 'p_u1',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-6',
+            content: [{ type: 'text', text: 'Parent reply' }],
+            usage: {
+              input: 9_000,
+              output: 500,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 9_500,
+              cost: { total: 0.99 },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_a1',
+          parentId: 'p_a1',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-6',
+            content: [{ type: 'text', text: 'Child step 1' }],
+            usage: {
+              input: 300,
+              output: 100,
+              cacheRead: 1_000,
+              cacheWrite: 50,
+              totalTokens: 1_450,
+              cost: { total: 0.002 },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'c_a2',
+          parentId: 'c_a1',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-6',
+            content: [{ type: 'text', text: 'Child step 2' }],
+            usage: {
+              input: 200,
+              output: 150,
+              cacheRead: 1_200,
+              cacheWrite: 0,
+              totalTokens: 1_550,
+              cost: { total: 0.003 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    // Fresh nested workflow step `.jsonl`.
+    await writeFile(
+      freshFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'child-usage-scout',
+          cwd,
+          parentSession: parentFile,
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 's_a1',
+          parentId: null,
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-6',
+            content: [{ type: 'text', text: 'Scout report' }],
+            usage: {
+              input: 400,
+              output: 80,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 480,
+              cost: { total: 0.0012 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+    )
+
+    await connection.closeSession(opened.sessionId)
+
+    // Cold connection reads both subagent usages with ZERO spawned Pi processes.
+    const cold = await connect({ version: '1.10.0', env: { PI_CODING_AGENT_DIR: agentDir } })
+    const forkId = `pi-subagent:${encodeURIComponent(opened.sessionId)}:run-usage-fork`
+    const wfId = `pi-subagent:${encodeURIComponent(opened.sessionId)}:run-usage-wf`
+    const scoutId = `pi-subagent:${encodeURIComponent(opened.sessionId)}:run-usage-wf:scout`
+
+    const forkUsage = await cold.connection.readSubagentUsage(forkId, cwd)
+    expect(forkUsage).toEqual({
+      used: 1_550,
+      size: 0,
+      cost: { amount: 0.005, currency: 'USD' },
+      tokens: {
+        total: 3_000,
+        input: 500,
+        output: 250,
+        thought: null,
+        cacheRead: 2_200,
+        cacheWrite: 50,
+      },
+    })
+
+    const scoutUsage = await cold.connection.readSubagentUsage(scoutId, cwd)
+    expect(scoutUsage).toEqual({
+      used: 480,
+      size: 0,
+      cost: { amount: 0.0012, currency: 'USD' },
+      tokens: {
+        total: 480,
+        input: 400,
+        output: 80,
+        thought: null,
+        cacheRead: 0,
+        cacheWrite: 0,
+      },
+    })
+
+    // Workflow container parent has no `.jsonl` of its own and returns null.
+    expect(await cold.connection.readSubagentUsage(wfId, cwd)).toBeNull()
+    expect(cold.spawned).toHaveLength(0)
+  })
+
   it('falls back to /subagents-inspect-rpc when no local .jsonl exists and swallows emit-then-retract frames', async () => {
     const { connection, spawned, cwd } = await connect({
       version: '1.10.0',

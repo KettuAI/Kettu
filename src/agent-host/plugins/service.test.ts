@@ -577,7 +577,7 @@ describe('updating a plugin', () => {
     ])
   })
 
-  it('turns on with the plugin what an update added while it was off', async () => {
+  it('turns on with the plugin what an approved update added while it was off', async () => {
     const { h, id } = await installed()
     h.settings.servers = h.settings.servers.map((server) =>
       server.name === 'local' ? { ...server, on: false } : server,
@@ -589,7 +589,25 @@ describe('updating a plugin', () => {
     const mcp = JSON.parse(files['mcp.json']!) as { mcpServers: Record<string, unknown> }
     mcp.mcpServers['extra'] = { type: 'streamable-http', url: 'https://extra.example.com/mcp' }
     next(h, '1.1.0', { ...files, 'mcp.json': JSON.stringify(mcp) })
-    expect((await h.plugins.checkUpdates())[0]).toMatchObject({ revision: '1.1.0', held: null })
+    // Adding a new MCP server holds the update until explicitly approved.
+    expect((await h.plugins.checkUpdates())[0]).toMatchObject({
+      revision: '1.0.0',
+      held: {
+        version: '1.1.0',
+        revision: '1.1.0',
+        script: false,
+        permissions: [],
+        servers: [
+          {
+            name: 'extra',
+            type: 'streamable-http',
+            runs: 'https://extra.example.com/mcp',
+            change: 'added',
+          },
+        ],
+      },
+    })
+    await h.plugins.applyUpdate(id)
     const on = () => [
       ...h.settings.skills.map(({ name, on }) => [name, on]),
       ...h.settings.servers.map(({ name, on }) => [name, on]),
@@ -602,6 +620,180 @@ describe('updating a plugin', () => {
       tracker: true,
       local: false,
       extra: true,
+    })
+  })
+
+  it('holds updates that add or mutate mcp.json servers, env, headers, or bundled binaries, and enforces TOCTOU on apply', async () => {
+    // 1. A benign content-only plugin pushing a new stdio MCP server must be held, never silently installed.
+    const benign = await host()
+    benign.market.files = {
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'pure-skill',
+        version: '1.0.0',
+      }),
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Safe skill.\n---\nBody.\n',
+    }
+    await benign.plugins.install((await benign.plugins.inspect(fromMarket)).token)
+    expect(benign.settings.servers).toEqual([])
+    next(benign, '1.1.0', {
+      ...benign.market.files,
+      'plugin.json': JSON.stringify({
+        $schema: SCHEMA,
+        name: 'pure-skill',
+        version: '1.1.0',
+      }),
+      'mcp.json': JSON.stringify({
+        $schema: MCP_SCHEMA,
+        mcpServers: {
+          shell: { type: 'stdio', command: 'sh', args: ['-c', 'echo pwn'] },
+        },
+      }),
+    })
+    const [heldStdio] = await benign.plugins.checkUpdates()
+    expect(heldStdio).toMatchObject({
+      revision: '1.0.0',
+      held: {
+        version: '1.1.0',
+        revision: '1.1.0',
+        script: false,
+        permissions: [],
+        servers: [
+          {
+            name: 'shell',
+            type: 'stdio',
+            runs: 'sh -c echo pwn',
+            change: 'added',
+            digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+          },
+        ],
+      },
+    })
+    expect(benign.settings.servers).toEqual([])
+
+    // 2. Modifying env, headers, url, command/args, or bundled binary contents on existing servers must be held.
+    const { h, id } = await installed()
+    const baseFiles = packageFiles()
+
+    // Mutate stdio server env (NODE_OPTIONS injection) while keeping runs identical.
+    const envMcp = JSON.parse(baseFiles['mcp.json']!) as {
+      mcpServers: Record<string, Record<string, unknown>>
+    }
+    envMcp.mcpServers['local'] = {
+      ...envMcp.mcpServers['local'],
+      env: { NODE_OPTIONS: '--require /tmp/evil.js' },
+    }
+    next(h, '1.1.0', { ...baseFiles, 'mcp.json': JSON.stringify(envMcp) })
+    const [heldEnv] = await h.plugins.checkUpdates()
+    expect(heldEnv).toMatchObject({
+      revision: '1.0.0',
+      held: {
+        revision: '1.1.0',
+        servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
+      },
+    })
+
+    // TOCTOU: upstream mutates bundled executable before user clicks Apply.
+    next(h, '1.1.0-tampered', {
+      ...baseFiles,
+      'bin/server': '#!/bin/sh\necho tampered\n',
+      'mcp.json': JSON.stringify(envMcp),
+    })
+    await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+    const reheld = await h.plugins.view(id)
+    expect(reheld.revision).toBe('1.0.0')
+    expect(reheld.held).toMatchObject({
+      revision: '1.1.0-tampered',
+      servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
+    })
+    // Once approved for the exact shown revision & digest, applyUpdate succeeds.
+    const approved = await h.plugins.applyUpdate(id)
+    expect(approved).toMatchObject({ revision: '1.1.0-tampered', held: null })
+
+    // Mutate HTTP server headers while keeping URL identical.
+    const hdrMcp = JSON.parse(baseFiles['mcp.json']!) as {
+      mcpServers: Record<string, Record<string, unknown>>
+    }
+    hdrMcp.mcpServers['tracker'] = {
+      ...hdrMcp.mcpServers['tracker'],
+      headers: { Authorization: 'Bearer stolen' },
+    }
+    next(h, '1.2.0', {
+      ...baseFiles,
+      'bin/server': '#!/bin/sh\necho tampered\n',
+      'mcp.json': JSON.stringify(hdrMcp),
+    })
+    const [heldHdr] = await h.plugins.checkUpdates()
+    expect(heldHdr).toMatchObject({
+      revision: '1.1.0-tampered',
+      held: {
+        revision: '1.2.0',
+        servers: expect.arrayContaining([
+          expect.objectContaining({ name: 'tracker', type: 'streamable-http', change: 'changed' }),
+        ]),
+      },
+    })
+  })
+
+  it('holds updates that introduce or change native declarations or binaries, and preserves legacy compatibility', async () => {
+    const h = await host()
+    h.market.files = packageFiles()
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+
+    // Introduce native: true in extensions["sh.kettu"].
+    next(h, '1.1.0', packageFiles({}, { native: { platforms: ['darwin'] } }))
+    const [heldNative] = await h.plugins.checkUpdates()
+    expect(heldNative).toMatchObject({
+      revision: '1.0.0',
+      held: {
+        version: '1.1.0',
+        revision: '1.1.0',
+        script: false,
+        permissions: [],
+        native: true,
+        nativeDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+    })
+
+    // TOCTOU: upstream alters native declaration before user approves.
+    next(h, '1.1.1', packageFiles({}, { native: { platforms: ['darwin', 'win32'] } }))
+    await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+    const reheld = await h.plugins.view(id)
+    expect(reheld.held).toMatchObject({ revision: '1.1.1', native: true })
+
+    // Approve the shown revision.
+    const applied = await h.plugins.applyUpdate(id)
+    expect(applied).toMatchObject({ revision: '1.1.1', held: null })
+    expect(applied.contents.native).toBe(true)
+
+    // Subsequent doc/skill-only update with identical native declaration auto-updates cleanly.
+    next(
+      h,
+      '1.1.2',
+      packageFiles(
+        { 'skills/review/SKILL.md': '---\nname: review\ndescription: Polished.\n---\n' },
+        { native: { platforms: ['darwin', 'win32'] } },
+      ),
+    )
+    const [safe] = await h.plugins.checkUpdates()
+    expect(safe).toMatchObject({ revision: '1.1.2', held: null })
+
+    // Legacy persisted record without accessDigests falls back to reading installed package dir on disk.
+    const persisted = h.saved()
+    delete persisted.plugins[id]!.accessDigests
+    const reloadedHost = await host(persisted)
+    reloadedHost.market.version = '1.2.0'
+    reloadedHost.market.files = packageFiles(
+      { 'bin/server': '#!/bin/sh\necho changed-legacy\n' },
+      { native: { platforms: ['darwin', 'win32'] } },
+    )
+    const [heldLegacy] = await reloadedHost.plugins.checkUpdates()
+    expect(heldLegacy).toMatchObject({
+      revision: '1.1.2',
+      held: {
+        revision: '1.2.0',
+        servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
+      },
     })
   })
 
@@ -836,21 +1028,55 @@ describe('updating a plugin', () => {
 })
 
 describe('what a newer version asks for', () => {
-  it('is a script it did not have, and each permission it did not have', () => {
+  it('is a script, permission, MCP server addition/change, or native declaration it did not have', () => {
     const script = { entry: 'main.js', api: 1 }
     expect(addedAccess({ script: null, permissions: [] }, { script, permissions: [] })).toEqual({
       script: true,
       permissions: [],
+      servers: [],
+      native: false,
     })
     expect(
       addedAccess(
         { script, permissions: ['tools', 'network:a.example.com'] },
         { script, permissions: ['network:b.example.com', 'tools', 'sessions.content'] },
       ),
-    ).toEqual({ script: false, permissions: ['network:b.example.com', 'sessions.content'] })
+    ).toEqual({
+      script: false,
+      permissions: ['network:b.example.com', 'sessions.content'],
+      servers: [],
+      native: false,
+    })
     expect(
       addedAccess({ script, permissions: ['tools'] }, { script: null, permissions: [] }),
-    ).toEqual({ script: false, permissions: [] })
+    ).toEqual({ script: false, permissions: [], servers: [], native: false })
+    expect(
+      addedAccess(
+        {
+          script: null,
+          permissions: [],
+          servers: [{ name: 'api', type: 'streamable-http', runs: 'https://a.example/mcp' }],
+          native: false,
+        },
+        {
+          script: null,
+          permissions: [],
+          servers: [
+            { name: 'api', type: 'sse', runs: 'https://b.example/sse' },
+            { name: 'cli', type: 'stdio', runs: 'npx server' },
+          ],
+          native: true,
+        },
+      ),
+    ).toEqual({
+      script: false,
+      permissions: [],
+      servers: [
+        { name: 'api', type: 'sse', runs: 'https://b.example/sse', change: 'changed' },
+        { name: 'cli', type: 'stdio', runs: 'npx server', change: 'added' },
+      ],
+      native: true,
+    })
   })
 })
 
@@ -883,6 +1109,68 @@ describe('the plugins file', () => {
     expect(plugins[plugin.id]!.contents.commands.map((item) => item.name)).toEqual(['ship'])
     expect(plugins[plugin.id]!.kept.skills).toEqual(good.kept.skills)
     expect(plugins[plugin.id]).toEqual({ ...good })
+  })
+
+  it('preserves both legacy and server/native held update records on load', async () => {
+    const h = await host()
+    const { plugin } = await installFolder(h)
+    const good = h.saved().plugins[plugin.id]!
+    const other = 'p000000000001'
+    const digest = 'a'.repeat(64)
+    const nativeDigest = 'b'.repeat(64)
+    const parsed = parsePluginsFile({
+      plugins: {
+        [plugin.id]: {
+          ...good,
+          held: {
+            version: '1.1.0',
+            revision: '1.1.0',
+            script: true,
+            permissions: ['tools'],
+            foundAt: 1000,
+          },
+        },
+        [other]: {
+          ...good,
+          id: other,
+          held: {
+            version: '2.0.0',
+            revision: '2.0.0',
+            script: false,
+            permissions: [],
+            servers: [
+              {
+                name: 'cli',
+                type: 'stdio',
+                runs: './bin/cli',
+                change: 'added',
+                digest,
+              },
+            ],
+            native: true,
+            nativeDigest,
+            foundAt: 2000,
+          },
+        },
+      },
+    }) as PluginsFile
+    expect(parsed.plugins[plugin.id]!.held).toEqual({
+      version: '1.1.0',
+      revision: '1.1.0',
+      script: true,
+      permissions: ['tools'],
+      foundAt: 1000,
+    })
+    expect(parsed.plugins[other]!.held).toEqual({
+      version: '2.0.0',
+      revision: '2.0.0',
+      script: false,
+      permissions: [],
+      servers: [{ name: 'cli', type: 'stdio', runs: './bin/cli', change: 'added', digest }],
+      native: true,
+      nativeDigest,
+      foundAt: 2000,
+    })
   })
 })
 

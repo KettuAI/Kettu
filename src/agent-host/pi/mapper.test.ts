@@ -137,7 +137,7 @@ describe('a reply', () => {
     ])
     expect(thread.session.usage).toMatchObject({ used: 3216, size: 1_000_000 })
     expect(thread.session.lastRequest).toEqual({
-      at: 1_040,
+      at: 1_010,
       input: 2956,
       cacheRead: 256,
       cacheWrite: 0,
@@ -612,7 +612,7 @@ describe('the usage', () => {
   it('records lastRequest cache hit metrics for live Pi replies and skips aborted or errored ones', () => {
     const thinkingRun = run(thinking)
     expect(thinkingRun.thread.session.lastRequest).toEqual({
-      at: 1_040,
+      at: 1_010,
       input: 241,
       cacheRead: 6016,
       cacheWrite: 0,
@@ -940,6 +940,163 @@ describe('a replay of stored entries', () => {
     }, fresh())
     expect(manualThread.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
     expect(manualThread.session.lastRequest).toBeNull()
+  })
+
+  it('accumulates usage.tokens and usage.cost across replayed entries without double-counting pre-seeded usage (#6560)', () => {
+    const entries: PiEntry[] = [
+      {
+        type: 'message',
+        id: 'u1',
+        parentId: null,
+        timestamp: '2026-12-16T10:00:00Z',
+        message: { role: 'user', content: 'Inspect auth flow' },
+      },
+      {
+        type: 'message',
+        id: 'a1',
+        parentId: 'u1',
+        timestamp: '2026-12-16T10:00:02Z',
+        message: {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: 'Step 1' }],
+          usage: {
+            input: 1_000,
+            output: 200,
+            cacheRead: 500,
+            cacheWrite: 100,
+            reasoning: 50,
+            totalTokens: 1_800,
+            cost: { total: 0.0045 },
+          },
+        },
+      },
+      {
+        type: 'message',
+        id: 'a2',
+        parentId: 'a1',
+        timestamp: '2026-12-16T10:00:05Z',
+        message: {
+          role: 'assistant',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: 'Step 2' }],
+          usage: {
+            input: 400,
+            output: 300,
+            cacheRead: 1_500,
+            cacheWrite: 0,
+            reasoning: 25,
+            totalTokens: 2_200,
+            cost: { total: 0.0055 },
+          },
+        },
+      },
+    ]
+
+    const replayWith = (seed: ThreadState, replaying: boolean): ThreadState => {
+      const mapper = new SessionMapper(CWD, undefined, { ignoreSessionInfo: true })
+      return entries.reduce((acc, entry, idx) => {
+        const out = mapper.entry(entry, {
+          thread: acc,
+          replaying,
+          cancelling: false,
+          scope: newTurnScope(),
+          now: 2_000 + idx,
+          nextId: () => `e:${idx}`,
+          sessionIdFor: () => null,
+        })
+        return out ? applyPatches(acc, out.patches) : acc
+      }, seed)
+    }
+
+    // Fresh offline replay accumulates tokens and reported USD cost across both assistant messages.
+    const first = replayWith(fresh(), true)
+    expect(first.session.usage?.used).toBe(2_200)
+    expect(first.session.usage?.tokens).toEqual({
+      total: 4_000,
+      input: 1_400,
+      output: 500,
+      thought: 75,
+      cacheRead: 2_000,
+      cacheWrite: 100,
+    })
+    expect(first.session.usage?.cost?.currency).toBe('USD')
+    expect(first.session.usage?.cost?.amount).toBeCloseTo(0.01, 6)
+
+    // Reopening a standalone subagent seeds `temp.thread.session.usage` from `priorPage.session.usage`
+    // before replaying with a fresh `SessionMapper`: totals and cost MUST NOT double-count!
+    const seeded: ThreadState = {
+      ...fresh(),
+      session: { ...fresh().session, usage: first.session.usage },
+    }
+    const reopened = replayWith(seeded, true)
+    expect(reopened.session.usage?.tokens).toEqual(first.session.usage?.tokens)
+    expect(reopened.session.usage?.cost?.amount).toBeCloseTo(0.01, 6)
+
+    // Live incremental `.jsonl` tailing (replaying: false, single mapper instance) accumulates cleanly.
+    const tailed = replayWith(fresh(), false)
+    expect(tailed.session.usage?.tokens).toEqual(first.session.usage?.tokens)
+    expect(tailed.session.usage?.cost?.amount).toBeCloseTo(0.01, 6)
+  })
+
+  it('falls back to built-in API pricing for unpriced Pi entries and keeps unknown models null (#6560)', () => {
+    const pricedEntries: PiEntry[] = [
+      {
+        type: 'message',
+        id: 'a1',
+        parentId: null,
+        message: {
+          role: 'assistant',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'text', text: 'Done' }],
+          usage: {
+            input: 1_000,
+            output: 200,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 1_200,
+            cost: { total: 0 },
+          },
+        },
+      },
+    ]
+    const priced = run(pricedEntries, { replaying: true })
+    expect(priced.thread.session.usage?.tokens).toMatchObject({
+      total: 1_200,
+      input: 1_000,
+      output: 200,
+    })
+    expect(priced.thread.session.usage?.cost).toMatchObject({
+      currency: 'USD',
+      source: 'estimated',
+    })
+    expect(priced.thread.session.usage?.cost?.amount).toBeGreaterThan(0)
+
+    const unknownEntries: PiEntry[] = [
+      {
+        type: 'message',
+        id: 'a1',
+        parentId: null,
+        message: {
+          role: 'assistant',
+          model: 'custom-unpriced-local-llm',
+          content: [{ type: 'text', text: 'Done' }],
+          usage: {
+            input: 500,
+            output: 100,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 600,
+            cost: { total: 0 },
+          },
+        },
+      },
+    ]
+    const unknown = run(unknownEntries, { replaying: true })
+    expect(unknown.thread.session.usage?.tokens).toMatchObject({ total: 600 })
+    expect(unknown.thread.session.usage?.cost).toBeNull()
   })
 })
 

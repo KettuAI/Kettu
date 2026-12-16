@@ -42,6 +42,8 @@ class MockExtensionClient {
   readonly receivedStates: unknown[] = []
   failNextAttachError: string | null = null
   readonly failNavigateUrls = new Map<string, string>()
+  readonly redirectUrls = new Map<string, string>()
+  onMouseReleased: ((tabId: number) => void) | null = null
   private nextTabId = 100
   screenshotPayload = 'iVBORw0KGgo='
 
@@ -155,8 +157,15 @@ class MockExtensionClient {
         this.send({ type: 'reply', id, ok: false, error })
         return
       }
-      this.attached.add(Number(params.tabId))
-      this.send({ type: 'reply', id, ok: true, result: { attached: true } })
+      const tabId = Number(params.tabId)
+      this.attached.add(tabId)
+      const targetId = this.tabs.get(tabId)?.targetId
+      this.send({
+        type: 'reply',
+        id,
+        ok: true,
+        result: { attached: true, ...(targetId ? { targetId } : {}) },
+      })
       return
     }
     if (method === 'cdp.detach') {
@@ -193,12 +202,13 @@ class MockExtensionClient {
       this.commands.push({ tabId, method: cdpMethod, params: cdpParams })
 
       if (cdpMethod === 'Page.navigate') {
-        const url = String(cdpParams.url ?? 'about:blank')
-        const errorText = this.failNavigateUrls.get(url)
+        const requestedUrl = String(cdpParams.url ?? 'about:blank')
+        const errorText = this.failNavigateUrls.get(requestedUrl)
         if (errorText) {
           this.send({ type: 'reply', id, ok: true, result: { frameId: 'main', errorText } })
           return
         }
+        const url = this.redirectUrls.get(requestedUrl) ?? requestedUrl
         const tab = this.tabs.get(tabId)
         if (tab) {
           tab.url = url
@@ -214,6 +224,40 @@ class MockExtensionClient {
           })
           this.send({ type: 'cdpEvent', tabId, method: 'Page.loadEventFired', params: {} })
         }, 5)
+        return
+      }
+      if (cdpMethod === 'Page.getFrameTree') {
+        this.send({
+          type: 'reply',
+          id,
+          ok: true,
+          result: {
+            frameTree: {
+              frame: { id: 'main', url: this.tabs.get(tabId)?.url ?? 'about:blank' },
+            },
+          },
+        })
+        return
+      }
+      if (cdpMethod === 'Page.reload') {
+        const url = this.tabs.get(tabId)?.url ?? 'about:blank'
+        this.send({ type: 'reply', id, ok: true, result: {} })
+        setTimeout(() => {
+          this.send({
+            type: 'cdpEvent',
+            tabId,
+            method: 'Page.frameNavigated',
+            params: { frame: { id: 'main', url } },
+          })
+          this.send({ type: 'cdpEvent', tabId, method: 'Page.loadEventFired', params: {} })
+        }, 5)
+        return
+      }
+      if (cdpMethod === 'Input.dispatchMouseEvent') {
+        if (cdpParams.type === 'mouseReleased') {
+          this.onMouseReleased?.(tabId)
+        }
+        this.send({ type: 'reply', id, ok: true, result: {} })
         return
       }
       if (cdpMethod === 'Accessibility.getFullAXTree') {
@@ -253,6 +297,15 @@ class MockExtensionClient {
         })
         return
       }
+      if (cdpMethod === 'Runtime.evaluate') {
+        this.send({
+          type: 'reply',
+          id,
+          ok: true,
+          result: { result: { type: 'object', objectId: 'obj-global' } },
+        })
+        return
+      }
       if (cdpMethod === 'Page.captureScreenshot') {
         this.send({ type: 'reply', id, ok: true, result: { data: this.screenshotPayload } })
         return
@@ -264,7 +317,11 @@ class MockExtensionClient {
   }
 }
 
-function makeFakeViews(): BrowserViews {
+function makeFakeViews(opts?: {
+  checkOrigin?: (sessionId: string, url: string) => Promise<'allow' | 'deny' | 'timeout'>
+  needsOriginApproval?: (sessionId: string, url: string) => boolean
+  setStrictOrigins?: (sessionId: string, strict: boolean) => void
+}): BrowserViews {
   return {
     hasWindow: () => true,
     isReadOnly: () => false,
@@ -272,11 +329,19 @@ function makeFakeViews(): BrowserViews {
     tabContents: () => null,
     setDriving: vi.fn(),
     setProject: vi.fn(),
+    setStrictOrigins: vi.fn((sessionId: string, strict: boolean) =>
+      opts?.setStrictOrigins?.(sessionId, strict),
+    ),
     setOriginWait: vi.fn(),
     userTabFor: () => null,
     allowTab: vi.fn(),
     readyAgentTab: vi.fn(async () => {}),
-    checkOrigin: vi.fn(async () => 'allow' as const),
+    needsOriginApproval: vi.fn((sessionId: string, url: string) =>
+      opts?.needsOriginApproval ? opts.needsOriginApproval(sessionId, url) : false,
+    ),
+    checkOrigin: vi.fn(async (sessionId: string, url: string) =>
+      opts?.checkOrigin ? opts.checkOrigin(sessionId, url) : ('allow' as const),
+    ),
     controlChanged: vi.fn(),
     acted: vi.fn(),
   } as unknown as BrowserViews
@@ -294,6 +359,9 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
   async function setup(options?: {
     transport?: 'unix' | 'tcp'
     browserSettings?: Partial<SettingsFile['browser']>
+    checkOrigin?: (sessionId: string, url: string) => Promise<'allow' | 'deny' | 'timeout'>
+    needsOriginApproval?: (sessionId: string, url: string) => boolean
+    setStrictOrigins?: (sessionId: string, strict: boolean) => void
   }) {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-test-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -309,7 +377,11 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
         ...options?.browserSettings,
       },
     }
-    const views = makeFakeViews()
+    const views = makeFakeViews({
+      checkOrigin: options?.checkOrigin,
+      needsOriginApproval: options?.needsOriginApproval,
+      setStrictOrigins: options?.setStrictOrigins,
+    })
     const toolsRef: { current: InstanceType<typeof BrowserTools> | null } = { current: null }
 
     const onExternalNotice = vi.fn()
@@ -327,6 +399,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       isInjecting: (tabId) => toolsRef.current?.isInjecting(tabId) ?? false,
       gateControl: (sessionId) => toolsRef.current?.gateControl(sessionId) ?? Promise.resolve(),
       checkOrigin: (sessionId, url) => views.checkOrigin(sessionId, url),
+      needsOriginApproval: (sessionId, url) => views.needsOriginApproval(sessionId, url),
       watchTarget: (tabId, target) => toolsRef.current!.watch(tabId, target),
       reattachedTarget: (tabId, target) => toolsRef.current!.reattached(tabId, target),
       forgetTarget: (tabId) => toolsRef.current!.forgetTab(tabId),
@@ -1411,6 +1484,387 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     })
     expect(extB.attached.has(tabBNumeric)).toBe(true)
     expect(extB.closedTabs).not.toContain(tabBNumeric)
+  })
+
+  it('enforces strictOrigins across JS navigation, link clicks, HTTP redirects, disallowed schemes, and tab selection in Extension mode (#6379)', async () => {
+    const { BrowserOrigins, BrowserOriginStore, originOf } = await import('./origins')
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-origins-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const store = await BrowserOriginStore.load(dir)
+    let nextDecision: 'deny' | 'session' = 'deny'
+    const askedOrigins: string[] = []
+    const origins = new BrowserOrigins(store, {
+      asked: ({ id, sessionId, origin }) => {
+        askedOrigins.push(origin)
+        queueMicrotask(() => origins.answer(sessionId, id, nextDecision))
+      },
+      settled: () => {},
+      changed: () => {},
+      strictPermissions: () => false,
+    })
+
+    const { external, tools, views, server } = await setup({
+      transport: 'tcp',
+      setStrictOrigins: (sessionId, strict) => origins.setStrictOrigins(sessionId, strict),
+      needsOriginApproval: (sessionId, url) => origins.needsAsking(sessionId, url),
+      checkOrigin: async (sessionId, url) => {
+        if (!origins.needsAsking(sessionId, url)) return 'allow'
+        const origin = originOf(url)
+        if (!origin) return 'allow'
+        const decision = await origins.ask(sessionId, origin)
+        return decision === 'session' || decision === 'project' ? 'allow' : 'deny'
+      },
+    })
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(77, {
+      tabId: 77,
+      windowId: 1,
+      title: 'Corporate Banking',
+      url: 'https://bank.example.com/dashboard',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-strict', 'Strict')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    const strictOpts = { strictOrigins: true }
+
+    // 1. Blank tab -> JS navigation to unapproved origin blocks all subsequent tools until approved.
+    const blank = await tools.call(
+      1,
+      's-ext-strict',
+      'browser_tabs',
+      { action: 'new' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in blank).toBe(true)
+    const tabId = external.agentTab('s-ext-strict')!
+    const numericTabId = Number(tabId.split(':').at(-1))
+
+    const evalNav = await tools.call(
+      2,
+      's-ext-strict',
+      'browser_evaluate',
+      { function: "() => { window.location.href = 'https://github.com/settings/tokens' }" },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in evalNav).toBe(true)
+
+    ext.tabs.get(numericTabId)!.url = 'https://github.com/settings/tokens'
+    ext.tabs.get(numericTabId)!.title = 'GitHub Tokens'
+    ext.send({
+      type: 'cdpEvent',
+      tabId: numericTabId,
+      method: 'Page.frameNavigated',
+      params: { frame: { id: 'main', url: 'https://github.com/settings/tokens' } },
+    })
+    await new Promise((r) => setTimeout(r, 20))
+
+    const cmdsBeforeBlocked = ext.commands.length
+    for (const [idx, [toolName, args]] of (
+      [
+        ['browser_snapshot', {}],
+        ['browser_evaluate', { function: '() => document.title' }],
+        ['browser_click', { ref: 'e1' }],
+        ['browser_take_screenshot', {}],
+        ['browser_network_requests', {}],
+        ['browser_reload', {}],
+      ] as [string, Record<string, unknown>][]
+    ).entries()) {
+      const res = await tools.call(
+        3 + idx,
+        's-ext-strict',
+        toolName,
+        args,
+        '',
+        undefined,
+        undefined,
+        strictOpts,
+      )
+      expect('error' in res && res.error.code, toolName).toBe('not_allowed')
+    }
+    const blockedCmds = ext.commands.slice(cmdsBeforeBlocked)
+    expect(
+      blockedCmds.some((c) =>
+        [
+          'Accessibility.getFullAXTree',
+          'Runtime.callFunctionOn',
+          'Input.dispatchMouseEvent',
+          'Page.captureScreenshot',
+          'Page.reload',
+        ].includes(c.method),
+      ),
+    ).toBe(false)
+    expect(askedOrigins).toContain('https://github.com')
+
+    // Approving https://github.com unlocks snapshot access.
+    nextDecision = 'session'
+    const approvedSnap = await tools.call(
+      10,
+      's-ext-strict',
+      'browser_snapshot',
+      {},
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in approvedSnap).toBe(true)
+
+    // 2. Link click from localhost to unapproved origin blocks click result before snapshot capture.
+    nextDecision = 'deny'
+    const navLocal = await tools.call(
+      11,
+      's-ext-strict',
+      'browser_navigate',
+      { url: 'http://localhost:5173/start' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in navLocal).toBe(true)
+
+    ext.onMouseReleased = (clickedTabId) => {
+      const rec = ext.tabs.get(clickedTabId)
+      if (rec) {
+        rec.url = 'https://mail.google.com/inbox'
+        rec.title = 'Gmail Inbox'
+      }
+      ext.send({
+        type: 'cdpEvent',
+        tabId: clickedTabId,
+        method: 'Page.frameNavigated',
+        params: { frame: { id: 'main', url: 'https://mail.google.com/inbox' } },
+      })
+    }
+    const cmdsBeforeClick = ext.commands.length
+    const clickBlocked = await tools.call(
+      12,
+      's-ext-strict',
+      'browser_click',
+      { ref: 'e1' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    ext.onMouseReleased = null
+    expect('error' in clickBlocked && clickBlocked.error.code).toBe('not_allowed')
+    expect(
+      ext.commands.slice(cmdsBeforeClick).some((c) => c.method === 'Accessibility.getFullAXTree'),
+    ).toBe(false)
+
+    // 3. HTTP 302 redirect from localhost to unapproved origin in Extension mode preserves the
+    //    redirected URL and fails closed with zero snapshot leakage.
+    ext.redirectUrls.set('http://localhost:5173/redirect', 'https://bank.example.com/account')
+    const cmdsBeforeRedirect = ext.commands.length
+    const redirectBlocked = await tools.call(
+      13,
+      's-ext-strict',
+      'browser_navigate',
+      { url: 'http://localhost:5173/redirect' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in redirectBlocked && redirectBlocked.error.code).toBe('not_allowed')
+    expect(
+      ext.commands
+        .slice(cmdsBeforeRedirect)
+        .some((c) => c.method === 'Accessibility.getFullAXTree'),
+    ).toBe(false)
+
+    // 4. Disallowed schemes fail closed without invoking checkOrigin.
+    const checkCallsBeforeSchemes = vi.mocked(views.checkOrigin).mock.calls.length
+    for (const [idx, badUrl] of [
+      'chrome://settings',
+      'file:///etc/passwd',
+      'chrome-extension://icabonnjfbldjdjdlidaagfclkhgakhe/options.html',
+    ].entries()) {
+      ext.tabs.get(numericTabId)!.url = badUrl
+      ext.send({
+        type: 'cdpEvent',
+        tabId: numericTabId,
+        method: 'Page.frameNavigated',
+        params: { frame: { id: 'main', url: badUrl } },
+      })
+      await new Promise((r) => setTimeout(r, 15))
+      const res = await tools.call(
+        14 + idx,
+        's-ext-strict',
+        'browser_snapshot',
+        {},
+        '',
+        undefined,
+        undefined,
+        strictOpts,
+      )
+      expect('error' in res && res.error.code, badUrl).toBe('not_allowed')
+    }
+    expect(vi.mocked(views.checkOrigin).mock.calls.length).toBe(checkCallsBeforeSchemes)
+
+    // 5. browser_tabs({ action: 'select' }) gates switching onto an unapproved external tab.
+    await tools.call(
+      20,
+      's-ext-strict',
+      'browser_navigate',
+      { url: 'http://localhost:5173/safe' },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    await external.shareTab('s-ext-strict', 'ext:prof-strict:77', { makeActive: false })
+    expect(external.agentTab('s-ext-strict')).toBe(tabId)
+
+    const selectDenied = await tools.call(
+      21,
+      's-ext-strict',
+      'browser_tabs',
+      { action: 'select', index: 1 },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('error' in selectDenied && selectDenied.error.code).toBe('not_allowed')
+    expect(external.agentTab('s-ext-strict')).toBe(tabId)
+
+    nextDecision = 'session'
+    const selectAllowed = await tools.call(
+      22,
+      's-ext-strict',
+      'browser_tabs',
+      { action: 'select', index: 1 },
+      '',
+      undefined,
+      undefined,
+      strictOpts,
+    )
+    expect('result' in selectAllowed).toBe(true)
+    expect(external.agentTab('s-ext-strict')).toBe('ext:prof-strict:77')
+  })
+
+  it('tracks and cleans up extension targetId mappings while staying backward-compatible with 0.1.3 extensions (#6325)', async () => {
+    const { external, tools, server } = await setup({ transport: 'tcp' })
+
+    // 1. Modern extension reporting optional targetId on tabs.list / tabUpdated / cdp.attach.
+    const modernExt = new MockExtensionClient()
+    modernExt.tabs.set(41, {
+      tabId: 41,
+      windowId: 1,
+      title: 'Docs',
+      url: 'https://docs.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+      targetId: 'CDP-TARGET-41',
+    })
+    modernExt.tabs.set(42, {
+      tabId: 42,
+      windowId: 1,
+      title: 'Dashboard',
+      url: 'https://dash.example.com',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+      targetId: 'CDP-TARGET-42',
+    })
+    await modernExt.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => modernExt.close())
+    modernExt.hello('prof-modern', 'Modern')
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:41')).toBe('CDP-TARGET-41')
+      expect(external.resolvedCdpTargetId('ext:prof-modern:42')).toBe('CDP-TARGET-42')
+    })
+
+    // Updating a tab's targetId replaces the prior mapping cleanly.
+    modernExt.tabs.set(41, {
+      ...modernExt.tabs.get(41)!,
+      targetId: 'CDP-TARGET-41-NEW',
+    })
+    modernExt.send({ type: 'tabUpdated', tab: modernExt.tabs.get(41)! })
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:41')).toBe('CDP-TARGET-41-NEW')
+    })
+
+    // Removing a tab clears its mapping immediately.
+    modernExt.tabs.delete(42)
+    modernExt.send({ type: 'tabRemoved', tabId: 42 })
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:42')).toBeNull()
+    })
+
+    // Spoofed overlayConflict from the extension when no direct CDP peer exists is ignored.
+    external.setSessionEngine('s-modern', 'extension')
+    await external.shareTab('s-modern', 'ext:prof-modern:41', { makeActive: true })
+    expect('result' in (await tools.call(1, 's-modern', 'browser_snapshot', {}))).toBe(true)
+    expect(tools.control('s-modern').kind).toBe('agent')
+    const logBeforeSpoof = modernExt.protocolLog.length
+    modernExt.send({
+      type: 'overlayConflict',
+      tabId: 41,
+      targetId: 'CDP-TARGET-41-NEW',
+      conflictingHostId: '__kettu_ext_overlay_host__',
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(tools.control('s-modern').kind).toBe('agent')
+    expect(modernExt.attached.has(41)).toBe(true)
+    expect(
+      modernExt.protocolLog
+        .slice(logBeforeSpoof)
+        .some(
+          (entry) =>
+            (entry.method === 'overlay.update' && entry.kind === 'idle') ||
+            entry.method === 'cdp.detach',
+        ),
+    ).toBe(false)
+
+    // Disconnecting the extension instance clears all remaining targetId mappings for that instance.
+    modernExt.close()
+    await vi.waitFor(() => {
+      expect(external.resolvedCdpTargetId('ext:prof-modern:41')).toBeNull()
+    })
+
+    // 2. Legacy 0.1.3 extension omitting targetId everywhere continues working with zero degradation.
+    const legacyExt = new MockExtensionClient()
+    legacyExt.tabs.set(55, {
+      tabId: 55,
+      windowId: 1,
+      title: 'Legacy Page',
+      url: 'https://legacy.example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await legacyExt.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => legacyExt.close())
+    legacyExt.hello('prof-legacy', 'Legacy')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    external.setSessionEngine('s-legacy', 'extension')
+    await external.shareTab('s-legacy', 'ext:prof-legacy:55', { makeActive: true })
+    expect(external.resolvedCdpTargetId('ext:prof-legacy:55')).toBeNull()
+    const legacySnap = await tools.call(2, 's-legacy', 'browser_snapshot', {})
+    expect('result' in legacySnap).toBe(true)
+    expect(tools.control('s-legacy').kind).toBe('agent')
+    expect(legacyExt.attached.has(55)).toBe(true)
   })
 })
 

@@ -24,7 +24,7 @@ import {
 import type { ArtifactContentFile, ArtifactContentResult } from '@shared/host-control'
 import { safeName } from '@shared/file-name'
 import { t } from '../i18n'
-import { overviewOf } from './overview'
+import { canvasExportOf, writeArtifactFolder } from './overview'
 import { isInside, isStored } from './protocol'
 
 const MAX_PROJECT_CHARS = 4_096
@@ -60,12 +60,12 @@ export function placed(
 }
 
 /** Copies a version's files into `folder`, making the folders they need. */
-async function copyInto(folder: string, files: readonly ArtifactContentFile[]): Promise<void> {
-  const targets = placed(folder, files)
-  for (const [i, file] of files.entries()) {
-    await mkdir(path.dirname(targets[i]!), { recursive: true })
-    await copyFile(file.file, targets[i]!)
-  }
+async function copyInto(
+  folder: string,
+  files: readonly ArtifactContentFile[],
+  canvasExport: Awaited<ReturnType<typeof canvasExportOf>>,
+): Promise<void> {
+  await writeArtifactFolder(folder, files, canvasExport)
 }
 
 export interface ArtifactFilesDeps {
@@ -117,17 +117,16 @@ export class ArtifactFiles {
     const found = await this.find(id, version)
     await mkdir(this.tempDir, { recursive: true, mode: 0o700 })
     const name = `${found.id}-v${found.version}`
-    const overview = await overviewOf(found.files, found.title)
+    const canvasExport = await canvasExportOf(found.files, found.title)
     let page: string
-    if (found.files.length === 1 && !overview) {
+    if (found.files.length === 1 && !canvasExport) {
       page = path.join(this.tempDir, `${name}.html`)
       await copyFile(found.files[0]!.file, page)
     } else {
       const folder = path.join(this.tempDir, name)
       await rm(folder, { recursive: true, force: true })
-      await copyInto(folder, found.files)
+      await copyInto(folder, found.files, canvasExport)
       page = path.join(folder, ARTIFACT_ENTRY)
-      if (overview) await writeFile(page, overview)
     }
     return page
   }
@@ -142,8 +141,8 @@ export class ArtifactFiles {
     version: unknown,
   ): Promise<string | false> {
     const found = await this.find(id, version)
-    const overview = await overviewOf(found.files, found.title)
-    const single = found.files.length === 1 && !overview
+    const canvasExport = await canvasExportOf(found.files, found.title)
+    const single = found.files.length === 1 && !canvasExport
     const name = safeName(found.title, found.id)
     const options: Electron.SaveDialogOptions = single
       ? {
@@ -160,8 +159,7 @@ export class ArtifactFiles {
     if (result.canceled || !result.filePath) return false
     if (single) await copyFile(found.files[0]!.file, result.filePath)
     else {
-      await copyInto(result.filePath, found.files)
-      if (overview) await writeFile(path.join(result.filePath, ARTIFACT_ENTRY), overview)
+      await copyInto(result.filePath, found.files, canvasExport)
     }
     return result.filePath
   }

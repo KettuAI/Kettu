@@ -102,11 +102,11 @@ import {
 export const SCHEMA_VERSION = 17
 
 /**
- * Minimum JSON character length before settled tool, thought, and agent entries without stored
- * blob references use transparent gzip+base64 storage (`KTGZ:` prefix), compatible with STRICT
- * TEXT columns and legacy plaintext rows.
+ * Minimum JSON character length (SQLite's 4 KB page size) before settled tool, thought, and agent
+ * entries without stored blob references use transparent gzip+base64 storage (`KTGZ:` prefix),
+ * compatible with STRICT TEXT columns and legacy plaintext rows.
  */
-const COMPRESS_ENTRY_MIN_CHARS = 16 * 1024
+export const COMPRESS_ENTRY_MIN_CHARS = 4 * 1024
 const ENTRY_GZIP_PREFIX = 'KTGZ:'
 
 function isRefWithStoredBlob(ref: Record<string, unknown>): boolean {
@@ -668,12 +668,22 @@ function parseEncodedChunkEntries(
 
 export type ThreadDbLog = (level: 'info' | 'warn' | 'error', message: string) => void
 
+export type CompressibleEntryKind = 'tool' | 'thought' | 'agent'
+
 export interface DiffCompactionBatchResult {
   scanned: number
   compacted: number
   lastPos: number | null
   doneSession: boolean
   rawBytesSaved: number
+  storedBytesSaved: number
+}
+
+export interface KtgzBackfillBatchResult {
+  scanned: number
+  compressed: number
+  lastPos: number | null
+  doneKind: boolean
   storedBytesSaved: number
 }
 
@@ -829,11 +839,13 @@ function prepareAll(db: DatabaseSync) {
     ),
     reverseKinds: sql('SELECT pos, kind, json FROM entries WHERE session_id = ? ORDER BY pos DESC'),
     ofKind: sql(
-      'SELECT pos, json FROM entries WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
+      'SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
-    turnStarts: sql(
-      "SELECT pos, json FROM entries WHERE session_id = ? AND kind IN ('user', 'takeover') ORDER BY pos",
-    ),
+    turnStarts: sql(`
+      SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'user'
+      UNION ALL
+      SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'takeover'
+      ORDER BY pos`),
     firstConversationTurn: sql(
       "SELECT turn FROM entries WHERE session_id = ? AND kind IN ('user', 'agent') ORDER BY pos ASC LIMIT 1",
     ),
@@ -847,7 +859,7 @@ function prepareAll(db: DatabaseSync) {
       'SELECT pos, kind, turn FROM entries WHERE session_id = ? AND pos < ? ORDER BY pos DESC LIMIT 1',
     ),
     latestPlan: sql(
-      "SELECT pos, json FROM entries WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
+      "SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
     ),
     byId: sql('SELECT pos FROM entries WHERE session_id = ? AND entry_id = ?'),
     entryById: sql('SELECT pos, json FROM entries WHERE session_id = ? AND entry_id = ?'),
@@ -872,7 +884,7 @@ function prepareAll(db: DatabaseSync) {
             json_extract(part.value, '$.ref.name')), ', ')
           FROM json_each(e.json, '$.content') AS part
           WHERE json_extract(part.value, '$.type') = 'ref') AS names
-      FROM entries e LEFT JOIN outline_titles t ON t.session_id = e.session_id AND t.pos = e.pos
+      FROM entries e INDEXED BY entries_by_kind LEFT JOIN outline_titles t ON t.session_id = e.session_id AND t.pos = e.pos
       WHERE e.session_id = ? AND e.kind = 'user'
         AND json_extract(e.json, '$.from') IS NULL
         AND json_extract(e.json, '$.approval') IS NULL
@@ -890,7 +902,7 @@ function prepareAll(db: DatabaseSync) {
     artifactWrites: sql(`
       SELECT json_extract(json, '$.artifactId') AS id, json_extract(json, '$.title') AS title,
         json_extract(json, '$.action') AS action
-      FROM entries WHERE session_id = ? AND kind = 'artifact' ORDER BY pos DESC`),
+      FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'artifact' ORDER BY pos DESC`),
     linkingReplies: sql(`
       SELECT
         CASE
@@ -924,7 +936,7 @@ function prepareAll(db: DatabaseSync) {
         )
       ORDER BY pos DESC`),
     lastTurnMs: sql(`
-      SELECT json_extract(json, '$.durationMs') AS ms FROM entries
+      SELECT json_extract(json, '$.durationMs') AS ms FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'turn_end' ORDER BY pos DESC LIMIT 1`),
     // 提取会话所有带 `usage` 的 `turn_end` 标量费用字段，供 `usages()` 在缺少协议费用时兜底汇总。
     turnUsageCosts: sql(`
@@ -1235,6 +1247,14 @@ function prepareAll(db: DatabaseSync) {
         AND (octet_length(json) > ? OR substr(json, 1, 5) = 'KTGZ:')
       ORDER BY pos ASC
       LIMIT ?`),
+    uncompressedEntries: sql(`
+      SELECT pos, json
+      FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = ? AND pos > ?
+        AND substr(json, 1, 5) <> 'KTGZ:'
+        AND octet_length(json) >= ?
+      ORDER BY pos ASC
+      LIMIT ?`),
     updateEntryExact: sql(
       'UPDATE entries SET json = ? WHERE session_id = ? AND pos = ? AND json = ?',
     ),
@@ -1328,6 +1348,16 @@ export class ThreadDb {
       throw error
     }
     return store
+  }
+
+  /** Returns SQLite `EXPLAIN QUERY PLAN` detail rows for a prepared statement. */
+  explainQueryPlan(name: keyof Statements): string[] {
+    if (!this.db || !this.sql) return []
+    const statement = this.sql[name]
+    return this.db
+      .prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`)
+      .all()
+      .map((row) => String(row.detail))
   }
 
   private connect(): void {
@@ -2015,7 +2045,7 @@ export class ThreadDb {
       const end = cutRow ? Number(cutRow.pos) : END
       const starts: number[] = []
       const takeovers: { pos: number; agentId: AgentId }[] = []
-      for (const row of sql.turnStarts.iterate(sessionId)) {
+      for (const row of sql.turnStarts.iterate(sessionId, sessionId)) {
         const pos = Number(row.pos)
         if (pos >= end) break
         const entry = this.entryOf(sql, sessionId, row, 'refs')
@@ -3590,6 +3620,84 @@ export class ThreadDb {
             lastPos,
             doneSession: rows.length < batchLimit,
             rawBytesSaved,
+            storedBytesSaved,
+          }
+          const maintenance = saveMaintenance?.(result)
+          if (maintenance) {
+            sql.putMaintenance.run(maintenance.key, maintenance.value, this.now())
+          }
+          return result
+        }),
+      empty,
+    )
+  }
+
+  /**
+   * Scans up to `limit` legacy uncompressed rows of one compressible `kind` (`tool`, `thought`,
+   * or `agent`) for `sessionId` after `afterPos`, backfilling `KTGZ:` compression while preserving
+   * `isCompressibleEntry()`, `!hasStoredBlobRef()`, `COMPRESS_ENTRY_MIN_CHARS`, and the `< 85%`
+   * ratio guard, and optionally persists the updated `maintenance_state` cursor atomically.
+   */
+  backfillKtgzBatch(
+    sessionId: string,
+    kind: CompressibleEntryKind,
+    afterPos: number,
+    limit: number,
+    saveMaintenance?: (result: KtgzBackfillBatchResult) => { key: string; value: string } | null,
+  ): KtgzBackfillBatchResult {
+    const empty: KtgzBackfillBatchResult = {
+      scanned: 0,
+      compressed: 0,
+      lastPos: null,
+      doneKind: true,
+      storedBytesSaved: 0,
+    }
+    if (this.reader) return empty
+    const batchLimit = Math.max(1, Math.floor(limit))
+    return this.guard(
+      (sql, db) =>
+        this.transaction(db, () => {
+          const rows = sql.uncompressedEntries.all(
+            sessionId,
+            kind,
+            afterPos,
+            COMPRESS_ENTRY_MIN_CHARS,
+            batchLimit,
+          )
+          let compressed = 0
+          let storedBytesSaved = 0
+          let lastPos: number | null = null
+
+          for (const row of rows) {
+            const pos = Number(row.pos)
+            lastPos = pos
+            const storedBefore = typeof row.json === 'string' ? row.json : null
+            if (storedBefore === null || storedBefore.startsWith(ENTRY_GZIP_PREFIX)) continue
+            let parsed: unknown
+            try {
+              parsed = JSON.parse(storedBefore)
+            } catch {
+              continue
+            }
+            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+            const entry = parsed as Record<string, unknown>
+            if (!isCompressibleEntry(entry) || hasStoredBlobRef(entry)) continue
+            const storedAfter = encodeStoredEntryJson(entry, storedBefore, false)
+            if (storedAfter === storedBefore || storedAfter.length >= storedBefore.length) {
+              continue
+            }
+            const changed = sql.updateEntryExact.run(storedAfter, sessionId, pos, storedBefore)
+            if (Number(changed.changes ?? 0) > 0) {
+              compressed++
+              storedBytesSaved += storedBefore.length - storedAfter.length
+            }
+          }
+
+          const result: KtgzBackfillBatchResult = {
+            scanned: rows.length,
+            compressed,
+            lastPos,
+            doneKind: rows.length < batchLimit,
             storedBytesSaved,
           }
           const maintenance = saveMaintenance?.(result)

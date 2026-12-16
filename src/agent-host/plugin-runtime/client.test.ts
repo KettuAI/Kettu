@@ -4,7 +4,9 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
+  PLUGIN_LOG_BUFFER_LIMIT,
   PluginRequestError,
   type AgentToPluginHost,
   type PluginHostToAgent,
@@ -95,7 +97,10 @@ interface Setup {
   add(id: string, source: string, activation?: string[], permissions?: string[]): void
 }
 
-function setup(functions: Record<string, PluginApiCall> = {}): Setup {
+function setup(
+  functions: Record<string, PluginApiCall> = {},
+  options?: { redact?: (pluginId: string, text: string) => string },
+): Setup {
   const scripts = new Map<string, string>()
   const wants: boolean[] = []
   const logs: string[] = []
@@ -120,6 +125,7 @@ function setup(functions: Record<string, PluginApiCall> = {}): Setup {
       else service?.stop()
     },
     functions,
+    ...(options?.redact ? { redact: options.redact } : {}),
     log: () => {},
     timings: { startMs: 1000, idleStopMs: 50, crashWindowMs: 200 },
   })
@@ -284,6 +290,37 @@ describe('the plugin host over its port', () => {
     await client.enable('wild')
     await client.activate('wild', 'command:run')
     expect(client.status().find((plugin) => plugin.id === 'wild')?.state).toBe('active')
+  })
+
+  it('recovers a crash-disabled plugin after unregister/register while another plugin keeps plugin-host alive', async () => {
+    const { client, add } = setup()
+    add('steady', `let calls = 0; exports.next = () => ++calls`)
+    add('wild', `exports.spin = () => { for (;;) {} }`)
+
+    await client.activate('steady', 'command:run')
+    expect(await client.call('steady', 'next', [])).toBe(1)
+
+    for (let crash = 0; crash < 3; crash++) {
+      await client.activate('wild', 'command:run')
+      expect(await code(client.call('wild', 'spin', []))).toBe('crashed')
+    }
+    expect(client.status().find((plugin) => plugin.id === 'wild')?.state).toBe('disabled')
+
+    // Disabling or reloading unregisters 'wild' (clearing client.statuses) while 'steady' keeps plugin-host alive.
+    await client.unregister('wild')
+    expect(client.status().find((plugin) => plugin.id === 'wild')).toBeUndefined()
+    expect(await client.call('steady', 'next', [])).toBe(2)
+
+    // Re-registering and enabling must clear the circuit breaker inside the still-running plugin-host.
+    add('wild', `exports.ok = () => 'recovered'`)
+    await client.enable('wild')
+    await client.activate('wild', 'command:run')
+    expect(await client.call('wild', 'ok', [])).toBe('recovered')
+    expect(client.status().find((plugin) => plugin.id === 'wild')).toMatchObject({
+      state: 'active',
+      crashes: 0,
+      reason: null,
+    })
   })
 
   it('fails what waits when it stops', async () => {
@@ -798,6 +835,10 @@ describe('the plugin API', () => {
     for (const [name, permission] of Object.entries(shipped)) {
       expect(api[name]?.permission, name).toBe(permission)
     }
+    expect(api['crypto.sha256']?.permission).toBeNull()
+    expect(api['crypto.hmacSha256']?.permission).toBeNull()
+    expect(api['encoding.base64Encode']?.permission).toBeNull()
+    expect(api['encoding.base64Decode']?.permission).toBeNull()
   })
 })
 
@@ -920,7 +961,7 @@ describe('the sample plugin and the published types', () => {
     const types = await readFile(path.join(folder, 'index.d.ts'), 'utf8')
     const names = (block: string): string[] => {
       const body = types.split(`export interface ${block} {`)[1]!.split('\n}\n')[0]!
-      return [...body.matchAll(/^ {2}'([A-Za-z.]+)': /gm)].map((match) => match[1]!)
+      return [...body.matchAll(/^ {2}'([A-Za-z0-9.]+)': /gm)].map((match) => match[1]!)
     }
     expect(names('KettuCalls').sort()).toEqual(Object.keys(createPluginApi(apiDeps().deps)).sort())
     expect(names('KettuEvents').sort()).toEqual(
@@ -937,5 +978,91 @@ describe('the sample plugin and the published types', () => {
         ...Object.keys(PLUGIN_HOOK_EVENTS),
       ].sort(),
     )
+  })
+})
+
+describe('plugin runtime log ring buffer and secret redaction', () => {
+  it('caps buffered logs at 200 entries per plugin in chronological order and supports clearLogs', async () => {
+    const { client, add } = setup()
+    add(
+      'noisy',
+      `exports.spam = () => {
+        for (let i = 1; i <= 240; i++) console.log('line-' + i)
+        console.debug('dbg-final')
+        console.warn('warn-final')
+        console.error('err-final')
+        return 'ok'
+      }`,
+    )
+    await client.activate('noisy', 'command:run')
+    expect(await client.call('noisy', 'spam', [])).toBe('ok')
+    await wait(20)
+
+    const entries = client.logs('noisy')
+    expect(entries).toHaveLength(PLUGIN_LOG_BUFFER_LIMIT)
+    expect(entries[0]!.text).toBe('line-44')
+    expect(entries.at(-3)).toMatchObject({ level: 'debug', text: 'dbg-final', source: 'plugin' })
+    expect(entries.at(-2)).toMatchObject({ level: 'warn', text: 'warn-final', source: 'plugin' })
+    expect(entries.at(-1)).toMatchObject({ level: 'error', text: 'err-final', source: 'plugin' })
+
+    // Another plugin's buffer is completely isolated.
+    expect(client.logs('other')).toEqual([])
+
+    client.clearLogs('noisy')
+    expect(client.logs('noisy')).toEqual([])
+  })
+
+  it('redacts plugin secrets, bearer tokens, API keys, and URL passwords before buffering', async () => {
+    const pluginSecret = 's3-super-secret-key-987654'
+    const redactor = createRedactor({
+      home: '/Users/alice',
+      platform: 'darwin',
+      secrets: () => [pluginSecret],
+    })
+    const { client, add } = setup({}, { redact: (_id, text) => redactor(text) })
+    add(
+      'leaky',
+      `exports.emit = () => {
+        console.info('key=' + '${pluginSecret}')
+        console.warn('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.sig12345678')
+        console.error('https://bob:topsecretpass@s3.example.com/bucket api_key=sk-ant-api03-abcdef1234567890 /Users/alice/work')
+        return 'done'
+      }`,
+    )
+    await client.activate('leaky', 'command:run')
+    expect(await client.call('leaky', 'emit', [])).toBe('done')
+    await wait(20)
+
+    const joined = client
+      .logs('leaky')
+      .map((entry) => entry.text)
+      .join('\n')
+    expect(joined).not.toContain(pluginSecret)
+    expect(joined).not.toContain('eyJhbGciOiJIUzI1NiJ9')
+    expect(joined).not.toContain('topsecretpass')
+    expect(joined).not.toContain('sk-ant-api03-abcdef1234567890')
+    expect(joined).not.toContain('/Users/alice')
+    expect(joined).toContain(REDACTED)
+    expect(joined).toContain('~/work')
+  })
+
+  it('records crash and circuit breaker disable events and retains them across host idle stop', async () => {
+    const { client, add } = setup()
+    add('spin', 'exports.hang = () => { while (true) {} }')
+    for (let i = 0; i < 3; i++) {
+      await client.activate('spin', 'command:run')
+      expect(await code(client.call('spin', 'hang', []))).toBe('crashed')
+    }
+    await wait(120)
+
+    const entries = client.logs('spin')
+    expect(
+      entries.some(
+        (entry) => entry.level === 'error' && /disabled after 3 crashes/i.test(entry.text),
+      ),
+    ).toBe(true)
+
+    await client.enable('spin')
+    expect(client.logs('spin').some((entry) => /re-enabled/i.test(entry.text))).toBe(true)
   })
 })

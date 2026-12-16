@@ -7,18 +7,19 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  BundleRef,
-  CommunityDirectory,
-  CommunityInstalled,
-  CommunityItem,
-  CommunityListing,
-  CommunityStanding,
-  CommunityWorkflow,
+import {
+  mergeCommunityLocales,
+  workflowLocalesToMarket,
+  type BundleRef,
+  type CommunityDirectory,
+  type CommunityInstalled,
+  type CommunityItem,
+  type CommunityListing,
+  type CommunityStanding,
+  type CommunityWorkflow,
 } from '@shared/market-community'
 import {
   LISTING_ID,
-  PUBLISH_LIMITS,
   VERSION,
   isPublishableKind,
   type MarketAccount,
@@ -44,7 +45,7 @@ import { t } from '../i18n'
 import { renameWithRetry, type LogFn } from '../storage'
 import { parseWorkflow, problemText } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
-import { WORKFLOW_FILE, utf8 } from './publish-check'
+import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
 import { MarketCallError } from './publish-tools'
 import { catalogServer } from './registry'
 
@@ -104,8 +105,12 @@ function refuse(message: string): HostError {
 }
 
 /** The files of a version as the service lists them, or why none of them is written. */
-export function checkFileList(files: readonly VersionFile[]): void {
-  if (files.length > PUBLISH_LIMITS.files) throw refuse(t('marketCommunity.tooLarge'))
+export function checkFileList(
+  files: readonly VersionFile[],
+  kind: PublishableKind | null = null,
+): void {
+  const limits = publishLimitsFor(kind)
+  if (files.length > limits.files) throw refuse(t('marketCommunity.tooLarge'))
   let bytes = 0
   const seen = new Set<string>()
   for (const file of files) {
@@ -120,7 +125,7 @@ export function checkFileList(files: readonly VersionFile[]): void {
       throw refuse(t('marketCommunity.mismatch', { path: file.path }))
     }
     bytes += file.size
-    if (bytes > PUBLISH_LIMITS.bytes) throw refuse(t('marketCommunity.tooLarge'))
+    if (bytes > limits.bytes) throw refuse(t('marketCommunity.tooLarge'))
   }
 }
 
@@ -451,15 +456,19 @@ export class MarketCommunityService {
     return result
   }
 
-  /** The rows, a plugin's with its icon and a theme's with its preview image as data URLs. */
-  private withIcons(
+  /**
+   * The rows, a plugin's with its icon, a theme's with its preview image as data URLs, and a
+   * workflow lacking cloud locales enriched from its cached `workflow.yaml` so uninstalled cards
+   * show localized titles and descriptions immediately.
+   */
+  private async withIcons(
     rows: readonly (readonly [
       CommunityItem,
       MarketIcon | null | undefined,
       MarketIcon | null | undefined,
     ])[],
   ): Promise<CommunityItem[]> {
-    return Promise.all(
+    const enriched = await Promise.all(
       rows.map(async ([item, icon, themeImg]) => {
         if (item.kind === 'agent-plugin') return { ...item, icon: await this.iconOf(icon) }
         if (item.kind === 'theme') {
@@ -469,6 +478,45 @@ export class MarketCommunityService {
         return item
       }),
     )
+    const missingWorkflowIndexes: number[] = []
+    for (let i = 0; i < enriched.length; i++) {
+      const item = enriched[i]!
+      if (
+        item.kind === 'workflow' &&
+        (!item.locales || Object.keys(item.locales).length === 0) &&
+        item.version !== null &&
+        VERSION.test(item.version)
+      ) {
+        missingWorkflowIndexes.push(i)
+      }
+    }
+    if (missingWorkflowIndexes.length > 0) {
+      let next = 0
+      const worker = async (): Promise<void> => {
+        while (next < missingWorkflowIndexes.length) {
+          const idx = missingWorkflowIndexes[next++]!
+          const item = enriched[idx]!
+          const locales = await this.workflowLocalesOf(item.id, item.version!)
+          if (locales) enriched[idx] = mergeCommunityLocales(item, locales)
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(PARALLEL, missingWorkflowIndexes.length) }, worker),
+      )
+    }
+    return enriched
+  }
+
+  private async workflowLocalesOf(
+    id: string,
+    version: string,
+  ): Promise<CommunityItem['locales'] | undefined> {
+    try {
+      const summary = await this.workflowSummary({ id, version })
+      return workflowLocalesToMarket(summary?.locales)
+    } catch {
+      return undefined
+    }
   }
 
   private async iconOf(icon: MarketIcon | null | undefined): Promise<string | null> {
@@ -552,11 +600,13 @@ export class MarketCommunityService {
     return { status: 'available', items }
   }
 
-  private async workflowSummary(listing: MarketListing): Promise<WorkflowSummary | null> {
+  private async workflowSummary(
+    listing: Pick<MarketListing, 'id' | 'version'>,
+  ): Promise<WorkflowSummary | null> {
     const { id, version } = listing
     const hit = this.workflowSummaries.get(id)
     if (hit?.version === version) return hit.summary
-    const summary = this.readWorkflowVersion(id, version)
+    const summary = this.readWorkflowVersion(id, version, false)
       .then(({ workflow }) => {
         if (!workflow) return null
         const { name, description, when, locales, steps } = workflow
@@ -581,7 +631,19 @@ export class MarketCommunityService {
   async listing(id: string): Promise<CommunityListing> {
     const found = await this.read(id)
     if (found.state !== 'listed') return found
-    const { listing } = found
+    let { listing } = found
+    if (
+      listing.kind === 'workflow' &&
+      (!listing.locales || Object.keys(listing.locales).length === 0) &&
+      VERSION.test(listing.version)
+    ) {
+      const cached = this.workflowSummaries.get(listing.id)
+      if (cached?.version === listing.version) {
+        const summary = await cached.summary.catch(() => null)
+        const locales = workflowLocalesToMarket(summary?.locales)
+        if (locales) listing = mergeCommunityLocales(listing, locales)
+      }
+    }
     const server = listing.kind === 'mcp-server' ? communityServer(listing, listing.server) : null
     let bundle: BundleRef | null = null
     if (listing.kind === 'mcp-server' && !server) {
@@ -619,17 +681,28 @@ export class MarketCommunityService {
    * The `workflow.yaml` of one version of a workflow listing, checked against the size and SHA-256
    * the version lists; null when the version has none that reads as text.
    */
-  async workflowText(id: string, version: string): Promise<string | null> {
+  async workflowText(
+    id: string,
+    version: string,
+    options?: { anonymousNotFoundAsAuth?: boolean },
+  ): Promise<string | null> {
     if (!LISTING_ID.test(id) || !VERSION.test(version)) {
       throw refuse(t('marketCommunity.notListing'))
     }
-    const listed = await this.api(() => this.deps.call({ kind: 'version', id, version }))
+    const apiOptions = {
+      anonymousNotFoundAsAuth: options?.anonymousNotFoundAsAuth ?? true,
+    }
+    const listed = await this.api(
+      () => this.deps.call({ kind: 'version', id, version }),
+      apiOptions,
+    )
     checkFileList(listed.files)
     const file = listed.files.find((item) => item.path === WORKFLOW_FILE)
     if (!file) return null
     if (file.size > WORKFLOW_FILE_BYTES) throw refuse(t('marketCommunity.tooLarge'))
-    const answer = await this.api(() =>
-      this.deps.call({ kind: 'file', id, version, path: file.path }),
+    const answer = await this.api(
+      () => this.deps.call({ kind: 'file', id, version, path: file.path }),
+      apiOptions,
     )
     const data = Buffer.from(answer.data, 'base64')
     if (!matches(file, data, answer.sha256)) {
@@ -658,8 +731,12 @@ export class MarketCommunityService {
     return entry
   }
 
-  private async readWorkflowVersion(id: string, version: string): Promise<CommunityWorkflow> {
-    const text = await this.workflowText(id, version)
+  private async readWorkflowVersion(
+    id: string,
+    version: string,
+    anonymousNotFoundAsAuth = true,
+  ): Promise<CommunityWorkflow> {
+    const text = await this.workflowText(id, version, { anonymousNotFoundAsAuth })
     if (text === null) return { version, workflow: null, problem: t('marketCommunity.noWorkflow') }
     const read = parseWorkflow(text)
     return read.workflow
@@ -678,23 +755,26 @@ export class MarketCommunityService {
     if (!isPublishableKind(kind)) throw refuse(t('marketCommunity.otherKind'))
     const listing = await this.listed(id)
     if (listing.kind !== kind) throw refuse(t('marketCommunity.otherKind'))
-    const version = await this.api(() =>
-      this.deps.call({ kind: 'version', id: listing.id, version: listing.version }),
+    const version = await this.api(
+      () => this.deps.call({ kind: 'version', id: listing.id, version: listing.version }),
+      { anonymousNotFoundAsAuth: true },
     )
-    checkFileList(version.files)
+    checkFileList(version.files, kind)
     const files: DownloadedFile[] = new Array<DownloadedFile>(version.files.length)
     let next = 0
     const worker = async (): Promise<void> => {
       while (next < version.files.length) {
         const at = next++
         const file = version.files[at]!
-        const answer = await this.api(() =>
-          this.deps.call({
-            kind: 'file',
-            id: listing.id,
-            version: listing.version,
-            path: file.path,
-          }),
+        const answer = await this.api(
+          () =>
+            this.deps.call({
+              kind: 'file',
+              id: listing.id,
+              version: listing.version,
+              path: file.path,
+            }),
+          { anonymousNotFoundAsAuth: true },
         )
         const data = Buffer.from(answer.data, 'base64')
         if (!matches(file, data, answer.sha256)) {
@@ -827,7 +907,7 @@ export class MarketCommunityService {
 
   /** A listing the host may install, or why not. */
   private async listed(id: string): Promise<MarketListing> {
-    const found = await this.read(id)
+    const found = await this.read(id, !this.deps.account())
     if (found.state === 'listed') return found.listing
     throw new HostError(
       'not_found',
@@ -837,6 +917,7 @@ export class MarketCommunityService {
 
   private async read(
     id: string,
+    anonymousPrivateOrMissingAsAuth = false,
   ): Promise<{ state: 'listed'; listing: MarketListing } | { state: 'taken-down' | 'gone' }> {
     if (!LISTING_ID.test(id)) throw refuse(t('marketCommunity.notListing'))
     let listing: MarketListing
@@ -846,32 +927,53 @@ export class MarketCommunityService {
       if (error instanceof MarketCallError) {
         if (error.failure.code === 'taken_down') return { state: 'taken-down' }
         if (error.failure.code === 'not_found' || error.failure.status === 404) {
+          if (anonymousPrivateOrMissingAsAuth) {
+            throw new HostError('auth_required', t('marketCommunity.signedOut'))
+          }
           return { state: 'gone' }
         }
       }
       throw this.failure(error)
     }
-    // Another account's Only me listing never shows, whatever answered; nor does a plugin's.
-    if (listing.id !== id || !offered(listing) || listing.kind === 'plugin') {
+    if (listing.id !== id || listing.kind === 'plugin') {
+      return { state: 'gone' }
+    }
+    // Another account's Only me listing never shows, whatever answered.
+    if (!offered(listing)) {
+      if (anonymousPrivateOrMissingAsAuth) {
+        throw new HostError('auth_required', t('marketCommunity.signedOut'))
+      }
       return { state: 'gone' }
     }
     return { state: 'listed', listing }
   }
 
   /** Runs an API call, its refusal given as the request's. */
-  private async api<T>(run: () => Promise<T>): Promise<T> {
+  private async api<T>(
+    run: () => Promise<T>,
+    options?: { anonymousNotFoundAsAuth?: boolean },
+  ): Promise<T> {
     try {
       return await run()
     } catch (error) {
-      throw this.failure(error)
+      throw this.failure(error, options)
     }
   }
 
-  private failure(error: unknown): Error {
+  private failure(error: unknown, options?: { anonymousNotFoundAsAuth?: boolean }): Error {
     if (error instanceof HostError) return error
     if (!(error instanceof MarketCallError)) return error as Error
-    const { code, message } = error.failure
-    if (code === 'signed_out') return new HostError('auth_required', t('marketCommunity.signedOut'))
+    const { code, status, message } = error.failure
+    if (
+      code === 'signed_out' ||
+      code === 'unauthorized' ||
+      status === 401 ||
+      (options?.anonymousNotFoundAsAuth &&
+        !this.deps.account() &&
+        (code === 'not_found' || status === 404))
+    ) {
+      return new HostError('auth_required', t('marketCommunity.signedOut'))
+    }
     if (code === 'taken_down') return new HostError('not_found', t('marketCommunity.takenDown'))
     if (code === 'withdrawn') return new HostError('conflict', t('marketCommunity.withdrawn'))
     return new HostError('unavailable', t('marketCommunity.failed', { reason: message }))

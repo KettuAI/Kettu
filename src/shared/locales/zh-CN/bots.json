@@ -62,7 +62,6 @@
     "newOn": "新建 Bot…",
     "newChatIn": "在 {{name}} 中新建对话",
     "assign": "交代给 {{name}}",
-    "activeNow": "进行中",
     "density": {
       "compact": "紧凑 (S)",
       "comfortable": "舒适 (M)",
@@ -851,7 +850,7 @@
     "webhookWhen": "收到时：{{instruction}}",
     "webhookOpen": "打开 {{name}}",
     "webhookSignIn": "登录 Kettu 账号或启用自建中继后即可使用 Webhook",
-    "webhookSignInHint": "Webhook 调用经 Kettu 官方中继或支持 Webhook 的自建中继（kettu-relay 0.2.0+）转到本机。",
+    "webhookSignInHint": "Webhook 调用经 Kettu 中继或支持 Webhook 的自建中继（kettu-relay 0.2.0+）转到本机。",
     "webhookSelfHostedRelay": "自建中继",
     "webhookRelayUpgrade": "请升级自建中继以启用 Webhook",
     "webhookRelayUpgradeHint": "当前自建中继未开启 Webhook 能力。请将 kettu-relay 升级至 0.2.0 及以上并使用 HTTPS 域名模式（或设置 KETTU_RELAY_WEBHOOKS=on）。",

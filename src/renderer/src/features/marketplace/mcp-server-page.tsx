@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  ArrowReloadHorizontalIcon,
   CommandLineIcon,
   Copy01Icon,
   Key01Icon,
@@ -18,6 +19,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/agents'
 import { formatMcpCommand, splitCommand } from '@shared/mcp-command'
+import { listingIdOf } from '@shared/market-community'
 import {
   specInputs,
   specRuns,
@@ -34,6 +36,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -45,7 +48,15 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
-import { changeServer, disconnectServer, setServerAgents, setServerOn } from './actions'
+import {
+  changeServer,
+  disconnectServer,
+  setServerAgents,
+  setServerOn,
+  updateCommunityServer,
+} from './actions'
+import { BundleUpdateButton } from './bundle-install'
+import { checkInstalledMcpUpdate } from './detail-update-check'
 import { KeysDialog, UninstallDialog } from './dialogs'
 import {
   useAgentName,
@@ -60,7 +71,7 @@ import { McpSignIn } from './mcp-library'
 import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-server-tabs'
 import { TerminalManageDialog } from './mcp-terminal'
 import { McpToolChangesBanner, McpToolChangesDialog } from './mcp-tool-changes'
-import { oauthFlow, type Listing } from './model'
+import { asksFirst, oauthFlow, updateFor, type Listing } from './model'
 import { usePluginItemOff } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
@@ -117,6 +128,7 @@ export function McpInstalledPage({
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
+  const cloudOff = useCloudOffHere()
   const hostName = useHostName()
   const agentName = useAgentName()
   const allAgents = useChoosableAgents()
@@ -127,6 +139,13 @@ export function McpInstalledPage({
   const keys = scope.useMarketplaceStore((s) => s.keys?.[server.id])
   const terminalRows = scope.useMarketplaceStore((s) => s.terminal)
   const loadTerminal = scope.useMarketplaceStore((s) => s.loadTerminal)
+  const kettuListingId = server.source === 'kettu' ? listingIdOf(server.id) : null
+  const communityStanding = scope.useMarketplaceStore((s) =>
+    kettuListingId ? s.communityInstalled?.standings[kettuListingId] : undefined,
+  )
+  const communityListingPage = scope.useMarketplaceStore((s) =>
+    kettuListingId ? s.communityListings[kettuListingId]?.listing : undefined,
+  )
   const fromPlugin = isPluginItem(server.id) || server.source === 'plugin'
   const pluginOff = usePluginItemOff(server.id)
   const locale = currentLocale()
@@ -137,6 +156,8 @@ export function McpInstalledPage({
   const [keysOpen, setKeysOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
   const [terminalOpen, setTerminalOpen] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [updatingServer, setUpdatingServer] = useState(false)
   const [modal, setModal] = useState<'calls' | 'logs' | 'settings' | null>(null)
   const [lastCall, setLastCall] = useState<McpCallRecord | null>(null)
 
@@ -300,7 +321,75 @@ export function McpInstalledPage({
       .request('market.checkMcp', { serverId: server.id })
       .catch(() => toast(t('marketplace:mcp.checkFailed'), undefined, { tone: 'warning' }))
 
+  const handleCheckUpdates = async () => {
+    if (checkingUpdates) return
+    setCheckingUpdates(true)
+    try {
+      await checkInstalledMcpUpdate({ scope, server, cloudOff })
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
+
+  const inlineUpdateVersion =
+    !extraAction && kettuListingId && !cloudOff
+      ? updateFor(communityStanding, server.version)
+      : null
+
+  const applyInlineCommunityUpdate = async () => {
+    if (!kettuListingId || updatingServer) return
+    setUpdatingServer(true)
+    try {
+      const page =
+        communityListingPage?.state === 'listed'
+          ? communityListingPage
+          : await scope.request('market.communityListing', { id: kettuListingId })
+      if (page.state === 'listed' && page.server) {
+        if (asksFirst(page.server.spec)) {
+          setKeysOpen(true)
+        }
+        await updateCommunityServer(scope, server, page.server)
+      }
+    } finally {
+      setUpdatingServer(false)
+    }
+  }
+
+  const inlineUpdateAction = (() => {
+    if (extraAction) return extraAction
+    if (!inlineUpdateVersion) return undefined
+    if (
+      communityListingPage?.state === 'listed' &&
+      !communityListingPage.server &&
+      communityListingPage.bundle
+    ) {
+      return <BundleUpdateButton kept={server} version={inlineUpdateVersion} />
+    }
+    return (
+      <Button
+        size="sm"
+        variant="primary"
+        loading={updatingServer}
+        onClick={() => void applyInlineCommunityUpdate()}
+      >
+        {t('marketplace:community.update', { version: inlineUpdateVersion })}
+      </Button>
+    )
+  })()
+
   const moreItems = [
+    ...(!fromPlugin
+      ? [
+          {
+            label: checkingUpdates
+              ? t('marketplace:updates.checking')
+              : t('marketplace:updates.check'),
+            icon: ArrowReloadHorizontalIcon,
+            disabled: checkingUpdates,
+            onSelect: () => void handleCheckUpdates(),
+          },
+        ]
+      : []),
     {
       label: t('marketplace:mcp.check'),
       icon: RefreshIcon,
@@ -385,7 +474,7 @@ export function McpInstalledPage({
           </div>
         </div>
         <div className="mx-hero__act">
-          {extraAction}
+          {inlineUpdateAction}
           {needsSignIn && <McpSignIn server={server} />}
           {!needsSignIn && changes && (
             <Button size="sm" variant="primary" onClick={() => setReviewingTools(true)}>

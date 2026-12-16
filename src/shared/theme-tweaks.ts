@@ -26,11 +26,14 @@ import { isThemeTweakAssetPath, THEME_TWEAK_ASSET_PREFIX } from './theme-protoco
 import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
 import {
   BUILTIN_THEME_ID,
+  compositeColor,
   contrastIssues,
+  contrastRatio,
   gradientFallbackColor,
   isThemeBackgroundToken,
   isThemeFont,
   isThemeToken,
+  MIN_CONTRAST,
   parseColor,
   parseGradient,
   parseThemeFile,
@@ -76,6 +79,140 @@ import {
 } from './themes'
 
 export const THEME_TWEAK_VERSION = 1
+
+export const INLINE_CODE_COLOR_TOKENS = ['code-inline', 'bg-code-inline'] as const
+export type InlineCodeColorToken = (typeof INLINE_CODE_COLOR_TOKENS)[number]
+const INLINE_CODE_COLOR_TOKEN_SET: ReadonlySet<string> = new Set(INLINE_CODE_COLOR_TOKENS)
+
+export type InlineCodePresetId = 'neutral' | 'blue' | 'mint' | 'violet' | 'fox'
+
+export interface InlineCodeColors {
+  fg: string
+  bg: string
+}
+
+export interface InlineCodePreset {
+  id: InlineCodePresetId
+  light: InlineCodeColors
+  dark: InlineCodeColors
+}
+
+/**
+ * Built-in high-contrast inline code color presets (WCAG AA >= 4.5:1 in both light and dark modes).
+ */
+export const INLINE_CODE_PRESETS: readonly InlineCodePreset[] = [
+  {
+    id: 'neutral',
+    light: { fg: '#3f3f46', bg: 'rgb(0 0 0 / 6%)' },
+    dark: { fg: '#d4d4d8', bg: 'rgb(255 255 255 / 10%)' },
+  },
+  {
+    id: 'blue',
+    light: { fg: '#1557b0', bg: 'rgb(21 87 176 / 10%)' },
+    dark: { fg: '#8cb8ff', bg: 'rgb(140 184 255 / 14%)' },
+  },
+  {
+    id: 'mint',
+    light: { fg: '#116b5f', bg: 'rgb(17 107 95 / 10%)' },
+    dark: { fg: '#6ee0cc', bg: 'rgb(110 224 204 / 14%)' },
+  },
+  {
+    id: 'violet',
+    light: { fg: '#623fb0', bg: 'rgb(98 63 176 / 10%)' },
+    dark: { fg: '#c4a8ff', bg: 'rgb(196 168 255 / 14%)' },
+  },
+  {
+    id: 'fox',
+    light: { fg: '#a8431c', bg: 'rgb(242 88 27 / 10%)' },
+    dark: { fg: '#f2a27c', bg: 'rgb(255 106 43 / 14%)' },
+  },
+]
+
+function sameParsedColor(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false
+  const left = parseColor(a)
+  const right = parseColor(b)
+  if (!left || !right) return a.trim().toLowerCase() === b.trim().toLowerCase()
+  const eps = 1 / 512
+  return (
+    Math.abs(left.r - right.r) <= eps &&
+    Math.abs(left.g - right.g) <= eps &&
+    Math.abs(left.b - right.b) <= eps &&
+    Math.abs(left.a - right.a) <= 0.005
+  )
+}
+
+/** Identifies whether `tweak` for `mode` follows the theme, matches a built-in preset, or uses custom colors. */
+export function matchInlineCodePreset(
+  tweak: ThemeTweak | null | undefined,
+  mode: ThemeMode,
+): 'theme' | InlineCodePresetId | 'custom' {
+  const colors = tweak?.[mode]?.colors
+  const fg = colors?.['code-inline']
+  const bg = colors?.['bg-code-inline']
+  if (fg === undefined && bg === undefined) return 'theme'
+  for (const preset of INLINE_CODE_PRESETS) {
+    const pair = preset[mode]
+    if (sameParsedColor(fg, pair.fg) && sameParsedColor(bg, pair.bg)) {
+      return preset.id
+    }
+  }
+  return 'custom'
+}
+
+/** Updates or clears inline code color overrides for one mode inside a mutable `ThemeTweak` draft. */
+export function setInlineCodeColors(
+  tweak: ThemeTweak,
+  mode: ThemeMode,
+  colors: Partial<InlineCodeColors> | null,
+): void {
+  if (colors === null) {
+    const variant = tweak[mode]
+    if (!variant?.colors) return
+    delete variant.colors['code-inline']
+    delete variant.colors['bg-code-inline']
+    if (Object.keys(variant.colors).length === 0) delete variant.colors
+    return
+  }
+  const variant = tweak[mode] ?? (tweak[mode] = {})
+  variant.colors ??= {}
+  if (colors.fg !== undefined) {
+    const trimmed = colors.fg.trim()
+    if (trimmed === '') delete variant.colors['code-inline']
+    else variant.colors['code-inline'] = trimmed
+  }
+  if (colors.bg !== undefined) {
+    const trimmed = colors.bg.trim()
+    if (trimmed === '') delete variant.colors['bg-code-inline']
+    else variant.colors['bg-code-inline'] = trimmed
+  }
+  if (Object.keys(variant.colors).length === 0) delete variant.colors
+}
+
+/** Computes WCAG 2.x contrast ratio of inline code text over its pill background composited onto `surfaceBg`. */
+export function inlineCodeContrastRatio(
+  fg: string,
+  bg: string,
+  surfaceBg: string,
+): { ratio: number; meetsAA: boolean } | null {
+  const fgRgba = parseColor(fg)
+  const bgRgba = parseColor(bg)
+  const surfaceRgba = parseColor(surfaceBg) ?? gradientFallbackColor(surfaceBg)
+  if (!fgRgba || !bgRgba || !surfaceRgba) return null
+  const opaqueSurface = { ...surfaceRgba, a: 1 }
+  const effectiveBg = compositeColor(bgRgba, opaqueSurface)
+  const ratio = contrastRatio(fgRgba, effectiveBg)
+  return { ratio, meetsAA: ratio >= MIN_CONTRAST }
+}
+
+/** Converts a CSS color string to `#rrggbb` for native `<input type="color">`, compositing alpha over `under`. */
+export function colorToPickerHex(value: string, under = '#ffffff'): string {
+  const parsed = parseColor(value)
+  if (!parsed) return '#000000'
+  const underParsed = parseColor(under) ??
+    gradientFallbackColor(under) ?? { r: 1, g: 1, b: 1, a: 1 }
+  return toHex(parsed, { ...underParsed, a: 1 })
+}
 
 export type ThemeTweakAssetCategory = 'background' | 'font' | 'icon' | 'sound' | 'code' | 'cssImage'
 
@@ -165,7 +302,16 @@ export interface ThemePackageExportOptions {
 
 export type ThemePackageExportResult =
   | { status: 'cancelled' }
-  | { status: 'exported'; path: string | null; fileName: string; fileCount: number }
+  | {
+      status: 'exported'
+      path: string | null
+      fileName: string
+      fileCount: number
+      /** Total byte size of the exported package or archive. */
+      bytes?: number
+      /** Present on Web exports so the completion dialog can offer immediate Marketplace publishing. */
+      zipBase64?: string
+    }
   | { status: 'failed'; error: ThemeFileError | { code: 'unreadable' } }
 
 const MAX_NAME = 64
@@ -1614,7 +1760,9 @@ export function countLegacyThemeTweaks(tweak: ThemeTweak | null | undefined): nu
   for (const mode of THEME_MODES) {
     const variant = tweak[mode]
     if (!variant) continue
-    count += Object.keys(variant.colors ?? {}).length
+    for (const token of Object.keys(variant.colors ?? {})) {
+      if (!INLINE_CODE_COLOR_TOKEN_SET.has(token)) count += 1
+    }
     count += Object.keys(variant.tokens ?? {}).length
     if (variant.window !== undefined) count += 1
     count += countIcons(variant.icons)
@@ -1629,7 +1777,7 @@ export function hasLegacyThemeTweaks(tweak: ThemeTweak | null | undefined): bool
 
 /**
  * Returns a pruned copy of `tweak` with legacy fine-grained overrides removed while preserving
- * theme `options`, fonts, backgrounds, and per-mode code theme overrides.
+ * theme `options`, fonts, backgrounds, per-mode code themes, and inline code color overrides.
  */
 export function stripLegacyThemeTweaks(tweak: ThemeTweak): ThemeTweak {
   const next: ThemeTweak = { version: THEME_TWEAK_VERSION }
@@ -1640,6 +1788,13 @@ export function stripLegacyThemeTweaks(tweak: ThemeTweak): ThemeTweak {
     const variant = tweak[mode]
     if (!variant) continue
     const kept: ThemeVariantTweak = {}
+    if (variant.colors) {
+      const keptColors: ThemeColors = {}
+      for (const token of INLINE_CODE_COLOR_TOKENS) {
+        if (variant.colors[token] !== undefined) keptColors[token] = variant.colors[token]
+      }
+      if (Object.keys(keptColors).length > 0) kept.colors = keptColors
+    }
     if (variant.code !== undefined) kept.code = variant.code
     if (variant.backgrounds) kept.backgrounds = { ...variant.backgrounds }
     if (Object.keys(kept).length > 0) next[mode] = kept

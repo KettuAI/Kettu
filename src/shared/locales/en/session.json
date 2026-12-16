@@ -613,7 +613,7 @@
     "remoteHint": "Open Remote Desktop to watch or take over {{host}}’s screen directly.",
     "openRemoteDesktop": "Open Remote Desktop",
     "remoteConnecting": "Connecting live view of {{host}}…",
-    "remoteRelayBlocked": "Live video cannot stream over official community relays. Connect over LAN/VPN, P2P, or your own relay to watch {{host}} live.",
+    "remoteRelayBlocked": "Live video cannot stream over the Sponsor Relay Pool. Connect over LAN/VPN, P2P, the Quality Relay Pool, or your own relay to watch {{host}} live.",
     "remoteWatchNote": "Watching {{host}} live. Click Take over to interact directly.",
     "remoteInteractiveNote": "You are controlling {{host}} directly. Click Hand back when finished.",
     "remoteDisplayLabel": "Display {{index}}"
@@ -1791,6 +1791,7 @@
   },
   "thread": {
     "label": "Thread",
+    "loadOlder": "Load earlier messages",
     "olderFailed": "Couldn't load earlier messages",
     "tokens_one": "{{tokens}} token",
     "tokens_other": "{{tokens}} tokens",

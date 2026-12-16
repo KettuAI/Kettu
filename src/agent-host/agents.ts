@@ -95,7 +95,7 @@ import {
   inspectGeminiSavedAuth,
   isGeminiOAuthPromptStderr,
 } from './acp/gemini-auth'
-import { isAgyPoisonedModelError } from './acp/agy-model'
+import { hasEmptyAgyModelTable, isAgyPoisonedModelError } from './acp/agy-model'
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
@@ -661,6 +661,10 @@ interface UpdateCheck {
 /** What a harness's agents share: its program and installs, and the updates found for them. */
 class Harness {
   detection: Detection | null = null
+  /** In-flight `detect(h)` call, awaited before reading `detection` for a new process. */
+  detecting: Promise<void> | null = null
+  /** Configured `binaryPath` setting that produced the current `detection`. */
+  detectedBinaryPath: string | null | undefined = undefined
   /** An install on its own, from a reinstall; installs before a start run inside `starting`. */
   installing: Promise<unknown> | null = null
   installAbort: AbortController | null = null
@@ -1634,9 +1638,18 @@ export class AgentManager {
     return this.detected
   }
 
-  private async detect(h: Harness): Promise<void> {
+  private detect(h: Harness): Promise<void> {
+    const run = this.runDetect(h).finally(() => {
+      if (h.detecting === run) h.detecting = null
+    })
+    h.detecting = run
+    return run
+  }
+
+  private async runDetect(h: Harness): Promise<void> {
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
+    const configuredBinaryPath = harnessSettings?.binaryPath ?? null
     const env = this.deps.env.agentEnv()
     const node = this.deps.env.nodeProbe()
     const isExecutable = (file: string): Promise<boolean> => isExecutableFile(file, platform)
@@ -1705,6 +1718,7 @@ export class AgentManager {
       effective = detection
     }
     h.detection = effective
+    h.detectedBinaryPath = configuredBinaryPath
     h.installedCli = installedCli
     h.installPlans = plans
     h.cliMethod = route.method
@@ -2574,43 +2588,157 @@ export class AgentManager {
   }
 
   /**
-   * A hosted agent's user CLI to start a process with: the one it started with while it is there,
-   * else the one detection finds again, so a CLI replaced or moved since needs no restart and
-   * stops none of the sessions that still run. Concurrent starts share one detection.
+   * Resolves the CLI executable from a harness detection when compatible with the running spec:
+   * - package/library harnesses (e.g. Claude Code) require the same loaded SDK entry (`spec.command`)
+   * - binary harnesses (e.g. Pi, ZCode) require matching launch args and env so swapping the
+   *   executable path alone stays valid without a full agent restart.
+   */
+  private detectedCli(
+    slot: Slot,
+    spec: LaunchSpec,
+    detection: Detection | null,
+  ):
+    | { ok: true; path: string }
+    | {
+        ok: false
+        needsRestart: boolean
+        keepStarted?: boolean
+        found: string | null
+        reason: string
+      } {
+    const { h } = slot
+    if (detection?.state !== 'available') {
+      return {
+        ok: false,
+        needsRestart: false,
+        found: null,
+        reason: detection?.detail ?? t('agent.notAvailable', { agent: slot.name }),
+      }
+    }
+    const detectedSpec = detection.spec ?? detection.adapter?.fallback?.spec ?? null
+    if (slot.def.launch.kind === 'binary') {
+      const found = detectedSpec?.command?.trim() || null
+      if (
+        found &&
+        detectedSpec &&
+        sameStringList(detectedSpec.args, spec.args) &&
+        sameStringRecord(detectedSpec.env, spec.env)
+      ) {
+        return { ok: true, path: found }
+      }
+      return {
+        ok: false,
+        needsRestart: found !== null,
+        found,
+        reason: found
+          ? t('agent.cliRestart', { agent: h.def.name, path: found })
+          : t('agent.notAvailable', { agent: slot.name }),
+      }
+    }
+    const found =
+      detectedSpec?.cli?.trim() ||
+      detection.cli?.path?.trim() ||
+      (h.def.cli?.variable && detectedSpec?.env
+        ? getEnv(detectedSpec.env, h.def.cli.variable, this.deps.platform)?.trim() || null
+        : null)
+    // A CLI that needs another install of the SDK than the running one cannot be swapped in.
+    if (found && detectedSpec?.command === spec.command) {
+      return { ok: true, path: found }
+    }
+    // An available package detection with no separate CLI path (e.g. bundled/env-injected CLI)
+    // stays on the started executable while it remains on disk.
+    if (!found && detectedSpec?.command === spec.command) {
+      return {
+        ok: false,
+        needsRestart: false,
+        keepStarted: true,
+        found: null,
+        reason: t('agent.notAvailable', { agent: slot.name }),
+      }
+    }
+    return {
+      ok: false,
+      needsRestart: found !== null,
+      found,
+      reason: found
+        ? t('agent.cliRestart', { agent: h.def.name, path: found })
+        : t('agent.notAvailable', { agent: slot.name }),
+    }
+  }
+
+  /**
+   * A hosted agent's user CLI to start a process with: follows the harness's latest detected
+   * program (so changing `binaryPath` in Settings takes effect on new sessions without restarting
+   * running ones), or re-detects if the target disappeared or settings changed. Concurrent starts
+   * share one detection.
    */
   private currentCli(slot: Slot, spec: LaunchSpec): (started: string) => Promise<string> {
     let finding: Promise<string> | null = null
     return async (started) => {
-      if (await isExecutableFile(started, this.deps.platform)) return started
+      const { h } = slot
+      if (h.detecting) await h.detecting
+      const configuredBinary = this.deps.settings().agents[h.def.id]?.binaryPath ?? null
+      const detectionStale =
+        h.detection !== null &&
+        h.detectedBinaryPath !== undefined &&
+        h.detectedBinaryPath !== configuredBinary
+      if (!detectionStale && h.detection !== null) {
+        const resolved = this.detectedCli(slot, spec, h.detection)
+        if (resolved.ok && (await isExecutableFile(resolved.path, this.deps.platform))) {
+          if (resolved.path !== started) {
+            this.deps.diagnostics.event(slot.id, 'cli changed', `${started} -> ${resolved.path}`)
+          }
+          return resolved.path
+        }
+        // Keep running on the loaded SDK when only the SDK package updated in the background and
+        // the CLI path itself did not change, or when the detection carries no external CLI path.
+        if (
+          !resolved.ok &&
+          slot.def.launch.kind === 'package' &&
+          ((resolved.needsRestart && resolved.found === started) || resolved.keepStarted) &&
+          (await isExecutableFile(started, this.deps.platform))
+        ) {
+          return started
+        }
+      } else if (!detectionStale && h.detection === null && !configuredBinary) {
+        if (await isExecutableFile(started, this.deps.platform)) return started
+      }
       finding ??= this.findCliAgain(slot, spec, started).finally(() => (finding = null))
       return finding
     }
   }
 
-  private async findCliAgain(slot: Slot, spec: LaunchSpec, gone: string): Promise<string> {
+  private async findCliAgain(slot: Slot, spec: LaunchSpec, previous: string): Promise<string> {
     const { h } = slot
     this.cliVersions.clear()
     await this.detect(h)
-    const detection = h.detection
-    let reason: string
-    if (detection?.state === 'available') {
-      const found = detection.spec?.cli
-      // A CLI that needs another install of the SDK than the running one cannot be swapped in.
-      if (found && detection.spec?.command === spec.command) {
-        if (found !== gone) {
-          this.deps.diagnostics.event(slot.id, 'cli moved', `${gone} is gone; ${found} runs`)
-        }
-        return found
+    const resolved = this.detectedCli(slot, spec, h.detection)
+    if (resolved.ok) {
+      if (resolved.path !== previous) {
+        const stillThere = await isExecutableFile(previous, this.deps.platform)
+        this.deps.diagnostics.event(
+          slot.id,
+          stillThere ? 'cli changed' : 'cli moved',
+          stillThere
+            ? `${previous} -> ${resolved.path}`
+            : `${previous} is gone; ${resolved.path} runs`,
+        )
       }
-      reason = found
-        ? t('agent.cliRestart', { agent: h.def.name, path: found })
-        : t('agent.notAvailable', { agent: slot.name })
-    } else {
-      reason = detection?.detail ?? t('agent.notAvailable', { agent: slot.name })
+      return resolved.path
     }
+    if (
+      slot.def.launch.kind === 'package' &&
+      ((resolved.needsRestart && resolved.found === previous) || resolved.keepStarted) &&
+      (await isExecutableFile(previous, this.deps.platform))
+    ) {
+      return previous
+    }
+    const stillThere = await isExecutableFile(previous, this.deps.platform)
     throw new AgentRequestError(
       'agent_error',
-      t('agent.cliGone', { agent: h.def.name, path: gone, reason }),
+      stillThere
+        ? resolved.reason
+        : t('agent.cliGone', { agent: h.def.name, path: previous, reason: resolved.reason }),
     )
   }
 
@@ -8040,8 +8168,12 @@ export class AgentManager {
         runtime,
         async () => {
           const setup = await runtime.connection.newSession(dir, { hidden: 'limits' })
+          const degradedAgy =
+            slot.def.id === 'antigravity' &&
+            (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+              runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
           // Only while none are known: the empty folder's defaults never replace a session's.
-          if (!this.hooks.optionsKnown(slot.id)) {
+          if (!this.hooks.optionsKnown(slot.id) && !degradedAgy) {
             this.hooks.optionsSeen(slot.id, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
           }
           return setup.sessionId
@@ -8496,10 +8628,18 @@ export class AgentManager {
       )
       return null
     }
+    const degradedAgyConfig =
+      slot.def.id === 'antigravity' &&
+      (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
     try {
-      slot.agyOptionsRefreshPending = false
-      if (setup.config.length > 0) {
-        this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
+      if (degradedAgyConfig) {
+        log('hidden session returned an empty or missing model table; keeping cached options')
+      } else {
+        slot.agyOptionsRefreshPending = false
+        if (setup.config.length > 0) {
+          this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
+        }
       }
       this.signedIn(agentId)
     } finally {
@@ -8510,6 +8650,14 @@ export class AgentManager {
       } finally {
         slot.optionsRemoval = null
       }
+    }
+    if (degradedAgyConfig) {
+      if (!runtime.init.capabilities.closeSession) {
+        await this.recycleUnhealthy(agentId, 'empty model table on hidden session/new').catch(
+          () => {},
+        )
+      }
+      return []
     }
     return setup.config
   }
@@ -9754,19 +9902,31 @@ export class AgentManager {
           if (afterSignIn) slot.limitsReadAt = 0
           const shouldProbe = (force || afterSignIn) && !planProbed
           let limitsFailed = false
+          let limitsTransientNetworkFailure = false
           await this.refreshLimits(agentId, {
             force: force || afterSignIn,
             probePlan: shouldProbe,
           }).catch((error: unknown) => {
             limitsFailed = true
+            const message = agentError(error).message
+            const rawMessage = error instanceof Error ? error.message : ''
+            limitsTransientNetworkFailure =
+              isAgyTransientNetworkError(message) ||
+              (rawMessage !== '' && isAgyTransientNetworkError(rawMessage))
             this.deps.diagnostics.log(
               'warn',
-              `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+              `${slot.name}: the plan limits read failed: ${message}`,
             )
           })
           // If `/usage` failed before `readAntigravityLimits` could probe the plan tier, still
-          // refresh the plan badge on an explicit forced account refresh when idle.
-          if (limitsFailed && shouldProbe && slot.signIn !== 'required') {
+          // refresh the plan badge on an explicit forced account refresh when idle, unless the
+          // failure was a transient network error where probing would hit the same outage window.
+          if (
+            limitsFailed &&
+            !limitsTransientNetworkFailure &&
+            shouldProbe &&
+            slot.signIn !== 'required'
+          ) {
             await this.probeAntigravityPlan(slot, { restartIdle: true })
           }
         } else if (
@@ -12227,4 +12387,21 @@ export function agentError(error: unknown): HostError {
     }
   }
   return new HostError('internal', (error as Error)?.message ?? String(error))
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+function sameStringRecord(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) if (a[key] !== b[key]) return false
+  return true
 }

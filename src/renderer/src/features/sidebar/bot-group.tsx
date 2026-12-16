@@ -118,7 +118,6 @@ import {
   type BotLineHost,
   type BotUnreadState,
 } from './bot-row-line'
-import { SidebarRunningPill } from './nav-ends'
 import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SortableGroup, SortableList } from './sortable-list'
@@ -201,7 +200,7 @@ function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
 }
 
 /**
- * Collapsible Bots section header for single-host view: collapse toggle, running badge,
+ * Collapsible Bots section header for single-host view: collapse toggle, running indicator,
  * hover/context row-size menu, and New Bot action.
  */
 function BotsSectionHeader({
@@ -252,12 +251,14 @@ function BotsSectionHeader({
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
       {showRunningBadge && (
-        <SidebarRunningPill
-          count={runningCount}
-          label={runningLabel}
-          tone="subtle"
-          className="kettu-bot-section-running"
-        />
+        <span
+          role="img"
+          aria-label={runningLabel}
+          title={runningLabel}
+          className="kettu-bot-section-running ml-auto grid size-4 shrink-0 place-items-center"
+        >
+          <TurnDots phase="working" />
+        </span>
       )}
     </button>
   )
@@ -411,23 +412,14 @@ function subscribeViewAndSessions(listener: () => void): () => void {
 /** 独立时间叶子组件，避免每 30 秒时钟刷新带动整张 Bot 卡片重渲染。 */
 const BotRowTime = memo(function BotRowTime({
   away,
-  running,
   lastActivityAt,
 }: {
   away: boolean
-  running: boolean
   lastActivityAt: number | null
 }) {
-  const { t } = useTranslation('bots')
   const now = useNow()
-  if (away) return null
-  const text = running
-    ? t('sidebar.activeNow')
-    : lastActivityAt
-      ? shortAgo(lastActivityAt, now)
-      : null
-  if (!text) return null
-  return <span className="kettu-bot-row__time">{text}</span>
+  if (away || !lastActivityAt) return null
+  return <span className="kettu-bot-row__time">{shortAgo(lastActivityAt, now)}</span>
 })
 
 /**
@@ -606,30 +598,23 @@ const BotRow = memo(function BotRow({
     () =>
       resolveBotRowRunningHeader({
         away,
+        paused: bot.paused,
         showSubchats,
-        waitingCount: status.waiting,
-        failed: status.failed,
         running: status.running,
         totalRunningCount: runningSessionCount,
         visibleRunningChatCount,
       }),
-    [
-      away,
-      showSubchats,
-      status.waiting,
-      status.failed,
-      status.running,
-      runningSessionCount,
-      visibleRunningChatCount,
-    ],
+    [away, bot.paused, showSubchats, status.running, runningSessionCount, visibleRunningChatCount],
   )
-  const headerIndicatorStatus = useMemo(
-    () =>
-      headerRunning.suppressRunningIndicator
-        ? { ...status, running: false, starting: false }
-        : status,
-    [headerRunning.suppressRunningIndicator, status],
-  )
+  const headerIndicatorStatus = useMemo(() => {
+    if (headerRunning.suppressRunningIndicator) {
+      return { ...status, running: false, starting: false }
+    }
+    if (headerRunning.hasUnshownRunning && !status.running) {
+      return { ...status, running: true }
+    }
+    return status
+  }, [headerRunning.hasUnshownRunning, headerRunning.suppressRunningIndicator, status])
   // 展开子对话时选中高亮落在当前打开的子对话上，与项目会话行一致。
   const chatSelected = viewing && visibleChats.some((chat) => chat.id === activeChatId)
   const avatarSize = DENSITY_AVATAR_SIZE[density]
@@ -702,19 +687,9 @@ const BotRow = memo(function BotRow({
           )}
           <span className="kettu-bot-row__top-end">
             {!headerRunning.hideTimeText && (
-              <BotRowTime
-                away={away}
-                running={headerRunning.showActiveNow}
-                lastActivityAt={lastActivityAt}
-              />
+              <BotRowTime away={away} lastActivityAt={lastActivityAt} />
             )}
-            {headerRunning.showRunningBadge ? (
-              <SidebarRunningPill
-                count={headerRunning.badgeCount}
-                label={t('bots:sidebar.runningCount', { count: headerRunning.badgeCount })}
-                className="ml-0"
-              />
-            ) : !away && status.waiting > 0 ? (
+            {!away && status.waiting > 0 ? (
               <RowEnd empty={false}>
                 <span
                   role="button"

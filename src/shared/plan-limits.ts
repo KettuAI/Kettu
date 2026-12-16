@@ -242,7 +242,7 @@ const NON_LIMIT_NETWORK_ERROR_RE =
 
 /** 明确的模型/执行器参数缺失、鉴权或上下文超限等非限额报错特征。 */
 const NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE =
-  /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|failed\s+to\s+construct\s+executor|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|unknown\s+model|authentication\s+required|\b(?:invalid_grant|unauthorized_client|invalid_client|deleted_client)\b|(?:please\s+)?sign\s+in\s+(?:again|first|with\s+your\s+account|to\s+(?:continue|use|view))|not\s+authenticated|not\s+logged\s+in|context_length_exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|尚未指定有效模型|未指定有效模型|缺少有效模型|模型参数无效|已登出|需要重新登录/i
+  /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|failed\s+to\s+construct\s+executor|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|unknown\s+model|authentication\s+required|\b(?:invalid_grant|unauthorized_client|invalid_client|deleted_client)\b|(?:please\s+)?sign\s+in\s+(?:again|first|with\s+your\s+account|to\s+(?:continue|use|view))|not\s+authenticated|not\s+logged\s+in|context_length_exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|mediaresolve|request\s+inline\s+media\s+budget\s+exceeded|request\s+media\s+exceeds\s+limit\s+\d+|inline\s+media\s+limit|尚未指定有效模型|未指定有效模型|缺少有效模型|模型参数无效|已登出|需要重新登录|内联媒体上限/i
 
 /**
  * 判断回合失败报错是否属于明确的断网/网络传输、模型参数缺失、鉴权或上下文溢出等非限额故障。
@@ -253,6 +253,168 @@ export function isNonLimitTurnError(message: string | null | undefined): boolean
   const text = message.trim()
   if (!text) return false
   return NON_LIMIT_NETWORK_ERROR_RE.test(text) || NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text)
+}
+
+const AGY_OUT_OF_CREDIT_RE =
+  /ai\s+credits?\s+balance\s+is\s+too\s+low|credit\s+balance\s+is\s+too\s+low|insufficient\s+balance/i
+
+const AGY_QUOTA_REACHED_RE =
+  /\b(?:individual|third[- ]party|model|plan|weekly|daily|5[- ]?hour|usage)?\s*quota\s+(?:reached|exhausted|exceeded|limit\s+(?:reached|exceeded))\b/i
+
+const AGY_RESOURCE_EXHAUSTED_RE = /\b(?:RESOURCE_EXHAUSTED|ResourceExhausted)\b/i
+const AGY_RESOURCE_EXHAUSTED_QUOTA_CUE_RE =
+  /\b(?:quota|resets?\s+(?:in|after)|429|upgrade\s+your\s+subscription)\b/i
+
+const AGY_HTTP_429_RE = /\b429\b/
+const AGY_HTTP_429_QUOTA_CUE_RE =
+  /\b(?:quota|RESOURCE_EXHAUSTED|ResourceExhausted|resets?\s+(?:in|after))\b/i
+
+const QUOTA_RESET_PHRASE_RE = /\b(?:resets?|reset)\s+(?:in|after)\s+([0-9a-z\s,]+?)(?=[.!\r\n]|$)/i
+
+const DURATION_PART_RE =
+  /(\d+)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?![a-z])/gi
+
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000
+const MAX_QUOTA_RESET_MS = 365 * 24 * 60 * 60 * 1000
+
+/** Parses a relative reset duration like `Resets in 4h37m44s.` or `Resets in 72h31m53s.` into ms. */
+function parseQuotaResetDurationMs(text: string): number | null {
+  const phrase = QUOTA_RESET_PHRASE_RE.exec(text)
+  if (!phrase?.[1]) return null
+  let totalMs = 0
+  let matched = false
+  for (const match of phrase[1].matchAll(DURATION_PART_RE)) {
+    const amount = Number(match[1])
+    if (!Number.isFinite(amount) || amount < 0) continue
+    const unit = match[2]!.toLowerCase()
+    matched = true
+    if (unit.startsWith('d')) totalMs += amount * 86_400_000
+    else if (unit.startsWith('h')) totalMs += amount * 3_600_000
+    else if (unit.startsWith('m')) totalMs += amount * 60_000
+    else if (unit.startsWith('s')) totalMs += amount * 1_000
+  }
+  if (!matched || totalMs <= 0 || totalMs > MAX_QUOTA_RESET_MS) return null
+  return totalMs
+}
+
+export interface AntigravityQuotaError {
+  resetsAt: number | null
+  windowKind: 'five_hour' | 'seven_day' | null
+}
+
+/**
+ * Recognizes Antigravity plan-quota exhaustion errors directly from turn error text (for example
+ * `Individual quota reached. ... Resets in 4h37m44s.`, `Third-party quota reached. ...`, or
+ * `RESOURCE_EXHAUSTED` / HTTP 429 quota errors) so limit handling does not depend solely on cached
+ * `/usage` polling catching up first.
+ */
+export function parseAntigravityQuotaError(
+  message: string | null | undefined,
+  now: number,
+): AntigravityQuotaError | null {
+  if (typeof message !== 'string') return null
+  const text = message.trim()
+  if (!text || isNonLimitTurnError(text) || AGY_OUT_OF_CREDIT_RE.test(text)) return null
+  const matched =
+    AGY_QUOTA_REACHED_RE.test(text) ||
+    (AGY_RESOURCE_EXHAUSTED_RE.test(text) && AGY_RESOURCE_EXHAUSTED_QUOTA_CUE_RE.test(text)) ||
+    (AGY_HTTP_429_RE.test(text) && AGY_HTTP_429_QUOTA_CUE_RE.test(text))
+  if (!matched) return null
+
+  const durationMs = parseQuotaResetDurationMs(text)
+  const resetsAt = durationMs !== null ? now + durationMs : null
+  let windowKind: 'five_hour' | 'seven_day' | null = null
+  if (durationMs !== null) {
+    windowKind = durationMs <= SIX_HOURS_MS ? 'five_hour' : 'seven_day'
+  } else if (/\b(?:weekly|7[- ]?day|seven[- ]?day)\b/i.test(text)) {
+    windowKind = 'seven_day'
+  } else if (/\b(?:5[- ]?hour|five[- ]?hour|5h)\b/i.test(text)) {
+    windowKind = 'five_hour'
+  }
+  return { resetsAt, windowKind }
+}
+
+/**
+ * Synthesizes a reached `PlanLimit` from an Antigravity quota error message when cached `limits`
+ * have not refreshed to `state: 'reached'` yet, preserving the matching model-pool window metadata
+ * when available.
+ */
+export function inferredAntigravityQuotaLimit(
+  limits: readonly PlanLimit[],
+  model: ConfigOption | undefined,
+  message: string | null | undefined,
+  now: number,
+): PlanLimit | null {
+  const parsed = parseAntigravityQuotaError(message, now)
+  if (!parsed) return null
+
+  const applicable = limitsForModel(limits, model).filter((limit) => !limit.extraUsage)
+  let matched: PlanLimit | undefined
+  if (parsed.windowKind !== null) {
+    const byKind = applicable.filter((limit) => {
+      const kind = windowParts(limit).kind
+      return kind === parsed.windowKind || limit.window.startsWith(`${parsed.windowKind}_`)
+    })
+    if (byKind.length === 1) {
+      matched = byKind[0]
+    } else if (byKind.length > 1) {
+      matched = [...byKind].sort((a, b) => {
+        if (parsed.resetsAt !== null) {
+          const da = a.resetsAt !== null ? Math.abs(a.resetsAt - parsed.resetsAt) : Infinity
+          const db = b.resetsAt !== null ? Math.abs(b.resetsAt - parsed.resetsAt) : Infinity
+          if (da !== db) return da - db
+        }
+        return (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
+      })[0]
+    }
+  }
+  if (!matched && applicable.length === 1) {
+    matched = applicable[0]
+  } else if (!matched && applicable.length > 1) {
+    matched = [...applicable].sort((a, b) => (b.usedPercent ?? -1) - (a.usedPercent ?? -1))[0]
+  }
+
+  if (matched) {
+    const resetsAt =
+      parsed.resetsAt ??
+      (matched.resetsAt !== null && matched.resetsAt > now ? matched.resetsAt : null)
+    return {
+      ...matched,
+      usedPercent: 100,
+      resetsAt,
+      state: 'reached',
+      observedAt: now,
+    }
+  }
+
+  if (parsed.windowKind === 'five_hour') {
+    return {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: parsed.resetsAt,
+      state: 'reached',
+      observedAt: now,
+    }
+  }
+  if (parsed.windowKind === 'seven_day') {
+    return {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 100,
+      resetsAt: parsed.resetsAt,
+      state: 'reached',
+      observedAt: now,
+    }
+  }
+  return {
+    window: 'quota',
+    label: 'Quota',
+    usedPercent: 100,
+    resetsAt: parsed.resetsAt,
+    state: 'reached',
+    observedAt: now,
+  }
 }
 
 /** What the interface names a plan window by: its length or another kind. */

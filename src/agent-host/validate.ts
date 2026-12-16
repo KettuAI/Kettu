@@ -252,6 +252,7 @@ import {
 import { FORM_FIELDS, FORM_KEY_CHARS } from './elicitation'
 import { invalidParams } from './errors'
 import { t } from './i18n'
+import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { bundleToken } from './marketplace/bundles'
 import { TASK_ID } from './workflow/model'
 import { isCompletablePath } from './path-completion'
@@ -1685,9 +1686,9 @@ function webhookId(o: Fields): string {
 }
 
 /** Highest grant level an external entry (webhook or channel) may reach. */
-function externalMaxLevel(value: unknown): Exclude<BotGrantLevel, 'full'> {
-  if (value !== 'read' && value !== 'write' && value !== 'commands') {
-    throw invalidParams('maxLevel must be read, write or commands')
+function externalMaxLevel(value: unknown): BotGrantLevel {
+  if (!isBotGrantLevel(value)) {
+    throw invalidParams('maxLevel must be read, write, commands or full')
   }
   return value
 }
@@ -3733,6 +3734,66 @@ export function createValidators(platform: Platform): Validators {
         ...(draftId !== undefined ? { draftId } : {}),
       }
     },
+    'market.inspectGithub': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (url.includes('\0')) throw invalidParams('url contains a NUL character')
+      return { url }
+    },
+    'market.inspectLocal': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'market.installGithubTheme': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (url.includes('\0')) throw invalidParams('url contains a NUL character')
+      if (o.use !== undefined && typeof o.use !== 'boolean') {
+        throw invalidParams('use must be a boolean')
+      }
+      return { url, ...(o.use !== undefined ? { use: o.use } : {}) }
+    },
+    'market.installLocalTheme': (params) => {
+      const o = fields(params)
+      if (o.use !== undefined && typeof o.use !== 'boolean') {
+        throw invalidParams('use must be a boolean')
+      }
+      return {
+        path: absolutePath(o, 'path', platform),
+        ...(o.use !== undefined ? { use: o.use } : {}),
+      }
+    },
+    'market.localThemes': none,
+    'market.checkGithubPublish': (params) => {
+      const o = fields(params)
+      const url = string(o, 'url', URL_CHARS)
+      if (url.includes('\0')) throw invalidParams('url contains a NUL character')
+      let subpath: string | undefined
+      if (o.subpath !== undefined) {
+        if (typeof o.subpath !== 'string' || o.subpath.length > 512) {
+          throw invalidParams('subpath must be a string of at most 512 characters')
+        }
+        if (
+          o.subpath.includes('\0') ||
+          o.subpath.includes('\\') ||
+          o.subpath.startsWith('/') ||
+          o.subpath.split('/').some((part) => part === '..')
+        ) {
+          throw invalidParams('subpath contains an unsafe path segment')
+        }
+        subpath = o.subpath
+      }
+      return { url, ...(subpath !== undefined ? { subpath } : {}) }
+    },
+    'market.checkZipPublish': (params) => {
+      const o = fields(params)
+      const fileName = string(o, 'fileName', 256)
+      if (fileName.includes('\0') || fileName.includes('/') || fileName.includes('\\')) {
+        throw invalidParams('fileName must be a plain file name')
+      }
+      const dataBase64 = string(o, 'dataBase64', sentBytes(THEME_PACKAGE_MAX_BYTES))
+      return { fileName, dataBase64 }
+    },
+    'market.discardPublishStaging': (params) => ({
+      path: absolutePath(fields(params), 'path', platform),
+    }),
     'market.convertFolder': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
     'market.convertListing': (params) => ({ id: listingId(fields(params)) }),
     'market.publishFolder': (params) => {
@@ -4196,6 +4257,7 @@ export function createValidators(platform: Platform): Validators {
           ...(o.bot.botName !== undefined ? { botName: o.bot.botName } : {}),
           ...(o.bot.botHandle !== undefined ? { botHandle: o.bot.botHandle } : {}),
           ...(o.bot.sourceKind !== undefined ? { sourceKind: o.bot.sourceKind } : {}),
+          ...(o.bot.visibility !== undefined ? { visibility: o.bot.visibility } : {}),
         }
       }
       let from: FromSession | undefined
@@ -5302,7 +5364,12 @@ export function createValidators(platform: Platform): Validators {
       if (params === undefined || params === null) return undefined
       const o = fields(params)
       const botId = optionalString(o, 'botId', ID_CHARS)
-      return botId === undefined ? undefined : { botId }
+      const force = optionalFlag(o, 'force')
+      if (botId === undefined && force === undefined) return undefined
+      return {
+        ...(botId !== undefined ? { botId } : {}),
+        ...(force !== undefined ? { force } : {}),
+      }
     },
     'bots.checkFolder': (params) => {
       const o = fields(params)
@@ -5613,6 +5680,8 @@ export function createValidators(platform: Platform): Validators {
       return { kind }
     },
     'plugins.templates': none,
+    'plugins.logs': installedPlugin,
+    'plugins.clearLogs': installedPlugin,
     'commands.list': none,
     'roles.list': none,
     'roles.listEditable': none,

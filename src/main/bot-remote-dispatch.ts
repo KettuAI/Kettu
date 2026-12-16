@@ -27,7 +27,7 @@ import {
 } from '@shared/bot-grants'
 import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import { isPortError } from '@shared/port-rpc'
+import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
@@ -293,11 +293,9 @@ export async function dispatchRemoteBotSession(params: {
   }
 }
 
-/** 提取远端 RPC 异常的可读文本，兼容 Error 实例与纯对象 PortError。 */
+/** Extracts a readable message from an Error, plain PortError object, or structured error value. */
 function remoteErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  if (isPortError(error)) return error.message
-  return String(error)
+  return formatPortErrorMessage(error)
 }
 
 /** 判断远端异常是否代表目标主机离线、连接断开或不可达。 */
@@ -325,7 +323,7 @@ function isUnknownRemoteMethod(error: unknown): boolean {
   if (isPortError(error)) {
     return error.code === 'unknown_method' || /unknown method/i.test(error.message)
   }
-  const message = error instanceof Error ? error.message : String(error)
+  const message = formatPortErrorMessage(error)
   return /unknown method|not implemented|no handler/i.test(message)
 }
 
@@ -621,7 +619,7 @@ export async function readRemoteBotSessionState(params: {
   const state: BotWorkSessionState = {
     status: summary.status,
     permissionCount: summary.permissionCount,
-    error: lastTurnError(summary.lastTurn),
+    error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
@@ -670,7 +668,7 @@ export function botRemoteSessionUpdateEvent(
     sessionId: summary.id,
     status: summary.status,
     permissionCount: summary.permissionCount,
-    error: lastTurnError(summary.lastTurn),
+    error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     title: summary.title,
     branch: summary.branch,
     archivedAt: summary.archivedAt,

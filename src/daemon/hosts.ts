@@ -20,6 +20,7 @@ import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import { formatPortErrorMessage } from '@shared/port-rpc'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { TerminalCall } from '@shared/terminal-agent'
 import { statfs } from 'node:fs/promises'
@@ -2112,7 +2113,7 @@ export class Hosts {
       answer = {
         ok: false,
         code: 'failed',
-        message: error instanceof Error ? error.message : String(error),
+        message: formatPortErrorMessage(error),
       }
     }
     this.agent.post({ type: 'host-bridge-result', callId, answer })
@@ -2127,7 +2128,7 @@ export class Hosts {
       answer = {
         ok: false,
         code: 'failed',
-        message: error instanceof Error ? error.message : String(error),
+        message: formatPortErrorMessage(error),
       }
     }
     this.agent.post({ type: 'bot-remote-result', callId, answer })

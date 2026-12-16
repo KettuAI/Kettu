@@ -48,6 +48,7 @@ import {
   terminalSettings,
   validateSettingsPatch,
   withAddedAgent,
+  withAgentBinary,
   withAgentColor,
   withoutAgent,
   withOwnRelay,
@@ -5243,6 +5244,37 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
     expect(zhHostsLocale.devices.mainRelayRestricted.length).toBeGreaterThan(0)
   })
 
+  it('uses Quality Relay Pool and Sponsor Relay Pool copy consistently in en and zh-CN (#6501)', () => {
+    expect(enSettingsLocale.remote.relay.combo.officialName).toBe('Quality Relay Pool')
+    expect(enSettingsLocale.remote.relay.combo.officialShort).toBe('Quality Pool')
+    expect(enSettingsLocale.remote.relay.combo.communityName).toBe('Sponsor Relay Pool')
+    expect(enSettingsLocale.remote.relay.combo.communityShort).toBe('Sponsor Pool')
+    expect(enSettingsLocale.hosts.via.officialRelay).toBe('Quality Relay Pool')
+    expect(enSettingsLocale.hosts.via.communityRelay).toBe('Sponsor Relay Pool')
+    expect(enSettingsLocale.hosts.page.channelOfficialPro).toBe('Quality Relay Pool')
+    expect(enSettingsLocale.hosts.page.channelCommunity).toBe('Sponsor Relay Pool')
+    expect(enSettingsLocale.remote.relay.combo.officialProNote).not.toMatch(/\bPro\b/)
+    expect(enSettingsLocale.remote.relay.combo.lockedPro).not.toMatch(/\bPro\b/)
+    expect(enSettingsLocale.remote.relay.combo.upgradePro).not.toMatch(/\bPro\b/)
+
+    expect(zhSettingsLocale.remote.relay.combo.officialName).toBe('优质中继池')
+    expect(zhSettingsLocale.remote.relay.combo.officialShort).toBe('优质池')
+    expect(zhSettingsLocale.remote.relay.combo.communityName).toBe('赞助中继池')
+    expect(zhSettingsLocale.remote.relay.combo.communityShort).toBe('赞助池')
+    expect(zhSettingsLocale.hosts.via.officialRelay).toBe('优质中继池')
+    expect(zhSettingsLocale.hosts.via.communityRelay).toBe('赞助中继池')
+    expect(zhSettingsLocale.hosts.page.channelOfficialPro).toBe('优质中继池')
+    expect(zhSettingsLocale.hosts.page.channelCommunity).toBe('赞助中继池')
+    expect(zhSettingsLocale.remote.relay.combo.officialProNote).not.toContain('Pro')
+    expect(zhSettingsLocale.remote.relay.combo.lockedPro).not.toContain('Pro')
+    expect(zhSettingsLocale.remote.relay.combo.upgradePro).not.toContain('Pro')
+
+    expect(enHostsLocale.remoteDesktop.officialRelayRestricted).toContain('Sponsor Relay Pool')
+    expect(enHostsLocale.remoteDesktop.officialRelayRestricted).toContain('Quality Relay Pool')
+    expect(zhHostsLocale.remoteDesktop.officialRelayRestricted).toContain('赞助中继池')
+    expect(zhHostsLocale.remoteDesktop.officialRelayRestricted).toContain('优质中继池')
+  })
+
   it('forwards terminal.shellPath to hostSettings and notifies agent-host on terminal changes (#5867)', async () => {
     const store = await SettingsStore.load(dir)
     expect(hostSettings(store.get(), 'en').terminalShellPath).toBeNull()
@@ -5437,5 +5469,50 @@ describe('updates.channel setting', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('withAgentBinary restoring uninstalled harnesses (#6538)', () => {
+  it('clears uninstalled and restores enabled when picking a custom binary after uninstall', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({
+      agents: {
+        cline: { enabled: false, uninstalled: true, autoUpdate: false },
+      },
+    })
+
+    const restored = store.setAgentBinary('cline', '/usr/local/bin/cline')
+    expect(restored.agents.cline).toEqual({
+      binaryPath: '/usr/local/bin/cline',
+      enabled: true,
+      autoUpdate: false,
+    })
+    expect(restored.agents.cline?.uninstalled).toBeUndefined()
+    await store.flush()
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().agents.cline).toEqual({
+      binaryPath: '/usr/local/bin/cline',
+      enabled: true,
+      autoUpdate: false,
+    })
+  })
+
+  it('does not force-enable a harness that was explicitly disabled without being uninstalled', () => {
+    const disabled = mergeSettings(DEFAULT_SETTINGS, {
+      agents: { cline: { enabled: false } },
+    })
+
+    const next = withAgentBinary(disabled, 'cline', '/usr/local/bin/cline')
+    expect(next.agents.cline).toEqual({
+      enabled: false,
+      binaryPath: '/usr/local/bin/cline',
+    })
+
+    // Fresh harness entry without uninstalled flag also preserves undefined enabled.
+    const fresh = withAgentBinary(DEFAULT_SETTINGS, 'cline', '/usr/local/bin/cline')
+    expect(fresh.agents.cline).toEqual({
+      binaryPath: '/usr/local/bin/cline',
+    })
   })
 })

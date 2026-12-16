@@ -73,7 +73,9 @@ import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import {
   isNotificationSoundPreset,
+  isNotificationSoundScenario,
   type NotificationSoundPreset,
+  type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
 import { isComputerPermissionKind } from '@shared/computer-use'
@@ -816,6 +818,17 @@ export function notificationSoundPresetArg(value: unknown): NotificationSoundPre
   return value
 }
 
+/** Optional notification scenario sent with sound previews so theme overrides can be resolved. */
+export function optionalNotificationSoundScenarioArg(
+  value: unknown,
+): NotificationSoundScenario | undefined {
+  if (value === null || value === undefined) return undefined
+  if (!isNotificationSoundScenario(value)) {
+    throw new Error(`Unknown notification sound scenario "${String(value)}"`)
+  }
+  return value
+}
+
 /**
  * Routes a session link open across built-in views, external desktop browsers (Desktop extension
  * or Chrome direct), and the system browser fallback when the external browser is unavailable.
@@ -1135,6 +1148,35 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-extension-file', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseExtensionFile'),
+      filters: [
+        {
+          name: 'Extensions (.zip, .json, .yaml, .mcpb)',
+          extensions: ['zip', 'json', 'yaml', 'yml', 'mcpb'],
+        },
+      ],
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-publish-zip', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.choosePublishZip'),
+      filters: [{ name: 'Archive (.zip)', extensions: ['zip'] }],
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-shell', 0, async ({ window }) => {
     const path = await chooseProgram(window, t('dialogs.chooseShell'))
     if (path) settings.setShellPath(path)
@@ -1275,8 +1317,11 @@ export function registerIpcHandlers({
   })
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
-  handle('notifications:preview-sound', 1, (_, sound) =>
-    previewNotificationSound(notificationSoundPresetArg(sound)),
+  handle('notifications:preview-sound', 2, (_, sound, scenario) =>
+    previewNotificationSound(
+      notificationSoundPresetArg(sound),
+      optionalNotificationSoundScenarioArg(scenario),
+    ),
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())

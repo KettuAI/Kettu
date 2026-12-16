@@ -314,4 +314,126 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
       remoteStartedBy: { hostId: 'local', hostName: 'Local', sessionId: 'origin-full' },
     })
   })
+
+  it('dispatches scratch (project: null) to Windows and preserves structured remote bridge errors (#6529)', async () => {
+    const windowsTarget: HostBridgeTarget = {
+      hostId: 'win-host',
+      name: 'Office Windows',
+      platform: 'win32',
+      online: true,
+      self: false,
+      projects: [{ path: 'C:\\Work\\app', name: 'app' }],
+      agents: [],
+      load: null,
+    }
+    const createCalls: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []
+    let failWith: HostBridgeAnswer | null = null
+
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          return { ok: true, data: [windowsTarget] }
+        }
+        if (call.kind === 'create_session') {
+          createCalls.push(call)
+          if (failWith) return failWith
+          return {
+            ok: true,
+            data: {
+              ...makeSummary('running', 100),
+              id: 'win-scratch-1',
+              agentId: 'codex',
+              projectPath: 'C:\\Users\\dev\\AppData\\Roaming\\Kettu\\scratch\\s1',
+              scratch: true,
+            },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    // Populate remoteTargetsCache so error propagation includes target host name.
+    await env.dispatcher.listTargets()
+
+    const started = await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin-mac',
+      targetHost: windowsTarget,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'codex',
+      agentName: 'Codex',
+      prompt: 'Inspect Windows setup',
+      options: { mode: 'read-only' },
+      permissionMode: 'ask',
+      report: true,
+    })
+    expect(started.summary.id).toBe('win-scratch-1')
+    expect(createCalls[0]!.params).toMatchObject({
+      agentId: 'codex',
+      projectPath: null,
+      options: { mode: 'read-only' },
+      permissionMode: 'ask',
+    })
+
+    // Remote RPC failure keeps its original PortErrorCode, message, data, and host metadata.
+    failWith = {
+      ok: false,
+      code: 'failed',
+      message: 'Codex binary could not start',
+      remoteCode: 'agent_error',
+      data: { error: 'ENOENT codex.exe' },
+    }
+    await expect(
+      env.dispatcher.startRemoteFromTool({
+        originSessionId: 'origin-mac',
+        targetHost: windowsTarget,
+        targetProjectPath: null,
+        targetProjectName: null,
+        agentId: 'codex',
+        agentName: 'Codex',
+        prompt: 'Inspect Windows setup',
+        options: { mode: 'read-only' },
+        permissionMode: 'ask',
+        report: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'agent_error',
+      message: 'Codex binary could not start',
+      data: {
+        error: 'ENOENT codex.exe',
+        hostId: 'win-host',
+        hostName: 'Office Windows',
+        remoteCode: 'agent_error',
+      },
+    })
+
+    failWith = {
+      ok: false,
+      code: 'invalid',
+      message: 'Invalid prompt payload',
+      remoteCode: 'invalid_params',
+    }
+    await expect(
+      env.dispatcher.startRemoteFromTool({
+        originSessionId: 'origin-mac',
+        targetHost: windowsTarget,
+        targetProjectPath: null,
+        targetProjectName: null,
+        agentId: 'codex',
+        agentName: 'Codex',
+        prompt: 'Inspect Windows setup',
+        options: { mode: 'read-only' },
+        permissionMode: 'ask',
+        report: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: 'Invalid prompt payload',
+      data: {
+        hostId: 'win-host',
+        hostName: 'Office Windows',
+        remoteCode: 'invalid_params',
+      },
+    })
+  })
 })

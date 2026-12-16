@@ -14,8 +14,9 @@ export function useAgentDot(
   const scoped = useContext(AgentMarkHost)
   const host = hostId === undefined ? scoped : hostId
   const listed = useAgentsStore((s) => {
-    if (agent === null) return undefined
-    const status = agentsOn(s, host).byId[agent]
+    if (typeof agent !== 'string' || agent.length === 0) return undefined
+    const byId = agentsOn(s, host).byId
+    const status = Object.hasOwn(byId, agent) ? byId[agent] : undefined
     return status ? (status.color ?? null) : undefined
   })
   // This computer's added agents live in settings, which load before statuses and update immediately.

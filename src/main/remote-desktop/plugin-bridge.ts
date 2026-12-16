@@ -97,6 +97,8 @@ export interface LocalRemoteDesktopPluginBridgeOptions {
   spawnProcess?: NativeProcessSpawner
   /** Optional external PluginStreamBus (defaults to an isolated local bus for this plugin). */
   streamBus?: PluginStreamBus
+  /** Optional runtime permission check backed by `ClientNativePluginHost.hasPermission`. */
+  hasPermission?: (permission: string) => boolean
   materializeHelperApp?: typeof materializeRemoteDesktopHelperApp
   readyTimeoutMs?: number
   rpcTimeoutMs?: number
@@ -399,7 +401,10 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         permissions: {
           isEnabled: (id) => id === REMOTE_DESKTOP_PLUGIN_ID,
           hasPermission: (id, permission) =>
-            id === REMOTE_DESKTOP_PLUGIN_ID && permission === 'remote.stream',
+            id === REMOTE_DESKTOP_PLUGIN_ID &&
+            (options.hasPermission
+              ? options.hasPermission(permission)
+              : permission === 'remote.stream'),
         },
         log: (level, message) => {
           if (level === 'error') this.log.error(message)
@@ -575,9 +580,26 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       notifyClose(error)
     })
 
+    const checkControlPermission = (): void => {
+      if (this.options.hasPermission && !this.options.hasPermission('desktop.control')) {
+        throw new PortRequestError({
+          code: 'forbidden',
+          message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
+        })
+      }
+    }
+
     return {
       async sendControl(message: RemoteDesktopHostToPluginControl): Promise<void> {
         if (closed) return
+        if (
+          message.type === 'input' ||
+          message.type === 'input.releaseAll' ||
+          (message.type === 'session.start' && message.mode === 'control') ||
+          (message.type === 'session.setMode' && message.mode === 'control')
+        ) {
+          checkControlPermission()
+        }
         const encoded = encodeRemoteDesktopControlMessage(message)
         await controlStream.write(encoded)
       },

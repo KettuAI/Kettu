@@ -8,6 +8,7 @@ import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { displayTitle, specRuns } from '@shared/marketplace'
+import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
@@ -28,12 +29,21 @@ import {
   type PluginLocales,
 } from '@shared/plugins'
 import { validateThemePackage } from '@shared/theme-package'
+import {
+  contrastIssues,
+  resolveThemeBackgrounds,
+  resolveThemeWindow,
+  THEME_PACKAGE_MAX_BYTES,
+  THEME_PACKAGE_MAX_FILES,
+  type ThemeMode,
+} from '@shared/themes'
 import type { HostKey } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { checkIcon, ICON_FILES } from '../plugins/icon'
 import { MANIFEST_FILE, readPackage, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
+import { discoverLocalPublishCandidates } from './inspect'
 import { problem, problemOf, problemWith } from './localized-error'
 import { catalogServer } from './registry'
 import { isIgnoredSkillEntry, SKILL_NAME } from './skills'
@@ -66,6 +76,8 @@ export interface FolderCheck {
   runs: string[]
   /** For a Kettu plugin: what its package holds, as the plugin reader reads it. */
   plugin: PluginContents | null
+  /** For a Kettu theme: rich pre-flight summary for Publish Wizard Step 2. */
+  theme: PublishThemeCheckSummary | null
   /** Optional Marketplace category extracted from the package manifest. */
   category: string | null
   /** Keyword tags extracted from the package manifest. */
@@ -81,6 +93,8 @@ export interface FolderCheck {
   icon: IconNote | null
   /** The harness whose plugin this folder is, which converts into a Kettu plugin. */
   convertible: ConvertFrom | null
+  /** Subpackages discovered when the chosen root folder is a multi-package collection. */
+  candidates: PublishCandidate[]
   /** What would upload. */
   files: CheckedFile[]
   bytes: number
@@ -223,10 +237,26 @@ function nameProblem(name: string): HostKey | null {
   return null
 }
 
+export interface PublishLimits {
+  readonly files: number
+  readonly bytes: number
+}
+
+/** Package size and file-count caps by listing kind; themes match `theme-package.ts`. */
+export function publishLimitsFor(kind: PublishableKind | null): PublishLimits {
+  return kind === 'theme'
+    ? { files: THEME_PACKAGE_MAX_FILES, bytes: THEME_PACKAGE_MAX_BYTES }
+    : PUBLISH_LIMITS
+}
+
 class Over extends Error {}
 
 /** The files under `root` that would upload, stopping at the first problem with the limits. */
-async function walk(root: string, problems: MarketProblem[]): Promise<CheckedFile[]> {
+async function walk(
+  root: string,
+  problems: MarketProblem[],
+  limits: PublishLimits = PUBLISH_LIMITS,
+): Promise<CheckedFile[]> {
   const files: CheckedFile[] = []
   let bytes = 0
   const visit = async (dir: string, prefix: string): Promise<void> => {
@@ -251,16 +281,16 @@ async function walk(root: string, problems: MarketProblem[]): Promise<CheckedFil
       }
       if (!entry.isFile()) continue
       const size = (await lstat(full)).size
-      if (files.length + 1 > PUBLISH_LIMITS.files) {
+      if (files.length + 1 > limits.files) {
         problems.push(
-          problem(undefined, 'marketPublish.check.tooManyFiles', { count: PUBLISH_LIMITS.files }),
+          problem(undefined, 'marketPublish.check.tooManyFiles', { count: limits.files }),
         )
         throw new Over()
       }
-      if (bytes + size > PUBLISH_LIMITS.bytes) {
+      if (bytes + size > limits.bytes) {
         problems.push(
           problem(undefined, 'marketPublish.check.folderTooLarge', {
-            mb: PUBLISH_LIMITS.bytes / (1024 * 1024),
+            mb: limits.bytes / (1024 * 1024),
           }),
         )
         throw new Over()
@@ -611,9 +641,52 @@ function readTheme(check: FolderCheck): void {
     check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
     return
   }
-  const { theme } = checked.pkg
+  const { theme, format, cssText, assets } = checked.pkg
   check.slug = toHandle(theme.name)
   check.name = theme.name
+  const modes: ThemeMode[] = [
+    ...(theme.light ? (['light'] as const) : []),
+    ...(theme.dark ? (['dark'] as const) : []),
+  ]
+  const fontCount = [...assets.values()].filter((kind) => kind === 'font').length
+  const imageCount = [...assets.values()].filter(
+    (kind) => kind === 'image' || kind === 'svg' || kind === 'video',
+  ).length
+  const modeColors = {
+    light: Object.fromEntries(
+      Object.entries(theme.light?.colors ?? {}).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      ),
+    ),
+    dark: Object.fromEntries(
+      Object.entries(theme.dark?.colors ?? {}).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string',
+      ),
+    ),
+  }
+  const issues = contrastIssues(modeColors, {
+    backgrounds: {
+      light: resolveThemeBackgrounds(theme, 'light'),
+      dark: resolveThemeBackgrounds(theme, 'dark'),
+    },
+    window: {
+      light: resolveThemeWindow(theme, 'light'),
+      dark: resolveThemeWindow(theme, 'dark'),
+    },
+  })
+  const swatchVariant = theme.dark ?? theme.light
+  const bg = swatchVariant?.colors['bg-app'] ?? swatchVariant?.colors['bg-surface']
+  const fg = swatchVariant?.colors['text-primary'] ?? swatchVariant?.colors['primary-from']
+  check.theme = {
+    format,
+    optionsCount: theme.options?.length ?? 0,
+    fontCount,
+    imageCount,
+    hasCss: cssText !== null,
+    contrastIssues: issues.length,
+    modes,
+    ...(bg || fg ? { swatch: { ...(bg ? { bg } : {}), ...(fg ? { fg } : {}) } } : {}),
+  }
   if (check.name.length > LISTING_NAME_CHARS) {
     check.problems.push(
       problem(THEME_FILE, 'marketPublish.check.pluginTitle', { count: LISTING_NAME_CHARS }),
@@ -672,12 +745,14 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     adds: [],
     runs: [],
     plugin: null,
+    theme: null,
     category: null,
     tags: [],
     locales: null,
     native: false,
     icon: null,
     convertible: null,
+    candidates: [],
     files: [],
     bytes: 0,
     problems: [],
@@ -694,6 +769,21 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   if (info.isFile()) {
+    if (target.toLowerCase().endsWith('.json')) {
+      const limits = publishLimitsFor('theme')
+      if (info.size > limits.bytes) {
+        check.problems.push(
+          problem(undefined, 'marketPublish.check.folderTooLarge', {
+            mb: limits.bytes / (1024 * 1024),
+          }),
+        )
+        return check
+      }
+      const file = checked(THEME_FILE, await readFile(target))
+      Object.assign(check, { kind: 'theme', manifest: THEME_FILE, files: [file], bytes: file.size })
+      readTheme(check)
+      return finish(check)
+    }
     if (!target.endsWith(BUNDLE)) {
       check.problems.push(problem(undefined, 'marketPublish.check.folderOrBundle'))
       return check
@@ -787,12 +877,18 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return finish(check)
   }
   if (theme) {
-    check.files = await walk(target, check.problems)
+    check.files = await walk(target, check.problems, publishLimitsFor('theme'))
     check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
     check.kind = 'theme'
     check.manifest = THEME_FILE
-    readTheme(check)
+    // Past the limits the walk stopped before reaching it; that problem is said already.
+    if (check.files.some((item) => item.path === THEME_FILE)) readTheme(check)
     return finish(check)
+  }
+  const candidates = await discoverLocalPublishCandidates(target, appVersion)
+  if (candidates.length > 0) {
+    check.candidates = candidates
+    return check
   }
   check.problems.push(problem(undefined, 'marketPublish.check.unknownFolder'))
   return check

@@ -318,7 +318,12 @@ export function HostStateText({ host }: { host: OtherHost }) {
     >
       {connection.state === 'connecting' && <Spinner className="size-3 shrink-0" />}
       {connection.state === 'offline' && (
-        <span aria-hidden className="size-1.75 shrink-0 rounded-full bg-border-strong" />
+        <span
+          aria-hidden
+          data-kettu-slot="status-dot"
+          data-status="idle"
+          className="size-1.75 shrink-0 rounded-(--status-dot-radius) bg-(--status-dot-idle)"
+        />
       )}
       {connection.state === 'stopped' && (
         <Glyph icon={Alert02Icon} size={14} className="shrink-0" />

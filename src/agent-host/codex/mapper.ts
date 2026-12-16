@@ -1172,9 +1172,11 @@ export class ThreadMapper {
   }
 
   /**
-   * Times each request for its speed. A request ends with its token usage; it went out with the
-   * user's message, a tool's result or the end of the request before it. Hidden reasoning shows
-   * nothing while it is written, so a request with any is timed from when it went out.
+   * Times each request for its speed, from when it went out to its token usage. It went out with
+   * the user's message, the end of the request before it, or the last of that request's tools to
+   * complete after it. A tool that completes while a request is still running (Codex runs a call
+   * as soon as the model has written it, and reports the request's usage only when its stream
+   * ends) belongs to that request and does not move its start.
    */
   private timeOutput(
     ctx: MapperContext,
@@ -1189,10 +1191,18 @@ export class ThreadMapper {
       case 'item/reasoning/textDelta':
         this.firstOutputAt ??= ctx.now
         return
+      case 'item/started': {
+        // Any item the model writes, a tool call or hidden reasoning included, is its first output.
+        const type = (p.item as ThreadItem | undefined)?.type
+        if (type !== undefined && type !== 'userMessage' && type !== 'subAgentActivity') {
+          this.firstOutputAt ??= ctx.now
+        }
+        return
+      }
       case 'item/completed': {
         const type = (p.item as ThreadItem | undefined)?.type
-        if (type !== 'agentMessage' && type !== 'reasoning' && type !== 'plan')
-          this.sentAt = ctx.now
+        if (type === 'agentMessage' || type === 'reasoning' || type === 'plan') return
+        if (this.firstOutputAt === null) this.sentAt = ctx.now
         return
       }
       case 'thread/tokenUsage/updated': {
@@ -1203,8 +1213,7 @@ export class ThreadMapper {
         this.sentAt = ctx.now
         // A compaction reports a total with no input or output.
         if (!last || ctx.cancelling || (last.inputTokens === 0 && last.outputTokens === 0)) return
-        const streamed = last.reasoningOutputTokens > 0 ? null : firstOutputAt
-        const sample = timeRequest(last.outputTokens, sentAt, streamed, ctx.now)
+        const sample = timeRequest(last.outputTokens, sentAt, firstOutputAt, ctx.now)
         const session = ctx.thread.session
         const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
         // Codex counts the cached and cache-written input in its input.

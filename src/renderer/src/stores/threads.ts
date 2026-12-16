@@ -92,8 +92,11 @@ export const useThreadsStore = create<ThreadsStore>()(() => ({ replicas: {} }))
 const KEEP_WATCHED_DESKTOP = 8
 const MAX_KEEP_WATCHED_DESKTOP = 12
 const KEEP_WATCHED_WEB = 1
-/** 非置顶且非运行中的后台缓存会话若已向上加载过多历史页，超出该条目数时主动释放以控制渲染端内存。 */
-const MAX_BACKGROUND_REPLICA_ENTRIES = 280
+/**
+ * 非置顶且非运行中的后台缓存会话保留的尾部条目上限（高于单页 PAGE_LIMIT=500，避免单页或
+ * 单次补屏会话在切走时被立刻淘汰）；超限时优先按分页边界裁剪回尾部窗口并更新 `older` 游标。
+ */
+export const MAX_BACKGROUND_REPLICA_ENTRIES = 1_000
 const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
   (window as { kettu?: { client?: string } }).kettu?.client === 'web'
@@ -122,6 +125,12 @@ const pendingOverflow = new Set<string>()
 const snapshotsInFlight = new Map<string, Promise<void>>()
 const pagesInFlight = new Map<string, Promise<boolean>>()
 const entriesInFlight = new Map<string, Promise<void>>()
+/** Exact `(entryId, older)` page cursors observed during `loadOlder`, enabling lossless tail trimming. */
+interface PageBoundary {
+  entryId: string
+  older: number
+}
+const pageBoundaries = new Map<string, PageBoundary[]>()
 // Monotonic per-session generation invalidated on eviction/forget so stale snapshots or pages
 // from an earlier lifecycle never resurrect an unwatched replica or overwrite a newer one.
 let nextReplicaGen = 0
@@ -143,6 +152,7 @@ function invalidateReplica(sessionId: string): void {
   replicaGens.delete(sessionId)
   snapshotsInFlight.delete(sessionId)
   pagesInFlight.delete(sessionId)
+  pageBoundaries.delete(sessionId)
   if (entriesInFlight.size > 0) {
     const prefix = `${sessionId}\0`
     for (const key of entriesInFlight.keys()) {
@@ -338,6 +348,7 @@ function firstSeq(batch: PatchBatch): number {
 }
 
 function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: number): void {
+  pageBoundaries.delete(sessionId)
   let state = threadFromSnapshot(snapshot)
   let seq = snapshot.seq
   const now = performance.now()
@@ -536,9 +547,20 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         partial: replica.older !== null,
       })
       if (resets) {
+        pageBoundaries.delete(batch.sessionId)
         if (hadSending) state = settleSnapshot(batch.sessionId, state)
         if (suggestionHolds.has(batch.sessionId)) state = withClearedSuggestion(state)
       } else {
+        if (
+          pageBoundaries.has(batch.sessionId) &&
+          batch.patches.some((patch) => patch.op === 'thread.truncate')
+        ) {
+          const kept = pageBoundaries
+            .get(batch.sessionId)!
+            .filter((boundary) => boundary.entryId in state.byId)
+          if (kept.length > 0) pageBoundaries.set(batch.sessionId, kept)
+          else pageBoundaries.delete(batch.sessionId)
+        }
         const matched = matchBatchEchoes(batch)
         if (live) markFresh(batch, matched.entries)
         if (hadSending) {
@@ -826,9 +848,18 @@ function receivePage(sessionId: string, before: number, page: OlderPage): void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   // A snapshot replaced the replica while the page was on its way.
   if (!replica?.state || replica.older !== before) return
+  const prevFirstId = replica.state.order[0]
+  const nextState = prependEntries(replica.state, page.entries)
+  if (nextState !== replica.state && prevFirstId && !prevFirstId.startsWith('sending-')) {
+    const list = pageBoundaries.get(sessionId) ?? []
+    if (!list.some((item) => item.entryId === prevFirstId)) {
+      list.push({ entryId: prevFirstId, older: before })
+      pageBoundaries.set(sessionId, list)
+    }
+  }
   setReplica(sessionId, {
     ...replica,
-    state: prependEntries(replica.state, page.entries),
+    state: nextState,
     older: page.older,
     loadingOlder: false,
     olderFailure: null,
@@ -859,6 +890,7 @@ export function keepWatched(sessionIds: readonly string[]): void {
 function clearSessionBuffers(sessionId: string): void {
   pending.delete(sessionId)
   pendingOverflow.delete(sessionId)
+  pageBoundaries.delete(sessionId)
   fresh.delete(sessionId)
   sending.delete(sessionId)
   resync.delete(sessionId)
@@ -911,9 +943,66 @@ function isActiveReplica(replica: Replica | undefined): boolean {
   return status === 'running' || status === 'awaiting_permission' || status === 'starting'
 }
 
+function trimBackgroundReplica(sessionId: string, replica: Replica): Replica | null {
+  const state = replica.state
+  if (!state) return null
+  const boundaries = pageBoundaries.get(sessionId)
+  if (!boundaries || boundaries.length === 0) return null
+
+  const { order, byId } = state
+  const valid: { entryId: string; older: number; cutIndex: number }[] = []
+  for (const boundary of boundaries) {
+    if (!(boundary.entryId in byId)) continue
+    const cutIndex = order.indexOf(boundary.entryId)
+    if (cutIndex > 0 && cutIndex < order.length) {
+      valid.push({ entryId: boundary.entryId, older: boundary.older, cutIndex })
+    }
+  }
+  if (valid.length === 0) {
+    pageBoundaries.delete(sessionId)
+    return null
+  }
+  valid.sort((a, b) => a.cutIndex - b.cutIndex)
+
+  const chosen =
+    valid.find((item) => order.length - item.cutIndex <= MAX_BACKGROUND_REPLICA_ENTRIES) ??
+    valid[valid.length - 1]!
+
+  const keptOrder = order.slice(chosen.cutIndex)
+  const keptById: Record<string, ThreadEntry> = {}
+  for (const id of keptOrder) {
+    const entry = byId[id]
+    if (entry) keptById[id] = entry
+  }
+
+  let trimmedPlan = replica.plan
+  for (let i = chosen.cutIndex - 1; i >= 0; i--) {
+    const entry = byId[order[i]!]
+    if (entry?.kind === 'plan') {
+      trimmedPlan = entry
+      break
+    }
+  }
+
+  const remainingBoundaries = valid
+    .filter((item) => item.cutIndex > chosen.cutIndex)
+    .map(({ entryId, older }) => ({ entryId, older }))
+  if (remainingBoundaries.length > 0) pageBoundaries.set(sessionId, remainingBoundaries)
+  else pageBoundaries.delete(sessionId)
+
+  return {
+    ...replica,
+    state: { session: state.session, order: keptOrder, byId: keptById },
+    older: chosen.older,
+    olderFailure: null,
+    plan: trimmedPlan,
+  }
+}
+
 /**
  * 淘汰超出窗口数量的最近观察会话（分屏内置顶会话始终保留）：
- * - 桌面端优先释放已切至后台、加载了大量历史分页的超长静止会话；
+ * - 桌面端对已切至后台、加载了大量历史分页的超长静止会话优先按分页边界裁剪回尾部窗口（保留
+ *   热切换与 WeakMap 缓存，并精确回滚 `older` 游标），仅在无可用内部边界时整条释放；
  * - 其次按 LRU 淘汰静止会话，尽量保留运行中会话（不超过硬上限 MAX_KEEP_WATCHED_DESKTOP）。
  */
 function dropUnwatched(): void {
@@ -922,22 +1011,28 @@ function dropUnwatched(): void {
   const limit = keepWatchedLimit()
   const recent = watched.filter((sessionId) => !pinned.includes(sessionId))
   const dropped = new Set<string>()
+  const trimmed = new Map<string, Replica>()
 
   if (web) {
     for (const id of recent.slice(0, Math.max(0, recent.length - limit))) dropped.add(id)
   } else {
     const mostRecent = recent.at(-1)
-    // 先释放已经切走（非最新一条）且加载了大量历史页的静止长会话，防止后台多长会话堆内存暴涨。
+    // 先收敛已经切走（非最新一条）且加载了大量历史页的静止长会话，防止后台多长会话堆内存暴涨。
     for (const id of recent) {
       if (id === mostRecent) continue
       const replica = replicas[id]
       if (
-        replica?.state &&
-        !isActiveReplica(replica) &&
-        replica.state.order.length > MAX_BACKGROUND_REPLICA_ENTRIES
+        !replica?.state ||
+        isActiveReplica(replica) ||
+        liveViewers.has(id) ||
+        replica.state.order.length <= MAX_BACKGROUND_REPLICA_ENTRIES
       ) {
-        dropped.add(id)
+        continue
       }
+      if (pagesInFlight.has(id) || snapshotsInFlight.has(id)) continue
+      const compact = trimBackgroundReplica(id, replica)
+      if (compact) trimmed.set(id, compact)
+      else dropped.add(id)
     }
 
     const remaining = recent.filter((id) => !dropped.has(id))
@@ -961,7 +1056,8 @@ function dropUnwatched(): void {
     }
   }
 
-  if (dropped.size === 0) return
+  for (const id of dropped) trimmed.delete(id)
+  if (dropped.size === 0 && trimmed.size === 0) return
   for (let i = watched.length - 1; i >= 0; i--) {
     const sessionId = watched[i]!
     if (!dropped.has(sessionId)) continue
@@ -973,6 +1069,12 @@ function dropUnwatched(): void {
   useThreadsStore.setState((s) => {
     let changed = false
     const next = { ...s.replicas }
+    for (const [sessionId, compact] of trimmed) {
+      if (sessionId in next) {
+        next[sessionId] = compact
+        changed = true
+      }
+    }
     for (const sessionId of dropped) {
       if (sessionId in next) {
         delete next[sessionId]

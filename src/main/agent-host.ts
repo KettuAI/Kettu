@@ -19,6 +19,7 @@ import {
 import type { AttachmentGrant } from '@shared/attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
+import { formatPortErrorMessage } from '@shared/port-rpc'
 import {
   isOriginDecision,
   type BrowserCallAnswer,
@@ -1410,7 +1411,7 @@ export class AgentHost {
           .catch<HostBridgeAnswer>((error: unknown) => ({
             ok: false,
             code: 'failed',
-            message: error instanceof Error ? error.message : String(error),
+            message: formatPortErrorMessage(error),
           }))
           .then((answer) => this.host.post({ type: 'host-bridge-result', callId, answer }))
         break

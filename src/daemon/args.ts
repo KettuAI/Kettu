@@ -171,8 +171,8 @@ Commands:
   relay list                   List routing mode, slot order, cloud pools and saved self-hosted relays
   relay add <link> [--name <n>] Check and add a self-hosted relay (up to 8 saved, 5 enabled)
   relay remove <id|url>        Remove a saved self-hosted relay and purge its access key
-  relay enable <target>        Enable official, community, or a saved self-hosted relay (by id or url)
-  relay disable <target>       Disable official, community, or a saved self-hosted relay (by id or url)
+  relay enable <target>        Enable official (Quality Pool), community (Sponsor Pool), or a saved self-hosted relay (by id or url)
+  relay disable <target>       Disable official (Quality Pool), community (Sponsor Pool), or a saved self-hosted relay (by id or url)
   relay order <targets...>     Set relay priority slot order (e.g. own:home official community)
   relay mode <priority|auto>   Set host relay routing mode (priority failover or auto latency)
   relay use <link>             Check your own relay from the link it printed, then enable it

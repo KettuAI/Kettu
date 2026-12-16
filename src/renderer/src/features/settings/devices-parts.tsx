@@ -15,10 +15,15 @@ export function AllowedDeviceRow({
 }) {
   const { t } = useTranslation('settings')
   const device = useDevicesStore((s) => s.devices.find((entry) => entry.id === deviceId))
+  const loaded = useDevicesStore((s) => s.loaded)
   return (
     <div className="ui-sg-row">
       <Thing mark={<Icon icon={SmartPhone01Icon} size={20} />} name={device?.name ?? deviceId}>
-        <ItemLine>{device ? deviceId : t('devices.allowed.notFound')}</ItemLine>
+        {device ? (
+          <ItemLine>{deviceId}</ItemLine>
+        ) : loaded ? (
+          <ItemLine>{t('devices.allowed.notFound')}</ItemLine>
+        ) : null}
       </Thing>
       <SetButton onClick={onForget}>{t('devices.allowed.remove')}</SetButton>
     </div>

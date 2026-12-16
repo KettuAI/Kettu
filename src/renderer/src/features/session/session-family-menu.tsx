@@ -628,7 +628,14 @@ function MemberStatusMark({
           </span>
         )
       }
-      return <span aria-hidden className="ks-family__idle-dot" />
+      return (
+        <span
+          aria-hidden
+          data-kettu-slot="status-dot"
+          data-status="idle"
+          className="ks-family__idle-dot"
+        />
+      )
   }
 }
 

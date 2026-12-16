@@ -5,12 +5,14 @@ import {
   type AnyToolContent,
   type ThreadEntry,
 } from '@shared/thread'
+import { onMediaCacheInvalidate } from '../media/grants'
 import { thoughtTitle, toolStep, type RunStep } from './helpers'
 import { splitStepPictures, type RowPicture } from './row-pictures'
 import { stepFacts, type StepFacts } from './tool-call-model'
 
 const EMPTY_DIFFS: readonly AnyToolContent[] = []
 const EMPTY_PICTURES: readonly RowPicture[] = []
+const MAX_RUN_SNAPSHOT_CACHE = 400
 
 /** Minimal projection of one entry needed by `RunGroup`'s header and child fact props. */
 export interface RunItemSnapshot {
@@ -188,4 +190,145 @@ export function buildRunSnapshot(
     generatedPictures,
     lastThoughtTitle,
   }
+}
+
+export interface CachedRunSelection {
+  key: string
+  sessionId: string
+  projectPath: string
+  latest: boolean
+  entryIds: readonly string[]
+  byId: Readonly<Record<string, ThreadEntry>> | undefined
+  rawEntries: (ThreadEntry | undefined)[]
+  snapshot: RunSnapshot
+}
+
+const runSnapshotCache = new Map<string, CachedRunSelection>()
+
+onMediaCacheInvalidate((event) => {
+  if (event.kind === 'all' && event.cleared) {
+    runSnapshotCache.clear()
+    return
+  }
+  if (event.kind === 'session' && event.forgotten) {
+    for (const [key, entry] of runSnapshotCache) {
+      if (entry.sessionId === event.sessionId) runSnapshotCache.delete(key)
+    }
+  }
+})
+
+export function runSnapshotCacheKey(
+  sessionId: string,
+  projectPath: string,
+  latest: boolean,
+  entryIds: readonly string[],
+): string {
+  const len = entryIds.length
+  const first = len > 0 ? entryIds[0]! : ''
+  const mid = len > 2 ? entryIds[len >> 1]! : ''
+  const last = len > 1 ? entryIds[len - 1]! : ''
+  return `${sessionId}\0${projectPath}\0${latest ? '1' : '0'}\0${len}\0${first}\0${mid}\0${last}`
+}
+
+function readCachedRunSelection(key: string): CachedRunSelection | undefined {
+  const hit = runSnapshotCache.get(key)
+  if (!hit) return undefined
+  runSnapshotCache.delete(key)
+  runSnapshotCache.set(key, hit)
+  return hit
+}
+
+function writeCachedRunSelection(selection: CachedRunSelection): void {
+  runSnapshotCache.delete(selection.key)
+  runSnapshotCache.set(selection.key, selection)
+  while (runSnapshotCache.size > MAX_RUN_SNAPSHOT_CACHE) {
+    const oldest = runSnapshotCache.keys().next().value
+    if (oldest === undefined) break
+    runSnapshotCache.delete(oldest)
+  }
+}
+
+/**
+ * Selects or rebuilds a `RunSnapshot` backed by a bounded cross-mount LRU cache, with an O(1)
+ * `byId` reference fast path when remounting an unchanged session thread.
+ */
+export function selectCachedRunSnapshot(params: {
+  key: string
+  sessionId: string
+  projectPath: string
+  entryIds: readonly string[]
+  latest: boolean
+  byId: Readonly<Record<string, ThreadEntry>> | undefined
+  localPrev?: CachedRunSelection
+}): CachedRunSelection {
+  const { key, sessionId, projectPath, entryIds, latest, byId, localPrev } = params
+  const exact = localPrev?.key === key ? localPrev : readCachedRunSelection(key)
+  const exactMatchesIds =
+    exact !== undefined &&
+    exact.sessionId === sessionId &&
+    exact.projectPath === projectPath &&
+    exact.latest === latest &&
+    sameStrings(exact.entryIds, entryIds)
+  if (exactMatchesIds) {
+    if (exact.byId === byId) return exact
+    let unchanged = true
+    for (let i = 0; i < entryIds.length; i++) {
+      const id = entryIds[i]!
+      if (exact.rawEntries[i] !== byId?.[id]) {
+        unchanged = false
+        break
+      }
+    }
+    if (unchanged) {
+      const refreshed: CachedRunSelection = { ...exact, entryIds, byId }
+      if (byId) writeCachedRunSelection(refreshed)
+      return refreshed
+    }
+  }
+
+  const rawEntries = entryIds.map((id) => byId?.[id])
+  const candidate = buildRunSnapshot(sessionId, rawEntries, latest, projectPath)
+  const prevSnapshot = (exactMatchesIds ? exact.snapshot : undefined) ?? localPrev?.snapshot
+  if (prevSnapshot && sameRunSnapshot(prevSnapshot, candidate)) {
+    const kept: CachedRunSelection = {
+      key,
+      sessionId,
+      projectPath,
+      latest,
+      entryIds,
+      byId,
+      rawEntries,
+      snapshot: prevSnapshot,
+    }
+    if (byId) writeCachedRunSelection(kept)
+    return kept
+  }
+
+  const snapshot: RunSnapshot = prevSnapshot
+    ? {
+        items: candidate.items,
+        diffs: sameDiffs(prevSnapshot.diffs, candidate.diffs)
+          ? prevSnapshot.diffs
+          : candidate.diffs,
+        pictures: samePictures(prevSnapshot.pictures, candidate.pictures)
+          ? prevSnapshot.pictures
+          : candidate.pictures,
+        generatedPictures: samePictures(prevSnapshot.generatedPictures, candidate.generatedPictures)
+          ? prevSnapshot.generatedPictures
+          : candidate.generatedPictures,
+        lastThoughtTitle: candidate.lastThoughtTitle,
+      }
+    : candidate
+  const next: CachedRunSelection = {
+    key,
+    sessionId,
+    projectPath,
+    latest,
+    entryIds,
+    byId,
+    rawEntries,
+    snapshot,
+  }
+  if (byId) writeCachedRunSelection(next)
+  return next
 }

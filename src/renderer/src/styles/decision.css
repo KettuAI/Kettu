@@ -1071,7 +1071,7 @@
   width: min(1040px, 100%);
   max-height: calc(100vh - 48px);
   overflow-y: auto;
-  border-radius: calc(var(--radius) * 8 / 3);
+  border-radius: calc(var(--radius-modal) * 4 / 3);
   background: var(--bg-surface);
   box-shadow: var(--thread-float-shadow);
   border: calc(var(--border-width) * 0.5) solid var(--border-default);

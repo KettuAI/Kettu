@@ -77,6 +77,7 @@ import {
   type Theme,
   type ThemeColors,
   type ThemeFileError,
+  type ThemeGithubSource,
   type ThemeInstallResult,
   type ThemeLoadFailure,
   type ThemeMarketplaceInstallError,
@@ -632,10 +633,14 @@ async function checkMarketplaceThemeFiles(
   return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
 }
 
-function mapMarketFailure(failure: MarketFailure): ThemeMarketplaceInstallError {
+function mapMarketFailure(failure: MarketFailure, signedIn = true): ThemeMarketplaceInstallError {
   if (failure.code === 'taken_down') return { code: 'taken-down' }
-  if (failure.code === 'not_found' || failure.status === 404) return { code: 'not-found' }
-  if (failure.code === 'signed_out') return { code: 'signed-out' }
+  if (failure.code === 'signed_out' || failure.code === 'unauthorized' || failure.status === 401) {
+    return { code: 'signed-out' }
+  }
+  if (failure.code === 'not_found' || failure.status === 404) {
+    return signedIn ? { code: 'not-found' } : { code: 'signed-out' }
+  }
   return { code: 'unreachable' }
 }
 
@@ -1076,14 +1081,48 @@ export async function readPluginThemes(
   return folder
 }
 
-/** Where installed themes came from: Marketplace origins plus any legacy catalog records. */
+/** Where installed themes came from: Marketplace origins, GitHub origins, plus legacy catalog records. */
 export interface ThemeSources {
   catalog: Map<string, string>
   marketplace: Map<string, ThemeMarketplaceSource>
+  github: Map<string, ThemeGithubSource>
 }
 
 export function emptyThemeSources(): ThemeSources {
-  return { catalog: new Map(), marketplace: new Map() }
+  return { catalog: new Map(), marketplace: new Map(), github: new Map() }
+}
+
+const GITHUB_COMMIT = /^[0-9a-f]{40}$/
+const GITHUB_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
+function parseGithubThemeSource(value: unknown): ThemeGithubSource | null {
+  if (!isRecord(value)) return null
+  const url = value['url']
+  const repo = value['repo']
+  if (typeof url !== 'string' || typeof repo !== 'string') return null
+  if (url.length === 0 || url.length > 512 || !url.startsWith('https://github.com/')) return null
+  if (!GITHUB_REPO.test(repo)) return null
+  const ref =
+    typeof value['ref'] === 'string' && value['ref'].length > 0 && value['ref'].length <= 200
+      ? value['ref']
+      : undefined
+  const subpath =
+    typeof value['subpath'] === 'string' &&
+    value['subpath'].length > 0 &&
+    value['subpath'].length <= 512
+      ? value['subpath']
+      : undefined
+  const commit =
+    typeof value['commit'] === 'string' && GITHUB_COMMIT.test(value['commit'])
+      ? value['commit']
+      : undefined
+  return {
+    url,
+    repo,
+    ...(ref ? { ref } : {}),
+    ...(subpath ? { subpath } : {}),
+    ...(commit ? { commit } : {}),
+  }
 }
 
 function parseMarketplaceSource(value: unknown): ThemeMarketplaceSource | null {
@@ -1129,6 +1168,12 @@ export async function readThemeSources(path: string): Promise<ThemeSources> {
     for (const [id, raw] of Object.entries(value['marketplace'])) {
       const parsed = parseMarketplaceSource(raw)
       if (THEME_ID.test(id) && parsed !== null) sources.marketplace.set(id, parsed)
+    }
+  }
+  if (isRecord(value['github'])) {
+    for (const [id, raw] of Object.entries(value['github'])) {
+      const parsed = parseGithubThemeSource(raw)
+      if (THEME_ID.test(id) && parsed !== null) sources.github.set(id, parsed)
     }
   }
   return sources
@@ -1177,6 +1222,8 @@ export interface ThemeMarketClient {
     call: Extract<MarketCall, { kind: K }>,
   ): Promise<MarketCallAnswer>
   cloudEnabled(): boolean
+  /** Whether a Kettu account is currently signed in (optional; defaults to true when omitted). */
+  signedIn?(): boolean
 }
 
 export interface ThemeStoreDeps {
@@ -1210,6 +1257,7 @@ export class ThemeStore {
     payload: ThemePayload
     ignored: string[]
     marketplace?: ThemeMarketplaceSource
+    github?: ThemeGithubSource
     choose: boolean
     select: ThemeSelect
   } | null = null
@@ -1267,11 +1315,13 @@ export class ThemeStore {
     const files = folder.installed.map((theme) => {
       const catalog = sources.catalog.get(theme.id)
       const marketplace = sources.marketplace.get(theme.id)
-      if (catalog === undefined && marketplace === undefined) return theme
+      const github = sources.github.get(theme.id)
+      if (catalog === undefined && marketplace === undefined && github === undefined) return theme
       return {
         ...theme,
         ...(catalog !== undefined ? { catalog } : {}),
         ...(marketplace !== undefined ? { marketplace } : {}),
+        ...(github !== undefined ? { github } : {}),
       }
     })
     const installed = [...files, ...plugin.installed].sort(
@@ -1576,7 +1626,92 @@ export class ThemeStore {
       pending.marketplace,
       pending.choose,
       pending.select,
+      pending.github,
     )
+  }
+
+  /**
+   * Installs a theme package or single JSON theme fetched from GitHub, re-validating every file
+   * through `validateThemePackage` / `checkThemeJsonBytes` before writing anything and persisting
+   * its GitHub origin metadata in `theme-sources.json`.
+   */
+  async installGithub(
+    files: readonly ThemePackageFile[],
+    github: ThemeGithubSource,
+    options?: { use?: boolean },
+    select: ThemeSelect = this.deps.select,
+  ): Promise<ThemeInstallResult> {
+    this.pending = null
+    const parsedSource = parseGithubThemeSource(github)
+    if (!parsedSource) {
+      return {
+        status: 'failed',
+        file: github.repo || 'theme.json',
+        error: { code: 'invalid-field', path: 'github', file: 'theme.json', line: 1 },
+      }
+    }
+    const read = await checkMarketplaceThemeFiles(files)
+    if (!read.ok) return { status: 'failed', file: parsedSource.repo, error: read.error }
+    const id = themeId(read.theme.name)
+    this.folder = await readThemeFolder(this.deps.dir)
+    const installed = this.find(id)
+    const sameGithub = this.sources.github.get(id)?.url === parsedSource.url
+    const shouldChoose = options?.use !== false
+    if ((installed || this.folder.failed.has(id)) && !sameGithub) {
+      const token = randomUUID()
+      this.pending = {
+        token,
+        id,
+        payload: read.payload,
+        ignored: read.ignored,
+        github: parsedSource,
+        choose: shouldChoose,
+        select,
+      }
+      return {
+        status: 'conflict',
+        token,
+        name: read.theme.name,
+        installedName: installed?.theme.name ?? id,
+      }
+    }
+    return this.write(id, read.payload, read.ignored, undefined, shouldChoose, select, parsedSource)
+  }
+
+  /**
+   * Installs a local theme folder, `.zip`, or `.json` file from an absolute disk path after full
+   * validation (rejecting symlinks, unsafe paths, and oversized packages).
+   */
+  async installLocalPath(
+    filePath: string,
+    options?: { use?: boolean },
+    select: ThemeSelect = this.deps.select,
+  ): Promise<ThemeInstallResult> {
+    const read = await readThemeFile(filePath)
+    if (!read.ok) return { status: 'failed', file: basename(filePath), error: read.error }
+    this.pending = null
+    const id = themeId(read.theme.name)
+    this.folder = await readThemeFolder(this.deps.dir)
+    const installed = this.find(id)
+    const shouldChoose = options?.use !== false
+    if (installed || this.folder.failed.has(id)) {
+      const token = randomUUID()
+      this.pending = {
+        token,
+        id,
+        payload: read.payload,
+        ignored: read.ignored,
+        choose: shouldChoose,
+        select,
+      }
+      return {
+        status: 'conflict',
+        token,
+        name: read.theme.name,
+        installedName: installed?.theme.name ?? id,
+      }
+    }
+    return this.write(id, read.payload, read.ignored, undefined, shouldChoose, select)
   }
 
   /**
@@ -1598,6 +1733,8 @@ export class ThemeStore {
       return { status: 'failed', error: { code: 'cloud-off' } }
     }
 
+    const signedIn = market.signedIn ? market.signedIn() : true
+
     const ask = async <K extends MarketCall['kind']>(
       call: Extract<MarketCall, { kind: K }>,
     ): Promise<
@@ -1605,7 +1742,7 @@ export class ThemeStore {
     > => {
       try {
         const answer = await market.call(call)
-        if ('error' in answer) return { ok: false, error: mapMarketFailure(answer.error) }
+        if ('error' in answer) return { ok: false, error: mapMarketFailure(answer.error, signedIn) }
         return { ok: true, value: answer.result as MarketResults[K] }
       } catch {
         return { ok: false, error: { code: 'unreachable' } }
@@ -1615,12 +1752,10 @@ export class ThemeStore {
     const listingRes = await ask({ kind: 'listing', id: listingId })
     if (!listingRes.ok) return { status: 'failed', error: listingRes.error }
     const listing: MarketListing = listingRes.value
-    if (
-      listing.id !== listingId ||
-      listing.kind !== 'theme' ||
-      (listing.visibility === 'private' && !listing.mine) ||
-      !VERSION.test(listing.version)
-    ) {
+    if (listing.visibility === 'private' && !listing.mine) {
+      return { status: 'failed', error: { code: signedIn ? 'not-found' : 'signed-out' } }
+    }
+    if (listing.id !== listingId || listing.kind !== 'theme' || !VERSION.test(listing.version)) {
       return { status: 'failed', error: { code: 'not-found' } }
     }
 
@@ -1713,14 +1848,16 @@ export class ThemeStore {
       shouldChoose,
       select,
     )
-    void market
-      .call({
-        kind: 'install',
-        id: listing.id,
-        version: listing.version,
-        reason: isUpdate ? 'update' : 'install',
-      })
-      .catch(() => {})
+    if (signedIn) {
+      void market
+        .call({
+          kind: 'install',
+          id: listing.id,
+          version: listing.version,
+          reason: isUpdate ? 'update' : 'install',
+        })
+        .catch(() => {})
+    }
     return result
   }
 
@@ -2374,11 +2511,12 @@ export class ThemeStore {
     marketplace?: ThemeMarketplaceSource,
     choose = true,
     select: ThemeSelect = this.deps.select,
+    github?: ThemeGithubSource,
   ): Promise<{ status: 'installed'; id: string; ignored: string[] }> {
     await this.serial(async () => {
       await writeThemePayload(this.deps.dir, id, payload)
       this.folder = await readThemeFolder(this.deps.dir)
-      await this.record(id, marketplace)
+      await this.record(id, marketplace, github)
     })
     if (choose && select !== this.deps.select) {
       select(id)
@@ -2390,23 +2528,42 @@ export class ThemeStore {
     return { status: 'installed', id, ignored }
   }
 
-  /** Records the Marketplace origin a theme was installed from, or drops its record when undefined. */
-  private async record(id: string, marketplace: ThemeMarketplaceSource | undefined): Promise<void> {
-    const prev = this.sources.marketplace.get(id)
+  /** Records the Marketplace or GitHub origin a theme was installed from, or drops its record when undefined. */
+  private async record(
+    id: string,
+    marketplace: ThemeMarketplaceSource | undefined,
+    github: ThemeGithubSource | undefined = undefined,
+  ): Promise<void> {
+    const prevMarket = this.sources.marketplace.get(id)
+    const prevGithub = this.sources.github.get(id)
     const hadCatalog = this.sources.catalog.has(id)
-    if (!hadCatalog && JSON.stringify(prev) === JSON.stringify(marketplace)) return
+    if (
+      !hadCatalog &&
+      JSON.stringify(prevMarket) === JSON.stringify(marketplace) &&
+      JSON.stringify(prevGithub) === JSON.stringify(github)
+    ) {
+      return
+    }
     this.sources.catalog.delete(id)
     if (marketplace === undefined) this.sources.marketplace.delete(id)
     else this.sources.marketplace.set(id, marketplace)
+    if (github === undefined) this.sources.github.delete(id)
+    else this.sources.github.set(id, github)
     // Records of themes no longer installed go with this write.
     const keepKey = (key: string) => this.find(key) || this.folder.failed.has(key)
     const keptCatalog = [...this.sources.catalog].filter(([key]) => keepKey(key))
     const keptMarket = [...this.sources.marketplace].filter(([key]) => keepKey(key))
-    this.sources = { catalog: new Map(keptCatalog), marketplace: new Map(keptMarket) }
+    const keptGithub = [...this.sources.github].filter(([key]) => keepKey(key))
+    this.sources = {
+      catalog: new Map(keptCatalog),
+      marketplace: new Map(keptMarket),
+      github: new Map(keptGithub),
+    }
     const data = {
       version: 1,
       catalog: Object.fromEntries(keptCatalog),
       marketplace: Object.fromEntries(keptMarket),
+      ...(keptGithub.length > 0 ? { github: Object.fromEntries(keptGithub) } : {}),
     }
     await writeFileAtomic(this.deps.sourcesFile, `${JSON.stringify(data, null, 2)}\n`)
   }

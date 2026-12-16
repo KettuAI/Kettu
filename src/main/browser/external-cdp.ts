@@ -76,6 +76,11 @@ export class ExternalCdpTarget implements CdpTarget {
     return this.session.title
   }
 
+  updateMeta(meta: { url?: string; title?: string }): void {
+    if (meta.url !== undefined) this.session.url = meta.url
+    if (meta.title !== undefined) this.session.title = meta.title
+  }
+
   isDestroyed(): boolean {
     return this.session.destroyed || !this.client.isConnected()
   }

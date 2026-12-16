@@ -495,6 +495,7 @@
     "cardThanksBlockedPoints": "+{{points}} points if this blocks a faulty release · Reviewed with priority",
     "cardThanksBlocked": "Reviewed with priority",
     "dismissTooltip": "Don’t show again for this version",
-    "dismissedToast": "Dismissed for this version. You can confirm anytime in Settings › Updates."
+    "dismissedToast": "Dismissed for this version. You can confirm anytime in Settings › Updates.",
+    "votingClosed": "Voting has closed for this Beta version."
   }
 }

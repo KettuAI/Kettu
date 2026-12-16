@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { BrowserForward } from '@shared/browser'
+import type { BrowserCallAnswer, BrowserForward } from '@shared/browser'
 import { forwardedUrl, parseDeviceCall, RemoteBrowser, unmapped } from './remote'
 
 const HOST_ID = '0123456789abcdef0123456789abcdef'
@@ -11,12 +11,19 @@ function makeRemote(
     forward: BrowserForward,
   ) => Promise<number | null>,
 ) {
-  const run = vi.fn(async (_callId, _sessionId, _tool, args: Record<string, unknown>) => ({
-    result: {
-      text: `Opened ${String(args.url ?? '')}`,
-      value: { url: String(args.url ?? '') },
-    },
-  }))
+  const run = vi.fn(
+    async (
+      _callId,
+      _sessionId,
+      _tool,
+      args: Record<string, unknown>,
+    ): Promise<BrowserCallAnswer> => ({
+      result: {
+        text: `Opened ${String(args.url ?? '')}`,
+        value: { url: String(args.url ?? '') },
+      },
+    }),
+  )
   const forward = vi.fn(forwardImpl)
   const closeForwards = vi.fn()
   const request = vi.fn<(hostId: string, method: string, params: unknown) => boolean>(() => true)
@@ -261,6 +268,49 @@ describe('RemoteBrowser forwarding', () => {
         error: {
           code: 'unavailable',
           message: expect.stringContaining('browser_ask_user'),
+        },
+      },
+    })
+  })
+
+  it('preserves image and imageMimeType when unmapping forwarded URLs on screenshots', async () => {
+    const { remote, run, request } = makeRemote(async () => 61237)
+    const jpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64')
+
+    await remote.call(HOST_ID, {
+      callId: 16,
+      sessionId: 's-shot',
+      tool: 'browser_navigate',
+      args: { url: 'http://localhost:3100/' },
+      projectPath: '/proj',
+      forward: { host: 'localhost', port: 3100 },
+    })
+
+    run.mockResolvedValueOnce({
+      result: {
+        text: 'Took a screenshot of the page at http://localhost:61237/app.',
+        value: { url: 'http://localhost:61237/app', title: 'App' },
+        image: jpegBase64,
+        imageMimeType: 'image/jpeg',
+      },
+    })
+
+    await remote.call(HOST_ID, {
+      callId: 17,
+      sessionId: 's-shot',
+      tool: 'browser_take_screenshot',
+      args: {},
+      projectPath: '/proj',
+    })
+
+    expect(request).toHaveBeenLastCalledWith(HOST_ID, 'browser.answer', {
+      callId: 17,
+      answer: {
+        result: {
+          text: 'Took a screenshot of the page at http://localhost:3100/app.',
+          value: { url: 'http://localhost:3100/app', title: 'App' },
+          image: jpegBase64,
+          imageMimeType: 'image/jpeg',
         },
       },
     })

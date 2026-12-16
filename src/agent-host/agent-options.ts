@@ -17,6 +17,7 @@ import {
   type ConfigOption,
   type SlashCommand,
 } from '@shared/thread'
+import { hasEmptyAgyModelTable } from './acp/agy-model'
 import { resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
@@ -487,6 +488,16 @@ export class AgentOptionsStore {
   ): ReplacedValue[] {
     if (config.length === 0) return []
     const current = this.byAgent.get(agentId)
+    // Transient network errors can cause Antigravity `session/new` to return a degraded
+    // mode-only config without models; never let it wipe an existing cached model catalog.
+    if (
+      harnessOf(agentId) === 'antigravity' &&
+      current &&
+      hasModelOption(current.config) &&
+      (hasEmptyAgyModelTable(config, { requireModelOption: true }) || !hasModelOption(config))
+    ) {
+      return []
+    }
     const remembered = { ...current?.remembered }
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]

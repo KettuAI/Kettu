@@ -29,7 +29,7 @@ import type {
   RemoteToolMarkReadResult,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
-import { effectiveEffortOf } from '@shared/effort'
+import { effectiveEffortOf, reconcileThoughtLevelForModelSwitch } from '@shared/effort'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
 import {
   autoArchiveRefusalMessage,
@@ -149,6 +149,7 @@ import {
   type SelectedLimitBackupAccount,
 } from '@shared/limit-account-fallback'
 import {
+  inferredAntigravityQuotaLimit,
   isNonLimitTurnError,
   limitLevel,
   limitsForModel,
@@ -383,6 +384,7 @@ import {
   type ProjectMcpEntry,
   type QueuedPrompt,
   type SessionProviderView,
+  type SessionUsage,
   type SessionUsageCost,
   type SideChatEntry,
   type SideChatImage,
@@ -2031,8 +2033,16 @@ interface Live {
   cutAt: number | null
   /** The cut of the agent's own session for an edit, while it runs. */
   rewinding: Promise<void> | null
-  /** 运行中预约的模型选项切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
-  pendingModelSwitch: { optionId: string; value: string; remember: boolean } | null
+  /** Queued model switch while a turn is running (applied after the turn finishes). */
+  pendingModelSwitch: {
+    optionId: string
+    value: string
+    remember: boolean
+    /** Original `thought_level` option captured before overlaying the pending model's levels. */
+    baseThoughtLevel?: ConfigOption | null
+    /** Optional effort choice queued while a model switch is pending on the running turn. */
+    effort?: { optionId: string; value: string; remember: boolean }
+  } | null
   /** 运行中预约的模型服务商切换（当前回合结束后、出队执行下一条排队消息前生效）。 */
   pendingProviderSwitch: PendingSessionProvider | null
   /** 回合结束后正在异步应用预约模型/服务商切换的 Promise，防止新发送或出队抢跑。 */
@@ -3401,6 +3411,7 @@ export class SessionManager {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds) => {
+        if (this.isDegradedAgyConfig(agentId, config, { requireModelOption: true })) return
         deps.options?.started(
           agentId,
           config,
@@ -5189,12 +5200,28 @@ export class SessionManager {
   /**
    * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
    * sessions it started and theirs, and reports on their way to it. Its work is done only once
-   * none is left.
+   * none is left, except when its own turn failed and paused without draining queued messages.
    */
   private workPending(record: SessionRecord, status: SessionStatus): boolean {
     if (!record.bot || record.origin === 'subagent') return false
     if (status !== 'ready' && status !== 'closed') return false
+    const live = this.live.get(record.id)
+    if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
+  }
+
+  /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
+  private hasPausedTurnFailure(record: SessionRecord, live: Live | undefined): boolean {
+    if (live?.deliveringInterSession) return false
+    if (record.lastTurn?.reason === 'failed' || record.lastTurn?.reason === 'limit') return true
+    return live?.thread.session.error != null
+  }
+
+  private cancelInterSessionTimer(live: Live): void {
+    if (live.interSessionTimer) {
+      clearTimeout(live.interSessionTimer)
+      live.interSessionTimer = null
+    }
   }
 
   /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
@@ -16337,7 +16364,7 @@ export class SessionManager {
       }
     }
     if (hadConfigPatch && live.saved) this.persist(live)
-    if (hadConfigPatch && live.record.origin !== 'subagent') {
+    if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
       if (model?.type === 'select' && model.choices && model.choices.length > 0) {
         this.deps.options?.opened(live.record.agentId, live.thread.session.config)
@@ -16927,6 +16954,10 @@ export class SessionManager {
             // 子代理进入终态时，异步采集该子代理（及其嵌套后代）的落盘用量并幂等写入 usage.db。
             if (child.record.acpSessionId) {
               this.syncAntigravitySubagentUsage(root ?? child, { child, retryIfEmpty: true })
+            }
+          } else if (harnessOf(child.record.agentId) === 'pi') {
+            if (child.record.acpSessionId) {
+              this.syncPiSubagentUsage(child)
             }
           }
           // Flush and either drain queued direct messages for active Swarm workers or schedule unload.
@@ -18572,16 +18603,30 @@ export class SessionManager {
     await this.deps.agentProviders?.ensureAddedAgentConfig?.(agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, live.record.provider)
     if (gone()) throw removedWhileStarting()
-    const runtime = await this.deps.agents.ensureReady(agentId)
+    let runtime = await this.deps.agents.ensureReady(agentId)
     void this.removeLeftovers(runtime)
     if (gone()) throw removedWhileStarting()
-    let setup
-    let attach: SessionOptions | undefined
+    const mapPrepareError = (error: unknown): HostError => {
+      if (gone()) return removedWhileStarting()
+      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
+      // Third-party model provider auth failures are session-scoped and never lock official sign-in.
+      if (mapped.code === 'auth_required' && !live.record.provider) {
+        this.deps.agents.authRequired(
+          agentId,
+          isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
+        )
+      }
+      return mapped
+    }
     let cwd: string
     try {
       cwd = await this.cwdOf(live)
-      if (gone()) throw removedWhileStarting()
-      attach = await this.attachOptions(live.id, live.record, runtime)
+    } catch (error) {
+      throw mapPrepareError(error)
+    }
+    if (gone()) throw removedWhileStarting()
+    const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
+      let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
       const initialInherited =
         live.record.parentId !== null
           ? await this.inheritedParentModeOf(live.record.parentId, agentId)
@@ -18595,22 +18640,25 @@ export class SessionManager {
       const startsFullAccess = this.startsInFullAccess(live, initialWanted)
       if (live.prepared) live.prepared.fullAccess = startsFullAccess
       if (startsFullAccess) {
-        attach = { ...attach, fullAccess: true }
+        nextAttach = { ...nextAttach, fullAccess: true }
       }
-      if (gone()) throw removedWhileStarting()
-      setup = await runtime.connection.newSession(cwd, attach)
+      try {
+        if (gone()) throw removedWhileStarting()
+        const nextSetup = await currentRuntime.connection.newSession(cwd, nextAttach)
+        return { setup: nextSetup, attach: nextAttach }
+      } catch (error) {
+        nextAttach.providerLaunch?.bridgeLease?.release()
+        throw error
+      }
+    }
+    let setup
+    let attach: SessionOptions
+    try {
+      const opened = await openPrepareOnce(runtime)
+      setup = opened.setup
+      attach = opened.attach
     } catch (error) {
-      attach?.providerLaunch?.bridgeLease?.release()
-      if (gone()) throw removedWhileStarting()
-      const mapped = normalizeAgyTransientAuthError(agentId, error, agentError(error))
-      // 第三方模型服务商会话鉴权失败仅影响本会话，严禁调用 agents.authRequired 锁死全局官方登录态。
-      if (mapped.code === 'auth_required' && !live.record.provider) {
-        this.deps.agents.authRequired(
-          agentId,
-          isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
-        )
-      }
-      throw mapped
+      throw mapPrepareError(error)
     }
     this.deps.prepared?.add({
       agentId,
@@ -18622,6 +18670,84 @@ export class SessionManager {
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
       this.deps.prepared?.remove(agentId, setup.sessionId)
       throw removedWhileStarting()
+    }
+    const cachedBeforePrepare = this.deps.options?.get(agentId)?.config ?? []
+    const rememberedBeforePrepare = this.deps.options?.rememberedOf(agentId) ?? {}
+    const expectsAgyModel =
+      !live.record.provider &&
+      harnessOf(agentId) === 'antigravity' &&
+      (agyModelOptionOf(cachedBeforePrepare) !== undefined ||
+        Object.keys(picks).some((id) => isAgyModelOptionId(id, cachedBeforePrepare)) ||
+        Object.keys(rememberedBeforePrepare).some((id) =>
+          isAgyModelOptionId(id, cachedBeforePrepare),
+        ))
+    const isPoisonedAgySetup = (
+      currentRuntime: AgentRuntime,
+      currentSetup: { sessionId: string; config: ConfigOption[] },
+    ): boolean =>
+      this.isDegradedAgyConfig(agentId, currentSetup.config, {
+        provider: live.record.provider,
+        connection: currentRuntime.connection,
+        acpSessionId: currentSetup.sessionId,
+        requireModelOption: expectsAgyModel,
+      })
+    if (expectsAgyModel && isPoisonedAgySetup(runtime, setup) && !this.stopped) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Prepared session ${live.id} (${agentId}): session/new returned an empty or missing model table; retrying once with a fresh connection`,
+      )
+      this.deps.diagnostics.event(
+        agentId,
+        'agy poisoned process evicted',
+        `${live.id}: empty model table on prepare session/new`,
+      )
+      attach.providerLaunch?.bridgeLease?.release()
+      await this.removeUnlisted(live.id, runtime, setup.sessionId)
+      this.deps.prepared?.remove(agentId, setup.sessionId)
+      if (!runtime.init.capabilities.closeSession) {
+        await this.deps.agents
+          .recycleUnhealthy?.(agentId, 'empty model table on session/new')
+          .catch(() => {})
+      }
+      if (gone()) throw removedWhileStarting()
+      try {
+        runtime = await this.deps.agents.ensureReady(agentId)
+        if (gone()) throw removedWhileStarting()
+        const retried = await openPrepareOnce(runtime)
+        setup = retried.setup
+        attach = retried.attach
+      } catch (error) {
+        throw mapPrepareError(error)
+      }
+      this.deps.prepared?.add({
+        agentId,
+        acpSessionId: setup.sessionId,
+        cwd,
+      })
+      if (gone()) {
+        attach.providerLaunch?.bridgeLease?.release()
+        await this.removeUnlisted(live.id, runtime, setup.sessionId)
+        this.deps.prepared?.remove(agentId, setup.sessionId)
+        throw removedWhileStarting()
+      }
+    }
+    if (expectsAgyModel && isPoisonedAgySetup(runtime, setup)) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Prepared session ${live.id} (${agentId}): session/new still missing model table after retry; aborting prepare to preserve cached models`,
+      )
+      attach.providerLaunch?.bridgeLease?.release()
+      await this.removeUnlisted(live.id, runtime, setup.sessionId)
+      this.deps.prepared?.remove(agentId, setup.sessionId)
+      if (!runtime.init.capabilities.closeSession) {
+        await this.deps.agents
+          .recycleUnhealthy?.(agentId, 'empty model table on session/new')
+          .catch(() => {})
+      }
+      throw new HostError(
+        'agent_error',
+        t('antigravity.model.notSpecified', { agent: this.deps.agents.name(agentId) }),
+      )
     }
     this.adoptBridgeLease(live, attach.providerLaunch)
     if (
@@ -18645,13 +18771,7 @@ export class SessionManager {
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
     const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
-    const poisonedAgyNew =
-      !live.record.provider &&
-      harnessOf(agentId) === 'antigravity' &&
-      (hasEmptyAgyModelTable(setup.config, {
-        requireModelOption: agyModelOptionOf(cached) !== undefined,
-      }) ||
-        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+    const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
       ? []
       : (this.deps.options?.started(
@@ -19190,15 +19310,17 @@ export class SessionManager {
       currentRuntime: AgentRuntime,
       currentSetup: { sessionId: string; config: ConfigOption[] },
     ): boolean =>
-      !live.record.provider &&
-      harnessOf(live.record.agentId) === 'antigravity' &&
-      (hasEmptyAgyModelTable(currentSetup.config, { requireModelOption: expectsAgyModel }) ||
-        currentRuntime.connection.isAgySessionPoisoned?.(currentSetup.sessionId) === true)
+      this.isDegradedAgyConfig(live.record.agentId, currentSetup.config, {
+        provider: live.record.provider,
+        connection: currentRuntime.connection,
+        acpSessionId: currentSetup.sessionId,
+        requireModelOption: expectsAgyModel,
+      })
     if (
-      this.isNonInteractiveStart(live.record) &&
       expectsAgyModel &&
       isPoisonedAgySetup(runtime, setup) &&
       !gone() &&
+      !aborted() &&
       !this.stopped
     ) {
       // Antigravity occasionally returns a mode-only or empty-model session/new from a poisoned
@@ -19223,6 +19345,7 @@ export class SessionManager {
       if (aborted()) throw routineStartCancelled()
       try {
         runtime = await this.deps.agents.ensureReady(live.record.agentId)
+        if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
         const retried = await openNewOnce(runtime)
         setup = retried.setup
@@ -19534,6 +19657,29 @@ export class SessionManager {
       record.origin === 'task' ||
       record.startedBy !== undefined ||
       record.remoteStartedBy !== undefined
+    )
+  }
+
+  /** Whether an official Antigravity config snapshot indicates a degraded/poisoned model table. */
+  private isDegradedAgyConfig(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    options?: {
+      provider?: unknown
+      connection?: AgentConnection | null
+      acpSessionId?: string
+      requireModelOption?: boolean
+    },
+  ): boolean {
+    if (options?.provider || harnessOf(agentId) !== 'antigravity') return false
+    const requireModelOption =
+      options?.requireModelOption ??
+      agyModelOptionOf(this.deps.options?.get(agentId)?.config ?? []) !== undefined
+    return (
+      hasEmptyAgyModelTable(config, { requireModelOption }) ||
+      (options?.acpSessionId !== undefined &&
+        options.acpSessionId !== '' &&
+        options.connection?.isAgySessionPoisoned?.(options.acpSessionId) === true)
     )
   }
 
@@ -20455,7 +20601,7 @@ export class SessionManager {
     const { connection } = runtime
     if (!connection.loadStandaloneSubagent) return null
     if (this.live.has(record.id)) return null
-    const temp = this.makeLive(record, this.records.has(record.id), 'starting')
+    const temp = this.makeLive(record, this.records.has(record.id), 'closed')
     if (priorPage) {
       // Preserve completed subagent metadata (stopReason, stateKnown, description, model, usage)
       // persisted before the subagent was ever opened, and rewrite the lifecycle-only stored rows.
@@ -20544,6 +20690,7 @@ export class SessionManager {
       }
       if (this.live.get(record.id) === temp) {
         this.dropLive(temp)
+        this.touch(record.id)
       }
     }
   }
@@ -22780,9 +22927,17 @@ export class SessionManager {
                   ? pickFallbackAgyModel(option) !== null
                   : (option.choices?.length ?? 0) > 0)),
           )
-          if (!setupHasModel && setup.config.length === 0) {
+          const poisonedAgyRebuild =
+            isAgy &&
+            (!setupHasModel || runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+          if (poisonedAgyRebuild || (!setupHasModel && setup.config.length === 0)) {
             attach.providerLaunch?.bridgeLease?.release()
             await this.removeUnlisted(live.id, runtime, setup.sessionId)
+            if (poisonedAgyRebuild && !runtime.init.capabilities.closeSession) {
+              await this.deps.agents
+                .recycleUnhealthy?.(agentId, 'empty model table on retry rebuild')
+                .catch(() => {})
+            }
             return
           }
           const oldAcpSessionId = live.record.acpSessionId
@@ -23830,6 +23985,7 @@ export class SessionManager {
       recoverMissingHistory?: boolean
       recoverGoneWorktree?: boolean
       worktreeHintText?: string
+      fallbackModel?: string
     },
   ): Promise<AgentConnection> {
     if (live.record.origin === 'subagent') {
@@ -23909,6 +24065,7 @@ export class SessionManager {
       recoverMissingHistory?: boolean
       recoverGoneWorktree?: boolean
       worktreeHintText?: string
+      fallbackModel?: string
       signal?: AbortSignal
     },
   ): Promise<AgentConnection> {
@@ -23969,23 +24126,34 @@ export class SessionManager {
         attach.providerLaunch?.bridgeLease?.release()
         throw error
       }
-      this.deps.options?.started(
-        record.agentId,
-        config,
-        pathKey(record.projectPath, this.deps.platform),
-        modelLevels,
-        modelSpeeds,
-      )
-      if (config.length > 0) {
-        void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+      const poisonedAgyRenew = this.isDegradedAgyConfig(record.agentId, config, {
+        provider: record.provider,
+        connection,
+        acpSessionId: record.acpSessionId,
+      })
+      if (!poisonedAgyRenew) {
+        this.deps.options?.started(
+          record.agentId,
+          config,
+          pathKey(record.projectPath, this.deps.platform),
+          modelLevels,
+          modelSpeeds,
+        )
+        if (config.length > 0) {
+          void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+        }
       }
     } else if (caps.resumeSession) {
       const isOmp = harnessOf(record.agentId) === 'omp'
-      const ompFallbackModel = isOmp ? this.preferredOmpFallbackModel(live, own) : undefined
+      const ompFallbackModel = isOmp
+        ? options?.fallbackModel?.trim() || this.preferredOmpFallbackModel(live, own)
+        : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
-      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (isOmp) {
+        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+      }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
@@ -24061,7 +24229,14 @@ export class SessionManager {
             freshAttach.providerLaunch?.bridgeLease?.release()
             throw renewErr
           }
-          if (takeover) {
+          if (
+            takeover &&
+            !this.isDegradedAgyConfig(record.agentId, config, {
+              provider: record.provider,
+              connection,
+              acpSessionId: record.acpSessionId,
+            })
+          ) {
             this.deps.options?.started(
               record.agentId,
               config,
@@ -24194,11 +24369,15 @@ export class SessionManager {
       }
     } else if (caps.loadSession) {
       const isOmp = harnessOf(record.agentId) === 'omp'
-      const ompFallbackModel = isOmp ? this.preferredOmpFallbackModel(live, own) : undefined
+      const ompFallbackModel = isOmp
+        ? options?.fallbackModel?.trim() || this.preferredOmpFallbackModel(live, own)
+        : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
-      if (isOmp) attach = { ...attach, allowDetachedModelFallback: false }
+      if (isOmp) {
+        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+      }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
@@ -24814,7 +24993,7 @@ export class SessionManager {
   private async attachClosed(
     live: Live,
     targetMode?: string,
-    options?: { recoverMissingHistory?: boolean },
+    options?: { recoverMissingHistory?: boolean; fallbackModel?: string },
   ): Promise<AgentConnection> {
     const connection = await this.connect(live, targetMode, options)
     if (
@@ -25926,8 +26105,54 @@ export class SessionManager {
     return live.turn !== null || status === 'running' || status === 'awaiting_permission'
   }
 
-  /** 将内存中的运行中模型预约态叠合到配置列表，避免运行中状态更新或模型列表刷新将其冲掉。 */
-  private withPendingModel(live: Live, config: ConfigOption[]): ConfigOption[] {
+  private restoreBaseThoughtLevel(
+    config: readonly ConfigOption[],
+    baseThoughtLevel: ConfigOption | null | undefined,
+  ): ConfigOption[] {
+    if (baseThoughtLevel === undefined) return [...config]
+    const idx = config.findIndex(
+      (option) => option.category === 'thought_level' && option.type === 'select',
+    )
+    if (baseThoughtLevel === null) {
+      return idx >= 0 ? config.filter((_, i) => i !== idx) : [...config]
+    }
+    if (idx >= 0) {
+      return config.map((option, i) => (i === idx ? baseThoughtLevel : option))
+    }
+    const out = [...config]
+    const modelIdx = out.findIndex((option) => option.category === 'model')
+    out.splice(modelIdx >= 0 ? modelIdx + 1 : out.length, 0, baseThoughtLevel)
+    return out
+  }
+
+  private reconcileConfigForModel(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    targetModel: string,
+    options: {
+      previousConfig?: readonly ConfigOption[]
+      preferKnown?: boolean
+      pickedEffort?: string | null
+    } = {},
+  ): { config: ConfigOption[]; effortSync: { id: string; value: string } | null } {
+    const cached = this.deps.options?.get(agentId)
+    return reconcileThoughtLevelForModelSwitch({
+      config,
+      targetModel,
+      previousConfig: options.previousConfig,
+      knownLevels: cached?.levels,
+      noLevels: cached?.noLevels,
+      preferKnown: options.preferKnown,
+      pickedEffort: options.pickedEffort,
+    })
+  }
+
+  /** Overlays an in-flight queued model switch (and its reconciled effort options) onto `config`. */
+  private withPendingModel(
+    live: Live,
+    config: ConfigOption[],
+    options: { preserveBase?: boolean } = {},
+  ): ConfigOption[] {
     const pending = live.pendingModelSwitch
     if (!pending) return config
     let matched = false
@@ -25947,30 +26172,46 @@ export class SessionManager {
     })
     if (cleared || !matched) {
       live.pendingModelSwitch = null
+      return next
     }
-    return next
+    if (!options.preserveBase) {
+      pending.baseThoughtLevel =
+        config.find((option) => option.category === 'thought_level' && option.type === 'select') ??
+        null
+    }
+    const baseConfig = this.restoreBaseThoughtLevel(next, pending.baseThoughtLevel)
+    return this.reconcileConfigForModel(live.record.agentId, baseConfig, pending.value, {
+      previousConfig: baseConfig,
+      preferKnown: true,
+      pickedEffort: pending.effort?.value ?? null,
+    }).config
   }
 
-  /** 同步或清除指定模型选项上的运行中预约标记。 */
-  private syncPendingModelView(live: Live): void {
+  /** Syncs or clears the queued model switch badge and reconciled effort options on `live`. */
+  private syncPendingModelView(live: Live, restoredBaseThoughtLevel?: ConfigOption | null): void {
     const prev = live.thread.session.config
     const pending = live.pendingModelSwitch
-    let changed = false
-    const next = prev.map((option) => {
-      if (pending && option.id === pending.optionId && String(option.value) !== pending.value) {
-        if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
-        changed = true
-        return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
-      }
-      if (option.category === 'model' && option.pending !== undefined) {
-        changed = true
-        const rest = { ...option }
-        delete rest.pending
-        return rest
-      }
-      return option
-    })
-    if (changed) this.update(live, { config: next })
+    if (!pending) {
+      const stripped = prev.map((option) => {
+        if (option.category === 'model' && option.pending !== undefined) {
+          const rest = { ...option }
+          delete rest.pending
+          return rest
+        }
+        return option
+      })
+      const next = this.restoreBaseThoughtLevel(stripped, restoredBaseThoughtLevel)
+      if (JSON.stringify(next) !== JSON.stringify(prev)) this.update(live, { config: next })
+      return
+    }
+    if (pending.baseThoughtLevel === undefined) {
+      pending.baseThoughtLevel =
+        prev.find((option) => option.category === 'thought_level' && option.type === 'select') ??
+        null
+    }
+    const base = this.restoreBaseThoughtLevel(prev, pending.baseThoughtLevel)
+    const next = this.withPendingModel(live, base, { preserveBase: true })
+    if (JSON.stringify(next) !== JSON.stringify(prev)) this.update(live, { config: next })
   }
 
   /** Checks whether switching providers while a turn is running requires a full session handoff. */
@@ -26248,8 +26489,9 @@ export class SessionManager {
       live.pendingProviderSwitch = nextPending
       // 切换到具体第三方服务商时清理冲突的官方模型预约，避免回合结束后互相覆盖。
       if (provider !== null && live.pendingModelSwitch !== null) {
+        const baseThought = live.pendingModelSwitch.baseThoughtLevel
         live.pendingModelSwitch = null
-        this.syncPendingModelView(live)
+        this.syncPendingModelView(live, baseThought)
       }
       this.update(live, { pendingProvider: nextPending })
       return {
@@ -26300,21 +26542,56 @@ export class SessionManager {
         if (pendingModel) {
           const option = live.thread.session.config.find((o) => o.id === pendingModel.optionId)
           if (!option || !isValueOf(option, pendingModel.value)) {
-            this.syncPendingModelView(live)
+            this.syncPendingModelView(live, pendingModel.baseThoughtLevel)
           } else if (live.connection) {
             await this.setConfigOptionInternal(live.id, pendingModel.optionId, pendingModel.value, {
               remember: pendingModel.remember,
               fromPendingSwitch: true,
             })
+            if (pendingModel.effort && !live.closing && this.live.get(live.id) === live) {
+              const effortOpt =
+                live.thread.session.config.find((o) => o.id === pendingModel.effort!.optionId) ??
+                live.thread.session.config.find(
+                  (o) => o.category === 'thought_level' && o.type === 'select',
+                )
+              if (
+                effortOpt &&
+                isValueOf(effortOpt, pendingModel.effort.value) &&
+                String(effortOpt.value) !== pendingModel.effort.value
+              ) {
+                await this.setConfigOptionInternal(
+                  live.id,
+                  effortOpt.id,
+                  pendingModel.effort.value,
+                  {
+                    remember: pendingModel.effort.remember,
+                    fromPendingSwitch: true,
+                  },
+                )
+              }
+            }
           } else {
-            // 连接已断开（如刚同协议切换服务商或进程退出），直接更新会话配置供下次重连注入。
-            const previousConfig = live.thread.session.config
-            const nextConfig = previousConfig.map((item): ConfigOption => {
+            // Connection detached (e.g. provider switch or process exit): update local config for next attach.
+            const previousConfig = this.restoreBaseThoughtLevel(
+              live.thread.session.config,
+              pendingModel.baseThoughtLevel,
+            )
+            const updatedConfig = previousConfig.map((item): ConfigOption => {
               if (item.id !== pendingModel.optionId) return item
               const rest = { ...item, value: pendingModel.value }
               delete rest.pending
               return rest
             })
+            const nextConfig = this.reconcileConfigForModel(
+              live.record.agentId,
+              updatedConfig,
+              pendingModel.value,
+              {
+                previousConfig,
+                preferKnown: true,
+                pickedEffort: pendingModel.effort?.value ?? null,
+              },
+            ).config
             const modelBefore = modelOf(previousConfig)
             const modelAfter = modelOf(nextConfig)
             const modelChanged =
@@ -26344,7 +26621,7 @@ export class SessionManager {
           if (live.thread.session.pendingProvider) {
             this.update(live, { pendingProvider: null })
           }
-          this.syncPendingModelView(live)
+          this.syncPendingModelView(live, pendingModel?.baseThoughtLevel)
           this.pauseQueue(live)
           this.emit(live, [
             {
@@ -31597,7 +31874,12 @@ export class SessionManager {
     const { agentId } = live.record
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
-    const limit = reachedLimit(status, model, now)
+    const cachedLimit = reachedLimit(status, model, now)
+    const limit =
+      cachedLimit ??
+      (status && harnessOf(agentId) === 'antigravity' && !live.record.provider
+        ? inferredAntigravityQuotaLimit(status.limits, model, message, now)
+        : null)
     if (!limit || !status) {
       return {
         reason: 'failed',
@@ -31605,6 +31887,9 @@ export class SessionManager {
         error,
         ...(exitCode !== undefined ? { exitCode } : {}),
       }
+    }
+    if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
+      void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
     return {
       reason: 'limit',
@@ -31616,22 +31901,31 @@ export class SessionManager {
   }
 
   /**
-   * A used-up window was noticed just after a session's turn failed: the window stopped it. Only
-   * a failed ending changes, and only while no turn has started since.
+   * A used-up window was noticed just after a session's turn failed: the window stopped it.
+   * Upgrades a `failed` turn, or enriches an inferred `limit` turn that lacked a reset time,
+   * while no turn has started since.
    */
   turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit): void {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
+    const last = record?.lastTurn
+    const canUpgrade =
+      last?.reason === 'failed' ||
+      (last?.reason === 'limit' &&
+        last.limit?.resetsAt == null &&
+        last.continuesAt === undefined &&
+        limit.resetsAt !== null)
     if (
       !record ||
+      !last ||
       live?.thread.session.status === 'auth_required' ||
-      record.lastTurn?.reason !== 'failed' ||
-      isNonLimitTurnError(record.lastTurn.error) ||
+      !canUpgrade ||
+      isNonLimitTurnError(last.error) ||
       live?.turn
     ) {
       return
     }
-    record.lastTurn = { ...record.lastTurn, reason: 'limit', limit: lastTurnLimit(status, limit) }
+    record.lastTurn = { ...last, reason: 'limit', limit: lastTurnLimit(status, limit) }
     const backup = this.selectAutoSwitchBackup(
       record,
       live?.thread.session.config ?? this.deps.options?.get(record.agentId)?.config,
@@ -31873,6 +32167,7 @@ export class SessionManager {
         ])
         this.planContinue(live.record)
         this.pauseQueue(live)
+        this.cancelInterSessionTimer(live)
         this.persist(live)
         this.touch(live.id)
         if (ctx.canReplayDirect) this.giveBack(live, ctx.turn)
@@ -33398,6 +33693,7 @@ export class SessionManager {
     }
     this.logCancelCompleted(live, turn, 'failed')
     this.pauseQueue(live)
+    this.cancelInterSessionTimer(live)
     if (authRequired) {
       this.clearPendingConfig(live)
     } else {
@@ -33516,6 +33812,7 @@ export class SessionManager {
       })
       this.logCancelCompleted(live, turn, 'failed')
       this.pauseQueue(live)
+      this.cancelInterSessionTimer(live)
       this.applyPendingSwitchAfterTurn(live)
       this.persist(live)
       this.touch(live.id)
@@ -33543,6 +33840,7 @@ export class SessionManager {
     this.finishTurn(live, turn, null)
     this.update(live, { turnStartedAt: null, turnStartUsed: null })
     this.pauseQueue(live)
+    this.cancelInterSessionTimer(live)
     const failure = this.failStart(live, error, {
       action: 'prompt',
       content: turn.content,
@@ -34645,23 +34943,26 @@ export class SessionManager {
 
   /** Clears stale pending config-switch badges once the underlying connection has been detached. */
   private clearPendingConfig(live: Live): void {
+    const baseThought = live.pendingModelSwitch?.baseThoughtLevel
     live.pendingModelSwitch = null
     live.pendingProviderSwitch = null
     const config = live.thread.session.config
     const hasPendingOption = config.some((option) => option.pending !== undefined)
     const hasPendingProvider = Boolean(live.thread.session.pendingProvider)
-    if (!hasPendingOption && !hasPendingProvider) return
+    const restoredConfig = this.restoreBaseThoughtLevel(
+      config.map((option) => {
+        if (option.pending === undefined) return option
+        const rest = { ...option }
+        delete rest.pending
+        return rest
+      }),
+      baseThought,
+    )
+    const configChanged =
+      hasPendingOption || JSON.stringify(restoredConfig) !== JSON.stringify(config)
+    if (!configChanged && !hasPendingProvider) return
     this.update(live, {
-      ...(hasPendingOption
-        ? {
-            config: config.map((option) => {
-              if (option.pending === undefined) return option
-              const rest = { ...option }
-              delete rest.pending
-              return rest
-            }),
-          }
-        : {}),
+      ...(configChanged ? { config: restoredConfig } : {}),
       ...(hasPendingProvider ? { pendingProvider: null } : {}),
     })
   }
@@ -35198,6 +35499,72 @@ export class SessionManager {
           `Could not sync Antigravity subagent usage for ${owner.id}: ${logText(error)}`,
         )
       })
+  }
+
+  /**
+   * 异步采集已进入终态的本地 Pi 子代理 `.jsonl` 累计用量，使未点开查看正文的子代理也能在
+   * 同组会话用量面板显示准确 Token 与费用（幂等替换，绝不重复累加）。
+   */
+  private syncPiSubagentUsage(child: Live): void {
+    if (this.stopped || harnessOf(child.record.agentId) !== 'pi' || !child.record.acpSessionId) {
+      return
+    }
+    const connection =
+      child.connection ?? this.deps.agents.runtime(child.record.agentId)?.connection
+    if (!connection?.readSubagentUsage) return
+    const sessionId = child.id
+    const acpSessionId = child.record.acpSessionId
+    const cwd = workDir(child.record)
+    void (async () => {
+      try {
+        let computed = await connection.readSubagentUsage!(acpSessionId, cwd)
+        if (!computed && !this.stopped) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 400)
+            timer.unref?.()
+          })
+          if (this.stopped) return
+          computed = await connection.readSubagentUsage!(acpSessionId, cwd)
+        }
+        if (!computed || this.stopped) return
+        await this.applyPiSubagentUsage(sessionId, computed)
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not sync Pi subagent usage for ${sessionId}: ${logText(error)}`,
+        )
+      }
+    })()
+  }
+
+  private async applyPiSubagentUsage(sessionId: string, computed: SessionUsage): Promise<void> {
+    if (this.stopped) return
+    const live = this.live.get(sessionId)
+    if (live) {
+      const next = mergePiSubagentUsage(live.thread.session.usage, computed)
+      if (!next) return
+      this.update(live, { usage: next })
+      this.persist(live)
+      if (!live.childRunning && this.deps.threads) {
+        this.checkpoint(live, { final: true })
+      }
+      return
+    }
+    const record = this.records.get(sessionId)
+    if (!record || !this.deps.threads) return
+    const stored = await this.readPage(record, (store) =>
+      store.page(record.id, null, null, 'refs', true),
+    )
+    if (!stored || this.stopped || this.live.has(sessionId) || !this.records.has(sessionId)) return
+    const next = mergePiSubagentUsage(stored.session.usage, computed)
+    if (!next) return
+    await this.deps.threads
+      .write(record.id, {
+        head: stored.head,
+        session: { ...stored.session, usage: next },
+        entries: [],
+      })
+      .catch(() => {})
   }
 
   /** Stops the fork asked for the session's suggestion; true when one was running. */
@@ -37948,7 +38315,7 @@ export class SessionManager {
       if (!isValueOf(option, value)) {
         throw invalidParams(t('session.notAChoice', { value: String(value), option: option.name }))
       }
-      // 会话运行中切换兼容模型时预约至当前回合结束后生效，避免中途覆盖当前回合或被底层运行态忽略/回退。
+      // Queue model switches made while a turn is running so they take effect after turn end.
       if (
         option.category === 'model' &&
         typeof value === 'string' &&
@@ -37957,15 +38324,37 @@ export class SessionManager {
       ) {
         const actual = String(option.value)
         if (value === actual) {
+          const baseThought = live.pendingModelSwitch?.baseThoughtLevel
           live.pendingModelSwitch = null
-          this.syncPendingModelView(live)
+          this.syncPendingModelView(live, baseThought)
           return
         }
-        live.pendingModelSwitch = { optionId, value, remember: opts.remember }
-        // 若此前运行中预约了第三方服务商，则清除冲突服务商预约；若预约的是切回官方（provider: null）则协同保留。
+        const baseThoughtLevel =
+          live.pendingModelSwitch?.baseThoughtLevel !== undefined
+            ? live.pendingModelSwitch.baseThoughtLevel
+            : (live.thread.session.config.find(
+                (o) => o.category === 'thought_level' && o.type === 'select',
+              ) ?? null)
+        live.pendingModelSwitch = { optionId, value, remember: opts.remember, baseThoughtLevel }
+        // Clear any conflicting third-party provider switch while preserving an official switch.
         if (live.pendingProviderSwitch?.provider) {
           live.pendingProviderSwitch = null
           this.update(live, { pendingProvider: null })
+        }
+        this.syncPendingModelView(live)
+        return
+      }
+      // Queue effort changes targeting a pending model switch so they apply after the model switch.
+      if (
+        option.category === 'thought_level' &&
+        typeof value === 'string' &&
+        !opts.fromPendingSwitch &&
+        live.pendingModelSwitch !== null &&
+        this.isTurnBusyForModelSwitch(live)
+      ) {
+        live.pendingModelSwitch = {
+          ...live.pendingModelSwitch,
+          effort: { optionId, value, remember: opts.remember },
         }
         this.syncPendingModelView(live)
         return
@@ -37979,12 +38368,21 @@ export class SessionManager {
         harnessOf(live.record.agentId) === 'codex' &&
         this.isCodexExplicitOfficialAllowed(live.record.agentId) &&
         (this.isCodexProviderFailure(live) || live.record.provider !== undefined)
-      if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverCodexModel) {
+      const canRecoverOmpModel =
+        !live.connection &&
+        status === 'failed' &&
+        option.category === 'model' &&
+        typeof value === 'string' &&
+        !opts.fromPendingSwitch &&
+        harnessOf(live.record.agentId) === 'omp' &&
+        parseOmpModelRestoreError(live.thread.session.error?.message) !== null
+      const canRecoverModel = canRecoverCodexModel || canRecoverOmpModel
+      if (!live.connection && status !== 'closed' && status !== 'ready' && !canRecoverModel) {
         throw busyError(status)
       }
       if (
         option.idleOnly &&
-        (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverCodexModel))
+        (live.turn || (status !== 'ready' && status !== 'closed' && !canRecoverModel))
       ) {
         throw new HostError('busy', t('session.configBetweenTurns', { option: option.name }))
       }
@@ -38029,13 +38427,20 @@ export class SessionManager {
         !isWorktreeUnreadable(live.record.worktree)
       ) {
         const previousConfig = live.thread.session.config
-        const next = previousConfig.map((item): ConfigOption =>
+        const rawNext = previousConfig.map((item): ConfigOption =>
           item.id === optionId ? { ...item, value } : item,
         )
         const modelBefore = modelOf(previousConfig)
-        const modelAfter = modelOf(next)
+        const modelAfter = modelOf(rawNext)
         const modelChanged =
           modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+        const next =
+          option.category === 'model' && modelAfter !== null
+            ? this.reconcileConfigForModel(live.record.agentId, rawNext, modelAfter, {
+                previousConfig,
+                preferKnown: true,
+              }).config
+            : rawNext
         if (modelChanged) {
           live.contextRevision++
           live.contextOverflowCompactTried = false
@@ -38151,10 +38556,24 @@ export class SessionManager {
           live.failure = null
           this.update(live, { status: 'closed', error: null })
           this.save(live)
+        } else if (canRecoverOmpModel) {
+          live.failure = null
+          this.update(live, { status: 'closed', error: null })
+          this.save(live)
         }
+        const attachFallbackModel =
+          harnessOf(live.record.agentId) === 'omp' &&
+          option.category === 'model' &&
+          typeof value === 'string'
+            ? value
+            : undefined
         let connection: AgentConnection
         try {
-          connection = await this.attachClosed(live, targetMode)
+          connection = await this.attachClosed(
+            live,
+            targetMode,
+            attachFallbackModel ? { fallbackModel: attachFallbackModel } : undefined,
+          )
         } catch (attachError) {
           const missingProvider =
             codexModelSwitch &&
@@ -38251,7 +38670,42 @@ export class SessionManager {
             option.category === 'mode'
               ? mergePreservedConfig(previousConfig, config)
               : config
-          const next = this.withPendingModel(live, mergeConfig(previousConfig, merged))
+          let mergedNext = mergeConfig(previousConfig, merged)
+          const modelAfterRaw = modelOf(mergedNext)
+          if (option.category === 'model' && modelAfterRaw !== null) {
+            const reconciled = this.reconcileConfigForModel(
+              live.record.agentId,
+              mergedNext,
+              modelAfterRaw,
+              { previousConfig },
+            )
+            mergedNext = reconciled.config
+            if (
+              reconciled.effortSync !== null &&
+              live.connection === connection &&
+              !connection.isClosed
+            ) {
+              try {
+                const synced = await connection.setConfigOption(
+                  live.record.acpSessionId,
+                  reconciled.effortSync.id,
+                  reconciled.effortSync.value,
+                )
+                if (!live.closing && this.live.get(sessionId) === live) {
+                  mergedNext = this.reconcileConfigForModel(
+                    live.record.agentId,
+                    mergeConfig(mergedNext, synced),
+                    modelAfterRaw,
+                    { previousConfig, pickedEffort: reconciled.effortSync.value },
+                  ).config
+                }
+              } catch {
+                // Keep locally reconciled effort if the agent rejects the follow-up effort update.
+              }
+            }
+          }
+          if (live.closing || this.live.get(sessionId) !== live) return
+          const next = this.withPendingModel(live, mergedNext)
           const modelAfter = modelOf(next)
           const modelChanged =
             modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
@@ -43670,7 +44124,12 @@ export class SessionManager {
     this.deps.events.ended(records.map((record) => record.id))
   }
 
-  /** Removes a project's sessions from the index, closing live ones first. */
+  /**
+   * Removes a project's sessions from the index, closing all live sessions cleanly first.
+   * Routine and workflow task histories are preserved because `projects.remove` does not delete
+   * routines or workflow tasks, though any active live routine/task turns under the project are
+   * stopped and closed with their thread histories flushed.
+   */
   async removeProject(projectPath: string, extraFolders: readonly string[] = []): Promise<void> {
     const primaryKey = pathKey(projectPath, this.deps.platform)
     const keys = new Set([
@@ -43681,29 +44140,79 @@ export class SessionManager {
       keys.has(pathKey(item.projectPath, this.deps.platform)) ||
       (item.projectOwner !== undefined &&
         pathKey(item.projectOwner, this.deps.platform) === primaryKey)
+    const resolveRoot = (record: SessionRecord): SessionRecord => {
+      let current = record
+      const visited = new Set<string>([current.id])
+      while (current.origin === 'subagent' && current.parentId !== null) {
+        if (visited.has(current.parentId)) break
+        visited.add(current.parentId)
+        const parent = this.live.get(current.parentId)?.record ?? this.records.get(current.parentId)
+        if (!parent) break
+        current = parent
+      }
+      return current
+    }
     await Promise.all(
       [...this.live.values()]
         .filter((l) => l.prepared && belongs(l.record))
         .map((l) => this.dropPrepared(l)),
     )
-    const inProject = this.list().filter((s) => belongs(s))
-    await Promise.all(inProject.map((summary) => this.settled(summary.id)))
-    for (const summary of inProject) {
-      const live = this.live.get(summary.id)
-      if (!live) continue
-      live.closing = true
-      live.removing = true
+    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
+    const removedRecords: SessionRecord[] = []
+    const retainedRecords: SessionRecord[] = []
+    for (const id of ids) {
+      const live = this.live.get(id)
+      if (live?.prepared) continue
+      const record = live?.record ?? this.records.get(id)
+      if (!record) continue
+      const root = record.origin === 'subagent' ? resolveRoot(record) : record
+      if (!belongs(record) && !belongs(root)) continue
+      if (root.origin === 'routine' || root.origin === 'task') {
+        retainedRecords.push(record)
+      } else {
+        removedRecords.push(record)
+      }
     }
-    for (const summary of inProject) {
-      if (summary.origin === 'user') await this.closeOne(summary.id, false)
+    const orderChildrenFirst = (list: readonly SessionRecord[]): SessionRecord[] => [
+      ...list.filter((record) => record.origin === 'subagent'),
+      ...list.filter((record) => record.origin !== 'subagent'),
+    ]
+    const orderedRemoved = orderChildrenFirst(removedRecords)
+    const orderedRetained = orderChildrenFirst(retainedRecords)
+    await Promise.all([
+      ...orderedRemoved.map((record) => this.settled(record.id)),
+      ...orderedRetained.map((record) => this.settled(record.id)),
+    ])
+    // Stop and flush live routine/task sessions (and their subagents) without deleting their history.
+    const liveRetained = orderedRetained.filter((record) => this.live.has(record.id))
+    if (liveRetained.length > 0) {
+      for (const record of liveRetained) {
+        await this.withdrawSessionDecisions(record.id)
+      }
+      await this.closeAll(liveRetained, true)
+      for (const record of liveRetained) this.dropContinue(record.id)
+      this.deps.events.ended(liveRetained.map((record) => record.id))
     }
-    for (const summary of inProject) {
-      const live = this.live.get(summary.id)
-      if (live) this.dropLive(live)
-      this.forget(summary.id)
+    for (const record of orderedRemoved) {
+      await this.withdrawSessionDecisions(record.id)
+      this.clearContinueTimer(record.id)
+      this.continueRetries.delete(record.id)
+      this.limitRelayChain.delete(record.id)
+      this.autoSwitchingLimit.delete(record.id)
     }
-    this.saveIndex([])
-    this.removeThreads(inProject.map((summary) => summary.id))
+    if (orderedRemoved.length > 0) {
+      await this.closeAll(orderedRemoved, false)
+      const removedIds = orderedRemoved.map((record) => record.id)
+      this.deps.events.ended(removedIds)
+      for (const record of orderedRemoved) {
+        const live = this.live.get(record.id)
+        if (live) this.dropLive(live)
+        this.forget(record.id)
+      }
+      this.saveIndex([])
+      this.deps.agentInbox?.removeForSessions(removedIds)
+      this.removeThreads(removedIds)
+    }
   }
 
   /**
@@ -46253,6 +46762,30 @@ export function sameSummaryValue(a: unknown, b: unknown): boolean {
     countB++
   }
   return countA === countB
+}
+
+/**
+ * Merges cumulative `.jsonl` usage collected for a Pi subagent into its existing `SessionUsage`,
+ * returning `null` when nothing changed so repeated terminal syncs are strictly idempotent.
+ */
+function mergePiSubagentUsage(
+  existing: SessionUsage | null | undefined,
+  computed: SessionUsage,
+): SessionUsage | null {
+  const next: SessionUsage = {
+    used: computed.used > 0 ? computed.used : (existing?.used ?? 0),
+    size: computed.size > 0 ? computed.size : (existing?.size ?? 0),
+    cost: computed.cost ?? existing?.cost ?? null,
+    tokens: computed.tokens ?? existing?.tokens ?? null,
+    ...(existing?.cache ? { cache: existing.cache } : {}),
+    ...(computed.pending
+      ? { pending: true }
+      : existing?.pending && !(computed.used > 0)
+        ? { pending: true }
+        : {}),
+  }
+  if (existing && sameSummaryValue(existing, next)) return null
+  return next
 }
 
 /** Decouples fields that may be mutated in place on a record or live session before caching. */

@@ -11839,4 +11839,109 @@ describe('Bot read-only mode worktree bypass and handoff full-access preservatio
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('coalesces concurrent list_targets probes across different timeouts and honors allowCached TTL + invalidation (#6540)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-targets-cache-'))
+    const localSessions = makeFakeSessionBridge()
+    let nowMs = 50_000
+    let remoteCalls = 0
+    let resolveSlowProbe: ((answer: { ok: true; data: BotHostTarget[] }) => void) | null = null
+    let remoteMode: 'slow' | 'fast' = 'slow'
+    let remoteName = 'Build Linux'
+
+    const makeRemoteTarget = (): BotHostTarget => ({
+      hostId: 'remote-1',
+      name: remoteName,
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+      load: { cpuPct: 12, memPct: 40, workingSessions: 1 },
+    })
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 4, allowAgentHandoff: false } }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          remoteCalls += 1
+          if (remoteMode === 'slow') {
+            return await new Promise<{ ok: true; data: BotHostTarget[] }>((resolve) => {
+              resolveSlowProbe = resolve
+            })
+          }
+          return { ok: true, data: [makeRemoteTarget()] }
+        }
+        return { ok: false, code: 'failed', message: 'unexpected' }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => nowMs,
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Cache Bot',
+        handle: 'cachebot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'write' },
+          { kind: 'computer', hostId: 'remote-1', level: 'write' },
+        ],
+      })
+
+      // 1. Concurrent callers with different remoteTimeoutMs coalesce onto ONE callRemote RPC.
+      //    The fast-timeout caller returns fallback without cancelling the slower waiter.
+      const waiterNoTimeout = mgr.listTargets(undefined, undefined, { allowCached: true })
+      const waiterFastTimeout = mgr.listTargetsForBot(bot.id, undefined, {
+        allowCached: true,
+        remoteTimeoutMs: 25,
+      })
+      await vi.waitFor(() => expect(remoteCalls).toBe(1))
+      const timedOut = await waiterFastTimeout
+      expect(timedOut.authorized.some((t) => t.hostId === 'remote-1')).toBe(false)
+
+      // Resolving the single shared remote probe delivers the full target list to waiterNoTimeout.
+      resolveSlowProbe!({ ok: true, data: [makeRemoteTarget()] })
+      const resolved = await waiterNoTimeout
+      expect(resolved.find((t) => t.hostId === 'remote-1')?.name).toBe('Build Linux')
+      expect(remoteCalls).toBe(1)
+
+      // 2. Within REMOTE_TARGETS_TTL_MS (30s), allowCached: true returns cached targets with 0 RPCs.
+      remoteMode = 'fast'
+      nowMs += 10_000
+      const cached = await mgr.listTargets(undefined, undefined, { allowCached: true })
+      expect(remoteCalls).toBe(1)
+      expect(cached.find((t) => t.hostId === 'remote-1')?.name).toBe('Build Linux')
+
+      // 3. Explicit force (allowCached: false) bypasses the warm cache and probes fresh.
+      remoteName = 'Build Linux v2'
+      const forced = await mgr.listTargets(undefined, undefined, { allowCached: false })
+      expect(remoteCalls).toBe(2)
+      expect(forced.find((t) => t.hostId === 'remote-1')?.name).toBe('Build Linux v2')
+
+      // 4. onRemoteEvent invalidates cache even within 30s TTL.
+      remoteName = 'Build Linux v3'
+      await mgr.onRemoteEvent({ kind: 'host_renamed', hostId: 'remote-1', hostName: remoteName })
+      nowMs += 1_000
+      const afterRename = await mgr.listTargets(undefined, undefined, { allowCached: true })
+      expect(remoteCalls).toBe(3)
+      expect(afterRename.find((t) => t.hostId === 'remote-1')?.name).toBe('Build Linux v3')
+
+      // 5. After TTL expires (> 30s), allowCached: true refreshes automatically.
+      nowMs += 31_000
+      await mgr.listTargets(undefined, undefined, { allowCached: true })
+      expect(remoteCalls).toBe(4)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

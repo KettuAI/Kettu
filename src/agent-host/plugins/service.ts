@@ -24,6 +24,7 @@ import {
   toolTrigger,
   type InstalledKettuPlugin,
   type PluginContents,
+  type PluginHeldServer,
   type PluginPlan,
   type PluginResource,
   type PluginSettingValue,
@@ -78,8 +79,8 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
-import { refusal } from './manifest'
-import { serverSpec } from './mcp'
+import { packagePath, refusal } from './manifest'
+import { serverSpec, type PortableServer } from './mcp'
 import {
   MANIFEST_FILE,
   PACKAGE_LIMITS,
@@ -88,7 +89,12 @@ import {
   type PackageFile,
   type PluginPackage,
 } from './package'
-import { emptyPluginsFile, type PluginRecord, type PluginsFile } from './store'
+import {
+  emptyPluginsFile,
+  type PluginAccessDigests,
+  type PluginRecord,
+  type PluginsFile,
+} from './store'
 
 const TAR_LIMITS: TarLimits = {
   downloadBytes: 64 * 1024 * 1024,
@@ -288,14 +294,168 @@ function taken(
   })
 }
 
-/** What a newer version asks for that the one in place does not. */
+function sha256Hex(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
+}
+
+/** Package-relative paths referenced by a stdio server's arguments (`./...` or `${PLUGIN_ROOT}/...`). */
+function serverReferencedPaths(server: Extract<PortableServer, { type: 'stdio' }>): string[] {
+  const paths = new Set<string>()
+  const add = (candidate: string): void => {
+    const resolved = packagePath(candidate)
+    if (resolved !== null) paths.add(resolved)
+  }
+  for (const arg of server.args) {
+    if (arg.startsWith('./')) {
+      add(arg)
+    } else if (arg.startsWith('${PLUGIN_ROOT}/')) {
+      add(`./${arg.slice('${PLUGIN_ROOT}/'.length)}`)
+    }
+  }
+  return [...paths].sort()
+}
+
+/**
+ * Computes canonical SHA-256 digests of every MCP server definition (including `env`, `headers`,
+ * `command`, `args`, `cwd`, `url`, and bundled executable/script file contents) and any Tier 3
+ * `native` declaration or native binary files in the package.
+ */
+export function computePackageAccessDigests(pkg: PluginPackage): PluginAccessDigests {
+  const fileHashes = new Map<string, string>()
+  const hashFile = (relPath: string): string | null => {
+    const cached = fileHashes.get(relPath)
+    if (cached !== undefined) return cached
+    const file = pkg.files.find((entry) => entry.path === relPath)
+    if (!file) return null
+    const digest = sha256Hex(file.data)
+    fileHashes.set(relPath, digest)
+    return digest
+  }
+
+  const servers: Record<string, string> = {}
+  for (const srv of pkg.servers) {
+    const payload =
+      srv.type === 'stdio'
+        ? {
+            type: srv.type,
+            command: srv.command,
+            bundled: srv.bundled,
+            bundledHash: srv.bundled ? hashFile(srv.command) : null,
+            args: srv.args,
+            argFiles: serverReferencedPaths(srv)
+              .map((relPath) => [relPath, hashFile(relPath)] as const)
+              .filter(([, digest]) => digest !== null),
+            env: [...srv.env].sort(([a], [b]) => a.localeCompare(b)),
+            cwd: srv.cwd,
+          }
+        : {
+            type: srv.type,
+            url: srv.url,
+            headers: [...srv.headers].sort(([a], [b]) =>
+              a.toLowerCase().localeCompare(b.toLowerCase()),
+            ),
+          }
+    servers[srv.name] = sha256Hex(stableJson(payload))
+  }
+
+  const nativeJsonFiles = ['native.json', 'sh.kettu/native.json']
+    .map((relPath) => [relPath, hashFile(relPath)] as const)
+    .filter(([, digest]) => digest !== null)
+  const nativeBinaries = pkg.files
+    .filter((entry) => isNativeBinaryPackagePath(entry.path))
+    .map((entry) => [entry.path, hashFile(entry.path)] as const)
+    .sort(([a], [b]) => a.localeCompare(b))
+  const manifestNative = pkg.manifest.kettu?.native ?? null
+  const hasNative = pkg.contents.native === true || nativeBinaries.length > 0
+  const native = hasNative
+    ? sha256Hex(
+        stableJson({
+          manifestNative,
+          nativeJsonFiles,
+          nativeBinaries,
+        }),
+      )
+    : null
+
+  return { servers, native }
+}
+
+export interface AddedAccess {
+  script: boolean
+  permissions: string[]
+  servers: PluginHeldServer[]
+  native: boolean
+  nativeDigest?: string
+}
+
+/** What a newer version asks for or changes in privileged capabilities compared to the installed one. */
 export function addedAccess(
-  before: Pick<PluginContents, 'script' | 'permissions'>,
-  after: Pick<PluginContents, 'script' | 'permissions'>,
-): { script: boolean; permissions: string[] } {
+  before: Pick<PluginContents, 'script' | 'permissions'> &
+    Partial<Pick<PluginContents, 'servers' | 'native'>>,
+  after: Pick<PluginContents, 'script' | 'permissions'> &
+    Partial<Pick<PluginContents, 'servers' | 'native'>>,
+  digests?: {
+    before?: PluginAccessDigests | null
+    after?: PluginAccessDigests | null
+  },
+): AddedAccess {
+  const beforeServers = new Map((before.servers ?? []).map((srv) => [srv.name, srv]))
+  const beforeServerDigests = digests?.before?.servers
+  const afterServerDigests = digests?.after?.servers
+  const servers: PluginHeldServer[] = []
+  for (const srv of after.servers ?? []) {
+    const prev = beforeServers.get(srv.name)
+    const afterDigest = afterServerDigests?.[srv.name]
+    const beforeDigest = beforeServerDigests?.[srv.name]
+    if (!prev) {
+      servers.push({
+        name: srv.name,
+        type: srv.type,
+        runs: srv.runs,
+        change: 'added',
+        ...(afterDigest ? { digest: afterDigest } : {}),
+      })
+      continue
+    }
+    const changed =
+      prev.type !== srv.type ||
+      prev.runs !== srv.runs ||
+      (afterDigest !== undefined && beforeDigest !== afterDigest)
+    if (changed) {
+      servers.push({
+        name: srv.name,
+        type: srv.type,
+        runs: srv.runs,
+        change: 'changed',
+        ...(afterDigest ? { digest: afterDigest } : {}),
+      })
+    }
+  }
+
+  const afterNativeDigest = digests?.after?.native ?? undefined
+  const beforeNativeDigest = digests?.before?.native ?? undefined
+  const beforeHasNative = before.native === true || beforeNativeDigest !== undefined
+  const afterHasNative = after.native === true || afterNativeDigest !== undefined
+  const native =
+    afterHasNative &&
+    (!beforeHasNative ||
+      (afterNativeDigest !== undefined && beforeNativeDigest !== afterNativeDigest))
+
   return {
     script: before.script === null && after.script !== null,
     permissions: after.permissions.filter((item) => !before.permissions.includes(item)),
+    servers,
+    native,
+    ...(native && afterNativeDigest ? { nativeDigest: afterNativeDigest } : {}),
   }
 }
 
@@ -1008,6 +1168,7 @@ export class PluginsService {
       // 纵深防线：核对实际下载包的能力未超出 S6 审批清单，防范远端包能力膨胀绕过门禁
       const actualHasScript = fetched.pkg.contents.script !== null
       const actualHasNative =
+        fetched.pkg.contents.native === true ||
         fetched.pkg.contents.servers.some((server) => server.type === 'stdio') ||
         fetched.pkg.files.some((entry) => isNativeBinaryPackagePath(entry.path))
       const approvedPerms = new Set(item.permissions ?? [])
@@ -1208,6 +1369,20 @@ export class PluginsService {
     })
   }
 
+  /** Resolves the installed package's access digests, reading from disk for legacy persisted records. */
+  private async baselineAccessDigests(record: PluginRecord): Promise<PluginAccessDigests | null> {
+    if (record.accessDigests) return record.accessDigests
+    try {
+      const files = await readPackageFolder(this.packageDir(record))
+      const pkg = readPackage(files, this.deps.appVersion)
+      const digests = computePackageAccessDigests(pkg)
+      record.accessDigests = digests
+      return digests
+    } catch {
+      return null
+    }
+  }
+
   /**
    * Fetches the source's current version and installs it over `record` when it is newer; with
    * `agreed`, the user answered the update that waited, which is installed unless it grew since.
@@ -1221,19 +1396,47 @@ export class PluginsService {
       return
     }
     if (!agreed && fetched.revision === record.declined) return
-    const added = addedAccess(record.contents, fetched.pkg.contents)
+    const beforeDigests = await this.baselineAccessDigests(record)
+    const afterDigests = computePackageAccessDigests(fetched.pkg)
+    const added = addedAccess(record.contents, fetched.pkg.contents, {
+      before: beforeDigests,
+      after: afterDigests,
+    })
     const shown = record.held
-    const waits = added.script || added.permissions.length > 0
+    const waits =
+      added.script || added.permissions.length > 0 || added.servers.length > 0 || added.native
+    const serverApproved = (srv: PluginHeldServer): boolean => {
+      const prev = (shown?.servers ?? []).find((item) => item.name === srv.name)
+      return (
+        prev !== undefined &&
+        prev.type === srv.type &&
+        prev.runs === srv.runs &&
+        prev.change === srv.change &&
+        prev.digest !== undefined &&
+        prev.digest === srv.digest
+      )
+    }
+    const nativeApproved =
+      !added.native ||
+      (shown?.native === true &&
+        shown.nativeDigest !== undefined &&
+        shown.nativeDigest === added.nativeDigest)
     const unapproved =
       shown === null ||
       (added.script && !shown.script) ||
-      added.permissions.some((item) => !shown.permissions.includes(item))
+      added.permissions.some((item) => !shown.permissions.includes(item)) ||
+      added.servers.some((srv) => !serverApproved(srv)) ||
+      !nativeApproved
     if (waits && (!agreed || unapproved)) {
       record.held = {
         version: fetched.pkg.contents.version,
         revision: fetched.revision ?? '',
-        ...added,
+        script: added.script,
+        permissions: added.permissions,
         declared: [...fetched.pkg.contents.permissions],
+        ...(added.servers.length > 0 ? { servers: added.servers } : {}),
+        ...(added.native ? { native: true } : {}),
+        ...(added.native && added.nativeDigest ? { nativeDigest: added.nativeDigest } : {}),
         foundAt: shown?.revision === fetched.revision ? shown.foundAt : this.now(),
       }
       record.availableUpdate = null
@@ -1513,6 +1716,7 @@ export class PluginsService {
     record.kept.workflows = workflows
     record.dir = dir
     record.contents = contents
+    record.accessDigests = computePackageAccessDigests(pkg)
     if (restore) {
       record.channelKinds = Object.fromEntries(
         Object.entries(restore.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),

@@ -10,6 +10,9 @@ export const EXTERNAL_ISOLATED_WORLD = 'kettu-external-control'
 /** 直连覆盖层宿主元素固定 ID，供点击遮挡检测自动跳过。 */
 export const EXTERNAL_OVERLAY_HOST_ID = '__kettu_ext_overlay_host__'
 
+/** Fixed DOM host ID used by the browser extension overlay; detected for main-process arbitration. */
+export const EXTENSION_OVERLAY_HOST_ID = '__kettu-ext-overlay-root'
+
 /** 护盾心跳租约超时毫秒数：若连接异常断开或桌面端退出，超时自动自毁护盾避免页面卡死。 */
 export const EXTERNAL_HEARTBEAT_TTL_MS = 4_500
 
@@ -30,10 +33,12 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
   return `(() => {
     const nextState = ${payload};
     const HOST_ID = ${JSON.stringify(EXTERNAL_OVERLAY_HOST_ID)};
+    const PEER_HOST_ID = ${JSON.stringify(EXTENSION_OVERLAY_HOST_ID)};
     const BINDING = ${JSON.stringify(EXTERNAL_CONTROL_BINDING)};
     const HEARTBEAT_TTL_MS = ${EXTERNAL_HEARTBEAT_TTL_MS};
     const BUBBLE_MS = 2600;
     const NUDGE_THROTTLE_MS = 450;
+    const CONFLICT_THROTTLE_MS = 1000;
 
     if (!globalThis.__kettuExternalOverlayInit) {
       globalThis.__kettuExternalOverlayInit = true;
@@ -46,6 +51,8 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
       let lastWheelNudge = 0;
       let lastKeyNudge = 0;
       let bubbleVisible = false;
+      let lastConflictNode = null;
+      let lastConflictReportAt = 0;
 
       const refs = {
         host: null,
@@ -59,11 +66,30 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         btn: null,
       };
 
-      const send = (type) => {
+      const send = (type, extra) => {
         try {
           const fn = globalThis[BINDING];
-          if (typeof fn === 'function') fn(JSON.stringify({ type }));
+          if (typeof fn === 'function') {
+            fn(JSON.stringify(extra ? { type, ...extra } : { type }));
+          }
         } catch {}
+      };
+
+      const checkPeerOverlayConflict = () => {
+        const peer = document.getElementById(PEER_HOST_ID);
+        if (!peer) {
+          lastConflictNode = null;
+          return;
+        }
+        const now = Date.now();
+        if (peer === lastConflictNode && now - lastConflictReportAt < CONFLICT_THROTTLE_MS) {
+          return;
+        }
+        lastConflictNode = peer;
+        lastConflictReportAt = now;
+        // Never remove the peer overlay DOM node directly: report via the isolated-world binding
+        // so the main process verifies real ownership and cleanly detaches any conflicting peer.
+        send('overlay-conflict', { conflictingHostId: PEER_HOST_ID });
       };
 
       const isZhLocale = () => {
@@ -152,6 +178,8 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         stopWatchdog();
         hideBubble();
         injectingDepth = 0;
+        lastConflictNode = null;
+        lastConflictReportAt = 0;
         current = { ...current, kind: 'idle' };
         const existing = document.getElementById(HOST_ID);
         if (existing) existing.remove();
@@ -659,6 +687,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           return;
         }
         ensureRoot();
+        checkPeerOverlayConflict();
         if (!refs.host || !refs.light || !refs.pill || !refs.text || !refs.btn) return;
         if (current.theme === 'light' || current.theme === 'dark') {
           refs.host.setAttribute('data-theme', current.theme);

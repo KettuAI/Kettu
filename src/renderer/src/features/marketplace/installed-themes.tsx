@@ -23,6 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { toHandle } from '@shared/market-publish'
 import { readThemeMix } from '@shared/theme-mix'
 import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
@@ -77,6 +78,7 @@ import { openMarketplace } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { itemKey, matchesText, updateFor } from './model'
 import { openPluginPage } from './plugin-landing'
+import { usePublishedStore } from './published-hooks'
 import { themePartsOf } from './theme-hooks'
 
 type InstallError = ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' }
@@ -97,18 +99,23 @@ export function InstalledThemesSection({
   query = '',
   compact = false,
   onOpenAllThemes,
+  onPublishPath,
 }: {
   query?: string
   /** When shown inline inside Installed > All, omit the Mix section and show a link to Themes. */
   compact?: boolean
   onOpenAllThemes?: () => void
+  onPublishPath?: (path: string) => void
 }) {
   const { t } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
+  const publishedStore = usePublishedStore()
+  const published = publishedStore((s) => s.published)
   const themesState = useThemesStore((s) => s.state)
   const { installed, chosen, failed, failedPlugins } = themesState
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
+  const [localPaths, setLocalPaths] = useState<Map<string, string>>(() => new Map())
   const [notice, setNotice] = useState<InstallNotice | null>(null)
   const [conflict, setConflict] = useState<Conflict | null>(null)
   const [replaceOpen, setReplaceOpen] = useState(false)
@@ -123,6 +130,29 @@ export function InstalledThemesSection({
       .get()
       .then(receiveThemes, (e: unknown) => setNotice({ kind: 'error', message: errorMessage(e) }))
   }, [])
+
+  useEffect(() => {
+    if (!onPublishPath || isWeb) return
+    let active = true
+    void scope
+      .request('market.localThemes', undefined)
+      .then((res) => {
+        if (!active) return
+        setLocalPaths(new Map(res.themes.map((item) => [item.id, item.path])))
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [scope, onPublishPath, installed.length])
+
+  const publishedThemeSlugs = useMemo(() => {
+    const slugs = new Set<string>()
+    for (const listing of published?.mine?.listings ?? []) {
+      if (listing.kind === 'theme') slugs.add(listing.slug)
+    }
+    return slugs
+  }, [published])
 
   const applyColorTheme = async (id: string) => {
     setNotice(null)
@@ -370,6 +400,9 @@ export function InstalledThemesSection({
                 ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)
                 : null
             const effectiveItemTheme = resolveEffectiveTheme(themesState, item.id) ?? item.theme
+            const diskPath =
+              !item.plugin && !item.marketplace && !isWeb ? localPaths.get(item.id) : undefined
+            const isPublished = publishedThemeSlugs.has(toHandle(item.theme.name))
             return (
               <InstalledThemeRow
                 key={item.id}
@@ -383,6 +416,8 @@ export function InstalledThemesSection({
                 onUse={() => void applyColorTheme(item.id)}
                 onUpdate={() => updateMarketplaceTheme(item)}
                 onExport={() => exportTheme(effectiveItemTheme)}
+                onPublish={diskPath && onPublishPath ? () => onPublishPath(diskPath) : undefined}
+                isPublished={isPublished}
                 onReveal={
                   item.plugin ? undefined : () => run(() => window.kettu.themes.reveal(item.id))
                 }
@@ -553,6 +588,8 @@ function InstalledThemeRow({
   onUse,
   onUpdate,
   onExport,
+  onPublish,
+  isPublished,
   onReveal,
   onRemove,
 }: {
@@ -566,6 +603,8 @@ function InstalledThemeRow({
   onUse: () => void
   onUpdate: () => void
   onExport: () => void
+  onPublish?: () => void
+  isPublished?: boolean
   onReveal?: () => void
   onRemove?: (from: HTMLElement | null) => void
 }) {
@@ -671,6 +710,11 @@ function InstalledThemeRow({
                 : t('marketplace:themes.fromMarketplace')}
               {` \u00b7 v${item.marketplace.version}`}
             </span>
+          ) : item.github ? (
+            <span>
+              {`GitHub \u00b7 ${item.github.repo}`}
+              {item.theme.version ? ` \u00b7 v${item.theme.version}` : ''}
+            </span>
           ) : (
             <span>
               {t('settings:appearance.theme.file')}
@@ -697,6 +741,13 @@ function InstalledThemeRow({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => event.stopPropagation()}
       >
+        {onPublish && (
+          <Button size="sm" variant={isPublished ? 'secondary' : 'primary'} onClick={onPublish}>
+            {isPublished
+              ? t('marketplace:redesign.publish.newVersionShort')
+              : t('marketplace:published.publish')}
+          </Button>
+        )}
         {updateVersion && (
           <Button size="sm" variant="secondary" loading={updating} onClick={onUpdate}>
             {t('marketplace:themes.update')}

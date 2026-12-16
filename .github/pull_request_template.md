@@ -1,9 +1,28 @@
-<!-- What changes and why, in one or two sentences. -->
+## Summary & How It Works
 
-<!-- Link the issue: Closes #123, or Refs #123 when it stays open. -->
+<!-- Required for logic / behavior changes:
+1. What changed and why (root cause or goal).
+2. How it is implemented (key design / approach).
+3. End-to-end verification result (what you ran or observed). -->
+
+<!-- Link the issue: Closes #123, or Refs #123 if the issue stays open. -->
 
 Closes #
 
-<!-- How it was checked, in one line. -->
+## UI Comparison (Required for UI changes)
 
-<!-- For a UI change, add screenshots in light and dark. -->
+<!-- Mandatory whenever UI changes: attach Before and After screenshots (or a short screen recording), covering light and dark themes where applicable. UI PRs without Before/After comparison cannot be reviewed. Write "N/A" if no UI changed. -->
+
+| Before                           | After                           |
+| -------------------------------- | ------------------------------- |
+| <!-- paste before screenshot --> | <!-- paste after screenshot --> |
+
+## Checklist
+
+- [ ] Base branch is `dev` (not `main`)
+- [ ] PR title follows Conventional Commits 1.0.0 in English (e.g. `fix: ...`)
+- [ ] UI changes include **Before & After comparison screenshots / recording** (or N/A)
+- [ ] Logic / behavior changes clearly explain **how it works** and **end-to-end verification results**
+- [ ] Local checks pass (`pnpm format:check`, `pnpm lint`, `pnpm typecheck`, and relevant tests)
+- [ ] No unapproved third-party dependencies or incompatible-license code added
+- [ ] I have read, understood, and tested every line of this diff myself

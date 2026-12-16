@@ -54,6 +54,7 @@ import { resolveBotChatSessionId } from '@shared/prompt-stash'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -2463,6 +2464,7 @@ export function BotEmptyComposer({
       data-variant="new"
       data-locked={bot.paused || offline || undefined}
     >
+      <ThemeRegionBackground region="composer" />
       <ChatComposer
         top={
           stash.items.length > 0 ? (
@@ -2501,6 +2503,12 @@ export function BotEmptyComposer({
         addRequest={box.addRequest}
         {...(disabled ? { approvalModes: [] } : modeControl)}
         models={[]}
+        extra={
+          <PromptStashTrigger
+            visible={stash.canStash && !stash.disabled}
+            onStash={stash.stashCurrent}
+          />
+        }
         modelSlot={
           <AgentModelPicker
             hostId={hostId}
@@ -2517,27 +2525,21 @@ export function BotEmptyComposer({
         }
         voice={false}
         send={
-          <span className="kettu-send-group">
-            <PromptStashTrigger
-              visible={stash.canStash && !stash.disabled}
-              onStash={stash.stashCurrent}
+          blocked && holdsMessage ? (
+            <Tooltip>
+              <TooltipTrigger render={<span className="kettu-send-wrap" />}>
+                <SendButton disabled label={t('workbench.send')} />
+              </TooltipTrigger>
+              <TooltipContent>{blocked}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <SendButton
+              disabled={!canSend}
+              busy={sending}
+              label={t('workbench.send')}
+              onClick={() => void submitFirstPrompt()}
             />
-            {blocked && holdsMessage ? (
-              <Tooltip>
-                <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-                  <SendButton disabled label={t('workbench.send')} />
-                </TooltipTrigger>
-                <TooltipContent>{blocked}</TooltipContent>
-              </Tooltip>
-            ) : (
-              <SendButton
-                disabled={!canSend}
-                busy={sending}
-                label={t('workbench.send')}
-                onClick={() => void submitFirstPrompt()}
-              />
-            )}
-          </span>
+          )
         }
         labels={{
           composer: placeholder,

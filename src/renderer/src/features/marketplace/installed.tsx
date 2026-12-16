@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   ComputerTerminal01Icon,
   Download01Icon,
@@ -14,6 +15,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
+import { toHandle } from '@shared/market-publish'
 import {
   executeBatchUpdates,
   mapThemeMarketplaceUpdateOutcome,
@@ -74,6 +76,7 @@ import {
   keptItemKey,
   matchesText,
   oauthFlow,
+  parentPath,
   updateFor,
   type Listing,
 } from './model'
@@ -82,12 +85,14 @@ import { NativePluginIcon } from './native-plugin-icon'
 import {
   applyAvailablePluginUpdate,
   pluginBusy,
+  reloadPlugin,
   rollBackPlugin,
   setPluginOn,
 } from './plugin-actions'
 import { useInstalledPlugins, usePluginItemOff, usePluginPublisher } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
 import { openPluginPage } from './plugin-landing'
+import { usePublishedStore } from './published-hooks'
 import { missingWords, pluginDescription, pluginTitle } from './plugin-model'
 import { KETTU_ITEM } from './published-keys'
 import { SkeletonRows } from './rows'
@@ -102,7 +107,13 @@ import {
   useWorkflowStanding,
   type InspectedWorkflowUpdate,
 } from './workflow-actions'
-import { listingOrigin, workflowMatches, workflowName, workflowState } from './workflow-model'
+import {
+  listingOrigin,
+  workflowGroup,
+  workflowMatches,
+  workflowName,
+  workflowState,
+} from './workflow-model'
 
 type InstalledKindFilter = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflows' | 'themes'
 
@@ -220,21 +231,39 @@ export function InstalledView({
   onSubtabChange,
   onOpenImport,
   onOpenDiscover,
+  onPublishPath,
 }: {
   query: string
   subtab: MarketplaceInstalledTab
   onSubtabChange: (next: MarketplaceInstalledTab) => void
   onOpenImport: () => void
   onOpenDiscover: () => void
+  onPublishPath?: (path: string) => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const { useMcpStore, useMarketplaceStore, useSettingsStore } = scope
+  const publishedStore = usePublishedStore()
+  const published = publishedStore((s) => s.published)
   const loadMcp = useMcpStore((s) => s.load)
   const locale = currentLocale()
   const agentName = useAgentName()
   const pluginPublisher = usePluginPublisher()
   const themeReason = useReason()
+
+  const publishedMatch = useMemo(() => {
+    const paths = new Set<string>()
+    const slugs = new Set<string>()
+    if (published) {
+      for (const origin of Object.values(published.origins)) {
+        if (origin?.path) paths.add(origin.path)
+      }
+      for (const listing of published.mine?.listings ?? []) {
+        slugs.add(`${listing.kind}:${listing.slug}`)
+      }
+    }
+    return { paths, slugs }
+  }, [published])
 
   useEffect(() => {
     void loadMcp()
@@ -1281,6 +1310,12 @@ export function InstalledView({
                 key={plugin.id}
                 plugin={plugin}
                 onReviewHeld={(id) => setUpdatePluginId(id)}
+                isPublished={
+                  plugin.source.kind === 'local' &&
+                  (publishedMatch.paths.has(plugin.source.path) ||
+                    publishedMatch.slugs.has(`agent-plugin:${toHandle(plugin.contents.name)}`))
+                }
+                onPublish={onPublishPath}
               />
             ))}
             {nativeInstalled.map((native) => (
@@ -1314,7 +1349,18 @@ export function InstalledView({
           </div>
           <div className="mx-list">
             {filteredSkills.map((skill) => (
-              <InstalledSkillRow key={skill.id} skill={skill} />
+              <InstalledSkillRow
+                key={skill.id}
+                skill={skill}
+                isPublished={
+                  skill.source === 'local' &&
+                  Boolean(
+                    (skill.origin && publishedMatch.paths.has(skill.origin)) ||
+                    publishedMatch.slugs.has(`skill:${toHandle(skill.name)}`),
+                  )
+                }
+                onPublish={onPublishPath}
+              />
             ))}
           </div>
         </section>
@@ -1365,24 +1411,36 @@ export function InstalledView({
             )}
           </div>
           <div className="mx-list">
-            {filteredWorkflows.map((entry) => (
-              <InstalledWorkflowRow
-                key={entry.id}
-                entry={entry}
-                onReviewUpdate={(inspected) => setReviewWorkflow(inspected)}
-              />
-            ))}
+            {filteredWorkflows.map((entry) => {
+              const wfFolder = entry.file ? parentPath(entry.file) : null
+              const wfSlug = entry.workflow?.name ? toHandle(entry.workflow.name) : ''
+              return (
+                <InstalledWorkflowRow
+                  key={entry.id}
+                  entry={entry}
+                  onReviewUpdate={(inspected) => setReviewWorkflow(inspected)}
+                  isPublished={Boolean(
+                    (wfFolder && publishedMatch.paths.has(wfFolder)) ||
+                    (wfSlug && publishedMatch.slugs.has(`workflow:${wfSlug}`)),
+                  )}
+                  onPublish={onPublishPath}
+                />
+              )
+            })}
           </div>
         </section>
       )}
 
-      {filter === 'themes' && <InstalledThemesSection query={query} />}
+      {filter === 'themes' && (
+        <InstalledThemesSection query={query} onPublishPath={onPublishPath} />
+      )}
 
       {filter === 'all' && installedThemes.length > 0 && (
         <InstalledThemesSection
           query={query}
           compact
           onOpenAllThemes={() => onSubtabChange('themes')}
+          onPublishPath={onPublishPath}
         />
       )}
 
@@ -1465,9 +1523,13 @@ function BuiltIntoKettuSection({ summary }: { summary: string }) {
 function InstalledPluginRow({
   plugin,
   onReviewHeld,
+  isPublished,
+  onPublish,
 }: {
   plugin: InstalledKettuPlugin
   onReviewHeld: (pluginId: string) => void
+  isPublished?: boolean
+  onPublish?: (path: string) => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -1477,6 +1539,7 @@ function InstalledPluginRow({
   const state = pluginState(plugin)
   const busy = useBusy(pluginBusy(plugin.id))
   const open = () => openPluginPage(plugin.id)
+  const localPath = plugin.source.kind === 'local' ? plugin.source.path : null
 
   const warnLabel =
     state === 'needsSetup'
@@ -1509,6 +1572,14 @@ function InstalledPluginRow({
         <span className="mx-row__text">
           <b>
             {title}
+            {plugin.development && (
+              <span className="mx-tag" data-tone="blue">
+                {t('plugin.install.dev')}
+              </span>
+            )}
+            {plugin.development && currentVer && (
+              <span className="mx-tag mx-mono">v{currentVer}</span>
+            )}
             {verTransition && <span className="mx-ver-bump">{verTransition}</span>}
           </b>
           <small>
@@ -1524,6 +1595,26 @@ function InstalledPluginRow({
         </span>
       </button>
       <div className="mx-row__end">
+        {plugin.development && (
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={busy}
+            icon={<Icon icon={ArrowReloadHorizontalIcon} size={13} />}
+            onClick={() => void reloadPlugin(scope, plugin)}
+          >
+            {t('plugin.menu.reload')}
+          </Button>
+        )}
+        {localPath && onPublish && !isWeb && (
+          <Button
+            size="sm"
+            variant={isPublished ? 'secondary' : 'primary'}
+            onClick={() => onPublish(localPath)}
+          >
+            {isPublished ? t('redesign.publish.newVersionShort') : t('published.publish')}
+          </Button>
+        )}
         {plugin.held ? (
           <Button size="sm" variant="secondary" onClick={() => onReviewHeld(plugin.id)}>
             {t('mcp.review')}
@@ -1756,7 +1847,15 @@ function InstalledNativePluginRow({
   )
 }
 
-function InstalledSkillRow({ skill }: { skill: MarketSkill }) {
+function InstalledSkillRow({
+  skill,
+  isPublished,
+  onPublish,
+}: {
+  skill: MarketSkill
+  isPublished?: boolean
+  onPublish?: (path: string) => void
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const pluginOff = usePluginItemOff(skill.id)
@@ -1781,6 +1880,7 @@ function InstalledSkillRow({ skill }: { skill: MarketSkill }) {
       : communityVer
         ? `v${communityVer}`
         : null
+  const localPath = skill.source === 'local' && skill.origin ? skill.origin : null
 
   return (
     <div className="mx-row" data-dim={!skill.on ? '' : undefined}>
@@ -1795,6 +1895,11 @@ function InstalledSkillRow({ skill }: { skill: MarketSkill }) {
         </span>
       </button>
       <div className="mx-row__end">
+        {localPath && onPublish && !isWeb && (
+          <Button size="sm" variant="secondary" onClick={() => onPublish(localPath)}>
+            {isPublished ? t('redesign.publish.newVersionShort') : t('published.publish')}
+          </Button>
+        )}
         {hasUpdate && (
           <Button
             size="sm"
@@ -1951,9 +2056,13 @@ function InstalledMcpRow({ server, listing }: { server: MarketServer; listing: L
 function InstalledWorkflowRow({
   entry,
   onReviewUpdate,
+  isPublished,
+  onPublish,
 }: {
   entry: WireWorkflowEntry
   onReviewUpdate: (inspected: InspectedWorkflowUpdate) => void
+  isPublished?: boolean
+  onPublish?: (path: string) => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -1971,6 +2080,10 @@ function InstalledWorkflowRow({
   const plainLine = !entry.enabled ? t('installed.off') : t('redesign.installed.workflowMenu')
   const verTransition =
     state === 'ready' && update && origin ? `v${origin.version} → v${update}` : null
+  const localPublishFolder =
+    !isWeb && entry.file && workflowGroup(entry) !== 'community' && entry.source !== 'github'
+      ? parentPath(entry.file)
+      : null
 
   const handleUpdate = async () => {
     if (!origin || busy || inspecting) return
@@ -2019,6 +2132,11 @@ function InstalledWorkflowRow({
         </span>
       </button>
       <div className="mx-row__end">
+        {localPublishFolder && onPublish && (
+          <Button size="sm" variant="secondary" onClick={() => onPublish(localPublishFolder)}>
+            {isPublished ? t('redesign.publish.newVersionShort') : t('published.publish')}
+          </Button>
+        )}
         {state === 'ready' && update && (
           <Button
             size="sm"

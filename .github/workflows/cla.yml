@@ -1,0 +1,17 @@
+name: CLA
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  cla:
+    uses: KettuAI/.github/.github/workflows/cla-check.yml@main

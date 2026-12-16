@@ -4,6 +4,7 @@
 
 import { create } from 'zustand'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { IslandState } from '@shared/island'
 import type { Locale } from '@shared/locale'
 import type { PortConnectionState } from '@shared/port-rpc'
@@ -115,6 +116,7 @@ export function trayController(
     const state = store.getState()
     switch (event.type) {
       case 'agent.status':
+        if (!hasValidAgentId(event.status)) return
         store.setState({
           agents: [...state.agents.filter((a) => a.id !== event.status.id), event.status],
         })
@@ -165,7 +167,7 @@ export function trayController(
       const events = held
       held = null
       store.setState({
-        agents,
+        agents: filterValidAgentStatuses<AgentStatus>(agents),
         routines: Object.fromEntries(list.routines.map((routine) => [routine.id, routine])),
       })
       for (const event of events) apply(event)

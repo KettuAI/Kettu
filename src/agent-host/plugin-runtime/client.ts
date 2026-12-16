@@ -2,17 +2,23 @@
 // run, wakes plugins for what their manifests declare, calls them, delivers events and lets the
 // process go once no plugin is loaded.
 
+import { createRedactor } from '@shared/log/redact'
 import {
   isPluginId,
   pluginCallWaitMs,
   PLUGIN_CRASH_WINDOW_MS,
   PLUGIN_HOST_IDLE_STOP_MS,
+  PLUGIN_LOG_BUFFER_LIMIT,
+  PLUGIN_LOG_LINE_CHARS,
   PluginRequestError,
   type AgentToPluginHost,
   type PluginDeadline,
   type PluginError,
   type PluginHookReply,
   type PluginHostToAgent,
+  type PluginLogEntry,
+  type PluginLogLevel,
+  type PluginLogSource,
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
@@ -39,6 +45,9 @@ export interface PluginHostClientOptions {
    * of tracked/active state (such as on host disconnect or status removal).
    */
   onStatus?(plugins: PluginStatus[], dropped: readonly string[]): void
+  /** Masks secrets and host paths before storing a plugin log line in memory. */
+  redact?(pluginId: string, text: string): string
+  now?(): number
   timings?: PluginHostClientTimings
 }
 
@@ -69,6 +78,8 @@ function unavailable(message: string): PluginRequestError {
   return new PluginRequestError({ code: 'unavailable', message })
 }
 
+const LOG_LEVELS: ReadonlySet<string> = new Set(['debug', 'info', 'warn', 'error'])
+
 function isPluginError(value: unknown): value is PluginError {
   if (typeof value !== 'object' || value === null) return false
   const { code, message } = value as Record<string, unknown>
@@ -89,11 +100,16 @@ export class PluginHostClient {
   private readonly inFlightActivations = new Map<string, number>()
   private readonly deactivatedGeneration = new Map<string, number>()
   private statuses = new Map<string, PluginStatus>()
+  private readonly logBuffers = new Map<string, PluginLogEntry[]>()
+  private nextLogId = 1
+  private readonly defaultRedact = createRedactor()
+  private readonly now: () => number
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private readonly timings: PluginHostClientTimings
 
   constructor(private readonly options: PluginHostClientOptions) {
     this.timings = options.timings ?? TIMINGS
+    this.now = options.now ?? Date.now
   }
 
   /**
@@ -311,10 +327,66 @@ export class PluginHostClient {
 
   /** Lets a plugin that crashed too often be woken again. */
   async enable(pluginId: string): Promise<void> {
-    if (this.statuses.get(pluginId)?.state !== 'disabled') return
-    if (this.port) await this.request({ type: 'enable', pluginId })
-    else this.statuses.delete(pluginId)
-    this.changed()
+    const wasDisabled = this.statuses.get(pluginId)?.state === 'disabled'
+    if (this.port) {
+      try {
+        await this.request({ type: 'enable', pluginId })
+      } catch (error) {
+        if (!(error instanceof PluginRequestError && error.code === 'unavailable')) throw error
+      }
+    }
+    const stillDisabled = this.statuses.get(pluginId)?.state === 'disabled'
+    if (stillDisabled) this.statuses.delete(pluginId)
+    if (wasDisabled || stillDisabled) {
+      this.recordLog(pluginId, 'info', 'Plugin re-enabled; crash counter cleared', {
+        source: 'host',
+      })
+      this.changed()
+    }
+  }
+
+  /** Appends one redacted runtime or lifecycle log entry to a plugin's bounded ring buffer. */
+  recordLog(
+    pluginId: string,
+    level: PluginLogLevel,
+    text: string,
+    options?: { at?: number; source?: PluginLogSource },
+  ): void {
+    if (!isPluginId(pluginId)) return
+    const normalizedLevel: PluginLogLevel = LOG_LEVELS.has(level) ? level : 'info'
+    const redacted = this.options.redact
+      ? this.options.redact(pluginId, text)
+      : this.defaultRedact(text)
+    const bounded =
+      redacted.length > PLUGIN_LOG_LINE_CHARS
+        ? `${redacted.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
+        : redacted
+    let buffer = this.logBuffers.get(pluginId)
+    if (!buffer) {
+      buffer = []
+      this.logBuffers.set(pluginId, buffer)
+    }
+    buffer.push({
+      id: this.nextLogId++,
+      at: typeof options?.at === 'number' && Number.isFinite(options.at) ? options.at : this.now(),
+      level: normalizedLevel,
+      text: bounded,
+      ...(options?.source ? { source: options.source } : {}),
+    })
+    if (buffer.length > PLUGIN_LOG_BUFFER_LIMIT) {
+      buffer.splice(0, buffer.length - PLUGIN_LOG_BUFFER_LIMIT)
+    }
+  }
+
+  /** Returns the buffered redacted log entries for one plugin, oldest first. */
+  logs(pluginId: string): PluginLogEntry[] {
+    const buffer = this.logBuffers.get(pluginId)
+    return buffer ? buffer.map((entry) => ({ ...entry })) : []
+  }
+
+  /** Clears the buffered runtime logs for one plugin. */
+  clearLogs(pluginId: string): void {
+    this.logBuffers.delete(pluginId)
   }
 
   /** Every plugin that was woken since the agent host started, with why one is disabled. */
@@ -332,6 +404,18 @@ export class PluginHostClient {
     this.port = port
     port.onClose(() => {
       if (this.port !== port) return
+      for (const [id, st] of this.statuses) {
+        if (st.state === 'active') {
+          this.recordLog(
+            id,
+            'warn',
+            'Plugin host stopped unexpectedly; plugin will reload on use',
+            {
+              source: 'host',
+            },
+          )
+        }
+      }
       this.options.log('warn', 'The plugin host is gone; its plugins load again when woken')
       this.detach()
       this.settleIdle()
@@ -446,6 +530,22 @@ export class PluginHostClient {
       case 'function-call':
         this.answerFunction(port, message)
         return
+      case 'log': {
+        if (
+          !isPluginId(message.pluginId) ||
+          typeof message.level !== 'string' ||
+          typeof message.text !== 'string'
+        ) {
+          return
+        }
+        const source =
+          message.source === 'plugin' || message.source === 'host' ? message.source : undefined
+        this.recordLog(message.pluginId, message.level, message.text, {
+          at: message.at,
+          source,
+        })
+        return
+      }
     }
   }
 
@@ -471,26 +571,31 @@ export class PluginHostClient {
     const permissions = this.grants.get(pluginId) ?? []
     const missing = missingPermission(call.permission, permissions)
     if (missing !== null) {
+      const denied = `"${name}" needs the permission "${missing}", which this plugin does not have`
+      this.recordLog(pluginId, 'error', denied, { source: 'host' })
       fail({
         code: 'permission_denied',
-        message: `"${name}" needs the permission "${missing}", which this plugin does not have`,
+        message: denied,
       })
       return
     }
     let timer: ReturnType<typeof setTimeout> | undefined
+    const waitMs = pluginCallWaitMs(name, args)
     Promise.race([
       Promise.resolve().then(() => call.run({ pluginId, permissions }, args)),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('It took too long')),
-          pluginCallWaitMs(name, args),
-        )
+        timer = setTimeout(() => reject(new Error(`timed out after ${waitMs}ms`)), waitMs)
       }),
     ])
       .then(
         (result) => port.send({ type: 'function-result', callId, result: result ?? null }),
-        (error: unknown) =>
-          fail({ code: 'failed', message: error instanceof Error ? error.message : String(error) }),
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error)
+          this.recordLog(pluginId, 'error', `Host call "${name}" failed: ${message}`, {
+            source: 'host',
+          })
+          fail({ code: 'failed', message })
+        },
       )
       .finally(() => clearTimeout(timer))
   }

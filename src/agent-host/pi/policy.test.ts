@@ -42,6 +42,7 @@ async function evaluate(
     cwd: overrides.cwd ?? CWD,
     enforced: overrides.enforced ?? false,
     grants: overrides.grants,
+    autoAllow: overrides.autoAllow,
     additionalDirectories: overrides.additionalDirectories,
     skillRoots: overrides.skillRoots,
     localPlugins: overrides.localPlugins,
@@ -853,5 +854,45 @@ describe('evaluatePiPermission', () => {
     expect(
       await evaluate('bash', { command: "cat <<'EOF'\n$(id)\nEOF" }, { mode: 'auto' }),
     ).toEqual({ action: 'allow', source: 'auto' })
+  })
+
+  it('honors session autoAllow for nested codemode Kettu MCP calls without weakening non-autoAllow gates (#6389)', async () => {
+    const autoAllow = new Set([
+      'tool_search',
+      'mcp__kettu__list_agents',
+      'mcp__kettu__start_session',
+    ])
+    for (const mode of ['default', 'accept-edits', 'auto', 'plan'] as const) {
+      expect(
+        await evaluate(
+          'mcp__kettu__list_agents',
+          {},
+          { mode, enforced: true, parentToolCallId: 'codemode-call-1', autoAllow },
+        ),
+      ).toEqual({ action: 'allow', source: 'auto' })
+    }
+
+    // codemode itself, destructive Kettu MCP tools, and third-party MCP tools stay gated.
+    expect(
+      await evaluate(
+        'codemode',
+        { code: 'await mcp__kettu__list_agents()' },
+        { mode: 'auto', autoAllow },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+    expect(
+      await evaluate(
+        'mcp__kettu__delete_artifact',
+        { id: 'a1' },
+        { mode: 'auto', parentToolCallId: 'codemode-call-1', autoAllow },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'destructive', sessionGrant: null })
+    expect(
+      await evaluate(
+        'mcp__external__run',
+        {},
+        { mode: 'auto', enforced: true, parentToolCallId: 'codemode-call-1', autoAllow },
+      ),
+    ).toMatchObject({ action: 'ask', sessionGrant: null })
   })
 })

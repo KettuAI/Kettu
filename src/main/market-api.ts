@@ -1040,6 +1040,15 @@ export async function runMarketCall(
           )
           return { result }
         } catch (anonError) {
+          if (anonError instanceof MarketUnauthorized) {
+            return {
+              error: {
+                code: 'signed_out',
+                status: 401,
+                message: t('market.signedOut'),
+              },
+            }
+          }
           if (anonError instanceof MarketApiError) return { error: anonError.failure }
           return {
             error: { code: 'failed', status: null, message: (anonError as Error).message },

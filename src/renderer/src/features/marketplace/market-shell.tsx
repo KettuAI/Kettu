@@ -5,21 +5,24 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
-import { UserCircleIcon } from '@hugeicons/core-free-icons'
+import { Upload01Icon, UserCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { reviewVersions } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/affect/button'
 import { identityOf } from '@renderer/features/account/model'
-import { useAccountStore } from '@renderer/stores/account'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useAttentionSummary } from './hooks'
-import { usePublishedStore } from './published-hooks'
+import { useCanPublishNow, usePublishedStore } from './published-hooks'
 
 export type MarketSpace = 'discover' | 'installed' | 'you'
 
@@ -171,14 +174,30 @@ function MarketSpaceSwitcher({
           ? installedRef.current
           : null
 
-    if (!btn || !btn.offsetWidth) {
+    if (!btn) {
       pill.dataset.visible = 'false'
       wasVisibleRef.current = false
       return
     }
 
-    const targetLeft = btn.offsetLeft
-    const targetRight = Math.max(2, track.clientWidth - targetLeft - btn.offsetWidth)
+    const trackRect = track.getBoundingClientRect()
+    const btnRect = btn.getBoundingClientRect()
+    if (trackRect.width <= 0 || btnRect.width <= 0) {
+      pill.dataset.visible = 'false'
+      wasVisibleRef.current = false
+      return
+    }
+
+    // Measure with subpixel rects normalized by transform scale and actual border thickness so
+    // non-integer DPI scaling (e.g. Windows 125%) never drifts left/right by an integer pixel.
+    const styles = getComputedStyle(track)
+    const layoutWidth = parseFloat(styles.width)
+    const scaleX = layoutWidth > 0 ? trackRect.width / layoutWidth : 1
+    const borderLeft = parseFloat(styles.borderLeftWidth) || 0
+    const borderRight = parseFloat(styles.borderRightWidth) || 0
+    const innerWidth = Math.max(0, trackRect.width / scaleX - borderLeft - borderRight)
+    const targetLeft = Math.max(0, (btnRect.left - trackRect.left) / scaleX - borderLeft)
+    const targetRight = Math.max(0, innerWidth - targetLeft - btnRect.width / scaleX)
     const prevLeft = parseFloat(pill.style.left)
     // 首次就位、尺寸校准或从个人页返回时先无过渡落位，再原地弹入，避免从旧位置横飞。
     const instant =
@@ -420,20 +439,87 @@ function MarketSpaceSwitcher({
 export function MarketShellHeader({
   space,
   end,
+  onPublish,
+  publishHintOpen,
+  onPublishHintOpenChange,
   onPrefetchInstalled,
   onPrefetchYou,
 }: {
   space: MarketSpace
   end?: ReactNode
+  onPublish?: () => void
+  publishHintOpen?: boolean
+  onPublishHintOpenChange?: (open: boolean) => void
   onPrefetchInstalled?: () => void
   onPrefetchYou?: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
+  const cloudOff = useCloudOffHere()
+  const canPublish = useCanPublishNow()
   const attention = useAttentionSummary()
   const attentionCount = attention.needsAttention
   const updatesCount = attention.updatesCount
   const endRef = useRef<HTMLDivElement>(null)
+  const calloutWrapRef = useRef<HTMLDivElement>(null)
   const prevSpaceRef = useRef<MarketSpace>(space)
+  const [internalHintOpen, setInternalHintOpen] = useState(false)
+  const hintOpen = publishHintOpen ?? internalHintOpen
+  const setHintOpen = useCallback(
+    (next: boolean) => {
+      if (onPublishHintOpenChange) onPublishHintOpenChange(next)
+      else setInternalHintOpen(next)
+    },
+    [onPublishHintOpenChange],
+  )
+  const pendingSignInPublishRef = useRef(false)
+
+  // Close the signed-out callout on outside click or Escape.
+  useEffect(() => {
+    if (!hintOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!calloutWrapRef.current?.contains(event.target as Node)) {
+        setHintOpen(false)
+      }
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setHintOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [hintOpen, setHintOpen])
+
+  // If the user clicked "Sign in & publish", open the wizard as soon as sign-in lands.
+  useEffect(() => {
+    if (canPublish && pendingSignInPublishRef.current) {
+      pendingSignInPublishRef.current = false
+      setHintOpen(false)
+      onPublish?.()
+    }
+  }, [canPublish, onPublish, setHintOpen])
+
+  const handlePublishClick = () => {
+    if (canPublish) {
+      setHintOpen(false)
+      onPublish?.()
+    } else {
+      setHintOpen(!hintOpen)
+    }
+  }
+
+  const handleSignInAndPublish = () => {
+    setHintOpen(false)
+    if (hostId === null && !cloudOff) {
+      pendingSignInPublishRef.current = true
+      void signIn()
+      return
+    }
+    setMarketplaceTab('published')
+  }
 
   // 仅在跨空间切换时为顶栏右侧专属控件播放轻柔淡入，首次挂载不闪动。
   useLayoutEffect(() => {
@@ -451,7 +537,38 @@ export function MarketShellHeader({
     <>
       <div className="mx-head">
         <h1 className="ui-as-page-title">{t('page.title')}</h1>
-        <AccountChip active={space === 'you'} onPrefetch={onPrefetchYou} />
+        <div ref={calloutWrapRef} className="mx-head__right">
+          {onPublish && (
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Icon icon={Upload01Icon} size={14} />}
+              aria-expanded={!canPublish ? hintOpen : undefined}
+              onClick={handlePublishClick}
+            >
+              {t('published.publish')}
+            </Button>
+          )}
+          <AccountChip active={space === 'you'} onPrefetch={onPrefetchYou} />
+          {hintOpen && !canPublish && (
+            <div
+              className="mx-publish-callout"
+              role="dialog"
+              aria-label={t('redesign.publish.calloutTitle')}
+            >
+              <div className="mx-publish-callout__title">{t('redesign.publish.calloutTitle')}</div>
+              <p className="mx-publish-callout__body">{t('redesign.publish.calloutBody')}</p>
+              <div className="mx-publish-callout__acts">
+                <Button size="sm" variant="ghost" onClick={() => setHintOpen(false)}>
+                  {t('redesign.publish.calloutNotNow')}
+                </Button>
+                <Button size="sm" variant="primary" onClick={handleSignInAndPublish}>
+                  {t('redesign.publish.calloutSignIn')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
       <div className="mx-bar">
         <MarketSpaceSwitcher

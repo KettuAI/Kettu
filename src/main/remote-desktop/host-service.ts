@@ -122,7 +122,11 @@ export interface RemoteDesktopHostServiceDeps {
     enabled: boolean
     binaryPath: string | null
     version?: string
+    /** Permissions declared by the installed native plugin manifest entry. */
+    permissions?: readonly string[]
   }
+  /** Runtime permission check backed by `ClientNativePluginHost.hasPermission`. */
+  hasPermission?: (permission: string) => boolean
   /** Current Computer Use hold, if an agent turn is actively holding the desktop. */
   getComputerHold?: () => ComputerHold | null
   /** Pauses / takes over an active Computer Use session when a human remote controller acts. */
@@ -388,6 +392,7 @@ export class RemoteDesktopHostService {
       this.bridge = new LocalRemoteDesktopPluginBridge({
         platform: this.platform,
         socketDir: deps.socketDir,
+        hasPermission: deps.hasPermission,
         log: this.log,
       })
       this.ownsBridge = true
@@ -890,7 +895,14 @@ export class RemoteDesktopHostService {
         }
       }
 
-      // Action requires active single-controller ownership.
+      // Action requires `desktop.control` permission and active single-controller ownership.
+      if (!this.hasDesktopControlPermission()) {
+        return agentFailure(
+          'unavailable',
+          `Remote Desktop plugin lacks required permission "desktop.control" on “${hostLabel}”.`,
+          this.agentHoldSnapshot(session),
+        )
+      }
       await this.reacquireAgentControlIfFree(viewer)
       if (viewer.mode !== 'control') {
         const active = this.activeControllerInfo()
@@ -1467,6 +1479,7 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control') {
           return { ok: true }
         }
+        this.assertDesktopControlPermission()
         this.trackViewerInput(viewer, sanitized)
         await this.pauseAgentComputerUseIfNeeded()
         await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
@@ -1480,6 +1493,7 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control') {
           return { ok: true }
         }
+        this.assertDesktopControlPermission()
         await this.releaseViewerInputs(viewer)
         return { ok: true }
       }
@@ -1750,7 +1764,7 @@ export class RemoteDesktopHostService {
 
     switch (parsed.type) {
       case 'input': {
-        if (viewer.mode !== 'control') return
+        if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
         this.trackViewerInput(viewer, parsed.event)
         await this.pauseAgentComputerUseIfNeeded()
         await viewer.pluginStreams
@@ -1759,7 +1773,7 @@ export class RemoteDesktopHostService {
         break
       }
       case 'input.releaseAll': {
-        if (viewer.mode !== 'control') return
+        if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
         await this.releaseViewerInputs(viewer)
         break
       }
@@ -1918,6 +1932,9 @@ export class RemoteDesktopHostService {
     const requestedMode: RemoteDesktopMode = isRemoteDesktopMode(params.mode)
       ? params.mode
       : 'control'
+    if (requestedMode === 'control') {
+      this.assertDesktopControlPermission()
+    }
     const quality: RemoteDesktopQuality = isRemoteDesktopQuality(params.quality)
       ? params.quality
       : settings.defaultQuality
@@ -2073,6 +2090,7 @@ export class RemoteDesktopHostService {
   private async promoteToController(
     viewer: ViewerRecord,
   ): Promise<{ mode: 'control'; activeController: RemoteDesktopControllerInfo }> {
+    this.assertDesktopControlPermission()
     const previousId = this.activeControllerId
     if (previousId !== viewer.viewerId) {
       const previous = previousId ? this.viewers.get(previousId) : undefined
@@ -2572,6 +2590,26 @@ export class RemoteDesktopHostService {
     }
   }
 
+  private hasDesktopControlPermission(): boolean {
+    if (this.deps.hasPermission) {
+      return this.deps.hasPermission('desktop.control')
+    }
+    const plugin = this.deps.getInstalledBinary()
+    if (plugin.permissions !== undefined) {
+      return plugin.permissions.includes('desktop.control')
+    }
+    return true
+  }
+
+  private assertDesktopControlPermission(): void {
+    if (!this.hasDesktopControlPermission()) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
+      })
+    }
+  }
+
   private assertAuthorizedCaller(caller: RemoteDesktopCaller): void {
     if (caller.role === 'bot') {
       throw new PortRequestError({
@@ -2753,13 +2791,14 @@ export class RemoteDesktopHostService {
       via: fullCaller.via === 'p2p' ? 'direct' : fullCaller.via,
     })
 
+    const initialMode: RemoteDesktopMode = this.hasDesktopControlPermission() ? 'control' : 'view'
     const viewer: ViewerRecord = {
       viewerId,
       caller: fullCaller,
       portEntry: null,
       pluginStreams,
       videoDecoder: new RemoteDesktopVideoStreamDecoder(),
-      mode: 'control',
+      mode: initialMode,
       quality: 'crisp',
       codec: 'jpeg',
       displayIndex: activeDisplay.index,
@@ -2801,7 +2840,9 @@ export class RemoteDesktopHostService {
     }
 
     this.viewers.set(viewerId, viewer)
-    this.activeControllerId = viewerId
+    if (initialMode === 'control') {
+      this.activeControllerId = viewerId
+    }
     this.agentSessions.set(key, session)
     this.agentByViewerId.set(viewerId, session)
     this.wirePluginStreams(viewer)
@@ -2809,7 +2850,7 @@ export class RemoteDesktopHostService {
     await viewer.pluginStreams.sendControl({
       type: 'session.start',
       viewerId,
-      mode: 'control',
+      mode: initialMode,
       quality: 'crisp',
       codec: 'jpeg',
       displayIndex: activeDisplay.index,
@@ -2897,7 +2938,7 @@ export class RemoteDesktopHostService {
   }
 
   private async reacquireAgentControlIfFree(viewer: ViewerRecord): Promise<void> {
-    if (viewer.closing) return
+    if (viewer.closing || !this.hasDesktopControlPermission()) return
     if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
       this.activeControllerId = viewer.viewerId
       if (viewer.mode !== 'control') {

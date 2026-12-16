@@ -998,6 +998,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
               onChange={(event) => setDraftName(event.target.value)}
               onBlur={() => commitRename(false)}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return
                 if (event.key === 'Enter') {
                   event.preventDefault()
                   commitRename(true)

@@ -131,7 +131,28 @@ export const DATA_TOOLS: Tool[] = [
         id: ID,
         collection: COLLECTION,
         doc_id: DOC_ID,
-        value: { description: 'The whole document, any JSON.' },
+        value: {
+          anyOf: [
+            { type: 'object' },
+            {
+              type: 'array',
+              items: {
+                anyOf: [
+                  { type: 'string' },
+                  { type: 'number' },
+                  { type: 'boolean' },
+                  { type: 'object' },
+                  { type: 'null' },
+                ],
+              },
+            },
+            { type: 'string' },
+            { type: 'number' },
+            { type: 'boolean' },
+            { type: 'null' },
+          ],
+          description: 'The whole document, any JSON.',
+        },
         patch: { type: 'object', description: 'Fields to set in a document that is an object.' },
         delete: { type: 'boolean', description: 'true removes the document.' },
         base_version: VERSION,

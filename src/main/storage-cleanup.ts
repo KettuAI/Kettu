@@ -28,7 +28,7 @@ import { updaterCacheDir as defaultUpdaterCacheDir } from './update-cache'
 import { compareVersions } from './update-state'
 
 /** Must match INDEX_FORMAT in src/agent-host/search/index.ts. */
-export const SEARCH_INDEX_FORMAT = 3
+export const SEARCH_INDEX_FORMAT = 4
 
 const THREADS_DB_FILES = ['threads.db', 'threads.db-wal', 'threads.db-shm'] as const
 

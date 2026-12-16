@@ -474,8 +474,8 @@ function relayLine(report: RelayReport): string {
     const state = report.relays[0]?.connection.state ?? 'connecting'
     const connected = report.relays.some(({ connection }) => connection.state === 'connected')
     const pools: string[] = []
-    if (report.officialEnabled) pools.push('official')
-    if (report.communityEnabled !== false) pools.push('community')
+    if (report.officialEnabled) pools.push('Quality Pool')
+    if (report.communityEnabled !== false) pools.push('Sponsor Pool')
     const poolSuffix = pools.length > 0 ? ` (${pools.join(', ')})` : ''
     lines.push(`The Kettu relay${poolSuffix}: ${connected ? 'connected' : state}.`)
   }
@@ -523,8 +523,8 @@ function relayListText(report: RelayReport): string {
             ? 'connected'
             : ((report.communityRelays ?? report.relays)[0]?.connection.state ?? 'connecting')
           : 'off'
-  lines.push(`Official relay pool: ${officialStatus}`)
-  lines.push(`Community relay pool: ${communityStatus}`)
+  lines.push(`Quality Relay Pool (official): ${officialStatus}`)
+  lines.push(`Sponsor Relay Pool (community): ${communityStatus}`)
   const savedOwn = report.ownRelays ?? (report.own ? [report.own] : [])
   if (savedOwn.length === 0) {
     lines.push('Self-hosted relays: none')

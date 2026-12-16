@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { AppShell } from '@renderer/components/affect/app-shell'
@@ -15,6 +15,7 @@ import { useViewerStore } from '@renderer/stores/viewer'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
+import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
 import { MainArea } from '@renderer/features/shell/main-area'
 import {
@@ -179,16 +180,31 @@ function useMountedOnce(active: boolean): boolean {
 
 export function App() {
   const settingsOpen = useViewStore((s) => s.settings.open)
+  const launchCoverShown = useLaunchCoverShown()
   // A browser shows another computer's host, whose own app ran its onboarding.
   const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
   const cloud = useSettingsStore((s) => s.settings.cloud.enabled)
+  // Keep elevated protected surfaces suppressed through each full-window cover's fade-out.
+  const [launchCoverExiting, setLaunchCoverExiting] = useState(false)
+  const [wasLaunchCoverShown, setWasLaunchCoverShown] = useState(launchCoverShown)
+  if (wasLaunchCoverShown !== launchCoverShown) {
+    setWasLaunchCoverShown(launchCoverShown)
+    setLaunchCoverExiting(wasLaunchCoverShown && !launchCoverShown)
+  }
   // The window grows in under the onboarding as it leaves; a launch past it shows it at rest.
   const [arriving, setArriving] = useState(false)
+  const [onboardingExiting, setOnboardingExiting] = useState(false)
   const [wasOnboarding, setWasOnboarding] = useState(onboarding)
   if (wasOnboarding !== onboarding) {
     setWasOnboarding(onboarding)
+    setOnboardingExiting(wasOnboarding && !onboarding)
     if (!onboarding && !prefersReducedMotion()) setArriving(true)
   }
+  const handleLaunchCoverExitComplete = useCallback(() => setLaunchCoverExiting(false), [])
+  const handleOnboardingExitComplete = useCallback(() => setOnboardingExiting(false), [])
+  const shellInert = launchCoverShown || onboarding
+  const shellProtectedSuppressed =
+    launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
   // Settings and global modals stay mounted once loaded, so they close with their own exits.
   const settingsLoaded = useMountedOnce(settingsOpen)
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
@@ -254,12 +270,16 @@ export function App() {
     <TooltipProvider delay={500}>
       <div data-kettu-region="app" className="h-svh min-h-0 overflow-hidden">
         <ThemeRegionBackground region="window" />
-        <div className="relative flex h-full w-full flex-col">
+        <div
+          inert={shellInert}
+          data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
+          className="relative flex h-full w-full flex-col"
+        >
           <ThemeRecoveryBanner />
           <div className="relative min-h-0 flex-1">
             {/* The workbench stays in view under Settings, which opens over it. */}
             <div
-              inert={settingsOpen || onboarding}
+              inert={settingsOpen}
               data-arriving={arriving ? '' : undefined}
               // The main area is the last to settle.
               onAnimationEnd={(event) => {
@@ -282,14 +302,14 @@ export function App() {
             )}
           </div>
         </div>
-        <AnimatePresence>
+        <AnimatePresence onExitComplete={handleOnboardingExitComplete}>
           {onboarding && (
             <Suspense key="onboarding" fallback={null}>
               <Onboarding />
             </Suspense>
           )}
         </AnimatePresence>
-        <LaunchCover />
+        <LaunchCover onExitComplete={handleLaunchCoverExitComplete} />
         <QuitConfirm />
         {updateDialogMounted && (
           <Suspense fallback={null}>
@@ -394,9 +414,14 @@ export function App() {
         )}
         <TransferTray />
         {themeFailureMounted && (
-          <Suspense fallback={null}>
-            <ThemeFailureNotice />
-          </Suspense>
+          <div
+            inert={shellInert}
+            data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
+          >
+            <Suspense fallback={null}>
+              <ThemeFailureNotice />
+            </Suspense>
+          </div>
         )}
         <Toaster />
         <QuitHint />
@@ -480,6 +505,7 @@ function Workbench() {
         drawer={drawer}
         onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
         peek={peek !== null}
+        peekClosing={peek === 'closing'}
         sidebarWidth={{
           default: SIDEBAR_WIDTH_DEFAULT,
           min: SIDEBAR_WIDTH_MIN,
