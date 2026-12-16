@@ -3374,6 +3374,208 @@ describe('Pi managed-session gate decoupling when permissionModes is disabled (#
     await connection.closeSession(full.sessionId)
     await connection.closeSession(managedOn.sessionId)
   })
+
+  it('enforces enforcedPermissionMode tiers (auto/accept-edits/full-access/ask) and PLUG-7 plugins when permissionModes is disabled (#6375, #6390)', async () => {
+    let enabled = false
+    const { connection, spawned, cwd } = await connect({
+      version: '1.10.0',
+      piPermissionModes: () => enabled,
+    })
+    await writeFile(path.join(cwd, 'package.json'), '{"name":"demo"}\n')
+
+    // 1. enforcedPermissionMode: 'auto' (e.g. Pi bot_work with level: 'commands'):
+    //    auto-allows workspace reads and safe git/npm commands while prompting on destructive commands.
+    const autoSession = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'auto',
+    })
+    expect(autoSession.config.some((o) => o.category === 'mode')).toBe(false)
+    const autoPi = spawned[0]!
+    expect(autoPi.options.args).toContain('--no-approve')
+    expect(autoPi.options.env[PERMISSION_GATE_VARIABLE]).toBe('1')
+    expect(autoPi.options.env[PERMISSION_ENFORCED_VARIABLE]).toBe('1')
+    expect(autoPi.options.env[PERMISSION_MODES_VARIABLE]).toBeUndefined()
+    const autoNonce = autoPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    const autoSeen = watch(() => Promise.resolve({ optionId: 'reject' }))
+    connection.register(autoSession.sessionId, autoSeen.target)
+
+    autoPi.send({
+      type: 'extension_ui_request',
+      id: 'auto-read',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: autoNonce,
+        toolCallId: 'c-auto-read',
+        toolName: 'read',
+        input: { path: 'package.json' },
+        parentToolCallId: null,
+      }),
+    })
+    autoPi.send({
+      type: 'extension_ui_request',
+      id: 'auto-git',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: autoNonce,
+        toolCallId: 'c-auto-git',
+        toolName: 'bash',
+        input: { command: 'git log --oneline -3' },
+        parentToolCallId: null,
+      }),
+    })
+    autoPi.send({
+      type: 'extension_ui_request',
+      id: 'auto-destructive',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: autoNonce,
+        toolCallId: 'c-auto-rm',
+        toolName: 'bash',
+        input: { command: 'rm -rf /tmp/nonexistent-test-dir' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(autoPi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'auto-read', confirmed: true },
+          { type: 'extension_ui_response', id: 'auto-git', confirmed: true },
+          { type: 'extension_ui_response', id: 'auto-destructive', confirmed: false },
+        ]),
+      ),
+    )
+    expect(autoSeen.asked).toHaveLength(1)
+
+    // 2. enforcedPermissionMode: 'accept-edits' (e.g. Pi bot_work with level: 'write'):
+    //    auto-allows workspace reads and edits while prompting on bash commands.
+    const editSession = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'accept-edits',
+    })
+    const editPi = spawned[1]!
+    const editNonce = editPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    const editSeen = watch(() => Promise.resolve({ optionId: 'reject' }))
+    connection.register(editSession.sessionId, editSeen.target)
+
+    editPi.send({
+      type: 'extension_ui_request',
+      id: 'edit-read',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: editNonce,
+        toolCallId: 'c-edit-read',
+        toolName: 'read',
+        input: { path: 'package.json' },
+        parentToolCallId: null,
+      }),
+    })
+    editPi.send({
+      type: 'extension_ui_request',
+      id: 'edit-bash',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: editNonce,
+        toolCallId: 'c-edit-bash',
+        toolName: 'bash',
+        input: { command: 'git log --oneline -3' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(editPi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'edit-read', confirmed: true },
+          { type: 'extension_ui_response', id: 'edit-bash', confirmed: false },
+        ]),
+      ),
+    )
+    expect(editSeen.asked).toHaveLength(1)
+
+    // 3. enforcedPermissionMode: 'full-access' (same-scope full-access parent -> Pi):
+    //    auto-allows without prompting, AND still invokes PLUG-7 permission plugins when installed.
+    const fullSession = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'full-access',
+    })
+    const fullPi = spawned[2]!
+    const fullNonce = fullPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    let pluginDenies = false
+    const pluginChecks: string[] = []
+    const fullSeen = watch()
+    connection.register(fullSession.sessionId, {
+      ...fullSeen.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async (request) => {
+        pluginChecks.push(request.toolCallId)
+        return pluginDenies ? { optionId: 'reject' } : null
+      },
+    })
+
+    fullPi.send({
+      type: 'extension_ui_request',
+      id: 'full-allow',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: fullNonce,
+        toolCallId: 'c-full-allow',
+        toolName: 'bash',
+        input: { command: 'npm test' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(fullPi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'full-allow',
+        confirmed: true,
+      }),
+    )
+    expect(pluginChecks).toContain('c-full-allow')
+    expect(fullSeen.asked).toHaveLength(0)
+
+    pluginDenies = true
+    fullPi.send({
+      type: 'extension_ui_request',
+      id: 'full-deny',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: fullNonce,
+        toolCallId: 'c-full-deny',
+        toolName: 'bash',
+        input: { command: 'npm test' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(fullPi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'full-deny',
+        confirmed: false,
+      }),
+    )
+    expect(pluginChecks).toContain('c-full-deny')
+    expect(fullSeen.asked).toHaveLength(0)
+
+    // 4. When permissionModes is turned ON, enforcedPermissionMode initializes the exposed mode option.
+    enabled = true
+    const autoOn = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'auto',
+    })
+    expect(autoOn.config.find((o) => o.category === 'mode')?.value).toBe('auto')
+
+    await connection.closeSession(autoSession.sessionId)
+    await connection.closeSession(editSession.sessionId)
+    await connection.closeSession(fullSession.sessionId)
+    await connection.closeSession(autoOn.sessionId)
+  })
 })
 
 describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone offline load (#5556)', () => {
