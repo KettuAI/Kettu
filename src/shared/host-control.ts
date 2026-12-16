@@ -80,7 +80,7 @@ import type {
   SettingsPatch,
   TerminalSettings,
 } from './settings'
-import type { ThemeMarketplaceInstallResult } from './themes'
+import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResult } from './themes'
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
 import type { UpdateResumeSession } from './update-resume'
@@ -419,21 +419,46 @@ export interface HostThemeSummary {
   id: string
   name: string
   active: boolean
-  source: 'builtin' | 'marketplace' | 'plugin' | 'file'
+  source: 'builtin' | 'marketplace' | 'plugin' | 'file' | 'github'
   listingId?: string
   pluginId?: string
   handle?: string
   official?: boolean
+  github?: ThemeGithubSource
+  /** Absolute disk path (`themes/<id>` or `themes/<id>.json`) for user-installed themes. */
+  path?: string
+  version?: string | null
+  format?: 1 | 2
+  optionsCount?: number
+  hasCss?: boolean
+  swatch?: { bg?: string; fg?: string }
+}
+
+/** One validated theme file passed from agent-host to ThemeStore for GitHub theme installation. */
+export interface HostThemeInstallFile {
+  path: string
+  dataBase64: string
 }
 
 export type ThemeCall =
   | { kind: 'list' }
   | { kind: 'installMarketplace'; listingId: string; use: boolean }
+  | {
+      kind: 'installGithub'
+      files: HostThemeInstallFile[]
+      github: ThemeGithubSource
+      use: boolean
+    }
+  | { kind: 'installLocal'; path: string; use: boolean }
+  | { kind: 'path'; id: string }
   | { kind: 'remove'; id: string }
 
 export type ThemeCallResult =
   | { kind: 'list'; chosen: string; themes: HostThemeSummary[] }
   | { kind: 'installMarketplace'; result: ThemeMarketplaceInstallResult; chosen: string }
+  | { kind: 'installGithub'; result: ThemeInstallResult; chosen: string }
+  | { kind: 'installLocal'; result: ThemeInstallResult; chosen: string }
+  | { kind: 'path'; path: string | null }
   | { kind: 'remove'; removed: boolean }
 
 export type ThemeCallAnswer = { result: ThemeCallResult } | { error: string }

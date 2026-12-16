@@ -813,6 +813,40 @@ describe('createValidators', () => {
     rejects(() => publish({ notes: 'x'.repeat(4001) }))
     rejects(() => publish({ handle: 'Not A Handle' }))
     rejects(() => posix['market.publishFolder']({ path: 'relative' }))
+
+    // Smart inspect, GitHub theme install, and staging publish validators.
+    expect(posix['market.inspectGithub']({ url: 'acme/repo' })).toEqual({ url: 'acme/repo' })
+    rejects(() => posix['market.inspectGithub']({ url: '' }))
+    rejects(() => posix['market.inspectGithub']({ url: 'acme/repo\0x' }))
+    expect(posix['market.inspectLocal']({ path: '/home/me/ext' })).toEqual({ path: '/home/me/ext' })
+    rejects(() => posix['market.inspectLocal']({ path: 'relative/ext' }))
+    expect(posix['market.installGithubTheme']({ url: 'acme/theme', use: false })).toEqual({
+      url: 'acme/theme',
+      use: false,
+    })
+    rejects(() => posix['market.installGithubTheme']({ url: 'acme/theme', use: 'yes' }))
+    expect(posix['market.installLocalTheme']({ path: '/home/me/theme.json', use: true })).toEqual({
+      path: '/home/me/theme.json',
+      use: true,
+    })
+    expect(posix['market.localThemes'](undefined)).toBeUndefined()
+    expect(
+      posix['market.checkGithubPublish']({ url: 'acme/repo', subpath: 'themes/nordic' }),
+    ).toEqual({
+      url: 'acme/repo',
+      subpath: 'themes/nordic',
+    })
+    rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', subpath: '../escape' }))
+    rejects(() => posix['market.checkGithubPublish']({ url: 'acme/repo', subpath: '/abs' }))
+    expect(posix['market.checkZipPublish']({ fileName: 'theme.zip', dataBase64: 'UEs=' })).toEqual({
+      fileName: 'theme.zip',
+      dataBase64: 'UEs=',
+    })
+    rejects(() => posix['market.checkZipPublish']({ fileName: '../bad.zip', dataBase64: 'UEs=' }))
+    expect(posix['market.discardPublishStaging']({ path: '/tmp/staged' })).toEqual({
+      path: '/tmp/staged',
+    })
+    rejects(() => posix['market.discardPublishStaging']({ path: 'relative' }))
   })
 
   it('validates provider actions without accepting unrelated credentials', () => {

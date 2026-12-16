@@ -793,6 +793,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),
+      chooseExtensionFile: () => Promise.resolve(null),
+      choosePublishZip: () => Promise.resolve(null),
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',

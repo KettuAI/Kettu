@@ -18,6 +18,8 @@ import type { MenuItem } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { publishedStore, type PublishedStoreHook } from '@renderer/stores/market-published'
 import { openMarketplace } from '@renderer/stores/view'
@@ -48,6 +50,18 @@ export function useShowsPublished(): boolean {
     if (store.getState().account === undefined) void store.getState().loadAccount()
   }, [store])
   return !!account
+}
+
+/** Whether this host can open the publish wizard right away (signed in with cloud services on). */
+export function useCanPublishNow(): boolean {
+  const { hostId } = useHostScope()
+  const accountStatus = useAccountStore((s) => s.status)
+  const cloudOff = useCloudOffHere()
+  const store = usePublishedStore()
+  const hostAccount = store((s) => s.account)
+  const isLocalHost = hostId === null
+  const localSignedIn = isLocalHost && accountStatus?.state === 'signed-in' && !cloudOff
+  return localSignedIn || Boolean(hostAccount)
 }
 
 /** The folder to check in the folder dialog, and the draft it publishes, if any. */

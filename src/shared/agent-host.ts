@@ -198,6 +198,25 @@ import type {
   SkillUpdatesResult,
 } from './marketplace'
 import type {
+  LocalThemePublishCandidate,
+  MarketInspectGithubResult,
+  MarketInspectItem,
+  MarketInspectLocalResult,
+  MarketInspectSummary,
+  PublishCandidate,
+  PublishThemeCheckSummary,
+} from './market-inspect'
+export type {
+  LocalThemePublishCandidate,
+  MarketInspectGithubResult,
+  MarketInspectItem,
+  MarketInspectLocalResult,
+  MarketInspectSummary,
+  PublishCandidate,
+  PublishThemeCheckSummary,
+}
+import type { ThemeInstallResult } from './themes'
+import type {
   ListingChange,
   MarketAccount,
   MarketDirectorySort,
@@ -1191,6 +1210,21 @@ export interface PublishPlan {
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom
+  /** Multi-package root folder or GitHub repo: valid publishable subpackages to choose from. */
+  candidates?: PublishCandidate[]
+  /** Managed temp folder staged from a GitHub snapshot or `.zip` archive; passed to `publishFolder`. */
+  stagedPath?: string
+  /** Human-readable origin label for staged snapshots (e.g. `github.com/owner/repo@a4f91c2`). */
+  sourceLabel?: string
+  /** GitHub repository metadata when checked via `market.checkGithubPublish`. */
+  github?: {
+    owner: string
+    repo: string
+    ref: string | null
+    commit: string | null
+    canonicalUrl: string
+    subpath: string
+  }
 }
 
 /** For Marketplace › Installed: Kettu's own server, and where each agent keeps its own servers. */
@@ -2242,6 +2276,34 @@ export interface HostContract {
   // From a folder: the check and what to confirm, then the publish once the user confirmed it, as
   // a session's card does; a draft's own notes, visibility and session go with it.
   'market.checkFolder': { params: { path: string; draftId?: string }; result: PublishPlan }
+  // Inspects a public GitHub repo/branch/tag/subpath for single or multi-package install candidates.
+  'market.inspectGithub': { params: { url: string }; result: MarketInspectGithubResult }
+  // Inspects a local folder or file (.zip/.json/.yaml/.mcpb) to identify its asset kind(s).
+  'market.inspectLocal': { params: { path: string }; result: MarketInspectLocalResult }
+  // Installs a validated theme package or single JSON theme directly from a GitHub URL.
+  'market.installGithubTheme': {
+    params: { url: string; use?: boolean }
+    result: ThemeInstallResult
+  }
+  // Installs a validated theme folder, .zip, or .json file at an absolute path on this host.
+  'market.installLocalTheme': {
+    params: { path: string; use?: boolean }
+    result: ThemeInstallResult
+  }
+  // Lists local user-installed themes on this host with their publishable paths.
+  'market.localThemes': { params: void; result: { themes: LocalThemePublishCandidate[] } }
+  // Downloads a public GitHub repo/ref/subpath snapshot into managed temp staging and checks it for publish.
+  'market.checkGithubPublish': {
+    params: { url: string; subpath?: string }
+    result: PublishPlan
+  }
+  // Safely unpacks an uploaded .zip archive into managed temp staging and checks it for publish.
+  'market.checkZipPublish': {
+    params: { fileName: string; dataBase64: string }
+    result: PublishPlan
+  }
+  // Removes a previously staged publish temp directory when the user cancels or steps back.
+  'market.discardPublishStaging': { params: { path: string }; result: void }
   // A Claude Code or Codex plugin's folder, or one of the account's own listings of such a plugin,
   // written as a Kettu plugin into a new folder; the original is not changed.
   'market.convertFolder': { params: { path: string }; result: PluginConverted }
@@ -4522,6 +4584,14 @@ export const HOST_METHODS = [
   'market.deleteListing',
   'market.versionFiles',
   'market.checkFolder',
+  'market.inspectGithub',
+  'market.inspectLocal',
+  'market.installGithubTheme',
+  'market.installLocalTheme',
+  'market.localThemes',
+  'market.checkGithubPublish',
+  'market.checkZipPublish',
+  'market.discardPublishStaging',
   'market.convertFolder',
   'market.convertListing',
   'market.publishFolder',

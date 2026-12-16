@@ -322,6 +322,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
         path: null,
         fileName: res.fileName,
         fileCount: res.fileCount,
+        bytes: bytes.byteLength,
+        zipBase64: res.zipBase64,
       }
     },
     readAsset: async (id, asset) => {

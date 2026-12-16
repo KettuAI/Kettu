@@ -1,16 +1,30 @@
 // Marketplace › Published's dialogs: a folder checked and confirmed as a session's card does, the
 // publisher name, a listing's details, unlisting, deleting, withdrawing a version and its files.
 
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
+  ArrowUpRight01Icon,
+  Copy01Icon,
+  File02Icon,
   Folder01Icon,
+  GithubIcon,
   Message01Icon,
   RefreshIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { PublishPlan } from '@shared/agent-host'
+import type { LocalThemePublishCandidate, PublishPlan } from '@shared/agent-host'
+import type { PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
@@ -25,9 +39,11 @@ import {
   type PublishVisibility,
 } from '@shared/market-publish'
 import { displayTitle } from '@shared/marketplace'
+import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { isAgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { Input } from '@renderer/components/ui/input'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { toast } from '@renderer/components/ui/toast'
@@ -63,6 +79,39 @@ import { kettuPluginSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { useWorkflows } from './workflow-actions'
 import { workflowGroup, workflowName } from './workflow-model'
+
+const DOCS_PUBLISH_URL = 'https://kettu.sh/docs/marketplace/publishing'
+
+/** Source handed into Publish Step 2: a local path/draft, a GitHub repo, or an uploaded `.zip`. */
+export type PublishSource =
+  | { kind: 'folder'; path: string; draftId: string | null }
+  | { kind: 'github'; url: string; subpath?: string }
+  | { kind: 'zip'; fileName: string; dataBase64: string }
+
+export interface ZipPublishChoice {
+  fileName: string
+  dataBase64: string
+}
+
+function bytesToBase64(data: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < data.length; i += chunk) {
+    binary += String.fromCharCode(...data.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+function pickWebZipFile(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.zip,application/zip'
+    input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true })
+    input.addEventListener('cancel', () => resolve(null), { once: true })
+    input.click()
+  })
+}
 
 /** What a failed request's problems were, as the host passed them on. */
 function problemsOf(error: unknown): MarketProblem[] {
@@ -112,46 +161,107 @@ function PublishSteps({ step }: { step: 1 | 2 | 3 }) {
   )
 }
 
-/** Unified 3-step publish wizard opened by "+ Publish": 1 Choose > 2 Check > 3 Done. */
+function initialSourceOf(
+  initialChoice?: FolderChoice | null,
+  initialGithubUrl?: string | null,
+  initialZip?: ZipPublishChoice | null,
+): PublishSource | null {
+  if (initialChoice) {
+    return { kind: 'folder', path: initialChoice.path, draftId: initialChoice.draftId }
+  }
+  if (initialZip) {
+    return { kind: 'zip', fileName: initialZip.fileName, dataBase64: initialZip.dataBase64 }
+  }
+  if (initialGithubUrl && initialGithubUrl.trim()) {
+    return { kind: 'github', url: initialGithubUrl.trim() }
+  }
+  return null
+}
+
+function sourceKey(source: PublishSource): string {
+  if (source.kind === 'folder') return `folder:${source.path}|${source.draftId ?? ''}`
+  if (source.kind === 'github') return `github:${source.url}|${source.subpath ?? ''}`
+  return `zip:${source.fileName}|${source.dataBase64.length}`
+}
+
+/** Unified 3-step publish wizard opened by "Publish": 1 Choose > 2 Check > 3 Done. */
 export function PublishWizardDialog({
   open,
   onOpenChange,
+  initialChoice,
+  initialGithubUrl,
+  initialZip,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialChoice?: FolderChoice | null
+  initialGithubUrl?: string | null
+  initialZip?: ZipPublishChoice | null
 }) {
-  const [choice, setChoice] = useState<FolderChoice | null>(null)
-  const close = () => {
-    setChoice(null)
-    onOpenChange(false)
-  }
+  const initialSource = initialSourceOf(initialChoice, initialGithubUrl, initialZip)
+  const initialGithubExpanded = initialGithubUrl !== undefined && initialGithubUrl !== null
+  const sessionKey = initialSource
+    ? sourceKey(initialSource)
+    : initialGithubExpanded
+      ? 'choose:github'
+      : 'choose'
+
   return (
-    <Dialog protected surface="publish" open={open} onOpenChange={(next) => !next && close()}>
-      <SettingsDialogContent className="k-pub-dialog">
-        {open &&
-          (choice ? (
-            <PublishFolderForm
-              key={`${choice.path}|${choice.draftId ?? ''}`}
-              choice={choice}
-              onBack={() => setChoice(null)}
-              onDone={close}
-            />
-          ) : (
-            <PublishChooseStep
-              onPick={(path) => setChoice({ path, draftId: null })}
-              onClose={close}
-            />
-          ))}
+    <Dialog protected surface="publish" open={open} onOpenChange={onOpenChange}>
+      <SettingsDialogContent className="k-pub-dialog mx-pub-wizard">
+        {open && (
+          <PublishWizardBody
+            key={sessionKey}
+            initialSource={initialSource}
+            initialGithubExpanded={initialGithubExpanded}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
       </SettingsDialogContent>
     </Dialog>
   )
 }
 
+function PublishWizardBody({
+  initialSource,
+  initialGithubExpanded,
+  onClose,
+}: {
+  initialSource: PublishSource | null
+  initialGithubExpanded: boolean
+  onClose: () => void
+}) {
+  const [source, setSource] = useState<PublishSource | null>(initialSource)
+  const hasDirectInitial = initialSource !== null
+
+  if (source) {
+    return (
+      <PublishFolderForm
+        key={sourceKey(source)}
+        source={source}
+        onSelectSource={setSource}
+        onBack={hasDirectInitial ? undefined : () => setSource(null)}
+        onDone={onClose}
+      />
+    )
+  }
+
+  return (
+    <PublishChooseStep
+      initialGithubExpanded={initialGithubExpanded}
+      onPick={setSource}
+      onClose={onClose}
+    />
+  )
+}
+
 function PublishChooseStep({
+  initialGithubExpanded = false,
   onPick,
   onClose,
 }: {
-  onPick: (path: string) => void
+  initialGithubExpanded?: boolean
+  onPick: (source: PublishSource) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
@@ -161,44 +271,74 @@ function PublishChooseStep({
   const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
   const installedPlugins = useInstalledPlugins()
   const { entries: workflows } = useWorkflows()
+  const [localThemes, setLocalThemes] = useState<LocalThemePublishCandidate[]>([])
+  const [githubExpanded, setGithubExpanded] = useState(initialGithubExpanded)
+  const [githubUrl, setGithubUrl] = useState('')
+  const [zipError, setZipError] = useState<string | null>(null)
+  const [readingZip, setReadingZip] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void scope
+      .request('market.localThemes', undefined)
+      .then((res) => {
+        if (active) setLocalThemes(res.themes)
+      })
+      .catch(() => {
+        if (active) setLocalThemes([])
+      })
+    return () => {
+      active = false
+    }
+  }, [scope])
 
   const candidates = useMemo(() => {
     const list: {
       key: string
       title: string
+      badge: string
       subtitle: string
       path: string
       tile: ReactNode
     }[] = []
-    for (const skill of keptSkills) {
-      if (skill.source !== 'local' || !skill.origin) continue
+    for (const theme of localThemes) {
+      const facts = [
+        homeShort(theme.path),
+        `Format ${theme.format}`,
+        ...(theme.optionsCount > 0
+          ? [t('marketplace:redesign.smartAdd.summaryOptions', { count: theme.optionsCount })]
+          : []),
+      ]
       list.push({
-        key: `skill:${skill.id}`,
-        title: displayTitle(skill.name),
-        subtitle: `${t('marketplace:kind.skill')} · ${homeShort(skill.origin)}`,
-        path: skill.origin,
-        tile: <ItemTile subject={skillSubject(skill.name)} size="compact" />,
-      })
-    }
-    for (const entry of workflows) {
-      if (!entry.file) continue
-      if (workflowGroup(entry) === 'community' || entry.source === 'github') continue
-      const folder = parentPath(entry.file)
-      if (!folder) continue
-      list.push({
-        key: `wf:${entry.id}`,
-        title: workflowName(entry, locale),
-        subtitle: `${t('marketplace:kind.workflow')} · ${homeShort(entry.file)}`,
-        path: folder,
-        tile: <ItemTile subject={workflowSubject(entry)} size="compact" />,
+        key: `theme:${theme.id}`,
+        title: theme.name,
+        badge: t('marketplace:redesign.publish.badgeLocalTheme'),
+        subtitle: facts.join(' · '),
+        path: theme.path,
+        tile: (
+          <span
+            className="mx-inspect-swatch"
+            style={
+              theme.swatch ? { background: theme.swatch.bg, color: theme.swatch.fg } : undefined
+            }
+            aria-hidden="true"
+          >
+            Aa
+          </span>
+        ),
       })
     }
     for (const plugin of installedPlugins ?? []) {
       if (plugin.source.kind !== 'local') continue
+      const facts = [
+        homeShort(plugin.source.path),
+        ...(plugin.contents.version ? [`v${plugin.contents.version}`] : []),
+      ]
       list.push({
         key: `plugin:${plugin.id}`,
         title: pluginTitle(plugin.contents, locale),
-        subtitle: `${t('marketplace:kind.plugin')} · ${homeShort(plugin.source.path)}`,
+        badge: t('marketplace:redesign.publish.badgeLocalPlugin'),
+        subtitle: facts.join(' · '),
         path: plugin.source.path,
         tile: (
           <ItemTile
@@ -211,8 +351,79 @@ function PublishChooseStep({
         ),
       })
     }
+    for (const skill of keptSkills) {
+      if (skill.source !== 'local' || !skill.origin) continue
+      list.push({
+        key: `skill:${skill.id}`,
+        title: displayTitle(skill.name),
+        badge: t('marketplace:redesign.publish.badgeLocalSkill'),
+        subtitle: `${homeShort(skill.origin)} · SKILL.md`,
+        path: skill.origin,
+        tile: <ItemTile subject={skillSubject(skill.name)} size="compact" />,
+      })
+    }
+    for (const entry of workflows) {
+      if (!entry.file) continue
+      if (workflowGroup(entry) === 'community' || entry.source === 'github') continue
+      const folder = parentPath(entry.file)
+      if (!folder) continue
+      list.push({
+        key: `wf:${entry.id}`,
+        title: workflowName(entry, locale),
+        badge: t('marketplace:redesign.publish.badgeLocalWorkflow'),
+        subtitle: homeShort(entry.file),
+        path: folder,
+        tile: <ItemTile subject={workflowSubject(entry)} size="compact" />,
+      })
+    }
     return list
-  }, [keptSkills, workflows, installedPlugins, locale, t])
+  }, [localThemes, installedPlugins, keptSkills, workflows, locale, t])
+
+  const handlePickDesktopZip = async () => {
+    setZipError(null)
+    const picked = await scope.api.dialogs.choosePublishZip()
+    if (picked) onPick({ kind: 'folder', path: picked, draftId: null })
+  }
+
+  const handlePickWebZip = async () => {
+    setZipError(null)
+    const file = await pickWebZipFile()
+    if (!file) return
+    if (file.size > THEME_PACKAGE_MAX_BYTES) {
+      setZipError(
+        t('marketplace:redesign.publish.zipTooLarge', {
+          mb: Math.round(THEME_PACKAGE_MAX_BYTES / (1024 * 1024)),
+        }),
+      )
+      return
+    }
+    setReadingZip(true)
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer())
+      onPick({ kind: 'zip', fileName: file.name, dataBase64: bytesToBase64(buf) })
+    } catch (error) {
+      setZipError(errorMessage(error))
+    } finally {
+      setReadingZip(false)
+    }
+  }
+
+  const submitGithub = (event: FormEvent) => {
+    event.preventDefault()
+    const trimmed = githubUrl.trim()
+    if (!trimmed) return
+    onPick({ kind: 'github', url: trimmed })
+  }
+
+  const formatChips = [
+    { label: t('marketplace:kind.plugin'), file: 'plugin.json' },
+    { label: t('marketplace:kind.theme'), file: 'theme.json' },
+    { label: t('marketplace:kind.skill'), file: 'SKILL.md' },
+    { label: t('marketplace:kind.workflow'), file: 'workflow.yaml' },
+    { label: t('marketplace:kind.mcp'), file: 'server.json' },
+  ]
+
+  const localDesktop = !isWeb && scope.hostId === null
 
   return (
     <>
@@ -220,7 +431,28 @@ function PublishChooseStep({
         <PublishSteps step={1} />
       </SettingsDialogHeader>
       <SettingsDialogBody className="k-pub-body">
-        {candidates.length > 0 && !isWeb && (
+        <div className="mx-format-guide">
+          <div className="mx-format-guide__head">
+            <span>{t('marketplace:redesign.publish.formatGuideTitle')}</span>
+            <button
+              type="button"
+              className="mx-text-link"
+              onClick={() => window.open(DOCS_PUBLISH_URL, '_blank', 'noopener,noreferrer')}
+            >
+              <span>{t('marketplace:redesign.publish.formatGuideDocs')}</span>
+              <Icon icon={ArrowUpRight01Icon} size={12} />
+            </button>
+          </div>
+          <div className="mx-format-pills">
+            {formatChips.map((chip) => (
+              <span key={chip.file} className="mx-fmt-chip">
+                {chip.label} <code>{chip.file}</code>
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {candidates.length > 0 && (
           <div className="mx-field">
             <span className="mx-field__label">{t('marketplace:redesign.publish.alreadyHere')}</span>
             <div className="mx-chooser-list">
@@ -229,36 +461,109 @@ function PublishChooseStep({
                   key={item.key}
                   type="button"
                   className="mx-chooser-item"
-                  onClick={() => onPick(item.path)}
+                  onClick={() => onPick({ kind: 'folder', path: item.path, draftId: null })}
                 >
                   {item.tile}
                   <span className="mx-chooser-item__text">
-                    <b>{item.title}</b>
+                    <span className="mx-chooser-item__head">
+                      <b>{item.title}</b>
+                      <span className="mx-tag">{item.badge}</span>
+                    </span>
                     <small>{item.subtitle}</small>
+                  </span>
+                  <span className="mx-chooser-item__go">
+                    {t('marketplace:redesign.publish.goPublish')}
                   </span>
                 </button>
               ))}
             </div>
           </div>
         )}
+
         <div className="mx-field">
           <span className="mx-field__label">{t('marketplace:redesign.publish.otherWays')}</span>
           <div className="mx-chooser-list">
-            {!isWeb && (
+            {!isWeb ? (
+              <div className="mx-chooser-group">
+                <button
+                  type="button"
+                  className="mx-chooser-item"
+                  onClick={() =>
+                    void pick().then(
+                      (picked) => picked && onPick({ kind: 'folder', path: picked, draftId: null }),
+                    )
+                  }
+                >
+                  <span className="mx-chooser-item__icon">
+                    <Icon icon={Folder01Icon} size={17} />
+                  </span>
+                  <span className="mx-chooser-item__text">
+                    <b>{t('marketplace:redesign.publish.folderOrZip')}</b>
+                    <small>{t('marketplace:redesign.publish.folderOrZipLine')}</small>
+                  </span>
+                  {localDesktop && (
+                    <SetButton
+                      size="sm"
+                      variant="secondary"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void handlePickDesktopZip()
+                      }}
+                    >
+                      {t('marketplace:redesign.publish.pickZip')}
+                    </SetButton>
+                  )}
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
                 className="mx-chooser-item"
-                onClick={() => void pick().then((path) => path && onPick(path))}
+                disabled={readingZip}
+                onClick={() => void handlePickWebZip()}
               >
                 <span className="mx-chooser-item__icon">
-                  <Icon icon={Folder01Icon} size={17} />
+                  <Icon icon={File02Icon} size={17} />
                 </span>
                 <span className="mx-chooser-item__text">
-                  <b>{t('marketplace:published.folder')}</b>
-                  <small>{t('marketplace:published.folderLine')}</small>
+                  <b>{t('marketplace:redesign.publish.uploadZip')}</b>
+                  <small>{t('marketplace:redesign.publish.uploadZipLine')}</small>
                 </span>
               </button>
             )}
+
+            <div className="mx-chooser-group">
+              <button
+                type="button"
+                className="mx-chooser-item"
+                aria-expanded={githubExpanded}
+                onClick={() => setGithubExpanded((prev) => !prev)}
+              >
+                <span className="mx-chooser-item__icon">
+                  <Icon icon={GithubIcon} size={17} />
+                </span>
+                <span className="mx-chooser-item__text">
+                  <b>{t('marketplace:redesign.publish.fromGithub')}</b>
+                  <small>{t('marketplace:redesign.publish.fromGithubLine')}</small>
+                </span>
+              </button>
+              {githubExpanded && (
+                <form className="mx-gh-inline" onSubmit={submitGithub}>
+                  <Input
+                    autoFocus
+                    spellCheck={false}
+                    className="font-mono"
+                    placeholder={t('marketplace:redesign.publish.githubPlaceholder')}
+                    value={githubUrl}
+                    onChange={(event) => setGithubUrl(event.target.value)}
+                  />
+                  <SetButton size="md" variant="primary" type="submit" disabled={!githubUrl.trim()}>
+                    {t('marketplace:redesign.publish.fetchAndCheck')}
+                  </SetButton>
+                </form>
+              )}
+            </div>
+
             <button
               type="button"
               className="mx-chooser-item"
@@ -276,14 +581,70 @@ function PublishChooseStep({
               </span>
             </button>
           </div>
+          {zipError && (
+            <p role="alert" className="k-mkt-error" style={{ marginTop: 8 }}>
+              {zipError}
+            </p>
+          )}
         </div>
       </SettingsDialogBody>
-      <SettingsDialogFooter>
+      <SettingsDialogFooter
+        start={
+          <span className="mx-smart-foot-hint">
+            {t('marketplace:redesign.publish.noUploadUntilPublish')}
+          </span>
+        }
+      >
         <DialogClose render={<SetButton size="md" variant="ghost" />}>
           {t('common:actions.cancel')}
         </DialogClose>
       </SettingsDialogFooter>
     </>
+  )
+}
+
+function ThemeCheckGrid({ theme }: { theme: PublishThemeCheckSummary }) {
+  const { t } = useTranslation('marketplace')
+  const modeText =
+    theme.modes.length === 2
+      ? t('themes.modesBoth')
+      : theme.modes[0]
+        ? t(`themes.modeOnly.${theme.modes[0]}`)
+        : ''
+  const assetsBits = [
+    t('redesign.publish.themeCheck.fontsCount', { count: theme.fontCount }),
+    t('redesign.publish.themeCheck.imagesCount', { count: theme.imageCount }),
+    theme.contrastIssues === 0
+      ? t('redesign.publish.themeCheck.contrastOk')
+      : t('redesign.publish.themeCheck.contrastWarn', { count: theme.contrastIssues }),
+  ]
+  return (
+    <div className="mx-check-grid">
+      <div className="mx-check-cell">
+        <b>{t('redesign.publish.themeCheck.manifestTitle')}</b>
+        <small>
+          {theme.hasCss
+            ? t('redesign.publish.themeCheck.manifestWithCss')
+            : t('redesign.publish.themeCheck.manifestSafe')}
+        </small>
+      </div>
+      <div className="mx-check-cell">
+        <b>{t('redesign.publish.themeCheck.assetsTitle')}</b>
+        <small>{[modeText, ...assetsBits].filter(Boolean).join(' · ')}</small>
+      </div>
+      <div className="mx-check-cell">
+        <b>{t('redesign.publish.themeCheck.optionsTitle')}</b>
+        <small>
+          {theme.optionsCount > 0
+            ? t('redesign.publish.themeCheck.optionsCount', { count: theme.optionsCount })
+            : t('redesign.publish.themeCheck.optionsNone')}
+        </small>
+      </div>
+      <div className="mx-check-cell">
+        <b>{t('redesign.publish.themeCheck.channelTitle')}</b>
+        <small>{t('redesign.publish.themeCheck.channelDirect')}</small>
+      </div>
+    </div>
   )
 }
 
@@ -302,12 +663,12 @@ export function PublishFolderDialog({
       open={choice !== null}
       onOpenChange={(open) => !open && onClose()}
     >
-      <SettingsDialogContent className="k-pub-dialog">
+      <SettingsDialogContent className="k-pub-dialog mx-pub-wizard">
         {choice && (
-          <PublishFolderForm
+          <PublishFolderBody
             key={`${choice.path}|${choice.draftId ?? ''}`}
             choice={choice}
-            onDone={onClose}
+            onClose={onClose}
           />
         )}
       </SettingsDialogContent>
@@ -315,12 +676,31 @@ export function PublishFolderDialog({
   )
 }
 
+function PublishFolderBody({ choice, onClose }: { choice: FolderChoice; onClose: () => void }) {
+  const [source, setSource] = useState<PublishSource>({
+    kind: 'folder',
+    path: choice.path,
+    draftId: choice.draftId,
+  })
+
+  return (
+    <PublishFolderForm
+      key={sourceKey(source)}
+      source={source}
+      onSelectSource={setSource}
+      onDone={onClose}
+    />
+  )
+}
+
 function PublishFolderForm({
-  choice,
+  source,
+  onSelectSource,
   onBack,
   onDone,
 }: {
-  choice: FolderChoice
+  source: PublishSource
+  onSelectSource?: (next: PublishSource) => void
   onBack?: () => void
   onDone: () => void
 }) {
@@ -359,23 +739,81 @@ function PublishFolderForm({
     null,
   )
   const [publishedResult, setPublishedResult] = useState<PublishResult | null>(null)
+  // Track staged temp dir so stepping back or closing cleans it up automatically.
+  const stagedPathRef = useRef<string | null>(null)
+  const publishedRef = useRef(false)
   // A harness plugin's conversion is a folder of its own, which the rest of the dialog follows.
-  const [target, setTarget] = useState(choice.path)
-  const draft = store.getState().published?.drafts.find((d) => d.id === choice.draftId) ?? null
-  const folder = homeShort(target)
+  const [localTarget, setLocalTarget] = useState<string | null>(
+    source.kind === 'folder' ? source.path : null,
+  )
+  const draftId = source.kind === 'folder' ? source.draftId : null
+  const draft = store.getState().published?.drafts.find((d) => d.id === draftId) ?? null
+  const displaySource =
+    plan?.sourceLabel ??
+    (localTarget
+      ? homeShort(localTarget)
+      : source.kind === 'github'
+        ? source.url
+        : source.kind === 'zip'
+          ? source.fileName
+          : homeShort(source.path))
+
+  const discardStaged = useCallback(() => {
+    const staged = stagedPathRef.current
+    if (!staged || publishedRef.current) return
+    stagedPathRef.current = null
+    void scope.request('market.discardPublishStaging', { path: staged }).catch(() => {})
+  }, [scope])
+
+  useEffect(() => {
+    return () => {
+      discardStaged()
+    }
+  }, [discardStaged])
 
   // Each check answers only while it is the latest; Check again starts another.
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
-    scope
-      .request('market.checkFolder', {
-        path: target,
-        ...(choice.draftId ? { draftId: choice.draftId } : {}),
-      })
+    const runCheck = (): Promise<PublishPlan> => {
+      if (localTarget) {
+        return scope.request('market.checkFolder', {
+          path: localTarget,
+          ...(draftId ? { draftId } : {}),
+        })
+      }
+      if (source.kind === 'github') {
+        return scope.request('market.checkGithubPublish', {
+          url: source.url,
+          ...(source.subpath !== undefined ? { subpath: source.subpath } : {}),
+        })
+      }
+      if (source.kind === 'zip') {
+        return scope.request('market.checkZipPublish', {
+          fileName: source.fileName,
+          dataBase64: source.dataBase64,
+        })
+      }
+      return scope.request('market.checkFolder', { path: source.path })
+    }
+
+    runCheck()
       .then(
         (next) => {
-          if (!live) return
+          if (!live) {
+            if (next.stagedPath) {
+              void scope
+                .request('market.discardPublishStaging', { path: next.stagedPath })
+                .catch(() => {})
+            }
+            return
+          }
+          if (stagedPathRef.current && stagedPathRef.current !== next.stagedPath) {
+            void scope
+              .request('market.discardPublishStaging', { path: stagedPathRef.current })
+              .catch(() => {})
+          }
+          stagedPathRef.current = next.stagedPath ?? null
           setPlan(next)
           if (next.ask) {
             setVisibility(next.ask.visibility === 'private' ? 'private' : 'public')
@@ -389,7 +827,7 @@ function PublishFolderForm({
     return () => {
       live = false
     }
-  }, [scope, choice.draftId, target, attempt, derivedHandle])
+  }, [scope, source, localTarget, draftId, attempt, derivedHandle])
 
   const checkAgain = () => {
     setChecking(true)
@@ -399,13 +837,15 @@ function PublishFolderForm({
   }
 
   const convert = async () => {
+    const convertTarget = plan?.stagedPath ?? localTarget
+    if (!convertTarget) return
     setConverting(true)
     setFailure(null)
     try {
-      const converted = await scope.request('market.convertFolder', { path: target })
+      const converted = await scope.request('market.convertFolder', { path: convertTarget })
       setPlan(null)
       setChecking(true)
-      setTarget(converted.path)
+      setLocalTarget(converted.path)
     } catch (error) {
       setFailure({ message: errorMessage(error), problems: [] })
     } finally {
@@ -416,11 +856,26 @@ function PublishFolderForm({
   const ask = plan?.ask ?? null
   const fresh = ask !== null && ask.listingId === null
   const newVersion = ask !== null && ask.listingId !== null
-  const ready = ask !== null && plan!.problems.length === 0 && !checking
+  const publishTargetPath = plan?.stagedPath ?? localTarget
+  const ready =
+    ask !== null && plan!.problems.length === 0 && !checking && Boolean(publishTargetPath)
+
+  const handleAskAgentToFix = () => {
+    const problemList = (plan?.problems ?? [])
+      .map((item) => `- ${item.path ? `${item.path}: ` : ''}${item.text ?? item.message}`)
+      .join('\n')
+    const prompt = t('marketplace:redesign.publish.fixWithAgentPrompt', {
+      source: displaySource,
+      problems: problemList || checkError || '',
+    })
+    discardStaged()
+    onDone()
+    askAgent(prompt, localTarget && !plan?.stagedPath ? localTarget : null)
+  }
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!ready || busy) return
+    if (!ready || busy || !publishTargetPath) return
     if (ask.publisher && !HANDLE.test(handle.trim())) {
       setHandleInvalid(true)
       setFailure({ message: t('session:marketPublish.handleInvalid'), problems: [] })
@@ -430,12 +885,14 @@ function PublishFolderForm({
     setFailure(null)
     try {
       const result = await scope.request('market.publishFolder', {
-        path: target,
-        ...(choice.draftId ? { draftId: choice.draftId } : {}),
+        path: publishTargetPath,
+        ...(draftId ? { draftId } : {}),
         ...(fresh ? { visibility } : {}),
         ...(newVersion ? { notes } : {}),
         ...(ask.publisher ? { handle: handle.trim() } : {}),
       })
+      publishedRef.current = true
+      stagedPathRef.current = null
       if (result.held !== undefined) {
         toast(t('published.toast.held', { name: ask.item.name, version: result.held }))
       } else {
@@ -465,6 +922,7 @@ function PublishFolderForm({
     const heldFindings = held
       ? (publishedResult.versions.find((v) => v.version === publishedResult.held)?.findings ?? [])
       : []
+    const shareRef = `https://kettu.sh/marketplace/@${publishedResult.handle}/${publishedResult.slug}`
     return (
       <>
         <SettingsDialogHeader title={title}>
@@ -500,6 +958,18 @@ function PublishFolderForm({
           <SetButton
             size="md"
             variant="ghost"
+            icon={<Icon icon={Copy01Icon} size={14} />}
+            onClick={() => {
+              void navigator.clipboard?.writeText(shareRef).then(() => {
+                toast(t('marketplace:redesign.publish.linkCopied'), undefined, { tone: 'success' })
+              })
+            }}
+          >
+            {t('marketplace:redesign.publish.copyLink')}
+          </SetButton>
+          <SetButton
+            size="md"
+            variant="secondary"
             onClick={() => {
               onDone()
               openMarketplace({ item: publishedItem(publishedResult.id), tab: 'published' })
@@ -515,6 +985,9 @@ function PublishFolderForm({
     )
   }
 
+  const hasCandidates = ask === null && Boolean(plan?.candidates && plan.candidates.length > 0)
+  const hasProblems = Boolean(checkError || (plan && plan.problems.length > 0))
+
   return (
     <form onSubmit={(event) => void submit(event)}>
       <SettingsDialogHeader title={title}>
@@ -524,12 +997,55 @@ function PublishFolderForm({
         {checking && !plan ? (
           <p className="k-pub-checking" role="status">
             <TurnDots phase="working" />
-            {t('published.dialogs.folder.checking', { folder })}
+            {t('published.dialogs.folder.checking', { folder: displaySource })}
           </p>
         ) : checkError ? (
           <p role="alert" className="k-mkt-error" data-selectable="">
             {checkError}
           </p>
+        ) : hasCandidates ? (
+          <div className="mx-field">
+            <span className="mx-field__label">
+              {t('marketplace:redesign.publish.pickSubpackage', {
+                count: plan!.candidates!.length,
+                source: displaySource,
+              })}
+            </span>
+            <div className="mx-chooser-list">
+              {plan!.candidates!.map((cand) => (
+                <button
+                  key={`${cand.kind}:${cand.subpath}`}
+                  type="button"
+                  className="mx-chooser-item"
+                  onClick={() => {
+                    if (source.kind === 'github' && onSelectSource) {
+                      onSelectSource({ kind: 'github', url: source.url, subpath: cand.subpath })
+                    } else if (cand.path) {
+                      setPlan(null)
+                      setChecking(true)
+                      setLocalTarget(cand.path)
+                    }
+                  }}
+                >
+                  <span className="mx-chooser-item__text">
+                    <span className="mx-chooser-item__head">
+                      <b>{cand.name}</b>
+                      <span className="mx-tag">
+                        {t(
+                          `marketplace:kind.${cand.kind === 'agent-plugin' ? 'plugin' : cand.kind === 'mcp-server' ? 'mcp' : cand.kind}`,
+                        )}
+                      </span>
+                      {cand.version && <span className="mx-tag mx-mono">v{cand.version}</span>}
+                    </span>
+                    <small>{[cand.subpath, cand.description].filter(Boolean).join(' · ')}</small>
+                  </span>
+                  <span className="mx-chooser-item__go">
+                    {t('marketplace:redesign.publish.goPublish')}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
         ) : ask === null && plan?.convertible ? (
           <div className="k-pub-nothing">
             <b>
@@ -538,7 +1054,7 @@ function PublishFolderForm({
               })}
             </b>
             <span>{t('published.dialogs.folder.convertText')}</span>
-            <span className="k-mkt-mono">{folder}</span>
+            <span className="k-mkt-mono">{displaySource}</span>
             <SetButton
               size="md"
               variant="secondary"
@@ -552,25 +1068,30 @@ function PublishFolderForm({
           <div className="k-pub-nothing">
             <b>{t('published.dialogs.folder.nothing')}</b>
             <span>{t('published.dialogs.folder.nothingText')}</span>
-            <span className="k-mkt-mono">{folder}</span>
+            <span className="k-mkt-mono">{displaySource}</span>
             <Problems problems={plan?.problems ?? []} />
           </div>
         ) : (
-          <PublishForm
-            ask={ask}
-            fieldId={fieldId}
-            agentName={draft?.agentId && isAgentId(draft.agentId) ? agentName(draft.agentId) : null}
-            visibility={visibility}
-            onVisibility={setVisibility}
-            notes={notes}
-            onNotes={setNotes}
-            handle={handle}
-            onHandle={(next) => {
-              setHandle(next)
-              setHandleInvalid(false)
-            }}
-            handleInvalid={handleInvalid}
-          />
+          <>
+            <PublishForm
+              ask={ask}
+              fieldId={fieldId}
+              agentName={
+                draft?.agentId && isAgentId(draft.agentId) ? agentName(draft.agentId) : null
+              }
+              visibility={visibility}
+              onVisibility={setVisibility}
+              notes={notes}
+              onNotes={setNotes}
+              handle={handle}
+              onHandle={(next) => {
+                setHandle(next)
+                setHandleInvalid(false)
+              }}
+              handleInvalid={handleInvalid}
+            />
+            {ask.theme && <ThemeCheckGrid theme={ask.theme} />}
+          </>
         )}
         {ask && plan!.problems.length > 0 && (
           <div className="k-pub-alert" role="alert">
@@ -579,6 +1100,14 @@ function PublishFolderForm({
               <b>{t('published.dialogs.folder.problems')}</b>
               <Problems problems={plan!.problems} />
             </span>
+          </div>
+        )}
+        {hasProblems && !hasCandidates && !plan?.convertible && (
+          <div className="mx-quiet-banner">
+            <span>{t('marketplace:redesign.publish.fixWithAgentHint')}</span>
+            <SetButton size="sm" variant="secondary" onClick={handleAskAgentToFix}>
+              {t('marketplace:redesign.publish.fixWithAgent')}
+            </SetButton>
           </div>
         )}
         {failure && (
@@ -609,7 +1138,14 @@ function PublishFolderForm({
         }
       >
         {onBack ? (
-          <SetButton size="md" variant="ghost" onClick={onBack}>
+          <SetButton
+            size="md"
+            variant="ghost"
+            onClick={() => {
+              discardStaged()
+              onBack()
+            }}
+          >
             {t('marketplace:redesign.publish.back')}
           </SetButton>
         ) : (
@@ -617,11 +1153,15 @@ function PublishFolderForm({
             {t('common:actions.cancel')}
           </DialogClose>
         )}
-        <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!ready}>
-          {newVersion && ask.version
-            ? t('session:marketPublish.publishVersion', { version: ask.version })
-            : t('session:marketPublish.publish')}
-        </SetButton>
+        {!hasCandidates && (
+          <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!ready}>
+            {newVersion && ask?.version
+              ? t('session:marketPublish.publishVersion', { version: ask.version })
+              : ask?.version
+                ? t('session:marketPublish.publishVersion', { version: ask.version })
+                : t('session:marketPublish.publish')}
+          </SetButton>
+        )}
       </SettingsDialogFooter>
     </form>
   )

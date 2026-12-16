@@ -79,6 +79,8 @@ export interface ScopeApi {
     KettuApi['dialogs'],
     | 'chooseAgentFolder'
     | 'chooseMcpbFile'
+    | 'chooseExtensionFile'
+    | 'choosePublishZip'
     | 'chooseAgentBinary'
     | 'chooseShell'
     | 'openProject'
@@ -782,6 +784,8 @@ function createScope(hostId: string): OtherScope {
       dialogs: {
         chooseAgentFolder: () => askPath('agentFolder', null),
         chooseMcpbFile: () => Promise.resolve(null),
+        chooseExtensionFile: () => Promise.resolve(null),
+        choosePublishZip: () => Promise.resolve(null),
         openProject: () => askPath('project', null),
         chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
         chooseAgentBinary: (harnessId: HarnessId) =>

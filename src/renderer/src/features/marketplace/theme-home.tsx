@@ -2,7 +2,7 @@
 // compact live preview, declarative theme options, minimal personal overrides (background, reading
 // font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -98,16 +98,22 @@ import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
-import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { checkCommunityListingUpdate } from './detail-update-check'
+import { useCanPublishNow } from './published-hooks'
 import { itemKey, updateFor } from './model'
 import { ListingFrame, Missing } from './parts'
 import { checkPluginUpdate } from './plugin-actions'
 import { openPluginPage } from './plugin-landing'
+import type { PublishSource } from './publish-dialogs'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
 import { ThemeTweakPreview } from './theme-tweak-preview'
+
+const PublishWizardDialog = lazy(() =>
+  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
+)
 
 function cloneTweak(tweak: ThemeTweak): ThemeTweak {
   return JSON.parse(JSON.stringify(tweak)) as ThemeTweak
@@ -228,7 +234,10 @@ function ThemeHomeInner({
   const locale = i18n.language
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
+  const canPublish = useCanPublishNow()
   const reason = useReason()
+  const [publishSource, setPublishSource] = useState<PublishSource | null>(null)
+  const [resolvingPublish, setResolvingPublish] = useState(false)
   const appearance = useSettingsStore((s) => s.settings.appearance)
   const themesState = useThemesStore((s) => s.state)
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
@@ -837,10 +846,54 @@ function ThemeHomeInner({
         : t('marketplace:themes.fromMarketplace')
       return `${base} · v${baseInstalled.marketplace.version}`
     }
+    if (baseInstalled?.github) {
+      return baseTheme?.version
+        ? `GitHub · ${baseInstalled.github.repo} · v${baseTheme.version}`
+        : `GitHub · ${baseInstalled.github.repo}`
+    }
     return baseTheme?.version
       ? `${t('settings:appearance.theme.file')} · v${baseTheme.version}`
       : t('settings:appearance.theme.file')
   }, [baseInstalled, baseTheme, isBuiltIn, t])
+
+  const isLocalTheme = !isBuiltIn && !baseInstalled?.plugin && !baseInstalled?.marketplace
+
+  const launchPublishSource = (next: PublishSource) => {
+    if (!canPublish) {
+      toast(t('marketplace:redesign.publish.signInFirst'))
+      setMarketplaceTab('published')
+      return
+    }
+    setPublishSource(next)
+  }
+
+  const handleHeaderPublish = async () => {
+    // Non-local themes (built-in, Marketplace, plugin) or locally tweaked themes export first
+    // so tweaks are baked into a validated Format 2 package, then hand off straight to Step 2.
+    if (!isLocalTheme || isTweaked || isWeb) {
+      setSaveDialogOpen(true)
+      return
+    }
+    if (!canPublish) {
+      toast(t('marketplace:redesign.publish.signInFirst'))
+      setMarketplaceTab('published')
+      return
+    }
+    setResolvingPublish(true)
+    try {
+      const { themes } = await scope.request('market.localThemes', undefined)
+      const found = themes.find((item) => item.id === id)
+      if (found?.path) {
+        setPublishSource({ kind: 'folder', path: found.path, draftId: null })
+      } else {
+        setSaveDialogOpen(true)
+      }
+    } catch {
+      setSaveDialogOpen(true)
+    } finally {
+      setResolvingPublish(false)
+    }
+  }
 
   const descriptionLine = isBuiltIn
     ? t('marketplace:themes.builtInDescription')
@@ -1022,6 +1075,17 @@ function ThemeHomeInner({
               {t('marketplace:themes.home.resetDefaults')}
             </Button>
           )}
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={resolvingPublish}
+            icon={<Icon icon={Upload01Icon} size={14} />}
+            onClick={() => void handleHeaderPublish()}
+          >
+            {isLocalTheme && !isTweaked
+              ? t('marketplace:themes.home.publishToMarket')
+              : t('marketplace:themes.home.exportAndPublish')}
+          </Button>
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"
@@ -1742,7 +1806,30 @@ function ThemeHomeInner({
         themeId={id}
         baseTheme={baseTheme}
         onBeforeExport={runQueue}
+        onPublishExported={launchPublishSource}
       />
+
+      {publishSource && (
+        <Suspense fallback={null}>
+          <PublishWizardDialog
+            open
+            initialChoice={
+              publishSource.kind === 'folder'
+                ? { path: publishSource.path, draftId: publishSource.draftId }
+                : null
+            }
+            initialGithubUrl={publishSource.kind === 'github' ? publishSource.url : null}
+            initialZip={
+              publishSource.kind === 'zip'
+                ? { fileName: publishSource.fileName, dataBase64: publishSource.dataBase64 }
+                : null
+            }
+            onOpenChange={(open) => {
+              if (!open) setPublishSource(null)
+            }}
+          />
+        </Suspense>
+      )}
 
       {!isBuiltIn && !baseInstalled?.plugin && (
         <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
