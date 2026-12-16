@@ -5381,30 +5381,40 @@
   flex-wrap: wrap;
   gap: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
   align-items: center;
-  padding: 2px 4px 6px;
+  padding: 0 0 4px;
   font-size: var(--ui-size);
   color: var(--thread-ink);
   container-type: inline-size;
 }
 .ks-changes[data-changes-collapsed] > .ks-changes__head {
-  padding-bottom: 2px;
+  padding-bottom: 0;
 }
 .ks-changes__toggle {
   display: inline-flex;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   flex-wrap: wrap;
-  gap: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  gap: calc(4px * var(--spacing-scale)) calc(7px * var(--spacing-scale));
   align-items: center;
   min-width: 0;
-  margin: -2px -4px;
-  padding: 2px 6px 2px 4px;
-  border-radius: var(--radius);
+  min-height: 26px;
+  margin: 0;
+  padding: 0 9px 0 6px;
+  border-radius: calc(var(--radius) * 7 / 6);
   color: inherit;
   text-align: left;
+  user-select: none;
   cursor: pointer;
+  transition:
+    background-color var(--duration-xs) var(--ease-standard),
+    color var(--duration-xs) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
 }
 .ks-changes__toggle:hover {
-  background: var(--thread-hover);
+  background: var(--bg-hover);
+}
+.ks-changes__toggle:active {
+  background: var(--bg-selected);
+  transform: scale(0.985);
 }
 .ks-changes__chevron {
   display: inline-flex;
@@ -5412,7 +5422,9 @@
   align-items: center;
   justify-content: center;
   color: var(--thread-muted);
-  transition: transform var(--duration-fast);
+  transition:
+    transform var(--duration-frame-rise) var(--ease-out-quint),
+    color var(--duration-xs) var(--ease-standard);
 }
 .ks-changes__toggle:hover .ks-changes__chevron,
 .ks-changes__repo-toggle:hover .ks-changes__chevron {
@@ -5456,7 +5468,7 @@
   gap: calc(6px * var(--spacing-scale));
   align-items: center;
   min-height: 26px;
-  padding: 0 4px 2px;
+  padding: 0 0 2px;
   font-size: var(--text-small);
 }
 .ks-changes__group[data-changes-group-collapsed] > .ks-changes__repo-head {
@@ -5464,20 +5476,48 @@
 }
 .ks-changes__repo-toggle {
   display: inline-flex;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   gap: calc(6px * var(--spacing-scale));
   align-items: center;
   min-width: 0;
   min-height: 24px;
-  margin: -1px -4px;
-  padding: 1px 6px 1px 4px;
+  margin: 0;
+  padding: 0 8px 0 6px;
   border-radius: var(--radius);
   color: inherit;
   text-align: left;
+  user-select: none;
   cursor: pointer;
+  transition:
+    background-color var(--duration-xs) var(--ease-standard),
+    color var(--duration-xs) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
 }
 .ks-changes__repo-toggle:hover {
-  background: var(--thread-hover);
+  background: var(--bg-hover);
+}
+.ks-changes__repo-toggle:active {
+  background: var(--bg-selected);
+  transform: scale(0.985);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-changes__toggle,
+  .ks-changes__repo-toggle,
+  .ks-changes__chevron {
+    transition: none;
+  }
+  .ks-changes__toggle:active,
+  .ks-changes__repo-toggle:active {
+    transform: none;
+  }
+}
+:root[data-reduce-motion='always']
+  :is(.ks-changes__toggle, .ks-changes__repo-toggle, .ks-changes__chevron) {
+  transition: none;
+}
+:root[data-reduce-motion='always']
+  :is(.ks-changes__toggle:active, .ks-changes__repo-toggle:active) {
+  transform: none;
 }
 .ks-changes__repo-name {
   font-weight: var(--weight-semibold);
