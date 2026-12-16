@@ -1,13 +1,14 @@
 import tokensCss from '@renderer/styles/tokens.css?raw'
 import themeCss from '@renderer/styles/theme.css?raw'
 import {
+  BASE_UI_ARIA_HIDDEN_SELECTOR,
   buildBuiltinRootFallbackCss,
   HARD_SUPPRESSION_SELECTOR,
   HOST_RESET_INLINE_CSS,
   HOST_RESET_OVERLAY_CSS,
   HOST_RESET_SLOT_CSS,
+  IN_DOM_MODAL_SELECTOR,
   isTrustedBuiltinStylesheet,
-  OWN_BASE_UI_OVERLAY_SELECTOR,
   PROTECTED_MIRRORED_ATTRS,
   PROTECTED_ROOT_CLASS,
   PROTECTED_SUPPRESSED_ATTR,
@@ -18,6 +19,7 @@ import {
   shouldSuppressElevatedPlaceholder,
   type StylesheetDescriptor,
 } from './protected-surface-core'
+import { hasActiveModalTopLayer } from './top-layer'
 
 export type ProtectedHostMode = 'overlay' | 'inline' | 'slot'
 
@@ -518,19 +520,25 @@ export function findScrollableAncestor(element: HTMLElement | null): HTMLElement
   return null
 }
 
-export function hasOwnBaseUiOverlay(root: HTMLElement | null | undefined): boolean {
-  if (!root) return false
-  return root.querySelector(OWN_BASE_UI_OVERLAY_SELECTOR) !== null
+function hasActiveInDomModal(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.querySelector(IN_DOM_MODAL_SELECTOR) !== null
 }
 
 export function isPlaceholderSuppressed(
   element: HTMLElement,
-  ownOverlayRoot?: HTMLElement | null,
+  ownerModalId?: string | null,
 ): boolean {
+  const connected = element.isConnected
+  const hardSuppressed = connected && element.closest(HARD_SUPPRESSION_SELECTOR) !== null
+  const baseUiAriaHidden =
+    connected && !hardSuppressed && element.closest(BASE_UI_ARIA_HIDDEN_SELECTOR) !== null
+  const hasActiveExternalModal =
+    baseUiAriaHidden && (hasActiveModalTopLayer(ownerModalId) || hasActiveInDomModal())
   return shouldSuppressElevatedPlaceholder({
-    connected: element.isConnected,
-    hardSuppressed: element.closest(HARD_SUPPRESSION_SELECTOR) !== null,
-    baseUiInert: element.closest('[data-base-ui-inert]') !== null,
-    hasOwnOverlay: hasOwnBaseUiOverlay(ownOverlayRoot),
+    connected,
+    hardSuppressed,
+    baseUiAriaHidden,
+    hasActiveExternalModal,
   })
 }

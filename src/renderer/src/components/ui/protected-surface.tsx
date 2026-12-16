@@ -473,7 +473,7 @@ function ElevatedInlineSurface({
     }
 
     const syncGeometry = (): void => {
-      if (isPlaceholderSuppressed(slotHost, root)) {
+      if (isPlaceholderSuppressed(slotHost, ownerModalId)) {
         hideElevated()
         return
       }
@@ -638,10 +638,6 @@ function ElevatedInlineSurface({
 
     const slotObserver = new ResizeObserver(syncGeometry)
     slotObserver.observe(slotHost)
-    // Re-evaluate suppression when a Base UI portal mounts or unmounts inside this surface's root.
-    const ownOverlayObserver =
-      typeof MutationObserver !== 'undefined' ? new MutationObserver(syncGeometry) : null
-    ownOverlayObserver?.observe(root, { childList: true })
 
     nodesRef.current = { topHost, topLayer, root, frame, spacer, syncGeometry }
     setPortalTarget({ frame, root })
@@ -656,7 +652,6 @@ function ElevatedInlineSurface({
       window.removeEventListener('transitionend', onTransitionEnd, { capture: true })
       unsubscribeSuppression()
       slotObserver.disconnect()
-      ownOverlayObserver?.disconnect()
       nodesRef.current = null
       hideElevated()
       deactivateTopLayer(layerId)
