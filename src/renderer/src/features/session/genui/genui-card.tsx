@@ -45,7 +45,7 @@ export interface GenUiCardCallbacks {
     payload?: GenUiState
   }) => Promise<void> | void
   onDismiss?: () => Promise<void> | void
-  onPromote?: () => Promise<{ artifactId: string; version: number }> | void
+  onPromote?: (state: GenUiState) => Promise<{ artifactId: string; version: number }> | void
   onOpenArtifact?: (artifactId: string) => void
 }
 
@@ -77,8 +77,8 @@ export const GenUiEntry = memo(function GenUiEntry({
           ...(payload ? { payload } : {}),
         }),
       onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
-      onPromote: async () => {
-        const result = await host('genui.promote', { sessionId, entryId })
+      onPromote: async (state) => {
+        const result = await host('genui.promote', { sessionId, entryId, state })
         if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
         else openArtifact(result.artifactId)
         return result
@@ -268,13 +268,15 @@ export const GenUiCardView = memo(function GenUiCardView({
     setPromoting(true)
     setError(null)
     try {
-      await callbacks.onPromote()
+      await saver.commitState(async (latestState) => {
+        await callbacks.onPromote!(latestState)
+      })
     } catch (err) {
       setError(errorMessage(err))
     } finally {
       setPromoting(false)
     }
-  }, [callbacks, entry.artifactId, promoting])
+  }, [callbacks, entry.artifactId, promoting, saver])
 
   const handleButton = useCallback(
     async (button: GenUiButtonNode) => {

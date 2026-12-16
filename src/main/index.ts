@@ -923,6 +923,10 @@ async function start(): Promise<void> {
       if (!remoteBrowser.handedBack(sessionId, ms))
         hostRef.current?.browserHandedBack(sessionId, ms)
     },
+    askAnswered: (sessionId, outcome) => {
+      if (!remoteBrowser.askAnswered(sessionId, outcome))
+        hostRef.current?.browserAskAnswered(sessionId, outcome)
+    },
     opened: (sessionId) => broadcast('browser:opened', { sessionId }),
     log: (level, message) => log[level](`browser: ${message}`),
     waiting: (callId, waiting) => hostRef.current?.browserWaiting(callId, waiting),

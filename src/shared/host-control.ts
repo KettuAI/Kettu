@@ -322,6 +322,8 @@ export type MainToHost =
   | { type: 'host:browser-origin-answer'; requestId: number; decision: BrowserOriginAnswer }
   // The user handed the session's page back after taking it over: the thread says for how long.
   | { type: 'host:browser-handed-back'; sessionId: string; durationMs: number }
+  // The user answered a step on the session's page while no ask call waited for it.
+  | { type: 'host:browser-ask-answered'; sessionId: string; outcome: ControlOutcome }
   // The host's own desktop window's browser tabs for one session; empty clears what main reported.
   | { type: 'host:browser-tabs'; sessionId: string; tabs: SessionBrowserTab[] }
   // Replaces every session's browser tabs reported by main (on host start/restart or window close).

@@ -110,7 +110,7 @@ import {
   folderNameErrorMessage,
   validateFolderName,
 } from '@shared/folder-name'
-import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
+import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState, type GenUiState } from '@shared/genui'
 import { DECISION_LIMITS } from '@shared/decision'
 import { AGENT_INBOX_LIMITS, validateAgentInboxAnswer } from '@shared/agent-inbox'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
@@ -3472,7 +3472,17 @@ export function createValidators(platform: Platform): Validators {
     },
     'genui.promote': (params) => {
       const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+      let state: GenUiState | undefined
+      if (o.state !== undefined) {
+        const checked = validateGenUiState(o.state)
+        if (!checked.ok) throw invalidParams(checked.error)
+        state = checked.value
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        ...(state !== undefined ? { state } : {}),
+      }
     },
     'decisions.answer': (params) => {
       const o = fields(params)
@@ -6667,6 +6677,11 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams('durationMs must be a whole number of milliseconds')
       }
       return { sessionId: sessionId(o), durationMs }
+    },
+    'browser.askSettled': (params) => {
+      const o = fields(params)
+      if (!isControlOutcome(o.outcome)) throw invalidParams('outcome must be done or skipped')
+      return { sessionId: sessionId(o), outcome: o.outcome }
     },
     'browser.tabs': (params) => ({ sessionId: sessionId(fields(params)) }),
     'browser.reportTabs': (params) => {
