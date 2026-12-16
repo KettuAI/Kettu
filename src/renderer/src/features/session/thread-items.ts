@@ -32,10 +32,40 @@ interface SignatureSlot {
 const stateSlots = new WeakMap<ThreadState, SignatureSlot>()
 const entryChars = new WeakMap<ThreadEntry, string>()
 
+interface CachedStructuralEstimate {
+  ids: readonly string[]
+  endId?: string | null
+  height: number
+}
+// Shared across `byId` snapshots linked by `shareSignatureSlot` (streaming text/output deltas
+// that never alter completed tool diffs or completed image-generation calls).
+const byIdEstimateCaches = new WeakMap<
+  Record<string, ThreadEntry>,
+  Map<string, CachedStructuralEstimate>
+>()
+
+function sameIdList(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+function estimateCacheFor(
+  byId: Record<string, ThreadEntry>,
+): Map<string, CachedStructuralEstimate> {
+  let cache = byIdEstimateCaches.get(byId)
+  if (!cache) {
+    cache = new Map()
+    byIdEstimateCaches.set(byId, cache)
+  }
+  return cache
+}
+
 /**
- * Shares the cached signature slot from `previous` to `next` when a transition (such as
- * `entry.appendText`, `entry.appendOutput`, or `session.update`) is known not to alter entry order
- * or structural classification, keeping `signatureOf` O(1) across streaming deltas.
+ * Shares the cached signature slot (and structural `estimateOf` cache) from `previous` to `next`
+ * when a transition (such as `entry.appendText`, `entry.appendOutput`, or `session.update`) is
+ * known not to alter entry order, structural classification, tool diffs, or completed image tools.
  */
 export function shareSignatureSlot(previous: ThreadState, next: ThreadState): void {
   if (previous === next) return
@@ -45,6 +75,9 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
     stateSlots.set(previous, slot)
   }
   stateSlots.set(next, slot)
+  if (previous.byId !== next.byId) {
+    byIdEstimateCaches.set(next.byId, estimateCacheFor(previous.byId))
+  }
 }
 
 // One character per entry, so the thread re-renders only when its shape changes, not on every
@@ -220,8 +253,12 @@ function diffPathsOfTool(entry: ThreadEntry): readonly string[] {
   return cached
 }
 
-/** The changed files a reply's changes card lists. */
-function changedFiles(toolIds: string[], byId: Record<string, ThreadEntry>): number {
+/** The changed files a reply's changes card lists, short-circuiting past `maxCount`. */
+function changedFiles(
+  toolIds: string[],
+  byId: Record<string, ThreadEntry>,
+  maxCount = Number.POSITIVE_INFINITY,
+): number {
   let singlePath: string | null = null
   let paths: Set<string> | null = null
   for (const id of toolIds) {
@@ -230,10 +267,13 @@ function changedFiles(toolIds: string[], byId: Record<string, ThreadEntry>): num
     for (const path of diffPathsOfTool(entry)) {
       if (paths !== null) {
         paths.add(path)
+        if (paths.size >= maxCount) return paths.size
       } else if (singlePath === null) {
         singlePath = path
+        if (maxCount <= 1) return 1
       } else if (singlePath !== path) {
         paths = new Set([singlePath, path])
+        if (paths.size >= maxCount) return paths.size
       }
     }
   }
@@ -249,18 +289,41 @@ function changedFiles(toolIds: string[], byId: Record<string, ThreadEntry>): num
 export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undefined): number {
   if (item.type === 'run' || item.type === 'turn_steps') {
     const base = item.type === 'run' ? 28 : 32
-    const hasGeneratedImages =
-      byId !== undefined && item.ids.some((id) => isCompletedImageGenerationTool(byId[id]))
-    return hasGeneratedImages ? base + 172 : base
+    if (!byId || item.ids.length === 0) return base
+    const cache = estimateCacheFor(byId)
+    const cacheKey = `${item.type}\0${item.key}`
+    const hit = cache.get(cacheKey)
+    if (hit && sameIdList(hit.ids, item.ids)) {
+      hit.ids = item.ids
+      return hit.height
+    }
+    const hasGeneratedImages = item.ids.some((id) => isCompletedImageGenerationTool(byId[id]))
+    const height = hasGeneratedImages ? base + 172 : base
+    cache.set(cacheKey, { ids: item.ids, height })
+    return height
   }
   if (item.type === 'group' || item.type === 'status') return 24
   if (item.type === 'reply') {
-    const files = byId ? changedFiles(item.toolIds, byId) : 0
-    const end = item.endId ? byId?.[item.endId] : undefined
+    if (!byId) return FOOTER_PX
+    const cache = estimateCacheFor(byId)
+    const cacheKey = `reply\0${item.key}`
+    const hit = cache.get(cacheKey)
+    if (hit && hit.endId === item.endId && sameIdList(hit.ids, item.toolIds)) {
+      hit.ids = item.toolIds
+      return hit.height
+    }
+    const files = changedFiles(item.toolIds, byId, SHOWN_CHANGES + 1)
+    const end = item.endId ? byId[item.endId] : undefined
     const ending = end?.kind === 'turn_end' && end.stopReason !== 'end_turn' ? ENDING_PX : 0
-    if (files === 0) return FOOTER_PX + ending
-    const rows = Math.min(files, SHOWN_CHANGES) + (files > SHOWN_CHANGES ? 1 : 0)
-    return FOOTER_PX + ending + CHANGES_HEAD_PX + rows * CHANGE_ROW_PX
+    const height =
+      files === 0
+        ? FOOTER_PX + ending
+        : FOOTER_PX +
+          ending +
+          CHANGES_HEAD_PX +
+          (Math.min(files, SHOWN_CHANGES) + (files > SHOWN_CHANGES ? 1 : 0)) * CHANGE_ROW_PX
+    cache.set(cacheKey, { ids: item.toolIds, endId: item.endId, height })
+    return height
   }
   switch (item.char) {
     // One line of bubble and the row under it: the time, Copy and the steered label.

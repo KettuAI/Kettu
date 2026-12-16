@@ -2822,4 +2822,345 @@ describe('renderer store async synchronization races', () => {
       })
     })
   })
+
+  describe('long-session auto-fold pagination budget, replica trimming, and estimate caching (#6358)', () => {
+    it('caps restingAtBottom auto loadOlder and pauses stalled collapsed turns while allowing manual pagination', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      const shortViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 160 }
+      const tallViewport = { scrollTop: 0, clientHeight: 800, scrollHeight: 2400 }
+
+      // First mount on a short session (< 500 entries) allows 1 resting auto-load.
+      expect(
+        rp.nearStartAction(shortViewport, {
+          held: false,
+          returnPending: false,
+          shownFrom: 0,
+          hasOlder: true,
+          restingAtBottom: true,
+          restingAutoLoads: 0,
+          loadedEntries: 102,
+        }),
+      ).toBe('load-older')
+
+      // Once MAX_RESTING_AUTO_LOAD_OLDER is spent, resting auto-load pauses instead of cascading.
+      const budgetSpent = {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: true,
+        restingAtBottom: true,
+        restingAutoLoads: rp.MAX_RESTING_AUTO_LOAD_OLDER,
+        loadedEntries: 150,
+      }
+      expect(rp.nearStartAction(shortViewport, budgetSpent)).toBe('none')
+      expect(rp.isLoadOlderAutoPaused(shortViewport, budgetSpent)).toBe(true)
+
+      // Initial page already at PAGE_LIMIT (500 entries) triggers 0 resting auto-loads.
+      const fullFirstPage = {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: true,
+        restingAtBottom: true,
+        restingAutoLoads: 0,
+        loadedEntries: rp.MAX_RESTING_AUTO_LOAD_ENTRIES,
+      }
+      expect(rp.nearStartAction(shortViewport, fullFirstPage)).toBe('none')
+      expect(rp.isLoadOlderAutoPaused(shortViewport, fullFirstPage)).toBe(true)
+
+      // Already-loaded items (`shownFrom > 0`) still reveal via show-more without RPCs.
+      expect(
+        rp.nearStartAction(shortViewport, {
+          ...fullFirstPage,
+          shownFrom: 4,
+        }),
+      ).toBe('show-more')
+
+      // Explicit user scroll (`restingAtBottom: false`) resumes load-older near top.
+      expect(
+        rp.nearStartAction(tallViewport, {
+          held: false,
+          returnPending: false,
+          shownFrom: 0,
+          hasOlder: true,
+          restingAtBottom: false,
+          restingAutoLoads: rp.MAX_RESTING_AUTO_LOAD_OLDER,
+          loadedEntries: 600,
+        }),
+      ).toBe('load-older')
+
+      // Stalled non-resting collapsed turn pauses until next scroll gesture clears the flag.
+      const stalledOpts = {
+        held: false,
+        returnPending: false,
+        shownFrom: 0,
+        hasOlder: true,
+        restingAtBottom: false,
+        stalledWithoutScroll: true,
+      }
+      expect(rp.nearStartAction(tallViewport, stalledOpts)).toBe('none')
+      expect(rp.isLoadOlderAutoPaused(tallViewport, stalledOpts)).toBe(true)
+    })
+
+    it('retains single-page background replicas and trims multi-page background replicas to their tail boundary', async () => {
+      const threadsMod = await import('./threads')
+
+      const makeEntries = (prefix: string, start: number, count: number): ThreadEntry[] =>
+        Array.from({ length: count }, (_, i) => ({
+          kind: 'thought' as const,
+          id: `${prefix}-${start + i}`,
+          markdown: `step ${start + i}`,
+          streaming: false,
+        }))
+
+      const makePagedSnapshot = (
+        sessionId: string,
+        entries: ThreadEntry[],
+        older: number | null,
+      ): SessionSnapshot => ({
+        ...makeSnapshot(sessionId, 1),
+        entries,
+        older,
+      })
+
+      const unwatched: string[] = []
+      const opened: string[] = []
+      const pageRequests: { sessionId: string; before: number }[] = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { sessionId?: string; before?: number }) => {
+          const id = params?.sessionId ?? ''
+          if (method === 'sessions.unwatch') {
+            unwatched.push(id)
+            return Promise.resolve(undefined)
+          }
+          if (method === 'sessions.watch') return Promise.resolve(undefined)
+          if (method === 'sessions.open') {
+            opened.push(id)
+            if (id === 'S-single') {
+              return Promise.resolve(makePagedSnapshot(id, makeEntries('s', 500, 500), 500))
+            }
+            if (id === 'S-multi') {
+              return Promise.resolve(makePagedSnapshot(id, makeEntries('m', 1500, 500), 1500))
+            }
+            return Promise.resolve(makeSnapshot(id, 1))
+          }
+          if (method === 'sessions.page') {
+            const before = params?.before ?? 0
+            pageRequests.push({ sessionId: id, before })
+            if (before === 1500) {
+              const planEntry: ThreadEntry = {
+                kind: 'plan',
+                id: 'plan-1000',
+                items: [{ content: 'kept plan', status: 'in_progress', priority: 'high' }],
+              }
+              return Promise.resolve({
+                entries: [planEntry, ...makeEntries('m', 1001, 499)],
+                older: 1000,
+              })
+            }
+            if (before === 1000) {
+              const olderPlan: ThreadEntry = {
+                kind: 'plan',
+                id: 'plan-500',
+                items: [{ content: 'trimmed plan', status: 'in_progress', priority: 'high' }],
+              }
+              return Promise.resolve({
+                entries: [olderPlan, ...makeEntries('m', 501, 499)],
+                older: 500,
+              })
+            }
+            return Promise.resolve({ entries: [], older: null })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      // 1. Single 500-entry page stays intact across switching through 2 other sessions (no eviction).
+      threadsMod.keepWatched(['S-single'])
+      await threadsMod.focusSession('S-single')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-single']?.state?.order).toHaveLength(
+        500,
+      )
+      const tailEntryRefBefore =
+        threadsMod.useThreadsStore.getState().replicas['S-single']?.state?.byId['s-999']
+
+      // 2. Multi-page session loads 2 older pages (1,500 entries total > MAX_BACKGROUND_REPLICA_ENTRIES).
+      threadsMod.keepWatched(['S-multi'])
+      await threadsMod.focusSession('S-multi')
+      const multiTailEntryRef =
+        threadsMod.useThreadsStore.getState().replicas['S-multi']?.state?.byId['m-1999']
+      await threadsMod.loadOlder('S-multi')
+      await threadsMod.loadOlder('S-multi')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.state?.order).toHaveLength(
+        1500,
+      )
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.older).toBe(500)
+
+      // Switch to S-other1 then S-other2 so both S-single and S-multi become non-mostRecent background replicas.
+      threadsMod.keepWatched(['S-other1'])
+      await threadsMod.focusSession('S-other1')
+      threadsMod.keepWatched(['S-other2'])
+      await threadsMod.focusSession('S-other2')
+
+      // S-single was NOT evicted and kept its exact entry references.
+      expect(unwatched).not.toContain('S-single')
+      const singleAfter = threadsMod.useThreadsStore.getState().replicas['S-single']
+      expect(singleAfter?.status).toBe('ready')
+      expect(singleAfter?.state?.order).toHaveLength(500)
+      expect(singleAfter?.state?.byId['s-999']).toBe(tailEntryRefBefore)
+
+      // S-multi was NOT dropped; it was trimmed back to the 1,000-entry boundary with exact `older = 1000`
+      // and preserved the latest plan from the trimmed prefix in `replica.plan`.
+      expect(unwatched).not.toContain('S-multi')
+      const multiAfter = threadsMod.useThreadsStore.getState().replicas['S-multi']
+      expect(multiAfter?.status).toBe('ready')
+      expect(multiAfter?.state?.order).toHaveLength(1000)
+      expect(multiAfter?.older).toBe(1000)
+      expect(multiAfter?.plan?.id).toBe('plan-500')
+      expect(multiAfter?.state?.byId['m-1999']).toBe(multiTailEntryRef)
+
+      // Focusing S-multi again is a hot switch (no second sessions.open) and loadOlder resumes from older=1000.
+      const opensBefore = opened.filter((id) => id === 'S-multi').length
+      threadsMod.keepWatched(['S-multi'])
+      await threadsMod.focusSession('S-multi')
+      expect(opened.filter((id) => id === 'S-multi').length).toBe(opensBefore)
+
+      await threadsMod.loadOlder('S-multi')
+      expect(pageRequests.at(-1)).toEqual({ sessionId: 'S-multi', before: 1000 })
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.state?.order).toHaveLength(
+        1500,
+      )
+      expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.older).toBe(500)
+    })
+
+    it('caches estimateOf across identical and shareSignatureSlot-linked byId snapshots', async () => {
+      const { estimateOf, shareSignatureSlot } =
+        await import('@renderer/features/session/thread-items')
+      let reads = 0
+      const tool1: ToolEntry = {
+        kind: 'tool',
+        id: 't1',
+        toolKind: 'other',
+        get title() {
+          reads++
+          return 'Run shell'
+        },
+        status: 'completed',
+        locations: [],
+        content: [],
+        permission: null,
+        permissionResult: null,
+      }
+      const agent1: ThreadEntry = {
+        kind: 'agent',
+        id: 'a1',
+        markdown: 'hello',
+        attachments: [],
+        streaming: true,
+      }
+      const baseSession = makeSnapshot('s-est', 1).session
+      const state1: ThreadState = {
+        session: baseSession,
+        order: ['t1', 'a1'],
+        byId: { t1: tool1, a1: agent1 },
+      }
+      const turnItem = {
+        type: 'turn_steps' as const,
+        key: 'turn:t1',
+        ids: ['t1'],
+        items: [],
+      }
+
+      expect(estimateOf(turnItem, state1.byId)).toBe(32)
+      expect(reads).toBe(1)
+
+      // Repeat call on the same byId (e.g. remount / re-render) hits the cache without rescanning.
+      expect(estimateOf(turnItem, state1.byId)).toBe(32)
+      expect(reads).toBe(1)
+
+      // Streaming agent text delta sharing signature slot also reuses the cached turn estimate.
+      const state2: ThreadState = {
+        session: baseSession,
+        order: state1.order,
+        byId: { ...state1.byId, a1: { ...agent1, markdown: 'hello world' } },
+      }
+      shareSignatureSlot(state1, state2)
+      expect(estimateOf(turnItem, state2.byId)).toBe(32)
+      expect(reads).toBe(1)
+    })
+  })
+
+  describe('Bot memory store version gating (#6540)', () => {
+    it('skips redundant memory.query when cached version matches, handles mid-flight memory.changed, and honors force', async () => {
+      const memStore = await import('./memory')
+      const botMem = await import('@renderer/features/bots/bot-memory-store')
+
+      const makeEntry = (id: string, title: string) => ({
+        id,
+        title,
+        description: title,
+        body: title,
+        createdAt: 1,
+        updatedAt: 1,
+        source: { agentId: null, sessionId: null },
+      })
+
+      const firstFetch = deferred<{ items: ReturnType<typeof makeEntry>[]; hasMore: boolean }>()
+      const secondFetch = deferred<{ items: ReturnType<typeof makeEntry>[]; hasMore: boolean }>()
+      let queryCalls = 0
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'memory.query') {
+          queryCalls++
+          if (queryCalls === 1) return firstFetch.promise
+          if (queryCalls === 2) return secondFetch.promise
+          return Promise.resolve({ items: [makeEntry('m-3', 'third')], hasMore: false })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Concurrent callers at version 0 coalesce onto one memory.query RPC.
+      const p1 = botMem.refreshBotMemory('bot-1', { home: null })
+      const p2 = botMem.refreshBotMemory('bot-1', { home: null })
+      expect(queryCalls).toBe(1)
+
+      // Mid-flight memory.changed bumps version 0 -> 1 BEFORE firstFetch resolves.
+      memStore.memoryChanged(null)
+
+      firstFetch.resolve({ items: [makeEntry('m-1', 'stale-v0')], hasMore: false })
+      await Promise.all([p1, p2])
+      expect(botMem.useBotMemoryStore.getState().fetchedVersion['bot-1']).toEqual({
+        hostKey: '',
+        version: 0,
+      })
+
+      // 2. Because version was captured BEFORE the first RPC, the next call sees 0 !== 1 and refetches!
+      const p3 = botMem.refreshBotMemory('bot-1', { home: null })
+      expect(queryCalls).toBe(2)
+      secondFetch.resolve({ items: [makeEntry('m-2', 'fresh-v1')], hasMore: false })
+      const fresh = await p3
+      expect(fresh.map((item) => item.id)).toEqual(['m-2'])
+      expect(botMem.useBotMemoryStore.getState().fetchedVersion['bot-1']).toEqual({
+        hostKey: '',
+        version: 1,
+      })
+
+      // 3. Subsequent view switches at the same version (1) skip memory.query completely.
+      const cached = await botMem.refreshBotMemory('bot-1', { home: null })
+      expect(queryCalls).toBe(2)
+      expect(cached.map((item) => item.id)).toEqual(['m-2'])
+
+      // 4. Explicit force bypasses the version cache and issues a fresh RPC.
+      const forced = await botMem.refreshBotMemory('bot-1', { home: null, force: true })
+      expect(queryCalls).toBe(3)
+      expect(forced.map((item) => item.id)).toEqual(['m-3'])
+
+      // 5. Custom fetchList always runs without skipping.
+      const customFetch = vi.fn(async () => [makeEntry('m-custom', 'custom')])
+      const custom = await botMem.refreshBotMemory('bot-1', customFetch)
+      expect(customFetch).toHaveBeenCalledTimes(1)
+      expect(custom.map((item) => item.id)).toEqual(['m-custom'])
+    })
+  })
 })

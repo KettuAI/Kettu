@@ -278,7 +278,7 @@ export function BotMemorySection({
 
   useEffect(() => {
     if (isExternal && !isReady) return
-    void refreshBotMemory(bot.id).catch(() => {
+    void refreshBotMemory(bot.id, { home }).catch(() => {
       if (useBotMemoryStore.getState().entries[bot.id] === undefined) {
         useBotMemoryStore.setState((s) => ({
           entries: { ...s.entries, [bot.id]: [] as MemoryEntry[] },
@@ -418,7 +418,7 @@ export function BotMemorySection({
   }
 
   const reload = async () => {
-    await refreshBotMemory(bot.id).catch(() => entries ?? [])
+    await refreshBotMemory(bot.id, { home, force: true }).catch(() => entries ?? [])
     await useBotsStore
       .getState()
       .load(home)

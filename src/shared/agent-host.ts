@@ -2625,7 +2625,10 @@ export interface HostContract {
     result: BotView
   }
   'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
-  'bots.listTargets': { params: { botId?: string } | void; result: { targets: BotHostTarget[] } }
+  'bots.listTargets': {
+    params: { botId?: string; force?: boolean } | void
+    result: { targets: BotHostTarget[] }
+  }
   /** Validates a local or remote extra folder path for safety and existence without adding it to sidebar projects. */
   'bots.checkFolder': {
     params: { hostId: string | null; path: string }

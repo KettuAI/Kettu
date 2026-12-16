@@ -3150,6 +3150,66 @@ describe("the thread database's token counts", () => {
     expect(rawStreamingThought.startsWith('{')).toBe(true)
   })
 
+  it('compresses 4–16 KB settled tool/thought/agent entries at the 4 KB threshold while skipping <4 KB and incompressible rows (#6539)', () => {
+    const file = tempFile()
+    const db = open(file)
+    // ~6 KB payloads (between 4 KB and 16 KB) for settled tool, thought, and agent.
+    const mediumLog = 'MEDIUM_TOOL_OUTPUT_LINE_0123456789abcdef\n'.repeat(160)
+    const mediumTool: ThreadEntry = {
+      ...(tool('tool-6k') as Extract<ThreadEntry, { kind: 'tool' }>),
+      title: 'Inspect output',
+      toolKind: 'execute',
+      content: [{ type: 'markdown', markdown: mediumLog }],
+    }
+    const mediumThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'thought-6k',
+      markdown: 'Medium reasoning trace step.\n'.repeat(220),
+      streaming: false,
+    }
+    const mediumAgent: ThreadEntry = {
+      kind: 'agent',
+      id: 'agent-6k',
+      markdown: 'Medium structured summary line.\n'.repeat(200),
+      attachments: [],
+      streaming: false,
+    }
+    // < 4 KB tool stays plaintext.
+    const smallTool: ThreadEntry = {
+      ...(tool('tool-2k') as Extract<ThreadEntry, { kind: 'tool' }>),
+      content: [{ type: 'markdown', markdown: 'SMALL_LINE\n'.repeat(150) }],
+    }
+    // High-entropy > 4 KB payload fails the <85% compression ratio guard and stays plaintext.
+    let seed = 0x12345678
+    const bytes = new Uint8Array(4_500)
+    for (let i = 0; i < bytes.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      bytes[i] = seed >>> 24
+    }
+    const incompressibleTool: ThreadEntry = {
+      ...(tool('tool-random-6k') as Extract<ThreadEntry, { kind: 'tool' }>),
+      content: [{ type: 'markdown', markdown: Buffer.from(bytes).toString('base64') }],
+    }
+
+    const entries = [mediumTool, mediumThought, mediumAgent, smallTool, incompressibleTool]
+    db.write('s-4k', {
+      head,
+      entries: entries.map((entry, pos) => ({ pos, entry })),
+    })
+    expect(db.page('s-4k', null)?.entries).toEqual(entries)
+    db.close()
+
+    const raw = new DatabaseSync(file)
+    const rawOf = (id: string): string =>
+      String(raw.prepare('SELECT json FROM entries WHERE entry_id = ?').get(id)!.json)
+    expect(rawOf('tool-6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('thought-6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('agent-6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('tool-2k').startsWith('{')).toBe(true)
+    expect(rawOf('tool-random-6k').startsWith('{')).toBe(true)
+    raw.close()
+  })
+
   it('compresses entries mentioning literal "blob" text while keeping actual stored blob refs uncompressed and serving KTGZ outputs/mentions', () => {
     const file = tempFile()
     const db = open(file)
@@ -3733,6 +3793,7 @@ describe('entries_by_kind query plans', () => {
       'lastReply',
       'turnUsageCosts',
       'largeToolEntries',
+      'uncompressedEntries',
     ] as const
 
     const assertPlans = (conn: ThreadDb, label: string) => {

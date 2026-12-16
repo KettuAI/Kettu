@@ -1726,6 +1726,7 @@
   },
   "thread": {
     "label": "对话",
+    "loadOlder": "加载更早的消息",
     "olderFailed": "无法加载更早的消息",
     "tokens_other": "{{tokens}} token",
     "phase": {

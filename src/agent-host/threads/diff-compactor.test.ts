@@ -11,7 +11,9 @@ import {
   compactStoredToolEntry,
   DIFF_COMPACTION_STATE_KEY,
   DiffCompactor,
+  KTGZ_BACKFILL_STATE_KEY,
   parseDiffCompactionState,
+  parseKtgzBackfillState,
 } from './diff-compactor'
 import { INLINE_MEDIA_LIMIT, type ThreadHead } from './model'
 import { startThreadService } from './service'
@@ -486,5 +488,152 @@ describe('DiffCompactor background incremental migration', () => {
       expect(applyReverseHunks(after, hunksOfDiff(diff)!)).toEqual({ ok: true, text: before })
     }
     writerHandle({ id: 43, op: 'close' })
+  })
+
+  it('backfills legacy >=4 KB uncompressed rows under ktgz_backfill_v1 even after diff_compaction_v1 is done while preserving guards (#6539)', async () => {
+    const file = tempFile()
+    const logs: { level: string; message: string }[] = []
+    const db = ThreadDb.open(file, (level, message) => logs.push({ level, message }))
+
+    const mediumPayload = 'LEGACY_UNCOMPRESSED_4KB_TO_16KB_ROW_CONTENT\n'.repeat(160) // ~7 KB
+    const largeNonDiffPayload = 'LEGACY_PRE_KTGZ_24KB_NON_DIFF_TOOL_OUTPUT\n'.repeat(600) // ~25 KB
+    const blobHash = 'b'.repeat(64)
+
+    db.write('s-legacy', {
+      head: HEAD,
+      blobs: [{ hash: blobHash, mime: 'image/png', data: new Uint8Array([1, 2, 3]) }],
+      entries: [
+        { pos: 0, entry: makeTool('t:small', [{ type: 'markdown', markdown: 'tiny' }], 'execute') },
+        {
+          pos: 1,
+          entry: makeTool('t:6k', [{ type: 'markdown', markdown: 'placeholder' }], 'execute'),
+        },
+        {
+          pos: 2,
+          entry: makeTool('t:25k', [{ type: 'markdown', markdown: 'placeholder' }], 'execute'),
+        },
+        {
+          pos: 3,
+          entry: { kind: 'thought', id: 'th:6k', markdown: 'placeholder', streaming: false },
+        },
+        {
+          pos: 4,
+          entry: {
+            kind: 'agent',
+            id: 'ag:6k',
+            markdown: 'placeholder',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          pos: 5,
+          entry: {
+            kind: 'agent',
+            id: 'ag:streaming',
+            markdown: mediumPayload,
+            attachments: [],
+            streaming: true,
+          },
+        },
+        {
+          pos: 6,
+          entry: {
+            ...makeTool('t:with-blob', [{ type: 'markdown', markdown: mediumPayload }], 'execute'),
+            content: [
+              { type: 'markdown', markdown: mediumPayload },
+              { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: blobHash } },
+            ],
+          },
+        },
+      ],
+    })
+    // Simulate a production DB where diff_compaction_v1 already completed before #6539.
+    db.maintenanceSet(
+      DIFF_COMPACTION_STATE_KEY,
+      JSON.stringify({
+        status: 'done',
+        sessionId: null,
+        pos: -1,
+        lastSessionId: 's-legacy',
+        scanned: 0,
+        compacted: 0,
+        rawBytesSaved: 0,
+        storedBytesSaved: 0,
+      }),
+    )
+    db.close()
+
+    // Inject uncompressed legacy JSON rows directly into SQLite (4–16 KB and >= 16 KB non-diff).
+    const legacyTool6k = makeTool(
+      't:6k',
+      [{ type: 'markdown', markdown: mediumPayload }],
+      'execute',
+    )
+    const legacyTool25k = makeTool(
+      't:25k',
+      [{ type: 'markdown', markdown: largeNonDiffPayload }],
+      'execute',
+    )
+    const legacyThought6k: ThreadEntry = {
+      kind: 'thought',
+      id: 'th:6k',
+      markdown: mediumPayload,
+      streaming: false,
+    }
+    const legacyAgent6k: ThreadEntry = {
+      kind: 'agent',
+      id: 'ag:6k',
+      markdown: mediumPayload,
+      attachments: [],
+      streaming: false,
+    }
+
+    const rawSeed = new DatabaseSync(file)
+    const updateRaw = rawSeed.prepare(
+      'UPDATE entries SET json = ? WHERE session_id = ? AND pos = ?',
+    )
+    updateRaw.run(JSON.stringify(legacyTool6k), 's-legacy', 1)
+    updateRaw.run(JSON.stringify(legacyTool25k), 's-legacy', 2)
+    updateRaw.run(JSON.stringify(legacyThought6k), 's-legacy', 3)
+    updateRaw.run(JSON.stringify(legacyAgent6k), 's-legacy', 4)
+    rawSeed.close()
+
+    const db2 = ThreadDb.open(file, (level, message) => logs.push({ level, message }))
+    await runCompactorToIdle(db2, logs, { batchSize: 2, vacuumPages: 50 })
+
+    // Verify ktgz_backfill_v1 ran independently and did NOT touch diff_compaction_v1.
+    const diffState = parseDiffCompactionState(
+      db2.maintenanceGet(DIFF_COMPACTION_STATE_KEY)?.value ?? null,
+    )
+    expect(diffState.status).toBe('done')
+    expect(diffState.compacted).toBe(0)
+
+    const backfillState = parseKtgzBackfillState(
+      db2.maintenanceGet(KTGZ_BACKFILL_STATE_KEY)?.value ?? null,
+    )
+    expect(backfillState.status).toBe('done')
+    expect(backfillState.compressed).toBe(4) // t:6k, t:25k, th:6k, ag:6k
+    expect(backfillState.storedBytesSaved).toBeGreaterThan(20_000)
+
+    // Lossless readback for every backfilled and skipped row.
+    expect(db2.entry('s-legacy', 't:6k')?.entry).toEqual(legacyTool6k)
+    expect(db2.entry('s-legacy', 't:25k')?.entry).toEqual(legacyTool25k)
+    expect(db2.entry('s-legacy', 'th:6k')?.entry).toEqual(legacyThought6k)
+    expect(db2.entry('s-legacy', 'ag:6k')?.entry).toEqual(legacyAgent6k)
+    db2.close()
+
+    const rawAfter = new DatabaseSync(file)
+    const rawOf = (id: string): string =>
+      String(rawAfter.prepare('SELECT json FROM entries WHERE entry_id = ?').get(id)!.json)
+    expect(rawOf('t:6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('t:25k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('th:6k').startsWith('KTGZ:')).toBe(true)
+    expect(rawOf('ag:6k').startsWith('KTGZ:')).toBe(true)
+    // Guards preserved: <4 KB, streaming: true, and stored blob refs stay uncompressed plaintext.
+    expect(rawOf('t:small').startsWith('{')).toBe(true)
+    expect(rawOf('ag:streaming').startsWith('{')).toBe(true)
+    expect(rawOf('t:with-blob').startsWith('{')).toBe(true)
+    rawAfter.close()
   })
 })

@@ -10458,7 +10458,9 @@ export class AgentHost {
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.readAvatar': ({ botId }) => this.bots.readAvatar(botId),
       'bots.listTargets': async (params) => ({
-        targets: await this.bots.listTargets(params?.botId),
+        targets: await this.bots.listTargets(params?.botId, undefined, {
+          allowCached: !params?.force,
+        }),
       }),
       'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
       // The user's own @handle in a composer reaches even a private Bot.
