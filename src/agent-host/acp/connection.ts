@@ -140,6 +140,12 @@ import {
 } from './agy-clean'
 import { compactsAgy, sentCompact } from './agy-compact'
 import {
+  agyInlineMediaBudgetErrorText,
+  formatAgyInlineMediaBudgetError,
+  isAgyInlineMediaBudgetError,
+  rewriteAgyMediaBudgetNotice,
+} from './agy-media-budget'
+import {
   AGY_TASK_OUTPUT_BYTES,
   agyTaskLogFileFromTaskId,
   findAgyTaskCompletionFromTranscript,
@@ -2295,6 +2301,13 @@ export class AcpConnection implements AgentConnection {
           this.agyTurnNotice.set(sessionId, { id: null, message: inlineWarning })
           return
         }
+        const noticeText = isAgyInlineMediaBudgetError(inlineWarning)
+          ? formatAgyInlineMediaBudgetError({
+              agent: this.hooks.name,
+              version: this.version,
+              rawMessage: inlineWarning,
+            })
+          : inlineWarning
         const ctx = target.context()
         const id = ctx.nextId()
         const out: MapperOutput = { patches: [], effects: [] }
@@ -2302,11 +2315,11 @@ export class AcpConnection implements AgentConnection {
           kind: 'notice',
           id,
           severity: 'error',
-          title: inlineWarning,
+          title: noticeText,
           after: agentEntryBefore(ctx.thread),
         })
         target.apply(out)
-        if (!replaying) this.agyTurnNotice.set(sessionId, { id, message: inlineWarning })
+        if (!replaying) this.agyTurnNotice.set(sessionId, { id, message: noticeText })
         return
       }
       if (!replaying && update.content.text !== '') {
@@ -2342,7 +2355,26 @@ export class AcpConnection implements AgentConnection {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
     }
     const replaying = target.context().replaying
-    const mapped = this.withAccess(sessionId, this.map(sessionId, update, target.context()))
+    let effectiveUpdate: SessionUpdate = update
+    let mediaBudgetNotice: string | null = null
+    if (update.sessionUpdate === 'notice' && update.severity === 'error') {
+      const rewritten = rewriteAgyMediaBudgetNotice(update, {
+        agent: this.hooks.name,
+        version: this.version,
+      })
+      if (rewritten !== null) {
+        mediaBudgetNotice = rewritten.message
+        effectiveUpdate = {
+          ...update,
+          title: rewritten.title,
+          description: rewritten.description,
+        }
+      }
+    }
+    const mapped = this.withAccess(
+      sessionId,
+      this.map(sessionId, effectiveUpdate, target.context()),
+    )
     target.apply(mapped)
     if (
       !replaying &&
@@ -2354,7 +2386,9 @@ export class AcpConnection implements AgentConnection {
         (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
           patch.op === 'entry.add' && patch.entry.kind === 'notice',
       )
-      const message = update.description ? `${update.title}: ${update.description}` : update.title
+      const message =
+        mediaBudgetNotice ??
+        (update.description ? `${update.title}: ${update.description}` : update.title)
       if (message.trim()) {
         this.agyTurnNotice.set(sessionId, { id: added?.entry.id ?? null, message })
       }
@@ -2759,6 +2793,13 @@ export class AcpConnection implements AgentConnection {
             error.code,
             error.data,
           )
+        }
+        const mediaBudgetError = agyInlineMediaBudgetErrorText(error, {
+          agent: this.hooks.name,
+          version: this.version,
+        })
+        if (mediaBudgetError !== null) {
+          return new AgentRequestError('agent_error', mediaBudgetError, error.code, error.data)
         }
         const transientError = agyTransientNetworkText(error)
         if (transientError !== null) {

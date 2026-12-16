@@ -1,7 +1,7 @@
 // Context-overflow compaction capability checks across agent harnesses.
 
 import { describe, expect, it } from 'vitest'
-import { supportsCompactCommand } from './context-overflow'
+import { isContextOverflowError, supportsCompactCommand } from './context-overflow'
 
 describe('supportsCompactCommand', () => {
   it('recognizes DeepSeek Harness even before commands are populated', () => {
@@ -37,5 +37,40 @@ describe('supportsCompactCommand', () => {
   it('keeps Antigravity version-gated compaction detection', () => {
     expect(supportsCompactCommand('antigravity', [], '1.4.0')).toBe(false)
     expect(supportsCompactCommand('antigravity', [], '1.5.16')).toBe(true)
+  })
+})
+
+describe('isContextOverflowError', () => {
+  it('never classifies raw or formatted inline media budget errors as context overflow', () => {
+    const rawGenerate =
+      'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+    const rawCompact =
+      'agent executor error: pre-invocation hook: context summarization: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+
+    expect(isContextOverflowError({ message: rawGenerate })).toBe(false)
+    expect(isContextOverflowError({ message: rawCompact })).toBe(false)
+    expect(
+      isContextOverflowError({
+        message: 'Context limit exceeded',
+        data: { details: rawGenerate },
+      }),
+    ).toBe(false)
+    expect(
+      isContextOverflowError({
+        message:
+          "This session's accumulated images or media attachments exceeded Google Antigravity's 24 MiB per-request inline media limit (agy 1.5.31).",
+      }),
+    ).toBe(false)
+    expect(
+      isContextOverflowError({
+        message:
+          '当前会话累计的图片或媒体附件超过了 Google Antigravity 单次请求的 24 MiB 内联媒体上限（agy 1.5.31）。',
+      }),
+    ).toBe(false)
+    expect(
+      isContextOverflowError({
+        message: 'The input token count exceeds the maximum number of tokens allowed.',
+      }),
+    ).toBe(true)
   })
 })
