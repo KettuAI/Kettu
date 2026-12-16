@@ -361,6 +361,7 @@ export default function NewBotPage({
                   ·
                 </span>
                 <Dropdown
+                  className="kbn-sync-menu"
                   items={[
                     {
                       label: t('syncMode.singleHost'),

@@ -164,6 +164,31 @@
   line-height: 16px;
   color: var(--text-tertiary);
 }
+/* Cross-device sync mode menu: full-sentence descriptions wrap cleanly instead of widening or truncating. */
+.kbn-sync-menu .ui-as-menu {
+  width: min(360px, calc(100vw - 24px));
+}
+.kbn-sync-menu .ui-as-menu__list {
+  gap: 2px;
+}
+.kbn-sync-menu .ui-as-menu__item[data-rich] {
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+}
+.kbn-sync-menu .ui-as-menu__label {
+  gap: 3px;
+}
+.kbn-sync-menu .ui-as-menu__label small {
+  overflow: visible;
+  line-height: 17px;
+  white-space: normal;
+  text-overflow: clip;
+  text-wrap: pretty;
+}
+.kbn-sync-menu .ui-as-menu__item[data-rich] > svg:last-child:not(:first-child) {
+  margin-top: 2px;
+}
 .kbn .kbn-group > .ui-sg-head {
   margin-top: 28px;
 }
