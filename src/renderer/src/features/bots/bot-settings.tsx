@@ -79,10 +79,12 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useEntry } from '@renderer/features/session/use-thread'
 import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
 import { ensureBotHostRoute } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
@@ -166,9 +168,14 @@ function prefersReducedMotion(): boolean {
 export default function BotSettings({ botId, page }: { botId: string; page: BotManagePage }) {
   const { t } = useTranslation('bots')
   const bot = useBotsStore((s) => s.byId[botId])
-  const home = useBotsStore((s) => s.homes[botId] ?? null)
+  const home = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const homeName = useHomeName(botId)
+  const homeInfo = useHostInfo(home)
   const targets = useBotTargets(home)
+  const targetsHome = useBotsStore((s) => s.targetsHome ?? null)
+  const homePlatform =
+    homeInfo.platform ||
+    (targetsHome === home ? (targets.find((h) => h.hostId === null)?.platform ?? '') : '')
   const entryCount = useEntryCount(bot)
   const initialSection = resolveBotSettingsSection(page)
 
@@ -386,7 +393,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               subtitle={t('manage.sectionSubs.role', { name: bot.name })}
               first
             >
-              <RoleSection bot={bot} homeName={homeName} />
+              <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />
             </SettingsAnchorSection>
 
             <SettingsAnchorSection
@@ -446,7 +453,12 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               title={t('manage.sections.computer')}
               subtitle={t('manage.sectionSubs.computer', { name: bot.name })}
             >
-              <ComputerSection bot={bot} home={home} homeName={homeName} />
+              <ComputerSection
+                bot={bot}
+                home={home}
+                homeName={homeName}
+                homePlatform={homePlatform}
+              />
             </SettingsAnchorSection>
 
             <SettingsAnchorSection
@@ -619,7 +631,15 @@ const ROLE_COMPONENTS = {
   ),
 }
 
-function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
+function BotIdentity({
+  bot,
+  homeName,
+  homePlatform,
+}: {
+  bot: BotView
+  homeName: string
+  homePlatform: string
+}) {
   const { t, i18n } = useTranslation('bots')
   const save = useSave(bot.id)
   const botsById = useBotsStore((s) => s.byId)
@@ -743,7 +763,7 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
             </label>
             {dot}
             <span className="kbs-home">
-              <Icon icon={LaptopIcon} size={14} />
+              <HostIcon platform={homePlatform} className="size-3.5" />
               {t('create.livesOn', { host: homeName })}
             </span>
             {dot}
@@ -775,7 +795,15 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   )
 }
 
-function RoleSection({ bot, homeName }: { bot: BotView; homeName: string }) {
+function RoleSection({
+  bot,
+  homeName,
+  homePlatform,
+}: {
+  bot: BotView
+  homeName: string
+  homePlatform: string
+}) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const currentRole = bot.roleMarkdown ?? ''
@@ -821,7 +849,7 @@ function RoleSection({ bot, homeName }: { bot: BotView; homeName: string }) {
 
   return (
     <>
-      <BotIdentity bot={bot} homeName={homeName} />
+      <BotIdentity bot={bot} homeName={homeName} homePlatform={homePlatform} />
       <section aria-label="ROLE.md" className="k-group">
         <GroupLabel
           group={{
@@ -1752,10 +1780,12 @@ function ComputerSection({
   bot,
   home,
   homeName,
+  homePlatform,
 }: {
   bot: BotView
   home: string | null
   homeName: string
+  homePlatform: string
 }) {
   const { t } = useTranslation('bots')
   const moveHome = useBotsStore((s) => s.moveHome)
@@ -1825,11 +1855,19 @@ function ComputerSection({
   return (
     <>
       <RowGroup>
-        <PlainRow lead={<Icon icon={LaptopIcon} size={16} />} name={homeName} line={homeLine}>
+        <PlainRow
+          lead={<HostIcon platform={homePlatform} className="size-4" />}
+          name={homeName}
+          line={homeLine}
+        >
           <Dropdown
             align="end"
             title={t('manage.moveHomeChoose')}
-            items={homes.map((h) => ({ label: h.name, onSelect: () => setMoveTo(h) }))}
+            items={homes.map((h) => ({
+              label: h.name,
+              logo: <HostIcon platform={h.platform} className="size-4" />,
+              onSelect: () => setMoveTo(h),
+            }))}
             trigger={({ open, toggle }) => (
               <SetButton
                 aria-haspopup="menu"
