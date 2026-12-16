@@ -842,6 +842,34 @@ export async function openSessionBrowserLink(
   return 'builtin'
 }
 
+/**
+ * Opens a managed server's verified SSH config file via `openLocalFile()`.
+ * Falls back to revealing the already-verified file only if the OS has no default app
+ * bound to extensionless config files; security rejections never trigger `showItemInFolder`.
+ */
+export async function openSshConfigFile(
+  sshVault: Pick<SshVault, 'configFileFor'>,
+  serverId?: string,
+  deps?: {
+    openFile?: typeof openLocalFile
+    openPath?: (file: string) => Promise<string>
+    showItemInFolder?: (file: string) => void
+  },
+): Promise<void> {
+  const target = await sshVault.configFileFor(serverId)
+  const openFile = deps?.openFile ?? openLocalFile
+  const openPath = deps?.openPath ?? ((file: string) => shell.openPath(file))
+  const showItemInFolder =
+    deps?.showItemInFolder ?? ((file: string) => shell.showItemInFolder(file))
+  await openFile(target, {
+    openPath: async (resolved) => {
+      const failure = await openPath(resolved)
+      if (failure) showItemInFolder(resolved)
+      return ''
+    },
+  })
+}
+
 export function registerIpcHandlers({
   settings,
   account,
@@ -1370,7 +1398,8 @@ export function registerIpcHandlers({
     if (typeof input !== 'object' || input === null || Array.isArray(input)) {
       throw new TypeError('input must be an object')
     }
-    return sshVault.upsertServer(input as SshServerUpsertInput)
+    const raw = input as SshServerUpsertInput
+    return sshVault.upsertServer(raw.configFile === null ? raw : { ...raw, configFile: undefined })
   })
   handle('ssh-vault:bulk-update-servers', 2, (_, ids, patch) => {
     if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
@@ -1417,9 +1446,7 @@ export function registerIpcHandlers({
     if (serverId !== undefined && typeof serverId !== 'string') {
       throw new TypeError('serverId must be a string')
     }
-    const target = sshVault.configFileFor(serverId)
-    const err = await shell.openPath(target)
-    if (err) shell.showItemInFolder(target)
+    await openSshConfigFile(sshVault, serverId)
   })
   handle('ssh-vault:choose-key-file', 1, async ({ window }, currentPath) => {
     if (currentPath !== undefined && typeof currentPath !== 'string') {

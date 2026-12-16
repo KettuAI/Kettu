@@ -4,6 +4,8 @@ declare module 'decompress' {
     path: string
     type: 'file' | 'directory' | 'symlink' | 'link'
     mode?: number
+    data?: Buffer
+    linkname?: string
   }
 
   export interface DecompressOptions {
@@ -12,9 +14,9 @@ declare module 'decompress' {
     strip?: number
   }
 
-  /** Extracts `input` into `output`, keeping each entry's mode bits. */
+  /** Decodes `input` into memory when `output` is omitted, or extracts into `output`. */
   export default function decompress(
-    input: string,
+    input: string | Buffer,
     output?: string,
     options?: DecompressOptions,
   ): Promise<DecompressFile[]>

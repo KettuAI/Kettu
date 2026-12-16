@@ -6,13 +6,14 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { createWriteStream, existsSync } from 'node:fs'
-import { chmod, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { chmod, mkdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { Platform } from '@shared/platform'
 import { renameWithRetry } from './adapter-install'
+import { extractSingleTarGzEntry, type ArchiveExtractLimits } from './archive-install'
 import { getEnv, type Env } from './find-command'
 import { t } from './i18n'
 import { proxyFetch, type Fetch } from './proxy-fetch'
@@ -63,6 +64,8 @@ export interface ManifestBinaryInstallOptions {
   signal?: AbortSignal
   /** The host's proxy-aware fetch; defaults to `proxyFetch(() => env, platform)`. */
   fetch?: Fetch
+  /** Optional safety limits overriding default archive extraction bounds. */
+  archiveLimits?: ArchiveExtractLimits
   onOutput?(text: string): void
 }
 
@@ -72,8 +75,6 @@ export interface InstalledManifestBinary {
   url: string
   sha512: string
 }
-
-type Decompress = (input: string, output: string) => Promise<unknown>
 
 let cachedMusl: boolean | null = null
 
@@ -187,11 +188,6 @@ function isTarGzUrl(url: string): boolean {
   }
 }
 
-async function loadDecompress(): Promise<Decompress> {
-  const module = (await import('decompress')) as unknown as { default?: Decompress }
-  return module.default ?? (module as unknown as Decompress)
-}
-
 function downloadFailure(
   url: string,
   timeoutMs: number,
@@ -265,24 +261,6 @@ export async function fetchManifestRelease(options: {
   throw lastError ?? new Error(t('agent.update.noVersion', { package: options.name }))
 }
 
-/** Locates the extracted binary inside `dir`, matching `entryName` at top level or one level down. */
-async function findExtractedBinary(
-  dir: string,
-  entryName: string,
-  platform: Platform,
-): Promise<string | null> {
-  const p = platformPath(platform)
-  const direct = p.join(dir, entryName)
-  if ((await stat(direct).catch(() => null))?.isFile()) return direct
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const nested = p.join(dir, entry.name, entryName)
-    if ((await stat(nested).catch(() => null))?.isFile()) return nested
-  }
-  return null
-}
-
 /**
  * Downloads the latest release from the vendor's manifest, checks its SHA-512 digest, and replaces
  * `targetPath` atomically. On Windows, renames an existing executable aside first so an in-use
@@ -313,7 +291,6 @@ export async function installManifestBinary(
 
   const token = randomBytes(6).toString('hex')
   const downloadFile = p.join(dir, `.kettu-update-${token}.download`)
-  const extractDir = p.join(dir, `.kettu-update-${token}.extract`)
   const stagedFile = p.join(dir, `.kettu-update-${token}.staged`)
   const timeout = AbortSignal.timeout(options.timeoutMs)
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
@@ -369,14 +346,15 @@ export async function installManifestBinary(
 
     if (isTarGzUrl(release.url)) {
       options.onOutput?.(`${t('agent.binaryInstall.extracting')}\n`)
-      await mkdir(extractDir, { recursive: true })
-      const decompress = await loadDecompress()
-      await decompress(downloadFile, extractDir)
-      const extracted = await findExtractedBinary(extractDir, spec.archiveEntry, platform)
-      if (!extracted) {
+      const found = await extractSingleTarGzEntry(
+        downloadFile,
+        stagedFile,
+        spec.archiveEntry,
+        options.archiveLimits,
+      )
+      if (!found) {
         throw new Error(t('agent.binaryInstall.programMissing', { command: spec.archiveEntry }))
       }
-      await rename(extracted, stagedFile)
       if (platform !== 'win32') await chmod(stagedFile, 0o755)
     } else {
       await rename(downloadFile, stagedFile)
@@ -418,6 +396,5 @@ export async function installManifestBinary(
   } finally {
     await rm(downloadFile, { force: true }).catch(() => {})
     await rm(stagedFile, { force: true }).catch(() => {})
-    await rm(extractDir, { recursive: true, force: true }).catch(() => {})
   }
 }

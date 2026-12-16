@@ -1,6 +1,7 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { crc32, gzipSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import { extractArchive, normalizeArchiveEntry } from './archive-install'
@@ -32,6 +33,118 @@ function withExternalFileAttributes(zipBuffer: Buffer, attributes: number): Buff
     offset += 46 + nameLen + extraLen + commentLen
   }
   return buf
+}
+
+interface TestTarEntry {
+  name: string
+  type?: '0' | '1' | '2' | '5'
+  content?: Buffer | string
+  mode?: number
+  linkname?: string
+}
+
+/** Builds a raw POSIX tar buffer without path sanitization so security tests can craft malicious entries. */
+function buildTar(entries: readonly TestTarEntry[]): Buffer {
+  const blocks: Buffer[] = []
+  for (const entry of entries) {
+    const type = entry.type ?? '0'
+    const data =
+      type === '0'
+        ? Buffer.isBuffer(entry.content)
+          ? entry.content
+          : Buffer.from(entry.content ?? '', 'utf8')
+        : Buffer.alloc(0)
+    const header = Buffer.alloc(512, 0)
+    Buffer.from(entry.name, 'utf8').copy(header, 0, 0, 100)
+    const mode = entry.mode ?? (type === '5' ? 0o755 : 0o644)
+    header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii')
+    header.write('0000000\0', 108, 8, 'ascii')
+    header.write('0000000\0', 116, 8, 'ascii')
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii')
+    header.write('00000000000\0', 136, 12, 'ascii')
+    header.fill(0x20, 148, 156)
+    header[156] = type.charCodeAt(0)
+    if (entry.linkname) {
+      Buffer.from(entry.linkname, 'utf8').copy(header, 157, 0, 100)
+    }
+    header.write('ustar\0', 257, 6, 'ascii')
+    header.write('00', 263, 2, 'ascii')
+    let sum = 0
+    for (let i = 0; i < 512; i++) sum += header[i]!
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+    blocks.push(header)
+    if (data.length > 0) {
+      blocks.push(data)
+      const pad = (512 - (data.length % 512)) % 512
+      if (pad > 0) blocks.push(Buffer.alloc(pad, 0))
+    }
+  }
+  blocks.push(Buffer.alloc(1024, 0))
+  return Buffer.concat(blocks)
+}
+
+interface TestZipEntry {
+  name: string
+  content?: Buffer | string
+  unixMode?: number
+}
+
+/** Builds a raw stored ZIP buffer preserving exact filenames and Unix mode bits (including `..` and symlinks). */
+function buildRawZip(entries: readonly TestZipEntry[]): Buffer {
+  const localParts: Buffer[] = []
+  const centralParts: Buffer[] = []
+  let offset = 0
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8')
+    const data = Buffer.isBuffer(entry.content)
+      ? entry.content
+      : Buffer.from(entry.content ?? '', 'utf8')
+    const crc = crc32(data) >>> 0
+    const unixMode = entry.unixMode ?? (entry.name.endsWith('/') ? 0o040755 : 0o100644)
+    const externalAttrs = (unixMode << 16) >>> 0
+
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6) // UTF-8 filename flag
+    local.writeUInt16LE(0, 8) // store
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    local.writeUInt16LE(0, 28)
+    localParts.push(local, nameBuf, data)
+
+    const cd = Buffer.alloc(46)
+    cd.writeUInt32LE(0x02014b50, 0)
+    cd.writeUInt16LE((3 << 8) | 20, 4) // Unix made-by
+    cd.writeUInt16LE(20, 6)
+    cd.writeUInt16LE(0x0800, 8)
+    cd.writeUInt16LE(0, 10)
+    cd.writeUInt32LE(crc, 16)
+    cd.writeUInt32LE(data.length, 20)
+    cd.writeUInt32LE(data.length, 24)
+    cd.writeUInt16LE(nameBuf.length, 28)
+    cd.writeUInt16LE(0, 30)
+    cd.writeUInt16LE(0, 32)
+    cd.writeUInt32LE(externalAttrs, 38)
+    cd.writeUInt32LE(offset, 42)
+    centralParts.push(cd, nameBuf)
+
+    offset += local.length + nameBuf.length + data.length
+  }
+
+  const cdBuf = Buffer.concat(centralParts)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(entries.length, 8)
+  eocd.writeUInt16LE(entries.length, 10)
+  eocd.writeUInt32LE(cdBuf.length, 12)
+  eocd.writeUInt32LE(offset, 16)
+  eocd.writeUInt16LE(0, 20)
+
+  return Buffer.concat([...localParts, cdBuf, eocd])
 }
 
 afterEach(async () => {
@@ -125,5 +238,249 @@ describe('extractArchive', () => {
     expect(
       await readFile(path.join(out, 'dist-package', 'node_modules', 'pkg', 'index.js'), 'utf8'),
     ).toBe('ok\n')
+  })
+
+  it('rejects Zip Slip and Tar Slip traversal, absolute, drive, backslash, hardlink, and collision entries leaving zero outside files', async () => {
+    const dir = await tempDir()
+    const out = path.join(dir, 'nested', 'out')
+    const outsideTarget = path.join(dir, 'outside-target.txt')
+
+    const maliciousPaths = [
+      '../../outside-target.txt',
+      'a/../../../outside-target.txt',
+      '/tmp/kettu-abs-escape.txt',
+      'C:\\Windows\\evil.exe',
+      'C:/Windows/evil.exe',
+      'sub\\..\\..\\outside-target.txt',
+      'sub\\nested.txt',
+    ]
+
+    for (const [idx, badPath] of maliciousPaths.entries()) {
+      const zipFile = path.join(dir, `bad-${idx}.zip`)
+      await writeFile(zipFile, buildRawZip([{ name: badPath, content: 'pwn' }]))
+      await expect(extractArchive(zipFile, out), `zip:${badPath}`).rejects.toThrow()
+
+      const tgzFile = path.join(dir, `bad-${idx}.tar.gz`)
+      await writeFile(tgzFile, gzipSync(buildTar([{ name: badPath, content: 'pwn' }])))
+      await expect(extractArchive(tgzFile, out), `tgz:${badPath}`).rejects.toThrow()
+    }
+
+    // Hardlink in tar.gz is rejected.
+    const hardlinkTgz = path.join(dir, 'hardlink.tar.gz')
+    await writeFile(
+      hardlinkTgz,
+      gzipSync(
+        buildTar([
+          { name: 'good.txt', content: 'ok' },
+          { name: 'link.txt', type: '1', linkname: '/etc/passwd' },
+        ]),
+      ),
+    )
+    await expect(extractArchive(hardlinkTgz, path.join(dir, 'hl-out'))).rejects.toThrow(/hardlink/i)
+
+    // Case-insensitive collisions are rejected in both zip and tar.gz.
+    const collisionZip = path.join(dir, 'collision.zip')
+    await writeFile(
+      collisionZip,
+      buildRawZip([
+        { name: 'Bin/agent', content: 'a' },
+        { name: 'bin/agent', content: 'b' },
+      ]),
+    )
+    await expect(extractArchive(collisionZip, path.join(dir, 'col-zip-out'))).rejects.toThrow(
+      /conflicting|duplicate/i,
+    )
+
+    const collisionTgz = path.join(dir, 'collision.tar.gz')
+    await writeFile(
+      collisionTgz,
+      gzipSync(
+        buildTar([
+          { name: 'Bin/agent', content: 'a' },
+          { name: 'bin/agent', content: 'b' },
+        ]),
+      ),
+    )
+    await expect(extractArchive(collisionTgz, path.join(dir, 'col-tgz-out'))).rejects.toThrow(
+      /conflicting|duplicate/i,
+    )
+
+    // Traversal directory entry in zip is rejected even though JSZip strips `..` on directories.
+    const dirSlipZip = path.join(dir, 'dir-slip.zip')
+    await writeFile(dirSlipZip, buildRawZip([{ name: '../../outside-dir/', unixMode: 0o040755 }]))
+    await expect(extractArchive(dirSlipZip, out)).rejects.toThrow()
+
+    await expect(stat(outsideTarget)).rejects.toThrow()
+    await expect(stat(path.join(dir, 'outside-dir'))).rejects.toThrow()
+  })
+
+  it('rejects escaping, absolute, chained, and parent-traversal symlinks in both zip and tar.gz', async () => {
+    const dir = await tempDir()
+    const outsideTarget = path.join(dir, 'outside-pwn.txt')
+
+    // 1. Direct relative escaping symlink + write through it (tar.gz & zip).
+    const tgzEscape = path.join(dir, 'sym-escape.tar.gz')
+    await writeFile(
+      tgzEscape,
+      gzipSync(
+        buildTar([
+          { name: 'escape', type: '2', linkname: '../..' },
+          { name: 'escape/outside-pwn.txt', content: 'pwn' },
+        ]),
+      ),
+    )
+    await expect(extractArchive(tgzEscape, path.join(dir, 'nest', 'out1'))).rejects.toThrow(
+      /escapes|traverses/i,
+    )
+
+    const zipEscape = path.join(dir, 'sym-escape.zip')
+    await writeFile(
+      zipEscape,
+      buildRawZip([{ name: 'escape', content: '../../outside-pwn.txt', unixMode: 0o120777 }]),
+    )
+    await expect(extractArchive(zipEscape, path.join(dir, 'nest', 'out2'))).rejects.toThrow(
+      /escapes/i,
+    )
+
+    // 2. Absolute symlink target is rejected.
+    const tgzAbsSym = path.join(dir, 'sym-abs.tar.gz')
+    await writeFile(
+      tgzAbsSym,
+      gzipSync(buildTar([{ name: 'bin/agent', type: '2', linkname: '/etc/passwd' }])),
+    )
+    await expect(extractArchive(tgzAbsSym, path.join(dir, 'nest', 'out3'))).rejects.toThrow(
+      /absolute/i,
+    )
+
+    // 3. Chained symlink that looks lexical-inside but resolves outside via a prior relative symlink.
+    const tgzChain = path.join(dir, 'sym-chain.tar.gz')
+    await writeFile(
+      tgzChain,
+      gzipSync(
+        buildTar([
+          { name: 'a/b/c/sub', type: '2', linkname: '../..' },
+          { name: 'a/b/c/escape', type: '2', linkname: 'sub/../../outside-pwn.txt' },
+        ]),
+      ),
+    )
+    await expect(extractArchive(tgzChain, path.join(dir, 'nest', 'out4'))).rejects.toThrow(
+      /escapes/i,
+    )
+
+    // 4. Writing a file through an otherwise intra-archive relative symlink parent is rejected.
+    const tgzParentSym = path.join(dir, 'sym-parent.tar.gz')
+    await writeFile(
+      tgzParentSym,
+      gzipSync(
+        buildTar([
+          { name: 'real/', type: '5' },
+          { name: 'alias', type: '2', linkname: 'real' },
+          { name: 'alias/file.txt', content: 'blocked' },
+        ]),
+      ),
+    )
+    await expect(extractArchive(tgzParentSym, path.join(dir, 'nest', 'out5'))).rejects.toThrow(
+      /non-directory|symlink/i,
+    )
+
+    await expect(stat(outsideTarget)).rejects.toThrow()
+  })
+
+  it('rejects archives exceeding entry-count or total decompressed byte limits', async () => {
+    const dir = await tempDir()
+
+    const manyZip = path.join(dir, 'many.zip')
+    await writeFile(
+      manyZip,
+      buildRawZip([
+        { name: 'a.txt', content: '1' },
+        { name: 'b.txt', content: '2' },
+        { name: 'c.txt', content: '3' },
+      ]),
+    )
+    await expect(
+      extractArchive(manyZip, path.join(dir, 'many-zip-out'), { maxEntries: 2 }),
+    ).rejects.toThrow(/entry count/i)
+
+    const manyTgz = path.join(dir, 'many.tar.gz')
+    await writeFile(
+      manyTgz,
+      gzipSync(
+        buildTar([
+          { name: 'a.txt', content: '1' },
+          { name: 'b.txt', content: '2' },
+          { name: 'c.txt', content: '3' },
+        ]),
+      ),
+    )
+    await expect(
+      extractArchive(manyTgz, path.join(dir, 'many-tgz-out'), { maxEntries: 2 }),
+    ).rejects.toThrow(/entry count/i)
+
+    const bigZip = path.join(dir, 'big.zip')
+    const zip = new JSZip()
+    zip.file('bomb.bin', Buffer.alloc(64 * 1024, 0x41))
+    await writeFile(bigZip, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
+    await expect(
+      extractArchive(bigZip, path.join(dir, 'big-zip-out'), { maxTotalBytes: 4096 }),
+    ).rejects.toThrow(/size limit/i)
+
+    const bigTgz = path.join(dir, 'big.tar.gz')
+    await writeFile(
+      bigTgz,
+      gzipSync(buildTar([{ name: 'bomb.bin', content: Buffer.alloc(64 * 1024, 0x42) }])),
+    )
+    await expect(
+      extractArchive(bigTgz, path.join(dir, 'big-tgz-out'), { maxTotalBytes: 4096 }),
+    ).rejects.toThrow(/size limit/i)
+  })
+
+  it('preserves valid nested archives, executable mode bits, and intra-archive relative symlinks', async () => {
+    const dir = await tempDir()
+
+    const validTgz = path.join(dir, 'valid.tar.gz')
+    await writeFile(
+      validTgz,
+      gzipSync(
+        buildTar([
+          { name: './', type: '5' },
+          { name: './libexec/agent-bin', content: '#!/bin/sh\necho ok\n', mode: 0o755 },
+          { name: './lib/libdemo.so.1', content: 'so-bytes', mode: 0o644 },
+          { name: './lib/libdemo.so', type: '2', linkname: 'libdemo.so.1' },
+          { name: './bin/agent', type: '2', linkname: '../libexec/agent-bin' },
+        ]),
+      ),
+    )
+    const tgzOut = path.join(dir, 'valid-tgz-out')
+    await extractArchive(validTgz, tgzOut)
+
+    expect(await readFile(path.join(tgzOut, 'libexec', 'agent-bin'), 'utf8')).toContain('echo ok')
+    expect((await lstat(path.join(tgzOut, 'bin', 'agent'))).isSymbolicLink()).toBe(true)
+    expect(await readlink(path.join(tgzOut, 'bin', 'agent'))).toBe(
+      process.platform === 'win32' ? '..\\libexec\\agent-bin' : '../libexec/agent-bin',
+    )
+    expect(await readFile(path.join(tgzOut, 'bin', 'agent'), 'utf8')).toContain('echo ok')
+    expect(await readFile(path.join(tgzOut, 'lib', 'libdemo.so'), 'utf8')).toBe('so-bytes')
+    if (process.platform !== 'win32') {
+      expect((await stat(path.join(tgzOut, 'libexec', 'agent-bin'))).mode & 0o777).toBe(0o755)
+      expect((await stat(path.join(tgzOut, 'lib', 'libdemo.so.1'))).mode & 0o777).toBe(0o644)
+    }
+
+    const validZip = path.join(dir, 'valid.zip')
+    await writeFile(
+      validZip,
+      buildRawZip([
+        { name: 'libexec/agent-bin', content: '#!/bin/sh\necho zip\n', unixMode: 0o100755 },
+        { name: 'bin/agent', content: '../libexec/agent-bin', unixMode: 0o120777 },
+      ]),
+    )
+    const zipOut = path.join(dir, 'valid-zip-out')
+    await extractArchive(validZip, zipOut)
+
+    expect((await lstat(path.join(zipOut, 'bin', 'agent'))).isSymbolicLink()).toBe(true)
+    expect(await readFile(path.join(zipOut, 'bin', 'agent'), 'utf8')).toContain('echo zip')
+    if (process.platform !== 'win32') {
+      expect((await stat(path.join(zipOut, 'libexec', 'agent-bin'))).mode & 0o777).toBe(0o755)
+    }
   })
 })
