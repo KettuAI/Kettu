@@ -300,3 +300,86 @@ describe('reapAgentDeviceDaemonByStateFile', () => {
     await expect(stat(infoPath)).rejects.toThrow()
   })
 })
+
+describe('AgentActions screenshot compression and temp cleanup', () => {
+  it('returns compressed image with imageMimeType and removes the source PNG file', async () => {
+    const dataDir = await makeTempDir()
+    const shotPath = path.join(dataDir, 'shot.png')
+    const rawPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+    const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    await writeFile(shotPath, rawPng)
+
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      () => {},
+      'darwin',
+      {
+        execCli: async (args) => {
+          if (args[0] === 'screenshot') {
+            return { code: 0, stdout: JSON.stringify({ data: { path: shotPath } }), stderr: '' }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        compressScreenshot: async (filePath, bytes) => {
+          expect(filePath).toBe(shotPath)
+          expect(bytes.equals(rawPng)).toBe(true)
+          return { bytes: fakeJpeg, mimeType: 'image/jpeg' }
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    const result = await actions.run(
+      's1',
+      DEVICE_B,
+      { type: 'screenshot' },
+      new AbortController().signal,
+    )
+
+    expect(result).toEqual({
+      text: 'Screenshot of the device.',
+      image: fakeJpeg.toString('base64'),
+      imageMimeType: 'image/jpeg',
+    })
+    await expect(stat(shotPath)).rejects.toThrow()
+    await actions.dispose()
+  })
+
+  it('removes the source PNG file even if compression fails or the action is aborted', async () => {
+    const dataDir = await makeTempDir()
+    const shotPath = path.join(dataDir, 'shot-fail.png')
+    await writeFile(shotPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+
+    const controller = new AbortController()
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      () => {},
+      'darwin',
+      {
+        execCli: async (args) => {
+          if (args[0] === 'screenshot') {
+            return { code: 0, stdout: JSON.stringify({ data: { path: shotPath } }), stderr: '' }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        compressScreenshot: async () => {
+          controller.abort()
+          throw new Error('unexpected compressor error')
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    await expect(
+      actions.run('s1', DEVICE_B, { type: 'screenshot' }, controller.signal),
+    ).rejects.toThrow('unexpected compressor error')
+    await expect(stat(shotPath)).rejects.toThrow()
+    await actions.dispose()
+  })
+})

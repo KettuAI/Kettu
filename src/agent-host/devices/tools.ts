@@ -15,6 +15,7 @@ import {
 } from '@shared/device-agent'
 import type { DeviceInfo } from '@shared/device-host'
 import type { Caller } from '../artifacts/tools'
+import { imageType } from '../media'
 
 type Schema = Record<string, unknown>
 
@@ -616,8 +617,14 @@ export class DeviceTools {
   private answer(answer: DeviceCallAnswer): CallToolResult {
     if ('error' in answer) return failure(answer.error.code, answer.error.message)
     const content: CallToolResult['content'] = [{ type: 'text', text: answer.result.text }]
-    if (answer.result.image)
-      content.push({ type: 'image', data: answer.result.image, mimeType: 'image/png' })
+    if (answer.result.image) {
+      const sniffed = imageType(Buffer.from(answer.result.image.trimStart().slice(0, 24), 'base64'))
+      const mimeType =
+        sniffed === 'image/jpeg' || sniffed === 'image/png'
+          ? sniffed
+          : (answer.result.imageMimeType ?? 'image/png')
+      content.push({ type: 'image', data: answer.result.image, mimeType })
+    }
     return { content }
   }
 }
