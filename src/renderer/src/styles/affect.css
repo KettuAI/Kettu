@@ -15407,6 +15407,9 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 .k-host-menu__title {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .k-host-menu__head > .k-load-menu {
   color: inherit;

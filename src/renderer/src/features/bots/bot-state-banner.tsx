@@ -4,7 +4,6 @@
 import { useState } from 'react'
 import {
   ArrowRight01Icon,
-  LaptopIcon,
   PauseIcon,
   PlayIcon,
   WifiDisconnected01Icon,
@@ -27,12 +26,14 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { InputGroup, InputGroupTextarea } from '@renderer/components/ui/input-group'
 import { toast } from '@renderer/components/ui/toast'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { HostAwayAction } from '@renderer/features/shell/host-away-action'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
-import { isAway, type OtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { openBot } from '@renderer/stores/view'
 
 function buildTakeoverFallback(bot: BotView): ConfigSyncBotTakeoverFallback {
@@ -77,6 +78,14 @@ export function BotStateBanner({
   const relocatedTargetExists = useBotsStore((s) =>
     relocatedTargetId ? Boolean(s.byId[relocatedTargetId]) : false,
   )
+  const here = useHostInfo(null)
+  const relocatedHost = useOtherHost(bot.relocatedTo?.hostId ?? null)
+  const hasActiveLocalCopy = useBotsStore((s) => {
+    const local = s.byId[rawId]
+    return Boolean(local && (s.homes[rawId] ?? null) === null && !local.relocatedTo)
+  })
+  const relocatedPlatform =
+    relocatedHost?.platform ?? (home !== null && hasActiveLocalCopy ? here.platform : '')
   const isHostOffline = offline ?? Boolean(home && isAway(home.connection))
 
   const handleTakeover = async () => {
@@ -105,7 +114,7 @@ export function BotStateBanner({
             {t('state.offlineBody', { host: hostName, name: bot.name })}
           </span>
           <Button type="button" size="sm" variant="outline" onClick={() => setTakeoverOpen(true)}>
-            <Glyph icon={LaptopIcon} size={14} data-icon="inline-start" />
+            <HostIcon platform={here.platform} className="size-3.5" />
             {t('state.takeoverHere')}
           </Button>
           {home && <HostAwayAction connection={home.connection} />}
@@ -140,7 +149,7 @@ export function BotStateBanner({
     const newHostName = bot.relocatedTo.hostName ?? t('state.relocatedOtherComputer')
     return (
       <div role="status" className="kbb-banner" data-tone="warn">
-        <Glyph icon={LaptopIcon} size={16} />
+        <HostIcon platform={relocatedPlatform} className="size-4" />
         <span className="kbb-banner__text">
           <b>{t('state.relocatedTitle', { host: newHostName })}</b>
           {' · '}

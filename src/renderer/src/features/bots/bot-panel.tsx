@@ -27,7 +27,6 @@ import {
   GitBranchIcon,
   Idea01Icon,
   InformationCircleIcon,
-  LaptopIcon,
   PlayIcon,
   RefreshIcon,
   Settings02Icon,
@@ -75,7 +74,9 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
@@ -1687,6 +1688,13 @@ function TaskRow({
   const syncedAt = useBotLastSync(bot.id).at
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
+  const targetHostInfo = useHostInfo(request.targetHostId ?? botHome)
+  const fallbackTargetPlatform = useBotsStore((s) =>
+    request.targetPlatform || (s.targetsHome ?? null) !== botHome
+      ? ''
+      : (s.targets.find((target) => target.hostId === request.targetHostId)?.platform ?? ''),
+  )
+  const targetPlatform = request.targetPlatform || fallbackTargetPlatform || targetHostInfo.platform
   const status = request.status
   const busy = actions.busy === request.id
   const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null
@@ -1860,7 +1868,7 @@ function TaskRow({
         }}
       >
         <span className="kbp-it__tile">
-          <Glyph icon={LaptopIcon} size={16} />
+          <HostIcon platform={targetPlatform} className="size-4" />
         </span>
         <span className="kbp-it__main">
           <span className="kbp-it__t" title={request.title}>
@@ -1912,6 +1920,7 @@ function TaskRow({
                             actions.move(request, target.hostId)
                           }}
                         >
+                          <HostIcon platform={target.platform} className="size-3.5 shrink-0" />
                           <span className="truncate">{target.name}</span>
                         </DropdownMenuItem>
                       ))}

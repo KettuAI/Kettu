@@ -150,6 +150,7 @@
 .kbn-ident__home:hover,
 .kbn-quiet:hover,
 .kbn-ident__home[aria-expanded='true'],
+.kbn-ident__home[data-popup-open],
 .kbn-quiet[aria-expanded='true'] {
   background: var(--bg-selected);
   color: var(--strong);
