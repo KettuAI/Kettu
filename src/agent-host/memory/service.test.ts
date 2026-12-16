@@ -454,6 +454,48 @@ describe('MemoryService index', () => {
       expect(text).toContain('forget_memory')
     }
   })
+
+  it('按单工具权限裁剪 <kettu-memory> 提示词，绝不提及已禁用的记忆工具 (#6109)', async () => {
+    const memory = service()
+    await memory.save(scopeOf(), null, draft('Hosts'), BY)
+
+    const readOnlyTools = await memory.index(project, {
+      read: true,
+      list: true,
+      write: false,
+      update: false,
+      forget: false,
+    })
+    expect(readOnlyTools).toContain('read_memory')
+    expect(readOnlyTools).toContain('list_memories')
+    expect(readOnlyTools).not.toContain('remember')
+    expect(readOnlyTools).not.toContain('update_memory')
+    expect(readOnlyTools).not.toContain('forget_memory')
+
+    const writeOnlyTools = await memory.index(project, {
+      read: false,
+      list: false,
+      write: true,
+      update: false,
+      forget: false,
+    })
+    expect(writeOnlyTools).toContain('remember')
+    expect(writeOnlyTools).not.toContain('read_memory')
+    expect(writeOnlyTools).not.toContain('list_memories')
+    expect(writeOnlyTools).not.toContain('update_memory')
+    expect(writeOnlyTools).not.toContain('forget_memory')
+
+    const noTools = await memory.index(project, {
+      read: false,
+      list: false,
+      write: false,
+      update: false,
+      forget: false,
+    })
+    expect(noTools).toContain('can read this index only')
+    expect(noTools).not.toContain('remember')
+    expect(noTools).not.toContain('read_memory')
+  })
 })
 
 describe('MemoryService import', () => {

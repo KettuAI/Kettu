@@ -123,15 +123,29 @@ function markAgyAlwaysLoad(tool: Tool): Tool {
 }
 
 /**
- * The list such an agent gets from the full one: its core tools there, and the gateway; with
- * servers behind the gateway, the gateway that names them and the search. Every returned tool is
- * marked `antigravity/alwaysLoad` so agy 1.5.26+ loads Kettu's curated core tools eagerly instead
- * of hiding them behind `call_mcp_tool`.
+ * Whether a gateway list has any tool held behind `call_kettu_tool` (either a non-core Kettu tool
+ * or a gated third-party MCP server).
+ */
+export function gatewayHasHidden(tools: readonly Tool[], servers = false): boolean {
+  if (servers) return true
+  const allowed = tools.some((tool) => tool.name === 'report_step') ? STEP_CORE_TOOLS : CORE_TOOLS
+  return tools.some((tool) => !allowed.has(tool.name))
+}
+
+/**
+ * The list such an agent gets from the full one: its core tools there, and the gateway when any
+ * tool or server sits behind it; with servers behind the gateway, the gateway that names them and
+ * the search. Every returned tool is marked `antigravity/alwaysLoad` so agy 1.5.26+ loads Kettu's
+ * curated core tools eagerly instead of hiding them behind `call_mcp_tool`.
  */
 export function gatewayList(tools: readonly Tool[], servers = false): Tool[] {
   const allowed = tools.some((tool) => tool.name === 'report_step') ? STEP_CORE_TOOLS : CORE_TOOLS
   const core = tools.filter((tool) => allowed.has(tool.name))
-  const list = servers ? [...core, GATEWAY_WITH_SERVERS, FIND] : [...core, GATEWAY]
+  const list = servers
+    ? [...core, GATEWAY_WITH_SERVERS, FIND]
+    : core.length < tools.length
+      ? [...core, GATEWAY]
+      : core
   return list.map(markAgyAlwaysLoad)
 }
 
@@ -271,7 +285,10 @@ export function withTextFallback(result: CallToolResult): CallToolResult {
 /** A gateway call that names no tool the session can use, with the names it can. */
 export function unknownTool(name: string, tools: readonly Tool[]): CallToolResult {
   const names = tools.map((tool) => tool.name).filter((tool) => tool !== GATEWAY_TOOL)
-  const text = `${name} is not a Kettu tool this session can use. Its tools: ${names.join(', ')}.`
+  const text =
+    names.length === 0
+      ? `${name} is not a Kettu tool this session can use. This session has no Kettu tools enabled.`
+      : `${name} is not a Kettu tool this session can use. Its tools: ${names.join(', ')}.`
   return { content: [{ type: 'text', text }], isError: true }
 }
 

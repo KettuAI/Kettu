@@ -237,6 +237,7 @@ import {
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
+import type { MemoryToolAccess } from './memory/index-text'
 import type {
   BotSshAnswer,
   BotSshAskDraft,
@@ -1118,7 +1119,12 @@ export interface SessionMcp {
     suggests: ServiceSuggestMode,
     plan?: boolean,
     record?: SessionRecord,
+    sessionId?: string,
   ): string
+  /** 判断内置 MCP 的 `memory` 能力组是否已整体禁用（禁用时同步跳过 `<kettu-memory>` 注入）。 */
+  memoryDisabled?(): boolean
+  /** 返回指定会话当前有效启用的记忆 MCP 工具集合；全部关闭时返回 null。 */
+  memoryTools?(sessionId: string): MemoryToolAccess | null
 }
 
 /** Kettu's own slash commands, as sessions use them. */
@@ -1169,7 +1175,11 @@ export interface SessionRoles {
 export interface SessionMemoryDeps {
   readonly enabled: boolean
   /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
-  index(project: string | null, tools: boolean, botMemory?: boolean): Promise<string>
+  index(
+    project: string | null,
+    tools: boolean | MemoryToolAccess,
+    botMemory?: boolean,
+  ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string): Promise<string>
   save(
@@ -14626,6 +14636,7 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
+    const library = await this.libraryServers(sessionId, record, runtime, own, project.servers)
     const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
@@ -14634,7 +14645,8 @@ export class SessionManager {
         ? frozen.systemPromptAppend
         : kettuAhead(
             reached
-              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record) ?? null)
+              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
+                  null)
               : null,
             memory?.text ?? null,
             role,
@@ -14737,10 +14749,7 @@ export class SessionManager {
       ? this.enforcedPermissionModeOf(liveForPerms, record)
       : undefined
     return {
-      mcpServers: [
-        ...own,
-        ...(await this.libraryServers(sessionId, record, runtime, own, project.servers)),
-      ],
+      mcpServers: [...own, ...library],
       ...skills,
       ...(project.trusted ? { projectTrusted: true } : {}),
       ...(project.declared.length > 0 ? { projectServers: project.declared } : {}),
@@ -15166,11 +15175,16 @@ export class SessionManager {
   ): Promise<SessionMemory | null> {
     const memory = this.deps.memory
     if (!memory?.enabled) return null
+    if (this.deps.mcp?.memoryDisabled?.() === true) return null
+    const memoryTools: boolean | MemoryToolAccess = tools
+      ? (this.deps.mcp?.memoryTools?.(sessionId) ?? true)
+      : false
+    const canWriteMemory = typeof memoryTools === 'boolean' ? memoryTools : memoryTools.write
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
       const text = await memory.index(
         project,
-        tools,
+        memoryTools,
         record.origin === 'bot_main' || Boolean(record.bot),
       )
       // The main chat gets its Bot's memory in its own context block.
@@ -15182,7 +15196,7 @@ export class SessionManager {
         `<kettu-bot-memory bot="${name}">`,
         `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
         own,
-        ...(bot.role === 'work'
+        ...(bot.role === 'work' && canWriteMemory
           ? [botMemoryOnFinish(isExternalBotSource(bot.sourceKind), project !== null)]
           : []),
         '</kettu-bot-memory>',
@@ -27378,6 +27392,7 @@ export class SessionManager {
           this.suggestModeFor(record, runtime),
           this.usesPlanTool(record, runtime),
           record,
+          live.id,
         ) ?? '')
     const memory = (await this.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null

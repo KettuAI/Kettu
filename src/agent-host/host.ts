@@ -287,6 +287,7 @@ import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
 import { MemoryError, type MemoryErrorCode } from './memory/errors'
 import { MemoryService } from './memory/service'
+import { isMemoryToolName } from './memory/tools'
 import { catalogFile, MarketCatalogService } from './marketplace/catalog'
 import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
 import { MarketCommunityService } from './marketplace/community'
@@ -3380,7 +3381,7 @@ export class AgentHost {
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)
         },
-        guide: (agentId, suggests, plan = true, record) => {
+        guide: (agentId, suggests, plan = true, record, sessionId) => {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
@@ -3390,8 +3391,11 @@ export class AgentHost {
             listing,
             suggests,
             plan,
+            sessionId,
           )
         },
+        memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
+        memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
         turnEnded: (sessionId) => {
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
@@ -5386,6 +5390,7 @@ export class AgentHost {
       JSON.stringify(previous.marketplace.disabledBuiltinSkills ?? []) !==
       JSON.stringify(next.marketplace.disabledBuiltinSkills ?? [])
     ) {
+      void this.artifactService.notifyBuiltinConfigChanged()
       void this.ownSkillsChanged()
     }
     if (
@@ -5396,6 +5401,16 @@ export class AgentHost {
     ) {
       void this.artifactService.notifyBuiltinConfigChanged()
       void this.ownSkillsChanged()
+      const prevMemGroup = previous.mcp.kettu.disabledGroups?.includes('memory') === true
+      const nextMemGroup = next.mcp.kettu.disabledGroups?.includes('memory') === true
+      const prevMemTools = (previous.mcp.kettu.disabledTools ?? []).filter(isMemoryToolName).sort()
+      const nextMemTools = (next.mcp.kettu.disabledTools ?? []).filter(isMemoryToolName).sort()
+      if (
+        prevMemGroup !== nextMemGroup ||
+        JSON.stringify(prevMemTools) !== JSON.stringify(nextMemTools)
+      ) {
+        this.sessions.memorySwitched()
+      }
     }
     this.countCommunity(previous.marketplace, next.marketplace)
     if (JSON.stringify(previous.webhookRoute) !== JSON.stringify(next.webhookRoute)) {
@@ -5483,8 +5498,10 @@ export class AgentHost {
    * plugins follow, and the prepared sessions, which started with the old ones, are replaced.
    */
   private async ownSkillsChanged(): Promise<void> {
+    this.sessions.libraryChanged(() => true)
     await this.marketSkills.sync()
     this.sessions.libraryChanged(() => true)
+    await this.agents.openCodeSkillsChanged()
   }
 
   /**
@@ -7220,6 +7237,7 @@ export class AgentHost {
     const of = (skills: typeof now, agentId: AgentId): string =>
       JSON.stringify(skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name]))
     this.sessions.libraryChanged((agentId) => of(before, agentId) !== of(now, agentId))
+    await this.agents.openCodeSkillsChanged()
   }
 
   /**
