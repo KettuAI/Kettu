@@ -28,11 +28,11 @@ import {
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
-import { Pill, Segmented } from '@renderer/features/settings/controls'
+import { IconAction, Pill, Segmented, SetButton } from '@renderer/features/settings/controls'
+import { RowGroup } from '@renderer/features/settings/rows'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
@@ -253,13 +253,10 @@ export function GrantRow({
             />
           )}
           {!detail && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              icon={<Icon icon={Cancel01Icon} size={14} />}
-              aria-label={t('grants.removeNamed', { name })}
-              title={t('grants.remove')}
+            <IconAction
+              label={t('grants.removeNamed', { name })}
+              icon={Cancel01Icon}
+              danger
               onClick={onRemove}
             />
           )}
@@ -650,9 +647,9 @@ function AddGrantPanel({
           />
         )}
         <span className="kbg-pop__gap" />
-        <Button size="md" disabled={pickedHere.length === 0} onClick={add}>
+        <SetButton variant="primary" size="md" disabled={pickedHere.length === 0} onClick={add}>
           {t('grants.addCount', { count: pickedHere.length })}
-        </Button>
+        </SetButton>
       </footer>
     </div>
   )
@@ -915,15 +912,15 @@ function FolderPicker({
                 )}
               />
               {canBrowse && (
-                <Button
-                  size="sm"
+                <SetButton
+                  size="md"
                   variant="ghost"
                   type="button"
                   disabled={busy}
                   onClick={() => void browse()}
                 >
                   {t('grants.folderBrowse')}
-                </Button>
+                </SetButton>
               )}
             </div>
           )}
@@ -943,15 +940,15 @@ function FolderPicker({
               aria-label={t('grants.folderPath', { host: targetName })}
               onChange={(e) => setPath(e.target.value)}
             />
-            <Button
-              size="sm"
+            <SetButton
+              size="md"
               variant="secondary"
               type="submit"
               loading={busy}
               disabled={!path.trim() || selectedHost?.online === false}
             >
               {t('grants.folderAdd')}
-            </Button>
+            </SetButton>
           </form>
         </div>
       ) : (
@@ -974,5 +971,5 @@ function FolderPicker({
 
 /** A grants card: its rows and the add row last. */
 export function GrantsCard({ children }: { children: ReactNode }) {
-  return <div className="ui-sg-card kbg-card">{children}</div>
+  return <RowGroup>{children}</RowGroup>
 }

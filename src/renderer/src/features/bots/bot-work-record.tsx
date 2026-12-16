@@ -296,10 +296,10 @@ export function BotWorkRecord({
   return (
     <div className="kbs-scroll">
       <BotSettingsStyles />
-      <div className="kettu-settings kbs">
-        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm kbr-page">
-          <button type="button" className="kbs-back" onClick={() => setBotRecord(bot.id, false)}>
-            <Glyph icon={ArrowLeft01Icon} size={15} />
+      <div className="ui-as kettu-settings kbs">
+        <div className="ui-as-page ui-sg ui-ss kettu-settings__body kbm kbr-page">
+          <button type="button" className="k-back" onClick={() => setBotRecord(bot.id, false)}>
+            <Glyph icon={ArrowLeft01Icon} size={14} />
             {t('record.back')}
           </button>
           <PageHeader title={t('record.title')}>

@@ -99,6 +99,7 @@ import {
 import { Input } from '@renderer/components/ui/input'
 import { toast, useToastArea } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { CONFIRM } from '@renderer/features/settings/controls'
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
 import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
@@ -1378,7 +1379,7 @@ function TopBarHistoryMenu({
           if (!open && !deleting) setDeleteTarget(null)
         }}
       >
-        <AlertDialogContent className="sm:max-w-[420px]">
+        <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}
@@ -1660,7 +1661,7 @@ function ChatStripRow({
           if (!open && !renaming) setRenameTarget(null)
         }}
       >
-        <DialogContent className="sm:max-w-[380px]">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('chats.renameTitle')}</DialogTitle>
           </DialogHeader>
@@ -1708,7 +1709,7 @@ function ChatStripRow({
           if (!open && !deleting) setDeleteTarget(null)
         }}
       >
-        <AlertDialogContent className="sm:max-w-[420px]">
+        <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}

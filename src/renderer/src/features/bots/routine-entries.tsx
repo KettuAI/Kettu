@@ -12,7 +12,7 @@ import {
 import {
   Add01Icon,
   Alert02Icon,
-  ArrowRight01Icon,
+  ArrowLeft01Icon,
   ArrowUpRight01Icon,
   Clock01Icon,
   PauseIcon,
@@ -50,10 +50,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { openActiveRun } from '@renderer/features/routines/actions'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
-import { Notice } from '@renderer/features/routines/kit'
+import { Notice, SettingsStyles as RoutineSettingsStyles } from '@renderer/features/routines/kit'
 import {
   cloneSchedule,
   minutesLabel,
@@ -74,14 +75,22 @@ import { RunMark } from '@renderer/features/routines/run-mark'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
+  CONFIRM,
   DangerButton,
   Pill,
   SetButton,
+  SetInput,
   SettingSelect,
   SettingSwitch,
 } from '@renderer/features/settings/controls'
-import { EmptyRow, GroupLabel } from '@renderer/features/settings/rows'
-import { DIALOG_FIELD, SettingsField } from '@renderer/features/settings/settings-dialog'
+import {
+  EmptyRow,
+  GroupLabel,
+  ItemLine,
+  ItemPageHeader,
+  ItemRow,
+  RowGroup,
+} from '@renderer/features/settings/rows'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
@@ -92,7 +101,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { hostTimeZoneOf, useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage, openSession } from '@renderer/stores/view'
-import { Crumb, Fact, PlainRow, Section } from './channel-entries'
+import { Fact, PlainRow, Section } from './channel-entries'
 
 const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
 
@@ -277,82 +286,85 @@ export function BotRoutineRows({
         const activeRun = routine.activeRun
         const stopping = !!activeRun && stoppingRunId === activeRun.id
         return (
-          <PlainRow
+          <div
             key={routine.id}
-            lead={<Icon icon={Clock01Icon} size={16} />}
-            name={routine.name}
-            line={[scheduleWords(routine.trigger.schedule), workspaceLabel(routine)].join(' · ')}
-            dim={!routine.enabled && !activeRun}
+            className="k-row"
+            data-dim={!routine.enabled && !activeRun ? '' : undefined}
           >
-            <span className="kbm-pair">
-              <RoutineStatePill routine={routine} />
-              {activeRun ? (
-                <SetButton
-                  size="sm"
-                  variant="ghost"
-                  icon={
-                    stopping ? (
-                      <TurnDots phase="working" className="text-current" />
-                    ) : (
-                      <Icon icon={StopCircleIcon} size={13} />
-                    )
-                  }
-                  disabled={stopping}
-                  aria-label={t('manage.routineStopRun')}
-                  onClick={() => {
-                    setStoppingRunId(activeRun.id)
-                    void useRoutinesStore
-                      .getState()
-                      .cancelRun(routine.id, activeRun.id)
-                      .catch((error: unknown) => {
-                        setStoppingRunId(null)
-                        warn(error)
-                      })
-                  }}
-                >
-                  {t(stopping ? 'manage.routineStoppingRun' : 'manage.routineStopRun')}
-                </SetButton>
-              ) : (
-                <SetButton
-                  size="sm"
-                  variant="ghost"
-                  icon={<Icon icon={PlayIcon} size={13} />}
-                  aria-label={t('manage.routineRunNow')}
-                  onClick={() => {
-                    void useRoutinesStore
-                      .getState()
-                      .runNow(routine.id)
-                      .catch((error: unknown) => warn(error))
-                  }}
-                >
-                  {t('manage.routineRunNow')}
-                </SetButton>
-              )}
-              <SettingSwitch
-                label={t(
-                  routine.enabled ? 'manage.routineDisableSwitch' : 'manage.routineEnableSwitch',
-                  {
-                    name: routine.name,
-                  },
-                )}
-                checked={routine.enabled}
-                onChange={(enabled) => {
-                  void useRoutinesStore
-                    .getState()
-                    .update(routine.id, { enabled })
-                    .catch((error: unknown) => warn(error))
-                }}
-              />
-              <button
-                type="button"
-                className="kbc-chev"
-                aria-label={t('manage.routineOpen', { name: routine.name })}
-                onClick={() => onOpen(routine.id)}
-              >
-                <Icon icon={ArrowRight01Icon} size={14} />
-              </button>
-            </span>
-          </PlainRow>
+            <ItemRow
+              item={`routine:${routine.id}`}
+              label={t('manage.routineOpen', { name: routine.name })}
+              tile={<Icon icon={Clock01Icon} size={16} />}
+              name={routine.name}
+              right={
+                <span className="kbm-pair">
+                  <RoutineStatePill routine={routine} />
+                  {activeRun ? (
+                    <SetButton
+                      variant="ghost"
+                      icon={
+                        stopping ? (
+                          <Spinner className="size-3.5" />
+                        ) : (
+                          <Icon icon={StopCircleIcon} size={14} />
+                        )
+                      }
+                      disabled={stopping}
+                      aria-label={t('manage.routineStopRun')}
+                      onClick={() => {
+                        setStoppingRunId(activeRun.id)
+                        void useRoutinesStore
+                          .getState()
+                          .cancelRun(routine.id, activeRun.id)
+                          .catch((error: unknown) => {
+                            setStoppingRunId(null)
+                            warn(error)
+                          })
+                      }}
+                    >
+                      {t(stopping ? 'manage.routineStoppingRun' : 'manage.routineStopRun')}
+                    </SetButton>
+                  ) : (
+                    <SetButton
+                      variant="ghost"
+                      icon={<Icon icon={PlayIcon} size={14} />}
+                      aria-label={t('manage.routineRunNow')}
+                      onClick={() => {
+                        void useRoutinesStore
+                          .getState()
+                          .runNow(routine.id)
+                          .catch((error: unknown) => warn(error))
+                      }}
+                    >
+                      {t('manage.routineRunNow')}
+                    </SetButton>
+                  )}
+                  <SettingSwitch
+                    label={t(
+                      routine.enabled
+                        ? 'manage.routineDisableSwitch'
+                        : 'manage.routineEnableSwitch',
+                      {
+                        name: routine.name,
+                      },
+                    )}
+                    checked={routine.enabled}
+                    onChange={(enabled) => {
+                      void useRoutinesStore
+                        .getState()
+                        .update(routine.id, { enabled })
+                        .catch((error: unknown) => warn(error))
+                    }}
+                  />
+                </span>
+              }
+              onOpen={() => onOpen(routine.id)}
+            >
+              <ItemLine>
+                {[scheduleWords(routine.trigger.schedule), workspaceLabel(routine)].join(' · ')}
+              </ItemLine>
+            </ItemRow>
+          </div>
         )
       })}
       <div className="k-row kbg-add">
@@ -441,7 +453,15 @@ export function NewBotRoutinePage({
 
   return (
     <>
-      <Crumb label={t('manage.sections.callers')} here={t('manage.routineNew')} onBack={onBack} />
+      <RoutineSettingsStyles />
+      <ItemPageHeader
+        back={t('manage.sections.callers')}
+        onBack={onBack}
+        item="routine:new"
+        icon={<Icon icon={Clock01Icon} size={24} />}
+        title={t('manage.routineNew')}
+        subtitle={t('manage.routineNewSub', { name: bot.name })}
+      />
       <div className="k-groups">
         {error && (
           <Notice tone="red" mark={<Icon icon={Alert02Icon} size={16} />}>
@@ -464,41 +484,41 @@ export function NewBotRoutinePage({
           </div>
         </div>
 
-        <Section
-          label={t('manage.routineNew')}
-          description={t('manage.routineNewSub', { name: bot.name })}
-        >
-          <div className="k-row">
-            <div className="kettu-sd kbh-form">
-              <SettingsField label={t('manage.routineName')} htmlFor={ids.name}>
-                <input
-                  id={ids.name}
-                  className={DIALOG_FIELD}
-                  value={name}
-                  maxLength={ROUTINE_NAME_CHARS}
-                  placeholder={t('manage.routineNamePlaceholder')}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </SettingsField>
-              <SettingsField
-                label={t('manage.routinePrompt')}
-                htmlFor={ids.prompt}
-                hint={t('manage.routinePromptHint', { name: bot.name })}
-              >
-                <textarea
-                  id={ids.prompt}
-                  className={`${DIALOG_FIELD} kbm-hook-instruction`}
-                  value={prompt}
-                  placeholder={t('manage.routinePromptPlaceholder', { name: bot.name })}
-                  autoFocus
-                  onChange={(e) => setPrompt(e.target.value)}
-                />
-              </SettingsField>
+        <section aria-label={t('manage.routineNew')} className="k-group">
+          <RowGroup>
+            <div className="k-row">
+              <div className="kbh-form">
+                <div className="kbh-field">
+                  <label htmlFor={ids.name}>{t('manage.routineName')}</label>
+                  <SetInput
+                    id={ids.name}
+                    className="k-input--full"
+                    value={name}
+                    maxLength={ROUTINE_NAME_CHARS}
+                    placeholder={t('manage.routineNamePlaceholder')}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+                <div className="kbh-field">
+                  <label htmlFor={ids.prompt}>{t('manage.routinePrompt')}</label>
+                  <textarea
+                    id={ids.prompt}
+                    className="ui-sg-input k-input k-input--full kbh-textarea"
+                    value={prompt}
+                    placeholder={t('manage.routinePromptPlaceholder', { name: bot.name })}
+                    autoFocus
+                    onChange={(e) => setPrompt(e.target.value)}
+                  />
+                  <span className="kbh-field__hint">
+                    {t('manage.routinePromptHint', { name: bot.name })}
+                  </span>
+                </div>
+              </div>
             </div>
-          </div>
-        </Section>
+          </RowGroup>
+        </section>
 
         <section aria-label={t('manage.routineSchedule')} className="k-group kbr-schedule-group">
           <GroupLabel group={{ id: 'routine-schedule', label: t('manage.routineSchedule') }} />
@@ -599,7 +619,7 @@ export function NewBotRoutinePage({
         </Section>
 
         <div className="kbr-form-actions">
-          <SetButton variant="ghost" onClick={onBack}>
+          <SetButton variant="secondary" onClick={onBack}>
             {t('manage.routineCancel')}
           </SetButton>
           <SetButton variant="primary" disabled={!canCreate} onClick={() => void create()}>
@@ -651,7 +671,10 @@ export function BotRoutinePage({
   if (!routine) {
     return (
       <>
-        <Crumb label={t('manage.sections.callers')} onBack={onBack} />
+        <button type="button" onClick={onBack} className="k-back">
+          <Icon icon={ArrowLeft01Icon} size={14} />
+          {t('manage.sections.callers')}
+        </button>
         <Section label={t('manage.routines')}>
           <div className="k-row">
             <EmptyRow title={t('manage.routineGone')} />
@@ -793,12 +816,13 @@ function BotRoutineBody({
 
   return (
     <>
-      <Crumb label={t('manage.sections.callers')} here={routine.name} onBack={onBack} />
-      <div className="kbc-hero">
-        <span className="kbc-hero__icon" aria-hidden>
-          <Icon icon={Clock01Icon} size={20} />
-        </span>
-        <div className="kbc-hero__main">
+      <RoutineSettingsStyles />
+      <ItemPageHeader
+        back={t('manage.sections.callers')}
+        onBack={onBack}
+        item={`routine:${routine.id}`}
+        icon={<Icon icon={Clock01Icon} size={24} />}
+        title={
           <input
             className="kbh-name"
             value={name}
@@ -810,57 +834,56 @@ function BotRoutineBody({
             onBlur={saveName}
             onKeyDown={blurOnEnter}
           />
-          <div className="kbc-hero__line">
-            <RoutineStatePill routine={routine} />
-            <span aria-hidden>·</span>
-            <span>{scheduleWords(routine.trigger.schedule)}</span>
-            <span aria-hidden>·</span>
-            <span>{stateText(routine, now)}</span>
-          </div>
-        </div>
-        <div className="kbc-hero__end kbr-hero-actions">
-          {activeRun ? (
-            <>
-              {(activeRun.status !== 'queued' || activeRun.sessionId) && (
+        }
+        actions={
+          <span className="kbr-hero-actions">
+            {activeRun ? (
+              <>
+                {(activeRun.status !== 'queued' || activeRun.sessionId) && (
+                  <SetButton
+                    icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+                    disabled={!activeRun.sessionId || openingRun}
+                    onClick={openRun}
+                  >
+                    {t('manage.routineViewSession')}
+                  </SetButton>
+                )}
                 <SetButton
-                  size="sm"
-                  icon={<Icon icon={ArrowUpRight01Icon} size={13} />}
-                  disabled={!activeRun.sessionId || openingRun}
-                  onClick={openRun}
+                  icon={
+                    stopping ? (
+                      <Spinner className="size-3.5" />
+                    ) : (
+                      <Icon icon={StopCircleIcon} size={14} />
+                    )
+                  }
+                  disabled={stopping}
+                  onClick={stopRun}
                 >
-                  {t('manage.routineViewSession')}
+                  {t(stopping ? 'manage.routineStoppingRun' : 'manage.routineStopRun')}
                 </SetButton>
-              )}
-              <SetButton
-                size="sm"
-                icon={
-                  stopping ? (
-                    <TurnDots phase="working" className="text-current" />
-                  ) : (
-                    <Icon icon={StopCircleIcon} size={13} />
-                  )
-                }
-                disabled={stopping}
-                onClick={stopRun}
-              >
-                {t(stopping ? 'manage.routineStoppingRun' : 'manage.routineStopRun')}
+              </>
+            ) : (
+              <SetButton icon={<Icon icon={PlayIcon} size={14} />} onClick={runNow}>
+                {t('manage.routineRunNow')}
               </SetButton>
-            </>
-          ) : (
-            <SetButton size="sm" icon={<Icon icon={PlayIcon} size={13} />} onClick={runNow}>
-              {t('manage.routineRunNow')}
-            </SetButton>
-          )}
-          <SettingSwitch
-            label={t(
-              routine.enabled ? 'manage.routineDisableSwitch' : 'manage.routineEnableSwitch',
-              { name: routine.name },
             )}
-            checked={routine.enabled}
-            onChange={(enabled) => void save({ enabled })}
-          />
-        </div>
-      </div>
+            <SettingSwitch
+              label={t(
+                routine.enabled ? 'manage.routineDisableSwitch' : 'manage.routineEnableSwitch',
+                { name: routine.name },
+              )}
+              checked={routine.enabled}
+              onChange={(enabled) => void save({ enabled })}
+            />
+          </span>
+        }
+      >
+        <RoutineStatePill routine={routine} />
+        <span aria-hidden>·</span>
+        <span>{scheduleWords(routine.trigger.schedule)}</span>
+        <span aria-hidden>·</span>
+        <span>{stateText(routine, now)}</span>
+      </ItemPageHeader>
 
       <div className="k-groups">
         {state.kind === 'waiting' && (
@@ -870,9 +893,7 @@ function BotRoutineBody({
             title={tr('routine.waitingTitle')}
             action={
               routine.activeRun?.sessionId && (
-                <SetButton size="sm" onClick={openRun}>
-                  {tr('routine.openRun')}
-                </SetButton>
+                <SetButton onClick={openRun}>{tr('routine.openRun')}</SetButton>
               )
             }
           >
@@ -908,7 +929,7 @@ function BotRoutineBody({
             <div className="kbn-role__foot">
               <span>{t('manage.routinePromptHint', { name: bot.name })}</span>
               {promptDirty && (
-                <SetButton size="sm" variant="primary" onClick={savePrompt}>
+                <SetButton variant="primary" onClick={savePrompt}>
                   {t('manage.routinePromptSave')}
                 </SetButton>
               )}
@@ -950,7 +971,6 @@ function BotRoutineBody({
               <span className="kbm-pair">
                 <Fact>{routineAgentSummary}</Fact>
                 <SetButton
-                  size="sm"
                   onClick={() =>
                     void save({
                       agentId: bot.agentId,
@@ -1083,7 +1103,6 @@ function BotRoutineBody({
                     })}
                   </Fact>
                   <SetButton
-                    size="sm"
                     variant="ghost"
                     disabled={runsState.loading}
                     onClick={() => void useRoutinesStore.getState().loadRuns(routine.id, true)}
@@ -1123,7 +1142,7 @@ function BotRoutineBody({
         }}
       >
         {trimming !== null && (
-          <AlertDialogContent>
+          <AlertDialogContent className={CONFIRM}>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {tr('routine.keptConfirmTitle', { count: trimming })}
@@ -1171,30 +1190,32 @@ function BotRoutineRunRow({
   const summary = runSummary(run)
   const meta = [when, trigger, took].filter(Boolean).join(' · ')
 
-  return (
-    <PlainRow
-      lead={
-        <span className="kbr-run-mark" data-tone={runTone(run.status)}>
-          <RunMark status={run.status} />
-        </span>
-      }
-      name={summary}
-      line={meta || runStatus(run)}
-    >
-      {session && (
-        <button
-          type="button"
-          className="kbc-chev"
-          aria-label={t('manage.routineOpenSession')}
-          onClick={() => {
+  const mark = (
+    <span className="kbr-run-mark" data-tone={runTone(run.status)}>
+      <RunMark status={run.status} />
+    </span>
+  )
+  const line = meta || runStatus(run)
+
+  if (session) {
+    return (
+      <div className="k-row">
+        <ItemRow
+          item={`routine-run:${run.id}`}
+          label={t('manage.routineOpenSession')}
+          tile={mark}
+          name={summary}
+          onOpen={() => {
             useSessionsStore.getState().upsert(session)
             closeBotManage()
             openSession(session.id, onHost(home, session.projectPath))
           }}
         >
-          <Icon icon={ArrowRight01Icon} size={14} />
-        </button>
-      )}
-    </PlainRow>
-  )
+          <ItemLine>{line}</ItemLine>
+        </ItemRow>
+      </div>
+    )
+  }
+
+  return <PlainRow lead={mark} name={summary} line={line} />
 }

@@ -56,6 +56,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
+import { CONFIRM } from '@renderer/features/settings/controls'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -436,7 +437,7 @@ export function BotSubChatDialogs({
           if (!open && !renaming) onCloseRename()
         }}
       >
-        <DialogContent className="sm:max-w-[380px]">
+        <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('chats.renameTitle')}</DialogTitle>
           </DialogHeader>
@@ -479,7 +480,7 @@ export function BotSubChatDialogs({
           if (!open && !deleting) onCloseDelete()
         }}
       >
-        <AlertDialogContent className="sm:max-w-[420px]">
+        <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}

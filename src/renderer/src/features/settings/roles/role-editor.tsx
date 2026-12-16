@@ -1,7 +1,7 @@
 // In-place editor for Settings › Roles (create, starter template, edit custom role, or copy plugin role).
 
 import { useMemo, useState } from 'react'
-import { Delete02Icon, UserStar01Icon } from '@hugeicons/core-free-icons'
+import { UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
@@ -27,7 +27,14 @@ import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { settingsBack } from '@renderer/stores/view'
-import { CONFIRM, ControlError, SetButton } from '../controls'
+import {
+  CONFIRM,
+  ControlError,
+  DangerButton,
+  SetButton,
+  SetInput,
+  SettingSelect,
+} from '../controls'
 import { Group, ItemPageHeader } from '../rows'
 import {
   ROLE_EDITOR_ITEM_COPY_PREFIX,
@@ -422,9 +429,9 @@ export function RoleEditorPage({
           <div className="kro-grid-2">
             <label className="kro-field">
               <span className="kro-field__label">{t('roles.editor.titleLabel')}</span>
-              <input
+              <SetInput
                 type="text"
-                className="kro-input"
+                className="k-input--full"
                 maxLength={120}
                 value={title}
                 placeholder={t('roles.editor.titlePlaceholder')}
@@ -441,11 +448,12 @@ export function RoleEditorPage({
 
             <label className="kro-field">
               <span className="kro-field__label">{t('roles.editor.slugLabel')}</span>
-              <input
+              <SetInput
                 type="text"
-                className="kro-input kro-input--mono"
+                className="k-input--full k-mono"
                 maxLength={64}
                 value={slug}
+                aria-invalid={slugError ? 'true' : undefined}
                 placeholder={t('roles.editor.slugPlaceholder')}
                 onChange={(e) => {
                   setSlugTouched(true)
@@ -466,9 +474,9 @@ export function RoleEditorPage({
 
           <label className="kro-field">
             <span className="kro-field__label">{t('roles.editor.descriptionLabel')}</span>
-            <input
+            <SetInput
               type="text"
-              className="kro-input"
+              className="k-input--full"
               maxLength={200}
               value={description}
               placeholder={t('roles.editor.descriptionPlaceholder')}
@@ -477,85 +485,88 @@ export function RoleEditorPage({
           </label>
 
           <div className="kro-grid-3">
-            <label className="kro-field">
+            <div className="kro-field">
               <span className="kro-field__label">{t('roles.editor.agentLabel')}</span>
-              <select
-                className="kro-select"
+              <SettingSelect
+                label={t('roles.editor.agentLabel')}
                 value={agent}
-                onChange={(e) => {
-                  setAgent(e.target.value)
+                fullWidth
+                options={[
+                  { value: '', label: t('roles.editor.followSession') },
+                  ...agents.map((status) => ({ value: status.id, label: status.name })),
+                  ...(agent && !agents.some((status) => status.id === agent)
+                    ? [{ value: agent, label: agent }]
+                    : []),
+                ]}
+                onChange={(next) => {
+                  setAgent(next)
                   setModel('')
                   setEffort('')
                 }}
-              >
-                <option value="">{t('roles.editor.followSession')}</option>
-                {agents.map((status) => (
-                  <option key={status.id} value={status.id}>
-                    {status.name}
-                  </option>
-                ))}
-                {agent && !agents.some((status) => status.id === agent) && (
-                  <option value={agent}>{agent}</option>
-                )}
-              </select>
-            </label>
+              />
+            </div>
 
-            <label className="kro-field">
-              <span className="kro-field__label">{t('roles.editor.modelLabel')}</span>
-              {modelChoices.length > 0 ? (
-                <select
-                  className="kro-select"
+            {modelChoices.length > 0 ? (
+              <div className="kro-field">
+                <span className="kro-field__label">{t('roles.editor.modelLabel')}</span>
+                <SettingSelect
+                  label={t('roles.editor.modelLabel')}
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                >
-                  <option value="">{t('roles.editor.followAgentDefault')}</option>
-                  {modelChoices.map((choice) => (
-                    <option key={choice.value} value={choice.value}>
-                      {choice.name}
-                    </option>
-                  ))}
-                  {model && !modelChoices.some((c) => c.value === model) && (
-                    <option value={model}>{model}</option>
-                  )}
-                </select>
-              ) : (
-                <input
+                  fullWidth
+                  options={[
+                    { value: '', label: t('roles.editor.followAgentDefault') },
+                    ...modelChoices.map((choice) => ({
+                      value: choice.value,
+                      label: choice.name,
+                    })),
+                    ...(model && !modelChoices.some((c) => c.value === model)
+                      ? [{ value: model, label: model }]
+                      : []),
+                  ]}
+                  onChange={setModel}
+                />
+              </div>
+            ) : (
+              <label className="kro-field">
+                <span className="kro-field__label">{t('roles.editor.modelLabel')}</span>
+                <SetInput
                   type="text"
-                  className="kro-input"
+                  className="k-input--full"
                   maxLength={120}
                   value={model}
                   placeholder={t('roles.editor.modelPlaceholder')}
                   onChange={(e) => setModel(e.target.value)}
                 />
-              )}
-            </label>
+              </label>
+            )}
 
-            <label className="kro-field">
+            <div className="kro-field">
               <span className="kro-field__label">{t('roles.editor.effortLabel')}</span>
-              <select
-                className="kro-select"
+              <SettingSelect
+                label={t('roles.editor.effortLabel')}
                 value={effort}
-                onChange={(e) => setEffort(e.target.value)}
-              >
-                <option value="">{t('roles.editor.followModelDefault')}</option>
-                {effortChoices.map((choice) => (
-                  <option key={choice.value} value={choice.value}>
-                    {choice.name}
-                  </option>
-                ))}
-                {effort && !effortChoices.some((c) => c.value === effort) && (
-                  <option value={effort}>{effort}</option>
-                )}
-              </select>
-            </label>
+                fullWidth
+                options={[
+                  { value: '', label: t('roles.editor.followModelDefault') },
+                  ...effortChoices.map((choice) => ({
+                    value: choice.value,
+                    label: choice.name,
+                  })),
+                  ...(effort && !effortChoices.some((c) => c.value === effort)
+                    ? [{ value: effort, label: effort }]
+                    : []),
+                ]}
+                onChange={setEffort}
+              />
+            </div>
           </div>
 
           <div className="kro-grid-2">
             <label className="kro-field">
               <span className="kro-field__label">{t('roles.editor.skillsLabel')}</span>
-              <input
+              <SetInput
                 type="text"
-                className="kro-input kro-input--mono"
+                className="k-input--full k-mono"
                 value={skillsText}
                 placeholder={t('roles.editor.skillsPlaceholder')}
                 onChange={(e) => setSkillsText(e.target.value)}
@@ -565,9 +576,9 @@ export function RoleEditorPage({
 
             <label className="kro-field">
               <span className="kro-field__label">{t('roles.editor.mcpLabel')}</span>
-              <input
+              <SetInput
                 type="text"
-                className="kro-input kro-input--mono"
+                className="k-input--full k-mono"
                 value={mcpText}
                 placeholder={t('roles.editor.mcpPlaceholder')}
                 onChange={(e) => setMcpText(e.target.value)}
@@ -587,9 +598,10 @@ export function RoleEditorPage({
               </span>
             </span>
             <textarea
-              className="kro-textarea"
+              className="ui-sg-input k-input k-input--full kro-textarea"
               rows={8}
               value={instructions}
+              aria-invalid={tooLarge ? 'true' : undefined}
               placeholder={t('roles.editor.instructionsPlaceholder')}
               onChange={(e) => setInstructions(e.target.value)}
             />
@@ -598,13 +610,14 @@ export function RoleEditorPage({
         </div>
       </Group>
 
-      <Group>
-        <div className="kro-preview">
-          <div className="kro-preview__head">
-            <span>{t('roles.editor.previewTitle')}</span>
-            <code>{`${trimmedSlug || 'my-role'}.md`}</code>
+      <Group
+        label={t('roles.editor.previewTitle')}
+        actions={<code className="k-code">{`${trimmedSlug || 'my-role'}.md`}</code>}
+      >
+        <div className="k-row">
+          <div className="k-block">
+            <pre className="k-inset k-code-preview kro-preview__code">{preview || '---'}</pre>
           </div>
-          <pre className="kro-preview__code">{preview || '---'}</pre>
         </div>
       </Group>
 
@@ -612,14 +625,13 @@ export function RoleEditorPage({
 
       <div className="kro-footer">
         {initial.mode === 'edit' && initial.previousSlug && (
-          <SetButton
-            variant="destructive"
-            icon={<Icon icon={Delete02Icon} size={14} />}
+          <DangerButton
+            busy={deleting}
             disabled={saving || deleting}
             onClick={() => setConfirmDelete(true)}
           >
             {t('roles.editor.delete')}
-          </SetButton>
+          </DangerButton>
         )}
         <div className="kro-footer__end">
           <SetButton variant="secondary" disabled={saving || deleting} onClick={settingsBack}>
