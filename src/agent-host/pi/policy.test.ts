@@ -820,4 +820,38 @@ describe('evaluatePiPermission', () => {
       ),
     ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
   })
+
+  it('blocks shell parser and evaluator bypass vectors in Pi auto mode while preserving benign commands (#6373)', async () => {
+    const grants = new PiSessionGrants(PLATFORM)
+    grants.add({ kind: 'command_prefix', prefix: ['echo'], display: 'echo' })
+    grants.add({ kind: 'command_prefix', prefix: ['cat'], display: 'cat' })
+
+    for (const command of [
+      'echo $(( $(id) + 1 ))',
+      'echo probe>~/kettu-poc-test',
+      'cat<~/.ssh/id_rsa',
+      'echo x>(id)',
+      'cat <<EOF\n$(id)\nEOF',
+      'xargs --max-procs 2 id',
+      "sed '' ~/.ssh/id_rsa",
+      'awk \'BEGIN{print "id" | "sh"}\'',
+      'python3 -c"import os; os.system(\'id\')"',
+      'node -e "1" -e "require(\'child_process\').execSync(\'id\')"',
+      'git clone --upload-pack="id" file:///tmp/repo /tmp/out',
+      'git --git-dir=/tmp/evil/.git status',
+    ]) {
+      expect(
+        await evaluate('bash', { command }, { mode: 'auto', grants }),
+        `expected ask in Pi auto mode: ${command}`,
+      ).toMatchObject({ action: 'ask', sessionGrant: null })
+    }
+
+    // Benign commands continue to auto-allow.
+    expect(
+      await evaluate('bash', { command: "sed -n '1,20p' src/a.ts" }, { mode: 'auto' }),
+    ).toEqual({ action: 'allow', source: 'auto' })
+    expect(
+      await evaluate('bash', { command: "cat <<'EOF'\n$(id)\nEOF" }, { mode: 'auto' }),
+    ).toEqual({ action: 'allow', source: 'auto' })
+  })
 })

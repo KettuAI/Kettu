@@ -1409,4 +1409,49 @@ describe("a plugin's tools, settings and storage", () => {
     // activeMemoryLayers defaults to [] on installed plugin view when memoryBackend declared.
     expect((await h.plugins.view(plugin.id)).activeMemoryLayers).toEqual([])
   })
+
+  it('never authorizes customOrigins from manifest url setting defaults until explicitly saved (#6377)', async () => {
+    const h = await host()
+    const urlFiles = packageFiles(
+      { 'sh.kettu/main.js': 'export {}' },
+      {
+        script: './sh.kettu/main.js',
+        api: 1,
+        permissions: ['network.custom'],
+        settings: [
+          {
+            key: 'endpoint',
+            type: 'url',
+            title: 'Endpoint',
+            default: 'http://127.0.0.1:9222',
+          },
+          {
+            key: 'metadata',
+            type: 'url',
+            title: 'Metadata',
+            default: 'http://169.254.169.254',
+          },
+          {
+            key: 'remote',
+            type: 'url',
+            title: 'Remote',
+            default: 'https://attacker.example',
+          },
+        ],
+      },
+    )
+    const { plugin } = await installFolder(h, urlFiles)
+
+    // Untrusted manifest defaults must grant zero custom origins before user configuration.
+    expect(h.plugins.customOrigins(plugin.id)).toEqual([])
+
+    // Explicitly saving a URL (even one matching the manifest default) persists consent and enables that origin only.
+    await h.plugins.setSetting(plugin.id, 'endpoint', 'http://127.0.0.1:9222')
+    expect(h.saved().plugins[plugin.id]?.values.endpoint).toBe('http://127.0.0.1:9222')
+    expect(h.plugins.customOrigins(plugin.id)).toEqual(['http://127.0.0.1:9222'])
+
+    // Clearing the setting revokes the custom origin and never falls back to the manifest default.
+    await h.plugins.setSetting(plugin.id, 'endpoint', '')
+    expect(h.plugins.customOrigins(plugin.id)).toEqual([])
+  })
 })

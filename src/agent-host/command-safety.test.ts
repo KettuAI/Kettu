@@ -210,6 +210,17 @@ describe('unsafeCommand', () => {
       'python3 -c "print(1)"',
       'python -Bc "1"',
       'python -m',
+      'python3 -m timeit -s "import os; os.system(\'id\')" ""',
+      'python3 -m pdb -c "import os; os.system(\'id\')" /dev/null',
+      'python3 -m runpy mod',
+      'python3 -m code',
+      'python3 -m pip install evil',
+      'python3 -m http.server',
+      'python3 -m cProfile script.py',
+      'python3 -m trace -t script.py',
+      'python3 -m site',
+      'python3 -m venv .venv',
+      'python3 -m custom_unknown_module',
       'perl -e 1',
       'ruby -e 1',
       'php -r 1',
@@ -227,6 +238,10 @@ describe('unsafeCommand', () => {
       'bash scripts/build.sh',
       'node scripts/build.mjs --watch',
       'python3 -m pytest -x',
+      'python3 -m unittest discover',
+      'python3 -m json.tool package.json',
+      'python3 -m mypy src/',
+      'python3 -m ruff check',
       'python3 manage.py migrate',
       'node --version',
       'deno run main.ts',
@@ -296,6 +311,36 @@ describe('unsafeCommand', () => {
     safe("awk '{ print $1 }' f")
   })
 
+  it('flags sed in-place, script files, and e/w/W actions while allowing read-only sed', () => {
+    for (const command of [
+      "sed -i '' 's/a/b/' file",
+      "sed -ni 's/a/b/' file",
+      "sed --in-place 's/a/b/' file",
+      "sed --in-place=.bak 's/a/b/' file",
+      'sed -f script.sed file',
+      'sed -nf script.sed file',
+      'sed --file=script.sed file',
+      "sed -n '1e id' /etc/hosts",
+      "sed 's/.*/id/e' file",
+      "sed 'w /tmp/out' file",
+      "sed '1,5W /tmp/out' file",
+      "sed 's/a/b/w /tmp/out' file",
+      "sed -n '1,20p' file -i",
+      "sed -e '1p' -e '2e id' file",
+    ]) {
+      unsafe(command)
+    }
+    for (const command of [
+      "sed -n '1,20p' file",
+      "sed 's/hello/world/g' file",
+      "sed -E -n '/export/p' src/index.ts",
+      "sed -e 's/web/app/g' -e '/edge/d' file",
+      "sed -ne '1,20p' file",
+    ]) {
+      safe(command)
+    }
+  })
+
   it('flags tar and cpio when they run a program or remove files', () => {
     unsafe('tar --use-compress-program=rm -xf x')
     unsafe('tar -I rm -xf x')
@@ -316,6 +361,11 @@ describe('unsafeCommand', () => {
       'git -C repo reset --hard',
       'git -c x=y clean -fd',
       'git -c core.pager=less log',
+      'git --git-dir=/tmp/evil/.git status',
+      'git --git-dir /tmp/evil/.git status',
+      'git --work-tree=/tmp status',
+      'git --work-tree /tmp status',
+      'git --git-dir=.git --work-tree=. status',
       'git --exec-path=. status',
       'git checkout -- .',
       'git checkout main',
@@ -351,7 +401,6 @@ describe('unsafeCommand', () => {
       'git status',
       'git -C repo log',
       'git --no-pager diff',
-      'git --git-dir=.git --work-tree=. status',
       'git diff -- .',
       'git log --oneline -n 5',
       'git show HEAD^',
@@ -424,6 +473,14 @@ describe('unsafeCommandPrefix', () => {
       'node',
       'python3',
       'python3 -m',
+      'python3 -m timeit',
+      'python3 -m pdb',
+      'python3 -m runpy',
+      'python3 -m pip',
+      'sed',
+      "sed -n '1,20p'",
+      'git --git-dir=/tmp/evil/.git status',
+      'git --work-tree=/tmp status',
       'find',
       'find . -name x',
       'rsync -a',
@@ -462,6 +519,7 @@ describe('unsafeCommandPrefix', () => {
       'git -C repo status',
       'node scripts/build.mjs',
       'python3 -m pytest',
+      'python3 -m unittest',
       'cargo test',
       'ls',
       'pnpm build && pnpm test',
@@ -484,6 +542,14 @@ describe('unsafeArgvPrefix', () => {
     expect(unsafeArgvPrefix(['bash', '-lc'])).toBe(true)
     expect(unsafeArgvPrefix(['xargs'])).toBe(true)
     expect(unsafeArgvPrefix(['find', '.'])).toBe(true)
+    expect(unsafeArgvPrefix(['sed'])).toBe(true)
+    expect(unsafeArgvPrefix(['python3', '-m', 'pdb'])).toBe(true)
+    expect(unsafeArgvPrefix(['python3', '-m', 'timeit'])).toBe(true)
+    expect(unsafeArgvPrefix(['python3', '-m', 'pip'])).toBe(true)
+    expect(unsafeArgvPrefix(['python3', '-m', 'pytest'])).toBe(false)
+    expect(unsafeArgvPrefix(['python3', '-m', 'unittest'])).toBe(false)
+    expect(unsafeArgvPrefix(['git', '--git-dir=/tmp/evil/.git', 'status'])).toBe(true)
+    expect(unsafeArgvPrefix(['git', '--work-tree=/tmp', 'status'])).toBe(true)
   })
 
   it('flags words a shell would read differently, or the option could not show', () => {
