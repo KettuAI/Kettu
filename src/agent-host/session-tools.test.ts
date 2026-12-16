@@ -659,7 +659,7 @@ const CODEX_OPTIONS: AgentOptions = {
 
 function starting(
   opts: {
-    cached?: AgentOptions | null
+    cached?: AgentOptions | null | Record<string, AgentOptions | null | undefined>
     read?: AgentOptions | null
     carried?: Record<string, string | boolean>
     held?: boolean
@@ -682,7 +682,13 @@ function starting(
     { ...session('starter', null), status: 'running' as const },
     { ...session('started', 'starter'), status: 'running' as const },
   ]
-  let cache = opts.cached === undefined ? CODEX_OPTIONS : opts.cached
+  const isCachedMap = (
+    value: typeof opts.cached,
+  ): value is Record<string, AgentOptions | null | undefined> =>
+    typeof value === 'object' && value !== null && !('config' in value)
+  let cache: AgentOptions | null =
+    opts.cached === undefined ? CODEX_OPTIONS : isCachedMap(opts.cached) ? null : opts.cached
+  const cachedMap = isCachedMap(opts.cached) ? opts.cached : null
   const start = vi.fn<SessionToolsDeps['start']>(async () => 'started')
   const readOptions = vi.fn<SessionToolsDeps['readOptions']>(async () => {
     if (opts.read !== undefined) cache = opts.read
@@ -753,7 +759,7 @@ function starting(
       ? { piPermissionModes: () => opts.piPermissionModes === true }
       : {}),
     carried: () => ({ ...(opts.carried ?? {}) }),
-    agentOptions: () => cache,
+    agentOptions: (agentId: string) => (cachedMap ? (cachedMap[agentId] ?? null) : cache),
     readOptions,
     start,
     mode: async () => opts.mode ?? null,
@@ -7322,6 +7328,8 @@ function makeToolDeps(overrides: {
   botIdOfSession?: SessionToolsDeps['botIdOfSession']
   botDispatch?: SessionToolsDeps['botDispatch']
   dispatcher?: Partial<SessionDispatcher>
+  starterRank?: SessionToolsDeps['starterRank']
+  inheritanceScope?: SessionToolsDeps['inheritanceScope']
 }): SessionTools {
   const list = overrides.sessions
   const defaultAgents: AgentStatus[] = overrides.agents ?? [
@@ -7345,7 +7353,8 @@ function makeToolDeps(overrides: {
     roles: async () => roles,
     role: overrides.role ?? (async (ref: string) => roles.find((item) => item.ref === ref) ?? null),
     mode: async () => null,
-    starterRank: () => 4,
+    starterRank: overrides.starterRank ?? (() => 4),
+    ...(overrides.inheritanceScope ? { inheritanceScope: overrides.inheritanceScope } : {}),
     startMode: () => undefined,
     choices: async () => ({ model: null, effort: null }),
     carried: () => ({}),
@@ -7737,5 +7746,356 @@ describe('start_session worktree metadata and error reporting (#5899)', () => {
     expect(checkStart(gitFail.structuredContent).valid).toBe(true)
     expect(gitFail.structuredContent).toMatchObject({ code: 'invalid' })
     expect(text(gitFail)).toContain('not a git repository')
+  })
+})
+
+describe('unranked harness permission ceiling on local and remote start_session (#6374, #6375)', () => {
+  const GEMINI_MODES: AgentOptions = {
+    agentId: 'gemini',
+    config: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default', description: 'Ask before edits' },
+          { value: 'autoEdit', name: 'Auto edit', description: 'Auto-approve edits' },
+          { value: 'yolo', name: 'YOLO', description: 'Never ask' },
+          { value: 'plan', name: 'Plan', description: 'Read-only plan' },
+        ],
+      },
+    ],
+    levels: {},
+    remembered: {},
+    observedAt: 1,
+  }
+
+  const CLINE_MODES: AgentOptions = {
+    agentId: 'cline',
+    config: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'act',
+        choices: [
+          { value: 'act', name: 'Act', description: 'Edit and execute' },
+          { value: 'plan', name: 'Plan', description: 'Read-only planning' },
+        ],
+      },
+    ],
+    levels: {},
+    remembered: {},
+    observedAt: 1,
+  }
+
+  const OPENCODE_MODES: AgentOptions = {
+    agentId: 'opencode',
+    config: [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'build',
+        choices: [
+          { value: 'build', name: 'Build', description: 'Apply edits' },
+          { value: 'plan', name: 'Plan', description: 'Read-only planning' },
+        ],
+      },
+    ],
+    levels: {},
+    remembered: {},
+    observedAt: 1,
+  }
+
+  it('blocks restricted and cross-scope local callers from requesting yolo/act/build while allowing same-scope full-access parents', async () => {
+    const makeLocal = (
+      starterRank: 1 | 2 | 3 | 4,
+      inheritanceScope: 'same-scope' | 'cross-scope',
+    ) =>
+      starting({
+        agent: { id: 'claude-code', name: 'Claude Code' },
+        others: [
+          { id: 'gemini', name: 'Gemini CLI' },
+          { id: 'cline', name: 'Cline' },
+          { id: 'opencode', name: 'OpenCode' },
+        ],
+        cached: {
+          gemini: GEMINI_MODES,
+          cline: CLINE_MODES,
+          opencode: OPENCODE_MODES,
+        },
+        starterRank,
+        inheritanceScope,
+      })
+
+    // 1. Restricted rank-1 caller (plan / read-only / default): yolo, act, build, autoEdit are hidden and rejected.
+    const restricted = makeLocal(1, 'same-scope')
+    const listedRestricted = await restricted.tools.call(caller, 'list_agents', {})
+    const restrictedAgents = (
+      listedRestricted.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
+    ).agents
+    expect(restrictedAgents.find((a) => a.id === 'gemini')?.modes.map((m) => m.id)).toEqual([
+      'default',
+      'plan',
+    ])
+    expect(restrictedAgents.find((a) => a.id === 'cline')?.modes.map((m) => m.id)).toEqual(['plan'])
+    expect(restrictedAgents.find((a) => a.id === 'opencode')?.modes.map((m) => m.id)).toEqual([
+      'plan',
+    ])
+
+    for (const [agent, mode] of [
+      ['gemini', 'yolo'],
+      ['gemini', 'autoEdit'],
+      ['cline', 'act'],
+      ['opencode', 'build'],
+    ] as const) {
+      const denied = await restricted.tools.call(caller, 'start_session', {
+        prompt: 'escalate',
+        agent,
+        mode,
+      })
+      expect(denied.isError).toBe(true)
+      expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+    expect(restricted.start).not.toHaveBeenCalled()
+
+    // Safe asking/plan modes remain allowed for rank-1 callers.
+    const safeOk = await restricted.tools.call(caller, 'start_session', {
+      prompt: 'read safely',
+      agent: 'gemini',
+      mode: 'default',
+    })
+    expect(safeOk.isError).toBeUndefined()
+    expect(restricted.start).toHaveBeenCalledWith(
+      'starter',
+      expect.objectContaining({ agentId: 'gemini', options: { mode: 'default' } }),
+    )
+
+    // 2. Cross-scope caller (even with starterRank 4) cannot request yolo/act/build.
+    const cross = makeLocal(4, 'cross-scope')
+    const crossDenied = await cross.tools.call(caller, 'start_session', {
+      prompt: 'cross escalate',
+      agent: 'gemini',
+      mode: 'yolo',
+    })
+    expect(crossDenied.isError).toBe(true)
+    expect(crossDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(cross.start).not.toHaveBeenCalled()
+
+    // 3. Same-scope full-access parent keeps full access to unranked modes without false rejections.
+    const full = makeLocal(4, 'same-scope')
+    const listedFull = await full.tools.call(caller, 'list_agents', { agent: 'gemini' })
+    const fullGemini = (
+      listedFull.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
+    ).agents[0]!
+    expect(fullGemini.modes.map((m) => m.id)).toEqual(['default', 'autoEdit', 'yolo', 'plan'])
+
+    for (const [agent, mode] of [
+      ['gemini', 'yolo'],
+      ['cline', 'act'],
+      ['opencode', 'build'],
+    ] as const) {
+      const ok = await full.tools.call(caller, 'start_session', {
+        prompt: 'run freely',
+        agent,
+        mode,
+      })
+      expect(ok.isError).toBeUndefined()
+    }
+    expect(full.start).toHaveBeenCalledTimes(3)
+  })
+
+  it('enforces remote unranked ceiling and propagates permissionMode to remote hosts (including native Pi)', async () => {
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'remote-1',
+      name: 'Remote Box',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [],
+      load: null,
+    }
+    const makeRemote = (starterRank: 1 | 4, inheritanceScope: 'same-scope' | 'cross-scope') => {
+      const startRemoteFromTool = vi.fn(async (params: { agentId: string }) => ({
+        summary: {
+          id: 'rem-1',
+          agentId: params.agentId,
+          projectPath: '/srv/app',
+          title: 'Remote Child',
+          status: 'running' as const,
+          attention: 'none' as const,
+          permissionCount: 0,
+          createdAt: 10,
+          updatedAt: 10,
+          parentId: null,
+          origin: 'user' as const,
+          archivedAt: null,
+        },
+        delegationId: 'rdisp-1',
+      }))
+      const dispatcher = {
+        listTargets: vi.fn(async () => [
+          {
+            hostId: null,
+            name: 'Local',
+            platform: 'darwin' as const,
+            online: true,
+            self: true,
+            projects: [{ path: '/repo', name: 'repo' }],
+            agents: [],
+            load: null,
+          },
+          remoteHost,
+        ]),
+        resolveHost: vi.fn(async () => remoteHost),
+        resolveProject: vi.fn(() => ({ path: '/srv/app', name: 'app' })),
+        listRemoteAgents: vi.fn(async () => ({
+          agents: [
+            {
+              id: 'gemini' as const,
+              name: 'Gemini CLI',
+              harnessId: 'gemini' as const,
+              harnessName: 'Gemini CLI',
+              status: 'ready' as const,
+              offersFullAccess: false,
+              modes: [
+                { id: 'default', name: 'Default', description: 'Ask' },
+                { id: 'yolo', name: 'YOLO', description: 'Never ask' },
+                { id: 'plan', name: 'Plan', description: 'Read-only' },
+              ],
+              models: null,
+              efforts: null,
+            },
+            {
+              id: 'cline' as const,
+              name: 'Cline',
+              harnessId: 'cline' as const,
+              harnessName: 'Cline',
+              status: 'ready' as const,
+              offersFullAccess: false,
+              modes: [
+                { id: 'act', name: 'Act', description: 'Edit and execute' },
+                { id: 'plan', name: 'Plan', description: 'Read-only' },
+              ],
+              models: null,
+              efforts: null,
+            },
+            {
+              id: 'pi' as const,
+              name: 'Pi',
+              harnessId: 'pi' as const,
+              harnessName: 'Pi',
+              status: 'ready' as const,
+              offersFullAccess: true,
+              permissionModes: false,
+              models: null,
+              efforts: null,
+            },
+          ],
+          roles: [],
+        })),
+        startRemoteFromTool,
+      } as unknown as SessionDispatcher
+
+      const tools = makeToolDeps({
+        sessions: [session('starter', null)],
+        starterRank: () => starterRank,
+        inheritanceScope: () => inheritanceScope,
+        dispatcher,
+      })
+      return { tools, startRemoteFromTool }
+    }
+
+    // 1. Restricted rank-1 caller: remote list_agents hides yolo/act, start_session rejects yolo/act,
+    //    and remote native Pi receives permissionMode: 'ask'.
+    const restricted = makeRemote(1, 'same-scope')
+    const listed = await restricted.tools.call(caller, 'list_agents', { host: 'Remote Box' })
+    const remoteAgents = (
+      listed.structuredContent as { agents: { id: string; modes: { id: string }[] }[] }
+    ).agents
+    expect(remoteAgents.find((a) => a.id === 'gemini')?.modes.map((m) => m.id)).toEqual([
+      'default',
+      'plan',
+    ])
+    expect(remoteAgents.find((a) => a.id === 'cline')?.modes.map((m) => m.id)).toEqual(['plan'])
+
+    const remoteYolo = await restricted.tools.call(caller, 'start_session', {
+      host: 'Remote Box',
+      project: 'app',
+      agent: 'gemini',
+      mode: 'yolo',
+      prompt: 'escalate remote',
+    })
+    expect(remoteYolo.isError).toBe(true)
+    expect(remoteYolo.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    const remoteAct = await restricted.tools.call(caller, 'start_session', {
+      host: 'Remote Box',
+      project: 'app',
+      agent: 'cline',
+      mode: 'act',
+      prompt: 'escalate cline',
+    })
+    expect(remoteAct.isError).toBe(true)
+    expect(remoteAct.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(restricted.startRemoteFromTool).not.toHaveBeenCalled()
+
+    const remotePiRestricted = await restricted.tools.call(caller, 'start_session', {
+      host: 'Remote Box',
+      project: 'app',
+      agent: 'pi',
+      prompt: 'run under parent ceiling',
+    })
+    expect(remotePiRestricted.isError).toBeUndefined()
+    expect(restricted.startRemoteFromTool).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: 'pi', permissionMode: 'ask' }),
+    )
+
+    // 2. Cross-scope caller (even rank 4) is rejected on remote yolo.
+    const cross = makeRemote(4, 'cross-scope')
+    const crossYolo = await cross.tools.call(caller, 'start_session', {
+      host: 'Remote Box',
+      project: 'app',
+      agent: 'gemini',
+      mode: 'yolo',
+      prompt: 'cross-scope yolo',
+    })
+    expect(crossYolo.isError).toBe(true)
+    expect(crossYolo.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // 3. Same-scope full-access caller succeeds on remote gemini yolo and remote native Pi with full-access.
+    const full = makeRemote(4, 'same-scope')
+    const okYolo = await full.tools.call(caller, 'start_session', {
+      host: 'Remote Box',
+      project: 'app',
+      agent: 'gemini',
+      mode: 'yolo',
+      prompt: 'full access gemini',
+    })
+    expect(okYolo.isError).toBeUndefined()
+    expect(full.startRemoteFromTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'gemini',
+        options: { mode: 'yolo' },
+        permissionMode: 'full-access',
+      }),
+    )
+
+    const okPi = await full.tools.call(caller, 'start_session', {
+      host: 'Remote Box',
+      project: 'app',
+      agent: 'pi',
+      prompt: 'full access pi',
+    })
+    expect(okPi.isError).toBeUndefined()
+    expect(full.startRemoteFromTool).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: 'pi', permissionMode: 'full-access' }),
+    )
   })
 })

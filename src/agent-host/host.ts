@@ -178,6 +178,8 @@ import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { toolAgentStatus } from './session-tools'
+import { FULL_ACCESS_RANK, isRanked, unrankedModeAllowed, type ModeRank } from './started-mode'
+import { workflowPermissionRank } from '@shared/permission-modes'
 import { offered, offeredServiceTierMeta, unrankedModesOf } from './started-options'
 import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
@@ -9561,6 +9563,32 @@ export class AgentHost {
       'sessions.summary': ({ sessionId, includeFamily }) =>
         sessions.summaryLookup(sessionId, { includeFamily: includeFamily === true }),
       'sessions.create': async (params, { portId, device }) => {
+        if (
+          params.remoteStartedBy !== undefined &&
+          !params.bot &&
+          !isRanked(harnessOf(params.agentId)) &&
+          params.options
+        ) {
+          const ceiling: ModeRank = params.permissionMode
+            ? workflowPermissionRank(params.permissionMode)
+            : 1
+          if (ceiling < FULL_ACCESS_RANK) {
+            const modeOptionIds = new Set<string>(['mode'])
+            const cached = this.agentOptions.get(params.agentId)
+            for (const opt of cached?.config ?? []) {
+              if (opt.category === 'mode') modeOptionIds.add(opt.id)
+            }
+            for (const id of modeOptionIds) {
+              const raw = params.options[id]
+              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+                throw new HostError(
+                  'restricted',
+                  `${this.agents.name(params.agentId)} mode ${raw} exceeds the remote caller's permission ceiling.`,
+                )
+              }
+            }
+          }
+        }
         // A worktree is made with git, which is found as the agents find it.
         if (
           params.worktree ||

@@ -69,6 +69,7 @@ import {
   isolateCopiedEntries,
   opensWithCommand,
   SessionManager,
+  type BotWorkPermissionSnapshot,
   type SessionEvents,
   type SessionManagerDeps,
   type SessionTimings,
@@ -144,6 +145,7 @@ function manager(
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
     botWorkSuperseded?: SessionManagerDeps['botWorkSuperseded']
     botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
+    botWorkPermissionRequested?: SessionManagerDeps['botWorkPermissionRequested']
     botMainReportedWorkSessions?: SessionManagerDeps['botMainReportedWorkSessions']
     botPaused?: SessionManagerDeps['botPaused']
     agentInbox?: SessionManagerDeps['agentInbox']
@@ -230,6 +232,9 @@ function manager(
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
     ...(extra.botWorkSuperseded ? { botWorkSuperseded: extra.botWorkSuperseded } : {}),
     ...(extra.botWorkReportsTo ? { botWorkReportsTo: extra.botWorkReportsTo } : {}),
+    ...(extra.botWorkPermissionRequested
+      ? { botWorkPermissionRequested: extra.botWorkPermissionRequested }
+      : {}),
     ...(extra.botMainReportedWorkSessions
       ? { botMainReportedWorkSessions: extra.botMainReportedWorkSessions }
       : {}),
@@ -38120,6 +38125,545 @@ describe('Antigravity ACP OAuth network EOF and process-exit subagent convergenc
       expect(authRequired).toHaveBeenCalledWith('antigravity~work', { credentialExpired: true })
     } finally {
       connection.close()
+      await sessions.flush()
+    }
+  })
+})
+
+describe('server-side unranked mode ceiling and Pi enforcedPermissionMode (#6374, #6375, #6390)', () => {
+  it('enforces unranked harness mode ceilings server-side for startedBy and remoteStartedBy sessions (#6374)', async () => {
+    const repo = path.join(dir, 'repo-unranked-ceiling')
+    await mkdir(repo, { recursive: true })
+    const setCalls: Array<{ agentId: string; optionId: string; value: string | boolean }> = []
+    let nextAcp = 0
+
+    type Harness = 'claude-code' | 'gemini' | 'opencode' | 'cline'
+    const baseConfigs: Record<Harness, ConfigOption[]> = {
+      'claude-code': [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Ask' },
+            { value: 'acceptEdits', name: 'Accept edits' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'bypassPermissions', name: 'Full access' },
+          ],
+        },
+      ],
+      gemini: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'autoEdit', name: 'Auto edit' },
+            { value: 'yolo', name: 'YOLO' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+      opencode: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'build',
+          choices: [
+            { value: 'build', name: 'Build' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+      // Deliberately offers only elevated modes (no safe asking/plan mode) to verify fail-closed rejection.
+      cline: [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'act',
+          choices: [
+            { value: 'act', name: 'Act' },
+            { value: 'yolo', name: 'YOLO' },
+          ],
+        },
+      ],
+    }
+
+    const sessionConfigs = new Map<string, ConfigOption[]>()
+    const makeRuntime = (agentId: Harness) => {
+      const connection = {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        newSession: async () => {
+          const acpId = `acp-${agentId}-${++nextAcp}`
+          const cfg = baseConfigs[agentId].map((o) => ({ ...o }))
+          sessionConfigs.set(acpId, cfg)
+          return { sessionId: acpId, config: cfg, commands: [] }
+        },
+        loadSession: async () => ({ config: [], commands: [] }),
+        setConfigOption: async (acpId: string, optionId: string, value: string | boolean) => {
+          setCalls.push({ agentId, optionId, value })
+          const cfg = (sessionConfigs.get(acpId) ?? []).map((o) =>
+            o.id === optionId ? { ...o, value } : o,
+          )
+          sessionConfigs.set(acpId, cfg)
+          return cfg
+        },
+        prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+        cancel: async () => {},
+        closeSession: async () => {},
+      }
+      return {
+        agentId,
+        init: {
+          capabilities: {
+            loadSession: true,
+            closeSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection,
+      }
+    }
+
+    const runtimes: Record<Harness, ReturnType<typeof makeRuntime>> = {
+      'claude-code': makeRuntime('claude-code'),
+      gemini: makeRuntime('gemini'),
+      opencode: makeRuntime('opencode'),
+      cline: makeRuntime('cline'),
+    }
+    const agents = {
+      has: (id: string) => id in runtimes,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+      offersFullAccess: (id: Harness) => id === 'claude-code',
+      status: (id: Harness) => ({ capabilities: runtimes[id].init.capabilities, limits: [] }),
+      whileOpening: (_id: string, p: Promise<unknown>) => p,
+      runtime: (id: Harness) => runtimes[id],
+      ensureReady: async (id: Harness) => runtimes[id],
+      name: (id: string) => id,
+      signedIn: () => {},
+      authRequired: () => {},
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+
+    const { sessions } = manager({}, { agents: agents as unknown as Record<string, unknown> })
+    await sessions.load()
+    try {
+      const parent = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+
+      // 1. Default (rank 1) parent cannot escalate Gemini to yolo even via spoofed direct create().
+      const geminiSpoofed = await sessions.create({
+        agentId: 'gemini',
+        projectPath: repo,
+        parentId: parent.id,
+        startedBy: parent.id,
+        startedMode: { starter: 4, wanted: 'yolo' },
+        options: { mode: 'yolo' },
+        prompt: [{ type: 'text', text: 'Try yolo' }],
+      })
+      expect((await sessions.toolMode(geminiSpoofed.id))?.id).toBe('default')
+      expect(setCalls.some((c) => c.agentId === 'gemini' && c.value === 'yolo')).toBe(false)
+
+      // 2. Default (rank 1) parent starting OpenCode (whose default is build) clamps it to plan.
+      const opencodeClamped = await sessions.create({
+        agentId: 'opencode',
+        projectPath: repo,
+        parentId: parent.id,
+        startedBy: parent.id,
+        options: { mode: 'build' },
+        prompt: [{ type: 'text', text: 'Try build' }],
+      })
+      expect((await sessions.toolMode(opencodeClamped.id))?.id).toBe('plan')
+      expect(setCalls.some((c) => c.agentId === 'opencode' && c.value === 'build')).toBe(false)
+
+      // 3. Unranked harness offering no safe mode fails closed with HostError('restricted').
+      await expect(
+        sessions.create({
+          agentId: 'cline',
+          projectPath: repo,
+          parentId: parent.id,
+          startedBy: parent.id,
+          options: { mode: 'act' },
+          prompt: [{ type: 'text', text: 'No safe fallback' }],
+        }),
+      ).rejects.toMatchObject({ name: 'HostError', code: 'restricted' })
+
+      // 4. Remote remoteStartedBy without permissionMode (or with ask) strips yolo and stays default.
+      const remoteNoCeiling = await sessions.create({
+        agentId: 'gemini',
+        projectPath: repo,
+        options: { mode: 'yolo' },
+        remoteStartedBy: { hostId: 'remote-a', hostName: 'Remote A', sessionId: 'p-1' },
+        prompt: [{ type: 'text', text: 'Remote spoofed yolo' }],
+      })
+      expect((await sessions.toolMode(remoteNoCeiling.id))?.id).toBe('default')
+      expect(setCalls.some((c) => c.agentId === 'gemini' && c.value === 'yolo')).toBe(false)
+
+      // 5. Same-scope Full access parent can start Gemini in yolo without false rejection.
+      await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
+      const geminiAllowed = await sessions.startFromTool(parent.id, {
+        agentId: 'gemini',
+        options: { mode: 'yolo' },
+        prompt: 'Allowed full access yolo',
+        report: false,
+      })
+      expect((await sessions.toolMode(geminiAllowed))?.id).toBe('yolo')
+      expect(setCalls).toContainEqual({ agentId: 'gemini', optionId: 'mode', value: 'yolo' })
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+    }
+  })
+
+  it('passes enforcePermissions and accurate enforcedPermissionMode for Pi startedBy, remoteStartedBy, and bot_work when piPermissionModes is off (#6375, #6390)', async () => {
+    const repo = path.join(dir, 'repo-pi-enforced')
+    await mkdir(repo, { recursive: true })
+
+    const piNewCalls: SessionOptions[] = []
+    const piResumeCalls: SessionOptions[] = []
+    const piTargets = new Map<string, SessionTarget>()
+    const workPermissionSnapshots: BotWorkPermissionSnapshot[] = []
+    let nextAcp = 0
+
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    const claudeConfigs = new Map<string, ConfigOption[]>()
+
+    const claudeRuntime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        newSession: async () => {
+          const acpId = `acp-claude-${++nextAcp}`
+          const cfg = [{ ...claudeMode }]
+          claudeConfigs.set(acpId, cfg)
+          return { sessionId: acpId, config: cfg, commands: [] }
+        },
+        loadSession: async () => ({ config: [], commands: [] }),
+        setConfigOption: async (acpId: string, optionId: string, value: string) => {
+          const cfg = (claudeConfigs.get(acpId) ?? []).map((o) =>
+            o.id === optionId ? { ...o, value } : o,
+          )
+          claudeConfigs.set(acpId, cfg)
+          return cfg
+        },
+        prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+        cancel: async () => {},
+        closeSession: async () => {},
+      },
+    }
+
+    const piRuntime = {
+      agentId: 'pi' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: (acpId: string, target: SessionTarget) => {
+          piTargets.set(acpId, target)
+        },
+        unregister: () => {},
+        newSession: async (_cwd: string, opts: SessionOptions = {}) => {
+          piNewCalls.push(opts)
+          return { sessionId: `acp-pi-${++nextAcp}`, config: [], commands: [] }
+        },
+        resumeSession: async (_acpId: string, _cwd: string, opts: SessionOptions = {}) => {
+          piResumeCalls.push(opts)
+          return { config: [], commands: [] }
+        },
+        loadSession: async (_acpId: string, _cwd: string, opts: SessionOptions = {}) => {
+          piResumeCalls.push(opts)
+          return { config: [], commands: [] }
+        },
+        setConfigOption: async () => [],
+        prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+        cancel: async () => {},
+        closeSession: async () => {},
+      },
+    }
+
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'pi',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+      offersFullAccess: () => true,
+      status: (id: string) => ({
+        capabilities: (id === 'pi' ? piRuntime : claudeRuntime).init.capabilities,
+        limits: [],
+      }),
+      whileOpening: (_id: string, p: Promise<unknown>) => p,
+      runtime: (id: string) => (id === 'pi' ? piRuntime : claudeRuntime),
+      ensureReady: async (id: string) => (id === 'pi' ? piRuntime : claudeRuntime),
+      name: (id: string) => (id === 'pi' ? 'Pi' : 'Claude Code'),
+      signedIn: () => {},
+      authRequired: () => {},
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: agents as unknown as Record<string, unknown>,
+        botWorkPermissionRequested: (snapshot) => workPermissionSnapshots.push(snapshot),
+      },
+    )
+    await sessions.load()
+    try {
+      const parent = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+
+      // 1. Restricted default (rank 1) parent -> Pi sub-session enforces permissions at 'ask',
+      //    and preserves 'ask' across close + resume.
+      const restrictedChild = await sessions.startFromTool(parent.id, {
+        agentId: 'pi',
+        prompt: 'Inspect repo',
+        options: {},
+        report: false,
+      })
+      expect(piNewCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'ask',
+      })
+      await sessions.close(restrictedChild)
+      await sessions.sendFromTool(restrictedChild, 'Follow up', undefined, false)
+      await vi.waitFor(() => expect(piResumeCalls.length).toBeGreaterThanOrEqual(1))
+      expect(piResumeCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'ask',
+      })
+
+      // 2. Same-scope Full access parent -> Pi sub-session enforces gate (for PLUG-7) at 'full-access'
+      //    so it does not downgrade to interactive prompts on every tool call.
+      await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
+      await sessions.startFromTool(parent.id, {
+        agentId: 'pi',
+        prompt: 'Work with full access',
+        options: {},
+        report: false,
+      })
+      expect(piNewCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'full-access',
+      })
+      expect(piNewCalls.at(-1)?.fullAccess).toBeUndefined()
+
+      // 3. remoteStartedBy Pi sub-sessions enforce permissions (fail-closed 'ask' without permissionMode,
+      //    and honor explicit 'full-access' when propagated from a verified remote parent).
+      await sessions.create({
+        agentId: 'pi',
+        projectPath: repo,
+        remoteStartedBy: { hostId: 'host-b', hostName: 'Host B', sessionId: 'rem-parent-1' },
+        prompt: [{ type: 'text', text: 'Remote restricted Pi' }],
+      })
+      expect(piNewCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'ask',
+      })
+
+      await sessions.create({
+        agentId: 'pi',
+        projectPath: repo,
+        permissionMode: 'full-access',
+        remoteStartedBy: { hostId: 'host-b', hostName: 'Host B', sessionId: 'rem-parent-2' },
+        prompt: [{ type: 'text', text: 'Remote full Pi' }],
+      })
+      expect(piNewCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'full-access',
+      })
+
+      // 4. Owner-main Pi bot_work sessions pass accurate enforcedPermissionMode ('auto' for commands,
+      //    'accept-edits' for write, undefined for read scope) and classify paused write-level requests cleanly.
+      const cmdWork = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'pi',
+        model: null,
+        prompt: 'Run tests',
+        title: 'Bot commands Pi',
+        level: 'commands',
+        worktree: false,
+        bot: {
+          botId: 'bot-pi',
+          botName: 'Pi Bot',
+          role: 'work',
+          sourceKind: 'main',
+          requestId: 'req-cmd',
+        },
+      })
+      expect(piNewCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'auto',
+      })
+      await sessions.close(cmdWork.sessionId)
+      await sessions.prompt(cmdWork.sessionId, [{ type: 'text', text: 'Resume commands' }])
+      await vi.waitFor(() => expect(piResumeCalls.length).toBeGreaterThanOrEqual(2))
+      expect(piResumeCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'auto',
+      })
+
+      const writeWork = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'pi',
+        model: null,
+        prompt: 'Edit files',
+        title: 'Bot write Pi',
+        level: 'write',
+        worktree: false,
+        bot: {
+          botId: 'bot-pi',
+          botName: 'Pi Bot',
+          role: 'work',
+          sourceKind: 'main',
+          requestId: 'req-write',
+        },
+      })
+      expect(piNewCalls.at(-1)).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'accept-edits',
+      })
+      const writeSnap = await sessions.open(writeWork.sessionId)
+      const writeTarget = piTargets.get(writeSnap.session.acpSessionId!)!
+      const bashAbort = new AbortController()
+      const bashPending = writeTarget.requestPermission(
+        {
+          toolCallId: 'tc-bash',
+          toolEntryId: 'e-bash',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'e-bash',
+                  title: 'git log --oneline -3',
+                  toolKind: 'execute',
+                  status: 'pending',
+                  content: [],
+                  locations: [],
+                  rawInput: 'git log --oneline -3',
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [
+            { id: 'allow', name: 'Allow', kind: 'allow_once' },
+            { id: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+          risk: 'safe',
+        },
+        bashAbort.signal,
+      )
+      expect(workPermissionSnapshots.at(-1)?.reason).toBe('above_grant')
+
+      const outsideAbort = new AbortController()
+      const outsidePending = writeTarget.requestPermission(
+        {
+          toolCallId: 'tc-outside',
+          toolEntryId: 'e-outside',
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 'e-outside',
+                  title: 'Read /etc/hosts',
+                  toolKind: 'read',
+                  status: 'pending',
+                  content: [],
+                  locations: [{ path: '/etc/hosts' }],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+          options: [
+            { id: 'allow', name: 'Allow', kind: 'allow_once' },
+            { id: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+          risk: 'safe',
+        },
+        outsideAbort.signal,
+      )
+      expect(workPermissionSnapshots.at(-1)?.reason).toBe('outside_scope')
+      bashAbort.abort(new Error('done'))
+      outsideAbort.abort(new Error('done'))
+      await expect(bashPending).rejects.toThrow('done')
+      await expect(outsidePending).rejects.toThrow('done')
+
+      await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'pi',
+        model: null,
+        prompt: 'Read only',
+        title: 'Bot read Pi',
+        level: 'read',
+        worktree: false,
+        bot: {
+          botId: 'bot-pi',
+          botName: 'Pi Bot',
+          role: 'work',
+          sourceKind: 'main',
+          requestId: 'req-read',
+        },
+      })
+      expect(piNewCalls.at(-1)?.enforcePermissions).toBe(true)
+      expect(piNewCalls.at(-1)?.enforcedPermissionMode).toBeUndefined()
+    } finally {
+      sessions.shutdown()
       await sessions.flush()
     }
   })

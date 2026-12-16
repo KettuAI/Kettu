@@ -703,11 +703,28 @@ export class PiConnection implements AgentConnection {
 
   // Sessions.
 
+  /** Maps `SessionOptions.enforcePermissions` / `enforcedPermissionMode` to Pi's policy tier. */
+  private enforcedModeOf(options: SessionOptions): PiMode | null {
+    if (!options.enforcePermissions) return null
+    if (options.fullAccess) return 'full-access'
+    switch (options.enforcedPermissionMode) {
+      case 'full-access':
+        return 'full-access'
+      case 'auto':
+        return 'auto'
+      case 'accept-edits':
+        return 'accept-edits'
+      case 'ask':
+      default:
+        return 'default'
+    }
+  }
+
   private initialMode(options: SessionOptions, remembered?: PiMode): PiMode | null {
     if (!this.extension || !this.since(EXTENSION_SINCE)) return null
     if (options.hidden === 'side' || !this.permissionModesEnabled()) return null
     if (options.enforcePermissions) {
-      return options.fullAccess ? 'full-access' : 'default'
+      return this.enforcedModeOf(options) ?? 'default'
     }
     if (options.fullAccess) return 'full-access'
     return remembered ?? DEFAULT_PI_MODE
@@ -2920,13 +2937,7 @@ export class PiConnection implements AgentConnection {
   ): Promise<void> {
     const payload = parsePermissionGatePayload(request.message)
     const target = this.targets.get(session.id)
-    const policyMode: PiMode | null =
-      session.mode ??
-      (session.options.enforcePermissions
-        ? session.options.fullAccess
-          ? 'full-access'
-          : 'default'
-        : null)
+    const policyMode: PiMode | null = session.mode ?? this.enforcedModeOf(session.options)
     if (
       proc.permissionNonce === null ||
       policyMode === null ||

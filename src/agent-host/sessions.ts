@@ -655,11 +655,14 @@ import {
   modeRank,
   normalizeModeAlias,
   resolveStartedScope,
+  safeUnrankedModeFrom,
   startableModes,
   startedCeiling,
   startedMode,
   starterRank,
   STARTED_MAX,
+  unrankedCeiling,
+  unrankedModeAllowed,
   type ModeRank,
   type RankedHarness,
   type StartedScope,
@@ -14660,6 +14663,17 @@ export class SessionManager {
     const computerUseEnabled = this.deps.computerUseEnabled?.()
     const disableNativeComputerUse =
       computerUseEnabled === false || (reached && computerUseEnabled === true)
+    const liveForPerms = this.live.get(sessionId)
+    const enforcePermissions =
+      record.origin === 'routine' ||
+      record.origin === 'task' ||
+      record.origin === 'bot_work' ||
+      record.startedBy !== undefined ||
+      record.remoteStartedBy !== undefined ||
+      (liveForPerms?.routineScope ?? null) !== null
+    const enforcedPermissionMode = enforcePermissions
+      ? this.enforcedPermissionModeOf(liveForPerms, record)
+      : undefined
     return {
       mcpServers: [
         ...own,
@@ -14688,13 +14702,48 @@ export class SessionManager {
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
       ...(providerLaunch ? { providerLaunch } : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
-      ...(record.origin === 'routine' ||
-      record.origin === 'task' ||
-      record.origin === 'bot_work' ||
-      (this.live.get(sessionId)?.routineScope ?? null) !== null
-        ? { enforcePermissions: true }
-        : {}),
+      ...(enforcePermissions ? { enforcePermissions: true } : {}),
+      ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
     }
+  }
+
+  /**
+   * Computes the authoritative permission tier enforced inside adapters such as Pi when
+   * `enforcePermissions` is active and opt-in interactive permission modes are off.
+   * Returns `undefined` when an outer `routineScope` is active so every tool call defers to
+   * `withinResolvedScope` in `askPermission`.
+   */
+  private enforcedPermissionModeOf(
+    live: Live | undefined,
+    record: SessionRecord,
+  ): WorkflowPermissionMode | undefined {
+    if ((live?.routineScope ?? null) !== null) return undefined
+    const harness = harnessOf(record.agentId)
+    if (live?.startedMode && isRanked(harness)) {
+      const hold = live.startedMode
+      const allowFullAccess = this.allowsAgentFullAccess(record.agentId)
+      const configured = startModeIn(this.deps.settings(), record.agentId)
+      const rememberedRaw = this.deps.options?.rememberedOf(record.agentId)?.[
+        modeOptionId(record.agentId) ?? ''
+      ]
+      const agentMode =
+        hold.scope === 'same-scope' && hold.starter === null
+          ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+            ? (configured ?? hold.wanted ?? 'full-access')
+            : (configured ??
+              (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
+              defaultMode(harness))
+          : (configured ?? defaultMode(harness))
+      const ceiling = hold.ceiling ?? startedCeiling(hold.starter, harness, agentMode, hold.scope)
+      const inherits = hold.scope === 'same-scope' && hold.starter !== null
+      const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
+      const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
+      return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
+    }
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (policy?.level) return policy.level
+    if (record.startedBy !== undefined || record.remoteStartedBy !== undefined) return 'ask'
+    return undefined
   }
 
   /**
@@ -17633,18 +17682,49 @@ export class SessionManager {
         requestedMode: rawRequestedMode,
       })
     }
-    if (params.remoteStartedBy !== undefined && !params.bot && params.permissionMode) {
-      const effectiveLevel: WorkflowPermissionMode =
-        params.permissionMode === 'full-access' && !this.allowsAgentFullAccess(params.agentId)
-          ? 'auto'
-          : params.permissionMode
-      const policy: TaskPermissionPolicy = { source: 'explicit', level: effectiveLevel }
-      live.taskPermission = policy
-      live.record.permissionPolicy = { ...policy }
+    if (params.remoteStartedBy !== undefined && !params.bot) {
+      const harness = harnessOf(params.agentId)
+      if (params.permissionMode) {
+        const effectiveLevel: WorkflowPermissionMode =
+          params.permissionMode === 'full-access' &&
+          isRanked(harness) &&
+          !this.allowsAgentFullAccess(params.agentId)
+            ? 'auto'
+            : params.permissionMode
+        const policy: TaskPermissionPolicy = { source: 'explicit', level: effectiveLevel }
+        live.taskPermission = policy
+        live.record.permissionPolicy = { ...policy }
+        if (!params.startedMode && !params.scope) {
+          const ceilingRank = workflowPermissionRank(effectiveLevel)
+          live.startedMode = {
+            starter: ceilingRank,
+            wanted: typeof options.mode === 'string' ? options.mode : null,
+            scope: 'same-scope',
+            ceiling: ceilingRank,
+          }
+        }
+      } else if (!params.startedMode && !params.scope && !isRanked(harness)) {
+        // Remote starts without an explicit permissionMode ceiling fail closed on unranked targets.
+        live.startedMode = {
+          starter: 1,
+          wanted: null,
+          scope: 'cross-scope',
+          ceiling: 1,
+        }
+      }
     }
-    if (params.startedMode) {
+    const targetHarness = harnessOf(params.agentId)
+    const effectiveStartedMode =
+      params.startedMode ??
+      (params.startedBy !== undefined &&
+      !params.bot &&
+      !params.scope &&
+      (!isRanked(targetHarness) || targetHarness === 'pi' || typeof options.mode === 'string')
+        ? { starter: null, wanted: typeof options.mode === 'string' ? options.mode : null }
+        : undefined)
+    if (effectiveStartedMode) {
       live.startedMode = this.resolveStartedHold(
-        { ...params, startedMode: params.startedMode },
+        { ...params, startedMode: effectiveStartedMode },
         projectPath,
       )
       if (
@@ -17653,11 +17733,21 @@ export class SessionManager {
         live.startedMode.starter !== null
       ) {
         const level = workflowPermissionForRank(live.startedMode.starter)
-        const effectiveLevel: WorkflowPermissionMode =
-          level === 'full-access' && !this.allowsAgentFullAccess(params.agentId) ? 'auto' : level
-        const policy: TaskPermissionPolicy = { source: 'inherited', level: effectiveLevel }
+        const policy: TaskPermissionPolicy = { source: 'inherited', level }
         live.taskPermission = policy
         live.record.permissionPolicy = { ...policy }
+      }
+    }
+    if (
+      harnessOf(params.agentId) === 'pi' &&
+      live.routineScope === null &&
+      live.record.origin === 'user' &&
+      (params.startedBy !== undefined || params.remoteStartedBy !== undefined) &&
+      !live.record.permissionPolicy
+    ) {
+      const enforcedLevel = this.enforcedPermissionModeOf(live, live.record)
+      if (enforcedLevel) {
+        live.record.permissionPolicy = { source: 'inherited', level: enforcedLevel }
       }
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
@@ -17730,10 +17820,25 @@ export class SessionManager {
           const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
           if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
         }
-      } else if (params.startedBy !== undefined) {
+      } else if (params.startedBy !== undefined || params.remoteStartedBy !== undefined) {
         live.startValues = {
           ...this.startModeOf(params.agentId),
           ...options,
+        }
+        const harness = harnessOf(params.agentId)
+        if (live.startedMode && !isRanked(harness)) {
+          const ceiling =
+            live.startedMode.ceiling ??
+            unrankedCeiling(live.startedMode.starter, live.startedMode.scope)
+          if (ceiling < FULL_ACCESS_RANK) {
+            const modeIds = new Set<string>(['mode', ...this.modeOptionIdsOf(params.agentId)])
+            for (const id of modeIds) {
+              const raw = live.startValues[id]
+              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+                delete live.startValues[id]
+              }
+            }
+          }
         }
       } else {
         const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
@@ -19180,7 +19285,11 @@ export class SessionManager {
       }
     }
     // Apply unranked same-harness workflow step permission modes against live `session/new` choices.
-    if (live.taskPermission && !live.startedMode && harnessOf(agentId) !== 'pi') {
+    if (
+      live.taskPermission &&
+      (!live.startedMode || !isRanked(harnessOf(agentId))) &&
+      harnessOf(agentId) !== 'pi'
+    ) {
       const resolved = resolveWorkflowStepPermission({
         policy: live.taskPermission,
         targetAgentId: agentId,
@@ -19188,7 +19297,15 @@ export class SessionManager {
         allowFullAccess: this.allowsAgentFullAccess(agentId),
       })
       if (resolved.mode !== null) {
-        live.startValues[resolved.mode.optionId] = resolved.mode.value
+        const harness = harnessOf(agentId)
+        const ceiling =
+          live.startedMode && !isRanked(harness)
+            ? (live.startedMode.ceiling ??
+              unrankedCeiling(live.startedMode.starter, live.startedMode.scope))
+            : FULL_ACCESS_RANK
+        if (isRanked(harness) || unrankedModeAllowed(resolved.mode.value, ceiling)) {
+          live.startValues[resolved.mode.optionId] = resolved.mode.value
+        }
       }
     }
     // Drop stale remembered permission modes that the agent no longer offers so new sessions fall
@@ -19539,6 +19656,23 @@ export class SessionManager {
         continue
       }
       if (
+        option.category === 'mode' &&
+        typeof value === 'string' &&
+        !isRanked(harnessOf(agentId)) &&
+        live.startedMode !== null
+      ) {
+        const ceiling =
+          live.startedMode.ceiling ??
+          unrankedCeiling(live.startedMode.starter, live.startedMode.scope)
+        if (!unrankedModeAllowed(value, ceiling)) {
+          this.deps.diagnostics.log(
+            'warn',
+            `${agentId} session ${live.id} blocked unranked mode ${targetId} = ${value} above caller ceiling`,
+          )
+          continue
+        }
+      }
+      if (
         harnessOf(agentId) === 'antigravity' &&
         (option.category === 'model' || targetId === 'model') &&
         !isValidAgyModelId(value)
@@ -19749,6 +19883,13 @@ export class SessionManager {
           scope: 'same-scope',
           ceiling: ceilingRank,
         }
+        const effectiveRank = modeRank(harness, wanted) ?? ceilingRank
+        if (live.record.origin !== 'bot_main' && effectiveRank < ceilingRank) {
+          live.record.permissionPolicy = {
+            source: 'explicit',
+            level: workflowPermissionForRank(effectiveRank),
+          }
+        }
         live.routineScope = null
         live.routineMode = null
         if (harness === 'pi' && isFullAccessMode(wanted)) {
@@ -19881,12 +20022,15 @@ export class SessionManager {
             },
             (a, b) => samePath(a, b, this.deps.platform),
           )
+    const realCrossRank = parentMatches && starterRecord ? this.starterRank(starterRecord.id) : null
     const starter =
       grant.scope === 'same-scope'
         ? grant.starter
-        : params.startedMode.starter !== null
-          ? (Math.min(params.startedMode.starter, STARTED_MAX) as ModeRank)
-          : null
+        : realCrossRank !== null
+          ? (Math.min(realCrossRank, STARTED_MAX) as ModeRank)
+          : params.startedMode.starter !== null
+            ? (Math.min(params.startedMode.starter, STARTED_MAX) as ModeRank)
+            : null
     return {
       starter,
       wanted: params.startedMode.wanted,
@@ -19903,13 +20047,47 @@ export class SessionManager {
    *   explicitly requested mode or falls back to the target agent's configured/remembered mode
    *   without imposing an artificial Auto cap.
    * - In `cross-scope`, uses the agent's start/default mode capped below Full access.
+   * - On unranked harnesses below `FULL_ACCESS_RANK`, strips disallowed elevated modes from
+   *   `startValues` and clamps any elevated default mode down to a safe asking/read-only choice.
    */
   private holdStartedMode(live: Live, config: readonly ConfigOption[]): void {
     const hold = live.startedMode
     const { agentId } = live.record
     const harness = harnessOf(agentId)
+    if (!hold) return
+    if (!isRanked(harness)) {
+      const ceiling = hold.ceiling ?? unrankedCeiling(hold.starter, hold.scope)
+      hold.ceiling = ceiling
+      if (ceiling >= FULL_ACCESS_RANK) return
+      const modeOptions = config.filter(
+        (option) => option.category === 'mode' && option.type === 'select',
+      )
+      const modeIds = new Set<string>(['mode', ...modeOptions.map((option) => option.id)])
+      for (const id of modeIds) {
+        const raw = live.startValues[id]
+        if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+          delete live.startValues[id]
+        }
+      }
+      for (const option of modeOptions) {
+        const effective =
+          typeof live.startValues[option.id] === 'string'
+            ? (live.startValues[option.id] as string)
+            : typeof option.value === 'string'
+              ? option.value
+              : null
+        if (effective !== null && !unrankedModeAllowed(effective, ceiling)) {
+          const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+          if (safe !== null) {
+            live.startValues[option.id] = safe
+            live.skipRememberKeys = new Set([...(live.skipRememberKeys ?? []), option.id])
+          }
+        }
+      }
+      return
+    }
     const optionId = modeOptionId(agentId)
-    if (!hold || optionId === null || !isRanked(harness)) return
+    if (optionId === null) return
     // Native Pi (when Kettu-managed permission modes are off) and Pi < 1.0.0 omit the `mode`
     // option; never inject a phantom start mode into `startValues`.
     if (
@@ -19951,8 +20129,38 @@ export class SessionManager {
     const ceiling = live.startedMode?.ceiling ?? null
     const { agentId } = live.record
     const harness = harnessOf(agentId)
+    if (ceiling === null) return
+    if (!isRanked(harness)) {
+      if (ceiling >= FULL_ACCESS_RANK) return
+      const modeOptions = live.thread.session.config.filter(
+        (candidate) => candidate.category === 'mode' && candidate.type === 'select',
+      )
+      for (const option of modeOptions) {
+        if (typeof option.value !== 'string' || unrankedModeAllowed(option.value, ceiling)) continue
+        const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+        if (safe !== null) {
+          try {
+            await this.setModeBeforeStart(live, connection, option, safe)
+            const latest = live.thread.session.config.find(
+              (candidate) => candidate.id === option.id && candidate.type === 'select',
+            )?.value
+            if (typeof latest === 'string' && unrankedModeAllowed(latest, ceiling)) {
+              live.startValues[option.id] = latest
+              continue
+            }
+          } catch {
+            // Fall through to fail-closed rejection below.
+          }
+        }
+        throw new HostError(
+          'restricted',
+          t('session.startedModeFailed', { agent: this.deps.agents.name(agentId) }),
+        )
+      }
+      return
+    }
     const optionId = modeOptionId(agentId)
-    if (ceiling === null || optionId === null || !isRanked(harness)) return
+    if (optionId === null) return
     const option = live.thread.session.config.find(
       (candidate) => candidate.id === optionId && candidate.type === 'select',
     )
@@ -36162,7 +36370,18 @@ export class SessionManager {
       reason = 'risky'
       requiresUser = true
     } else {
-      const effectiveScope = live.routineScope
+      const policyLevel = live.record.permissionPolicy?.level ?? null
+      const effectiveScope =
+        live.routineScope ??
+        (policyLevel !== null
+          ? scopeOfLevel(
+              policyLevel === 'full-access' || policyLevel === 'auto'
+                ? 'commands'
+                : policyLevel === 'accept-edits'
+                  ? 'write'
+                  : 'read',
+            )
+          : null)
       const { readRoots, writeRoots } = this.scopeExtraRoots(live)
       const scopeOptions = writeRoots.length > 0 ? { writeRoots } : undefined
       const inGrant =

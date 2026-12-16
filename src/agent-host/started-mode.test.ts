@@ -5,14 +5,19 @@ import {
   FULL_ACCESS_RANK,
   fullAccessModeId,
   inheritedMode,
+  isSafeUnrankedMode,
+  isUnrankedFullAccessMode,
   modeLabel,
   modeRank,
   normalizeModeAlias,
   resolveStartedScope,
+  safeUnrankedModeFrom,
   startableModes,
   startedCeiling,
   startedMode,
   starterRank,
+  unrankedCeiling,
+  unrankedModeAllowed,
   type ModeRank,
   type RankedHarness,
   type StartedScope,
@@ -390,5 +395,54 @@ describe('the mode of a started session', () => {
         same,
       ),
     ).toBe('cross-scope')
+  })
+
+  it('enforces unranked ceiling and mode classification across same-scope and cross-scope callers (#6374)', () => {
+    expect(unrankedCeiling(4, 'same-scope')).toBe(4)
+    expect(unrankedCeiling(null, 'same-scope')).toBe(4)
+    expect(unrankedCeiling(3, 'same-scope')).toBe(3)
+    expect(unrankedCeiling(2, 'same-scope')).toBe(2)
+    expect(unrankedCeiling(1, 'same-scope')).toBe(1)
+    expect(unrankedCeiling(4, 'cross-scope')).toBe(3)
+    expect(unrankedCeiling(null, 'cross-scope')).toBe(3)
+    expect(unrankedCeiling(1, 'cross-scope')).toBe(1)
+
+    expect(isUnrankedFullAccessMode('yolo')).toBe(true)
+    expect(isUnrankedFullAccessMode('YOLO')).toBe(true)
+    expect(isUnrankedFullAccessMode('full-access')).toBe(true)
+    expect(isUnrankedFullAccessMode('bypassPermissions')).toBe(true)
+    expect(isUnrankedFullAccessMode('default')).toBe(false)
+
+    expect(isSafeUnrankedMode('default')).toBe(true)
+    expect(isSafeUnrankedMode('ask')).toBe(true)
+    expect(isSafeUnrankedMode('read-only')).toBe(true)
+    expect(isSafeUnrankedMode('plan')).toBe(true)
+    expect(isSafeUnrankedMode('act')).toBe(false)
+    expect(isSafeUnrankedMode('build')).toBe(false)
+    expect(isSafeUnrankedMode('yolo')).toBe(false)
+
+    // Restricted callers (rank 1..3) and cross-scope callers cannot request yolo/act/build/autoEdit.
+    for (const ceiling of [1, 2, 3] as ModeRank[]) {
+      expect(unrankedModeAllowed('yolo', ceiling)).toBe(false)
+      expect(unrankedModeAllowed('act', ceiling)).toBe(false)
+      expect(unrankedModeAllowed('build', ceiling)).toBe(false)
+      expect(unrankedModeAllowed('autoEdit', ceiling)).toBe(false)
+      expect(unrankedModeAllowed('full-access', ceiling)).toBe(false)
+      expect(unrankedModeAllowed('default', ceiling)).toBe(true)
+      expect(unrankedModeAllowed('ask', ceiling)).toBe(true)
+      expect(unrankedModeAllowed('read-only', ceiling)).toBe(true)
+      expect(unrankedModeAllowed('plan', ceiling)).toBe(true)
+    }
+
+    // Same-scope Full access / unranked owner callers (ceiling 4) may select any advertised mode.
+    for (const mode of ['yolo', 'act', 'build', 'autoEdit', 'default', 'plan']) {
+      expect(unrankedModeAllowed(mode, FULL_ACCESS_RANK)).toBe(true)
+    }
+
+    // Clamping prefers non-plan asking modes over plan and fails closed when none exist.
+    expect(safeUnrankedModeFrom(['yolo', 'autoEdit', 'default', 'plan'])).toBe('default')
+    expect(safeUnrankedModeFrom(['act', 'plan'])).toBe('plan')
+    expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
+    expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
   })
 })
