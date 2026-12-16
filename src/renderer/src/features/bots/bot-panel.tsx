@@ -34,6 +34,7 @@ import {
   SidebarRightIcon,
   Task01Icon,
   Tick02Icon,
+  Undo02Icon,
   Upload01Icon,
   ViewOffSlashIcon,
   WebhookIcon,
@@ -61,6 +62,8 @@ import {
 import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { Badge } from '@renderer/components/ui/badge'
+import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -69,6 +72,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -270,8 +274,6 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const [copy, setCopy] = useState<BotRequest | null>(null)
   const [todayOpen, setTodayOpen] = useState(true)
   const [dockOpen, setDockOpen] = useState(false)
-  const [undo, setUndo] = useState<DismissUndoState | null>(null)
-  const [undoHover, setUndoHover] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const idRef = useRef<HTMLDivElement>(null)
@@ -304,21 +306,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     void refreshBotMemory(bot.id, { home }).catch(() => {})
   }, [bot.id, home])
 
-  useEffect(() => {
-    if (!undo || undoHover) return
-    const timer = setTimeout(() => setUndo(null), DISMISS_UNDO_MS)
-    return () => clearTimeout(timer)
-  }, [undo, undoHover])
-
-  const actions = useTaskActions(bot, setCopy, (archived) => {
-    setUndo(archived)
-    setUndoHover(false)
-  })
-  const handleUndo = () => {
-    if (!undo) return
-    const ids = undo.ids
-    actions.restore(ids, () => setUndo(null))
-  }
+  const actions = useTaskActions(bot, setCopy)
 
   const waitingTasks = needsYou.total
   const waitingMemory = proposals?.length ?? 0
@@ -506,10 +494,11 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         <Tooltip>
           <TooltipTrigger
             render={
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 aria-label={t('page.settings')}
-                className="kbw-bar-icon"
                 onClick={openSettings}
               />
             }
@@ -521,12 +510,13 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         <Tooltip>
           <TooltipTrigger
             render={
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-sm"
                 aria-label={t('panel.close')}
                 aria-pressed="true"
-                data-active=""
-                className="kbw-bar-icon"
+                className="text-foreground"
                 onClick={onClose}
               />
             }
@@ -708,15 +698,6 @@ export const BotProfileColumn = memo(function BotProfileColumn({
             />
           )}
 
-          {view === 'tasks' && !offlineHost && undo && (
-            <DismissUndoBar
-              undo={undo}
-              busy={actions.busy === 'undo'}
-              onUndo={handleUndo}
-              onHoverChange={setUndoHover}
-            />
-          )}
-
           {view === 'tasks' ? (
             tasksFoot
           ) : view === 'memory' ? (
@@ -746,13 +727,7 @@ function chatName(chat: Pick<BotChat, 'kind' | 'title'>, t: T): string {
   return chat.kind === 'main' ? t('chats.main') : t('chats.untitled')
 }
 
-interface DismissUndoState {
-  ids: string[]
-  count: number
-  kind: 'notDone' | 'needsYou' | 'single'
-}
-
-const DISMISS_UNDO_MS = 5_000
+type DismissUndoKind = 'notDone' | 'needsYou' | 'single'
 
 function CopyDialog({
   bot,
@@ -784,20 +759,15 @@ interface TaskActions {
   moveToFront(request: BotRequest): void
   move(request: BotRequest, hostId: string | null): void
   moveTargets(request: BotRequest): BotHostTarget[]
-  archive(requests: readonly BotRequest[], kind?: DismissUndoState['kind']): void
-  archiveIds(requestIds: readonly string[], kind?: DismissUndoState['kind']): void
-  restore(requestIds: readonly string[], onRestored?: () => void): void
+  archive(requests: readonly BotRequest[], kind?: DismissUndoKind): void
+  archiveIds(requestIds: readonly string[], kind?: DismissUndoKind): void
   deliver(request: BotRequest, action: BotDeliveryAction): void
   open(request: BotRequest): void
   openChat(request: BotRequest): void
   copy(request: BotRequest): void
 }
 
-function useTaskActions(
-  bot: BotView,
-  setCopy: (request: BotRequest) => void,
-  onArchived: (state: DismissUndoState) => void,
-): TaskActions {
+function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): TaskActions {
   const { t } = useTranslation('bots')
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
@@ -817,6 +787,19 @@ function useTaskActions(
     run()
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       .finally(() => setBusy(null))
+  }
+  const showDismissUndoToast = (ids: string[], kind: DismissUndoKind) => {
+    const message =
+      kind === 'needsYou'
+        ? t('needsYou.clearedUndo', { count: ids.length })
+        : kind === 'notDone' && ids.length > 1
+          ? t('tasks.dismissedNotDone', { count: ids.length })
+          : t('tasks.dismissedOne')
+    toast(message, {
+      label: t('tasks.undo'),
+      icon: Undo02Icon,
+      onClick: () => act('undo', () => unarchiveRequests(bot.id, ids)),
+    })
   }
   return {
     busy,
@@ -851,11 +834,10 @@ function useTaskActions(
       act(key, async () => {
         const archived = await archiveRequests(bot.id, ids)
         if (archived.length > 0) {
-          onArchived({
-            ids: archived.map((item) => item.id),
-            count: archived.length,
-            kind: kind ?? (archived.length > 1 ? 'notDone' : 'single'),
-          })
+          showDismissUndoToast(
+            archived.map((item) => item.id),
+            kind ?? (archived.length > 1 ? 'notDone' : 'single'),
+          )
         }
       })
     },
@@ -870,19 +852,11 @@ function useTaskActions(
       act(key, async () => {
         const archived = await archiveRequests(bot.id, safeIds)
         if (archived.length > 0) {
-          onArchived({
-            ids: archived.map((item) => item.id),
-            count: archived.length,
-            kind: kind ?? (archived.length > 1 ? 'needsYou' : 'single'),
-          })
+          showDismissUndoToast(
+            archived.map((item) => item.id),
+            kind ?? (archived.length > 1 ? 'needsYou' : 'single'),
+          )
         }
-      })
-    },
-    restore: (requestIds, onRestored) => {
-      if (requestIds.length === 0) return
-      act('undo', async () => {
-        await unarchiveRequests(bot.id, requestIds)
-        onRestored?.()
       })
     },
     deliver: (request, action) => act(request.id, () => deliveryAction(request.id, action)),
@@ -1281,30 +1255,26 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
   )
 }
 
-function Pill({
-  tone,
-  icon,
-  children,
-}: {
-  tone?: string
-  icon?: typeof Tick02Icon
-  children: ReactNode
-}) {
-  return (
-    <span className="kbp-pill" data-tone={tone}>
-      {icon && <Glyph icon={icon} size={12} />}
-      {children}
-    </span>
-  )
-}
-
 function Sep() {
   return <span className="kbp-sep-dot">·</span>
 }
 
-function SolidStopIcon({ size = 10 }: { size?: number }) {
+function SolidStopIcon({
+  size = 10,
+  'data-icon': slot,
+}: {
+  size?: number
+  'data-icon'?: 'inline-start' | 'inline-end'
+}) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      data-icon={slot}
+    >
       <rect x="5" y="5" width="14" height="14" rx="3.2" />
     </svg>
   )
@@ -1422,31 +1392,33 @@ function NotDoneRow({
         </span>
       </span>
       <span className="kbp-hover-pill" aria-label={t('tasks.quickActions')}>
-        <button type="button" className="kbp-mini-btn" onClick={onOpen}>
-          <Glyph icon={InformationCircleIcon} size={12} />
+        <Button type="button" variant="outline" size="xs" onClick={onOpen}>
+          <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
           <span>{t('tasks.detailShort')}</span>
-        </button>
+        </Button>
         {canRetry && (
-          <button
+          <Button
             type="button"
-            className="kbp-mini-btn"
+            variant="outline"
+            size="xs"
             disabled={busy}
             onClick={() => actions.restart(request)}
           >
             {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
-          </button>
+          </Button>
         )}
         {canDismiss && (
-          <button
+          <Button
             type="button"
-            className="kbp-mini-x"
+            variant="ghost"
+            size="icon-xs"
             disabled={busy}
             aria-label={t('tasks.dismiss')}
             title={t('tasks.dismiss')}
             onClick={() => actions.archive([request], 'notDone')}
           >
             <Glyph icon={Cancel01Icon} size={13} />
-          </button>
+          </Button>
         )}
       </span>
     </div>
@@ -1524,31 +1496,33 @@ function NotDoneDock({
             </span>
           </span>
           <span className="kbp-dock__single-acts">
-            <button type="button" className="kbp-mini-btn" onClick={() => onSelect(request.id)}>
-              <Glyph icon={InformationCircleIcon} size={12} />
+            <Button type="button" variant="outline" size="xs" onClick={() => onSelect(request.id)}>
+              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
               <span>{t('tasks.detailShort')}</span>
-            </button>
+            </Button>
             {canRetry && (
-              <button
+              <Button
                 type="button"
-                className="kbp-mini-btn"
+                variant="outline"
+                size="xs"
                 disabled={busy}
                 onClick={() => actions.restart(request)}
               >
                 {request.status === 'approval_timeout' ? t('tasks.restart') : t('tasks.retryShort')}
-              </button>
+              </Button>
             )}
             {canDismiss && (
-              <button
+              <Button
                 type="button"
-                className="kbp-mini-x"
+                variant="ghost"
+                size="icon-xs"
                 disabled={busy}
                 aria-label={t('tasks.dismiss')}
                 title={t('tasks.dismiss')}
                 onClick={() => actions.archive([request], 'notDone')}
               >
                 <Glyph icon={Cancel01Icon} size={13} />
-              </button>
+              </Button>
             )}
           </span>
         </div>
@@ -1649,42 +1623,6 @@ function NotDoneDock({
           </>
         )}
       </div>
-    </div>
-  )
-}
-
-function DismissUndoBar({
-  undo,
-  busy,
-  onUndo,
-  onHoverChange,
-}: {
-  undo: DismissUndoState
-  busy: boolean
-  onUndo: () => void
-  onHoverChange: (hovered: boolean) => void
-}) {
-  const { t } = useTranslation('bots')
-  const message =
-    undo.kind === 'needsYou'
-      ? t('needsYou.clearedUndo', { count: undo.count })
-      : undo.kind === 'notDone' && undo.count > 1
-        ? t('tasks.dismissedNotDone', { count: undo.count })
-        : t('tasks.dismissedOne')
-  return (
-    <div
-      className="kbp-toast-bar"
-      role="status"
-      aria-live="polite"
-      onMouseEnter={() => onHoverChange(true)}
-      onMouseLeave={() => onHoverChange(false)}
-    >
-      <span className="kbp-toast-bar__msg" title={message}>
-        {message}
-      </span>
-      <button type="button" className="kbp-toast-bar__undo" disabled={busy} onClick={onUndo}>
-        {t('tasks.undo')}
-      </button>
     </div>
   )
 }
@@ -1828,50 +1766,48 @@ function TaskRow({
               (choosing ? (
                 <>
                   {request.delivery?.base && (
-                    <button
+                    <Button
                       type="button"
-                      className="kbp-btn"
-                      data-variant="primary"
+                      size="xs"
                       disabled={busy}
                       onClick={() => actions.deliver(request, 'merge')}
                     >
                       {t('delivery.merge', { base: request.delivery.base })}
-                    </button>
+                    </Button>
                   )}
-                  <button
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant={request.delivery?.base ? undefined : 'primary'}
+                    variant={request.delivery?.base ? 'outline' : 'default'}
+                    size="xs"
                     disabled={busy}
                     onClick={() => actions.deliver(request, 'push_pr')}
                   >
                     {t('delivery.pushPr')}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant="ghost"
+                    variant="ghost"
+                    size="xs"
                     disabled={busy}
                     onClick={() => actions.deliver(request, 'discard')}
                   >
                     {t('delivery.discard')}
-                  </button>
+                  </Button>
                 </>
               ) : interruptedWaiting ? (
                 <>
-                  <button
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant="primary"
+                    size="xs"
                     disabled={busy}
                     onClick={() => actions.restart(request)}
                   >
                     {t('tasks.resumeShort')}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="kbp-btn"
-                    data-variant="ghost"
+                    variant="ghost"
+                    size="xs"
                     disabled={busy}
                     onClick={() => {
                       if (needsCleanupConfirm(request)) onOpen()
@@ -1879,23 +1815,22 @@ function TaskRow({
                     }}
                   >
                     {t('tasks.stopAndCleanup')}
-                  </button>
+                  </Button>
                 </>
               ) : (
-                <button
+                <Button
                   type="button"
-                  className="kbp-btn"
-                  data-variant="primary"
+                  size="xs"
                   disabled={busy}
                   onClick={() => actions.openChat(request)}
                 >
                   {t('tasks.handleInChat')}
-                </button>
+                </Button>
               ))}
-            <button type="button" className="kbp-btn" data-variant="ghost" onClick={onOpen}>
-              <Glyph icon={InformationCircleIcon} size={12} />
+            <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
+              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
               <span>{t('tasks.detailShort')}</span>
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -1947,17 +1882,26 @@ function TaskRow({
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
-                      <button
+                      <Button
                         type="button"
-                        className="kbp-btn"
+                        variant="outline"
+                        size="xs"
                         disabled={busy || targets.length === 0}
                       />
                     }
                   >
-                    <Glyph icon={ArrowDataTransferHorizontalIcon} size={14} />
+                    <Glyph
+                      icon={ArrowDataTransferHorizontalIcon}
+                      size={13}
+                      data-icon="inline-start"
+                    />
                     {t('work.moveTo')}
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" sideOffset={4} className="w-52">
+                  <DropdownMenuContent
+                    align="start"
+                    sideOffset={4}
+                    className="min-w-[184px] max-w-[260px]"
+                  >
                     <DropdownMenuGroup>
                       <DropdownMenuLabel>{t('work.moveTo')}</DropdownMenuLabel>
                       {targets.map((target) => (
@@ -1974,21 +1918,21 @@ function TaskRow({
                     </DropdownMenuGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
-                <button
+                <Button
                   type="button"
-                  className="kbp-btn"
-                  data-variant="ghost"
+                  variant="ghost"
+                  size="xs"
                   disabled={busy}
                   onClick={() => actions.cancel(request)}
                 >
                   {t('work.cancel')}
-                </button>
+                </Button>
               </>
             )}
-            <button type="button" className="kbp-btn" data-variant="ghost" onClick={onOpen}>
-              <Glyph icon={InformationCircleIcon} size={12} />
+            <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
+              <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
               <span>{t('tasks.detailShort')}</span>
-            </button>
+            </Button>
           </div>
         </span>
       </div>
@@ -2639,21 +2583,23 @@ function TaskDetail({
 
   const primaryRow = hasUsableSession ? (
     <div className="kbp-td-primary-row">
-      <button
+      <Button
         type="button"
-        className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+        size="sm"
+        className="min-w-0 flex-1"
         onClick={() => actions.open(request)}
       >
-        <Glyph icon={ArrowUpRight01Icon} size={14} />
+        <Glyph icon={ArrowUpRight01Icon} size={14} data-icon="inline-start" />
         <span>{t('tasks.openSession')}</span>
-      </button>
+      </Button>
       {!offline && (
         <Tooltip>
           <TooltipTrigger
             render={
-              <button
+              <Button
                 type="button"
-                className="kbp-td-btn kbp-td-btn--icon"
+                variant="outline"
+                size="icon-sm"
                 aria-label={t('tasks.copyAsMine')}
                 onClick={() => actions.copy(request)}
               />
@@ -2668,9 +2614,10 @@ function TaskDetail({
         <Tooltip>
           <TooltipTrigger
             render={
-              <button
+              <Button
                 type="button"
-                className="kbp-td-btn kbp-td-btn--icon"
+                variant="outline"
+                size="icon-sm"
                 disabled={togglingVisibility}
                 aria-label={visibilityLabel}
                 onClick={() => void toggleVisibility()}
@@ -2689,9 +2636,10 @@ function TaskDetail({
         <Tooltip>
           <TooltipTrigger
             render={
-              <button
+              <Button
                 type="button"
-                className="kbp-td-btn kbp-td-btn--icon"
+                variant="outline"
+                size="icon-sm"
                 disabled={busy}
                 aria-label={t('tasks.removeFromList')}
                 onClick={() => {
@@ -2709,115 +2657,126 @@ function TaskDetail({
     </div>
   ) : canDismissClean ? (
     <div className="kbp-td-primary-row">
-      <button
+      <Button
         type="button"
-        className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
+        variant="outline"
+        size="sm"
+        className="min-w-0 flex-1"
         disabled={busy}
         onClick={() => {
           actions.archive([request], 'single')
           onBack()
         }}
       >
-        <Glyph icon={Cancel01Icon} size={14} />
+        <Glyph icon={Cancel01Icon} size={14} data-icon="inline-start" />
         <span>{t('tasks.removeFromList')}</span>
-      </button>
+      </Button>
     </div>
   ) : null
 
-  const busyIcon = <TurnDots phase="working" className="size-3" />
+  const busyIcon = <Spinner data-icon="inline-start" className="size-3.5" />
   let bottomBar: ReactNode = null
   if (!deliveredClean && !offline) {
     if (choosing || approvalWaiting) {
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy}
             onClick={() => actions.openChat(request)}
           >
-            {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} />}
+            {busy ? busyIcon : <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />}
             <span>{choosing ? t('tasks.seeInChat') : t('tasks.handleInChat')}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={Delete02Icon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.stopAndCleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     } else if (interruptedWaiting) {
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy}
             onClick={() => actions.restart(request)}
           >
-            {busy ? busyIcon : <Glyph icon={PlayIcon} size={14} />}
+            {busy ? busyIcon : <Glyph icon={PlayIcon} size={14} data-icon="inline-start" />}
             <span>{t('tasks.resume')}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={Delete02Icon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.stopAndCleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     } else if (status === 'failed' || status === 'expired' || status === 'cancelled' || released) {
       const retryLabel = released || sessionLost ? t('tasks.restart') : t('tasks.retry')
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy || status === 'queued'}
             onClick={() => actions.restart(request)}
           >
-            {busy ? busyIcon : <Glyph icon={RefreshIcon} size={14} />}
+            {busy ? busyIcon : <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />}
             <span>{retryLabel}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={Delete02Icon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.cleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     } else {
       bottomBar = (
         <>
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--outline kbp-td-btn--grow"
+            variant="outline"
+            size="dialog"
+            className="min-w-0 flex-1"
             disabled={busy}
             onClick={() => actions.cancel(request)}
           >
-            {busy ? busyIcon : <SolidStopIcon size={11} />}
+            {busy ? busyIcon : <SolidStopIcon size={11} data-icon="inline-start" />}
             <span>{t('tasks.stopOnly')}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger"
+            variant="destructive-tint"
+            size="dialog"
             disabled={busy}
             onClick={requestCleanup}
           >
-            <Glyph icon={Delete02Icon} size={14} />
+            <Glyph icon={Delete02Icon} size={14} data-icon="inline-start" />
             <span>{t('tasks.stopAndCleanup')}</span>
-          </button>
+          </Button>
         </>
       )
     }
@@ -2940,17 +2899,19 @@ function TaskDetail({
             <span>{cleanupConfirmText}</span>
           </div>
           <div className="kbp-td-confirm__acts">
-            <button
+            <Button
               type="button"
-              className="kbp-td-btn kbp-td-btn--outline"
+              variant="outline"
+              size="dialog"
               disabled={busy}
               onClick={() => setConfirmKey(null)}
             >
               {t('tasks.cancelAction')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="kbp-td-btn kbp-td-btn--danger-solid"
+              variant="destructive"
+              size="dialog"
               disabled={busy}
               onClick={executeCleanup}
             >
@@ -2958,7 +2919,7 @@ function TaskDetail({
               <span>
                 {isActiveCleanup ? t('tasks.confirmStopCleanup') : t('tasks.confirmCleanup')}
               </span>
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
@@ -3005,15 +2966,15 @@ function WorkflowDetail({
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 
   const state = running ? (
-    <Pill tone={task.needsYou ? 'warn' : undefined}>
+    <Badge variant={task.needsYou ? 'warning' : 'info'}>
       {current
         ? t('workflow.step', { at: task.at, total: task.steps.length, name: current.name })
         : t('tasks.groups.queued')}
-    </Pill>
+    </Badge>
   ) : task.status === 'done' ? (
-    <Pill tone="ok">{t('tasks.state.done')}</Pill>
+    <Badge variant="success">{t('tasks.state.done')}</Badge>
   ) : (
-    <Pill tone="line">{t('tasks.cancelled')}</Pill>
+    <Badge variant="neutral">{t('tasks.cancelled')}</Badge>
   )
 
   return (
@@ -3033,14 +2994,15 @@ function WorkflowDetail({
             <span>{t('workflow.startedAt', { time: clockTime(task.createdAt) })}</span>
           </div>
           <div className="kbp-td-primary-row">
-            <button
+            <Button
               type="button"
-              className="kbp-td-btn kbp-td-btn--primary kbp-td-btn--grow"
+              size="sm"
+              className="min-w-0 flex-1"
               onClick={() => openTask(task.id)}
             >
-              <Glyph icon={ArrowUpRight01Icon} size={14} />
+              <Glyph icon={ArrowUpRight01Icon} size={14} data-icon="inline-start" />
               <span>{t('workflow.openTask')}</span>
-            </button>
+            </Button>
           </div>
           <div className="kbp-facts-card">
             <div className="kbp-fact-row">
@@ -3111,14 +3073,16 @@ function WorkflowDetail({
       </div>
       {running && (
         <div className="kbp-td-bar">
-          <button
+          <Button
             type="button"
-            className="kbp-td-btn kbp-td-btn--danger kbp-td-btn--grow"
+            variant="destructive-tint"
+            size="dialog"
+            className="min-w-0 flex-1"
             onClick={() => setStopping(true)}
           >
-            <SolidStopIcon size={11} />
+            <SolidStopIcon size={11} data-icon="inline-start" />
             <span>{t('workflow.stop')}</span>
-          </button>
+          </Button>
         </div>
       )}
       <CancelTaskDialog task={task} open={stopping} onOpenChange={setStopping} />

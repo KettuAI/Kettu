@@ -14,8 +14,6 @@ import { harnessOf } from '@shared/agents'
 import { rawBotIdFromKey, scopedBotIdForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotView } from '@shared/bots'
 import type { ConfigSyncBotTakeoverFallback } from '@shared/config-sync'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,8 +24,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Button } from '@renderer/components/ui/button'
 import { InputGroup, InputGroupTextarea } from '@renderer/components/ui/input-group'
 import { toast } from '@renderer/components/ui/toast'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { HostAwayAction } from '@renderer/features/shell/host-away-action'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -98,19 +98,14 @@ export function BotStateBanner({
     return (
       <>
         <div role="status" className="kbb-banner" data-tone="warn">
-          <Icon icon={WifiDisconnected01Icon} size={16} />
+          <Glyph icon={WifiDisconnected01Icon} size={16} />
           <span className="kbb-banner__text">
             <b>{t('state.offlineTitle', { host: hostName })}</b>
             {' · '}
             {t('state.offlineBody', { host: hostName, name: bot.name })}
           </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            icon={<Icon icon={LaptopIcon} size={14} />}
-            onClick={() => setTakeoverOpen(true)}
-          >
+          <Button type="button" size="sm" variant="outline" onClick={() => setTakeoverOpen(true)}>
+            <Glyph icon={LaptopIcon} size={14} data-icon="inline-start" />
             {t('state.takeoverHere')}
           </Button>
           {home && <HostAwayAction connection={home.connection} />}
@@ -145,7 +140,7 @@ export function BotStateBanner({
     const newHostName = bot.relocatedTo.hostName ?? t('state.relocatedOtherComputer')
     return (
       <div role="status" className="kbb-banner" data-tone="warn">
-        <Icon icon={LaptopIcon} size={16} />
+        <Glyph icon={LaptopIcon} size={16} />
         <span className="kbb-banner__text">
           <b>{t('state.relocatedTitle', { host: newHostName })}</b>
           {' · '}
@@ -155,10 +150,10 @@ export function BotStateBanner({
           <Button
             type="button"
             size="sm"
-            variant="secondary"
-            icon={<Icon icon={ArrowRight01Icon} size={14} />}
+            variant="outline"
             onClick={() => openBot(relocatedTargetId)}
           >
+            <Glyph icon={ArrowRight01Icon} size={14} data-icon="inline-start" />
             {t('state.relocatedOpenNew', { host: newHostName })}
           </Button>
         )}
@@ -169,7 +164,7 @@ export function BotStateBanner({
   if (!bot.paused) return null
   return (
     <div role="status" className="kbb-banner">
-      <Icon icon={PauseIcon} size={16} />
+      <Glyph icon={PauseIcon} size={16} />
       <span className="kbb-banner__text">
         <b>{t('state.pausedTitle', { name: bot.name })}</b>
         {' · '}
@@ -180,13 +175,13 @@ export function BotStateBanner({
       <Button
         type="button"
         size="sm"
-        icon={<Icon icon={PlayIcon} size={14} />}
         onClick={() =>
           void setPaused(bot.id, false).catch((error: unknown) =>
             toast(errorMessage(error), undefined, { tone: 'warning' }),
           )
         }
       >
+        <Glyph icon={PlayIcon} size={14} data-icon="inline-start" />
         {t('resume')}
       </Button>
     </div>
@@ -203,7 +198,7 @@ export function BotLockedComposer({ placeholder }: { placeholder: string }) {
           disabled
           aria-label={placeholder}
           placeholder={placeholder}
-          className="min-h-(--composer-min) py-[15px] pl-4 text-prose leading-[1.55] md:text-prose"
+          className="min-h-(--composer-min) py-[15px] pl-4 text-(length:--thread-prose-size) leading-(--line-height-prose-user) md:text-(length:--thread-prose-size)"
         />
       </InputGroup>
     </div>
