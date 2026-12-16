@@ -101,7 +101,10 @@ export const parts = (ref: TopicRef): Record<PartTopic, string> => ({
     "user's interface calls a canvas a page and a page a frame, so when the user speaks of a page " +
     'they may mean a canvas. Plan the canvases and the page names first, then write one page per ' +
     'file: never put several pages in one file, and keep shared styles in shared files but the ' +
-    `icons in each page (${ref('files')}). Once the ` +
+    `icons in each page (${ref('files')}). Do not name a canvas page ${ARTIFACT_ENTRY}: Kettu ` +
+    `reserves ${ARTIFACT_ENTRY} for the generated whole-canvas overview when the canvas is ` +
+    'shared, exported or opened in a browser (use descriptive filenames such as `overview.html` ' +
+    'or `welcome.html`). Once the ' +
     `canvas exists, change its layout with canvas operations in update_artifact rather than by rewriting ${CANVAS_FILE}: ` +
     '`{"op": "add", "object": {"type": "page", "id": "privacy", "name": "Privacy", "file": ' +
     '"privacy.html", "canvas": "flow"}}` (also type canvas or note), `{"op": "set", ' +

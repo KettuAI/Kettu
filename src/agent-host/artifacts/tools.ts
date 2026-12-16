@@ -214,7 +214,7 @@ function filesSchema(mode: 'create' | 'update' | 'typed'): Schema {
         ? 'Files to add, replace or remove, each with one of content, source or remove.'
         : mode === 'typed'
           ? 'Content files for the type (document.md, slides.json, workbook.json) and images, each with content or source.'
-          : `The files, ${ARTIFACT_ENTRY} among them unless html gives it, each with content or source.`,
+          : `Files with content or source: ${ARTIFACT_ENTRY} (unless html gives it), or ${CANVAS_FILE} + page files (avoid ${ARTIFACT_ENTRY}).`,
   }
 }
 
@@ -332,9 +332,9 @@ export const TOOLS: Tool[] = [
     name: 'create_artifact',
     title: 'Create artifact',
     description:
-      'Makes a new artifact at version 1 and returns its id, which update_artifact and ' +
-      `read_artifact take. Give html for a page of one file, or files with ${ARTIFACT_ENTRY} ` +
-      'among them; read_kettu_guide explains files and canvases of several pages.',
+      'Makes a new artifact at version 1 and returns its id for update_artifact and ' +
+      `read_artifact. Give html, files with ${ARTIFACT_ENTRY}, or ${CANVAS_FILE} + named ` +
+      `page files (not ${ARTIFACT_ENTRY}) for a canvas; read_kettu_guide explains files and canvases.`,
     inputSchema: object(
       {
         title: TITLE,

@@ -5,7 +5,11 @@
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import type { ArtifactContent } from '@shared/artifacts'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
-import { canvasOverview } from '@shared/canvas-overview'
+import {
+  planCanvasExport,
+  type CanvasExportPlan,
+  type CanvasOverviewWords,
+} from '@shared/canvas-overview'
 import type { ArtifactOpenResult } from '@shared/ipc'
 import { portErrorCode } from '@shared/port-rpc'
 import type { HostLink } from '@shared/remote/link'
@@ -35,7 +39,14 @@ export async function closeFrame(link: HostLink, url: string): Promise<void> {
 }
 
 /** The directory picker of the browsers that have one. */
-type DirectoryPicker = (options?: { mode?: 'readwrite' }) => Promise<FileSystemDirectoryHandle>
+export type DirectoryPicker = (options?: {
+  mode?: 'readwrite'
+}) => Promise<FileSystemDirectoryHandle>
+
+export interface ExportFilesOptions {
+  showDirectoryPicker?: DirectoryPicker
+  overviewWords?: () => Promise<CanvasOverviewWords>
+}
 
 /**
  * `artifact:export` for a version of several files: each into the folder the user picks, in the
@@ -45,31 +56,64 @@ export async function exportFiles(
   link: HostLink,
   id: string,
   read: ArtifactContent,
+  options?: ExportFilesOptions,
 ): Promise<boolean> {
-  const browser = window as { showDirectoryPicker?: DirectoryPicker }
-  if (!browser.showDirectoryPicker) throw new Error('This browser cannot save a folder')
+  const showDirectoryPicker =
+    options?.showDirectoryPicker ??
+    (window as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker
+  if (!showDirectoryPicker) throw new Error('This browser cannot save a folder')
   let root: FileSystemDirectoryHandle
   try {
-    root = await browser.showDirectoryPicker({ mode: 'readwrite' })
+    root = await showDirectoryPicker({ mode: 'readwrite' })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') return false
     throw error
   }
+
+  let canvasExport: CanvasExportPlan | null = null
+  const canvasEntry = read.files.find((file) => file.path === CANVAS_FILE)
+  if (canvasEntry) {
+    const { bytes } = (await link.request('artifacts.file', {
+      id,
+      version: read.version,
+      path: CANVAS_FILE,
+    })) as { bytes: ArrayBuffer }
+    const words = await (options?.overviewWords ?? defaultOverviewWords)()
+    canvasExport = planCanvasExport(
+      parseCanvasDoc(new TextDecoder().decode(bytes)),
+      read.files.map((file) => file.path),
+      read.title,
+      words,
+    )
+    await save(
+      root,
+      CANVAS_FILE,
+      canvasExport?.canvasJson !== null && canvasExport?.canvasJson !== undefined
+        ? canvasExport.canvasJson
+        : bytes,
+    )
+  }
+
   for (const file of read.files) {
+    if (file.path === CANVAS_FILE) continue
     const { bytes } = (await link.request('artifacts.file', {
       id,
       version: read.version,
       path: file.path,
     })) as { bytes: ArrayBuffer }
-    const segments = file.path.split('/')
+    const outPath =
+      canvasExport?.remappedIndexPath && file.path === ARTIFACT_ENTRY
+        ? canvasExport.remappedIndexPath
+        : file.path
+    const segments = outPath.split('/')
     let folder = root
     for (const name of segments.slice(0, -1)) {
       folder = await folder.getDirectoryHandle(name, { create: true })
     }
     await save(folder, segments.at(-1)!, bytes)
-    if (file.path === CANVAS_FILE && !read.files.some((f) => f.path === ARTIFACT_ENTRY)) {
-      await save(root, ARTIFACT_ENTRY, await overviewPage(read.title, bytes))
-    }
+  }
+  if (canvasExport) {
+    await save(root, ARTIFACT_ENTRY, canvasExport.overview)
   }
   return true
 }
@@ -84,14 +128,14 @@ async function save(
   await writable.close()
 }
 
-/** The entry page a canvas document without one gets in its exported folder. */
-async function overviewPage(title: string, doc: ArrayBuffer): Promise<string> {
+/** The words used by the overview page in the reader's language. */
+async function defaultOverviewWords(): Promise<CanvasOverviewWords> {
   const { i18n } = await import('@renderer/lib/i18n')
-  return canvasOverview(parseCanvasDoc(new TextDecoder().decode(doc)), title, {
+  return {
     zoomIn: i18n.t('artifacts:overview.zoomIn'),
     zoomOut: i18n.t('artifacts:overview.zoomOut'),
     fit: i18n.t('artifacts:overview.fit'),
     empty: i18n.t('artifacts:overview.empty'),
     lang: i18n.language,
-  })
+  }
 }

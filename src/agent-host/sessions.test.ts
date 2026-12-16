@@ -8834,6 +8834,345 @@ describe('SessionManager.usages', () => {
     }
   })
 
+  it('converges standalone lazy-loaded subagent summary status to closed without flashing starting on success or error (#6559)', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'parent-6559',
+          agentId: 'pi',
+          acpSessionId: 'pi-parent-6559',
+          projectPath: '/repo',
+          title: 'Parent',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+        {
+          id: 'child-ok-6559',
+          agentId: 'pi',
+          acpSessionId: 'pi-subagent:pi-parent-6559:run-ok',
+          projectPath: '/repo',
+          title: 'Scout',
+          createdAt: 2,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: 'parent-6559',
+          origin: 'subagent',
+          description: 'scout',
+          branch: null,
+        },
+        {
+          id: 'child-err-6559',
+          agentId: 'pi',
+          acpSessionId: 'pi-subagent:pi-parent-6559:run-err',
+          projectPath: '/repo',
+          title: 'Delegate',
+          createdAt: 3,
+          updatedAt: 3,
+          lastViewedAt: null,
+          parentId: 'parent-6559',
+          origin: 'subagent',
+          description: 'delegate',
+          branch: null,
+        },
+      ],
+    })
+    await store.flush()
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    try {
+      const threads: Partial<ThreadStore> = {
+        page: async (id, before, from, images, digest) =>
+          db.page(id, before ?? null, from ?? null, images, digest),
+        tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+        entry: async (id, entryId, images) => db.entry(id, entryId, images),
+        write: async (id, change) => db.write(id, change),
+        origins: async () => [],
+        putOrigin: async () => undefined,
+      }
+      const targets = new Map<string, SessionTarget>()
+      const seenStatuses = new Map<string, string[]>()
+      const { sessions } = manager(
+        {},
+        {
+          events: {
+            summary: (summary) => {
+              const list = seenStatuses.get(summary.id) ?? []
+              list.push(summary.status)
+              seenStatuses.set(summary.id, list)
+            },
+          },
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async () => ({ config: [] }),
+                loadStandaloneSubagent: async (acpId: string) => {
+                  // Trigger summary-relevant patches during replay (entry.add + subagent model patch).
+                  targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: `e:${acpId}`,
+                          markdown: 'Replay body',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                      {
+                        op: 'session.update',
+                        changes: {
+                          subagent: {
+                            description: 'scout',
+                            canCancel: false,
+                            stateKnown: true,
+                            stopReason: 'end_turn',
+                            model: 'anthropic/claude-sonnet-4-6',
+                          },
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  if (acpId.endsWith(':run-err')) {
+                    throw new Error('simulated replay failure')
+                  }
+                  return { config: [] }
+                },
+                register: (id: string, target: SessionTarget) => targets.set(id, target),
+                unregister: (id: string) => targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await sessions.load()
+
+      await sessions.open('child-ok-6559')
+      expect(seenStatuses.get('child-ok-6559') ?? []).not.toContain('starting')
+      expect((seenStatuses.get('child-ok-6559') ?? []).at(-1)).toBe('closed')
+      expect(sessions.list().find((s) => s.id === 'child-ok-6559')?.status).toBe('closed')
+
+      await sessions.open('child-err-6559')
+      expect(seenStatuses.get('child-err-6559') ?? []).not.toContain('starting')
+      expect((seenStatuses.get('child-err-6559') ?? []).at(-1)).toBe('closed')
+      expect(sessions.list().find((s) => s.id === 'child-err-6559')?.status).toBe('closed')
+    } finally {
+      db.close()
+    }
+  })
+
+  it('collects terminal Pi subagent usage without opening it and does not double-count on standalone replay (#6560)', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'parent-pi-6560',
+          agentId: 'pi',
+          acpSessionId: 'pi-parent-6560',
+          projectPath: '/repo',
+          title: 'Parent',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    await store.flush()
+
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    try {
+      const threads: Partial<ThreadStore> = {
+        page: async (id, before, from, images, digest) =>
+          db.page(id, before ?? null, from ?? null, images, digest),
+        tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+        entry: async (id, entryId, images) => db.entry(id, entryId, images),
+        write: async (id, change) => db.write(id, change),
+        usages: async (ids) => db.usages(ids),
+        origins: async () => [],
+        putOrigin: async () => undefined,
+      }
+      const targets = new Map<string, SessionTarget>()
+      const childAcpId = 'pi-subagent:pi-parent-6560:run-6560'
+      const expectedTokens = {
+        total: 3_782,
+        input: 1_200,
+        output: 382,
+        thought: 0,
+        cacheRead: 2_200,
+        cacheWrite: 0,
+      }
+      const expectedCost = { amount: 0.0084, currency: 'USD' as const }
+
+      const run1 = manager(
+        {},
+        {
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async () => ({ config: [] }),
+                readSubagentUsage: async (acpId: string) =>
+                  acpId === childAcpId
+                    ? { used: 2_100, size: 0, cost: expectedCost, tokens: expectedTokens }
+                    : null,
+                register: (id: string, target: SessionTarget) => targets.set(id, target),
+                unregister: (id: string) => targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await run1.sessions.load()
+      await run1.sessions.open('parent-pi-6560')
+
+      // Subagent starts and finishes without ever being clicked open.
+      targets.get('pi-parent-6560')?.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: childAcpId,
+            title: 'Scout',
+            description: 'Inspect usage',
+            canCancel: false,
+            state: { kind: 'running' },
+          },
+        ],
+      })
+      targets.get('pi-parent-6560')?.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: childAcpId,
+            state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+          },
+        ],
+      })
+
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      const childSummary = run1.sessions
+        .list()
+        .find((item) => item.parentId === 'parent-pi-6560' && item.origin === 'subagent')
+      expect(childSummary).toBeDefined()
+      const childId = childSummary!.id
+
+      // Sibling usage query sees real tokens and cost even though the subagent was never opened.
+      const usagesBeforeOpen = await run1.sessions.usages([childId])
+      expect(usagesBeforeOpen).toEqual([
+        {
+          sessionId: childId,
+          usage: {
+            used: 2_100,
+            size: 0,
+            cost: { amount: 0.0084, currency: 'USD', source: 'reported' },
+            tokens: expectedTokens,
+          },
+        },
+      ])
+
+      await run1.sessions.shutdown()
+      await run1.file.flush()
+
+      // After restart, opening the subagent replays via loadStandaloneSubagent (with priorPage usage
+      // seeded on `temp`); emitting the replayed cumulative usage must not double-count.
+      const run2Targets = new Map<string, SessionTarget>()
+      const run2 = manager(
+        {},
+        {
+          agents: {
+            has: () => true,
+            name: () => 'Pi',
+            signedIn: () => {},
+            status: () => ({ capabilities: null, limits: [] }),
+            ensureReady: async () => ({
+              init: { capabilities: { loadSession: true, closeSession: true } },
+              connection: {
+                loadSession: async () => ({ config: [] }),
+                loadStandaloneSubagent: async (acpId: string) => {
+                  run2Targets.get(acpId)?.apply({
+                    patches: [
+                      {
+                        op: 'entry.add',
+                        entry: {
+                          kind: 'agent',
+                          id: 'e:sub-body-6560',
+                          markdown: 'Done.',
+                          attachments: [],
+                          streaming: false,
+                        },
+                      },
+                      {
+                        op: 'session.update',
+                        changes: {
+                          usage: {
+                            used: 2_100,
+                            size: 0,
+                            cost: expectedCost,
+                            tokens: expectedTokens,
+                          },
+                        },
+                      },
+                    ],
+                    effects: [],
+                  })
+                  return { config: [] }
+                },
+                register: (id: string, target: SessionTarget) => run2Targets.set(id, target),
+                unregister: (id: string) => run2Targets.delete(id),
+                closeSession: async () => {},
+                isClosed: false,
+              },
+            }),
+          },
+          threads,
+        },
+      )
+      await run2.sessions.load()
+      const opened = await run2.sessions.open(childId)
+      expect(opened.session.usage?.tokens).toEqual(expectedTokens)
+      expect(opened.session.usage?.cost).toEqual(expectedCost)
+
+      const usagesAfterOpen = await run2.sessions.usages([childId])
+      expect(usagesAfterOpen[0]?.usage?.tokens).toEqual(expectedTokens)
+      expect(usagesAfterOpen[0]?.usage?.cost).toEqual({
+        amount: 0.0084,
+        currency: 'USD',
+        source: 'reported',
+      })
+    } finally {
+      db.close()
+    }
+  })
+
   it('opens an imported OMP history gracefully when its recorded model was deleted (#5785)', async () => {
     const store = sessionsFile(dir, log)
     store.save({

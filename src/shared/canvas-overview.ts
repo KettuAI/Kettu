@@ -2,7 +2,15 @@
 // exported or opened in a browser. It shows the canvases read-only, each page live in a frame of
 // its own file, panned and zoomed as in the editor; a page opens alone when clicked.
 
-import { joinedEnds, noteBox, NOTE_COLORS, type CanvasDoc, type CanvasNote } from './canvas-doc'
+import { ARTIFACT_ENTRY } from './artifact-files'
+import {
+  joinedEnds,
+  noteBox,
+  NOTE_COLORS,
+  stringifyCanvasDoc,
+  type CanvasDoc,
+  type CanvasNote,
+} from './canvas-doc'
 import { strokePath } from './canvas-stroke'
 
 type Drawn =
@@ -324,15 +332,82 @@ export function isCanvasOverview(html: string): boolean {
   return html.includes(GENERATOR)
 }
 
+export interface CanvasOverviewWords {
+  zoomIn: string
+  zoomOut: string
+  fit: string
+  empty: string
+  lang: string
+}
+
+export interface CanvasExportPlan {
+  /** Generated read-only overview HTML to serve or write at `index.html`. */
+  overview: string
+  /**
+   * When a canvas page is named `index.html`, the root-level non-colliding sibling filename that
+   * frame is remapped to so `index.html` can hold the generated overview while keeping relative
+   * asset paths (`./style.css`, `assets/...`) resolving; `null` when no remapping is needed.
+   */
+  remappedIndexPath: string | null
+  /** Updated `canvas.json` text referencing `remappedIndexPath`, or `null` when unchanged. */
+  canvasJson: string | null
+}
+
+/**
+ * Picks a root-level non-reserved HTML filename that does not collide (case-insensitively) with
+ * any path already in the artifact version.
+ */
+export function remapCanvasIndexPath(paths: readonly string[]): string {
+  const taken = new Set(paths.map((p) => p.normalize('NFC').toLowerCase()))
+  const base = 'canvas-index'
+  let candidate = `${base}.html`
+  let suffix = 2
+  while (taken.has(candidate)) {
+    candidate = `${base}-${suffix++}.html`
+  }
+  return candidate
+}
+
+/**
+ * Plans the generated overview page (and optional root-level `index.html` frame remapping) for a
+ * canvas artifact leaving Kettu (export, open in browser, or share/publish). Returns `null` when
+ * the artifact provides a standalone custom `index.html` that is not a page in `canvas.json`.
+ */
+export function planCanvasExport(
+  doc: CanvasDoc,
+  paths: readonly string[],
+  title: string,
+  words: CanvasOverviewWords,
+): CanvasExportPlan | null {
+  const hasIndex = paths.includes(ARTIFACT_ENTRY)
+  const indexIsCanvasPage = hasIndex && doc.pages.some((page) => page.file === ARTIFACT_ENTRY)
+  if (hasIndex && !indexIsCanvasPage) return null
+  if (!indexIsCanvasPage) {
+    return {
+      overview: canvasOverview(doc, title, words),
+      remappedIndexPath: null,
+      canvasJson: null,
+    }
+  }
+  const remappedIndexPath = remapCanvasIndexPath(paths)
+  const remappedDoc: CanvasDoc = {
+    ...doc,
+    pages: doc.pages.map((page) =>
+      page.file === ARTIFACT_ENTRY ? { ...page, file: remappedIndexPath } : page,
+    ),
+  }
+  return {
+    overview: canvasOverview(remappedDoc, title, words),
+    remappedIndexPath,
+    canvasJson: stringifyCanvasDoc(remappedDoc),
+  }
+}
+
 /**
  * The overview page of a canvas document, in the reader's language for its few words. The pages
  * load from their files beside it, so it goes at the root of the artifact's files.
  */
-export function canvasOverview(
-  doc: CanvasDoc,
-  title: string,
-  words: { zoomIn: string; zoomOut: string; fit: string; empty: string; lang: string },
-): string {
+export function canvasOverview(doc: CanvasDoc, title: string, words: CanvasOverviewWords): string {
   // `<` is escaped so no text in the data can close its script element.
   const data = JSON.stringify({ canvases: sheets(doc), empty: words.empty }).replace(
     /</g,

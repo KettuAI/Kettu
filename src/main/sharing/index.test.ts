@@ -532,4 +532,94 @@ describe('Account isolation for published artifacts', () => {
     ])
     expect(await runA.sharing.openLink(ARTIFACT_B)).toMatchObject({ failed: 'not_found' })
   })
+
+  it('publishes canvasOverview at index.html and remaps an index.html canvas frame to a root sibling (#6556)', async () => {
+    const content = join(dir, 'canvas-content')
+    await mkdir(content, { recursive: true })
+    const canvasFile = join(content, 'canvas.json')
+    const indexFrameFile = join(content, 'index.html')
+    const page2File = join(content, 'page2.html')
+    const styleFile = join(content, 'style.css')
+    await writeFile(
+      canvasFile,
+      JSON.stringify({
+        format: 1,
+        canvases: [{ id: 'c1', name: 'Main' }],
+        pages: [
+          { id: 'p1', canvas: 'c1', name: '00 · Overview', file: 'index.html' },
+          { id: 'p2', canvas: 'c1', name: '01 · Page 2', file: 'page2.html' },
+        ],
+        notes: [],
+      }),
+    )
+    await writeFile(
+      indexFrameFile,
+      '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><h1>Frame 1</h1></body></html>',
+    )
+    await writeFile(page2File, '<!doctype html><html><body><h1>Frame 2</h1></body></html>')
+    await writeFile(styleFile, 'h1 { color: teal; }')
+
+    const uploaded = new Map<string, string>()
+    const uploadedKeys: string[] = []
+    const answers = made()
+    const sharing = await Sharing.load({
+      userDataPath: dir,
+      contentDir: content,
+      host: {
+        content: async (_id, version) => ({
+          kind: 'found',
+          version: version ?? 1,
+          title: 'Shared Canvas',
+          key: 'k',
+          strict: false,
+          files: [
+            { path: 'canvas.json', file: canvasFile, size: 200 },
+            { path: 'index.html', file: indexFrameFile, size: 110 },
+            { path: 'page2.html', file: page2File, size: 50 },
+            { path: 'style.css', file: styleFile, size: 20 },
+          ],
+        }),
+        artifacts: async () => [created()],
+      },
+      kettu: {
+        base: 'https://account.example',
+        account: () => ACCOUNT,
+        withToken: (call) => call('token'),
+      },
+      cipher: { encrypt: async (text) => text, decrypt: async (text) => text },
+      encryptionAvailable: async () => true,
+      plainText: () => false,
+      fetch: async (_url, init) => {
+        if (init.body instanceof FormData) {
+          for (const [key, value] of init.body.entries()) {
+            uploadedKeys.push(key)
+            if (value instanceof Blob) uploaded.set(key, await value.text())
+          }
+        }
+        const answer = answers.shift() ?? { status: 500 }
+        return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
+          status: answer.status ?? 200,
+        })
+      },
+      now: () => clock,
+    })
+
+    const published = await sharing.publish(ARTIFACT, 1, 'kettu', 'public')
+    expect('failed' in published).toBe(false)
+    // No duplicate paths; root-level sibling holds the original frame, index.html holds canvasOverview.
+    expect(uploadedKeys.slice().sort()).toEqual([
+      'canvas-index.html',
+      'canvas.json',
+      'index.html',
+      'page2.html',
+      'style.css',
+    ])
+    expect(uploaded.get('index.html')).toContain('kettu-canvas-overview')
+    expect(uploaded.get('index.html')).toContain('"file":"canvas-index.html"')
+    expect(uploaded.get('index.html')).toContain('"file":"page2.html"')
+    expect(uploaded.get('canvas-index.html')).toContain('<h1>Frame 1</h1>')
+    expect(uploaded.get('canvas-index.html')).toContain('./style.css')
+    expect(uploaded.get('canvas.json')).toContain('"file": "canvas-index.html"')
+    expect(uploaded.get('style.css')).toBe('h1 { color: teal; }')
+  })
 })
