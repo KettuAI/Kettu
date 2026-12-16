@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -33,6 +33,7 @@ import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import { KettuCloudSyncBackend, SyncBackendError } from './cloud-backend'
 import { encryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
+import { SyncBackupStore } from './merge'
 import {
   applyPortableSettings,
   type ExportedSyncItems,
@@ -2262,5 +2263,556 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const lockedStatus = await lockedManager.getStatus()
     expect(lockedStatus.state).toBe('locked')
     await assertNoPlaintextOnDisk(lockedDir)
+  })
+
+  it('serializes overlapping peer-triggered syncs, coalesces mid-run notifications, and never emits DELETE tombstones for newly pulled items', async () => {
+    const dirA = await makeTempDir('kettu-sync-peer-race-a-')
+    const dirB = await makeTempDir('kettu-sync-peer-race-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_600_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:seed', {
+      id: 'seed',
+      kind: 'command',
+      name: 'seed',
+      content: 'Initial seeded command',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    let listCallsB = 0
+    let activeSyncsB = 0
+    let maxConcurrentSyncsB = 0
+    const deleteCallsB: Array<{ domain: ConfigSyncDomain; itemId: string }> = []
+    const instrumentedBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: async (params) => {
+        listCallsB += 1
+        activeSyncsB += 1
+        maxConcurrentSyncsB = Math.max(maxConcurrentSyncsB, activeSyncsB)
+        try {
+          return await vault.list(params)
+        } finally {
+          activeSyncsB -= 1
+        }
+      },
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: async (params) => {
+        deleteCallsB.push({ domain: params.domain, itemId: params.itemId })
+        return vault.delete(params)
+      },
+      reset: () => vault.reset(),
+    }
+
+    let pauseApplyGate: {
+      entered: Promise<void>
+      markEntered: () => void
+      release: () => void
+    } | null = null
+    const wrappingAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        if (pauseApplyGate && batch.upserts.some((u) => u.itemId === 'command:pulled-x')) {
+          const gate = pauseApplyGate
+          pauseApplyGate = null
+          gate.markEntered()
+          await gate.entered
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-peer-race',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-peer-race',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: instrumentedBackendB,
+      adapter: wrappingAdapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Establish baseline so Device B is no longer in bootstrap mode.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const baselineCursor = (await managerB.getStatus()).cursor
+    expect(baselineCursor).toBeGreaterThan(0)
+    listCallsB = 0
+
+    // Device A publishes new item X.
+    adapterA.commandsRoles.set('command:pulled-x', {
+      id: 'pulled-x',
+      kind: 'command',
+      name: 'pulled-x',
+      content: 'Created on Device A',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // Suspend Device B in createBackup() and then in applyRemoteChanges() while pulling X.
+    let releaseBackup!: () => void
+    const backupResume = new Promise<void>((resolve) => {
+      releaseBackup = resolve
+    })
+    let markBackupEntered!: () => void
+    const backupEntered = new Promise<void>((resolve) => {
+      markBackupEntered = resolve
+    })
+    let releaseApply!: () => void
+    const applyResume = new Promise<void>((resolve) => {
+      releaseApply = resolve
+    })
+    let markApplyEntered!: () => void
+    const applyEntered = new Promise<void>((resolve) => {
+      markApplyEntered = resolve
+    })
+    pauseApplyGate = {
+      entered: applyResume,
+      markEntered: markApplyEntered,
+      release: releaseApply,
+    }
+
+    const origCreateBackup = SyncBackupStore.prototype.createBackup
+    let pausedBackupOnce = false
+    const backupSpy = vi
+      .spyOn(SyncBackupStore.prototype, 'createBackup')
+      .mockImplementation(async function (this: SyncBackupStore<ExportedSyncItems>, params) {
+        if (!pausedBackupOnce && params.reason === 'pre-sync-apply') {
+          pausedBackupOnce = true
+          markBackupEntered()
+          await backupResume
+        }
+        return origCreateBackup.call(this, params)
+      })
+
+    try {
+      const runA = managerB.sync()
+      await backupEntered
+
+      // Cursor and local state must not advance before backup & apply succeed.
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+
+      // Device A publishes item Y while Run A is paused inside createBackup(), and delivers two
+      // peer notifications concurrently.
+      adapterA.commandsRoles.set('command:pulled-y', {
+        id: 'pulled-y',
+        kind: 'command',
+        name: 'pulled-y',
+        content: 'Published mid-run',
+      })
+      expect((await managerA.sync()).status).toBe('ok')
+
+      const notif = (rev: number): SyncPeerChangeNotification => ({
+        accountId: 'acc-peer-race',
+        sourceDeviceId: 'dev-a',
+        vaultGeneration: 1,
+        changes: [
+          {
+            domain: 'commands-roles',
+            itemId: encodeSyncItemId('command:pulled-y'),
+            revision: rev,
+            deleted: false,
+            updatedAt: clock,
+          },
+        ],
+        sentAt: clock,
+      })
+      const peer1 = managerB.handlePeerNotification(notif(10))
+      const peer2 = managerB.handlePeerNotification(notif(11))
+
+      // Neither peer notification may overlap with Run A.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(listCallsB).toBe(1)
+      expect(deleteCallsB).toEqual([])
+
+      // Resume createBackup(), then pause inside applyRemoteChanges() and send a third peer signal.
+      releaseBackup()
+      await applyEntered
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+      const peer3 = managerB.handlePeerNotification(notif(12))
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(listCallsB).toBe(1)
+      expect(deleteCallsB).toEqual([])
+
+      // Release applyRemoteChanges() and await Run A + all three coalesced peer promises.
+      releaseApply()
+      const [resA, resPeer1, resPeer2, resPeer3] = await Promise.all([runA, peer1, peer2, peer3])
+      expect(resA.status).toBe('ok')
+      expect(resA.pulled).toBe(1)
+      expect(resA.deleted).toBe(0)
+      expect(resPeer1?.status).toBe('ok')
+      expect(resPeer1).toEqual(resPeer2)
+      expect(resPeer2).toEqual(resPeer3)
+
+      // Exactly 2 sync runs occurred (Run A + 1 coalesced trailing sync), never overlapping.
+      expect(maxConcurrentSyncsB).toBe(1)
+      expect(listCallsB).toBe(2)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:pulled-x')).toBe(true)
+      expect(adapterB.commandsRoles.has('command:pulled-y')).toBe(true)
+
+      // Both items remain live (not tombstoned) in the cloud vault.
+      const remoteX = await vault.get('commands-roles', encodeSyncItemId('command:pulled-x'))
+      const remoteY = await vault.get('commands-roles', encodeSyncItemId('command:pulled-y'))
+      expect(remoteX && !remoteX.deleted).toBe(true)
+      expect(remoteY && !remoteY.deleted).toBe(true)
+
+      // Genuine local deletion AFTER successful apply still propagates cleanly.
+      adapterB.commandsRoles.delete('command:pulled-x')
+      const delSync = await managerB.sync()
+      expect(delSync.status).toBe('ok')
+      expect(delSync.deleted).toBe(1)
+      expect(deleteCallsB).toHaveLength(1)
+      const remoteXAfterDelete = await vault.get(
+        'commands-roles',
+        encodeSyncItemId('command:pulled-x'),
+      )
+      expect(remoteXAfterDelete?.deleted).toBe(true)
+    } finally {
+      backupSpy.mockRestore()
+    }
+  })
+
+  it('does not commit pulled items or advance cursor when createBackup() or applyRemoteChanges() throws, and preserves deferred pendingApply', async () => {
+    const dirA = await makeTempDir('kettu-sync-postpull-err-a-')
+    const dirB = await makeTempDir('kettu-sync-postpull-err-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_700_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:base', {
+      id: 'base',
+      kind: 'command',
+      name: 'base',
+      content: 'Base command',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    const deleteCallsB: Array<{ domain: ConfigSyncDomain; itemId: string }> = []
+    const instrumentedBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: async (params) => {
+        deleteCallsB.push({ domain: params.domain, itemId: params.itemId })
+        return vault.delete(params)
+      },
+      reset: () => vault.reset(),
+    }
+
+    let throwOnApply = false
+    let deferItemId: string | null = null
+    const flakyAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        if (throwOnApply) {
+          throw new Error('local adapter write failed')
+        }
+        if (deferItemId && batch.upserts.some((u) => u.itemId === deferItemId)) {
+          const deferredUpserts = batch.upserts.filter((u) => u.itemId === deferItemId)
+          const normalUpserts = batch.upserts.filter((u) => u.itemId !== deferItemId)
+          await adapterB.applyRemoteChanges({
+            settings: batch.settings,
+            upserts: normalUpserts,
+            deletes: batch.deletes,
+          })
+          return {
+            upserts: [
+              ...normalUpserts.map((u) => ({
+                domain: u.domain,
+                itemId: u.itemId,
+                status: 'applied' as const,
+              })),
+              ...deferredUpserts.map((u) => ({
+                domain: u.domain,
+                itemId: u.itemId,
+                status: 'deferred' as const,
+                reason: 'unmapped_project',
+              })),
+            ],
+          }
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-postpull-err',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-postpull-err',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: instrumentedBackendB,
+      adapter: flakyAdapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const baselineCursor = (await managerB.getStatus()).cursor
+
+    // Device A adds item X.
+    adapterA.commandsRoles.set('command:item-x', {
+      id: 'item-x',
+      kind: 'command',
+      name: 'item-x',
+      content: 'Must survive backup and apply failures',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // 1. Fail backupStore.createBackup() on Run A -> cursor stays at baseline, no DELETE emitted.
+    const origCreateBackup = SyncBackupStore.prototype.createBackup
+    let failNextBackup = true
+    const backupSpy = vi
+      .spyOn(SyncBackupStore.prototype, 'createBackup')
+      .mockImplementation(async function (this: SyncBackupStore<ExportedSyncItems>, params) {
+        if (failNextBackup) {
+          failNextBackup = false
+          throw new Error('ENOSPC during backup')
+        }
+        return origCreateBackup.call(this, params)
+      })
+
+    try {
+      const failBackupRes = await managerB.sync()
+      expect(failBackupRes.status).toBe('error')
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:item-x')).toBe(false)
+
+      // 2. Fail adapter.applyRemoteChanges() on Run B -> cursor still stays at baseline, no DELETE.
+      throwOnApply = true
+      const failApplyRes = await managerB.sync()
+      expect(failApplyRes.status).toBe('error')
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:item-x')).toBe(false)
+
+      // 3. Subsequent retry succeeds cleanly without uploading a tombstone for item-x.
+      throwOnApply = false
+      const recoverRes = await managerB.sync()
+      expect(recoverRes.status).toBe('ok')
+      expect(recoverRes.pulled).toBe(1)
+      expect(recoverRes.deleted).toBe(0)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:item-x')).toBe(true)
+      expect((await managerB.getStatus()).cursor).toBeGreaterThan(baselineCursor)
+      const remoteX = await vault.get('commands-roles', encodeSyncItemId('command:item-x'))
+      expect(remoteX && !remoteX.deleted).toBe(true)
+
+      // 4. Deferred items keep pendingApply='deferred' and are never tombstoned across syncs.
+      adapterA.commandsRoles.set('command:deferred-z', {
+        id: 'deferred-z',
+        kind: 'command',
+        name: 'deferred-z',
+        content: 'Deferred remote command',
+      })
+      expect((await managerA.sync()).status).toBe('ok')
+      deferItemId = 'command:deferred-z'
+      expect((await managerB.sync()).status).toBe('ok')
+      expect(adapterB.commandsRoles.has('command:deferred-z')).toBe(false)
+
+      // Re-sync while still deferred -> still zero deletes.
+      expect((await managerB.sync()).status).toBe('ok')
+      expect(deleteCallsB).toEqual([])
+
+      // Once defer condition clears, retry applies the deferred item cleanly.
+      deferItemId = null
+      expect((await managerB.sync()).status).toBe('ok')
+      expect(adapterB.commandsRoles.has('command:deferred-z')).toBe(true)
+      expect(deleteCallsB).toEqual([])
+    } finally {
+      backupSpy.mockRestore()
+    }
+  })
+
+  it('serializes concurrent approveExecutables() and resolveConflict() against an in-flight sync()', async () => {
+    const dirA = await makeTempDir('kettu-sync-ops-serial-a-')
+    const dirB = await makeTempDir('kettu-sync-ops-serial-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_800_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:shared', {
+      id: 'shared',
+      kind: 'command',
+      name: 'shared',
+      content: 'v1',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-ops-serial',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles', 'workflows'],
+      requireExecutableGate: true,
+      now: () => (clock += 100),
+    })
+
+    const timeline: string[] = []
+    let pauseNextList: { entered: () => void; release: Promise<void> } | null = null
+    const serialBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: async (params) => {
+        if (pauseNextList) {
+          const gate = pauseNextList
+          pauseNextList = null
+          timeline.push('sync:list:start')
+          gate.entered()
+          await gate.release
+          timeline.push('sync:list:end')
+        }
+        return vault.list(params)
+      },
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    const serialAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        for (const u of batch.upserts) {
+          timeline.push(`apply:${u.domain}:${u.itemId}`)
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-ops-serial',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: serialBackendB,
+      adapter: serialAdapterB,
+      enabledDomains: ['commands-roles', 'workflows'],
+      requireExecutableGate: true,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Initial baseline sync.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    // Create both a conflict on command:shared and a gated workflow on Device B.
+    adapterA.commandsRoles.set('command:shared', {
+      id: 'shared',
+      kind: 'command',
+      name: 'shared',
+      content: 'v2-from-a',
+    })
+    adapterA.workflows.set('wf-gated', {
+      id: 'wf-gated',
+      name: 'wf-gated',
+      content: 'steps:\n  - build\n',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    adapterB.commandsRoles.set('command:shared', {
+      id: 'shared',
+      kind: 'command',
+      name: 'shared',
+      content: 'v2-from-b',
+    })
+    const prepSync = await managerB.sync()
+    expect(prepSync.conflicts).toHaveLength(1)
+    expect(prepSync.pendingApprovals).toHaveLength(1)
+    const conflictId = prepSync.conflicts[0]!.id
+    const approvalId = prepSync.pendingApprovals[0]!.id
+
+    // Start a sync that pauses in backend.list(), and invoke approveExecutables + resolveConflict concurrently.
+    timeline.length = 0
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve
+    })
+    let releaseList!: () => void
+    const releasePromise = new Promise<void>((resolve) => {
+      releaseList = resolve
+    })
+    pauseNextList = { entered: markEntered, release: releasePromise }
+
+    const inflightSync = managerB.sync()
+    await entered
+
+    const approvePromise = managerB.approveExecutables([approvalId])
+    const resolvePromise = managerB.resolveConflict(conflictId, 'remote')
+
+    // Neither approval nor conflict resolution may apply while sync() holds the serialization lock.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(timeline).toEqual(['sync:list:start'])
+
+    releaseList()
+    const [syncRes, approved, resolved] = await Promise.all([
+      inflightSync,
+      approvePromise,
+      resolvePromise,
+    ])
+    expect(syncRes.status).toBe('ok')
+    expect(approved).toHaveLength(1)
+    expect(resolved.resolved).toBe(true)
+
+    const listEndIdx = timeline.indexOf('sync:list:end')
+    const wfApplyIdx = timeline.indexOf('apply:workflows:wf-gated')
+    const conflictApplyIdx = timeline.indexOf('apply:commands-roles:command:shared')
+    expect(listEndIdx).toBeGreaterThanOrEqual(0)
+    expect(wfApplyIdx).toBeGreaterThan(listEndIdx)
+    expect(conflictApplyIdx).toBeGreaterThan(wfApplyIdx)
+    expect(adapterB.workflows.has('wf-gated')).toBe(true)
+    expect(adapterB.commandsRoles.get('command:shared')?.content).toBe('v2-from-a')
   })
 })

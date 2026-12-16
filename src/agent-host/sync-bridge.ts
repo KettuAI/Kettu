@@ -70,6 +70,8 @@ export interface AgentHostSyncBridgeDeps {
   ) => Promise<void> | void
   /** Optional resolver returning a project's portable Git remote identity (defaults to reading `.git/config`). */
   resolveProjectRepoId?: (projectPath: string) => Promise<string | null> | string | null
+  /** Cleans up agent bindings, default selection, and managed terminal configs after a synced provider removal. */
+  onProviderRemoved?: (providerId: string) => Promise<void> | void
   /** 自建 Skill 变更后触发终端软链同步、事件广播与会话技能库刷新。 */
   onCustomSkillsChanged?: () => Promise<void> | void
   /** 插件变更后等待脚本宿主就绪，确保界面状态实时一致。 */
@@ -488,6 +490,16 @@ export class AgentHostSyncBridge {
         const msg = `Failed to delete synced model provider "${providerId}": ${errorMessage(error)}`
         warnings.push(msg)
         this.deps.log?.('warn', msg)
+        continue
+      }
+      if (this.deps.onProviderRemoved) {
+        try {
+          await this.deps.onProviderRemoved(providerId)
+        } catch (error) {
+          const msg = `Failed to clean up bindings for deleted model provider "${providerId}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+        }
       }
     }
 
