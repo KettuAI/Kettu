@@ -5,21 +5,26 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import type { EventEmitter } from 'node:events'
-import { mkdir, open, rm, stat, type FileHandle } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, type FileHandle } from 'node:fs/promises'
 import type { RequestOptions } from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import type { AppUpdater, CancellationToken } from 'electron-updater'
 import type { Logger } from './log'
 import {
   buildRangeHeaders,
   DEFAULT_PART_TTL_MS,
+  ensurePrivateResumeDir,
   evaluateRangeResponse,
   extractVersionHint,
   hashFile,
   moveFile,
+  openResumePartForWrite,
   prepareResumePart,
   readPartMeta,
   removePartEntry,
+  statSafeResumeFile,
+  UnsafeResumePathError,
   writePartMeta,
   type HashAlgorithm,
   type HashEncoding,
@@ -279,11 +284,10 @@ async function readCurrentDesktopResume(
   spec: { version: string; fileName: string; expectedHash: string; maxBytes: number },
 ): Promise<{ offset: number; meta: PartResumeMeta | null }> {
   const meta = await readPartMeta(metaPath)
-  const st = await stat(partPath).catch(() => null)
+  const st = await statSafeResumeFile(partPath)
   if (
     !meta ||
     !st ||
-    !st.isFile() ||
     st.size <= 0 ||
     st.size > spec.maxBytes ||
     meta.version !== spec.version ||
@@ -328,86 +332,108 @@ async function resumableExecutorDownload(params: {
   const fileName = normalizeArtifactName(destination, url)
   const version = extractVersionHint(fileName, url.href)
 
-  const prepared = await prepareResumePart(resumeDir, {
-    version,
-    fileName,
-    expectedHash: hashSpec.expectedHash,
-    hashAlgorithm: hashSpec.algorithm,
-    hashEncoding: hashSpec.encoding,
-    maxBytes,
-    now: now(),
-    ttlMs: partTtlMs,
-  })
-
-  if (prepared.alreadyVerified) {
-    await mkdir(path.dirname(destination), { recursive: true })
-    await moveFile(prepared.partPath, destination)
-    await rm(prepared.metaPath, { force: true }).catch(() => undefined)
-    options.onProgress?.({
-      total: prepared.offset,
-      delta: prepared.offset,
-      transferred: prepared.offset,
-      percent: 100,
-      bytesPerSecond: 0,
-    })
-    return destination
+  let activeResumeDir = resumeDir
+  let ephemeralResumeDir = false
+  try {
+    await ensurePrivateResumeDir(activeResumeDir)
+  } catch (error) {
+    log.warn(
+      `Refusing unsafe desktop resume directory ${activeResumeDir} (${errorMessage(error)}); using isolated fallback`,
+    )
+    activeResumeDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-desktop-resume-'))
+    if (process.platform !== 'win32') {
+      await chmod(activeResumeDir, 0o700)
+    }
+    await ensurePrivateResumeDir(activeResumeDir)
+    ephemeralResumeDir = true
   }
 
-  const maxRedirects = executor.maxRedirects ?? DEFAULT_MAX_REDIRECTS
-  let forceFullRestart = false
+  try {
+    const prepared = await prepareResumePart(activeResumeDir, {
+      version,
+      fileName,
+      expectedHash: hashSpec.expectedHash,
+      hashAlgorithm: hashSpec.algorithm,
+      hashEncoding: hashSpec.encoding,
+      maxBytes,
+      now: now(),
+      ttlMs: partTtlMs,
+    })
 
-  for (let pass = 0; pass < 2; pass++) {
-    if (token.cancelled) throw new Error('Download cancelled')
-
-    const existing = forceFullRestart
-      ? { offset: 0, meta: null }
-      : await readCurrentDesktopResume(prepared.partPath, prepared.metaPath, {
-          version,
-          fileName,
-          expectedHash: hashSpec.expectedHash,
-          maxBytes,
-        })
-    const sentRange = existing.offset > 0
-    const baseHeaders = {
-      ...cloneRequestHeaders(options.headers),
-      ...buildRangeHeaders({ offset: existing.offset, meta: existing.meta, url: url.href }),
-    }
-
-    const outcome = await activeCancellation.run(token, () =>
-      runDesktopRangePass({
-        executor,
-        url,
-        baseHeaders,
-        existing,
-        sentRange,
-        version,
-        fileName,
-        partPath: prepared.partPath,
-        metaPath: prepared.metaPath,
-        destination,
-        hashSpec,
-        token,
-        onProgress: options.onProgress,
-        maxRedirects,
-        maxBytes,
-        forceFullRestart,
-        now,
-        log,
-      }),
-    )
-
-    if (outcome.kind === 'done') {
+    if (prepared.alreadyVerified) {
+      await mkdir(path.dirname(destination), { recursive: true })
+      await moveFile(prepared.partPath, destination)
+      await rm(prepared.metaPath, { force: true }).catch(() => undefined)
+      options.onProgress?.({
+        total: prepared.offset,
+        delta: prepared.offset,
+        transferred: prepared.offset,
+        percent: 100,
+        bytesPerSecond: 0,
+      })
       return destination
     }
-    if (!forceFullRestart) {
-      log.warn(`Desktop updater Range resume reset (${outcome.reason}); restarting from byte 0`)
-      forceFullRestart = true
-      continue
-    }
-    throw new Error(`Cannot download "${url.href}": range resume failed (${outcome.reason})`)
-  }
 
-  throw new Error(`Cannot download "${url.href}"`)
+    const maxRedirects = executor.maxRedirects ?? DEFAULT_MAX_REDIRECTS
+    let forceFullRestart = false
+
+    for (let pass = 0; pass < 2; pass++) {
+      if (token.cancelled) throw new Error('Download cancelled')
+
+      const existing = forceFullRestart
+        ? { offset: 0, meta: null }
+        : await readCurrentDesktopResume(prepared.partPath, prepared.metaPath, {
+            version,
+            fileName,
+            expectedHash: hashSpec.expectedHash,
+            maxBytes,
+          })
+      const sentRange = existing.offset > 0
+      const baseHeaders = {
+        ...cloneRequestHeaders(options.headers),
+        ...buildRangeHeaders({ offset: existing.offset, meta: existing.meta, url: url.href }),
+      }
+
+      const outcome = await activeCancellation.run(token, () =>
+        runDesktopRangePass({
+          executor,
+          url,
+          baseHeaders,
+          existing,
+          sentRange,
+          version,
+          fileName,
+          partPath: prepared.partPath,
+          metaPath: prepared.metaPath,
+          destination,
+          hashSpec,
+          token,
+          onProgress: options.onProgress,
+          maxRedirects,
+          maxBytes,
+          forceFullRestart,
+          now,
+          log,
+        }),
+      )
+
+      if (outcome.kind === 'done') {
+        return destination
+      }
+      if (!forceFullRestart) {
+        log.warn(`Desktop updater Range resume reset (${outcome.reason}); restarting from byte 0`)
+        forceFullRestart = true
+        continue
+      }
+      throw new Error(`Cannot download "${url.href}": range resume failed (${outcome.reason})`)
+    }
+
+    throw new Error(`Cannot download "${url.href}"`)
+  } finally {
+    if (ephemeralResumeDir) {
+      await rm(activeResumeDir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
 }
 
 function runDesktopRangePass(params: {
@@ -482,16 +508,18 @@ function runDesktopRangePass(params: {
         .catch(() => undefined)
         .then(() => closeHandle())
         .then(async () => {
+          if (error instanceof UnsafeResumePathError) return
           if (error instanceof CorruptDesktopPartError) {
-            await removePartEntry(partPath, metaPath)
+            await removePartEntry(partPath, metaPath).catch(() => undefined)
           } else if (wroteBytes > 0 && activeMeta) {
             await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(
               () => undefined,
             )
           } else if (wroteBytes === 0) {
-            await removePartEntry(partPath, metaPath)
+            await removePartEntry(partPath, metaPath).catch(() => undefined)
           }
         })
+        .catch(() => undefined)
         .finally(() => {
           reject(error)
         })
@@ -548,8 +576,9 @@ function runDesktopRangePass(params: {
 
         if (decision.kind === 'retry_from_zero') {
           discardResponse(response, log)
-          void removePartEntry(partPath, metaPath).finally(() =>
-            settleResolve({ kind: 'retry_from_zero', reason: decision.reason }),
+          void removePartEntry(partPath, metaPath).then(
+            () => settleResolve({ kind: 'retry_from_zero', reason: decision.reason }),
+            (removeError) => settleReject(removeError),
           )
           return
         }
@@ -595,10 +624,10 @@ function runDesktopRangePass(params: {
         void (async () => {
           try {
             if (isAppend) {
-              handle = await open(partPath, 'r+', 0o600)
+              handle = await openResumePartForWrite(partPath, 'append')
               await handle.truncate(resumedFrom)
             } else {
-              handle = await open(partPath, 'w', 0o600)
+              handle = await openResumePartForWrite(partPath, 'truncate')
             }
             activeMeta = {
               version,

@@ -5,19 +5,24 @@
 // before atomically moving the package into an exclusive staging directory.
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, open, rm, rmdir, stat, type FileHandle } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { access, chmod, mkdtemp, rm, rmdir, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
   buildRangeHeaders,
   DAEMON_RESUME_DIR_NAME,
   DEFAULT_PART_TTL_MS,
+  ensurePrivateResumeDir,
   evaluateRangeResponse,
   hashFile,
   moveFile,
+  openResumePartForWrite,
   prepareResumePart,
   readPartMeta,
   removePartEntry,
+  statSafeResumeFile,
+  UnsafeResumePathError,
   writePartMeta,
   type PartResumeMeta,
 } from '../main/update-range-resume'
@@ -63,7 +68,7 @@ export interface DownloadPackageOptions {
   fetch: typeof fetch
   /** Parent directory for staging directories (defaults to `os.tmpdir()`). */
   tmpDir?: string
-  /** Directory holding resumable `.part` files (defaults to `<tmpDir>/kettu-daemon-resume`). */
+  /** Directory holding resumable `.part` files (defaults to a user-private cache dir, or `<tmpDir>/kettu-daemon-resume` when `tmpDir` is set). */
   resumeDir?: string
   /** Retention period for incomplete `.part` files in milliseconds (defaults to 7 days). */
   partTtlMs?: number
@@ -190,17 +195,106 @@ function readChunkOrAbort(
   })
 }
 
+/**
+ * Resolves the default user-private directory for daemon resumable `.part` downloads,
+ * avoiding world-shared paths such as `/tmp/kettu-daemon-resume` on multi-user POSIX hosts.
+ */
+export function defaultDaemonResumeDir(options?: {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  home?: string
+  tmpDir?: string
+  uid?: number
+}): string {
+  const platform = options?.platform ?? process.platform
+  const env = options?.env ?? process.env
+  const tmpDir = options?.tmpDir ?? os.tmpdir()
+  let home = options?.home
+  if (home === undefined) {
+    try {
+      home = os.homedir()
+    } catch {
+      home = ''
+    }
+  }
+  const trimmedHome = home.trim()
+
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim()
+    if (localAppData) return path.join(localAppData, RESUME_CACHE_DIR_NAME)
+    if (trimmedHome) return path.join(trimmedHome, 'AppData', 'Local', RESUME_CACHE_DIR_NAME)
+    return path.join(tmpDir, RESUME_CACHE_DIR_NAME)
+  }
+
+  if (platform === 'darwin') {
+    if (trimmedHome) return path.join(trimmedHome, 'Library', 'Caches', RESUME_CACHE_DIR_NAME)
+  } else {
+    const xdgCache = env.XDG_CACHE_HOME?.trim()
+    if (xdgCache && path.isAbsolute(xdgCache)) {
+      return path.join(xdgCache, RESUME_CACHE_DIR_NAME)
+    }
+    if (trimmedHome) return path.join(trimmedHome, '.cache', RESUME_CACHE_DIR_NAME)
+  }
+
+  const uid = options?.uid ?? (typeof process.getuid === 'function' ? process.getuid() : undefined)
+  return uid !== undefined
+    ? path.join(tmpDir, `${RESUME_CACHE_DIR_NAME}-${uid}`)
+    : path.join(tmpDir, RESUME_CACHE_DIR_NAME)
+}
+
+async function resolvePrivateResumeDir(options: {
+  tmpRoot: string
+  explicitTmpDir?: string
+  explicitResumeDir?: string
+  onLog?: (message: string) => void
+}): Promise<{ dir: string; ephemeral: boolean }> {
+  const candidates: string[] = []
+  if (options.explicitResumeDir) {
+    candidates.push(options.explicitResumeDir)
+  } else if (options.explicitTmpDir) {
+    candidates.push(path.join(options.explicitTmpDir, RESUME_CACHE_DIR_NAME))
+  } else {
+    const primary = defaultDaemonResumeDir({ tmpDir: options.tmpRoot })
+    candidates.push(primary)
+    if (process.platform !== 'win32') {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+      if (uid !== undefined) {
+        const uidTemp = path.join(options.tmpRoot, `${RESUME_CACHE_DIR_NAME}-${uid}`)
+        if (uidTemp !== primary) candidates.push(uidTemp)
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      await ensurePrivateResumeDir(candidate)
+      await access(candidate, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK)
+      return { dir: candidate, ephemeral: false }
+    } catch (error) {
+      options.onLog?.(
+        `Refusing unsafe or inaccessible resume directory ${candidate} (${errorMessage(error)}); using isolated fallback`,
+      )
+    }
+  }
+
+  const fallback = await mkdtemp(path.join(options.tmpRoot, `${RESUME_CACHE_DIR_NAME}-`))
+  if (process.platform !== 'win32') {
+    await chmod(fallback, 0o700)
+  }
+  await ensurePrivateResumeDir(fallback)
+  return { dir: fallback, ephemeral: true }
+}
+
 async function currentResumeState(
   partPath: string,
   metaPath: string,
   spec: { version: string; fileName: string; expectedSha256: string; maxBytes: number },
 ): Promise<{ offset: number; meta: PartResumeMeta | null }> {
   const meta = await readPartMeta(metaPath)
-  const st = await stat(partPath).catch(() => null)
+  const st = await statSafeResumeFile(partPath)
   if (
     !meta ||
     !st ||
-    !st.isFile() ||
     st.size <= 0 ||
     st.size > spec.maxBytes ||
     meta.version !== spec.version ||
@@ -376,10 +470,10 @@ async function downloadFromSingleSource(
       }
 
       if (isAppend) {
-        handle = await open(partPath, 'r+', 0o600)
+        handle = await openResumePartForWrite(partPath, 'append')
         await handle.truncate(resumedFrom)
       } else {
-        handle = await open(partPath, 'w', 0o600)
+        handle = await openResumePartForWrite(partPath, 'truncate')
       }
 
       activeMeta = {
@@ -536,18 +630,24 @@ async function downloadFromSingleSource(
         await handle.close().catch(() => {})
         handle = null
       }
-      if (error instanceof CorruptPartError) {
-        await removePartEntry(partPath, metaPath)
-      } else if (wroteBytes > 0 && activeMeta) {
-        await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(() => {})
-      } else if (wroteBytes === 0) {
-        await removePartEntry(partPath, metaPath)
+      if (!(error instanceof UnsafeResumePathError)) {
+        if (error instanceof CorruptPartError) {
+          await removePartEntry(partPath, metaPath).catch(() => {})
+        } else if (wroteBytes > 0 && activeMeta) {
+          await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(() => {})
+        } else if (wroteBytes === 0) {
+          await removePartEntry(partPath, metaPath).catch(() => {})
+        }
       }
       if (externalSignal?.aborted) throw externalSignal.reason
       if (attemptAbort.signal.aborted && attemptAbort.signal.reason instanceof Error) {
         throw attemptAbort.signal.reason
       }
-      if (error instanceof SlowSourceError || error instanceof PackageDownloadError) {
+      if (
+        error instanceof UnsafeResumePathError ||
+        error instanceof SlowSourceError ||
+        error instanceof PackageDownloadError
+      ) {
         throw error
       }
       throw new PackageDownloadError(`Could not download ${url}: ${errorMessage(error)}`)
@@ -594,54 +694,59 @@ export async function downloadVerifiedPackage(
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_PACKAGE_BYTES
   const now = options.now ?? (() => Date.now())
   const tmpRoot = options.tmpDir ?? os.tmpdir()
-  const resumeDir = options.resumeDir ?? path.join(tmpRoot, RESUME_CACHE_DIR_NAME)
-
-  const prepared = await prepareResumePart(resumeDir, {
-    version: options.version,
-    fileName: options.fileName,
-    expectedHash: expectedSha256,
-    hashAlgorithm: 'sha256',
-    hashEncoding: 'hex',
-    maxBytes,
-    now: now(),
-    ttlMs: options.partTtlMs ?? DEFAULT_PART_TTL_MS,
+  const resolvedResume = await resolvePrivateResumeDir({
+    tmpRoot,
+    explicitTmpDir: options.tmpDir,
+    explicitResumeDir: options.resumeDir,
+    onLog: options.onLog,
   })
-
-  if (prepared.alreadyVerified) {
-    const stageDir = await mkdtemp(path.join(tmpRoot, STAGE_DIR_PREFIX))
-    const finalPath = path.join(stageDir, options.fileName)
-    try {
-      await moveFile(prepared.partPath, finalPath)
-      await rm(prepared.metaPath, { force: true }).catch(() => {})
-      await rmdir(resumeDir).catch(() => {})
-      const source = sources[0]!
-      options.onProgress?.({
-        received: prepared.offset,
-        total: prepared.offset,
-        percent: 100,
-        source,
-      })
-      return {
-        stageDir,
-        filePath: finalPath,
-        source,
-        bytes: prepared.offset,
-        sha256: expectedSha256,
-      }
-    } catch (error) {
-      await rm(stageDir, { recursive: true, force: true }).catch(() => {})
-      throw error
-    }
-  }
-
-  const queue: { source: string; allowSlowFallback: boolean }[] = sources.map((source) => ({
-    source,
-    allowSlowFallback: true,
-  }))
-  const slowFallbacks: { source: string; allowSlowFallback: boolean }[] = []
-  const failures: string[] = []
+  const resumeDir = resolvedResume.dir
 
   try {
+    const prepared = await prepareResumePart(resumeDir, {
+      version: options.version,
+      fileName: options.fileName,
+      expectedHash: expectedSha256,
+      hashAlgorithm: 'sha256',
+      hashEncoding: 'hex',
+      maxBytes,
+      now: now(),
+      ttlMs: options.partTtlMs ?? DEFAULT_PART_TTL_MS,
+    })
+
+    if (prepared.alreadyVerified) {
+      const stageDir = await mkdtemp(path.join(tmpRoot, STAGE_DIR_PREFIX))
+      const finalPath = path.join(stageDir, options.fileName)
+      try {
+        await moveFile(prepared.partPath, finalPath)
+        await rm(prepared.metaPath, { force: true }).catch(() => {})
+        const source = sources[0]!
+        options.onProgress?.({
+          received: prepared.offset,
+          total: prepared.offset,
+          percent: 100,
+          source,
+        })
+        return {
+          stageDir,
+          filePath: finalPath,
+          source,
+          bytes: prepared.offset,
+          sha256: expectedSha256,
+        }
+      } catch (error) {
+        await rm(stageDir, { recursive: true, force: true }).catch(() => {})
+        throw error
+      }
+    }
+
+    const queue: { source: string; allowSlowFallback: boolean }[] = sources.map((source) => ({
+      source,
+      allowSlowFallback: true,
+    }))
+    const slowFallbacks: { source: string; allowSlowFallback: boolean }[] = []
+    const failures: string[] = []
+
     let index = 0
     while (index < queue.length) {
       if (options.signal?.aborted) throw options.signal.reason
@@ -678,7 +783,6 @@ export async function downloadVerifiedPackage(
         try {
           await moveFile(prepared.partPath, finalPath)
           await rm(prepared.metaPath, { force: true }).catch(() => {})
-          await rmdir(resumeDir).catch(() => {})
         } catch (moveError) {
           await rm(stageDir, { recursive: true, force: true }).catch(() => {})
           throw moveError
@@ -692,6 +796,7 @@ export async function downloadVerifiedPackage(
         }
       } catch (error) {
         if (options.signal?.aborted) throw options.signal.reason
+        if (error instanceof UnsafeResumePathError) throw error
         const detail = errorMessage(error)
         failures.push(detail)
         if (error instanceof SlowSourceError) {
@@ -714,7 +819,11 @@ export async function downloadVerifiedPackage(
       `Could not download ${options.fileName} for ${options.version}: ${failures.join('; ')}`,
     )
   } finally {
-    // Only succeeds if resumeDir is completely empty (preserves any valid partial `.part`).
-    await rmdir(resumeDir).catch(() => {})
+    if (resolvedResume.ephemeral) {
+      await rm(resumeDir, { recursive: true, force: true }).catch(() => {})
+    } else {
+      // Only succeeds if resumeDir is completely empty (preserves any valid partial `.part`).
+      await rmdir(resumeDir).catch(() => {})
+    }
   }
 }
