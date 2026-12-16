@@ -252,31 +252,58 @@ export async function dispatchRemoteBotSession(params: {
         })()
       : undefined
 
+  const createPayload: Record<string, unknown> = {
+    agentId: call.agentId,
+    projectPath: call.projectPath,
+    prompt: [{ type: 'text', text: call.prompt }],
+    title: call.title,
+    scope: effectiveScope,
+    ...(ownerTier ? { permissionMode: ownerTier } : {}),
+    bot: call.bot,
+    // Hosts before it ignore it, and older hosts that reject `from` are retried without it below.
+    ...(call.from ? { from: call.from } : {}),
+    // Hosts before it ignore it, and their work just has no delivery card.
+    ...(useWorktree && call.context ? { botContext: call.context } : {}),
+    ...(call.extraFolder ? { registerProject: false } : {}),
+    ...(Object.keys(options).length > 0 ? { options } : {}),
+    ...(call.role ? { role: call.role } : {}),
+    ...(useWorktree
+      ? {
+          worktree: {
+            base: 'HEAD',
+            ...(resolvedRepositories ? { repositories: resolvedRepositories } : {}),
+          },
+        }
+      : {}),
+  }
+
   try {
-    const created = (await callHost(call.hostId, 'sessions.create', {
-      agentId: call.agentId,
-      projectPath: call.projectPath,
-      prompt: [{ type: 'text', text: call.prompt }],
-      title: call.title,
-      scope: effectiveScope,
-      ...(ownerTier ? { permissionMode: ownerTier } : {}),
-      bot: call.bot,
-      // Hosts before it ignore it, and their work just has no delivery card.
-      ...(useWorktree && call.context ? { botContext: call.context } : {}),
-      ...(call.extraFolder ? { registerProject: false } : {}),
-      ...(Object.keys(options).length > 0 ? { options } : {}),
-      ...(call.role ? { role: call.role } : {}),
-      ...(useWorktree
-        ? {
-            worktree: {
-              base: 'HEAD',
-              ...(resolvedRepositories ? { repositories: resolvedRepositories } : {}),
-            },
-          }
-        : {}),
-    })) as SessionSummary
+    const created = (await callHost(
+      call.hostId,
+      'sessions.create',
+      createPayload,
+    )) as SessionSummary
     return { ok: true, data: { sessionId: created.id, branch: created.branch } }
   } catch (error) {
+    if (
+      call.from &&
+      isPortError(error) &&
+      error.code === 'invalid_params' &&
+      /from|session origin/i.test(error.message)
+    ) {
+      try {
+        const retryPayload = { ...createPayload }
+        delete retryPayload.from
+        const created = (await callHost(
+          call.hostId,
+          'sessions.create',
+          retryPayload,
+        )) as SessionSummary
+        return { ok: true, data: { sessionId: created.id, branch: created.branch } }
+      } catch (retryError) {
+        return botRemoteErrorAnswer(retryError)
+      }
+    }
     if (
       isPortError(error) &&
       error.code === 'invalid_params' &&

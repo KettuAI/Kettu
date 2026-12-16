@@ -20,6 +20,14 @@ import { readJson, writeJson } from './storage'
 /** The other host a session is on, learned from each summary that host sends. */
 const sessionHosts = new Map<string, string>()
 
+/**
+ * Raw `bot.homeHostId` recorded on each `bot_work` session (in the session host's own
+ * perspective: null for a same-host Bot, or a paired host ID for a cross-host Bot), used when
+ * qualifying `entry.from.bot.id` on paged history, patches, or historical entries without
+ * `from.hostId`.
+ */
+const sessionBotHomeHosts = new Map<string, string | null>()
+
 /** The other host an attachment was added on, for the requests that name it by id. */
 const attachmentHosts = new Map<string, string>()
 
@@ -188,11 +196,17 @@ export function learnSessionHosts(hostId: string, sessionIds: readonly string[])
 /** Forgets a session the host removed. */
 export function forgetSessionHost(sessionId: string): void {
   sessionHosts.delete(sessionId)
+  sessionBotHomeHosts.delete(sessionId)
 }
 
 /** Forgets every session of a host this computer no longer connects to. */
 export function forgetHostSessions(hostId: string): void {
-  for (const [sessionId, on] of sessionHosts) if (on === hostId) sessionHosts.delete(sessionId)
+  for (const [sessionId, on] of sessionHosts) {
+    if (on === hostId) {
+      sessionHosts.delete(sessionId)
+      sessionBotHomeHosts.delete(sessionId)
+    }
+  }
   for (const [id, on] of terminalHosts) if (on === hostId) terminalHosts.delete(id)
   for (const [id, on] of artifactHosts) {
     if (on === hostId && artifactHosts.delete(id)) saveArtifactHosts()
@@ -490,15 +504,21 @@ export function hostAt<M extends HostMethod>(
   method: M,
   params: HostParams<M>,
 ): Promise<HostResult<M>> {
+  const contextSessionId =
+    typeof params === 'object' &&
+    params !== null &&
+    typeof (params as { sessionId?: unknown }).sessionId === 'string'
+      ? (params as { sessionId: string }).sessionId
+      : undefined
   if (hostId === null) {
     return window.kettu.agents.request(method, params).then((result) => {
-      fromLocalHost(method, result)
+      fromLocalHost(method, result, contextSessionId)
       return result
     })
   }
   return window.kettu.hosts
     .request(hostId, method, toHost(method, params, 0))
-    .then((result) => fromHost(hostId, method, result) as HostResult<M>)
+    .then((result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>)
 }
 
 export interface ShowOnHostsDeps {
@@ -610,7 +630,12 @@ function isProjectCall(method: string): boolean {
 }
 
 /** A host's result as the window names folders, with the sessions it lists learned. */
-export function fromHost(hostId: string, method: string, result: unknown): unknown {
+export function fromHost(
+  hostId: string,
+  method: string,
+  result: unknown,
+  sessionId?: string,
+): unknown {
   if (
     method === 'agents.list' ||
     method === 'agents.check' ||
@@ -663,7 +688,13 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
     return result
   }
   if (method === 'sessions.page') {
-    qualifyOlderPage(hostId, result)
+    qualifyOlderPage(hostId, result, sessionId)
+    return result
+  }
+  if (method === 'sessions.entry') {
+    const fallbackHomeHostId =
+      sessionId !== undefined ? sessionBotHomeHosts.get(sessionId) : undefined
+    qualifyThreadEntry(hostId, result, fallbackHomeHostId)
     return result
   }
   if (method === 'sessions.archivedStats') qualifyArchivedStats(hostId, result)
@@ -701,8 +732,10 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
 /** A host's event as the window names folders, with the sessions it names learned. */
 export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
   if (event.type === 'session.patches') {
-    sessionHosts.set(event.batch.sessionId, hostId)
+    const sid = event.batch.sessionId
+    sessionHosts.set(sid, hostId)
     for (const patch of event.batch.patches) {
+      const fallbackHomeHostId = sessionBotHomeHosts.get(sid)
       switch (patch.op) {
         case 'entry.appendText':
         case 'entry.appendOutput':
@@ -710,14 +743,20 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
         case 'thread.truncate':
           break
         case 'entry.add':
-          qualifyThreadEntry(hostId, patch.entry)
+          qualifyThreadEntry(hostId, patch.entry, fallbackHomeHostId)
           break
         case 'entry.update':
+          qualify(hostId, patch.changes, 0, fallbackHomeHostId)
+          break
         case 'session.update':
-          qualify(hostId, patch.changes, 0)
+          if (patch.changes && typeof patch.changes === 'object') {
+            const changes = patch.changes as { bot?: unknown }
+            if (changes.bot) qualifySessionBot(hostId, changes, null, sid)
+          }
+          qualify(hostId, patch.changes, 0, sessionBotHomeHosts.get(sid))
           break
         default:
-          qualify(hostId, patch, 0)
+          qualify(hostId, patch, 0, fallbackHomeHostId)
           break
       }
     }
@@ -838,12 +877,17 @@ export function qualifySessionBot(
   sessionHostId: string | null,
   value: unknown,
   rawProjectPath: string | null = null,
+  sessionIdOverride?: string,
 ): void {
-  const record = value as { origin?: unknown; bot?: unknown } | null
+  const record = value as { id?: unknown; origin?: unknown; bot?: unknown } | null
   const bot = record?.bot as { botId?: unknown; role?: unknown; homeHostId?: unknown } | null
   if (typeof bot?.botId !== 'string' || !bot.botId) return
   const homeHostId =
     bot.homeHostId === null || typeof bot.homeHostId === 'string' ? bot.homeHostId : undefined
+  const sid = typeof record?.id === 'string' && record.id.length > 0 ? record.id : sessionIdOverride
+  if (sid && (record?.origin === 'bot_work' || bot.role === 'work')) {
+    sessionBotHomeHosts.set(sid, homeHostId ?? null)
+  }
   const ownerHost = resolveBotHomeHost(sessionHostId, homeHostId)
   const scopedBotId = botKey(ownerHost, bot.botId)
   bot.botId = scopedBotId
@@ -853,12 +897,25 @@ export function qualifySessionBot(
   }
 }
 
+function sessionBotHomeHostOf(value: unknown): string | null | undefined {
+  const record = value as { id?: unknown; origin?: unknown; bot?: unknown } | null
+  const bot = record?.bot as { role?: unknown; homeHostId?: unknown } | null
+  if (bot && (record?.origin === 'bot_work' || bot.role === 'work')) {
+    if (typeof bot.homeHostId === 'string' && bot.homeHostId.length > 0) return bot.homeHostId
+    return null
+  }
+  if (typeof record?.id === 'string' && sessionBotHomeHosts.has(record.id)) {
+    return sessionBotHomeHosts.get(record.id)
+  }
+  return undefined
+}
+
 /**
  * Normalizes a local host RPC result: learns local Bot workspace paths and qualifies cross-host
- * `session.bot.botId` references (when a remote Bot dispatched a `bot_work` session to this
- * computer and recorded its `homeHostId`).
+ * `session.bot.botId` and `from.bot.id` references (when a remote Bot dispatched a `bot_work`
+ * session or sent a message to this computer).
  */
-export function fromLocalHost(method: string, result: unknown): unknown {
+export function fromLocalHost(method: string, result: unknown, sessionId?: string): unknown {
   if (typeof result !== 'object' || result === null) return result
   if (method === 'bots.workspaceList' || method === 'bots.spaceList') {
     const record = result as { botId?: unknown; displayPath?: unknown }
@@ -903,23 +960,61 @@ export function fromLocalHost(method: string, result: unknown): unknown {
     }
     return result
   }
-  if (method === 'sessions.open' || method === 'sessions.get') {
-    const session = (result as { session?: unknown }).session ?? result
-    qualifySessionBot(null, session)
+  if (method === 'sessions.open' || method === 'sessions.snapshot') {
+    qualifySessionSnapshot(null, result)
+    return result
+  }
+  if (method === 'sessions.page') {
+    qualifyOlderPage(null, result, sessionId)
+    return result
+  }
+  if (method === 'sessions.entry') {
+    const fallbackHomeHostId =
+      sessionId !== undefined ? sessionBotHomeHosts.get(sessionId) : undefined
+    qualifyThreadEntry(null, result, fallbackHomeHostId)
+    return result
+  }
+  if (method === 'sessions.get') {
+    if ('session' in result || 'entries' in result) qualifySessionSnapshot(null, result)
+    else qualifySessionView(null, result)
     return result
   }
   return result
 }
 
-/** Normalizes cross-host `session.bot.botId` references on local host events. */
+/** Normalizes cross-host `session.bot.botId` and `from.bot.id` references on local host events. */
 export function fromLocalHostEvent(event: HostEvent): HostEvent {
   if (event.type === 'session.summary') {
     qualifySessionBot(null, event.summary)
   } else if (event.type === 'session.patches') {
+    const sid = event.batch.sessionId
     for (const patch of event.batch.patches) {
-      if (patch.op === 'session.update' && patch.changes && typeof patch.changes === 'object') {
-        const changes = patch.changes as { bot?: unknown }
-        if (changes.bot) qualifySessionBot(null, changes)
+      const fallbackHomeHostId = sessionBotHomeHosts.get(sid)
+      if (patch.op === 'entry.add') {
+        qualifyThreadEntry(null, patch.entry, fallbackHomeHostId)
+      } else if (
+        patch.op === 'entry.update' &&
+        patch.changes &&
+        typeof patch.changes === 'object'
+      ) {
+        const changes = patch.changes as { from?: unknown }
+        if (changes.from !== undefined) {
+          qualifyFromSession(null, changes.from, fallbackHomeHostId)
+        }
+      } else if (
+        patch.op === 'session.update' &&
+        patch.changes &&
+        typeof patch.changes === 'object'
+      ) {
+        const changes = patch.changes as { bot?: unknown; queue?: unknown }
+        if (changes.bot) qualifySessionBot(null, changes, null, sid)
+        const updatedFallback = sessionBotHomeHosts.get(sid)
+        if (Array.isArray(changes.queue)) {
+          for (const item of changes.queue) {
+            const from = (item as { from?: unknown } | null)?.from
+            if (from !== undefined) qualifyFromSession(null, from, updatedFallback)
+          }
+        }
       }
     }
   }
@@ -1127,7 +1222,39 @@ function qualifyHandoff(hostId: string, value: unknown): void {
   }
 }
 
-function qualifyThreadEntry(hostId: string, entry: unknown): void {
+/**
+ * Qualifies `from.handoff.botId` (on remote sessions) and `from.bot.id` (on both local and remote
+ * sessions) into renderer-scoped Bot keys according to `resolveBotHomeHost`.
+ */
+function qualifyFromSession(
+  sessionHostId: string | null,
+  value: unknown,
+  fallbackHomeHostId?: string | null,
+): void {
+  if (typeof value !== 'object' || value === null) return
+  const from = value as { hostId?: unknown; handoff?: unknown; bot?: unknown }
+  if (sessionHostId !== null && from.handoff !== undefined) {
+    qualifyHandoff(sessionHostId, from.handoff)
+  }
+  const bot = from.bot as { id?: unknown } | null | undefined
+  if (typeof bot?.id === 'string' && bot.id.length > 0) {
+    if (hostOfBotKey(bot.id) !== null) return
+    const rawHomeHostId =
+      from.hostId === null
+        ? null
+        : typeof from.hostId === 'string' && from.hostId.length > 0
+          ? from.hostId
+          : fallbackHomeHostId
+    const ownerHost = resolveBotHomeHost(sessionHostId, rawHomeHostId)
+    bot.id = botKey(ownerHost, bot.id)
+  }
+}
+
+function qualifyThreadEntry(
+  hostId: string | null,
+  entry: unknown,
+  fallbackHomeHostId?: string | null,
+): void {
   if (typeof entry !== 'object' || entry === null) return
   const record = entry as Record<string, unknown>
   switch (record.kind) {
@@ -1142,47 +1269,55 @@ function qualifyThreadEntry(hostId: string, entry: unknown): void {
     case 'notice':
       return
     case 'user': {
-      const from = record.from as { handoff?: unknown } | null | undefined
-      if (from?.handoff !== undefined) qualifyHandoff(hostId, from.handoff)
+      if (record.from !== undefined) qualifyFromSession(hostId, record.from, fallbackHomeHostId)
       return
     }
     case 'tool':
-      if (record.structured !== undefined) qualify(hostId, record.structured, 0)
+      if (hostId !== null && record.structured !== undefined) qualify(hostId, record.structured, 0)
       return
     case 'artifact':
-      if (typeof record.artifactId === 'string') hintArtifactHost(record.artifactId, hostId)
+      if (hostId !== null && typeof record.artifactId === 'string') {
+        hintArtifactHost(record.artifactId, hostId)
+      }
       return
     default:
-      qualify(hostId, entry, 0)
+      if (hostId !== null) qualify(hostId, entry, 0, fallbackHomeHostId)
   }
 }
 
-function qualifySessionView(hostId: string, value: unknown): void {
+function qualifySessionView(hostId: string | null, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
-  qualifySession(hostId, value)
+  const fallbackHomeHostId = sessionBotHomeHostOf(value)
+  if (hostId !== null) qualifySession(hostId, value)
+  else qualifySessionBot(null, value)
   const view = value as { queue?: unknown }
   if (Array.isArray(view.queue)) {
     for (const item of view.queue) {
-      const from = (item as { from?: { handoff?: unknown } } | null)?.from
-      if (from?.handoff !== undefined) qualifyHandoff(hostId, from.handoff)
+      const from = (item as { from?: unknown } | null)?.from
+      if (from !== undefined) qualifyFromSession(hostId, from, fallbackHomeHostId)
     }
   }
 }
 
-function qualifySessionSnapshot(hostId: string, value: unknown): void {
+function qualifySessionSnapshot(hostId: string | null, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
   const snapshot = value as { session?: unknown; entries?: unknown }
+  const fallbackHomeHostId = sessionBotHomeHostOf(snapshot.session)
   if (snapshot.session !== undefined) qualifySessionView(hostId, snapshot.session)
   if (Array.isArray(snapshot.entries)) {
-    for (const entry of snapshot.entries) qualifyThreadEntry(hostId, entry)
+    for (const entry of snapshot.entries) qualifyThreadEntry(hostId, entry, fallbackHomeHostId)
   }
 }
 
-function qualifyOlderPage(hostId: string, value: unknown): void {
+function qualifyOlderPage(hostId: string | null, value: unknown, sessionId?: string): void {
   if (typeof value !== 'object' || value === null) return
-  const page = value as { entries?: unknown }
+  const page = value as { sessionId?: unknown; entries?: unknown }
+  const sid =
+    sessionId ??
+    (typeof page.sessionId === 'string' && page.sessionId.length > 0 ? page.sessionId : undefined)
+  const fallbackHomeHostId = sid !== undefined ? sessionBotHomeHosts.get(sid) : undefined
   if (Array.isArray(page.entries)) {
-    for (const entry of page.entries) qualifyThreadEntry(hostId, entry)
+    for (const entry of page.entries) qualifyThreadEntry(hostId, entry, fallbackHomeHostId)
   }
 }
 
@@ -1310,11 +1445,16 @@ function qualifyAgentInboxItem(hostId: string, value: unknown): void {
 }
 
 /** Qualifies each project path in place, as a result is the host's own copy, and learns sessions. */
-function qualify(hostId: string, value: unknown, depth: number): void {
+function qualify(
+  hostId: string,
+  value: unknown,
+  depth: number,
+  fallbackHomeHostId?: string | null,
+): void {
   if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return
   if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return
   if (Array.isArray(value)) {
-    for (const item of value) qualify(hostId, item, depth + 1)
+    for (const item of value) qualify(hostId, item, depth + 1, fallbackHomeHostId)
     return
   }
   const record = value as Record<string, unknown>
@@ -1345,6 +1485,9 @@ function qualify(hostId: string, value: unknown, depth: number): void {
         outcome.botId = botKey(hostId, outcome.botId)
       }
     }
+  }
+  if (record.from !== undefined && typeof record.from === 'object' && record.from !== null) {
+    qualifyFromSession(hostId, record.from, fallbackHomeHostId)
   }
   const handoff = record.handoff as { botId?: unknown; name?: unknown } | null | undefined
   if (
@@ -1383,7 +1526,9 @@ function qualify(hostId: string, value: unknown, depth: number): void {
   for (const key in record) {
     if (!Object.hasOwn(record, key)) continue
     const item = record[key]
-    if (typeof item === 'object' && item !== null) qualify(hostId, item, depth + 1)
+    if (typeof item === 'object' && item !== null) {
+      qualify(hostId, item, depth + 1, fallbackHomeHostId)
+    }
   }
 }
 

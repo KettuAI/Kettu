@@ -399,14 +399,14 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       settings: () => ({ startModes: {} }) as never,
       botWorkHasActiveRequest: () => activeWorkRequest,
       botWorkHasUnfinishedRequest: () => unfinishedWorkSession,
-      botWorkFrom: (botId) => ({
+      botWorkFrom: (bot, level = 'commands') => ({
         sessionId: 'main-linked',
         title: 'Dev',
         bot: {
-          id: botId,
+          id: bot.botId,
           name: 'Dev',
           avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
-          level: 'commands',
+          level,
         },
       }),
       botWorkPermissionRequested: (snapshot) => {
@@ -2882,6 +2882,256 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
         ),
       ).toMatchObject({ outcome: 'declined' })
       expect(settledKeys).toContainEqual({ workSessionId: workId, key: 'computer_setup:42' })
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves botWorkFrom with level, isolates remote homeHostId from local bots, and stamps hostId fallback', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-bot-work-from-'))
+    const proj = path.join(tmp, 'proj')
+    await mkdir(proj, { recursive: true })
+    const botWorkFromCalls: Array<{ botId: string; requestId?: string; level?: string }> = []
+    let acpSeq = 0
+    const codexConfigs = new Map<string, ConfigOption[]>()
+    const makeCodexConfig = (): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'workspace-write',
+        choices: [
+          { value: 'read-only', name: 'Read-only' },
+          { value: 'workspace-write', name: 'Workspace write' },
+          { value: 'agent', name: 'Agent' },
+          { value: 'agent-full-access', name: 'Full access' },
+        ],
+      },
+    ]
+    const setModeCalls: Array<{ acpSessionId: string; value: string | boolean }> = []
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      newSession: async () => {
+        const sessionId = `acp-${++acpSeq}`
+        const config = makeCodexConfig()
+        codexConfigs.set(sessionId, config)
+        return { sessionId, config: structuredClone(config), commands: [] }
+      },
+      loadSession: async (sessionId: string) => ({
+        config: structuredClone(codexConfigs.get(sessionId) ?? makeCodexConfig()),
+        commands: [],
+      }),
+      setConfigOption: async (acpSessionId: string, optionId: string, value: string | boolean) => {
+        setModeCalls.push({ acpSessionId, value })
+        const next = (codexConfigs.get(acpSessionId) ?? makeCodexConfig()).map((opt) =>
+          opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
+        )
+        codexConfigs.set(acpSessionId, next)
+        return structuredClone(next)
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          forkSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+    const events = new Proxy({} as SessionEvents, {
+      get: () => () => {},
+    })
+    const sessions = new SessionManager({
+      platform: process.platform,
+      agents,
+      projects: {
+        has: (folder: string) => folder === proj,
+        list: () => [{ path: proj, name: 'proj', missing: false, lastOpenedAt: 1 }],
+        find: (folder: string) =>
+          folder === proj
+            ? { path: proj, name: 'proj', missing: false, lastOpenedAt: 1 }
+            : undefined,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmp, () => {}),
+      returned: returnedFile(tmp, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(tmp, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events,
+      settings: () => ({ startModes: {} }) as never,
+      botWorkFrom: (bot, level = 'commands') => {
+        botWorkFromCalls.push({ botId: bot.botId, requestId: bot.requestId, level })
+        return {
+          sessionId: 'chat-origin-1',
+          title: 'Issue #6594',
+          bot: {
+            id: bot.botId,
+            name: 'Local Bot',
+            avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+            level,
+          },
+        }
+      },
+    })
+    try {
+      await sessions.load()
+
+      // 1. Local createBotWorkSession passes actual resolved level into botWorkFrom.
+      const localWork = await sessions.createBotWorkSession({
+        projectPath: proj,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Inspect repo',
+        title: 'Local inspect',
+        level: 'read',
+        bot: {
+          botId: 'shared-bot-id',
+          role: 'work',
+          requestId: 'req-local-1',
+          homeHostId: null,
+          botName: 'Local Bot',
+          sourceKind: 'main',
+        },
+      })
+      const localSnap = await sessions.snapshot(localWork.sessionId)
+      const localPrompt = localSnap.entries.find((e) => e.kind === 'user')
+      expect(localPrompt?.kind === 'user' ? localPrompt.from : undefined).toEqual({
+        sessionId: 'chat-origin-1',
+        title: 'Issue #6594',
+        bot: {
+          id: 'shared-bot-id',
+          name: 'Local Bot',
+          avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+          level: 'read',
+        },
+      })
+      expect(botWorkFromCalls).toEqual([
+        { botId: 'shared-bot-id', requestId: 'req-local-1', level: 'read' },
+      ])
+
+      // 2. Explicit params.from overrides botWorkFrom directly.
+      const explicitFrom = {
+        sessionId: 'chat-explicit',
+        title: 'Explicit Chat',
+        bot: {
+          id: 'shared-bot-id',
+          name: 'Explicit Bot',
+          avatar: { kind: 'preset' as const, preset: 'whale' as const, palette: 'cyan' as const },
+          level: 'full' as const,
+        },
+      }
+      const explicitWork = await sessions.createBotWorkSession({
+        projectPath: proj,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Run task',
+        title: 'Explicit work',
+        level: 'full',
+        bot: {
+          botId: 'shared-bot-id',
+          role: 'work',
+          requestId: 'req-local-2',
+          homeHostId: null,
+          botName: 'Explicit Bot',
+          sourceKind: 'main',
+        },
+        from: explicitFrom,
+      })
+      const explicitSnap = await sessions.snapshot(explicitWork.sessionId)
+      const explicitPrompt = explicitSnap.entries.find((e) => e.kind === 'user')
+      expect(explicitPrompt?.kind === 'user' ? explicitPrompt.from : undefined).toEqual(
+        explicitFrom,
+      )
+      expect(botWorkFromCalls).toHaveLength(1)
+
+      // 3. Remote-dispatched work session with homeHostId != null never queries local botWorkFrom
+      // even when botId collides with a synced local Bot, and stamps hostId + resolved level.
+      const remoteCreated = await sessions.create({
+        agentId: 'codex',
+        projectPath: proj,
+        prompt: [{ type: 'text', text: 'Remote prompt without from' }],
+        title: 'Remote work',
+        scope: { level: 'read', web: false },
+        bot: {
+          botId: 'shared-bot-id',
+          role: 'work',
+          requestId: 'req-remote-1',
+          homeHostId: 'host-remote-origin',
+          botName: 'Remote Bot',
+          sourceKind: 'main',
+        },
+      })
+      const remoteSnap = await sessions.snapshot(remoteCreated.id)
+      const remotePrompt = remoteSnap.entries.find((e) => e.kind === 'user')
+      expect(remotePrompt?.kind === 'user' ? remotePrompt.from : undefined).toEqual({
+        sessionId: '',
+        title: 'Remote Bot',
+        hostId: 'host-remote-origin',
+        bot: {
+          id: 'shared-bot-id',
+          name: 'Remote Bot',
+          level: 'read',
+        },
+      })
+      expect(botWorkFromCalls).toHaveLength(1)
+
+      // 4. Follow-up sendFromTool on a bot_private work session preserves from.bot without
+      // lowering the session's own mode.
+      const modeCallsBeforeFollowUp = setModeCalls.length
+      const followUpFrom = {
+        sessionId: 'chat-explicit',
+        title: 'Explicit Chat',
+        bot: {
+          id: 'shared-bot-id',
+          name: 'Explicit Bot',
+          avatar: { kind: 'preset' as const, preset: 'whale' as const, palette: 'cyan' as const },
+          level: 'commands' as const,
+        },
+      }
+      await sessions.sendFromTool(explicitWork.sessionId, 'Follow-up step', followUpFrom, false)
+      const afterFollowUp = await sessions.snapshot(explicitWork.sessionId)
+      const userEntries = afterFollowUp.entries.filter((e) => e.kind === 'user')
+      expect(userEntries).toHaveLength(2)
+      expect(userEntries[1]?.kind === 'user' ? userEntries[1].from : undefined).toEqual(
+        followUpFrom,
+      )
+      expect(setModeCalls).toHaveLength(modeCallsBeforeFollowUp)
     } finally {
       sessions.shutdown()
       await sessions.flush()

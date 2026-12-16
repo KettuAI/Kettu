@@ -460,6 +460,98 @@ describe("send_message to a Bot's job", () => {
     expect(sideFrom?.sessionId).toBe('bot-side')
     expect(sideFrom?.report).toBeUndefined()
   })
+
+  it('preserves Bot identity on follow-up send_message calls to own local and remote bot_work sessions', async () => {
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'sent' }))
+    const sendRemoteFromTool = vi.fn(async () => ({ delivered: 'sent' as const }))
+    const sessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', botId: 'bot-a', title: 'Issue #6594' },
+      { ...session('job-priv', null), origin: 'bot_work', botId: 'bot-a', projectPath: '/granted' },
+    ]
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'devbox',
+      name: 'DevBox',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/granted', name: 'granted' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+    }
+    const avatar = { kind: 'preset' as const, preset: 'owl' as const, palette: 'indigo' as const }
+    const t = new SessionTools({
+      info: (sid: string) => sessions.find((item) => item.id === sid) ?? null,
+      name: (sid: string) => sessions.find((item) => item.id === sid)?.title ?? sid,
+      send,
+      starterRank: () => null,
+      botIdOfSession: (sid: string) => sessions.find((item) => item.id === sid)?.botId ?? null,
+      botUserSessionLevel: () => 'write',
+      botSender: () => ({ name: 'Github Issue', avatar }),
+      dispatcher: {
+        resolveHost: async (ref: string) => (ref === 'devbox' ? remoteHost : null),
+        inspectRemoteSession: async () => ({
+          summary: {
+            id: 'remote-own',
+            title: 'Remote job',
+            agentId: 'codex' as const,
+            status: 'ready' as const,
+            attention: 'none' as const,
+            permissionCount: 0,
+            createdAt: 0,
+            updatedAt: 0,
+            parentId: null,
+            origin: 'bot_work' as ToolSessionOrigin,
+            routine: null,
+            bot: { botId: 'bot-a', role: 'work' as const, requestId: 'req-r1', homeHostId: null },
+            description: null,
+            missing: false,
+            projectPath: '/granted',
+            archivedAt: null,
+            worktree: null,
+          },
+          mode: null,
+          choices: { model: null, effort: null },
+        }),
+        isRemoteStartedBy: () => false,
+        sendRemoteFromTool,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botCaller: Caller = { sessionId: 'bot-main', project: '/repo' }
+
+    const localRes = await t.call(botCaller, 'send_message', {
+      id: 'job-priv',
+      text: 'Continue locally',
+    })
+    expect(localRes.isError).toBeUndefined()
+    expect(send).toHaveBeenLastCalledWith(
+      'job-priv',
+      'Continue locally',
+      {
+        sessionId: 'bot-main',
+        title: 'Issue #6594',
+        bot: { id: 'bot-a', name: 'Github Issue', avatar, level: 'write' },
+      },
+      false,
+    )
+
+    const remoteRes = await t.call(botCaller, 'send_message', {
+      host: 'devbox',
+      id: 'remote-own',
+      text: 'Continue remotely',
+    })
+    expect(remoteRes.isError).toBeUndefined()
+    expect(sendRemoteFromTool).toHaveBeenLastCalledWith({
+      originSessionId: 'bot-main',
+      targetHost: remoteHost,
+      targetSessionId: 'remote-own',
+      text: 'Continue remotely',
+      now: false,
+      report: true,
+      bot: { id: 'bot-a', name: 'Github Issue', avatar, level: 'write' },
+      ownBotWork: true,
+    })
+  })
 })
 
 function work(sessionId: string, running: Partial<RunningWork> = {}): RunningWork {
