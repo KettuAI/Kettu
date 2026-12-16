@@ -458,6 +458,7 @@ export class BrowserTools {
           text: result.text,
           value: result.value,
           ...(result.image ? { image: result.image } : {}),
+          ...(result.imageMimeType ? { imageMimeType: result.imageMimeType } : {}),
         },
       }
     } catch (caught) {
