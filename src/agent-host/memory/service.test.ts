@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +19,7 @@ import {
   type PluginMemoryScope,
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { claudeMemoryDir } from './claude-import'
+import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { INDEX_BYTES } from './index-text'
 import { MemoryError, MemoryService, projectDirName, type MemoryServiceDeps } from './service'
 import {
@@ -560,6 +560,77 @@ describe('MemoryService import', () => {
     expect(await code(memory.import([{ agentId: 'codex' as AgentId, project }], []))).toBe(
       'not_found',
     )
+  })
+
+  it('caches unchanged Claude memory files, deduplicates secret warnings, and invalidates on edits (#6504)', async () => {
+    const warnings: string[] = []
+    const memory = new MemoryService({
+      root,
+      log: (level, message) => {
+        if (level === 'warn') warnings.push(message)
+      },
+      projects: () => projects,
+      claudeAgents: () => [{ agentId: AGENT, name: 'Claude Code', configDir: claudeDir }],
+      now: () => now,
+    })
+
+    // First overview scans disk and logs the secret skip warning for leaked.md once.
+    expect((await memory.overview()).importable).toBe(2)
+    expect(warnings.filter((line) => line.includes('leaked.md'))).toHaveLength(1)
+
+    // Expire overview cache and also invalidate via a write: repeated scans must NOT re-log leaked.md.
+    now += 60_000
+    expect((await memory.overview()).importable).toBe(2)
+    await memory.importScan()
+    await memory.save(scopeOf(), null, { ...draft('Use pnpm'), body: 'Always pnpm.' }, USER)
+    expect((await memory.overview()).importable).toBe(1)
+    expect(warnings.filter((line) => line.includes('leaked.md'))).toHaveLength(1)
+
+    // Editing MEMORY.md to change a linked title invalidates the affected entry accurately.
+    const folder = claudeMemoryDir(claudeDir, project)
+    const indexPath = path.join(folder, 'MEMORY.md')
+    await writeFile(
+      indexPath,
+      '- [Use pnpm](use-pnpm.md) - pkg\n- [Keep answers concise](short-replies.md) - tone\n',
+    )
+    const future = new Date((now + 120_000) / 1000)
+    await utimes(indexPath, future, future)
+    const afterTitleChange = await memory.importScan()
+    expect(afterTitleChange.sources[0]?.entries.map((entry) => entry.title)).toEqual([
+      'Keep answers concise',
+    ])
+
+    // Removing the secret from leaked.md invalidates its cached skip decision immediately.
+    const leakedPath = path.join(folder, 'leaked.md')
+    await writeFile(
+      leakedPath,
+      '---\nname: leaked\ndescription: Clean note\n---\n\nNo secrets anymore.\n',
+    )
+    await utimes(leakedPath, future, future)
+    now += 60_000
+    expect((await memory.overview()).importable).toBe(2)
+
+    // Direct ClaudeMemoryCache verification across multiple files & directories.
+    const cache = new ClaudeMemoryCache()
+    const directWarnings: string[] = []
+    const extraDir = path.join(dir, 'direct-claude')
+    await mkdir(extraDir, { recursive: true })
+    await writeFile(
+      path.join(extraDir, 'secret.md'),
+      `---\nname: secret\ndescription: Key\n---\n\nghp_${'b2'.repeat(18)}\n`,
+    )
+    await writeFile(
+      path.join(extraDir, 'ok.md'),
+      '---\nname: ok\ndescription: Useful\n---\n\nAlways test.\n',
+    )
+    const directLog = (level: 'info' | 'warn' | 'error', message: string): void => {
+      if (level === 'warn') directWarnings.push(message)
+    }
+    const first = await readClaudeMemory(extraDir, directLog, cache)
+    const second = await readClaudeMemory(extraDir, directLog, cache)
+    expect(first).toHaveLength(1)
+    expect(second).toHaveLength(1)
+    expect(directWarnings).toHaveLength(1)
   })
 
   it('cuts a long body to fit and says where the whole text is', async () => {
