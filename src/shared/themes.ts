@@ -245,9 +245,12 @@ export const THEME_BACKGROUND_TOKENS = [
   'viewer-scrim',
 ] as const satisfies readonly ThemeToken[]
 
+export type ThemeBackgroundToken = (typeof THEME_BACKGROUND_TOKENS)[number]
+
 const BACKGROUND_TOKENS: ReadonlySet<string> = new Set(THEME_BACKGROUND_TOKENS)
 
-export const isThemeBackgroundToken = (name: string): boolean => BACKGROUND_TOKENS.has(name)
+export const isThemeBackgroundToken = (name: string): name is ThemeBackgroundToken =>
+  BACKGROUND_TOKENS.has(name)
 
 /**
  * Tokens added after themes were first made, or whose built-in value no longer follows another
@@ -350,6 +353,7 @@ export const PREVIEW_TOKENS = [
   'border-strong',
   'primary-from',
   'primary-to',
+  'primary-foreground',
 ] as const satisfies readonly ThemeToken[]
 
 /**
@@ -1184,11 +1188,8 @@ function parseGradientStop(raw: string, conic: boolean): Rgba | null {
   return color
 }
 
-/**
- * Checks a safe CSS gradient (`linear-gradient`, `radial-gradient`, `conic-gradient` and their
- * repeating forms) whose stops all pass `parseColor`. Returns the first stop color or null.
- */
-export function gradientFallbackColor(value: string): Rgba | null {
+/** Returns parsed gradient stop colors in order, or null when the gradient is invalid. */
+function parseGradientStops(value: string): Rgba[] | null {
   const trimmed = value.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_GRADIENT) return null
   if (/[;{}\\]|\/\*|url\s*\(|var\s*\(/i.test(trimmed)) return null
@@ -1206,13 +1207,27 @@ export function gradientFallbackColor(value: string): Rgba | null {
   }
   const stops = args.slice(startIndex)
   if (stops.length < 2) return null
-  let fallback: Rgba | null = null
+  const colors: Rgba[] = []
   for (const stop of stops) {
     const color = parseGradientStop(stop, conic)
     if (!color) return null
-    fallback ??= color
+    colors.push(color)
   }
-  return fallback
+  return colors
+}
+
+/**
+ * Checks a safe CSS gradient (`linear-gradient`, `radial-gradient`, `conic-gradient` and their
+ * repeating forms) whose stops all pass `parseColor`. Returns the first stop color or null.
+ */
+export function gradientFallbackColor(value: string): Rgba | null {
+  return parseGradientStops(value)?.[0] ?? null
+}
+
+/** Returns true when a valid CSS gradient contains any stop with alpha < 1. */
+export function gradientHasAlpha(value: string): boolean {
+  const stops = parseGradientStops(value)
+  return stops !== null && stops.some((stop) => stop.a < 1)
 }
 
 /** Returns a trimmed safe gradient string, or null when the value is not an allowed gradient. */

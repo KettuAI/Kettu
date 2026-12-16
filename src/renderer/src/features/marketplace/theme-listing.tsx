@@ -30,6 +30,7 @@ import {
 } from '@shared/market-community'
 import type { MarketListing, MarketThemePart } from '@shared/market-publish'
 import { THEME_MODES, themeVariant, type ThemeColors, type ThemeMode } from '@shared/themes'
+import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
@@ -47,7 +48,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { CONFIRM } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
-  previewColors,
   themeColors,
   themeContrast,
   themeFile,
@@ -171,10 +171,10 @@ export function ThemeListingPage({
   const stageStyle = useMemo(() => {
     const resolved: Record<string, string> = installed
       ? themeColors(installed.theme, activeMode)
-      : {
-          ...BUILTIN_COLORS[activeMode],
-          ...previewColors(summary?.preview[activeMode] as ThemeColors | undefined, activeMode),
-        }
+      : resolvePreviewStageColors(
+          summary?.preview[activeMode] as ThemeColors | undefined,
+          BUILTIN_COLORS[activeMode],
+        )
     return Object.fromEntries(
       Object.entries(resolved).map(([token, value]) => [`--${token}`, value]),
     ) as CSSProperties

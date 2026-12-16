@@ -758,6 +758,7 @@ describe('runMarketCall', () => {
           light: {
             'bg-app': '#ffffff',
             'primary-to': '#112233',
+            'primary-foreground': '#f8f9fc',
             'not-a-token': '#000000',
             'bg-sidebar': 'javascript:alert(1)',
           },
@@ -786,7 +787,11 @@ describe('runMarketCall', () => {
     expect(listing.theme).toEqual({
       modes: ['light', 'dark'],
       preview: {
-        light: { 'bg-app': '#ffffff', 'primary-to': '#112233' },
+        light: {
+          'bg-app': '#ffffff',
+          'primary-to': '#112233',
+          'primary-foreground': '#f8f9fc',
+        },
         dark: { 'bg-app': '#101218' },
       },
       image: {

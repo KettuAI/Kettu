@@ -171,14 +171,30 @@ function MarketSpaceSwitcher({
           ? installedRef.current
           : null
 
-    if (!btn || !btn.offsetWidth) {
+    if (!btn) {
       pill.dataset.visible = 'false'
       wasVisibleRef.current = false
       return
     }
 
-    const targetLeft = btn.offsetLeft
-    const targetRight = Math.max(2, track.clientWidth - targetLeft - btn.offsetWidth)
+    const trackRect = track.getBoundingClientRect()
+    const btnRect = btn.getBoundingClientRect()
+    if (trackRect.width <= 0 || btnRect.width <= 0) {
+      pill.dataset.visible = 'false'
+      wasVisibleRef.current = false
+      return
+    }
+
+    // Measure with subpixel rects normalized by transform scale and actual border thickness so
+    // non-integer DPI scaling (e.g. Windows 125%) never drifts left/right by an integer pixel.
+    const styles = getComputedStyle(track)
+    const layoutWidth = parseFloat(styles.width)
+    const scaleX = layoutWidth > 0 ? trackRect.width / layoutWidth : 1
+    const borderLeft = parseFloat(styles.borderLeftWidth) || 0
+    const borderRight = parseFloat(styles.borderRightWidth) || 0
+    const innerWidth = Math.max(0, trackRect.width / scaleX - borderLeft - borderRight)
+    const targetLeft = Math.max(0, (btnRect.left - trackRect.left) / scaleX - borderLeft)
+    const targetRight = Math.max(0, innerWidth - targetLeft - btnRect.width / scaleX)
     const prevLeft = parseFloat(pill.style.left)
     // 首次就位、尺寸校准或从个人页返回时先无过渡落位，再原地弹入，避免从旧位置横飞。
     const instant =

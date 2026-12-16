@@ -7,18 +7,19 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  BundleRef,
-  CommunityDirectory,
-  CommunityInstalled,
-  CommunityItem,
-  CommunityListing,
-  CommunityStanding,
-  CommunityWorkflow,
+import {
+  mergeCommunityLocales,
+  workflowLocalesToMarket,
+  type BundleRef,
+  type CommunityDirectory,
+  type CommunityInstalled,
+  type CommunityItem,
+  type CommunityListing,
+  type CommunityStanding,
+  type CommunityWorkflow,
 } from '@shared/market-community'
 import {
   LISTING_ID,
-  PUBLISH_LIMITS,
   VERSION,
   isPublishableKind,
   type MarketAccount,
@@ -44,7 +45,7 @@ import { t } from '../i18n'
 import { renameWithRetry, type LogFn } from '../storage'
 import { parseWorkflow, problemText } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
-import { WORKFLOW_FILE, utf8 } from './publish-check'
+import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
 import { MarketCallError } from './publish-tools'
 import { catalogServer } from './registry'
 
@@ -104,8 +105,12 @@ function refuse(message: string): HostError {
 }
 
 /** The files of a version as the service lists them, or why none of them is written. */
-export function checkFileList(files: readonly VersionFile[]): void {
-  if (files.length > PUBLISH_LIMITS.files) throw refuse(t('marketCommunity.tooLarge'))
+export function checkFileList(
+  files: readonly VersionFile[],
+  kind: PublishableKind | null = null,
+): void {
+  const limits = publishLimitsFor(kind)
+  if (files.length > limits.files) throw refuse(t('marketCommunity.tooLarge'))
   let bytes = 0
   const seen = new Set<string>()
   for (const file of files) {
@@ -120,7 +125,7 @@ export function checkFileList(files: readonly VersionFile[]): void {
       throw refuse(t('marketCommunity.mismatch', { path: file.path }))
     }
     bytes += file.size
-    if (bytes > PUBLISH_LIMITS.bytes) throw refuse(t('marketCommunity.tooLarge'))
+    if (bytes > limits.bytes) throw refuse(t('marketCommunity.tooLarge'))
   }
 }
 
@@ -451,15 +456,19 @@ export class MarketCommunityService {
     return result
   }
 
-  /** The rows, a plugin's with its icon and a theme's with its preview image as data URLs. */
-  private withIcons(
+  /**
+   * The rows, a plugin's with its icon, a theme's with its preview image as data URLs, and a
+   * workflow lacking cloud locales enriched from its cached `workflow.yaml` so uninstalled cards
+   * show localized titles and descriptions immediately.
+   */
+  private async withIcons(
     rows: readonly (readonly [
       CommunityItem,
       MarketIcon | null | undefined,
       MarketIcon | null | undefined,
     ])[],
   ): Promise<CommunityItem[]> {
-    return Promise.all(
+    const enriched = await Promise.all(
       rows.map(async ([item, icon, themeImg]) => {
         if (item.kind === 'agent-plugin') return { ...item, icon: await this.iconOf(icon) }
         if (item.kind === 'theme') {
@@ -469,6 +478,45 @@ export class MarketCommunityService {
         return item
       }),
     )
+    const missingWorkflowIndexes: number[] = []
+    for (let i = 0; i < enriched.length; i++) {
+      const item = enriched[i]!
+      if (
+        item.kind === 'workflow' &&
+        (!item.locales || Object.keys(item.locales).length === 0) &&
+        item.version !== null &&
+        VERSION.test(item.version)
+      ) {
+        missingWorkflowIndexes.push(i)
+      }
+    }
+    if (missingWorkflowIndexes.length > 0) {
+      let next = 0
+      const worker = async (): Promise<void> => {
+        while (next < missingWorkflowIndexes.length) {
+          const idx = missingWorkflowIndexes[next++]!
+          const item = enriched[idx]!
+          const locales = await this.workflowLocalesOf(item.id, item.version!)
+          if (locales) enriched[idx] = mergeCommunityLocales(item, locales)
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(PARALLEL, missingWorkflowIndexes.length) }, worker),
+      )
+    }
+    return enriched
+  }
+
+  private async workflowLocalesOf(
+    id: string,
+    version: string,
+  ): Promise<CommunityItem['locales'] | undefined> {
+    try {
+      const summary = await this.workflowSummary({ id, version })
+      return workflowLocalesToMarket(summary?.locales)
+    } catch {
+      return undefined
+    }
   }
 
   private async iconOf(icon: MarketIcon | null | undefined): Promise<string | null> {
@@ -552,7 +600,9 @@ export class MarketCommunityService {
     return { status: 'available', items }
   }
 
-  private async workflowSummary(listing: MarketListing): Promise<WorkflowSummary | null> {
+  private async workflowSummary(
+    listing: Pick<MarketListing, 'id' | 'version'>,
+  ): Promise<WorkflowSummary | null> {
     const { id, version } = listing
     const hit = this.workflowSummaries.get(id)
     if (hit?.version === version) return hit.summary
@@ -581,7 +631,19 @@ export class MarketCommunityService {
   async listing(id: string): Promise<CommunityListing> {
     const found = await this.read(id)
     if (found.state !== 'listed') return found
-    const { listing } = found
+    let { listing } = found
+    if (
+      listing.kind === 'workflow' &&
+      (!listing.locales || Object.keys(listing.locales).length === 0) &&
+      VERSION.test(listing.version)
+    ) {
+      const cached = this.workflowSummaries.get(listing.id)
+      if (cached?.version === listing.version) {
+        const summary = await cached.summary.catch(() => null)
+        const locales = workflowLocalesToMarket(summary?.locales)
+        if (locales) listing = mergeCommunityLocales(listing, locales)
+      }
+    }
     const server = listing.kind === 'mcp-server' ? communityServer(listing, listing.server) : null
     let bundle: BundleRef | null = null
     if (listing.kind === 'mcp-server' && !server) {
@@ -681,7 +743,7 @@ export class MarketCommunityService {
     const version = await this.api(() =>
       this.deps.call({ kind: 'version', id: listing.id, version: listing.version }),
     )
-    checkFileList(version.files)
+    checkFileList(version.files, kind)
     const files: DownloadedFile[] = new Array<DownloadedFile>(version.files.length)
     let next = 0
     const worker = async (): Promise<void> => {

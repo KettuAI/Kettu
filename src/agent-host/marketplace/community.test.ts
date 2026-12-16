@@ -13,7 +13,7 @@ import type {
 } from '@shared/market-publish'
 import { setLocale } from '../i18n'
 import { checkPreviewImage } from '../plugins/icon'
-import { MarketCommunityService, safeFilePath, writeFolder } from './community'
+import { MarketCommunityService, checkFileList, safeFilePath, writeFolder } from './community'
 import { MarketIcons } from './icons'
 import { WorkflowLibrary, workflowsFile } from '../workflow/library'
 import { WorkflowTools } from '../workflow/tools'
@@ -630,6 +630,58 @@ steps:
       ])
     })
 
+    it('enriches uninstalled workflow directory listings missing cloud locales from workflow.yaml (#5700)', async () => {
+      const officialNoLocales = workflowListing({
+        id: 'officialwf',
+        official: true,
+        slug: 'incident-investigation',
+        name: 'Incident investigation',
+      })
+      const withCloudLocales = workflowListing({
+        id: 'cloudlocwf',
+        slug: 'review',
+        name: 'Code review',
+        locales: { 'zh-CN': { title: '云端代码审查', description: '云端描述' } },
+      })
+      const f = published({
+        directory: [officialNoLocales, withCloudLocales],
+        listings: {
+          officialwf: officialNoLocales,
+          cloudlocwf: withCloudLocales,
+        },
+        files: {
+          'workflow.yaml': WORKFLOW.replace(
+            'steps:\n',
+            `locales:
+  zh-CN:
+    name: 故障调查
+    description: 按步骤定位并复盘线上故障。
+steps:
+`,
+          ),
+        },
+      })
+      const community = service(f)
+      const dir = await community.directory({ kind: 'workflow' }, true)
+
+      expect(dir.items[0]?.locales).toEqual({
+        'zh-CN': { title: '故障调查', description: '按步骤定位并复盘线上故障。' },
+      })
+      expect(dir.items[1]?.locales).toEqual({
+        'zh-CN': { title: '云端代码审查', description: '云端描述' },
+      })
+      // Only the workflow missing cloud locales fetched workflow.yaml.
+      expect(f.calls.filter((call) => call.kind === 'version')).toEqual([
+        { kind: 'version', id: 'officialwf', version: '1.0.0' },
+      ])
+
+      // Subsequent listing() reuses the cached workflow locales immediately.
+      const detail = await community.listing('officialwf')
+      expect(detail.state === 'listed' ? detail.listing.locales : null).toEqual({
+        'zh-CN': { title: '故障调查', description: '按步骤定位并复盘线上故障。' },
+      })
+    })
+
     it('keeps an installed listing in the library unapproved, with its listing and version', async () => {
       const f = published()
       const lib = await workflowLibrary()
@@ -971,6 +1023,30 @@ steps:
           preview: true,
         },
       ])
+    })
+
+    it('allows theme downloads up to 25 MiB and 500 files while keeping 10 MiB / 400 files for other kinds', () => {
+      const hash = 'a'.repeat(64)
+      const videoEntry: VersionFile[] = [
+        { path: 'theme.json', size: 512, sha256: hash },
+        { path: 'assets/bg.mp4', size: 15 * 1024 * 1024, sha256: hash },
+      ]
+      expect(() => checkFileList(videoEntry, 'theme')).not.toThrow()
+      expect(() => checkFileList(videoEntry, 'skill')).toThrow()
+      expect(() =>
+        checkFileList(
+          [...videoEntry, { path: 'assets/bg2.mp4', size: 11 * 1024 * 1024, sha256: hash }],
+          'theme',
+        ),
+      ).toThrow()
+
+      const many = Array.from({ length: 450 }, (_, i) => ({
+        path: `assets/i${i}.svg`,
+        size: 16,
+        sha256: hash,
+      }))
+      expect(() => checkFileList(many, 'theme')).not.toThrow()
+      expect(() => checkFileList(many, 'skill')).toThrow()
     })
   })
 })

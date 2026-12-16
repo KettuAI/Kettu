@@ -9,8 +9,9 @@ import {
   attentionText,
 } from '@shared/attention'
 import {
+  isPlayableNotificationSoundPreset,
   resolveNotificationSound,
-  resolveTestNotificationSound,
+  resolveTestNotificationSoundTarget,
   type NotificationSoundPreset,
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
@@ -86,8 +87,28 @@ export function playAttentionSound(
   playScenarioSound(attentionSoundScenario(message), settings, options)
 }
 
-/** Plays an immediate Settings preview sound for a built-in preset. */
-export function previewNotificationSound(preset: NotificationSoundPreset): Promise<boolean> {
+/**
+ * Plays an immediate Settings preview sound: uses the active theme/mix audio file for `scenario`
+ * when configured, falling back to the built-in preset chime.
+ */
+export async function previewNotificationSound(
+  preset: NotificationSoundPreset,
+  scenario?: NotificationSoundScenario,
+): Promise<boolean> {
+  if (!isPlayableNotificationSoundPreset(preset)) {
+    return notificationSoundPlayer.preview(preset)
+  }
+  const resolver = scenario ? themeSoundResolver : null
+  if (resolver && scenario) {
+    try {
+      const themeFile = await resolver(scenario)
+      if (themeFile && (await notificationSoundPlayer.playFile(themeFile, { preview: true }))) {
+        return true
+      }
+    } catch {
+      // Fall back to the built-in preview preset below.
+    }
+  }
   return notificationSoundPlayer.preview(preset)
 }
 
@@ -327,8 +348,8 @@ export class RepeatedNotices {
 /** A sample from Settings › Notifications, shown even while a window is focused. */
 export function notifyTest(settings: SettingsFile): boolean {
   if (!Notification.isSupported()) return false
-  const preset = resolveTestNotificationSound(settings.notifications)
-  if (preset) void notificationSoundPlayer.preview(preset)
+  const target = resolveTestNotificationSoundTarget(settings.notifications)
+  if (target) void previewNotificationSound(target.preset, target.scenario)
   const notification = new Notification({
     title: t('notifications.testTitle'),
     body: t('notifications.testBody'),

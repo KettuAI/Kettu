@@ -73,7 +73,9 @@ import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import {
   isNotificationSoundPreset,
+  isNotificationSoundScenario,
   type NotificationSoundPreset,
+  type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
 import { isComputerPermissionKind } from '@shared/computer-use'
@@ -816,6 +818,17 @@ export function notificationSoundPresetArg(value: unknown): NotificationSoundPre
   return value
 }
 
+/** Optional notification scenario sent with sound previews so theme overrides can be resolved. */
+export function optionalNotificationSoundScenarioArg(
+  value: unknown,
+): NotificationSoundScenario | undefined {
+  if (value === null || value === undefined) return undefined
+  if (!isNotificationSoundScenario(value)) {
+    throw new Error(`Unknown notification sound scenario "${String(value)}"`)
+  }
+  return value
+}
+
 /**
  * Routes a session link open across built-in views, external desktop browsers (Desktop extension
  * or Chrome direct), and the system browser fallback when the external browser is unavailable.
@@ -1275,8 +1288,11 @@ export function registerIpcHandlers({
   })
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
-  handle('notifications:preview-sound', 1, (_, sound) =>
-    previewNotificationSound(notificationSoundPresetArg(sound)),
+  handle('notifications:preview-sound', 2, (_, sound, scenario) =>
+    previewNotificationSound(
+      notificationSoundPresetArg(sound),
+      optionalNotificationSoundScenarioArg(scenario),
+    ),
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())

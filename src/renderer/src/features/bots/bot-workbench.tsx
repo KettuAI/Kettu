@@ -54,6 +54,7 @@ import { resolveBotChatSessionId } from '@shared/prompt-stash'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -2463,6 +2464,7 @@ export function BotEmptyComposer({
       data-variant="new"
       data-locked={bot.paused || offline || undefined}
     >
+      <ThemeRegionBackground region="composer" />
       <ChatComposer
         top={
           stash.items.length > 0 ? (

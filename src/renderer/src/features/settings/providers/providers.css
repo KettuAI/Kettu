@@ -1480,11 +1480,13 @@
   max-width: 280px;
   padding: 8px 10px;
   border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--shell-ink);
-  color: var(--shell-on-ink);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
   font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 16px;
-  box-shadow: var(--thread-float-shadow);
+  box-shadow:
+    0 0 0 var(--hairline) var(--tooltip-border),
+    var(--elevation-popover);
   pointer-events: none;
 }
 .kmp-tip b {
