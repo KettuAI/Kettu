@@ -12,13 +12,13 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
-import type { UpdateStatus } from '@shared/updates'
+import { deriveAboutUpdatesSummary, type UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { useRefresh } from '@renderer/components/refresh'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { useHostContext } from '@renderer/lib/host-features'
+import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
@@ -366,35 +366,82 @@ export function UpdateRow({
 /** Compact summary line in Settings › About linking cleanly to the dedicated Settings › Updates page. */
 export function AboutUpdatesSummaryRow({ status }: { status?: UpdateStatus | null }) {
   const { t } = useTranslation('settings')
-  const storeKind = useUpdatesStore((s) =>
-    status === undefined ? (s.status?.state.kind ?? null) : null,
-  )
-  const storeCurrent = useUpdatesStore((s) =>
-    status === undefined ? (s.status?.current ?? null) : null,
-  )
-  const stateKind = status === undefined ? storeKind : (status?.state.kind ?? null)
-  const current = status === undefined ? storeCurrent : (status?.current ?? null)
+  const storeStatus = useUpdatesStore((s) => (status === undefined ? s.status : null))
+  const justChecked = useUpdatesStore((s) => s.justChecked)
+  const resolvedStatus = status === undefined ? storeStatus : status
+  const current = resolvedStatus?.current ?? null
+  const updatable = useHostHas('updates')
+  const onHost = useHostContext()
+  const githubOnly = useGitHubOnly()
+  const now = useNow()
   const fleet = useFleetCombinedView()
-  const attentionCount = !isWeb ? fleet.combined.totalAttention : 0
-  const availableCount = !isWeb
-    ? fleet.combined.totalTriggerable
-    : stateKind === 'available' || stateKind === 'ready'
-      ? 1
-      : 0
+  const summary = deriveAboutUpdatesSummary({
+    isWeb,
+    status: resolvedStatus,
+    justChecked,
+    updatable,
+    githubOnly,
+    fleetAttentionCount: !isWeb ? fleet.combined.totalAttention : 0,
+    fleetAvailableCount: !isWeb ? fleet.combined.totalTriggerable : 0,
+    fleetLastCheckedAt: !isWeb ? fleet.lastCheckedAt : null,
+  })
 
-  const title =
-    attentionCount > 0
-      ? t('about.updates.summaryAttention', { count: attentionCount })
-      : availableCount > 0
-        ? t('about.updates.summaryAvailable', { count: availableCount })
-        : t('about.updates.upToDate')
-  const detail = current ? t('about.updates.summaryVersion', { version: current }) : null
+  let title: string
+  switch (summary.kind) {
+    case 'attention':
+      title = t('about.updates.summaryAttention', { count: summary.count })
+      break
+    case 'available':
+      title = t('about.updates.summaryAvailable', { count: summary.count })
+      break
+    case 'none':
+      title = t('about.updates.none', onHost)
+      break
+    case 'notChecked':
+      title = t('about.updates.notChecked')
+      break
+    case 'checking':
+      title = t('about.updates.checking')
+      break
+    case 'downloading':
+      title = t('about.updates.downloading', { version: summary.version })
+      break
+    case 'moving':
+      title = t('about.updates.moving')
+      break
+    case 'moveFailed':
+      title = t('about.updates.moveFailed')
+      break
+    case 'githubUnreachable':
+      title = t('about.updates.githubUnreachable')
+      break
+    case 'failed':
+      title = t('about.updates.failed')
+      break
+    case 'offDevelopment':
+      title = t('about.updates.offDevelopment')
+      break
+    case 'offPackageManager':
+      title = t('about.updates.offPackageManager')
+      break
+    case 'upToDate':
+      title = t('about.updates.upToDate')
+      break
+  }
+
+  const detailParts = [
+    current ? t('about.updates.summaryVersion', { version: current }) : null,
+    summary.checkedAt !== null
+      ? t('about.updates.checkedAgo', { ago: mediumAgo(summary.checkedAt, now) })
+      : null,
+  ].filter(Boolean)
+  const detail = detailParts.length > 0 ? detailParts.join(' · ') : null
 
   return (
     <div className="k-line">
       <span className="ui-sg-label">
         <b className="k-row-title">
-          {attentionCount > 0 && <span className="k-dot" data-tone="warn" aria-hidden="true" />}
+          {summary.showDot && <span className="k-dot" data-tone="warn" aria-hidden="true" />}
           {title}
         </b>
         {detail && <small className="k-num">{detail}</small>}
@@ -415,7 +462,7 @@ export function AboutUpdatesSummaryRow({ status }: { status?: UpdateStatus | nul
           </SetButton>
         )}
         <SetButton
-          variant={attentionCount > 0 || availableCount > 0 ? 'primary' : 'secondary'}
+          variant={summary.highlight ? 'primary' : 'secondary'}
           iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
           onClick={() => openSettings('updates')}
         >

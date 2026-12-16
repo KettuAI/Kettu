@@ -2,7 +2,7 @@
 // agents, and every view shows the newest of those readings.
 
 import type { AgentStatus, PlanLimit, PlanResets, ResetsError } from '@shared/agent-host'
-import { planAccountKey } from '@shared/plan-accounts'
+import { planAccountCardKey, planAccountKey, planOwnKey } from '@shared/plan-accounts'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { AgentId } from '@shared/thread'
 
@@ -71,10 +71,10 @@ export function newestLimits(
 }
 
 /** A key for what is one computer's own, such as an agent whose account cannot be told. */
-export const ownKey = (hostId: string | null, id: string): string => `${hostId ?? ''}/${id}`
+export const ownKey = planOwnKey
 
 /** The key of an account's card or read, the same on every computer. */
-export const accountCardKey = (account: string): string => `account:${account}`
+export const accountCardKey = planAccountCardKey
 
 /** The reset credits an account holds, as last read on any of its computers. */
 export interface CardResets {

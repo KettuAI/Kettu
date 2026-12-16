@@ -14,6 +14,7 @@ import {
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
 import { FLEET_RESTART_INCOMPLETE_ERROR, type FleetNodeSnapshot } from '@shared/fleet-updates'
+import { shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -212,11 +213,22 @@ export function UpdatesHero() {
   const view = deriveFleetViewModel(fleet, { now, t: tUpdates })
   const localChecking = localStatus?.state.kind === 'checking'
   const marketChecking = useMarketplaceStore((s) => s.checkingUpdates)
-  const showActions =
-    !isWeb && (hasRemoteHosts || (updatable !== false && localStatus?.state.kind !== 'off'))
+  const [checkingLocal, setCheckingLocal] = useState(false)
+  const showActions = shouldShowUpdatesHeroActions({
+    hasRemoteHosts,
+    updatable,
+    statusKind: localStatus?.state.kind ?? null,
+  })
 
   const handleCheckAll = (): void => {
-    void (hasRemoteHosts ? checkAllFleetUpdates() : checkForUpdates())
+    if (hasRemoteHosts) {
+      void checkAllFleetUpdates()
+    } else {
+      setCheckingLocal(true)
+      void checkForUpdates()
+        .catch(() => {})
+        .finally(() => setCheckingLocal(false))
+    }
     const hasSkills = useSettingsStore.getState().settings.marketplace.skills.length > 0
     void useMarketplaceStore.getState().checkAllUpdates({
       hasSkills,
@@ -234,7 +246,9 @@ export function UpdatesHero() {
           <SetButton
             variant="secondary"
             size="md"
-            loading={(hasRemoteHosts ? view.checking : localChecking) || marketChecking}
+            loading={
+              (hasRemoteHosts ? view.checking : localChecking || checkingLocal) || marketChecking
+            }
             onClick={handleCheckAll}
           >
             {t('updates:fleet.checkUpdates')}
