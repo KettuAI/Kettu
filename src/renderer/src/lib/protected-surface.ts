@@ -391,10 +391,10 @@ export function hideTopLayer(element: HTMLElement): void {
 // Tracks active protected shadow roots so shortcuts and browser overlay cover can pierce them.
 export function registerProtectedSurface(entry: RegisteredProtectedSurface): () => void {
   registeredSurfaces.add(entry)
-  if (entry.mode === 'overlay') notifyOverlayListeners()
+  notifyOverlayListeners()
   return () => {
     registeredSurfaces.delete(entry)
-    if (entry.mode === 'overlay') notifyOverlayListeners()
+    notifyOverlayListeners()
   }
 }
 
@@ -445,7 +445,6 @@ export function registerOverlayShadowRoot(shadowRoot: ShadowRoot): () => void {
 export function queryProtectedOverlayLayers(selector: string): Element[] {
   const result: Element[] = []
   for (const surface of registeredSurfaces) {
-    if (surface.mode !== 'overlay') continue
     for (const el of surface.shadowRoot.querySelectorAll(selector)) {
       result.push(el)
     }
@@ -456,6 +455,25 @@ export function queryProtectedOverlayLayers(selector: string): Element[] {
     }
   }
   return result
+}
+
+export function getProtectedOverlayRoots(): ParentNode[] {
+  const roots: ParentNode[] = []
+  const seen = new Set<ParentNode>()
+  for (const surface of registeredSurfaces) {
+    const root: ParentNode = surface.rootElement ?? surface.shadowRoot
+    if (!seen.has(root)) {
+      seen.add(root)
+      roots.push(root)
+    }
+  }
+  for (const shadowRoot of overlayShadowRoots) {
+    if (!seen.has(shadowRoot)) {
+      seen.add(shadowRoot)
+      roots.push(shadowRoot)
+    }
+  }
+  return roots
 }
 
 export function containsActiveElement(container: HTMLElement | null): boolean {
@@ -476,6 +494,73 @@ export function containsActiveElement(container: HTMLElement | null): boolean {
     }
   }
   return false
+}
+
+function isDomNode(value: unknown): value is Node {
+  if (!value || typeof value !== 'object') return false
+  if (typeof Node !== 'undefined') return value instanceof Node
+  return 'nodeType' in value
+}
+
+function isSurfaceOwnedByContainers(
+  surface: RegisteredProtectedSurface,
+  containers: readonly Element[],
+): boolean {
+  const placeholder = surface.placeholder
+  if (!placeholder) return false
+  return containers.some((container) => container.contains(placeholder))
+}
+
+// Returns true when `node` belongs to any `container` directly or lies inside an open protected
+// shadow tree (or its retargeted shadow host) whose flow placeholder sits inside a `container`.
+export function isNodeInsideProtectedContainers(
+  node: Node | null,
+  containers: readonly Element[],
+): boolean {
+  if (!isDomNode(node) || containers.length === 0) return false
+  let current: Node | null = node
+  const visited = new Set<Node>()
+  while (current && !visited.has(current)) {
+    visited.add(current)
+    if (containers.some((container) => container.contains(current))) return true
+    const root: Node | null =
+      typeof current.getRootNode === 'function' ? current.getRootNode() : null
+    for (const surface of registeredSurfaces) {
+      if (!isSurfaceOwnedByContainers(surface, containers)) continue
+      if (
+        current === surface.shadowRoot ||
+        current === surface.shadowRoot.host ||
+        (root !== null && root === surface.shadowRoot)
+      ) {
+        return true
+      }
+    }
+    const host: Element | null =
+      root && root !== current && 'host' in root ? (root as ShadowRoot).host : null
+    if (host) {
+      current = host
+      continue
+    }
+    break
+  }
+  return false
+}
+
+// Checks whether a DOM event originated inside any `container` or a protected shadow surface
+// anchored within those containers, piercing open shadow roots via composedPath().
+export function isEventInsideProtectedContainers(
+  event: Event,
+  containers: readonly Element[],
+): boolean {
+  if (containers.length === 0) return false
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+  if (path.length > 0) {
+    for (const entry of path) {
+      if (isDomNode(entry) && isNodeInsideProtectedContainers(entry, containers)) return true
+    }
+    return false
+  }
+  return isDomNode(event.target) ? isNodeInsideProtectedContainers(event.target, containers) : false
 }
 
 const CLIPPING_OVERFLOW = new Set(['hidden', 'clip', 'auto', 'scroll'])
@@ -503,6 +588,29 @@ export function collectAncestorClipRects(element: HTMLElement): RectBox[] {
     current = current.parentElement
   }
   return clips
+}
+
+// Returns bounding rects of overlapping sibling panels (such as a hover-peeking sidebar) that
+// paint above `element`'s pane so elevated cards clip cleanly behind them.
+export function collectSiblingOcclusionRects(element: HTMLElement): RectBox[] {
+  const main = element.closest('.ui-as-app[data-peek] > .ui-as-main')
+  if (!main) return []
+  const app = main.parentElement
+  if (!app) return []
+  const side = app.querySelector<HTMLElement>(':scope > .ui-as-side')
+  if (!side) return []
+  const rect = side.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return []
+  return [
+    {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+    },
+  ]
 }
 
 export function findScrollableAncestor(element: HTMLElement | null): HTMLElement | null {

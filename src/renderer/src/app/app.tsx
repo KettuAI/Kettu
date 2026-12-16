@@ -505,6 +505,7 @@ function Workbench() {
         drawer={drawer}
         onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
         peek={peek !== null}
+        peekClosing={peek === 'closing'}
         sidebarWidth={{
           default: SIDEBAR_WIDTH_DEFAULT,
           min: SIDEBAR_WIDTH_MIN,

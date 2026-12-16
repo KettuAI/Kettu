@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom'
 import {
   attachProtectedShadowMirror,
   collectAncestorClipRects,
+  collectSiblingOcclusionRects,
   createProtectedRootElement,
   findScrollableAncestor,
   hideTopLayer,
@@ -23,6 +24,7 @@ import {
   computeClippedViewportRect,
   PROTECTED_SLOT_FRAME_CLASS,
   PROTECTED_TOP_LAYER_CLASS,
+  resolveClippedVisibleRect,
   SUPPRESSION_OBSERVED_ATTRS,
   type ProtectedSurfaceKind,
   type ProtectedSurfaceScope,
@@ -35,10 +37,20 @@ import {
   notifyTopLayerGeometryChange,
 } from '@renderer/lib/top-layer'
 
-import { ProtectedPortalContext, useProtectedContainer } from './protected-surface-context'
+import {
+  ProtectedHostModeContext,
+  ProtectedPortalContext,
+  useProtectedContainer,
+  useProtectedHostMode,
+} from './protected-surface-context'
 import { useHostModalLayerId } from './top-layer-context'
 
-export { ProtectedPortalContext, useProtectedContainer }
+export {
+  ProtectedHostModeContext,
+  ProtectedPortalContext,
+  useProtectedContainer,
+  useProtectedHostMode,
+}
 
 export interface ProtectedDialogState {
   open: boolean
@@ -324,7 +336,9 @@ function InlineShadowSurface({
     >
       {rootEl &&
         createPortal(
-          <ProtectedPortalContext value={rootEl}>{content}</ProtectedPortalContext>,
+          <ProtectedPortalContext value={rootEl}>
+            <ProtectedHostModeContext value="inline">{content}</ProtectedHostModeContext>
+          </ProtectedPortalContext>,
           rootEl,
         )}
     </div>
@@ -484,6 +498,7 @@ function ElevatedInlineSurface({
         return
       }
       const clips = collectAncestorClipRects(slotHost)
+      const occlusions = collectSiblingOcclusionRects(slotHost)
       const viewport = { width: window.innerWidth, height: window.innerHeight }
       const content = contentRef.current
       const nextWidthCss = `${rect.width}px`
@@ -524,33 +539,12 @@ function ElevatedInlineSurface({
               width: rect.width,
               height: rect.height,
             }
-      const geometry = computeClippedViewportRect(nextRect, clips, viewport)
+      const geometry = computeClippedViewportRect(nextRect, clips, viewport, occlusions)
       if (!geometry.visible) {
         hideElevated()
         return
       }
-      let visLeft = 0
-      let visTop = 0
-      let visRight = viewport.width
-      let visBottom = viewport.height
-      for (const clip of clips) {
-        visLeft = Math.max(visLeft, clip.left)
-        visTop = Math.max(visTop, clip.top)
-        visRight = Math.min(visRight, clip.right)
-        visBottom = Math.min(visBottom, clip.bottom)
-      }
-      const interLeft = Math.max(nextRect.left, visLeft)
-      const interTop = Math.max(nextRect.top, visTop)
-      const interRight = Math.min(nextRect.right, visRight)
-      const interBottom = Math.min(nextRect.bottom, visBottom)
-      setVisibleRect({
-        left: interLeft,
-        top: interTop,
-        right: interRight,
-        bottom: interBottom,
-        width: Math.max(0, interRight - interLeft),
-        height: Math.max(0, interBottom - interTop),
-      })
+      setVisibleRect(resolveClippedVisibleRect(nextRect, clips, viewport, occlusions))
 
       // Phase 2: apply DOM writes only when values changed.
       if (measuredHeight > 0) {
@@ -626,11 +620,32 @@ function ElevatedInlineSurface({
       syncGeometry()
     }
 
+    const isRelevantAnimationTarget = (target: EventTarget | null): boolean => {
+      if (isSlotAncestor(target)) return true
+      return (
+        target instanceof Element &&
+        target.matches('.ui-as-app[data-peek] > .ui-as-side') &&
+        slotHost.closest('.ui-as-app[data-peek] > .ui-as-main') !== null
+      )
+    }
+
+    const onAnimationStart = (event: AnimationEvent): void => {
+      if (!isRelevantAnimationTarget(event.target)) return
+      startSettle(260)
+    }
+
+    const onAnimationEnd = (event: AnimationEvent): void => {
+      if (!isRelevantAnimationTarget(event.target)) return
+      syncGeometry()
+    }
+
     frame.addEventListener('wheel', onWheel, { passive: true })
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('resize', syncGeometry, { passive: true })
     window.addEventListener('transitionrun', onTransitionRun, { capture: true, passive: true })
     window.addEventListener('transitionend', onTransitionEnd, { capture: true, passive: true })
+    window.addEventListener('animationstart', onAnimationStart, { capture: true, passive: true })
+    window.addEventListener('animationend', onAnimationEnd, { capture: true, passive: true })
     const unsubscribeSuppression = subscribeSuppression(() => {
       syncGeometry()
       startSettle(220)
@@ -650,6 +665,8 @@ function ElevatedInlineSurface({
       window.removeEventListener('resize', syncGeometry)
       window.removeEventListener('transitionrun', onTransitionRun, { capture: true })
       window.removeEventListener('transitionend', onTransitionEnd, { capture: true })
+      window.removeEventListener('animationstart', onAnimationStart, { capture: true })
+      window.removeEventListener('animationend', onAnimationEnd, { capture: true })
       unsubscribeSuppression()
       slotObserver.disconnect()
       nodesRef.current = null
@@ -689,7 +706,9 @@ function ElevatedInlineSurface({
     >
       {portalTarget &&
         createPortal(
-          <ProtectedPortalContext value={portalTarget.root}>{content}</ProtectedPortalContext>,
+          <ProtectedPortalContext value={portalTarget.root}>
+            <ProtectedHostModeContext value="elevated">{content}</ProtectedHostModeContext>
+          </ProtectedPortalContext>,
           portalTarget.frame,
         )}
     </div>

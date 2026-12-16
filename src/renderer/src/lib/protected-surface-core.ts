@@ -392,23 +392,47 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   background: var(--bg-surface);
   border-radius: 10px;
 }
+
+@layer base {
+  .kettu-host-top-layer,
+  .kettu-host-top-layer:popover-open {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+    pointer-events: none;
+    box-sizing: border-box;
+  }
+  .kettu-host-top-layer > * {
+    pointer-events: auto;
+  }
+  .kettu-host-top-layer > [data-base-ui-portal] {
+    pointer-events: none;
+  }
+  .kettu-host-top-layer > [data-base-ui-portal] > * {
+    pointer-events: auto;
+  }
+}
 `
 
-// Computes viewport coordinates and clip-path insets so an elevated slot stays inside scrollable ancestors.
-export function computeClippedViewportRect(
+// Resolves the visible intersection rect of `target` within `viewport`, clipping ancestors, and
+// sibling occlusion boxes (such as a peeking sidebar covering a main-pane elevated card).
+export function resolveClippedVisibleRect(
   target: RectBox,
   clips: readonly RectBox[],
   viewport: { width: number; height: number },
-): ClippedSlotGeometry {
+  occlusions: readonly RectBox[] = [],
+): RectBox | null {
   if (target.width <= 0 || target.height <= 0 || viewport.width <= 0 || viewport.height <= 0) {
-    return {
-      left: target.left,
-      top: target.top,
-      width: target.width,
-      height: target.height,
-      clipPath: 'inset(100%)',
-      visible: false,
-    }
+    return null
   }
   let visLeft = 0
   let visTop = 0
@@ -420,11 +444,46 @@ export function computeClippedViewportRect(
     visRight = Math.min(visRight, clip.right)
     visBottom = Math.min(visBottom, clip.bottom)
   }
-  const interLeft = Math.max(target.left, visLeft)
   const interTop = Math.max(target.top, visTop)
-  const interRight = Math.min(target.right, visRight)
   const interBottom = Math.min(target.bottom, visBottom)
-  if (interRight <= interLeft || interBottom <= interTop) {
+  if (interBottom <= interTop) return null
+
+  for (const occ of occlusions) {
+    if (occ.width <= 0 || occ.height <= 0) continue
+    if (occ.bottom <= interTop || occ.top >= interBottom) continue
+    const curLeft = Math.max(target.left, visLeft)
+    const curRight = Math.min(target.right, visRight)
+    if (curRight <= curLeft) return null
+    if (occ.left <= curLeft && occ.right > curLeft) {
+      visLeft = Math.max(visLeft, occ.right)
+    } else if (occ.right >= curRight && occ.left < curRight) {
+      visRight = Math.min(visRight, occ.left)
+    }
+  }
+
+  const interLeft = Math.max(target.left, visLeft)
+  const interRight = Math.min(target.right, visRight)
+  if (interRight <= interLeft) return null
+  return {
+    left: interLeft,
+    top: interTop,
+    right: interRight,
+    bottom: interBottom,
+    width: interRight - interLeft,
+    height: interBottom - interTop,
+  }
+}
+
+// Computes viewport coordinates and clip-path insets so an elevated slot stays inside scrollable
+// ancestors and behind overlapping sibling panels.
+export function computeClippedViewportRect(
+  target: RectBox,
+  clips: readonly RectBox[],
+  viewport: { width: number; height: number },
+  occlusions: readonly RectBox[] = [],
+): ClippedSlotGeometry {
+  const visibleBox = resolveClippedVisibleRect(target, clips, viewport, occlusions)
+  if (!visibleBox) {
     return {
       left: target.left,
       top: target.top,
@@ -436,10 +495,10 @@ export function computeClippedViewportRect(
   }
   // Allow subtle card shadows (up to 16 px) to paint past the box when the ancestor does not clip.
   const pad = 16
-  const insetTop = interTop > target.top ? interTop - target.top : -pad
-  const insetRight = interRight < target.right ? target.right - interRight : -pad
-  const insetBottom = interBottom < target.bottom ? target.bottom - interBottom : -pad
-  const insetLeft = interLeft > target.left ? interLeft - target.left : -pad
+  const insetTop = visibleBox.top > target.top ? visibleBox.top - target.top : -pad
+  const insetRight = visibleBox.right < target.right ? target.right - visibleBox.right : -pad
+  const insetBottom = visibleBox.bottom < target.bottom ? target.bottom - visibleBox.bottom : -pad
+  const insetLeft = visibleBox.left > target.left ? visibleBox.left - target.left : -pad
   const needsClip = insetTop > 0 || insetRight > 0 || insetBottom > 0 || insetLeft > 0
   return {
     left: target.left,
@@ -889,6 +948,7 @@ export const SUPPRESSION_OBSERVED_ATTRS = [
   'data-closed',
   'aria-hidden',
   PROTECTED_SUPPRESSED_ATTR,
+  'data-peek',
 ] as const
 
 export interface PlaceholderSuppressionSignals {
