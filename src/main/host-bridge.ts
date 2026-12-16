@@ -16,7 +16,7 @@ import type {
   RemoteToolStopResult,
   RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
-import { isPortError } from '@shared/port-rpc'
+import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 
@@ -47,13 +47,21 @@ function isUnsupportedMethodError(error: unknown): boolean {
       return true
     }
   }
-  const message = error instanceof Error ? error.message : String(error)
+  const message = formatPortErrorMessage(error)
   return /unknown method|method not found|not implemented|no handler/i.test(message)
 }
 
-/** 判断远程错误是否表示目标主机离线或连接断开。 */
+/** Whether a remote call error indicates the peer host is offline or disconnected. */
 function isOfflineError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
+  if (
+    isPortError(error) &&
+    (error.code === 'host_offline' ||
+      error.code === 'host_restarted' ||
+      error.code === 'unavailable')
+  ) {
+    return true
+  }
+  const message = formatPortErrorMessage(error)
   return /offline|closed|disconnect|unavailable|not open/i.test(message)
 }
 
@@ -356,7 +364,7 @@ export async function handleHostBridgeCall(params: {
       return {
         ok: false,
         code: 'failed',
-        message: error instanceof Error ? error.message : String(error),
+        message: formatPortErrorMessage(error),
       }
     }
   }
@@ -371,7 +379,7 @@ export async function handleHostBridgeCall(params: {
       return {
         ok: false,
         code: 'failed',
-        message: error instanceof Error ? error.message : String(error),
+        message: formatPortErrorMessage(error),
       }
     }
   }
@@ -765,13 +773,27 @@ export async function handleHostBridgeCall(params: {
       }
     }
   } catch (error) {
+    const message = formatPortErrorMessage(error)
+    const remoteMeta = isPortError(error)
+      ? {
+          remoteCode: error.code,
+          ...(error.data !== undefined ? { data: error.data } : {}),
+        }
+      : {}
     if (isPortError(error) && error.code === 'not_found') {
-      return { ok: false, code: 'not_found', message: error.message }
+      return { ok: false, code: 'not_found', message, ...remoteMeta }
     }
     if (isPortError(error) && (error.code === 'conflict' || error.code === 'busy')) {
-      return { ok: false, code: 'conflict', message: error.message }
+      return { ok: false, code: 'conflict', message, ...remoteMeta }
     }
-    const message = error instanceof Error ? error.message : String(error)
-    return { ok: false, code: isOfflineError(error) ? 'offline' : 'failed', message }
+    if (isPortError(error) && error.code === 'invalid_params') {
+      return { ok: false, code: 'invalid', message, ...remoteMeta }
+    }
+    return {
+      ok: false,
+      code: isOfflineError(error) ? 'offline' : 'failed',
+      message,
+      ...remoteMeta,
+    }
   }
 }

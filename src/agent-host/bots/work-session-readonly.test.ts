@@ -21,6 +21,7 @@ import {
   findBotWorkRequest,
   isBotRequestAwaitingApproval,
   isBotWorkSession,
+  lastTurnError,
   resolveBotWorkPermissionDisplay,
   type Bot,
   type BotRequest,
@@ -360,6 +361,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       platform: 'darwin',
       agents: {
         has: () => true,
+        isDisabled: () => false,
         assertEnabled: () => {},
         runningConfig: () => null,
         sessionsChanged: () => {},
@@ -954,6 +956,180 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       const finished = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
       expect(finished.status).toBe('delivered')
       expect(finished.summary).toBe('Turn 3 completed cleanly')
+    } finally {
+      await botManager.dispose()
+    }
+  })
+
+  it('settles bot_work to failed on turn_failed when pendingInterSession has a queued follow-up and allows retry/clear (#6528)', async () => {
+    const botManagerRef: { current: BotManager | null } = { current: null }
+    let latestReply: string | null = 'Recovered after retry'
+
+    const h = createSessionHarness({
+      onSummary: (summary) => {
+        void botManagerRef.current?.onLocalSessionUpdate({
+          sessionId: summary.id,
+          status: summary.status,
+          permissionCount: summary.permissionCount,
+          error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
+          branch: summary.branch,
+          archivedAt: summary.archivedAt,
+          origin: summary.origin,
+          workPending: summary.workPending === true,
+          lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+          lastTurnReason: summary.lastTurn?.reason ?? null,
+          interrupted: summary.interrupted ?? null,
+        })
+      },
+    })
+    await h.sessions.load()
+
+    const botManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      homeDir: tmpDir,
+      hostName: () => 'Test Mac',
+      settings: makeSettings,
+      projects: () => [{ path: projectDir, name: 'project-app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: {
+        createMainSession: (params) => h.sessions.createBotMainSession(params),
+        createWorkSession: (params) => h.sessions.createBotWorkSession(params),
+        sendMessage: async () => {},
+        readLatestReply: async () => latestReply,
+        archiveSession: async (sid) => {
+          await h.sessions.archive(sid, true)
+        },
+        deleteSession: async (sid) => {
+          await h.sessions.delete(sid)
+        },
+        botRefOf: (sid) => h.sessions.botRefOf(sid),
+        workState: (sid) => {
+          if (!h.sessions.has(sid)) return null
+          const summary = h.sessions.summary(sid)
+          return {
+            status: summary.status,
+            permissionCount: summary.permissionCount,
+            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
+            workPending: summary.workPending === true,
+            ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+            ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+          }
+        },
+        countBotWorkSessions: () => 0,
+        isSessionRunning: (sid) => h.sessions.summary(sid).status === 'running',
+        refreshRelease: (sid) => h.sessions.refreshSessionRelease(sid),
+        upsertReceiptJob: () => {},
+        addHandoffEntry: () => null,
+        updateHandoffEntry: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    botManagerRef.current = botManager
+
+    try {
+      await botManager.load()
+      const bot = await botManager.create({
+        name: 'Queue Fail Bot',
+        handle: 'queue-fail-bot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'commands' }],
+      })
+      await botManager.sendMain({ botId: bot.id, text: 'Start job' })
+
+      const request = await botManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: projectDir,
+        title: 'Build with follow-up',
+        prompt: 'Run initial build',
+        source: { kind: 'main' },
+      })
+      const workId = request.sessionId!
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+
+      // Queue a follow-up into pendingInterSession while Turn 1 is still running.
+      const queued = await h.sessions.sendFromTool(
+        workId,
+        'Also run integration checks',
+        { sessionId: 'bot-main', title: 'Main' },
+        false,
+      )
+      expect(queued).toEqual({ delivered: 'queued' })
+      expect(h.sessions.pendingInterSessionOf(workId)).toHaveLength(1)
+
+      // Fail Turn 1 with a turn_failed upstream error.
+      h.failPrompt(new Error('Upstream stream interrupted'))
+      await vi.waitFor(() => expect(h.sessions.summary(workId).status).toBe('ready'))
+
+      // Session must NOT report workPending=true on a paused failure, while preserving the queued follow-up.
+      const failedSummary = h.sessions.summary(workId)
+      expect(failedSummary.lastTurn?.reason).toBe('failed')
+      expect(failedSummary.workPending).toBeUndefined()
+      expect(h.sessions.pendingInterSessionOf(workId)).toHaveLength(1)
+      expect(h.promptCallCount()).toBe(1)
+
+      // Bot request ledger must transition cleanly to failed instead of staying stuck in running.
+      await vi.waitFor(async () => {
+        const req = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+        expect(req.status).toBe('failed')
+        expect(req.error).toContain('Upstream stream interrupted')
+        expect(req.endedAt).not.toBeNull()
+      })
+
+      // In-place retry restarts Turn 1, then drains the preserved follow-up after normal end_turn without premature settlement.
+      const rearm = await botManager.rearmForRework(null, workId)
+      expect(rearm).not.toBeNull()
+      const started = await h.sessions.retryBotWork(workId)
+      expect(started).toBe(true)
+      await vi.waitFor(() => expect(h.promptCallCount()).toBe(2))
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+
+      // Finish retried Turn 1 -> queued follow-up drains automatically as Turn 2 while request stays running.
+      h.finishPrompt()
+      await vi.waitFor(() => expect(h.promptCallCount()).toBe(3))
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      expect(h.sessions.pendingInterSessionOf(workId)).toHaveLength(0)
+      expect((await botManager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe(
+        'running',
+      )
+
+      // Finish drained follow-up Turn 2 -> Bot request settles to delivered.
+      latestReply = 'Build and integration checks passed'
+      h.finishPrompt()
+      await vi.waitFor(async () => {
+        const req = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+        expect(req.status).toBe('delivered')
+        expect(req.summary).toBe('Build and integration checks passed')
+      })
+
+      // Also verify queued follow-ups on a failed turn can be explicitly cleared.
+      const request2 = await botManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: projectDir,
+        title: 'Clearable failed job',
+        prompt: 'Run failing step',
+        source: { kind: 'main' },
+      })
+      const workId2 = request2.sessionId!
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      await h.sessions.sendFromTool(workId2, 'Pending note', undefined, false)
+      expect(h.sessions.pendingInterSessionOf(workId2)).toHaveLength(1)
+      h.failPrompt(new Error('Stream dropped'))
+      await vi.waitFor(() => expect(h.sessions.summary(workId2).status).toBe('ready'))
+      await vi.waitFor(async () => {
+        expect((await botManager.workOf(bot.id)).find((r) => r.id === request2.id)?.status).toBe(
+          'failed',
+        )
+      })
+      const stopped = await h.sessions.stopFromTool(workId2, false)
+      expect(stopped.clearedQueue).toBe(1)
+      expect(h.sessions.pendingInterSessionOf(workId2)).toHaveLength(0)
     } finally {
       await botManager.dispose()
     }

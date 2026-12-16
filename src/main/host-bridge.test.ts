@@ -351,6 +351,7 @@ describe('main host-bridge', () => {
       ok: false,
       code: 'conflict',
       message: 'waiting for permission',
+      remoteCode: 'conflict',
     })
 
     // 旧版主机：仅对 unread 调用 sessions.markUnread(false)，已读幂等，待审批/错误/bot_main 均被安全拦截。
@@ -805,5 +806,141 @@ describe('main host-bridge', () => {
     })
     expect(noHook.ok).toBe(false)
     if (!noHook.ok) expect(noHook.code).toBe('failed')
+  })
+
+  it('preserves plain PortError details without [object Object] and forwards scratch projectPath: null (#6529)', async () => {
+    const hosts: HostStatus[] = [
+      makeHost({ id: 'win-box', name: 'Office Windows', platform: 'win32' }),
+    ]
+    const openHostIds = new Set(['win-box'])
+    const receivedParams: unknown[] = []
+
+    // 1. Scratch session creation (projectPath: null) forwards cleanly.
+    const okCall = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost: async (_hostId, method, payload) => {
+        if (method === 'sessions.create') {
+          receivedParams.push(payload)
+          return {
+            id: 'win-scratch-1',
+            agentId: 'codex',
+            projectPath: 'C:\\Users\\dev\\AppData\\Roaming\\Kettu\\scratch\\s1',
+            scratch: true,
+            status: 'starting',
+          }
+        }
+        return null
+      },
+      call: {
+        kind: 'create_session',
+        hostId: 'win-box',
+        params: {
+          agentId: 'codex',
+          projectPath: null,
+          prompt: [{ type: 'text', text: 'Check Windows environment' }],
+          options: { mode: 'read-only' },
+          permissionMode: 'ask',
+          from: { sessionId: 's0', title: 'Origin', hostId: 'mac-1', hostName: 'Mac' },
+          remoteStartedBy: { hostId: 'mac-1', hostName: 'Mac', sessionId: 's0' },
+        },
+      },
+    })
+    expect(okCall.ok).toBe(true)
+    expect(receivedParams).toEqual([
+      expect.objectContaining({
+        agentId: 'codex',
+        projectPath: null,
+        options: { mode: 'read-only' },
+        permissionMode: 'ask',
+      }),
+    ])
+
+    // 2. Plain PortError objects (as rejected by HostSessions.call / DaemonHostPool.call)
+    // preserve their real message, code, and data instead of serializing as "[object Object]".
+    const cases: Array<{
+      thrown: unknown
+      expected: Record<string, unknown>
+    }> = [
+      {
+        thrown: {
+          code: 'agent_error',
+          message: 'Codex app-server exited with code 1',
+          data: { detail: 'spawn ENOENT' },
+        },
+        expected: {
+          ok: false,
+          code: 'failed',
+          message: 'Codex app-server exited with code 1',
+          remoteCode: 'agent_error',
+          data: { detail: 'spawn ENOENT' },
+        },
+      },
+      {
+        thrown: {
+          code: 'invalid_params',
+          message: 'projectPath must be null or an absolute path',
+        },
+        expected: {
+          ok: false,
+          code: 'invalid',
+          message: 'projectPath must be null or an absolute path',
+          remoteCode: 'invalid_params',
+        },
+      },
+      {
+        thrown: {
+          code: 'host_restarted',
+          message: 'The connection to the host ended',
+        },
+        expected: {
+          ok: false,
+          code: 'offline',
+          message: 'The connection to the host ended',
+          remoteCode: 'host_restarted',
+        },
+      },
+      {
+        thrown: {
+          code: 'restricted',
+          message: 'Mode exceeds remote policy ceiling',
+        },
+        expected: {
+          ok: false,
+          code: 'failed',
+          message: 'Mode exceeds remote policy ceiling',
+          remoteCode: 'restricted',
+        },
+      },
+      {
+        thrown: { error: { reason: 'Nested transport error' } },
+        expected: {
+          ok: false,
+          code: 'failed',
+          message: 'Nested transport error',
+        },
+      },
+    ]
+
+    for (const item of cases) {
+      const answer = await handleHostBridgeCall({
+        hosts,
+        openHostIds,
+        callHost: async () => {
+          throw item.thrown
+        },
+        call: {
+          kind: 'create_session',
+          hostId: 'win-box',
+          params: {
+            agentId: 'codex',
+            projectPath: null,
+            prompt: [{ type: 'text', text: 'Check' }],
+          },
+        },
+      })
+      expect(answer).toEqual(item.expected)
+      if (!answer.ok) expect(answer.message).not.toContain('[object Object]')
+    }
   })
 })

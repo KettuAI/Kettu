@@ -5190,12 +5190,28 @@ export class SessionManager {
   /**
    * Whether a Bot's session waits, between its turns, on work it started: its subagents, the
    * sessions it started and theirs, and reports on their way to it. Its work is done only once
-   * none is left.
+   * none is left, except when its own turn failed and paused without draining queued messages.
    */
   private workPending(record: SessionRecord, status: SessionStatus): boolean {
     if (!record.bot || record.origin === 'subagent') return false
     if (status !== 'ready' && status !== 'closed') return false
+    const live = this.live.get(record.id)
+    if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
+  }
+
+  /** Whether an idle session stopped on a turn failure so queued inter-session work stays paused. */
+  private hasPausedTurnFailure(record: SessionRecord, live: Live | undefined): boolean {
+    if (live?.deliveringInterSession) return false
+    if (record.lastTurn?.reason === 'failed' || record.lastTurn?.reason === 'limit') return true
+    return live?.thread.session.error != null
+  }
+
+  private cancelInterSessionTimer(live: Live): void {
+    if (live.interSessionTimer) {
+      clearTimeout(live.interSessionTimer)
+      live.interSessionTimer = null
+    }
   }
 
   /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
@@ -32011,6 +32027,7 @@ export class SessionManager {
         ])
         this.planContinue(live.record)
         this.pauseQueue(live)
+        this.cancelInterSessionTimer(live)
         this.persist(live)
         this.touch(live.id)
         if (ctx.canReplayDirect) this.giveBack(live, ctx.turn)
@@ -33536,6 +33553,7 @@ export class SessionManager {
     }
     this.logCancelCompleted(live, turn, 'failed')
     this.pauseQueue(live)
+    this.cancelInterSessionTimer(live)
     if (authRequired) {
       this.clearPendingConfig(live)
     } else {
@@ -33654,6 +33672,7 @@ export class SessionManager {
       })
       this.logCancelCompleted(live, turn, 'failed')
       this.pauseQueue(live)
+      this.cancelInterSessionTimer(live)
       this.applyPendingSwitchAfterTurn(live)
       this.persist(live)
       this.touch(live.id)
@@ -33681,6 +33700,7 @@ export class SessionManager {
     this.finishTurn(live, turn, null)
     this.update(live, { turnStartedAt: null, turnStartUsed: null })
     this.pauseQueue(live)
+    this.cancelInterSessionTimer(live)
     const failure = this.failStart(live, error, {
       action: 'prompt',
       content: turn.content,

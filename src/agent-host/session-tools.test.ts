@@ -8099,3 +8099,233 @@ describe('unranked harness permission ceiling on local and remote start_session 
     )
   })
 })
+
+describe('cross-host start_session scratch dispatch and structured error propagation (#6529)', () => {
+  it('succeeds for cross-host project: null with codex read-only and surfaces real remote error code, reason, and host instead of not_allowed/[object Object]', async () => {
+    const windowsTarget: HostBridgeTarget = {
+      hostId: 'win-host-1',
+      name: 'Office Windows',
+      platform: 'win32',
+      online: true,
+      self: false,
+      projects: [{ path: 'C:\\Work\\repo', name: 'repo' }],
+      agents: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          ready: true,
+          status: 'ready',
+          mcp: true,
+        },
+      ],
+      load: { cpuPct: null, memPct: null, workingSessions: 0 },
+    }
+
+    const startRemoteFromTool = vi.fn(async (params: Record<string, unknown>) => ({
+      delegationId: 'rdisp-1',
+      summary: {
+        id: 'remote-scratch-1',
+        title: 'Windows Check',
+        agentId: params.agentId,
+        projectPath: 'C:\\Users\\dev\\AppData\\Roaming\\Kettu\\scratch\\s1',
+        scratch: true,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        bot: null,
+        description: null,
+        missing: false,
+        status: 'starting',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 10,
+        updatedAt: 10,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+      },
+    }))
+
+    const tools = new SessionTools({
+      info: (id: string) =>
+        id === 'starter'
+          ? { ...session('starter', null), origin: 'user', agentId: 'claude-code' }
+          : null,
+      list: () => [],
+      lastReply: async () => null,
+      history: async () => ({ turns: [], total: 0, before: 0, hasMore: false }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'local-unused',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        title: 't',
+        status: 'ready',
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      limits: () => ({ working: null, reports: null, unarchived: null }),
+      name: () => 'Starter',
+      agentName: () => 'Claude Code',
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      startMode: () => undefined,
+      dispatcher: {
+        resolveHost: async () => windowsTarget,
+        resolveProject: (
+          host: HostBridgeTarget,
+          projectRef: string | null | undefined,
+          fallback: string | null,
+        ) =>
+          SessionDispatcher.prototype.resolveProject.call(
+            undefined as unknown as SessionDispatcher,
+            host,
+            projectRef,
+            fallback,
+          ),
+        listRemoteAgents: async () => ({
+          agents: [
+            {
+              id: 'codex',
+              name: 'Codex',
+              harnessId: 'codex',
+              harnessName: 'Codex',
+              status: 'ready',
+              offersFullAccess: true,
+              models: null,
+              efforts: null,
+            },
+          ],
+          roles: [],
+        }),
+        remoteStartedCandidates: () => [],
+        startRemoteFromTool,
+      } as unknown as SessionDispatcher,
+    })
+
+    const schemaValidator = new AjvJsonSchemaValidator()
+    const startSchema = SESSION_TOOLS.find((t) => t.name === 'start_session')!.outputSchema!
+    const validateOutput = schemaValidator.getValidator(startSchema as Record<string, unknown>)
+
+    // 1. Legitimate top-level cross-host scratch dispatch (project: null, codex, read-only, report: true) succeeds.
+    const ok = await tools.call(caller, 'start_session', {
+      host: 'win-host-1',
+      project: null,
+      agent: 'codex',
+      mode: 'read-only',
+      report: true,
+      prompt: 'Check Windows toolchain',
+    })
+    expect(ok.isError).toBeUndefined()
+    expect(validateOutput(ok.structuredContent).valid).toBe(true)
+    expect(startRemoteFromTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetHost: windowsTarget,
+        targetProjectPath: null,
+        targetProjectName: null,
+        agentId: 'codex',
+        options: { mode: 'read-only' },
+        permissionMode: 'ask',
+        report: true,
+      }),
+    )
+
+    // 2. Remote failures preserve real code, reason, target host, and never degrade to [object Object] or spurious not_allowed.
+    const failureCases: Array<{
+      thrown: unknown
+      expectedCode: string
+      expectedRemoteCode: string
+      expectedReason: string
+    }> = [
+      {
+        thrown: new HostError('agent_error', 'Codex app-server crashed on startup', {
+          hostId: 'win-host-1',
+          hostName: 'Office Windows',
+          remoteCode: 'agent_error',
+        }),
+        expectedCode: 'failed',
+        expectedRemoteCode: 'agent_error',
+        expectedReason: 'Codex app-server crashed on startup',
+      },
+      {
+        thrown: new HostError('invalid_params', 'Unknown option value', {
+          hostId: 'win-host-1',
+          hostName: 'Office Windows',
+          remoteCode: 'invalid_params',
+        }),
+        expectedCode: 'invalid',
+        expectedRemoteCode: 'invalid_params',
+        expectedReason: 'Unknown option value',
+      },
+      {
+        thrown: new HostError('host_restarted', 'The connection to the host ended', {
+          hostId: 'win-host-1',
+          hostName: 'Office Windows',
+          remoteCode: 'host_restarted',
+        }),
+        expectedCode: 'unavailable',
+        expectedRemoteCode: 'host_restarted',
+        expectedReason: 'The connection to the host ended',
+      },
+      {
+        thrown: {
+          code: 'restricted',
+          message: 'Remote host policy rejected mode',
+        },
+        expectedCode: 'not_allowed',
+        expectedRemoteCode: 'restricted',
+        expectedReason: 'Remote host policy rejected mode',
+      },
+    ]
+
+    for (const item of failureCases) {
+      startRemoteFromTool.mockRejectedValueOnce(item.thrown)
+      const res = await tools.call(caller, 'start_session', {
+        host: 'win-host-1',
+        project: null,
+        agent: 'codex',
+        mode: 'read-only',
+        report: true,
+        prompt: 'Check Windows toolchain',
+      })
+      expect(res.isError).toBe(true)
+      expect(validateOutput(res.structuredContent).valid).toBe(true)
+      expect(res.structuredContent).toMatchObject({
+        code: item.expectedCode,
+        reason: item.expectedReason,
+        host_id: 'win-host-1',
+        host_name: 'Office Windows',
+        remote_code: item.expectedRemoteCode,
+      })
+      const message = (res.structuredContent as { message: string }).message
+      expect(message).toContain(item.expectedReason)
+      expect(message).toContain('Office Windows')
+      expect(message).not.toContain('[object Object]')
+    }
+  })
+})

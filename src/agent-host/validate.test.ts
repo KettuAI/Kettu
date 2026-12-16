@@ -4409,7 +4409,29 @@ describe('worktree requests', () => {
       bot: botMeta,
     })
 
-    // Rejects invalid scope, bot.role !== 'work', extra unknown bot fields, or bot + parentId
+    // sessions.create preserves bot.visibility for both project and bot_private (#6511)
+    for (const visibility of ['project', 'bot_private'] as const) {
+      expect(
+        posix['sessions.create']({
+          agentId: 'codex',
+          projectPath: '/repo',
+          bot: { ...botMeta, visibility },
+        }),
+      ).toEqual({
+        agentId: 'codex',
+        projectPath: '/repo',
+        bot: { ...botMeta, visibility },
+      })
+    }
+
+    // Rejects invalid scope, bot.role !== 'work', invalid visibility, extra unknown bot fields, or bot + parentId
+    rejects(() =>
+      posix['sessions.create']({
+        agentId: 'codex',
+        projectPath: '/repo',
+        bot: { ...botMeta, visibility: 'public' },
+      }),
+    )
     rejects(() =>
       posix['sessions.create']({
         agentId: 'codex',
@@ -4859,11 +4881,12 @@ describe('worktree requests', () => {
     )
   })
 
-  it('validates bots.channelBind maxLevel and rejects invalid levels (#3752)', () => {
+  it('validates bots.channelBind and webhook maxLevel including full and rejects invalid levels (#3752, #6469)', () => {
     const botId = 'bot-aabbcc112233'
     const channelKey = 'plugin:telegram:main'
+    const webhookId = 'A'.repeat(24)
 
-    for (const maxLevel of ['read', 'write', 'commands'] as const) {
+    for (const maxLevel of ['read', 'write', 'commands', 'full'] as const) {
       expect(
         posix['bots.channelBind']({
           botId,
@@ -4874,6 +4897,26 @@ describe('worktree requests', () => {
         botId,
         channelKey,
         binding: { maxLevel },
+      })
+      expect(
+        posix['bots.webhookCreate']({
+          botId,
+          webhook: { name: 'CI', instruction: 'Run checks', maxLevel },
+        }),
+      ).toEqual({
+        botId,
+        webhook: { name: 'CI', instruction: 'Run checks', maxLevel },
+      })
+      expect(
+        posix['bots.webhookUpdate']({
+          botId,
+          webhookId,
+          changes: { maxLevel },
+        }),
+      ).toEqual({
+        botId,
+        webhookId,
+        changes: { maxLevel },
       })
     }
 
@@ -4924,12 +4967,25 @@ describe('worktree requests', () => {
       binding: { enabled: true },
     })
 
-    for (const bad of ['full', 'admin', '', null, 123, true]) {
+    for (const bad of ['admin', '', null, 123, true]) {
       rejects(() =>
         posix['bots.channelBind']({
           botId,
           channelKey,
           binding: { maxLevel: bad },
+        }),
+      )
+      rejects(() =>
+        posix['bots.webhookCreate']({
+          botId,
+          webhook: { name: 'CI', instruction: 'Run checks', maxLevel: bad },
+        }),
+      )
+      rejects(() =>
+        posix['bots.webhookUpdate']({
+          botId,
+          webhookId,
+          changes: { maxLevel: bad },
         }),
       )
     }
