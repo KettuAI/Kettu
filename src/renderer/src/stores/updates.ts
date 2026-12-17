@@ -7,6 +7,8 @@ import {
   isBetaVotingOpen,
   normalizeReleaseVersion,
   shouldDismissUpdatedNoticeOnReleaseNotesClose,
+  transitionReleaseNotesOpen,
+  transitionUpdateDialogOpen,
   type BetaVerificationSnapshot,
   type BetaVoteRequest,
   type ReleaseHighlightLang,
@@ -34,7 +36,7 @@ export interface ReleaseNotesTarget {
   /** Previous version shown as a span (`0.1.34 → 0.1.35`) when applicable. */
   fromVersion?: string | null
   context: ReleaseNotesContext
-  /** Renders an explicit backdrop layer when opened above Settings or another dialog. */
+  /** Renders an explicit backdrop layer when opened above Settings. */
   overDialog?: boolean
 }
 
@@ -117,12 +119,12 @@ export function askUpdateList(): boolean {
 
 /** Shows what the downloaded update brings, with Restart now and Later. */
 export function openUpdateDialog(open = true): void {
-  useUpdatesStore.setState({ dialogOpen: open })
+  useUpdatesStore.setState((s) => transitionUpdateDialogOpen(s, open))
 }
 
 /** Opens the in-app release notes modal for a specific version without launching a browser. */
 export function openReleaseNotes(target: ReleaseNotesTarget): void {
-  useUpdatesStore.setState({ releaseNotesTarget: target })
+  useUpdatesStore.setState(transitionReleaseNotesOpen(target))
 }
 
 /** Marks the current version's post-update sidebar notice as read so it stays hidden. */

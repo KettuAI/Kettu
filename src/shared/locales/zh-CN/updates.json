@@ -135,7 +135,6 @@
     "cgroupKillWarning": "Linux 上 kettu.service 使用 KillMode=mixed，重启会立即以 SIGKILL 终止服务 cgroup 内残留的所有后台进程（包括 nohup/setsid 进程）。",
     "stops": "重启会停止它们。重启后，会话和草稿都会恢复。",
     "waiting": "这些会话完成后，Kettu 会自己重启。重启后，会话和草稿都会恢复。",
-    "releaseNotes": "完整更新说明",
     "later": "稍后",
     "restart": "立即重启",
     "restartWhenIdle": "完成后重启",
