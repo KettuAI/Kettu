@@ -1803,12 +1803,30 @@ describe('start_session role', () => {
   })
 })
 
-function reading(opts: { lastReply?: string | null; history?: RenderedTurn[] } = {}) {
+function reading(
+  opts: {
+    lastReply?: string | null
+    history?: RenderedTurn[]
+    usages?: Record<string, SessionUsage | null> | SessionToolsDeps['usages']
+  } = {},
+) {
   const sessions = [
-    { ...session('starter', null), status: 'ready' as const },
+    { ...session('starter', null), acpSessionId: 'acp-starter', status: 'ready' as const },
     { ...session('started', 'starter'), title: 'Review', status: 'ready' as const },
     { ...session('other', null), status: 'ready' as const },
   ]
+  const usagesSpy =
+    opts.usages === undefined
+      ? undefined
+      : vi.fn<NonNullable<SessionToolsDeps['usages']>>(
+          typeof opts.usages === 'function'
+            ? opts.usages
+            : async (ids) =>
+                ids.map((sessionId) => ({
+                  sessionId,
+                  usage: (opts.usages as Record<string, SessionUsage | null>)[sessionId] ?? null,
+                })),
+        )
   const deps = {
     info: (id: string) => sessions.find((item) => item.id === id) ?? null,
     list: () => sessions,
@@ -1819,9 +1837,10 @@ function reading(opts: { lastReply?: string | null; history?: RenderedTurn[] } =
     }),
     mode: async () => null,
     choices: async () => ({ model: null, effort: null }),
+    ...(usagesSpy ? { usages: usagesSpy } : {}),
     agentLabel: () => 'Codex',
   } as unknown as SessionToolsDeps
-  return { tools: new SessionTools(deps), deps }
+  return { tools: new SessionTools(deps), deps, usagesSpy }
 }
 
 describe('get_session', () => {
@@ -1944,6 +1963,123 @@ describe('get_session', () => {
       { id: 'started', reply_limit: '100' },
     ]) {
       expect((await t.call(caller, 'get_session', bad)).isError).toBe(true)
+    }
+  })
+
+  it('returns current context_usage when querying self by omission, own id, or own acpSessionId (#6517)', async () => {
+    const getSchema = SESSION_TOOLS.find((tool) => tool.name === 'get_session')!.outputSchema!
+    const validate = new AjvJsonSchemaValidator().getValidator(getSchema as Record<string, unknown>)
+
+    const { tools: t, usagesSpy } = reading({
+      lastReply: 'Ready for the next batch.',
+      usages: {
+        starter: { used: 48_000, size: 200_000, cost: null, tokens: null },
+        started: { used: 10_000, size: 200_000, cost: null, tokens: null },
+      },
+    })
+
+    for (const input of [{}, { id: 'starter' }, { id: 'acp-starter' }, { host: 'local' }]) {
+      const out = await t.call(caller, 'get_session', input)
+      expect(out.isError).toBeUndefined()
+      expect(validate(out.structuredContent).valid).toBe(true)
+      expect(out.structuredContent).toMatchObject({
+        id: 'starter',
+        is_you: true,
+        context_usage: { used: 48_000, size: 200_000, percent: 24 },
+      })
+      expect(text(out)).toContain('context: 24% (48k/200k tokens)')
+    }
+    expect(usagesSpy).toHaveBeenCalledTimes(4)
+    expect(usagesSpy).toHaveBeenCalledWith(['starter'])
+
+    // Querying another local session omits context_usage and skips the usage lookup.
+    usagesSpy!.mockClear()
+    const other = await t.call(caller, 'get_session', { id: 'started' })
+    expect(other.isError).toBeUndefined()
+    expect(validate(other.structuredContent).valid).toBe(true)
+    const otherData = other.structuredContent as Record<string, unknown>
+    expect(otherData.is_you).toBe(false)
+    expect('context_usage' in otherData).toBe(false)
+    expect(text(other)).not.toContain('context:')
+    expect(usagesSpy).not.toHaveBeenCalled()
+
+    // External MCP callers do not own a live session, so querying starter is not a self-query.
+    const extCaller: Caller = {
+      sessionId: 'ext-1',
+      project: '/repo',
+      external: { starterId: 'ext-1', label: 'External MCP', transport: 'http' },
+    }
+    const ext = await t.call(extCaller, 'get_session', { id: 'starter' })
+    expect(ext.isError).toBeUndefined()
+    expect(validate(ext.structuredContent).valid).toBe(true)
+    const extData = ext.structuredContent as Record<string, unknown>
+    expect(extData.is_you).toBe(false)
+    expect('context_usage' in extData).toBe(false)
+    expect(text(ext)).not.toContain('context:')
+    expect(usagesSpy).not.toHaveBeenCalled()
+  })
+
+  it('handles missing window size, zero usage with known window, and unknown/pending/failing usage for self (#6517)', async () => {
+    const getSchema = SESSION_TOOLS.find((tool) => tool.name === 'get_session')!.outputSchema!
+    const validate = new AjvJsonSchemaValidator().getValidator(getSchema as Record<string, unknown>)
+
+    // Used tokens reported without context window size.
+    const noSize = reading({
+      usages: { starter: { used: 12_400, size: 0, cost: null, tokens: null } },
+    })
+    const noSizeOut = await noSize.tools.call(caller, 'get_session', {})
+    expect(noSizeOut.isError).toBeUndefined()
+    expect(validate(noSizeOut.structuredContent).valid).toBe(true)
+    expect(noSizeOut.structuredContent).toMatchObject({
+      is_you: true,
+      context_usage: { used: 12_400, size: null, percent: null },
+    })
+    expect(text(noSizeOut)).toContain('context: 12k tokens')
+
+    // Zero used tokens with a confirmed non-pending context window size.
+    const zeroUsed = reading({
+      usages: { starter: { used: 0, size: 200_000, cost: null, tokens: null } },
+    })
+    const zeroOut = await zeroUsed.tools.call(caller, 'get_session', {})
+    expect(zeroOut.isError).toBeUndefined()
+    expect(validate(zeroOut.structuredContent).valid).toBe(true)
+    expect(zeroOut.structuredContent).toMatchObject({
+      is_you: true,
+      context_usage: { used: 0, size: 200_000, percent: 0 },
+    })
+    expect(text(zeroOut)).toContain('context: 0% (0/200k tokens)')
+
+    // Unreported, pending post-compaction, cost-only (0/0), NaN, missing dep, and rejected lookup all return explicit null / unknown.
+    const unknownCases: Array<
+      Record<string, SessionUsage | null> | SessionToolsDeps['usages'] | undefined
+    > = [
+      { starter: null },
+      { starter: { used: 0, size: 200_000, cost: null, tokens: null, pending: true } },
+      {
+        starter: {
+          used: 0,
+          size: 0,
+          cost: { amount: 0.05, currency: 'USD', source: 'estimated' },
+          tokens: null,
+        },
+      },
+      { starter: { used: Number.NaN, size: 200_000, cost: null, tokens: null } },
+      undefined,
+      async () => {
+        throw new Error('db unavailable')
+      },
+    ]
+
+    for (const usages of unknownCases) {
+      const fx = reading({ ...(usages !== undefined ? { usages } : {}) })
+      const out = await fx.tools.call(caller, 'get_session', {})
+      expect(out.isError).toBeUndefined()
+      expect(validate(out.structuredContent).valid).toBe(true)
+      const data = out.structuredContent as Record<string, unknown>
+      expect(data.is_you).toBe(true)
+      expect('context_usage' in data).toBe(true)
+      expect(data.context_usage).toBeNull()
+      expect(text(out)).toContain('context: unknown')
     }
   })
 })
@@ -4009,6 +4145,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       }),
       started: () => [],
       usages: async (): Promise<SessionUsageItem[]> => [
+        { sessionId: 'starter', usage: { used: 32_000, size: 200_000, cost: null, tokens: null } },
         { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
       ],
       limits: () => DEFAULT_STARTED_LIMITS,
@@ -4102,6 +4239,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
             : (idleChildren.find((c) => c.id === id) ?? null),
       started: () => [...idleChildren, archivedExtraChild],
       usages: async (): Promise<SessionUsageItem[]> => [
+        { sessionId: 'starter', usage: { used: 32_000, size: 200_000, cost: null, tokens: null } },
         { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
       ],
       unarchive: async () => {},
