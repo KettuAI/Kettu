@@ -993,6 +993,7 @@ export function bootstrap(): Promise<unknown> {
         autoFixHostClosed(hostId)
       },
       resync: (hostId) => {
+        fleetHostOpened(hostId)
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)
