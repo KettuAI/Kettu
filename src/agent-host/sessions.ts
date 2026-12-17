@@ -160,6 +160,10 @@ import { reachedLimit } from '@shared/session-groups'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
 import { findSkillTokens, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
+import {
+  isWorkflowStepSystemPromptTitle,
+  workflowStepFallbackTitle,
+} from '@shared/workflow-step-title'
 import type {
   ControlOutcome,
   ControlStep,
@@ -2535,6 +2539,26 @@ function sanitizedTitle(title: string | null): string | null {
   return cleaned === '' ? null : cleaned
 }
 
+/**
+ * Resolves a session's stored or live title while protecting workflow step sessions from ever
+ * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
+ */
+function effectiveRecordTitle(
+  record: Pick<SessionRecord, 'origin' | 'task' | 'title'>,
+  rawTitle: string | null = record.title,
+): string | null {
+  const cleaned = sanitizedTitle(rawTitle)
+  if (
+    record.origin === 'task' &&
+    record.task &&
+    !record.task.titleLocked &&
+    (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
+  ) {
+    return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
+  }
+  return cleaned
+}
+
 /** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
 function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
   return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
@@ -3485,7 +3509,7 @@ export class SessionManager {
   async load(): Promise<void> {
     const file = await this.deps.file.load()
     let hasListed = false
-    const repairedCodexRootIds: string[] = []
+    const repairedTitleIds: string[] = []
     for (const record of file.sessions) {
       if (
         harnessOf(record.agentId) === 'codex' &&
@@ -3496,7 +3520,17 @@ export class SessionManager {
       ) {
         record.title = null
         delete record.titleSource
-        repairedCodexRootIds.push(record.id)
+        repairedTitleIds.push(record.id)
+      }
+      if (
+        record.origin === 'task' &&
+        record.task &&
+        record.customTitle === undefined &&
+        !record.task.titleLocked &&
+        isWorkflowStepSystemPromptTitle(record.title)
+      ) {
+        record.title = record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
+        repairedTitleIds.push(record.id)
       }
       this.records.set(record.id, record)
       if (record.scratch === true) {
@@ -3506,7 +3540,7 @@ export class SessionManager {
       this.atLaunch.add(record.id)
       if (this.isListedOrigin(record.origin)) hasListed = true
     }
-    if (repairedCodexRootIds.length > 0) this.saveIndex(repairedCodexRootIds)
+    if (repairedTitleIds.length > 0) this.saveIndex(repairedTitleIds)
     if (hasListed) {
       if (this.listRev === 0) this.listRev = 1
       for (const record of file.sessions) {
@@ -3603,7 +3637,10 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return undefined
-    return record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title)
+    return (
+      record.customTitle ??
+      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+    )
   }
 
   /**
@@ -3980,7 +4017,8 @@ export class SessionManager {
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(record.folders && record.folders.length > 1 ? { folders: [...record.folders] } : {}),
       scratch: this.isScratchRecord(record),
-      title: record.customTitle ?? sanitizedTitle(session ? session.title : record.title),
+      title:
+        record.customTitle ?? effectiveRecordTitle(record, session ? session.title : record.title),
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
@@ -4287,7 +4325,10 @@ export class SessionManager {
         const parentLive = this.live.get(parentRecord.id)
         const rawTitle =
           parentRecord.customTitle ??
-          sanitizedTitle(parentLive ? parentLive.thread.session.title : parentRecord.title)
+          effectiveRecordTitle(
+            parentRecord,
+            parentLive ? parentLive.thread.session.title : parentRecord.title,
+          )
         parentTitle = rawTitle?.trim() || ''
       }
       const sortAt = includeDescendants
@@ -4309,7 +4350,9 @@ export class SessionManager {
       const { record } = candidate
       const live = this.live.get(record.id)
       const title =
-        record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title) ?? ''
+        record.customTitle ??
+        effectiveRecordTitle(record, live ? live.thread.session.title : record.title) ??
+        ''
       const botText = record.bot
         ? `${record.bot.botName ?? ''}\n${record.bot.botHandle ? `@${record.bot.botHandle}` : ''}`
         : ''
@@ -13683,12 +13726,16 @@ export class SessionManager {
     if (
       page &&
       record.origin !== 'subagent' &&
+      record.origin !== 'task' &&
       harnessOf(record.agentId) === 'codex' &&
       record.customTitle === undefined &&
       record.titleSource === undefined &&
       view.title === null
     ) {
-      const firstUser = page.entries.find((entry) => entry.kind === 'user')
+      const firstUser = page.entries.find(
+        (entry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
+          entry.kind === 'user' && !entry.kettu,
+      )
       const recovered = firstUser ? fallbackTitle(firstUser.content) : null
       if (recovered && !isIgnoredCodexTitle(record.agentId, recovered)) {
         view.title = recovered
@@ -14327,7 +14374,7 @@ export class SessionManager {
       projectPath: record.projectPath,
       acpSessionId: record.acpSessionId || null,
       status: 'closed',
-      title: sanitizedTitle(record.title),
+      title: effectiveRecordTitle(record),
       role: record.role ? { name: record.role.name, title: record.role.title } : null,
       provider: record.provider ? { ...record.provider } : null,
       config: [],
@@ -16968,7 +17015,7 @@ export class SessionManager {
   private firstUserText(live: Live): string | null {
     for (const id of live.thread.order) {
       const entry = live.thread.byId[id]
-      if (entry?.kind === 'user') return fallbackTitle(entry.content)
+      if (entry?.kind === 'user' && !entry.kettu) return fallbackTitle(entry.content)
     }
     return null
   }
@@ -18300,13 +18347,18 @@ export class SessionManager {
       params.provider,
       params.options,
     )
+    const rawGivenTitle = params.title?.trim() || null
+    const initialTitle =
+      rawGivenTitle && !isWorkflowStepSystemPromptTitle(rawGivenTitle)
+        ? rawGivenTitle
+        : workflowStepFallbackTitle(params.task)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
       ...(worktree ? { worktree } : {}),
-      title: params.title,
+      title: initialTitle,
       titleSource: 'given',
       createdAt: now,
       updatedAt: now,
@@ -23583,7 +23635,8 @@ export class SessionManager {
       sessionId: live.id,
       agentId: live.record.agentId,
       title:
-        live.record.customTitle ?? sanitizedTitle(live.thread.session.title ?? live.record.title),
+        live.record.customTitle ??
+        effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
       turn,
       waiting,
       commands: background?.commands ?? [],
@@ -24263,6 +24316,7 @@ export class SessionManager {
     // Recover a readable fallback title for a Codex session whose stale `root` title was cleared.
     if (
       !isSubagent &&
+      live.record.origin !== 'task' &&
       harnessOf(live.record.agentId) === 'codex' &&
       live.record.customTitle === undefined &&
       live.record.titleSource === undefined &&
@@ -27968,7 +28022,7 @@ export class SessionManager {
     ) {
       live.titleLanguage = language
     }
-    if (live.thread.session.title === null) {
+    if (live.thread.session.title === null && kettu !== true && live.record.origin !== 'task') {
       const title = fallbackTitle(content)
       if (title) {
         this.update(live, { title })
@@ -29537,6 +29591,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record || !record.task) return
+    const prevFallback = workflowStepFallbackTitle(record.task)
     const nextTask = { ...record.task }
     if (patch.taskTitle !== undefined) nextTask.taskTitle = patch.taskTitle
     if (patch.round !== undefined) nextTask.round = patch.round
@@ -29549,19 +29604,28 @@ export class SessionManager {
     }
     record.origin = 'task'
     record.task = nextTask
+    const currentTitle = live ? live.thread.session.title : record.title
+    const hasStalePromptTitle = isWorkflowStepSystemPromptTitle(currentTitle)
+    const hasFallbackOrEmptyTitle =
+      currentTitle === null || currentTitle === prevFallback || hasStalePromptTitle
     const canUpdateTitle =
-      patch.generatedTitle !== undefined &&
       !nextTask.titleLocked &&
-      record.customTitle === undefined
+      record.customTitle === undefined &&
+      (patch.generatedTitle !== undefined ||
+        (patch.taskTitle !== undefined && hasFallbackOrEmptyTitle) ||
+        hasStalePromptTitle)
+    const nextTitle = nextTask.generatedTitle?.trim() || workflowStepFallbackTitle(nextTask)
     if (canUpdateTitle) {
-      record.title = patch.generatedTitle ?? null
-      if (live) live.thread.session.title = patch.generatedTitle ?? null
+      record.title = nextTitle
+      if (live && live.thread.session.title !== nextTitle) {
+        this.update(live, { title: nextTitle })
+      }
     }
     const stored = this.records.get(sessionId)
     if (stored && stored !== record) {
       stored.origin = 'task'
       stored.task = { ...nextTask }
-      if (canUpdateTitle) stored.title = patch.generatedTitle ?? null
+      if (canUpdateTitle) stored.title = nextTitle
     }
     if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
@@ -29650,17 +29714,61 @@ export class SessionManager {
           })
         },
       })
-      const cleaned =
+      const rawCleaned =
         value
           ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
           .trim()
           .slice(0, 60) || null
-      return cleaned
+      const cleaned = rawCleaned && !isWorkflowStepSystemPromptTitle(rawCleaned) ? rawCleaned : null
+      if (cleaned) return cleaned
+      this.ensureWorkflowStepFallbackTitle(params.sessionId, params.stepName)
+      return null
     } catch (error) {
       const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log('warn', `Could not title a workflow step: ${logText(cause)}`)
+      this.ensureWorkflowStepFallbackTitle(params.sessionId, params.stepName)
       return null
     }
+  }
+
+  /**
+   * Ensures a workflow step session keeps a human-readable task/workflow + step fallback title
+   * when automatic step titling fails or returns invalid output, never leaving raw system prompt
+   * text or null on the session record.
+   */
+  private ensureWorkflowStepFallbackTitle(
+    sessionId: string | null | undefined,
+    stepName?: string,
+  ): void {
+    if (!sessionId) return
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (
+      !record ||
+      record.origin !== 'task' ||
+      !record.task ||
+      record.customTitle !== undefined ||
+      record.task.titleLocked
+    ) {
+      return
+    }
+    const currentTitle = live ? live.thread.session.title : record.title
+    if (currentTitle !== null && !isWorkflowStepSystemPromptTitle(currentTitle)) return
+    const fallback =
+      record.task.generatedTitle?.trim() ||
+      workflowStepFallbackTitle({
+        ...record.task,
+        stepName: record.task.stepName ?? stepName ?? null,
+      })
+    if (fallback === currentTitle) return
+    record.title = fallback
+    const stored = this.records.get(sessionId)
+    if (stored && stored !== record) stored.title = fallback
+    if (live && live.thread.session.title !== fallback) {
+      this.update(live, { title: fallback })
+    }
+    if (this.records.has(sessionId)) this.saveIndex(sessionId)
+    this.touch(sessionId)
   }
 
   private hostTitleLanguage(): string {
@@ -29845,7 +29953,8 @@ export class SessionManager {
       }
     }
     const fallbackTitle =
-      record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title)
+      record.customTitle ??
+      effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
     const context = titleConversationContext(entries, {
       title: fallbackTitle,
       description: record.description,
@@ -39856,7 +39965,10 @@ export class SessionManager {
         generatedTitle: value,
         ...(value !== null ? { titleLocked: true } : {}),
       }
-      if (value === null) delete record.task.titleLocked
+      if (value === null) {
+        delete record.task.titleLocked
+        record.title = workflowStepFallbackTitle(record.task)
+      }
     }
     const stored = this.records.get(sessionId)
     if (stored && stored !== record) {
@@ -39864,12 +39976,21 @@ export class SessionManager {
       else stored.customTitle = value
       if (record.origin === 'task' && record.task) {
         stored.task = { ...record.task }
+        if (value === null) stored.title = record.title
       }
     }
     const live = this.live.get(sessionId)
-    if (live && value !== null) {
-      live.titlePrompt = null
-      live.titleLanguage = null
+    if (live) {
+      if (value !== null) {
+        live.titlePrompt = null
+        live.titleLanguage = null
+      } else if (
+        record.origin === 'task' &&
+        record.task &&
+        live.thread.session.title !== record.title
+      ) {
+        this.update(live, { title: record.title })
+      }
     }
     if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
@@ -40080,7 +40201,9 @@ export class SessionManager {
     return {
       id: record.id,
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
-      title: record.customTitle ?? sanitizedTitle(live?.thread.session.title ?? record.title),
+      title:
+        record.customTitle ??
+        effectiveRecordTitle(record, live?.thread.session.title ?? record.title),
       agentId: record.agentId,
       status: live?.thread.session.status ?? 'closed',
       ...(error ? { error } : {}),
@@ -40621,7 +40744,10 @@ export class SessionManager {
     if (!record) return t('session.untitled')
     return (
       record.customTitle ??
-      sanitizedTitle(this.live.get(sessionId)?.thread.session.title ?? record.title) ??
+      effectiveRecordTitle(
+        record,
+        this.live.get(sessionId)?.thread.session.title ?? record.title,
+      ) ??
       t('session.untitled')
     )
   }
@@ -42473,7 +42599,10 @@ export class SessionManager {
             id: childLive.id,
             title:
               childLive.record.customTitle ??
-              sanitizedTitle(childLive.thread.session.title ?? childLive.record.title) ??
+              effectiveRecordTitle(
+                childLive.record,
+                childLive.thread.session.title ?? childLive.record.title,
+              ) ??
               t('session.untitled'),
           })
         }

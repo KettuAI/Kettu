@@ -960,6 +960,8 @@ export interface SessionTaskRef {
   roundId: string
   /** 1-based position of this step in the workflow. */
   stepIndex?: number
+  /** Step display name (distinct from `stepPrefix` when a custom prefix is set). */
+  stepName?: string
   /** Immutable system node prefix (e.g. "02 Design"); never overwritten by models. */
   stepPrefix?: string
   /** 1-based round number for this step. */
