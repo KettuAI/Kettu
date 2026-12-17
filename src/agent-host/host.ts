@@ -859,6 +859,7 @@ export class AgentHost {
   readonly routines: RoutinesManager
   /** The user's workflow library. */
   readonly workflowLibrary: WorkflowLibrary
+  private readonly activeWorkflowPlans = new Map<string, AbortController>()
   /** The tasks that run through workflows. */
   readonly tasks: TaskEngine
   /** Automated PR CI / Review monitor and repair orchestrator. */
@@ -7982,6 +7983,12 @@ export class AgentHost {
       params.projectPath ?? null,
       preferredAgentId ? [preferredAgentId] : undefined,
     )
+    const controller = new AbortController()
+    const planId = params.planId
+    if (planId) {
+      this.activeWorkflowPlans.get(planId)?.abort()
+      this.activeWorkflowPlans.set(planId, controller)
+    }
     try {
       const { value } = await runHiddenLightTask({
         setting: this.settings.lightModel,
@@ -8002,6 +8009,7 @@ export class AgentHost {
               ...(params.history ? { history: params.history } : {}),
               ...(params.prefs ? { prefs: params.prefs } : {}),
               ...(params.language ? { language: params.language } : {}),
+              signal: controller.signal,
               log: (line) => this.diagnostics.log('warn', line),
               ...(providerLaunch ? { providerLaunch } : {}),
             }),
@@ -8021,10 +8029,23 @@ export class AgentHost {
       const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
       const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       const agent = failedId ? this.agents.name(failedId) : 'Agent'
-      const reason = logText(cause)
-      this.diagnostics.log('warn', `${agent}: could not plan workflow: ${reason}`)
+      const reason = cause instanceof Error ? cause.message : String(cause)
+      this.diagnostics.log('warn', `${agent}: could not plan workflow: ${logText(cause)}`)
       throw new HostError('agent_error', `${agent}: ${reason}`)
+    } finally {
+      if (planId && this.activeWorkflowPlans.get(planId) === controller) {
+        this.activeWorkflowPlans.delete(planId)
+      }
     }
+  }
+
+  /** Cancels an in-flight `workflows.plan` request by its client `planId`. */
+  private cancelWorkflowPlan(planId: string): { cancelled: boolean } {
+    const controller = this.activeWorkflowPlans.get(planId)
+    if (!controller) return { cancelled: false }
+    this.activeWorkflowPlans.delete(planId)
+    controller.abort()
+    return { cancelled: true }
   }
 
   /**
@@ -9122,6 +9143,8 @@ export class AgentHost {
       this.activityTimer = null
     }
     this.stopping ??= (async () => {
+      for (const controller of this.activeWorkflowPlans.values()) controller.abort()
+      this.activeWorkflowPlans.clear()
       this.tasks.close()
       this.autofix.beginShutdown()
       await this.routines.shutdown()
@@ -10677,6 +10700,7 @@ export class AgentHost {
       'workflows.add': (source) => this.workflowLibrary.add(source),
       'workflows.save': (params) => this.workflowLibrary.saveUserWorkflow(params),
       'workflows.plan': (params) => this.planWorkflow(params),
+      'workflows.cancelPlan': ({ planId }) => this.cancelWorkflowPlan(planId),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),

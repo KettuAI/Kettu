@@ -775,6 +775,14 @@ export interface ProjectHooksGate {
  * A connection to one running agent. Session ids here are the agent's own; each session's updates
  * reach the target registered for it.
  */
+export interface CollectOptions {
+  /**
+   * Called whenever the agent emits incremental output, reasoning, or non-user item progress
+   * during the collected turn so callers can distinguish active generation from a stalled turn.
+   */
+  onActivity?: () => void
+}
+
 export interface AgentConnection {
   /** Settles once the connection has closed, from either side. */
   readonly closed: Promise<void>
@@ -929,7 +937,11 @@ export interface AgentConnection {
    * or prompt blocks, and returns the text of each agent message of the turn, in order. Its other
    * updates are dropped.
    */
-  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]>
+  collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]>
   /**
    * Like `collect`, while also returning token usage, model, and timing metrics when the adapter
    * observes them during the turn.
@@ -937,6 +949,7 @@ export interface AgentConnection {
   collectWithUsage?(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn>
   /**
    * Sends a message into the running turn. An agent with no turn running answers

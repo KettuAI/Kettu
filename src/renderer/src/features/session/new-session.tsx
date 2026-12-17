@@ -238,9 +238,9 @@ import { useStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,
-  chooseWorkflowSelection,
+  clearWorkflowAiPlanError,
   resolveWorkflowSelection,
-  setAiPlannedDraft,
+  runWorkflowAiPlan,
   setDraftStepModelMode,
   taskStarted,
   useWorkflowChoice,
@@ -660,7 +660,10 @@ function DraftComposer({
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
-  const aiDraft = useWorkflowChoice((s) => s.aiDraft)
+  const aiPlan = useWorkflowChoice((s) => (taskPath ? s.aiPlans[taskPath] : undefined))
+  const aiDraft = aiPlan?.draft ?? null
+  const aiPlanning = aiPlan?.pending != null
+  const aiPlanError = aiPlan?.error ?? null
   const draftStepModelMode = useWorkflowChoice((s) => s.stepModelMode)
   const draftAutoPoolOverride = useWorkflowChoice((s) => s.autoPoolOverride)
   const defaultStepAgent = useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
@@ -764,6 +767,13 @@ function DraftComposer({
       : undefined
   const marketTarget = selection?.kind === 'market' ? selection : null
   const aiDraftReady = selection?.kind === 'ai' && aiDraft !== null
+  const setBoxError = box.setError
+  useEffect(() => {
+    if (workflowMode && selection === null && aiPlanError && taskPath) {
+      setBoxError(aiPlanError)
+      clearWorkflowAiPlanError(taskPath)
+    }
+  }, [workflowMode, selection, aiPlanError, taskPath, setBoxError])
   // When no workflow is chosen or AI planning has no draft yet, submitting plans in-place in Stage 1.
   const aiGenerateMode =
     workflowMode && (selection === null || (selection.kind === 'ai' && !aiDraftReady))
@@ -818,6 +828,7 @@ function DraftComposer({
     !usableWorkflow(selectedLibraryEntry)
   const canSend =
     !submitting &&
+    !(workflowMode && aiPlanning && (aiGenerateMode || selection?.kind === 'ai')) &&
     (workflowMode
       ? aiGenerateMode
         ? !!agentId && !!taskProject && hasText && !held && attachments.length === 0
@@ -1106,7 +1117,7 @@ function DraftComposer({
         },
         hostId,
       )
-      taskStarted()
+      taskStarted(taskPath)
       openTask(view.id)
     } catch (error) {
       box.restore(taken)(error)
@@ -1181,34 +1192,16 @@ function DraftComposer({
         const rawText = editor.current?.text() ?? box.source.text
         const planPrompt = rawText.trim()
         if (!planPrompt) return
-        try {
-          const planned = await hostAt(hostId, 'workflows.plan', {
-            prompt: planPrompt,
-            prefs: {
-              addReview: aiPrefs.addReview,
-              allowParallel: aiPrefs.allowParallel,
-            },
-            language: i18n.language || undefined,
-            projectPath: taskPath,
-            agentId: activeAgentId,
-          })
-          if (!planned.workflow || planned.problems.length > 0) {
-            box.setError(planned.problems[0]?.message ?? t('newSession.workflow.unreadableHint'))
-            return
-          }
-          chooseWorkflowSelection(taskPath, { kind: 'ai' })
-          setAiPlannedDraft({
-            yaml: planned.yaml,
-            workflow: planned.workflow,
-            summary: planned.summary,
-            history: [
-              { role: 'user', text: planPrompt },
-              ...(planned.summary ? [{ role: 'assistant' as const, text: planned.summary }] : []),
-            ],
-          })
-        } catch (error) {
-          box.setError(errorMessage(error))
-        }
+        await runWorkflowAiPlan({
+          hostId,
+          projectPath: taskPath,
+          prompt: planPrompt,
+          refine: false,
+          source: 'composer',
+          agentId: activeAgentId,
+          language: i18n.language || undefined,
+          fallbackUnreadableError: t('newSession.workflow.unreadableHint'),
+        })
         return
       }
       if (startingTask && (workflow || marketTarget || aiDraftReady)) {
@@ -1810,17 +1803,17 @@ function DraftComposer({
                     <button
                       type="button"
                       disabled={!canSend}
-                      aria-busy={submitting || undefined}
+                      aria-busy={submitting || (aiGenerateMode && aiPlanning) || undefined}
                       onClick={() => void send()}
                       className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
                     >
-                      {submitting ? (
+                      {submitting || (aiGenerateMode && aiPlanning) ? (
                         <TurnDots phase="working" />
                       ) : (
                         <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
                       )}
                       <span>
-                        {submitting
+                        {submitting || (aiGenerateMode && aiPlanning)
                           ? aiGenerateMode
                             ? t('newSession.workflow.aiPlanning')
                             : t('agentStart.sending')

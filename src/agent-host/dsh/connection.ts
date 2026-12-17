@@ -16,6 +16,7 @@ import {
   optionAnswer,
   type AgentConnection,
   type AgentInit,
+  type CollectOptions,
   type ConnectionHooks,
   type ListedSession,
   type McpServer,
@@ -1026,7 +1027,11 @@ export class DshConnection implements AgentConnection {
     else this.hold(session.id, (ctx) => session.mapper.say(ctx, markdown))
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
     const texts: string[] = []
     const session = this.requireSession(sessionId)
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
@@ -1046,7 +1051,7 @@ export class DshConnection implements AgentConnection {
       session.turn = turn
     })
     done.catch(() => {})
-    const off = this.collector(sessionId, texts)
+    const off = this.collector(sessionId, texts, options?.onActivity)
     try {
       await proc.rpc.request('session/prompt', {
         sessionId,
@@ -1064,10 +1069,10 @@ export class DshConnection implements AgentConnection {
     return texts
   }
 
-  private readonly collectors = new Map<string, string[]>()
+  private readonly collectors = new Map<string, { texts: string[]; onActivity?: () => void }>()
 
-  private collector(sessionId: string, texts: string[]): () => void {
-    this.collectors.set(sessionId, texts)
+  private collector(sessionId: string, texts: string[], onActivity?: () => void): () => void {
+    this.collectors.set(sessionId, { texts, onActivity })
     return () => this.collectors.delete(sessionId)
   }
 
@@ -1563,12 +1568,13 @@ export class DshConnection implements AgentConnection {
       }
       return
     }
-    const collected = this.collectors.get(sessionId)
-    if (collected && event.type === 'assistant/message') {
+    const collector = this.collectors.get(sessionId)
+    if (collector && event.type === 'assistant/message') {
+      collector.onActivity?.()
       const text = (event.data as EventData['assistant/message']).message.content
         .flatMap((block) => (block.type === 'text' ? [block.text] : []))
         .join('')
-      if (text) collected.push(text)
+      if (text) collector.texts.push(text)
       return
     }
     const target = this.targets.get(sessionId)

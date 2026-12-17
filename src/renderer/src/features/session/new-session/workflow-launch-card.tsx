@@ -26,8 +26,11 @@ import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { WorkflowBlueprint } from './workflow-blueprint'
 import {
   chooseWorkflowSelection,
+  resetWorkflowAiPlan,
   resolveWorkflowSelection,
-  setAiPlannedDraft,
+  runWorkflowAiPlan,
+  setWorkflowAiPlanInput,
+  setWorkflowAiRefineInput,
   sortLibraryWorkflows,
   toggleWorkflowAiPref,
   useWorkflowChoice,
@@ -67,11 +70,12 @@ export function WorkflowLaunchCard({
   const recentIds = useWorkflowChoice((s) => s.recentIds)
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
-  const aiDraft = useWorkflowChoice((s) => s.aiDraft)
-  const [planInput, setPlanInput] = useState('')
-  const [refineInput, setRefineInput] = useState('')
-  const [planning, setPlanning] = useState(false)
-  const [planError, setPlanError] = useState<string | null>(null)
+  const aiPlan = useWorkflowChoice((s) => s.aiPlans[projectPath])
+  const aiDraft = aiPlan?.draft ?? null
+  const planInput = aiPlan?.planInput ?? ''
+  const refineInput = aiPlan?.refineInput ?? ''
+  const planning = aiPlan?.pending != null
+  const planError = aiPlan?.error ?? null
   const [openingEditor, setOpeningEditor] = useState(false)
 
   const selection = useMemo(
@@ -127,44 +131,18 @@ export function WorkflowLaunchCard({
   const blocked = libraryEntry ? workflowBlocked(libraryEntry) : null
 
   const runAiPlan = async (promptText: string, refine: boolean) => {
-    const clean = promptText.trim()
-    if (!clean || planning) return
-    setPlanning(true)
-    setPlanError(null)
-    try {
-      const result = await hostAt(hostId, 'workflows.plan', {
-        prompt: clean,
-        ...(refine && aiDraft ? { currentYaml: aiDraft.yaml, history: aiDraft.history } : {}),
-        prefs: {
-          addReview: aiPrefs.addReview,
-          allowParallel: aiPrefs.allowParallel,
-        },
-        language: i18n.language || undefined,
-        projectPath,
-        ...(agentId ? { agentId } : {}),
-      })
-      if (!result.workflow || result.problems.length > 0) {
-        setPlanError(result.problems[0]?.message ?? t('newSession.workflow.unreadableHint'))
-        return
-      }
-      const nextHistory = [
-        ...(refine && aiDraft ? aiDraft.history : []),
-        { role: 'user' as const, text: clean },
-        ...(result.summary ? [{ role: 'assistant' as const, text: result.summary }] : []),
-      ].slice(-12)
-      setAiPlannedDraft({
-        yaml: result.yaml,
-        workflow: result.workflow,
-        summary: result.summary,
-        history: nextHistory,
-      })
-      if (refine) setRefineInput('')
-      else setPlanInput('')
+    const outcome = await runWorkflowAiPlan({
+      hostId,
+      projectPath,
+      prompt: promptText,
+      refine,
+      source: 'card',
+      agentId,
+      language: i18n.language || undefined,
+      fallbackUnreadableError: t('newSession.workflow.unreadableHint'),
+    })
+    if (outcome.applied && outcome.ok) {
       onSelectChange?.()
-    } catch (error) {
-      setPlanError(errorMessage(error))
-    } finally {
-      setPlanning(false)
     }
   }
 
@@ -392,8 +370,7 @@ export function WorkflowLaunchCard({
                   variant="quiet"
                   disabled={planning}
                   onClick={() => {
-                    setAiPlannedDraft(null)
-                    setPlanError(null)
+                    resetWorkflowAiPlan(projectPath)
                   }}
                 >
                   <Glyph icon={RefreshIcon} size={11} />
@@ -408,7 +385,7 @@ export function WorkflowLaunchCard({
                 value={refineInput}
                 disabled={planning}
                 placeholder={t('newSession.workflow.aiRefinePlaceholder')}
-                onChange={(e) => setRefineInput(e.target.value)}
+                onChange={(e) => setWorkflowAiRefineInput(projectPath, e.target.value)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   if (e.key === 'Enter' && !e.shiftKey) {
@@ -481,7 +458,7 @@ export function WorkflowLaunchCard({
             value={planInput}
             disabled={planning}
             placeholder={t('newSession.workflow.aiPlanInputPlaceholder')}
-            onChange={(e) => setPlanInput(e.target.value)}
+            onChange={(e) => setWorkflowAiPlanInput(projectPath, e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key === 'Enter' && !e.shiftKey) {

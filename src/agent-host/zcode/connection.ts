@@ -14,6 +14,7 @@ import {
   AgentRequestError,
   type AgentConnection,
   type AgentInit,
+  type CollectOptions,
   type ListedSession,
   type OpenedSession,
   type PromptBlock,
@@ -596,7 +597,11 @@ export class ZCodeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
     this.assertOpen()
     const session = this.sessions.get(sessionId)
     if (!session) return []
@@ -629,6 +634,7 @@ export class ZCodeConnection implements AgentConnection {
         child.stdin?.end()
         child.stdout?.on('data', (chunk: Buffer | string) => {
           stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+          options?.onActivity?.()
         })
         child.stderr?.on('data', (chunk: Buffer | string) => {
           stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8')

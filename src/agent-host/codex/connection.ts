@@ -22,6 +22,7 @@ import {
   type AgentInit,
   type AuthMethodInfo,
   type CollectedTurn,
+  type CollectOptions,
   type ConnectionHooks,
   type ForkPoint,
   type HistoryMessage,
@@ -3628,13 +3629,18 @@ export class CodexConnection implements AgentConnection {
     return done
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const messages: string[] = []
@@ -3643,6 +3649,19 @@ export class CodexConnection implements AgentConnection {
       const item = (params as { item?: ThreadItem }).item
       if (method === 'item/completed' && item?.type === 'agentMessage' && item.text !== '') {
         messages.push(item.text)
+      }
+      if (
+        method === 'item/agentMessage/delta' ||
+        method === 'item/plan/delta' ||
+        method === 'item/reasoning/summaryPartAdded' ||
+        method === 'item/reasoning/summaryTextDelta' ||
+        method === 'item/reasoning/textDelta' ||
+        ((method === 'item/started' || method === 'item/completed') &&
+          item?.type !== undefined &&
+          item.type !== 'userMessage' &&
+          item.type !== 'subAgentActivity')
+      ) {
+        options?.onActivity?.()
       }
     })
     let result: PromptResult

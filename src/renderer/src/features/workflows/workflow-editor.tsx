@@ -157,7 +157,22 @@ export default function WorkflowEditorPage({
   // Bottom in-place AI planner state (updates YAML directly with full Undo/Redo support)
   const [aiPrompt, setAiPrompt] = useState('')
   const [aiPlanning, setAiPlanning] = useState(false)
+  const aiPlanRef = useRef<{
+    planId: string
+    hostId: string | null
+    loadKey: string | null
+  } | null>(null)
   const [yamlFocusReq, setYamlFocusReq] = useState<YamlPaneFocusRequest | null>(null)
+
+  useEffect(() => {
+    return () => {
+      const active = aiPlanRef.current
+      if (!active) return
+      aiPlanRef.current = null
+      void hostAt(active.hostId, 'workflows.cancelPlan', { planId: active.planId }).catch(() => {})
+      setAiPlanning(false)
+    }
+  }, [loadKey])
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: 'kettu-workflow-editor',
@@ -545,15 +560,20 @@ export default function WorkflowEditorPage({
       toast(t('editor.noAgentForAi'), undefined, { tone: 'warning' })
       return
     }
+    const planId = `wfedit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    const requestRef = { planId, hostId, loadKey }
+    aiPlanRef.current = requestRef
     setAiPlanning(true)
     try {
       const res = await hostAt(hostId, 'workflows.plan', {
+        planId,
         prompt: text,
         currentYaml: yamlRef.current,
         language: i18n.language,
         ...(projectPath ? { projectPath } : {}),
         agentId: pickedAgent,
       })
+      if (aiPlanRef.current !== requestRef) return
       const outcome = resolveWorkflowAiRewrite(res)
       if (!outcome.ok) {
         toast(outcome.message ?? t('session:newSession.workflow.unreadableHint'), undefined, {
@@ -565,9 +585,13 @@ export default function WorkflowEditorPage({
       setAiPrompt('')
       toast(outcome.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
     } catch (error) {
+      if (aiPlanRef.current !== requestRef) return
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
-      setAiPlanning(false)
+      if (aiPlanRef.current === requestRef) {
+        aiPlanRef.current = null
+        setAiPlanning(false)
+      }
     }
   }
 

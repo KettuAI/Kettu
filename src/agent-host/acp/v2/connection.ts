@@ -42,6 +42,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type CollectedTurn,
+  type CollectOptions,
   type ForkPoint,
   type ListedSession,
   type McpServer,
@@ -2264,13 +2265,18 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const order: string[] = []
@@ -2280,6 +2286,13 @@ export class AcpV2Connection implements AgentConnection {
     this.acpMetrics.forget(sessionId)
     const collector: V2HiddenCollector = {
       onUpdate: (update) => {
+        if (
+          SessionUpdate.isAgentMessageChunk(update) ||
+          SessionUpdate.isAgentThoughtChunk(update) ||
+          SessionUpdate.isAgentMessage(update)
+        ) {
+          options?.onActivity?.()
+        }
         if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
           if (!byId.has(update.messageId)) {
             order.push(update.messageId)
