@@ -194,7 +194,12 @@ import { SessionDispatcher } from './session-dispatcher'
 import { toolAgentStatus } from './session-tools'
 import { FULL_ACCESS_RANK, isRanked, unrankedModeAllowed, type ModeRank } from './started-mode'
 import { workflowPermissionRank } from '@shared/permission-modes'
-import { offered, offeredServiceTierMeta, unrankedModesOf } from './started-options'
+import {
+  offered,
+  offeredEffortOptionId,
+  offeredServiceTierMeta,
+  unrankedModesOf,
+} from './started-options'
 import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
@@ -10207,6 +10212,7 @@ export class AgentHost {
         const agents = listed.map(({ status, state }) => {
           const cached = this.agentOptions.get(status.id)
           const offer = offered(cached)
+          const effortOptionId = offeredEffortOptionId(cached)
           const unranked = unrankedModesOf(cached)
           const tierMeta = offeredServiceTierMeta(cached)
           return {
@@ -10225,6 +10231,7 @@ export class AgentHost {
             ...(unranked ? { modes: unranked.modes } : {}),
             models: offer.models,
             efforts: offer.efforts,
+            ...(effortOptionId ? { effortOptionId } : {}),
             ...(tierMeta
               ? {
                   serviceTiers: tierMeta.tiers,

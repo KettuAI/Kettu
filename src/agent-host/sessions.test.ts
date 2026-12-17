@@ -40254,3 +40254,291 @@ describe('内置 MCP 关闭 memory 能力组与单工具裁剪对会话注入的
     expect(indexCalls).toEqual([partialAccess])
   })
 })
+
+describe('startValues normalization and pre-start validation before SDK launch (#6624)', () => {
+  const modeOpt: ConfigOption = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'default',
+    choices: [
+      { value: 'default', name: 'Default' },
+      { value: 'acceptEdits', name: 'Accept edits' },
+      { value: 'plan', name: 'Plan' },
+    ],
+  }
+  const modelOpt: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'opus',
+    choices: [
+      { value: 'opus', name: 'Opus' },
+      { value: 'haiku', name: 'Haiku' },
+    ],
+  }
+  const effortOpt: ConfigOption = {
+    id: 'effort',
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value: 'high',
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Xhigh' },
+    ],
+  }
+
+  it('evicts remembered effort when scoped or regular sessions pass thought_level without triggering lostValues', async () => {
+    const repo = path.join(dir, 'repo-6624-merge')
+    await mkdir(repo, { recursive: true })
+
+    let seq = 0
+    const setCalls: Array<{ id: string; value: string | boolean }> = []
+    const prompts: string[] = []
+    let currentConfig: ConfigOption[] = []
+    const capabilities = {
+      resumeSession: false,
+      loadSession: false,
+      closeSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: vi.fn(),
+      unregister: vi.fn(),
+      reopen: vi.fn(),
+      newSession: vi.fn(async () => {
+        currentConfig = [
+          { ...modeOpt, value: 'default' },
+          { ...modelOpt, value: 'opus' },
+          { ...effortOpt, value: 'high' },
+        ]
+        return { sessionId: `claude-merge-${++seq}`, config: currentConfig }
+      }),
+      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) => {
+        setCalls.push({ id, value })
+        currentConfig = currentConfig.map((opt) => (opt.id === id ? { ...opt, value } : opt))
+        return currentConfig
+      }),
+      prompt: vi.fn(async (sid: string) => {
+        prompts.push(sid)
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      }),
+      cancel: vi.fn(async () => {}),
+      closeSession: vi.fn(async () => {}),
+      close: vi.fn(),
+    } as unknown as AgentConnection
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: { capabilities },
+      connection,
+    } as unknown as AgentRuntime
+
+    const options = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    options.started('claude-code', [modeOpt, modelOpt, effortOpt], repo, {
+      opus: effortOpt,
+      haiku: null,
+    })
+    options.chose('claude-code', effortOpt, 'high', [modeOpt, modelOpt, effortOpt])
+    expect(options.rememberedOf('claude-code')).toEqual({ effort: 'high' })
+
+    const { sessions } = manager(
+      { find: () => ({ path: repo, name: 'Repo', addedAt: 0, lastOpenedAt: 0 }) },
+      {
+        options,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          offersFullAccess: () => true,
+          hasStaleConfigOptions: async () => false,
+          status: () => ({
+            id: 'claude-code' as const,
+            name: 'Claude Code',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Scoped session (e.g. workflow/routine) merges remembered `effort: 'high'` with explicit
+    //    `thought_level: 'xhigh'`; must apply `effort = 'xhigh'` once and never fail lostValues.
+    const scoped = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Scoped check' }],
+      scope: { level: 'read', web: false },
+      options: { model: 'opus', thought_level: 'xhigh' },
+    })
+    const scopedOpen = await sessions.open(scoped.id)
+    expect(scopedOpen.session.queuePaused).toBe(false)
+    expect(scopedOpen.session.config.find((o) => o.id === 'effort')?.value).toBe('xhigh')
+    expect(setCalls).toEqual([{ id: 'effort', value: 'xhigh' }])
+
+    // 2. Regular user session with remembered `effort: 'high'` + explicit `thought_level: 'xhigh'`
+    //    must also send the first prompt without holding the queue.
+    setCalls.length = 0
+    const regular = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Regular check' }],
+      options: { model: 'opus', thought_level: 'xhigh' },
+    })
+    const regularOpen = await sessions.open(regular.id)
+    expect(regularOpen.session.queuePaused).toBe(false)
+    expect(regularOpen.session.config.find((o) => o.id === 'effort')?.value).toBe('xhigh')
+    expect(setCalls).toEqual([{ id: 'effort', value: 'xhigh' }])
+    expect(prompts).toHaveLength(2)
+  })
+
+  it('rejects invalid model or uncarriable effort on non-interactive starts before calling ensureReady or newSession', async () => {
+    const repo = path.join(dir, 'repo-6624-prestart')
+    await mkdir(repo, { recursive: true })
+
+    const narrowEffort: ConfigOption = {
+      ...effortOpt,
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+    let stale = false
+    let seq = 0
+    const capabilities = {
+      resumeSession: false,
+      loadSession: false,
+      closeSession: true,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const newSession = vi.fn(async () => ({
+      sessionId: `claude-pre-${++seq}`,
+      config: [modeOpt, modelOpt, narrowEffort],
+    }))
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: vi.fn(),
+      unregister: vi.fn(),
+      reopen: vi.fn(),
+      newSession,
+      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) =>
+        [modeOpt, modelOpt, narrowEffort].map((o) => (o.id === id ? { ...o, value } : o)),
+      ),
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as StopReason, tokens: null })),
+      cancel: vi.fn(async () => {}),
+      closeSession: vi.fn(async () => {}),
+      close: vi.fn(),
+    } as unknown as AgentConnection
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: { capabilities },
+      connection,
+    } as unknown as AgentRuntime
+    const ensureReady = vi.fn(async () => runtime)
+
+    const options = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    options.started('claude-code', [modeOpt, modelOpt, narrowEffort], repo, {
+      opus: narrowEffort,
+      haiku: null,
+    })
+
+    const { sessions } = manager(
+      { find: () => ({ path: repo, name: 'Repo', addedAt: 0, lastOpenedAt: 0 }) },
+      {
+        options,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          offersFullAccess: () => true,
+          hasStaleConfigOptions: async () => stale,
+          status: () => ({
+            id: 'claude-code' as const,
+            name: 'Claude Code',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Uncarriable effort on cross-host remoteStartedBy fails with invalid_params BEFORE ensureReady.
+    await expect(
+      sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Remote task' }],
+        options: { model: 'opus', thought_level: 'minimal' },
+        remoteStartedBy: { hostId: 'win-1', hostName: 'Win', sessionId: 'origin-1' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringMatching(/effort minimal/i),
+    })
+    expect(ensureReady).not.toHaveBeenCalled()
+    expect(newSession).not.toHaveBeenCalled()
+    expect(sessions.list()).toEqual([])
+
+    // 2. Unknown model on local startedBy also fails BEFORE ensureReady / newSession.
+    await expect(
+      sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Local sub-task' }],
+        options: { model: 'nonexistent-claude' },
+        startedBy: 'parent-1',
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringMatching(/model nonexistent-claude/i),
+    })
+    expect(ensureReady).not.toHaveBeenCalled()
+    expect(newSession).not.toHaveBeenCalled()
+
+    // 3. When cached options are stale, pre-validation defers to live startup instead of false-rejecting.
+    stale = true
+    await expect(
+      sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Stale cache check' }],
+        options: { model: 'opus', thought_level: 'minimal' },
+        remoteStartedBy: { hostId: 'win-1', hostName: 'Win', sessionId: 'origin-1' },
+      }),
+    ).rejects.toMatchObject({ code: 'agent_error' })
+    expect(ensureReady).toHaveBeenCalledTimes(1)
+    expect(newSession).toHaveBeenCalledTimes(1)
+  })
+})
