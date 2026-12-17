@@ -305,6 +305,7 @@
     "addFirst": "记下第一条",
     "fieldTitle": "标题",
     "fieldTitlePlaceholder": "标题，例如：发版说明格式",
+    "titleRequired": "请填写记忆标题。",
     "fieldDescription": "一句话摘要",
     "fieldDescriptionPlaceholder": "一句话摘要（供 Bot 快速索引，可选）",
     "fieldBody": "详细内容",

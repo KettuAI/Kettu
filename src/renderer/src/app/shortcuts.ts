@@ -20,7 +20,7 @@ import { recordAction } from '@renderer/lib/action-log'
 import { deepActiveElement, eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
-import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
+import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/lib/overlay-layers'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -893,39 +893,10 @@ export function activeFilesPanel(
 
 const MENU_OPENS_TERMINAL = '[role=menu] [data-accelerator="Ctrl+`"]:not([data-disabled])'
 
-/**
- * Whether a dialog or menu is open, closing included: Esc is its own, and Base UI leaves the event
- * unprevented. Focus can be on the body by then, after the button it went back to was disabled.
- */
-export function layerOpen(): boolean {
-  return shown('[role=dialog], [role=alertdialog], [role=menu]')
-}
+export { dialogOpen, layerOpen, popupOpen }
 
-/** A dialog other than the Settings modal, which keeps Back, Close and the shortcuts list. */
-export function dialogOpen(): boolean {
-  return shown('[role=dialog]:not([data-settings-dialog]), [role=alertdialog]')
-}
-
-/** A dialog or menu other than the Settings modal. */
-export function popupOpen(): boolean {
-  return dialogOpen() || shown('[role=menu]')
-}
-
-/**
- * Whether one of these shows over the window. The composer keeps its menus and model picker
- * mounted while closed, inert and hidden, and a permission card is a dialog of the thread's own.
- */
 function shown(selector: string): boolean {
-  const candidates = [
-    ...document.querySelectorAll<HTMLElement>(selector),
-    ...(queryProtectedOverlayLayers(selector) as HTMLElement[]),
-  ]
-  return candidates.some(
-    (el) =>
-      !el.matches('.ui-prc__card') &&
-      !el.closest('[inert]') &&
-      el.checkVisibility({ visibilityProperty: true }),
-  )
+  return hasVisibleOverlay(selector)
 }
 
 /**

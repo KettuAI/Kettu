@@ -145,5 +145,13 @@
     "hangMessage": "Switched back to the built-in theme after \"{{name}}\" stopped responding repeatedly.",
     "keepBuiltin": "Keep built-in theme",
     "restoreTheme": "Restore theme"
+  },
+  "unsaved": {
+    "title": "Save changes to “{{name}}”?",
+    "description": "Your changes are lost if you don't save them.",
+    "dontSave": "Don't save",
+    "save": "Save",
+    "saving": "Saving…",
+    "indicator": "Unsaved changes"
   }
 }

@@ -1,4 +1,5 @@
 import { isSplit } from '@renderer/features/split/layout'
+import { closeBotMemoryDoc, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeSettings, closeSplitPane, useViewStore } from '@renderer/stores/view'
 import { leaveSession } from './actions'
@@ -17,6 +18,10 @@ export function closeCurrent(browserFocused = false): boolean {
   const { settings, main, layout } = useViewStore.getState()
   if (settings.open) {
     closeSettings()
+    return true
+  }
+  if (main.kind === 'bot' && useBotPanelStore.getState().memoryDoc?.botId === main.botId) {
+    closeBotMemoryDoc()
     return true
   }
   if (bottomTerminalUsed(browserFocused)) {

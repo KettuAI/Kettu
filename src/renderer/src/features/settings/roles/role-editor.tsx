@@ -1,12 +1,22 @@
 // In-place editor for Settings › Roles (create, starter template, edit custom role, or copy plugin role).
 
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
-import { PLUGIN_ITEM_NAME } from '@shared/plugins'
+import {
+  ROLE_FILE_BYTES,
+  buildRolePreviewMarkdown,
+  isRoleDraftDirty,
+  parseRoleListInput,
+  slugifyRoleTitle,
+  validRoleSlug,
+  validateRoleDraft,
+  type RoleDraftFields,
+} from '@shared/role-editor-draft'
 import type { AgentId } from '@shared/thread'
+import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -19,13 +29,17 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { menuAgents } from '@renderer/features/session/new-session/start-options'
 import { errorMessage } from '@renderer/lib/host'
+import { isMod } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
+import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { settingsBack } from '@renderer/stores/view'
 import {
   CONFIRM,
@@ -44,86 +58,42 @@ import {
   type RoleStarterTemplateKey,
 } from './role-templates'
 
-const ROLE_FILE_BYTES = 32 * 1024
 const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
-function slugifyTitle(input: string): string {
-  return input
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .replace(/\.{2,}/g, '.')
-    .slice(0, 64)
-    .replace(/[^a-z0-9]+$/g, '')
-}
-
-function validSlug(slug: string): boolean {
-  return PLUGIN_ITEM_NAME.test(slug) && !slug.includes('..')
-}
-
-function parseListInput(raw: string): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const part of raw.split(/[,，\n]+/)) {
-    const item = part.trim()
-    if (!item || seen.has(item)) continue
-    seen.add(item)
-    out.push(item)
+function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
+  const cleaned = validRoleSlug(base) ? base : 'custom-role'
+  if (!taken.has(cleaned)) return cleaned
+  const withCustom = `${cleaned}-custom`.slice(0, 64)
+  if (validRoleSlug(withCustom) && !taken.has(withCustom)) return withCustom
+  for (let i = 2; i < 100; i++) {
+    const candidate = `${cleaned}-${i}`.slice(0, 64)
+    if (validRoleSlug(candidate) && !taken.has(candidate)) return candidate
   }
-  return out
+  return cleaned
 }
 
-function yamlScalar(value: string): string {
-  if (
-    value === '' ||
-    /^[\s"'#&*!|>%@`?,-]|[:\n\r]|[\s]$/.test(value) ||
-    /^(?:true|false|null|yes|no|on|off|~|-?\d+(?:\.\d+)?)$/i.test(value)
-  ) {
-    return JSON.stringify(value)
-  }
-  return value
-}
-
-function buildPreviewMarkdown(fields: {
+function toRoleDraftFields(draft: {
   title: string
+  slug: string
   description: string
   agent: string
   model: string
   effort: string
-  skills: readonly string[]
-  mcp: readonly string[]
+  skills: string
+  mcp: string
   instructions: string
-}): string {
-  const lines: string[] = []
-  if (fields.title.trim()) lines.push(`name: ${yamlScalar(fields.title.trim())}`)
-  if (fields.description.trim()) lines.push(`description: ${yamlScalar(fields.description.trim())}`)
-  if (fields.agent.trim()) lines.push(`agent: ${yamlScalar(fields.agent.trim())}`)
-  if (fields.model.trim()) lines.push(`model: ${yamlScalar(fields.model.trim())}`)
-  if (fields.effort.trim()) lines.push(`effort: ${yamlScalar(fields.effort.trim())}`)
-  if (fields.skills.length > 0) {
-    lines.push('skills:')
-    for (const item of fields.skills) lines.push(`  - ${yamlScalar(item)}`)
+}): RoleDraftFields {
+  return {
+    title: draft.title,
+    slug: draft.slug,
+    description: draft.description,
+    agent: draft.agent,
+    model: draft.model,
+    effort: draft.effort,
+    skills: draft.skills,
+    mcp: draft.mcp,
+    instructions: draft.instructions,
   }
-  if (fields.mcp.length > 0) {
-    lines.push('mcp:')
-    for (const item of fields.mcp) lines.push(`  - ${yamlScalar(item)}`)
-  }
-  const body = fields.instructions.replace(/\r\n?/g, '\n').trim()
-  if (lines.length === 0) return body ? `${body}\n` : ''
-  return `---\n${lines.join('\n')}\n---\n\n${body}\n`
-}
-
-function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
-  const cleaned = validSlug(base) ? base : 'custom-role'
-  if (!taken.has(cleaned)) return cleaned
-  const withCustom = `${cleaned}-custom`.slice(0, 64)
-  if (validSlug(withCustom) && !taken.has(withCustom)) return withCustom
-  for (let i = 2; i < 100; i++) {
-    const candidate = `${cleaned}-${i}`.slice(0, 64)
-    if (validSlug(candidate) && !taken.has(candidate)) return candidate
-  }
-  return cleaned
 }
 
 interface InitialDraft {
@@ -238,7 +208,9 @@ export function RoleEditorPage({
     }
   }, [item, roles, existingUserSlugs, t])
 
+  const rootRef = useRef<HTMLDivElement>(null)
   const [draftKey, setDraftKey] = useState(`${item}:${initial.previousSlug ?? ''}:${initial.mode}`)
+  const [baseline, setBaseline] = useState<RoleDraftFields>(() => toRoleDraftFields(initial))
   const [title, setTitle] = useState(initial.title)
   const [slug, setSlug] = useState(initial.slug)
   const [slugTouched, setSlugTouched] = useState(initial.slugTouched)
@@ -257,6 +229,7 @@ export function RoleEditorPage({
   const currentKey = `${item}:${initial.previousSlug ?? ''}:${initial.mode}`
   if (draftKey !== currentKey) {
     setDraftKey(currentKey)
+    setBaseline(toRoleDraftFields(initial))
     setTitle(initial.title)
     setSlug(initial.slug)
     setSlugTouched(initial.slugTouched)
@@ -294,12 +267,12 @@ export function RoleEditorPage({
     return FALLBACK_EFFORTS.map((value) => ({ value, name: value }))
   }, [selectedAgentOptions, model])
 
-  const parsedSkills = useMemo(() => parseListInput(skillsText), [skillsText])
-  const parsedMcp = useMemo(() => parseListInput(mcpText), [mcpText])
+  const parsedSkills = useMemo(() => parseRoleListInput(skillsText), [skillsText])
+  const parsedMcp = useMemo(() => parseRoleListInput(mcpText), [mcpText])
 
   const preview = useMemo(
     () =>
-      buildPreviewMarkdown({
+      buildRolePreviewMarkdown({
         title,
         description,
         agent,
@@ -318,69 +291,114 @@ export function RoleEditorPage({
     trimmedSlug !== '' && trimmedSlug !== initial.previousSlug && existingUserSlugs.has(trimmedSlug)
   const slugError = !trimmedSlug
     ? null
-    : !validSlug(trimmedSlug)
+    : !validRoleSlug(trimmedSlug)
       ? t('roles.editor.slugInvalid')
       : slugConflict
         ? t('roles.editor.slugExists')
         : null
   const tooLarge = previewBytes > ROLE_FILE_BYTES
-  const canSubmit =
-    !saving &&
-    !deleting &&
-    title.trim().length > 0 &&
-    trimmedSlug.length > 0 &&
-    !slugError &&
-    instructions.trim().length > 0 &&
-    !tooLarge
+  const validationErrorCode = validateRoleDraft({
+    title,
+    slug,
+    instructions,
+    previousSlug: initial.previousSlug,
+    existingUserSlugs,
+    previewBytes,
+  })
+  const validationError = validationErrorCode ? t(`roles.editor.${validationErrorCode}`) : null
+  const canSubmit = !saving && !deleting && validationErrorCode === null
 
-  const refreshHostRoles = async () => {
+  const currentDraft = useMemo<RoleDraftFields>(
+    () => ({
+      title,
+      slug,
+      description,
+      agent,
+      model,
+      effort,
+      skills: skillsText,
+      mcp: mcpText,
+      instructions,
+    }),
+    [title, slug, description, agent, model, effort, skillsText, mcpText, instructions],
+  )
+  const dirty = useMemo(() => isRoleDraftDirty(currentDraft, baseline), [currentDraft, baseline])
+
+  const refreshHostRoles = useCallback(async () => {
     await onChanged()
     await Promise.allSettled([
       loadKettuRoles(hostId),
       scope.useMarketplaceStore.getState().loadCommandsAndRoles(),
     ])
-  }
+  }, [hostId, onChanged, scope.useMarketplaceStore])
 
-  const handleSave = async () => {
-    if (!canSubmit) return
-    setSaving(true)
-    setError(null)
-    const suggests = {
-      ...(agent.trim() ? { agent: agent.trim() } : {}),
-      ...(model.trim() ? { model: model.trim() } : {}),
-      ...(effort.trim() ? { effort: effort.trim() } : {}),
-    }
-    const needs = {
-      ...(parsedSkills.length > 0 ? { skills: parsedSkills } : {}),
-      ...(parsedMcp.length > 0 ? { mcp: parsedMcp } : {}),
-    }
-    const params: SaveKettuRoleParams = {
-      slug: trimmedSlug,
-      ...(initial.previousSlug && initial.previousSlug !== trimmedSlug
-        ? { previousSlug: initial.previousSlug }
-        : {}),
-      title: title.trim(),
-      ...(description.trim() ? { description: description.trim() } : {}),
-      ...(Object.keys(suggests).length > 0 ? { suggests } : {}),
-      ...(parsedSkills.length > 0 || parsedMcp.length > 0
-        ? { needs: { skills: needs.skills ?? [], mcp: needs.mcp ?? [] } }
-        : {}),
-      body: instructions.trim(),
-    }
-    try {
-      await request('roles.save', params)
-      await refreshHostRoles()
-      toast(
-        initial.mode === 'edit' ? t('roles.toast.updated') : t('roles.toast.created'),
-        undefined,
-        { tone: 'success' },
-      )
-      settingsBack()
-    } catch (err: unknown) {
-      setError(errorMessage(err))
-    } finally {
-      setSaving(false)
-    }
+  const saveDraft = useCallback(
+    async ({ exitOnSuccess }: { exitOnSuccess: boolean }): Promise<boolean> => {
+      if (!canSubmit) return false
+      setSaving(true)
+      setError(null)
+      const suggests = {
+        ...(agent.trim() ? { agent: agent.trim() } : {}),
+        ...(model.trim() ? { model: model.trim() } : {}),
+        ...(effort.trim() ? { effort: effort.trim() } : {}),
+      }
+      const needs = {
+        ...(parsedSkills.length > 0 ? { skills: parsedSkills } : {}),
+        ...(parsedMcp.length > 0 ? { mcp: parsedMcp } : {}),
+      }
+      const params: SaveKettuRoleParams = {
+        slug: trimmedSlug,
+        ...(initial.previousSlug && initial.previousSlug !== trimmedSlug
+          ? { previousSlug: initial.previousSlug }
+          : {}),
+        title: title.trim(),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        ...(Object.keys(suggests).length > 0 ? { suggests } : {}),
+        ...(parsedSkills.length > 0 || parsedMcp.length > 0
+          ? { needs: { skills: needs.skills ?? [], mcp: needs.mcp ?? [] } }
+          : {}),
+        body: instructions.trim(),
+      }
+      try {
+        await request('roles.save', params)
+        await refreshHostRoles()
+        setBaseline(currentDraft)
+        toast(
+          initial.mode === 'edit' ? t('roles.toast.updated') : t('roles.toast.created'),
+          undefined,
+          { tone: 'success' },
+        )
+        if (exitOnSuccess) runWithoutUnsavedGuard(settingsBack)
+        return true
+      } catch (err: unknown) {
+        setError(errorMessage(err))
+        return false
+      } finally {
+        setSaving(false)
+      }
+    },
+    [
+      agent,
+      canSubmit,
+      currentDraft,
+      description,
+      effort,
+      initial.mode,
+      initial.previousSlug,
+      instructions,
+      model,
+      parsedMcp,
+      parsedSkills,
+      refreshHostRoles,
+      request,
+      t,
+      title,
+      trimmedSlug,
+    ],
+  )
+
+  const handleSave = () => {
+    void saveDraft({ exitOnSuccess: true })
   }
 
   const handleDelete = async () => {
@@ -392,7 +410,7 @@ export function RoleEditorPage({
       await refreshHostRoles()
       toast(t('roles.toast.deleted'))
       setConfirmDelete(false)
-      settingsBack()
+      runWithoutUnsavedGuard(settingsBack)
     } catch (err: unknown) {
       setError(errorMessage(err))
       setConfirmDelete(false)
@@ -413,14 +431,46 @@ export function RoleEditorPage({
       ? t('roles.editor.copySubtitle', { plugin: initial.sourcePluginTitle })
       : t('roles.editor.subtitle')
 
+  const promptName = title.trim() || baseline.title.trim() || pageTitle
+
+  useUnsavedGuard({
+    scope: 'settings',
+    dirty,
+    name: promptName,
+    validationError,
+    onSave: () => saveDraft({ exitOnSuccess: false }),
+  })
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (isShortcutRecordingActive() || dialogOpen()) return
+      // Ignore shortcuts while Settings search hides the editor.
+      if (rootRef.current?.closest('[hidden]')) return
+      if (!isMod(event) || event.altKey || event.shiftKey) return
+      const key = event.key.toLowerCase()
+      if (key === 's' || key === 'enter') {
+        event.preventDefault()
+        if (canSubmit) void saveDraft({ exitOnSuccess: true })
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [canSubmit, saveDraft])
+
   return (
-    <div className="kro-editor">
+    <div ref={rootRef} className="kro-editor">
       <ItemPageHeader
         back={t('sections.roles')}
         onBack={settingsBack}
         item={item}
         icon={<Icon icon={UserStar01Icon} size={22} />}
-        title={pageTitle}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <span>{pageTitle}</span>
+            {dirty && <UnsavedDot />}
+          </span>
+        }
         subtitle={pageSubtitle}
       />
 
@@ -439,7 +489,7 @@ export function RoleEditorPage({
                   const next = e.target.value
                   setTitle(next)
                   if (!slugTouched) {
-                    const generated = slugifyTitle(next)
+                    const generated = slugifyRoleTitle(next)
                     if (generated) setSlug(generated)
                   }
                 }}
@@ -634,10 +684,14 @@ export function RoleEditorPage({
           </DangerButton>
         )}
         <div className="kro-footer__end">
-          <SetButton variant="secondary" disabled={saving || deleting} onClick={settingsBack}>
+          <SetButton
+            variant="secondary"
+            disabled={saving || deleting}
+            onClick={() => runWithoutUnsavedGuard(settingsBack)}
+          >
             {t('common:actions.cancel')}
           </SetButton>
-          <SetButton variant="primary" disabled={!canSubmit} onClick={() => void handleSave()}>
+          <SetButton variant="primary" disabled={!canSubmit} onClick={handleSave}>
             {saving ? t('roles.editor.saving') : t('roles.editor.save')}
           </SetButton>
         </div>

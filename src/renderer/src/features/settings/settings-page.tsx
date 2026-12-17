@@ -43,6 +43,7 @@ import {
   useViewStore,
   type SettingsPart,
 } from '@renderer/stores/view'
+import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import { Skel } from './controls'
 import { HostPicker } from './host-picker'
 import { HOST_SECTIONS } from './host-sections'
@@ -217,16 +218,27 @@ function SettingsLayout({
   }
 
   const choose = (id: SettingsPart) => {
-    setQuery('')
-    setJump(null)
-    openSettings(id)
+    const proceed = () => {
+      setQuery('')
+      setJump(null)
+      openSettings(id)
+    }
+    const { settings } = useViewStore.getState()
+    if (settings.open && (settings.section !== id || settings.item !== null)) {
+      guardSettingsNavigation(proceed)
+    } else {
+      proceed()
+    }
   }
 
   const go = (section: SectionDef, row: RowDef) => {
-    setQuery('')
-    if (row.open) row.open()
-    else openSettings(section.id)
-    setJump(row.id)
+    const proceed = () => {
+      setQuery('')
+      if (row.open) row.open()
+      else openSettings(section.id)
+      setJump(row.id)
+    }
+    guardSettingsNavigation(proceed)
   }
 
   // An agent's open_settings, or View in Settings on its card: the row flashes as a result's does.
@@ -399,31 +411,35 @@ function SettingsLayout({
             <AgentMarkHost.Provider value={hostPage ? scope.hostId : null}>
               <div
                 key={
-                  (searching ? 'results' : item ? `${page.id}/${item}` : page.id) +
+                  (item ? `${page.id}/${item}` : page.id) +
                   (hostPage ? `@${scope.hostId ?? ''}` : '')
                 }
                 className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body"
                 data-section={!searching && !item ? page.id : undefined}
               >
-                {searching ? (
+                {searching && (
                   <SearchResults query={needle} hits={hits} count={hitCount} onGo={go} />
-                ) : item && page.itemPage ? (
-                  waiting ? (
-                    <SettingsSkeleton />
-                  ) : (
-                    page.itemPage(item)
-                  )
-                ) : (
-                  <section aria-labelledby={`settings-${page.id}`}>
-                    {page.hero ?? (
-                      <PageHeader id={`settings-${page.id}`} title={page.title}>
-                        {page.description}
-                      </PageHeader>
-                    )}
-                    {waiting ? <SettingsSkeleton /> : <SectionBody section={page} />}
-                    {!waiting && page.footer}
-                  </section>
                 )}
+                {/* Keep the active settings page/editor mounted during search so unsaved drafts survive typing. */}
+                <div hidden={searching}>
+                  {item && page.itemPage ? (
+                    waiting ? (
+                      <SettingsSkeleton />
+                    ) : (
+                      page.itemPage(item)
+                    )
+                  ) : (
+                    <section aria-labelledby={`settings-${page.id}`}>
+                      {page.hero ?? (
+                        <PageHeader id={`settings-${page.id}`} title={page.title}>
+                          {page.description}
+                        </PageHeader>
+                      )}
+                      {waiting ? <SettingsSkeleton /> : <SectionBody section={page} />}
+                      {!waiting && page.footer}
+                    </section>
+                  )}
+                </div>
               </div>
             </AgentMarkHost.Provider>
           </HostScopeContext.Provider>

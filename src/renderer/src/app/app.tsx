@@ -69,6 +69,7 @@ import { loadSiteIcons } from '@renderer/stores/site-icons'
 import { useThemesStore } from '@renderer/stores/themes'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
+import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
@@ -430,6 +431,7 @@ export function App() {
           </Suspense>
         )}
         <LinkConfirmHost />
+        <UnsavedGuardHost />
         {boardDragMounted && (
           <Suspense fallback={null}>
             <BoardDragOverlay />

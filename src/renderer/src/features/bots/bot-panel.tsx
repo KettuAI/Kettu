@@ -106,6 +106,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { BotAvatar } from './bot-avatar'
@@ -335,9 +336,11 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   }
 
   const openSettings = () => {
-    closeBotMemoryDoc()
-    setBotRecord(bot.id, false)
-    openBotManage(bot.id, 'brain')
+    guardMainNavigation(() => {
+      closeBotMemoryDoc()
+      setBotRecord(bot.id, false)
+      openBotManage(bot.id, 'brain')
+    })
   }
 
   const handleSpaceDrop = async (event: DragEvent) => {
