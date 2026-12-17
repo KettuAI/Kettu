@@ -15079,6 +15079,90 @@ export class SessionManager {
     }
   }
 
+  private resolveProviderForBareModel(
+    agentId: AgentId,
+    bareModel: string,
+    preferredProviderId: string | null | undefined,
+    fallbackProviderId?: string | null,
+  ): SessionProviderView | null {
+    const trimmed = bareModel.trim()
+    if (!trimmed) return null
+    if (harnessOf(agentId) === 'claude-code' && trimmed === 'default') return null
+    const agentProviders = this.deps.agentProviders
+    if (!agentProviders) return null
+    const matched = agentProviders.resolveBoundProviderForModelSync(
+      agentId,
+      trimmed,
+      preferredProviderId,
+    )
+    if (matched) return matched
+    if (
+      fallbackProviderId &&
+      agentProviders.canPassThroughBareModelSync(agentId, fallbackProviderId)
+    ) {
+      const prefix = `${managedProviderKey(fallbackProviderId)}/`
+      const model = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
+      if (model) return { providerId: fallbackProviderId, model }
+    }
+    return null
+  }
+
+  /**
+   * Normalizes a runtime `session.config` model option value into the bare provider model ID for a
+   * provider-backed session, returning `null` when empty, a placeholder sentinel (such as Claude
+   * Code's `'default'`), or explicitly prefixed with another provider namespace.
+   */
+  private providerModelFromConfig(
+    record: Pick<SessionRecord, 'agentId' | 'provider'>,
+    config: readonly ConfigOption[],
+  ): string | null {
+    const provider = record.provider
+    if (!provider) return null
+    const raw = modelOf(config)?.trim() ?? ''
+    if (!raw) return null
+    const decoded = decodeProviderModelChoice(raw)
+    if (decoded) {
+      return decoded.providerId === provider.providerId ? decoded.modelId : null
+    }
+    const harness = harnessOf(record.agentId)
+    if (harness === 'claude-code' && raw === 'default') return null
+    if (harness === 'opencode' || harness === 'pi') {
+      const prefix = `${managedProviderKey(provider.providerId)}/`
+      if (raw.startsWith(prefix)) {
+        const bare = raw.slice(prefix.length).trim()
+        return bare || null
+      }
+      if (raw.includes('/')) return null
+    }
+    if (harness === 'deepseek') {
+      const prefix = `${managedProviderKey(provider.providerId)}/`
+      if (raw.startsWith(prefix)) {
+        const bare = raw.slice(prefix.length).trim()
+        return bare || null
+      }
+    }
+    return raw
+  }
+
+  /**
+   * Keeps `live.record.provider.model` and `live.record.model` synchronized with runtime
+   * `session.config` model updates on provider-backed sessions. Returns the updated provider view
+   * when changed, or `null` when unchanged or inapplicable.
+   */
+  private syncProviderModelFromConfig(
+    live: Live,
+    config: readonly ConfigOption[],
+  ): SessionProviderView | null {
+    const current = live.record.provider
+    if (!current) return null
+    const nextModel = this.providerModelFromConfig(live.record, config)
+    if (!nextModel || nextModel === current.model) return null
+    const updated: SessionProviderView = { ...current, model: nextModel }
+    live.record.provider = updated
+    live.record.model = nextModel
+    return { ...updated }
+  }
+
   /**
    * 解析新建/预建会话的初始模型服务商目标：
    * - `explicit === null`：用户主动显式选回官方账号，仅当允许官方隔离时置 `explicitOfficial: true`；
@@ -15097,21 +15181,43 @@ export class SessionManager {
   } {
     const cleanOptions: Record<string, string | boolean> = options ? { ...options } : {}
     let decodedFromOption: SessionProviderView | null = null
+    let bareModelFromOption: string | null = null
     for (const modelId of this.modelOptionIdsOf(agentId)) {
       const raw = cleanOptions[modelId]
       if (typeof raw !== 'string') continue
       const decoded = decodeProviderModelChoice(raw)
-      if (!decoded) continue
-      decodedFromOption ??= { providerId: decoded.providerId, model: decoded.modelId }
-      cleanOptions[modelId] = decoded.modelId
+      if (decoded) {
+        decodedFromOption ??= { providerId: decoded.providerId, model: decoded.modelId }
+        cleanOptions[modelId] = decoded.modelId
+        continue
+      }
+      const trimmed = raw.trim()
+      if (trimmed) bareModelFromOption ??= trimmed
     }
     const cfg = this.deps.agentProviders?.getConfig(agentId)
     const officialDisabled = cfg?.officialDisabled === true
     if (explicit !== undefined) {
+      if (explicit) {
+        const explicitModel = explicit.model?.trim() ?? ''
+        // Strip conflicting bare model keys when an explicit provider+model is chosen so stale
+        // remembered models from startValues never overwrite the chosen provider model.
+        if (explicitModel) {
+          for (const modelId of this.modelOptionIdsOf(agentId)) {
+            if (modelId in cleanOptions) delete cleanOptions[modelId]
+          }
+        }
+        return {
+          provider: {
+            ...explicit,
+            model: explicitModel || bareModelFromOption || '',
+          },
+          explicitOfficial: false,
+          options: cleanOptions,
+        }
+      }
       return {
-        provider: explicit ? { ...explicit } : null,
-        explicitOfficial:
-          explicit === null && !officialDisabled && this.shouldIsolateOfficial(agentId),
+        provider: null,
+        explicitOfficial: !officialDisabled && this.shouldIsolateOfficial(agentId),
         options: cleanOptions,
       }
     }
@@ -15123,8 +15229,16 @@ export class SessionManager {
       const binding = cfg?.bindings.find((b) => b.providerId === def.providerId)
       const model = def.model?.trim() || binding?.mainModel?.trim() || ''
       if (binding || model) {
+        const matched = bareModelFromOption
+          ? this.resolveProviderForBareModel(
+              agentId,
+              bareModelFromOption,
+              def.providerId,
+              def.providerId,
+            )
+          : null
         return {
-          provider: { providerId: def.providerId, model },
+          provider: matched ?? { providerId: def.providerId, model },
           explicitOfficial: false,
           options: cleanOptions,
         }
@@ -15141,8 +15255,16 @@ export class SessionManager {
             : null
         })()
       if (picked) {
+        const matched = bareModelFromOption
+          ? this.resolveProviderForBareModel(
+              agentId,
+              bareModelFromOption,
+              picked.providerId,
+              picked.providerId,
+            )
+          : null
         return {
-          provider: picked,
+          provider: matched ?? picked,
           explicitOfficial: false,
           options: cleanOptions,
         }
@@ -15159,11 +15281,26 @@ export class SessionManager {
         status.account?.kind === 'none' ||
         (isAdded && !nativeClaudeCustom && status.signIn !== 'signed-in' && status.account === null)
       if (missingNativeSignIn) {
-        const binding = cfg.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? cfg.bindings[0]
-        const model = binding?.mainModel?.trim() || ''
-        if (binding) {
+        const picked =
+          this.deps.agentProviders?.pickUsableBindingSync(agentId) ??
+          (() => {
+            const binding =
+              cfg.bindings.find((b) => Boolean(b.mainModel?.trim())) ?? cfg.bindings[0]
+            return binding
+              ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
+              : null
+          })()
+        if (picked) {
+          const matched = bareModelFromOption
+            ? this.resolveProviderForBareModel(
+                agentId,
+                bareModelFromOption,
+                picked.providerId,
+                picked.providerId,
+              )
+            : null
           return {
-            provider: { providerId: binding.providerId, model },
+            provider: matched ?? picked,
             explicitOfficial: false,
             options: cleanOptions,
           }
@@ -16435,6 +16572,14 @@ export class SessionManager {
         this.recordCachedCommands(live.record.agentId, observedRawCommands, folderKey)
       }
     }
+    const modelAfter = live.replaying
+      ? null
+      : (live.thread.session.config.find((option) => option.category === 'model')?.value ?? null)
+    const modelChanged =
+      !live.replaying && modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+    const syncedProvider = modelChanged
+      ? this.syncProviderModelFromConfig(live, live.thread.session.config)
+      : null
     if (hadConfigPatch && live.saved) this.persist(live)
     if (hadConfigPatch && live.record.origin !== 'subagent' && !live.pendingModelSwitch) {
       const model = live.thread.session.config.find((option) => option.category === 'model')
@@ -16450,14 +16595,15 @@ export class SessionManager {
         { title: tool.title },
       )
     }
-    if (!live.replaying) {
-      const modelAfter =
-        live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
-      if (modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore) {
-        live.contextOverflowCompactTried = false
-        live.contextOverflowNoticeShown = false
-        this.update(live, { context: { key: '', breakdown: null, loading: false, error: null } })
-      }
+    if (modelChanged) {
+      live.contextOverflowCompactTried = false
+      live.contextOverflowNoticeShown = false
+      this.update(live, {
+        context: { key: '', breakdown: null, loading: false, error: null },
+        ...(syncedProvider ? { provider: syncedProvider } : {}),
+      })
+      if (syncedProvider && live.saved && !hadConfigPatch) this.persist(live)
+      summaryRelevant = true
     }
     // A compacted context lost what went ahead of a prompt, so the next prompt sends it again.
     if (!live.replaying && output.patches.some((patch) => compacted(live.thread, patch))) {
@@ -19515,11 +19661,17 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     if (pinnedOnNew && live.record.provider) {
-      live.startValues = this.withoutRememberedModels(
-        live.record.agentId,
-        live.startValues,
-        setup.config,
-      )
+      if (
+        live.record.startedBy === undefined &&
+        live.record.remoteStartedBy === undefined &&
+        !live.explicitStartCategories?.has('model')
+      ) {
+        live.startValues = this.withoutRememberedModels(
+          live.record.agentId,
+          live.startValues,
+          setup.config,
+        )
+      }
       const skip = new Set(live.skipRememberKeys ?? [])
       for (const modelId of this.modelOptionIdsOf(live.record.agentId, setup.config)) {
         skip.add(modelId)
@@ -19545,9 +19697,14 @@ export class SessionManager {
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
-    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
-    // and Bot sessions preserve explicitly configured model/effort overrides against folder changes.
-    if (live.record.origin !== 'task') {
+    // Workflow step sessions and tool-dispatched sessions carry explicit picks rather than
+    // remembered defaults, and Bot sessions preserve explicitly configured model/effort overrides
+    // against folder changes.
+    if (
+      live.record.origin !== 'task' &&
+      live.record.startedBy === undefined &&
+      live.record.remoteStartedBy === undefined
+    ) {
       const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
       for (const { option, wanted } of replaced) {
         if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
@@ -19931,6 +20088,16 @@ export class SessionManager {
         value === undefined ||
         (option?.value === value && !offerMissing && !resend?.has(targetId))
       ) {
+        if (!restore && option?.category === 'model' && value !== undefined && value === asked) {
+          const syncedProvider = this.syncProviderModelFromConfig(live, config)
+          if (syncedProvider) {
+            this.update(live, { provider: syncedProvider })
+            if (live.saved) {
+              this.persist(live)
+              this.touch(live.id)
+            }
+          }
+        }
         // An explicit choice that matches the agent's own default (e.g. switching permission mode
         // back from Full access to default) still needs to update the remembered value.
         if (
@@ -19998,8 +20165,27 @@ export class SessionManager {
         }
         // Gone meanwhile: what the agent answered no longer belongs to a session.
         if (stop?.()) break
-        if (held) held = next
-        else this.update(live, { config: next })
+        const syncedProvider =
+          option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
+        if (held) {
+          held = next
+          if (syncedProvider) {
+            this.update(live, { provider: syncedProvider })
+            if (live.saved) {
+              this.persist(live)
+              this.touch(live.id)
+            }
+          }
+        } else {
+          this.update(live, {
+            config: next,
+            ...(syncedProvider ? { provider: syncedProvider } : {}),
+          })
+          if (syncedProvider && live.saved) {
+            this.persist(live)
+            this.touch(live.id)
+          }
+        }
         if (canRemember(id) && !mapped && value === asked) {
           this.deps.options?.chose(agentId, option, value, next)
         } else if (!restore) this.deps.options?.seen(agentId, next)
@@ -26747,8 +26933,13 @@ export class SessionManager {
               live.contextOverflowCompactTried = false
               live.contextOverflowNoticeShown = false
             }
+            const syncedProvider =
+              option.category === 'model'
+                ? this.syncProviderModelFromConfig(live, nextConfig)
+                : null
             this.update(live, {
               config: nextConfig,
+              ...(syncedProvider ? { provider: syncedProvider } : {}),
               ...(modelChanged
                 ? { context: { key: '', breakdown: null, loading: false, error: null } }
                 : {}),
@@ -38686,8 +38877,11 @@ export class SessionManager {
           live.contextOverflowCompactTried = false
           live.contextOverflowNoticeShown = false
         }
+        const syncedProvider =
+          option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
         this.update(live, {
           config: this.withPendingModel(live, next),
+          ...(syncedProvider ? { provider: syncedProvider } : {}),
           ...(modelChanged
             ? { context: { key: '', breakdown: null, loading: false, error: null } }
             : {}),
@@ -38954,13 +39148,19 @@ export class SessionManager {
             live.contextOverflowCompactTried = false
             live.contextOverflowNoticeShown = false
           }
+          const syncedProvider =
+            option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
           this.update(live, {
             config: next,
+            ...(syncedProvider ? { provider: syncedProvider } : {}),
             ...(modelChanged
               ? { context: { key: '', breakdown: null, loading: false, error: null } }
               : {}),
           })
-          if (live.saved) this.persist(live)
+          if (live.saved) {
+            this.persist(live)
+            if (syncedProvider) this.touch(live.id)
+          }
           const appliedOption = next.find((o) => o.id === optionId) ?? liveOption ?? option
           const rememberedValue =
             appliedOption.category === 'model' && typeof appliedOption.value === 'string'
