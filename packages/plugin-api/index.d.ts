@@ -597,6 +597,31 @@ export interface UsageLimitsListResult {
   accounts: UsageAccountLimits[]
 }
 
+/** Minimal project info returned by `projects.add`. */
+export interface ProjectInfo {
+  /** Canonical local folder path of the project. */
+  path: string
+  /** Sidebar display name of the project. */
+  name: string
+}
+
+/** Input for `projects.add`: requests user confirmation to register a local folder as a project. */
+export interface ProjectAddInput {
+  /** Absolute local folder path (or `~/...` home-relative path) on this host. */
+  path: string
+  /** Optional custom sidebar display name (at most 200 characters; defaults to the folder name). */
+  name?: string
+  /** Optional short explanation shown to the user in the confirmation card (at most 500 characters). */
+  reason?: string
+}
+
+/** Result of `projects.add`. */
+export type ProjectAddResult =
+  | { outcome: 'added'; added: true; project: ProjectInfo }
+  | { outcome: 'already_registered'; added: false; project: ProjectInfo }
+  | { outcome: 'declined'; added: false; project: null }
+  | { outcome: 'expired'; added: false; project: null }
+
 /** Input for zero-permission SHA-256 hashing (`crypto.sha256`). */
 export interface CryptoSha256Input {
   /** Data to hash (at most 1 MiB once decoded). */
@@ -892,6 +917,17 @@ export interface KettuCalls {
   'usage.limits.list': {
     args: [options?: UsageLimitsListOptions]
     result: UsageLimitsListResult
+  }
+  /**
+   * Needs `projects.add`: asks the user in a confirmation card to add a local folder as a Kettu
+   * sidebar project. Unsafe paths (roots, system/secret/Kettu directories, traversal, symlink
+   * escapes) are refused before showing a card. Already-registered active projects return
+   * `already_registered` immediately without prompting; otherwise waits up to 90 seconds for the
+   * user to confirm or decline.
+   */
+  'projects.add': {
+    args: [options: ProjectAddInput]
+    result: ProjectAddResult
   }
 }
 
@@ -1575,6 +1611,7 @@ export type PluginPermission =
   | 'remote.forward'
   | 'desktop.control'
   | 'usage.read'
+  | 'projects.add'
   | `network:${string}`
 
 /** 插件在清单中声明的一条设置项。 */

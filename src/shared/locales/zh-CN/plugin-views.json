@@ -37,5 +37,13 @@
     "failed": "“{{label}}”没有成功",
     "invalid": "“{{label}}”得到的回答 Kettu 用不了",
     "request_failed": "“{{label}}”没有执行"
+  },
+  "projectAdd": {
+    "confirm": "添加为项目",
+    "folder": "文件夹",
+    "name": "项目名称",
+    "expiresIn": "剩余 {{time}}",
+    "queue": "第 {{current}} / {{total}} 项",
+    "failed": "无法添加项目：{{error}}"
   }
 }

@@ -257,6 +257,7 @@ import type {
   InstalledKettuPlugin,
   PluginLogEntry,
   PluginPlan,
+  PluginProjectAddAsk,
   PluginResource,
   PluginSource,
   PluginTemplateSummary,
@@ -2869,6 +2870,10 @@ export interface HostContract {
   }
   // Clears the in-memory runtime log buffer for one plugin.
   'plugins.clearLogs': { params: { pluginId: string }; result: void }
+  // Currently pending `projects.add` confirmation cards waiting for the user on this host.
+  'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
+  // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
+  'plugins.answerProjectAdd': { params: { requestId: string; allow: boolean }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -4861,6 +4866,8 @@ export const HOST_METHODS = [
   'plugins.templates',
   'plugins.logs',
   'plugins.clearLogs',
+  'plugins.pendingProjectAdds',
+  'plugins.answerProjectAdd',
   'commands.list',
   'roles.list',
   'roles.listEditable',
@@ -5196,6 +5203,8 @@ export type HostEvent =
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
+  | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {

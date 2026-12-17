@@ -7,6 +7,7 @@
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
 import type { LogLevel } from '@shared/log/process-log'
 import {
+  PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
   PLUGIN_BEFORE_SEND_DEADLINE_MS,
   PLUGIN_CALL_DEADLINE_MS,
@@ -28,6 +29,7 @@ export interface EnvironmentLimits {
   callMs: number
   beforeSendMs: number
   answerMs: number
+  actionMs: number
   memoryBytes: number
   stackBytes: number
   messageChars: number
@@ -38,6 +40,7 @@ export const DEFAULT_LIMITS: EnvironmentLimits = {
   callMs: PLUGIN_CALL_DEADLINE_MS,
   beforeSendMs: PLUGIN_BEFORE_SEND_DEADLINE_MS,
   answerMs: PLUGIN_ANSWER_TIMEOUT_MS,
+  actionMs: PLUGIN_ACTION_TIMEOUT_MS,
   memoryBytes: PLUGIN_MEMORY_LIMIT_BYTES,
   stackBytes: PLUGIN_STACK_LIMIT_BYTES,
   messageChars: PLUGIN_MESSAGE_LIMIT_CHARS,
@@ -315,32 +318,27 @@ export class PluginEnvironment {
 
   /** Calls a function the script exported, with the answer it returns or resolves to. */
   call(name: string, args: unknown[], deadline: PluginDeadline): Promise<unknown> {
-    return this.request('call', name, args, deadline === 'before-send')
+    return this.request('call', name, args, deadline)
   }
 
   /**
    * Asks the listeners the script registered for an event, within the hook deadline unless
-   * `deadline` is `call`: what each returned or resolved to, in the order they were added. A
-   * listener that throws is left out of the answers and its message is kept beside them.
+   * `deadline` is `call` or `action`: what each returned or resolved to, in the order they were
+   * added. A listener that throws is left out of the answers and its message is kept beside them.
    */
   hook(
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
   ): Promise<PluginHookReply> {
-    return this.request(
-      'hook',
-      name,
-      payload ?? null,
-      deadline === 'before-send',
-    ) as Promise<PluginHookReply>
+    return this.request('hook', name, payload ?? null, deadline) as Promise<PluginHookReply>
   }
 
   private request(
     kind: 'call' | 'hook',
     name: string,
     value: unknown,
-    quick: boolean,
+    deadline: PluginDeadline,
   ): Promise<unknown> {
     if (this.disposed) return Promise.reject(failure('crashed', 'The plugin has stopped'))
     // `sync.*` 同步后端钩子需支持传输最大 2 MiB 的密文 Base64 载荷，其他调用保持默认 1 MiB 限制。
@@ -354,7 +352,12 @@ export class PluginEnvironment {
     } catch (error) {
       return Promise.reject(error as Error)
     }
-    const answerMs = quick ? this.limits.beforeSendMs : this.limits.answerMs
+    const quick = deadline === 'before-send'
+    const answerMs = quick
+      ? this.limits.beforeSendMs
+      : deadline === 'action'
+        ? this.limits.actionMs
+        : this.limits.answerMs
     return new Promise((resolve, reject) => {
       const id = this.nextCall++
       const timer = setTimeout(() => {

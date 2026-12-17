@@ -141,6 +141,7 @@ export const PLUGIN_PERMISSIONS = [
   'remote.forward',
   'desktop.control',
   'usage.read',
+  'projects.add',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
 const NETWORK_PREFIX = 'network:'
@@ -209,6 +210,7 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'remote.forward': 'high',
   'desktop.control': 'high',
   'usage.read': 'normal',
+  'projects.add': 'caution',
 }
 
 export function permissionRisk(permission: string): PermissionRisk {
@@ -234,6 +236,7 @@ const PERMISSION_TEXT = {
   'remote.forward': 'remoteForward',
   'desktop.control': 'desktopControl',
   'usage.read': 'usageRead',
+  'projects.add': 'projectsAdd',
 } as const satisfies Record<FixedPermission, string>
 
 type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
@@ -741,4 +744,64 @@ export interface PluginResource extends PluginItem {
 export interface PluginServerSpec {
   name: string
   spec: McpSpec
+}
+
+/** Maximum custom project display name length accepted by `projects.add`. */
+export const PLUGIN_PROJECT_NAME_MAX = 200
+/** Maximum optional reason length accepted by `projects.add`. */
+export const PLUGIN_PROJECT_REASON_MAX = 500
+/** Maximum raw path length accepted by `projects.add`. */
+export const PLUGIN_PROJECT_PATH_MAX = 4_096
+/** How long a `projects.add` confirmation card waits for the user before expiring. */
+export const PLUGIN_PROJECT_ADD_CONFIRM_MS = 90_000
+
+/** Minimal project info returned to a plugin by `projects.add`. */
+export interface PluginProjectInfo {
+  /** Canonical local folder path of the project. */
+  path: string
+  /** Sidebar display name of the project. */
+  name: string
+}
+
+/** Input passed by a plugin script to `kettu.call('projects.add', input)`. */
+export interface PluginProjectAddInput {
+  /** Absolute local folder path (or ~/... home-relative path) on this host. */
+  path: string
+  /** Optional custom sidebar display name (at most 200 characters). */
+  name?: string
+  /** Optional short explanation shown to the user in the confirmation card (at most 500 characters). */
+  reason?: string
+}
+
+/** Result returned to a plugin script from `kettu.call('projects.add', input)`. */
+export type PluginProjectAddResult =
+  | { outcome: 'added'; added: true; project: PluginProjectInfo }
+  | { outcome: 'already_registered'; added: false; project: PluginProjectInfo }
+  | { outcome: 'declined'; added: false; project: null }
+  | { outcome: 'expired'; added: false; project: null }
+
+/** Confirmation card payload broadcast by the host when a plugin calls `projects.add`. */
+export interface PluginProjectAddAsk {
+  requestId: string
+  pluginId: string
+  /** Package name (`plugin.json` `name`), used as icon fallback color seed. */
+  pluginName: string
+  /** Human-readable plugin title shown on the confirmation card. */
+  pluginTitle: string
+  /** Optional validated data URL icon from the plugin package. */
+  pluginIcon: string | null
+  /** Canonical local folder path on the asking host. */
+  path: string
+  /** Folder basename derived from `path` on the asking host's platform. */
+  folderName: string
+  /** Display name that will appear in the sidebar (custom `name` if given, else `folderName`). */
+  name: string
+  /** True when the plugin requested a custom display name differing from `folderName`. */
+  customName?: boolean
+  /** Optional plugin-supplied reason displayed in the card's reason slot. */
+  reason?: string
+  /** Host display name as known by the asking host. */
+  hostName: string
+  /** Epoch milliseconds when this confirmation card expires. */
+  expiresAt: number
 }
