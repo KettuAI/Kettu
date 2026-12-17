@@ -937,6 +937,7 @@ describe('remote Bot memory and workspace routing', () => {
       expect(routeOf('files.watch', { projectPath: target })).toBe(HOST_B)
       expect(routeOf('files.unwatch', { projectPath: target })).toBe(HOST_B)
       expect(routeOf('files.listFolder', { projectPath: target, path: 'drafts' })).toBe(HOST_B)
+      expect(routeOf('files.stat', { projectPath: target, path: 'docs/报告.md' })).toBe(HOST_B)
       expect(routeOf('files.read', { projectPath: target, path: 'notes.md' })).toBe(HOST_B)
       expect(
         routeOf('files.write', {

@@ -552,6 +552,59 @@ describe('FilesService ignored entries', () => {
     await rejectsWith(files.listFolder(root, 'dist/a.js'), 'invalid_params')
     await rejectsWith(files.listFolder(root, ''), 'invalid_params')
   })
+
+  it('stats existing in-project files and folders, returns null when missing, and blocks out-of-root escapes (#6769)', async () => {
+    const { root, outside, files } = await setup()
+    const sibling = `${root}-other`
+    await mkdir(sibling, { recursive: true })
+    await writeFile(path.join(outside, 'secret.md'), 'secret')
+    await writeFile(path.join(sibling, 'neighbor.md'), 'neighbor')
+    await write(root, 'docs/报告.md')
+    await write(root, 'docs/报告.docx')
+    await write(root, 'docs/报告.pdf')
+    await symlink(path.join(root, 'docs'), path.join(root, 'docs-link'))
+    await symlink(outside, path.join(root, 'away'))
+    await symlink(path.join(outside, 'secret.md'), path.join(root, 'escape.md'))
+    await symlink(sibling, path.join(root, 'neighbor'))
+
+    expect(await files.stat(root, 'docs/报告.md')).toEqual({
+      kind: 'file',
+      path: 'docs/报告.md',
+    })
+    expect(await files.stat(root, 'docs/报告.docx')).toEqual({
+      kind: 'file',
+      path: 'docs/报告.docx',
+    })
+    expect(await files.stat(root, 'docs/报告.pdf')).toEqual({
+      kind: 'file',
+      path: 'docs/报告.pdf',
+    })
+    expect(await files.stat(root, 'docs')).toEqual({
+      kind: 'folder',
+      path: 'docs',
+    })
+    // Internal symlink folders inside the project remain verifiable.
+    expect(await files.stat(root, 'docs-link/报告.md')).toEqual({
+      kind: 'file',
+      path: 'docs-link/报告.md',
+    })
+    // Missing targets and file-as-directory paths return null cleanly.
+    expect(await files.stat(root, 'docs/不存在.md')).toBeNull()
+    expect(await files.stat(root, 'docs/报告.md/child.md')).toBeNull()
+    // Traversal, absolute paths, empty paths, and external symlinks are rejected.
+    for (const bad of [
+      '',
+      '.',
+      '../outside/secret.md',
+      'docs/../../outside/secret.md',
+      '/etc/passwd',
+      'away/secret.md',
+      'escape.md',
+      'neighbor/neighbor.md',
+    ]) {
+      await rejectsWith(files.stat(root, bad), 'invalid_params')
+    }
+  })
 })
 
 describe('FilesService nested repositories', () => {

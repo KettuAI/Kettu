@@ -1530,6 +1530,24 @@ describe('createValidators', () => {
     rejects(() => listFolder({ projectPath: 'p', path: 'dist' }))
     rejects(() => windows['files.listFolder']({ projectPath: 'C:\\p', path: 'C:\\Windows' }))
 
+    const stat = posix['files.stat']
+    expect(stat({ projectPath: '/p', path: 'docs/报告.md', extra: 1 })).toEqual({
+      projectPath: '/p',
+      path: 'docs/报告.md',
+    })
+    rejects(() => stat({ projectPath: '/p' }))
+    rejects(() => stat({ projectPath: '/p', path: '' }))
+    rejects(() => stat({ projectPath: '/p', path: '/etc/passwd' }))
+    rejects(() => stat({ projectPath: '/p', path: 'a\0b' }))
+    rejects(() => stat({ projectPath: 'p', path: 'docs/报告.md' }))
+    rejects(() => windows['files.stat']({ projectPath: 'C:\\p', path: 'C:\\Windows\\a.ini' }))
+    rejects(() => windows['files.stat']({ projectPath: 'C:\\p', path: '\\\\server\\share\\a' }))
+    rejects(() => windows['files.stat']({ projectPath: 'C:\\p', path: '\\Windows\\a.ini' }))
+    expect(windows['files.stat']({ projectPath: 'C:\\p', path: 'docs/报告.md' })).toEqual({
+      projectPath: 'C:\\p',
+      path: 'docs/报告.md',
+    })
+
     const read = posix['files.read']
     expect(read({ projectPath: '/p', path: 'src/a.ts', extra: 1 })).toEqual({
       projectPath: '/p',

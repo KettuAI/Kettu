@@ -4069,6 +4069,192 @@ describe('renderer store async synchronization races', () => {
       stopSecond()
     })
 
+    it('verifies unindexed ordinary relative links via files.stat, rejects missing paths, and rechecks after disk changes (#6769)', async () => {
+      const filesMod = await import('./files')
+      const refsMod = await import('@renderer/features/files/file-refs')
+      const winProject = 'C:\\Users\\dev\\project'
+      let listCalls = 0
+      let statCalls = 0
+      const diskFiles = new Set<string>(['docs/报告.md', 'docs/报告.docx', 'docs/报告.pdf'])
+      const deferredStat: {
+        resolve: ((value: { kind: 'file'; path: string } | null) => void) | null
+      } = { resolve: null }
+
+      hostMock.mockImplementation(
+        (method: string, params?: { projectPath?: string; path?: string }) => {
+          if (method === 'files.list' && params?.projectPath === winProject) {
+            listCalls++
+            // Simulate stale/incomplete index that omits freshly generated files.
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              truncated: false,
+            })
+          }
+          if (method === 'files.stat' && params?.projectPath === winProject) {
+            statCalls++
+            const target = params.path ?? ''
+            if (target === 'docs/race.md') {
+              return new Promise((resolve) => {
+                deferredStat.resolve = resolve
+              })
+            }
+            if (diskFiles.has(target)) return Promise.resolve({ kind: 'file', path: target })
+            return Promise.resolve(null)
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      const stop = filesMod.keepFilesFresh(winProject)
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+
+      // 1. Existing unindexed ordinary relative link resolves immediately via files.stat.
+      const reportRef = refsMod.parseFileRef('docs/报告.md', winProject, true, 'win32')!
+      expect(
+        refsMod.classifyProjectRef(
+          reportRef,
+          filesMod.useFilesStore.getState().byProject[winProject],
+          filesMod.useFilesStore.getState().folderReads[winProject],
+          true,
+          'win32',
+          filesMod.useFilesStore.getState().linkChecks[winProject],
+        ),
+      ).toBeNull()
+
+      filesMod.ensureLinkChecked(winProject, 'docs/报告.md', 'win32')
+      await flushMicrotasks()
+      expect(statCalls).toBe(1)
+      expect(
+        refsMod.classifyProjectRef(
+          reportRef,
+          filesMod.useFilesStore.getState().byProject[winProject],
+          filesMod.useFilesStore.getState().folderReads[winProject],
+          true,
+          'win32',
+          filesMod.useFilesStore.getState().linkChecks[winProject],
+        ),
+      ).toBe('file')
+
+      // 2. Missing file records `missing`, stays non-clickable, and avoids redundant files.list scans.
+      const listCallsBeforeMissing = listCalls
+      filesMod.ensureLinkChecked(winProject, 'docs/不存在.md', 'win32')
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().linkChecks[winProject]?.['docs/不存在.md']).toEqual({
+        status: 'missing',
+      })
+      expect(listCalls).toBe(listCallsBeforeMissing)
+
+      // 3. Stale in-flight probe superseded by filesChanged/refreshFiles is ignored cleanly.
+      filesMod.ensureLinkChecked(winProject, 'docs/race.md', 'win32')
+      expect(filesMod.useFilesStore.getState().linkChecks[winProject]?.['docs/race.md']).toEqual({
+        status: 'checking',
+      })
+      diskFiles.add('docs/不存在.md')
+      filesMod.refreshFiles(winProject)
+      await flushMicrotasks()
+      deferredStat.resolve?.(null)
+      await flushMicrotasks()
+      expect(
+        filesMod.useFilesStore.getState().linkChecks[winProject]?.['docs/race.md'],
+      ).toBeUndefined()
+      // Missing entry was cleared on refresh so newly created file can now be verified.
+      expect(
+        filesMod.useFilesStore.getState().linkChecks[winProject]?.['docs/不存在.md'],
+      ).toBeUndefined()
+      filesMod.ensureLinkChecked(winProject, 'docs/不存在.md', 'win32')
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().linkChecks[winProject]?.['docs/不存在.md']).toEqual({
+        status: 'exists',
+        kind: 'file',
+        path: 'docs/不存在.md',
+      })
+
+      // 4. When a verified unindexed file is later deleted on disk, refreshFiles re-verifies and
+      // downgrades it to missing.
+      diskFiles.delete('docs/报告.md')
+      filesMod.refreshFiles(winProject)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().linkChecks[winProject]?.['docs/报告.md']).toEqual({
+        status: 'missing',
+      })
+
+      stop()
+    })
+
+    it('falls back to files.listFolder when an older remote host does not support files.stat (#6769)', async () => {
+      const filesMod = await import('./files')
+      const remoteProject = `kettu-host:${REMOTE_HOST}:C:\\Users\\dev\\legacy-project`
+      let statCalls = 0
+      let listFolderCalls = 0
+
+      hostMock.mockImplementation(
+        (method: string, params?: { projectPath?: string; path?: string }) => {
+          if (method === 'files.list' && params?.projectPath === remoteProject) {
+            return Promise.resolve({
+              paths: ['README.md'],
+              folders: [],
+              ignored: [],
+              ignoredFolders: [],
+              truncated: false,
+            })
+          }
+          if (method === 'files.stat' && params?.projectPath === remoteProject) {
+            statCalls++
+            return Promise.reject(
+              Object.assign(new Error('Unknown method "files.stat"'), { code: 'unknown_method' }),
+            )
+          }
+          if (
+            method === 'files.listFolder' &&
+            params?.projectPath === remoteProject &&
+            params.path === 'docs'
+          ) {
+            listFolderCalls++
+            return Promise.resolve({
+              files: ['docs/报告.md'],
+              folders: [],
+              truncated: false,
+            })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      const stop = filesMod.keepFilesFresh(remoteProject)
+      await flushMicrotasks()
+
+      filesMod.ensureLinkChecked(remoteProject, 'docs/报告.md', 'win32')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(statCalls).toBe(1)
+      expect(listFolderCalls).toBe(1)
+      expect(filesMod.useFilesStore.getState().linkChecks[remoteProject]?.['docs/报告.md']).toEqual(
+        {
+          status: 'exists',
+          kind: 'file',
+          path: 'docs/报告.md',
+        },
+      )
+
+      // Subsequent checks on the same legacy host skip files.stat and verify via files.listFolder.
+      filesMod.ensureLinkChecked(remoteProject, 'docs/不存在.md', 'win32')
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(statCalls).toBe(1)
+      expect(listFolderCalls).toBe(2)
+      expect(
+        filesMod.useFilesStore.getState().linkChecks[remoteProject]?.['docs/不存在.md'],
+      ).toEqual({
+        status: 'missing',
+      })
+
+      stop()
+    })
+
     it('sessionWorkspaceRoots includes session folders and multi-repo worktree roots without leaking main checkout', async () => {
       const { sessionWorkspaceRoots } = await import('@renderer/features/files/multi-root')
       const remotePrimary = `kettu-host:${REMOTE_HOST}:/Users/dev/a`

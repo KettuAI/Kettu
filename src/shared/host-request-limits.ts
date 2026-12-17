@@ -483,6 +483,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'files.watch': HOST_MS,
   'files.unwatch': HOST_MS,
   'files.listFolder': HOST_MS,
+  'files.stat': HOST_MS,
   'files.read': AGENT_MS,
   'files.search': AGENT_MS,
   'files.agentFolder': HOST_MS,

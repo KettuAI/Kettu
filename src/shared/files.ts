@@ -36,6 +36,13 @@ export interface FolderList {
   truncated: boolean
 }
 
+/** Lightweight existence and kind check for a relative path strictly inside a project root. */
+export interface ProjectPathStat {
+  kind: 'file' | 'folder'
+  /** Normalized project-relative path with `/` separators. */
+  path: string
+}
+
 export type FileContent =
   // `version` is the SHA-256 of the bytes; `editable` is false when they are not valid UTF-8, or
   // the file is one an agent keeps for itself.

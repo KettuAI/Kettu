@@ -11080,6 +11080,8 @@ export class AgentHost {
           this.fileWatches.read(root, path)
           return list
         }),
+      'files.stat': ({ projectPath, path }) =>
+        this.filesCall(projectPath, (root) => this.files.stat(root, path)),
       'files.read': ({ projectPath, path, asText }, { device }) =>
         this.filesCall(projectPath, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.
