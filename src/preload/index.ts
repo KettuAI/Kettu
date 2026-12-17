@@ -613,6 +613,7 @@ const api: KettuApi = {
   editors: {
     list: () => invoke('editors:list'),
     open: (editorId, path) => invoke('editors:open', editorId, path),
+    openDefault: (path) => invoke('editors:open-default', path),
     choose: (path) => invoke('editors:choose', path),
   },
   media: {

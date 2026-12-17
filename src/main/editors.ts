@@ -15,6 +15,7 @@ import { findCommand, isExecutableFile, type Env } from '../agent-host/find-comm
 import { t } from './i18n'
 import { JsonFileWriter, readJsonFile } from './json-file'
 import { createLogger } from './log'
+import { openLocalFile } from './open-file'
 
 const log = createLogger('editors')
 
@@ -293,6 +294,8 @@ export interface EditorsOptions {
   readIcon?(program: string): Promise<string | null>
   /** 使用安全参数启动目标应用。 */
   launch?(program: string, target: string, spec: EditorLaunchSpec): Promise<void>
+  /** Opens a regular non-executable local file in the OS default app (injectable for tests). */
+  openDefaultFile?(file: string): Promise<void>
   now?(): number
 }
 
@@ -495,6 +498,7 @@ export class Editors {
     target: string,
     spec: EditorLaunchSpec,
   ) => Promise<void>
+  private readonly openDefaultFile: (file: string) => Promise<void>
   private readonly now: () => number
   private readonly writer: JsonFileWriter
   private state: Promise<EditorsState> | null = null
@@ -511,6 +515,9 @@ export class Editors {
     this.appForScheme = options.appForScheme ?? defaultAppForScheme
     this.readIcon = options.readIcon
     this.launch = options.launch ?? defaultLaunch(this.platform, this.env)
+    this.openDefaultFile =
+      options.openDefaultFile ??
+      ((file) => openLocalFile(file, { platform: this.platform, env: this.env }))
     this.now = options.now ?? Date.now
     this.writer = new JsonFileWriter(options.file, log, 0)
   }
@@ -541,11 +548,82 @@ export class Editors {
   }
 
   /**
+   * Opens a file or folder in the best available editor:
+   * - On macOS, when opening a regular file with no remembered code editor in Kettu, tries the
+   *   system's default app for that file type first (through `openLocalFile` so executables and
+   *   scripts are never launched directly).
+   * - Otherwise tries the remembered code editor first.
+   * - When launching fails (for example an incompatible Xcode bundle after a macOS upgrade),
+   *   falls back to the macOS default app for files, then to other installed code editors, and
+   *   finally to the system app chooser.
+   */
+  async openDefault(window: BrowserWindow | null, target: unknown): Promise<void> {
+    const resolved = await this.target(target)
+    const [installed, state] = await Promise.all([this.installed(), this.load()])
+    const codeEditors = installed.filter((editor) => editor.kind !== 'terminal')
+    const preferred =
+      state.last !== null ? (codeEditors.find((editor) => editor.id === state.last) ?? null) : null
+    const canTrySystemDefault = this.platform === 'darwin' && resolved.kind === 'file'
+
+    let triedSystemDefault = false
+    const trySystemDefault = async (): Promise<boolean> => {
+      if (!canTrySystemDefault || triedSystemDefault) return false
+      triedSystemDefault = true
+      try {
+        await this.openDefaultFile(resolved.path)
+        return true
+      } catch (error) {
+        log.warn(`Could not open ${resolved.path} in the system default app: ${messageOf(error)}`)
+        return false
+      }
+    }
+
+    // On macOS, respect the file type's system default app until the user picks an editor in Kettu.
+    if (canTrySystemDefault && !preferred) {
+      if (await trySystemDefault()) return
+    }
+
+    if (preferred) {
+      try {
+        await this.start(preferred, resolved.path)
+        return
+      } catch {
+        // Drop a stale remembered editor that failed to start so future clicks do not repeat it.
+        await this.update((current) =>
+          current.last === preferred.id ? { ...current, last: null } : current,
+        )
+      }
+      if (await trySystemDefault()) return
+    }
+
+    const candidates = preferred
+      ? codeEditors.filter((editor) => editor.id !== preferred.id)
+      : codeEditors
+    for (const editor of candidates) {
+      try {
+        await this.start(editor, resolved.path)
+        return
+      } catch {
+        // `this.start` already logged the failure; try the next available editor.
+      }
+    }
+
+    await this.chooseResolved(window, resolved)
+  }
+
+  /**
    * 弹出系统应用选择器并打开目标文件或目录；若选择了未知应用则记住以便后续直接列出。
    * 用户取消选择时返回 null。
    */
   async choose(window: BrowserWindow | null, target: unknown): Promise<EditorApp | null> {
     const resolved = await this.target(target)
+    return this.chooseResolved(window, resolved)
+  }
+
+  private async chooseResolved(
+    window: BrowserWindow | null,
+    resolved: { path: string; kind: 'file' | 'directory' },
+  ): Promise<EditorApp | null> {
     const programs = t('dialogs.programs')
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseEditor'),
