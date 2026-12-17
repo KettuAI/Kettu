@@ -3297,9 +3297,11 @@ export class SessionManager {
       sessionId: string
       waitingForUser: boolean
       waitingBackground: boolean
+      origin: SessionRecord['origin'] | undefined
+      parentId: string | undefined
     }[]
   } | null = null
-  /** Heartbeat timer refreshing `running-sessions.json` while any user turn is active. */
+  /** Heartbeat timer refreshing `running-sessions.json` while any session is actively running. */
   private runningHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
@@ -17093,6 +17095,7 @@ export class SessionManager {
     this.update(child, changes)
     this.persist(child)
     this.touch(child.id)
+    this.syncRunningSnapshot()
   }
 
   private applySubagentState(
@@ -23437,6 +23440,37 @@ export class SessionManager {
   }
 
   /**
+   * Whether a live native subagent is actively running or awaiting user approval. Once its root
+   * session reported an explicit background task list with no running work, stale running flags
+   * are ignored unless the subagent still holds a blocking permission request.
+   */
+  private subagentActivity(
+    child: Live,
+    root: Live | null = this.rootOf(child),
+  ): 'waiting' | 'running' | null {
+    const childStatus = child.thread.session.status
+    if (
+      child.permissions.size > 0 ||
+      childStatus === 'awaiting_permission' ||
+      this.blockingWaitingCount(child) > 0
+    ) {
+      return 'waiting'
+    }
+    if (root && root.id !== child.id && root.backgroundListed && !root.background) {
+      return null
+    }
+    if (
+      child.childRunning ||
+      child.background ||
+      childStatus === 'running' ||
+      childStatus === 'starting'
+    ) {
+      return 'running'
+    }
+    return null
+  }
+
+  /**
    * The session's subagents that run or wait for the user. Once the agent listed its background
    * work, a running one counts only while that list says work runs.
    */
@@ -23445,20 +23479,9 @@ export class SessionManager {
     for (const record of this.descendants(live.id, 'subagent')) {
       const child = this.live.get(record.id)
       if (!child) continue
-      const childStatus = child.thread.session.status
-      if (child.permissions.size > 0 || childStatus === 'awaiting_permission') {
-        out.push({ child, waiting: true })
-        continue
-      }
-      if (live.backgroundListed && !live.background) continue
-      if (
-        child.childRunning ||
-        child.background ||
-        childStatus === 'running' ||
-        childStatus === 'starting'
-      ) {
-        out.push({ child, waiting: false })
-      }
+      const state = this.subagentActivity(child, live)
+      if (state === null) continue
+      out.push({ child, waiting: state === 'waiting' })
     }
     return out
   }
@@ -35358,6 +35381,7 @@ export class SessionManager {
       if (turn.fallback) clearTimeout(turn.fallback)
       turn.fallback = null
       turn.cancelRequested = false
+      this.syncRunningSnapshot()
       throw agentError(error)
     }
     if (turn.ended) return
@@ -35382,6 +35406,7 @@ export class SessionManager {
       })
     }
     this.showStillRunning(live)
+    this.syncRunningSnapshot()
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
   }
 
@@ -39982,6 +40007,7 @@ export class SessionManager {
       record.archivedAt = this.now()
       this.syncRecordWaitingDecision(record)
       this.syncSessionBusy(record.id)
+      this.syncRunningSnapshot()
       if (clearedPrefixIds.length > 0) this.saveIndex(clearedPrefixIds)
       // Broadcast updated `Project.lastActivityAt` before `session.summary` so lazy-archive clients
       // already hold the preserved activity timestamp before evicting the archived session.
@@ -42813,6 +42839,7 @@ export class SessionManager {
     })
     this.persist(child)
     this.touch(child.id)
+    this.syncRunningSnapshot()
     if (options.notifyEnded && startedAt !== null) {
       this.deps.events.subagentEnded?.(child.id)
     }
@@ -45303,20 +45330,120 @@ export class SessionManager {
 
   // For main.
 
+  /**
+   * Single source of truth for whether a live session is actively executing work, awaiting user
+   * approval/input, or waiting on background tasks/subagents. Covers all session origins (`user`,
+   * `bot_main`, `bot_work`, `task`, `routine`, and `subagent`) while excluding unsaved sessions,
+   * prepared drafts, archived/closing/removing sessions, and idle ready sessions only holding
+   * finished-turn background shell commands.
+   */
+  private activeRunningState(
+    live: Live,
+    options: { includeCancelling?: boolean } = {},
+  ): RunningSessionSnapshot | null {
+    if (
+      !live.saved ||
+      live.prepared !== null ||
+      live.closing ||
+      live.removing ||
+      (!options.includeCancelling && live.turn?.cancelRequested) ||
+      this.isArchived(live.record) ||
+      this.isProjectArchived(live.record)
+    ) {
+      return null
+    }
+    const { status, waitingBackground, turnStartedAt } = live.thread.session
+    if (live.record.origin === 'subagent') {
+      const root = this.rootOf(live)
+      if (root && (root.closing || root.removing)) return null
+      const state = this.subagentActivity(live, root)
+      if (state === null) return null
+      return {
+        sessionId: live.id,
+        startedAt: live.childStartedAt ?? turnStartedAt ?? live.record.updatedAt ?? this.now(),
+        waitingForUser: state === 'waiting',
+        origin: live.record.origin,
+        ...(live.record.parentId ? { parentId: live.record.parentId } : {}),
+      }
+    }
+    const subagents = this.workingSubagents(live)
+    const subagentWaiting = subagents.some((item) => item.waiting)
+    const subagentRunning = subagents.some((item) => !item.waiting)
+    const hasActiveTurn = live.turn !== null || live.agentTurn
+    const waitingForUser =
+      (hasActiveTurn &&
+        (status === 'awaiting_permission' || this.blockingWaitingCount(live) > 0)) ||
+      subagentWaiting
+    const activeForeground = status === 'running' && waitingBackground !== true && hasActiveTurn
+    const activeBackground =
+      (status === 'running' && waitingBackground === true) || (!activeForeground && subagentRunning)
+    if (!waitingForUser && !activeForeground && !activeBackground) return null
+    const snapshotWaitingBackground = !waitingForUser && !activeForeground && activeBackground
+    const subagentStartedAt = subagents.reduce<number | null>(
+      (min, { child }) =>
+        child.childStartedAt !== null && (min === null || child.childStartedAt < min)
+          ? child.childStartedAt
+          : min,
+      null,
+    )
+    return {
+      sessionId: live.id,
+      startedAt: turnStartedAt ?? live.turn?.startedAt ?? subagentStartedAt ?? this.now(),
+      waitingForUser,
+      ...(snapshotWaitingBackground ? { waitingBackground: true } : {}),
+      origin: live.record.origin,
+      ...(live.record.parentId ? { parentId: live.record.parentId } : {}),
+    }
+  }
+
   /** The sessions quitting would stop: a turn runs or waits, or work runs beside one. */
   busy(): BusySession[] {
     const out: BusySession[] = []
     for (const live of this.live.values()) {
+      if (
+        live.prepared !== null ||
+        live.closing ||
+        live.removing ||
+        this.isArchived(live.record) ||
+        this.isProjectArchived(live.record)
+      ) {
+        continue
+      }
+      // A subagent's work counts with the session that started it; only orphaned live subagents
+      // report on their own.
+      if (live.record.origin === 'subagent') {
+        if (this.rootOf(live) !== null) continue
+        if (this.subagentActivity(live, null) === null) continue
+        out.push({
+          sessionId: live.id,
+          agentId: live.record.agentId,
+          title:
+            live.record.customTitle ??
+            live.thread.session.subagent?.description ??
+            live.thread.session.title,
+          turnStartedAt: live.childStartedAt ?? live.thread.session.turnStartedAt ?? this.now(),
+          background: null,
+        })
+        continue
+      }
       const status = live.thread.session.status
-      const turn = status === 'running' || status === 'awaiting_permission'
-      // A subagent's work counts with the session that started it.
-      const background = live.record.origin === 'subagent' ? null : this.backgroundWork(live)
+      const active = this.activeRunningState(live, { includeCancelling: true })
+      const turn =
+        status === 'running' ||
+        status === 'awaiting_permission' ||
+        (active !== null && !active.waitingBackground)
+      const background = this.backgroundWork(live)
       if (turn || background) {
         out.push({
           sessionId: live.id,
           agentId: live.record.agentId,
           title: live.record.customTitle ?? live.thread.session.title,
-          turnStartedAt: turn ? live.thread.session.turnStartedAt : null,
+          turnStartedAt: turn
+            ? (live.thread.session.turnStartedAt ??
+              (live.thread.session.waitingBackground === true
+                ? null
+                : (live.turn?.startedAt ?? null)))
+            : null,
           background,
         })
       }
@@ -45325,47 +45452,17 @@ export class SessionManager {
   }
 
   /**
-   * Local recoverable sessions (user, Bot main, and Bot work) actively executing work, awaiting
-   * user approval, or waiting on background tasks/subagents right now. Excludes archived sessions,
-   * prepared drafts, unsaved sessions, user-cancelled turns, workflow/routine/subagent sessions,
-   * and idle ready sessions only holding finished-turn background shell commands.
+   * All local sessions actively executing work, awaiting user approval, or waiting on background
+   * tasks/subagents right now, including workflow steps, routines, Bot sessions, and child or
+   * native subagent sessions. Excludes archived sessions, prepared drafts, unsaved sessions,
+   * user-cancelled turns, and idle ready sessions only holding finished-turn background shell
+   * commands.
    */
   activeRunningSnapshots(): RunningSessionSnapshot[] {
     const out: RunningSessionSnapshot[] = []
     for (const live of this.live.values()) {
-      if (
-        !live.saved ||
-        !isRecoverableInterruptedOrigin(live.record.origin) ||
-        live.prepared !== null ||
-        live.closing ||
-        live.removing ||
-        live.turn?.cancelRequested ||
-        this.isArchived(live.record) ||
-        this.isProjectArchived(live.record)
-      ) {
-        continue
-      }
-      const { status, waitingBackground, turnStartedAt } = live.thread.session
-      const subagents = this.workingSubagents(live)
-      const subagentWaiting = subagents.some((item) => item.waiting)
-      const subagentRunning = subagents.some((item) => !item.waiting)
-      const hasActiveTurn = live.turn !== null || live.agentTurn
-      const waitingForUser =
-        (hasActiveTurn &&
-          (status === 'awaiting_permission' || this.blockingWaitingCount(live) > 0)) ||
-        subagentWaiting
-      const activeForeground = status === 'running' && waitingBackground !== true && hasActiveTurn
-      const activeBackground =
-        (status === 'running' && waitingBackground === true) ||
-        (!activeForeground && subagentRunning)
-      if (!waitingForUser && !activeForeground && !activeBackground) continue
-      const snapshotWaitingBackground = !waitingForUser && !activeForeground && activeBackground
-      out.push({
-        sessionId: live.id,
-        startedAt: turnStartedAt ?? live.turn?.startedAt ?? this.now(),
-        waitingForUser,
-        ...(snapshotWaitingBackground ? { waitingBackground: true } : {}),
-      })
+      const snapshot = this.activeRunningState(live)
+      if (snapshot) out.push(snapshot)
     }
     out.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0))
     return out
@@ -45373,16 +45470,22 @@ export class SessionManager {
 
   /**
    * Local recoverable sessions actively executing work or waiting on background tasks/subagents
-   * right now that an immediate update restart would interrupt.
+   * right now that an immediate update restart would interrupt. Excludes workflow steps, routines,
+   * and native subagents whose own orchestrators or owning parent sessions manage recovery.
    */
   interruptedByUpdate(): UpdateResumeSession[] {
-    return this.activeRunningSnapshots().map(
-      ({ sessionId, waitingForUser, waitingBackground }) => ({
-        sessionId,
-        waitingForUser,
-        ...(waitingBackground ? { waitingBackground: true } : {}),
-      }),
-    )
+    const out: UpdateResumeSession[] = []
+    for (const snapshot of this.activeRunningSnapshots()) {
+      const record =
+        this.live.get(snapshot.sessionId)?.record ?? this.records.get(snapshot.sessionId)
+      if (!record || !isRecoverableInterruptedOrigin(record.origin)) continue
+      out.push({
+        sessionId: snapshot.sessionId,
+        waitingForUser: snapshot.waitingForUser,
+        ...(snapshot.waitingBackground ? { waitingBackground: true } : {}),
+      })
+    }
+    return out
   }
 
   private stopRunningHeartbeat(): void {
@@ -45393,7 +45496,7 @@ export class SessionManager {
   }
 
   /**
-   * Persists the current set of actively running user sessions to `running-sessions.json` so a
+   * Persists the current set of all actively running sessions to `running-sessions.json` so a
    * graceful restart or unexpected crash can be detected on the next launch.
    */
   private syncRunningSnapshot(options: { gracefulShutdown?: boolean; force?: boolean } = {}): void {
@@ -45429,7 +45532,9 @@ export class SessionManager {
         return (
           prev.sessionId === cur.sessionId &&
           prev.waitingForUser === cur.waitingForUser &&
-          prev.waitingBackground === Boolean(cur.waitingBackground)
+          prev.waitingBackground === Boolean(cur.waitingBackground) &&
+          prev.origin === cur.origin &&
+          prev.parentId === cur.parentId
         )
       })
     if (!options.force && !gracefulShutdown) {
@@ -45445,6 +45550,8 @@ export class SessionManager {
         sessionId: item.sessionId,
         waitingForUser: item.waitingForUser,
         waitingBackground: Boolean(item.waitingBackground),
+        origin: item.origin,
+        parentId: item.parentId,
       })),
     }
     store.save({
@@ -45530,18 +45637,16 @@ export class SessionManager {
     }
 
     if (this.deps.runningSessions) {
-      this.lastRunningSnapshot = { gracefulShutdown: false, entries: [] }
-      if (
+      const active = this.activeRunningSnapshots()
+      const hadPrevious = Boolean(
         previous &&
-        (previous.sessions.length > 0 || previous.gracefulShutdown || previous.updatedAt > 0)
-      ) {
-        this.deps.runningSessions.save({
-          version: 1,
-          updatedAt: now,
-          gracefulShutdown: false,
-          sessions: [],
-        })
+        (previous.sessions.length > 0 || previous.gracefulShutdown || previous.updatedAt > 0),
+      )
+      if (active.length > 0 || hadPrevious) {
+        this.syncRunningSnapshot({ force: true })
         await this.deps.runningSessions.flush()
+      } else {
+        this.lastRunningSnapshot = { gracefulShutdown: false, entries: [] }
       }
     }
 
@@ -45662,9 +45767,46 @@ export class SessionManager {
   }
 
   /**
+   * Walks `parentId` and `startedBy` ancestors to detect child sessions owned by a workflow step,
+   * routine, Bot work session, or paused Bot so startup auto-resume never re-triggers managed or
+   * already-completed step work.
+   */
+  private hasManagedNonAutoResumeAncestor(record: SessionRecord): boolean {
+    const seen = new Set<string>([record.id])
+    const queue: string[] = []
+    if (record.parentId) queue.push(record.parentId)
+    if (record.startedBy) queue.push(record.startedBy)
+    while (queue.length > 0) {
+      const id = queue.pop()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      const ancestor = this.live.get(id)?.record ?? this.records.get(id)
+      if (!ancestor) continue
+      if (
+        ancestor.origin === 'task' ||
+        ancestor.origin === 'routine' ||
+        ancestor.origin === 'bot_work'
+      ) {
+        return true
+      }
+      if (
+        ancestor.origin === 'bot_main' &&
+        ancestor.bot?.botId &&
+        this.deps.botPaused?.(ancestor.bot.botId)
+      ) {
+        return true
+      }
+      if (ancestor.parentId) queue.push(ancestor.parentId)
+      if (ancestor.startedBy) queue.push(ancestor.startedBy)
+    }
+    return false
+  }
+
+  /**
    * Whether a session is eligible for post-update auto-resume right now.
    * Only `user` and non-paused `bot_main` sessions interrupted by an update (`reason === 'update'`)
-   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`.
+   * without `waitingForUser` qualify; `bot_work` is managed by `BotManager`, and workflow/routine
+   * sessions or child sessions owned by them are never auto-resumed here.
    */
   private isEligibleForUpdateAutoResume(sessionId: string): boolean {
     const record = this.records.get(sessionId)
@@ -45678,6 +45820,7 @@ export class SessionManager {
     ) {
       return false
     }
+    if (this.hasManagedNonAutoResumeAncestor(record)) return false
     const interrupted = record.interrupted
     if (!interrupted || interrupted.reason !== 'update' || interrupted.waitingForUser === true) {
       return false

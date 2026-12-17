@@ -79,7 +79,9 @@ import {
   projectMcpFile,
   projectsFile,
   returnedFile,
+  runningSessionsFile,
   sessionsFile,
+  type RunningSessionsFile,
   type SessionRecord,
   type SessionsFile,
 } from './storage'
@@ -171,6 +173,7 @@ function manager(
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
+    runningSessions?: SessionManagerDeps['runningSessions']
     applyTurnUndo?: SessionManagerDeps['applyTurnUndo']
     now?: () => number
   } = {},
@@ -204,6 +207,7 @@ function manager(
         }) as unknown as Projects,
     scratch: extra.scratch ?? ({ contains: () => false } as unknown as ScratchFolders),
     file: sessionsFile(dir, log),
+    ...(extra.runningSessions ? { runningSessions: extra.runningSessions } : {}),
     returned: returnedFile(dir, log),
     portOpen: () => false,
     ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
@@ -40984,6 +40988,634 @@ describe('replayed background tool settlement on session reload (#6725)', () => 
     expect(snapshot.session.background).toEqual([])
     const tool = snapshot.entries.find((entry) => entry.id === 't:call-12')
     expect(tool).toMatchObject({ kind: 'tool', status: 'cancelled' })
+    sessions.shutdown()
+  })
+})
+
+describe('running-sessions.json synchronization for workflow steps and child sessions (#6824)', () => {
+  type TurnResolver = (result: { stopReason: StopReason; tokens: null; models: [] }) => void
+
+  async function readRunningSessions(): Promise<RunningSessionsFile> {
+    return JSON.parse(
+      await readFile(path.join(dir, 'state', 'running-sessions.json'), 'utf8'),
+    ) as RunningSessionsFile
+  }
+
+  function createControllableRuntime() {
+    let seq = 0
+    const modeOption: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'acceptEdits', name: 'Auto' },
+      ],
+    }
+    const targets = new Map<string, SessionTarget>()
+    const pendingTurns = new Map<string, TurnResolver>()
+    const startedAcpIds: string[] = []
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      closeSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: (acpId: string, target: SessionTarget) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-rs-${++seq}`, config: [{ ...modeOption }] }),
+      resumeSession: async () => ({ config: [{ ...modeOption }] }),
+      setConfigOption: async (_acpId: string, id: string, value: string | boolean) =>
+        id === modeOption.id ? [{ ...modeOption, value }] : [{ ...modeOption }],
+      prompt: async (acpId: string) => {
+        startedAcpIds.push(acpId)
+        return await new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(
+          (resolve) => {
+            pendingTurns.set(acpId, resolve)
+          },
+        )
+      },
+      cancel: async (acpId: string) => {
+        const resolve = pendingTurns.get(acpId)
+        if (resolve) {
+          pendingTurns.delete(acpId)
+          resolve({ stopReason: 'cancelled', tokens: null, models: [] })
+        }
+      },
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const agents = {
+      name: (id: string) => id,
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      offersFullAccess: () => true,
+      status: (id: string) => ({
+        id,
+        name: id,
+        state: 'ready' as const,
+        signIn: 'signed-in' as const,
+        capabilities,
+        limits: [],
+      }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      signedIn: () => {},
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const finishTurn = (acpId: string, stopReason: StopReason = 'end_turn') => {
+      const resolve = pendingTurns.get(acpId)
+      expect(resolve).toBeDefined()
+      pendingTurns.delete(acpId)
+      resolve!({ stopReason, tokens: null, models: [] })
+    }
+    return { agents, targets, pendingTurns, startedAcpIds, finishTurn }
+  }
+
+  it('tracks and clears active workflow step and routine sessions in running-sessions.json and busy() while excluding them from interruptedByUpdate()', async () => {
+    const repo = path.join(dir, 'repo-6824-workflow')
+    await mkdir(repo, { recursive: true })
+    const harness = createControllableRuntime()
+    const runningStore = runningSessionsFile(dir, log)
+    const { sessions } = manager(
+      {},
+      {
+        agents: harness.agents,
+        runningSessions: runningStore,
+      },
+    )
+    await sessions.load()
+
+    const step = await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      title: 'Step 1: Investigate',
+      prompt: 'Analyze the failure',
+      task: { taskId: 'task-1', stepId: 'step-1', roundId: 'round-1' },
+    })
+
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      expect(saved.sessions).toEqual([
+        expect.objectContaining({
+          sessionId: step.id,
+          waitingForUser: false,
+          origin: 'task',
+        }),
+      ])
+    })
+
+    // Quit protection (`busy()`) reports the running workflow step with a waitable turnStartedAt,
+    // while `interruptedByUpdate()` excludes non-recoverable `task` sessions owned by TaskEngine.
+    const busyWhileStepRunning = sessions.busy()
+    expect(busyWhileStepRunning).toEqual([
+      expect.objectContaining({
+        sessionId: step.id,
+        turnStartedAt: expect.any(Number),
+      }),
+    ])
+    expect(sessions.interruptedByUpdate()).toEqual([])
+
+    // A routine run session is also recorded in running-sessions.json while active.
+    const routine = await sessions.createRun({
+      routine: {
+        routineId: 'r-6824',
+        runId: 'run-1',
+        trigger: 'manual',
+        scheduledFor: null,
+      },
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: 'Run nightly check',
+      mode: 'default',
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      expect(saved.sessions.map((item) => ({ id: item.sessionId, origin: item.origin }))).toEqual(
+        [
+          { id: step.id, origin: 'task' },
+          { id: routine.id, origin: 'routine' },
+        ].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      )
+    })
+    expect(sessions.interruptedByUpdate()).toEqual([])
+
+    // Completing both turns clears running-sessions.json and busy() completely.
+    harness.finishTurn(sessions.summary(step.id).acpSessionId!)
+    await sessions.cancel(routine.id)
+
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      expect(saved.sessions).toEqual([])
+      expect(sessions.busy()).toEqual([])
+    })
+
+    // Graceful shutdown while a new workflow step is active persists it with gracefulShutdown=true.
+    const step2 = await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      title: 'Step 2: Implement',
+      prompt: 'Apply the fix',
+      task: { taskId: 'task-1', stepId: 'step-2', roundId: 'round-2' },
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(step2.id).status).toBe('running')
+    })
+    sessions.shutdown()
+    await runningStore.flush()
+    const onShutdown = await readRunningSessions()
+    expect(onShutdown.gracefulShutdown).toBe(true)
+    expect(onShutdown.sessions).toEqual([
+      expect.objectContaining({
+        sessionId: step2.id,
+        waitingForUser: false,
+        origin: 'task',
+      }),
+    ])
+  })
+
+  it('tracks and clears tool-started child sessions and native subagent child sessions cleanly', async () => {
+    const repo = path.join(dir, 'repo-6824-children')
+    await mkdir(repo, { recursive: true })
+    const harness = createControllableRuntime()
+    const runningStore = runningSessionsFile(dir, log)
+    const { sessions } = manager(
+      {},
+      {
+        agents: harness.agents,
+        runningSessions: runningStore,
+      },
+    )
+    await sessions.load()
+
+    const parent = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Coordinate child work' }],
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(parent.id).status).toBe('running')
+    })
+    const parentAcpId = sessions.summary(parent.id).acpSessionId!
+
+    // 1. Spawn a native subagent under the running parent.
+    harness.targets.get(parentAcpId)!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-sub-1',
+          title: 'Subagent worker',
+          description: 'Inspect logs',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+
+    const subagent = sessions
+      .list()
+      .find((item) => item.parentId === parent.id && item.origin === 'subagent')
+    expect(subagent).toBeDefined()
+
+    // 2. Spawn a tool-started child session under the parent.
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Run isolated child check',
+      title: 'Child worker',
+      options: {},
+      report: false,
+    })
+
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      const byId = new Map(saved.sessions.map((item) => [item.sessionId, item]))
+      expect(byId.get(parent.id)).toMatchObject({
+        sessionId: parent.id,
+        waitingForUser: false,
+        origin: 'user',
+      })
+      expect(byId.get(subagent!.id)).toMatchObject({
+        sessionId: subagent!.id,
+        waitingForUser: false,
+        origin: 'subagent',
+        parentId: parent.id,
+      })
+      expect(byId.get(childId)).toMatchObject({
+        sessionId: childId,
+        waitingForUser: false,
+        origin: 'user',
+        parentId: parent.id,
+      })
+    })
+
+    // Quit protection (`busy()`) reports parent (with its subagent) and child, without
+    // double-counting the live-rooted native subagent as a separate non-waitable entry.
+    const busyEntries = sessions.busy()
+    expect(busyEntries.map((item) => item.sessionId).sort()).toEqual([parent.id, childId].sort())
+    expect(busyEntries.find((item) => item.sessionId === parent.id)?.background?.subagents).toEqual(
+      ['Inspect logs'],
+    )
+
+    // `interruptedByUpdate()` captures recoverable user sessions only, not `origin: 'subagent'`.
+    expect(
+      sessions
+        .interruptedByUpdate()
+        .map((item) => item.sessionId)
+        .sort(),
+    ).toEqual([parent.id, childId].sort())
+
+    // 3. Parent's foreground turn ends while its subagent and child keep running.
+    harness.finishTurn(parentAcpId)
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      const byId = new Map(saved.sessions.map((item) => [item.sessionId, item]))
+      expect(byId.get(parent.id)).toMatchObject({
+        sessionId: parent.id,
+        waitingForUser: false,
+        waitingBackground: true,
+        origin: 'user',
+      })
+      expect(byId.get(subagent!.id)).toMatchObject({
+        sessionId: subagent!.id,
+        origin: 'subagent',
+        parentId: parent.id,
+      })
+      expect(byId.get(childId)).toMatchObject({
+        sessionId: childId,
+        origin: 'user',
+        parentId: parent.id,
+      })
+    })
+
+    // 4. Native subagent finishes -> clears both the subagent and parent's waitingBackground entry.
+    harness.targets.get(parentAcpId)!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-sub-1',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      expect(saved.sessions.map((item) => item.sessionId)).toEqual([childId])
+    })
+
+    // 5. Child session finishes -> running-sessions.json clears completely.
+    harness.finishTurn(sessions.summary(childId).acpSessionId!)
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      expect(saved.sessions).toEqual([])
+      expect(sessions.busy()).toEqual([])
+    })
+
+    // 6. Workflow step spawning both a native subagent and a tool child session tracks and clears all three.
+    const step = await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      title: 'Step with children',
+      prompt: 'Delegate subtasks',
+      task: { taskId: 'task-nested', stepId: 'step-nested', roundId: 'round-nested' },
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(step.id).status).toBe('running')
+    })
+    const stepAcpId = sessions.summary(step.id).acpSessionId!
+    harness.targets.get(stepAcpId)!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-step-sub-1',
+          title: 'Step subagent',
+          description: 'Search files',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    const stepSubagent = sessions
+      .list()
+      .find((item) => item.parentId === step.id && item.origin === 'subagent')
+    expect(stepSubagent).toBeDefined()
+    const stepChildId = await sessions.startFromTool(step.id, {
+      prompt: 'Run step helper',
+      title: 'Step child',
+      options: {},
+      report: false,
+    })
+
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      const byId = new Map(saved.sessions.map((item) => [item.sessionId, item]))
+      expect(byId.get(step.id)).toMatchObject({ sessionId: step.id, origin: 'task' })
+      expect(byId.get(stepSubagent!.id)).toMatchObject({
+        sessionId: stepSubagent!.id,
+        origin: 'subagent',
+        parentId: step.id,
+      })
+      expect(byId.get(stepChildId)).toMatchObject({
+        sessionId: stepChildId,
+        origin: 'user',
+        parentId: step.id,
+      })
+    })
+
+    harness.targets.get(stepAcpId)!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-step-sub-1',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
+    })
+    harness.finishTurn(stepAcpId)
+    harness.finishTurn(sessions.summary(stepChildId).acpSessionId!)
+    await vi.waitFor(async () => {
+      await runningStore.flush()
+      const saved = await readRunningSessions()
+      expect(saved.sessions).toEqual([])
+      expect(sessions.busy()).toEqual([])
+    })
+  })
+
+  it('reconciles and auto-resumes safely without marking or re-triggering workflow steps, subagents, or workflow-owned child sessions', async () => {
+    const repo = path.join(dir, 'repo-6824-reconcile')
+    await mkdir(repo, { recursive: true })
+    const now = Date.now()
+
+    const initialUser: ThreadEntry = {
+      kind: 'user',
+      id: 'u:1',
+      content: [{ type: 'text', text: 'Original work' }],
+    }
+    const baseRecord = {
+      agentId: 'claude-code' as const,
+      projectPath: repo,
+      createdAt: now - 10_000,
+      updatedAt: now - 1_000,
+      lastViewedAt: now - 1_000,
+      parentId: null,
+      description: null,
+      branch: null,
+    }
+    const records: SessionRecord[] = [
+      {
+        ...baseRecord,
+        id: 'user-root',
+        acpSessionId: 'acp-user-root',
+        title: 'Root',
+        origin: 'user',
+      },
+      {
+        ...baseRecord,
+        id: 'user-child',
+        acpSessionId: 'acp-user-child',
+        title: 'User sub-session',
+        parentId: 'user-root',
+        origin: 'user',
+      },
+      {
+        ...baseRecord,
+        id: 'wf-step-done',
+        acpSessionId: 'acp-wf-step-done',
+        title: 'Completed step',
+        origin: 'task',
+        task: { taskId: 'task-1', stepId: 'step-1', roundId: 'round-1' },
+      },
+      {
+        ...baseRecord,
+        id: 'wf-child',
+        acpSessionId: 'acp-wf-child',
+        title: 'Workflow step child',
+        parentId: 'wf-step-done',
+        startedBy: 'wf-step-done',
+        origin: 'user',
+      },
+      {
+        ...baseRecord,
+        id: 'wf-subagent',
+        acpSessionId: 'acp-wf-subagent',
+        title: 'Workflow subagent',
+        parentId: 'wf-step-done',
+        origin: 'subagent',
+      },
+      {
+        ...baseRecord,
+        id: 'routine-run',
+        acpSessionId: 'acp-routine-run',
+        title: 'Nightly routine',
+        origin: 'routine',
+      },
+    ]
+
+    const storedById = new Map<string, StoredThread>()
+    for (const rec of records) {
+      storedById.set(rec.id, {
+        head: { agentId: rec.agentId, acpSessionId: rec.acpSessionId },
+        session: EMPTY_SESSION,
+        entries: [{ pos: 0, entry: initialUser }],
+        setAside: [],
+      })
+    }
+    const threads: Partial<ThreadStore> = {
+      page: async (id) => {
+        const stored = storedById.get(id)!
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: [initialUser],
+          from: 0,
+          older: null,
+          plan: null,
+        }
+      },
+      load: async (id) => storedById.get(id)!,
+      write: async () => undefined,
+      putOrigin: async () => undefined,
+    }
+
+    const indexStore = sessionsFile(dir, log)
+    indexStore.save({ version: 1, sessions: records })
+    await indexStore.flush()
+
+    // Seed a prior graceful-shutdown running-sessions.json containing all session kinds.
+    const runningStore = runningSessionsFile(dir, log)
+    runningStore.save({
+      version: 1,
+      updatedAt: now - 500,
+      gracefulShutdown: true,
+      sessions: [
+        { sessionId: 'user-root', startedAt: now - 2_000, waitingForUser: false, origin: 'user' },
+        {
+          sessionId: 'user-child',
+          startedAt: now - 2_000,
+          waitingForUser: false,
+          origin: 'user',
+          parentId: 'user-root',
+        },
+        {
+          sessionId: 'wf-step-done',
+          startedAt: now - 2_000,
+          waitingForUser: false,
+          origin: 'task',
+        },
+        {
+          sessionId: 'wf-child',
+          startedAt: now - 2_000,
+          waitingForUser: false,
+          origin: 'user',
+          parentId: 'wf-step-done',
+        },
+        {
+          sessionId: 'wf-subagent',
+          startedAt: now - 2_000,
+          waitingForUser: false,
+          origin: 'subagent',
+          parentId: 'wf-step-done',
+        },
+        {
+          sessionId: 'routine-run',
+          startedAt: now - 2_000,
+          waitingForUser: false,
+          origin: 'routine',
+        },
+      ],
+    })
+    await runningStore.flush()
+
+    const harness = createControllableRuntime()
+    const { sessions } = manager(
+      {},
+      {
+        appVersion: '0.1.83',
+        threads,
+        agents: harness.agents,
+        runningSessions: runningSessionsFile(dir, log),
+        updateAutoResumeConcurrency: 4,
+      },
+    )
+    await sessions.load()
+
+    const marked = await sessions.reconcileInterruptedOnStartup({
+      version: 1,
+      createdAt: now - 400,
+      fromVersion: '0.1.82',
+      sessions: [
+        { sessionId: 'user-root', waitingForUser: false },
+        { sessionId: 'user-child', waitingForUser: false },
+        { sessionId: 'wf-step-done', waitingForUser: false },
+        { sessionId: 'wf-child', waitingForUser: false },
+        { sessionId: 'wf-subagent', waitingForUser: false },
+        { sessionId: 'routine-run', waitingForUser: false },
+      ],
+    })
+
+    // Only recoverable origins are flagged `interrupted`; workflow steps, routines, and subagents
+    // are never marked or re-triggered by session recovery, and running-sessions.json is cleared.
+    expect(marked.sort()).toEqual(['user-child', 'user-root', 'wf-child'].sort())
+    expect(sessions.summary('wf-step-done').interrupted).toBeUndefined()
+    expect(sessions.summary('wf-subagent').interrupted).toBeUndefined()
+    expect(sessions.summary('routine-run').interrupted).toBeUndefined()
+    expect((await readRunningSessions()).sessions).toEqual([])
+
+    // Explicit manual resume still refuses non-recoverable origins.
+    await expect(sessions.resumeInterrupted('wf-step-done')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    await expect(sessions.resumeInterrupted('wf-subagent')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    await expect(sessions.resumeInterrupted('routine-run')).rejects.toMatchObject({
+      code: 'restricted',
+    })
+
+    // Post-update auto-resume resumes interactive user root & user child sessions, while skipping
+    // the workflow-owned child session (`wf-child`) so completed/managed steps are never disturbed.
+    await sessions.autoResumeAfterUpdate(records.map((rec) => rec.id))
+    await vi.waitFor(() => {
+      expect(harness.startedAcpIds).toHaveLength(2)
+    })
+    expect(new Set(harness.startedAcpIds)).toEqual(new Set(['acp-user-root', 'acp-user-child']))
+    expect(sessions.summary('wf-child').interrupted?.reason).toBe('update')
+
+    harness.finishTurn('acp-user-root')
+    harness.finishTurn('acp-user-child')
     sessions.shutdown()
   })
 })

@@ -2502,23 +2502,49 @@ describe('the host files', () => {
           waitingForUser: false,
           waitingBackground: true,
         },
+        {
+          sessionId: 'step-1',
+          startedAt: 1_764_199_980_000,
+          waitingForUser: false,
+          origin: 'task' as const,
+        },
+        {
+          sessionId: 'sub-1',
+          startedAt: 1_764_199_990_000,
+          waitingForUser: true,
+          origin: 'subagent' as const,
+          parentId: 'step-1',
+        },
       ],
     }
     store.save(doc)
     await store.flush()
     expect(await runningSessionsFile(dir, log).load()).toEqual(doc)
 
-    // Deduplicates repeated IDs (preferring waitingForUser=true, waitingBackground=true, and newer startedAt) and skips bad entries.
+    // Deduplicates repeated IDs (preferring waitingForUser=true, waitingBackground=true, newer startedAt, and valid origin/parentId) and skips bad entries.
     expect(
       parseRunningSessionsFile({
         updatedAt: 5_000,
         gracefulShutdown: 'yes',
         sessions: [
           { sessionId: 's1', startedAt: 1_000, waitingForUser: false },
-          { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
-          { sessionId: 's2', startedAt: -5, waitingForUser: false, waitingBackground: false },
+          { sessionId: 's1', startedAt: 2_000, waitingForUser: true, origin: 'task' },
+          {
+            sessionId: 's2',
+            startedAt: -5,
+            waitingForUser: false,
+            waitingBackground: false,
+            origin: 'invalid-origin',
+            parentId: '',
+          },
           { sessionId: 's3', startedAt: 1_500, waitingForUser: false, waitingBackground: true },
-          { sessionId: 's3', startedAt: 3_000, waitingForUser: false },
+          {
+            sessionId: 's3',
+            startedAt: 3_000,
+            waitingForUser: false,
+            origin: 'subagent',
+            parentId: 's1',
+          },
           { sessionId: '', startedAt: 1_000, waitingForUser: false },
           { sessionId: 'x'.repeat(257), startedAt: 1_000, waitingForUser: false },
           { sessionId: 'bad-flag', startedAt: 1_000, waitingForUser: 'true' },
@@ -2530,9 +2556,16 @@ describe('the host files', () => {
       updatedAt: 5_000,
       gracefulShutdown: false,
       sessions: [
-        { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
+        { sessionId: 's1', startedAt: 2_000, waitingForUser: true, origin: 'task' },
         { sessionId: 's2', startedAt: 5_000, waitingForUser: false },
-        { sessionId: 's3', startedAt: 3_000, waitingForUser: false, waitingBackground: true },
+        {
+          sessionId: 's3',
+          startedAt: 3_000,
+          waitingForUser: false,
+          waitingBackground: true,
+          origin: 'subagent',
+          parentId: 's1',
+        },
       ],
     })
 
