@@ -56,7 +56,7 @@ describe('AppStateStore local rollout and beta fields', () => {
     await store.flush()
   })
 
-  it('persists and reloads versionActiveMinutes and dismissedBetaPromptVersion', async () => {
+  it('persists and reloads versionActiveMinutes, dismissedBetaPromptVersion, and betaPromptSnooze', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-beta-'))
     tempDirs.push(dir)
 
@@ -64,12 +64,14 @@ describe('AppStateStore local rollout and beta fields', () => {
     store1.update({
       versionActiveMinutes: { version: '0.2.0', minutes: 45 },
       dismissedBetaPromptVersion: '0.2.0',
+      betaPromptSnooze: { version: '0.2.0', untilMinutes: 75 },
     })
     await store1.flush()
 
     const store2 = await AppStateStore.load(dir)
     expect(store2.get().versionActiveMinutes).toEqual({ version: '0.2.0', minutes: 45 })
     expect(store2.get().dismissedBetaPromptVersion).toBe('0.2.0')
+    expect(store2.get().betaPromptSnooze).toEqual({ version: '0.2.0', untilMinutes: 75 })
     await store2.flush()
   })
 
@@ -105,6 +107,7 @@ describe('AppStateStore local rollout and beta fields', () => {
         rolloutSeed: 'not-valid-hex',
         versionActiveMinutes: { version: '0.1.70', minutes: -5 },
         dismissedBetaPromptVersion: '0.1.71',
+        betaPromptSnooze: { version: '0.1.70', untilMinutes: 0 },
       }),
       'utf8',
     )
@@ -114,6 +117,7 @@ describe('AppStateStore local rollout and beta fields', () => {
     expect(store.get().rolloutSeed).toMatch(/^[0-9a-f]{32}$/)
     expect(store.get().versionActiveMinutes).toBeNull()
     expect(store.get().dismissedBetaPromptVersion).toBe('0.1.71')
+    expect(store.get().betaPromptSnooze).toBeNull()
     await store.flush()
   })
 })

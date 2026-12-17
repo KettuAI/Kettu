@@ -2923,6 +2923,7 @@ async function start(): Promise<void> {
     currentVersion: () => app.getVersion(),
     isSignedIn: signedIn,
     isCloudEnabled: cloudOn,
+    isBetaChannel: () => settings.get().updates.channel === 'beta',
     fetchStatus: (version) => account.betaStatus(version),
     submitVote: (input) => account.betaVote(input),
     submitDiagnosticReport: async (description) => {
@@ -3280,6 +3281,9 @@ async function start(): Promise<void> {
       }
     }
     updater.settingsChanged(next, changed)
+    if (changed.has('updates')) {
+      betaVerification.onChannelChanged()
+    }
     if (changed.has('updates') || changed.has('cloud')) {
       browserExtensionUpdater.settingsChanged()
     }
@@ -3615,6 +3619,20 @@ async function start(): Promise<void> {
     }
     setImmediate(() => syncAppIconShortcuts())
   }
+  let deferredServicesStarted = false
+  let deferredServicesTimer: ReturnType<typeof setTimeout> | null = null
+  const startDeferredServices = (): void => {
+    if (deferredServicesStarted) return
+    deferredServicesStarted = true
+    if (deferredServicesTimer !== null) {
+      clearTimeout(deferredServicesTimer)
+      deferredServicesTimer = null
+    }
+    updater.start()
+    browserExtensionUpdater.start()
+    betaVerification.start()
+    scheduleShortcutSync()
+  }
   if (start === 'hidden') {
     hiddenShortcutSyncTimer = setTimeout(() => {
       hiddenShortcutSyncTimer = null
@@ -3622,11 +3640,19 @@ async function start(): Promise<void> {
     }, 5_000)
     hiddenShortcutSyncTimer.unref?.()
   }
+  // Background launches and macOS auto-restarts while locked or headless may not emit `show`
+  // right away; start background update and beta-verification timers after a brief fallback so
+  // active usage tracking and update checks never stall indefinitely.
+  deferredServicesTimer = setTimeout(() => {
+    deferredServicesTimer = null
+    startDeferredServices()
+  }, 10_000)
+  deferredServicesTimer.unref?.()
+  if (window.isVisible()) {
+    startDeferredServices()
+  }
   window.once('show', () => {
-    updater.start()
-    browserExtensionUpdater.start()
-    betaVerification.start()
-    scheduleShortcutSync()
+    startDeferredServices()
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true

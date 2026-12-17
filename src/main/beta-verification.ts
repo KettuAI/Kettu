@@ -6,6 +6,7 @@
 import {
   BETA_VOTE_REASON_MAX,
   BETA_VOTING_CLOSED_ERROR_CODE,
+  DEFAULT_BETA_PROMPT_SNOOZE_MINUTES,
   isBetaVerdict,
   isBetaVotingClosedError,
   isBetaVotingOpen,
@@ -24,6 +25,8 @@ export const DEFAULT_BETA_CACHE_TTL_MS = 10 * 60 * 1000
 export const DEFAULT_BETA_TICK_INTERVAL_MS = 60_000
 /** Minimum cache age before crossing `minActiveMinutes` forces a server revalidation first. */
 export const DEFAULT_BETA_PROMPT_REVALIDATE_AGE_MS = 60_000
+/** Retry interval after a transient status fetch failure before re-attempting on tick/resume. */
+export const DEFAULT_BETA_RETRY_DELAY_MS = 2 * 60 * 1000
 
 export interface BetaVerificationDeps {
   appState: AppStateStore
@@ -32,6 +35,8 @@ export interface BetaVerificationDeps {
   arch?: string
   isSignedIn: () => boolean
   isCloudEnabled: () => boolean
+  /** Whether the local update channel is currently set to `beta`. */
+  isBetaChannel?: () => boolean
   fetchStatus: (version: string) => Promise<BetaVerificationStatus>
   submitVote: (input: BetaVoteInput) => Promise<BetaVerificationStatus>
   /** Optional hook to build and upload a lightweight diagnostic report bundle for block votes. */
@@ -43,6 +48,7 @@ export interface BetaVerificationDeps {
   cacheTtlMs?: number
   tickIntervalMs?: number
   promptRevalidateAgeMs?: number
+  retryDelayMs?: number
 }
 
 interface CachedBetaStatus {
@@ -94,7 +100,9 @@ export class BetaVerificationService {
   private readonly cacheTtlMs: number
   private readonly tickIntervalMs: number
   private readonly promptRevalidateAgeMs: number
+  private readonly retryDelayMs: number
   private cached: CachedBetaStatus | null = null
+  private lastAttemptAt: number | null = null
   private lastError: string | null = null
   private inflight: Promise<BetaVerificationSnapshot> | null = null
   private initialTimer: ReturnType<typeof setTimeout> | null = null
@@ -112,6 +120,7 @@ export class BetaVerificationService {
     this.cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_BETA_CACHE_TTL_MS
     this.tickIntervalMs = deps.tickIntervalMs ?? DEFAULT_BETA_TICK_INTERVAL_MS
     this.promptRevalidateAgeMs = deps.promptRevalidateAgeMs ?? DEFAULT_BETA_PROMPT_REVALIDATE_AGE_MS
+    this.retryDelayMs = deps.retryDelayMs ?? DEFAULT_BETA_RETRY_DELAY_MS
     this.ensureCurrentVersionMinutes()
   }
 
@@ -156,17 +165,19 @@ export class BetaVerificationService {
     this.paused = true
   }
 
-  /** Resumes active-minute counting after OS wake and refreshes stale open beta status. */
+  /** Resumes active-minute counting after OS wake and refreshes stale or failed beta status. */
   resume(): void {
     this.paused = false
     if (this.stopped || !this.deps.isCloudEnabled() || !this.deps.isSignedIn()) return
     const version = this.deps.currentVersion()
-    if (
-      this.cached &&
-      this.cached.version === version &&
-      isBetaVotingOpen(this.cached.status) &&
-      this.now() - this.cached.fetchedAt >= this.cacheTtlMs
-    ) {
+    const cached = this.cached && this.cached.version === version ? this.cached : null
+    if (!cached) {
+      if (this.shouldRetryMissingCache()) {
+        void this.getStatus(true)
+      }
+      return
+    }
+    if (this.now() - cached.fetchedAt >= this.cacheTtlMs && this.shouldRevalidateCache(cached)) {
       void this.getStatus(true)
     }
   }
@@ -182,23 +193,38 @@ export class BetaVerificationService {
     const cached = this.cached && this.cached.version === version ? this.cached : null
     const cachedStatus = cached?.status ?? null
     const canFetch = !this.stopped && this.deps.isCloudEnabled() && this.deps.isSignedIn()
-    if (canFetch && cached && isBetaVotingOpen(cachedStatus)) {
-      const ageMs = this.now() - cached.fetchedAt
-      const expired = ageMs >= this.cacheTtlMs
-      const dismissedPrompt = this.deps.appState.get().dismissedBetaPromptVersion === version
-      const crossingPromptThreshold =
-        !dismissedPrompt &&
-        cachedStatus!.myVote === null &&
-        current < cachedStatus!.minActiveMinutes &&
-        nextMinutes >= cachedStatus!.minActiveMinutes
-      if (crossingPromptThreshold && (expired || ageMs >= this.promptRevalidateAgeMs)) {
-        // Revalidate before surfacing the bottom-left voting card so a beta that already closed
-        // or settled never pops up from a stale cached status.
-        this.cached = null
-        void this.getStatus(true)
-        return this.snapshot()
-      }
-      if (expired) {
+    if (canFetch) {
+      if (!cached) {
+        if (this.shouldRetryMissingCache()) {
+          void this.getStatus(true)
+        }
+      } else if (isBetaVotingOpen(cachedStatus)) {
+        const ageMs = this.now() - cached.fetchedAt
+        const expired = ageMs >= this.cacheTtlMs
+        const dismissedPrompt = this.deps.appState.get().dismissedBetaPromptVersion === version
+        const promptThreshold = Math.max(
+          cachedStatus!.minActiveMinutes,
+          this.snoozedUntilFor(version) ?? 0,
+        )
+        const crossingPromptThreshold =
+          !dismissedPrompt &&
+          cachedStatus!.myVote === null &&
+          current < promptThreshold &&
+          nextMinutes >= promptThreshold
+        if (crossingPromptThreshold && (expired || ageMs >= this.promptRevalidateAgeMs)) {
+          // Revalidate before surfacing the bottom-left voting card so a beta that already closed
+          // or settled never pops up from a stale cached status.
+          this.cached = null
+          void this.getStatus(true)
+          return this.snapshot()
+        }
+        if (expired) {
+          void this.getStatus(true)
+        }
+      } else if (
+        this.now() - cached.fetchedAt >= this.cacheTtlMs &&
+        this.shouldRevalidateCache(cached)
+      ) {
         void this.getStatus(true)
       }
     }
@@ -214,12 +240,14 @@ export class BetaVerificationService {
     const cloudEnabled = this.deps.isCloudEnabled()
     const signedIn = cloudEnabled && this.deps.isSignedIn()
     const dismissedPrompt = this.deps.appState.get().dismissedBetaPromptVersion === version
+    const snoozedUntilMinutes = this.snoozedUntilFor(version)
     const status =
       cloudEnabled && signedIn && this.cached?.version === version ? this.cached.status : null
     return {
       version,
       activeMinutes,
       dismissedPrompt,
+      snoozedUntilMinutes,
       signedIn,
       cloudEnabled,
       status,
@@ -249,6 +277,7 @@ export class BetaVerificationService {
     }
     if (this.inflight) return this.inflight
     const generation = this.generation
+    this.lastAttemptAt = this.now()
     let run: Promise<BetaVerificationSnapshot> | null = null
     run = (async (): Promise<BetaVerificationSnapshot> => {
       try {
@@ -275,8 +304,11 @@ export class BetaVerificationService {
         }
         const message = errorText(error)
         this.deps.log?.debug(`Could not fetch beta verification status: ${message}`)
+        const changed = this.lastError !== message
         this.lastError = message
-        return this.snapshot()
+        const next = this.snapshot()
+        if (changed) this.deps.onChanged?.(next)
+        return next
       } finally {
         if (this.inflight === run) this.inflight = null
       }
@@ -358,10 +390,35 @@ export class BetaVerificationService {
     return next
   }
 
+  /** Snoozes the bottom-left beta confirmation prompt by additional active minutes. */
+  snoozePrompt(minutes = DEFAULT_BETA_PROMPT_SNOOZE_MINUTES): BetaVerificationSnapshot {
+    const version = this.deps.currentVersion()
+    const activeMinutes = this.ensureCurrentVersionMinutes()
+    const delay = Math.max(1, Math.floor(minutes))
+    this.deps.appState.update({
+      betaPromptSnooze: { version, untilMinutes: activeMinutes + delay },
+    })
+    const next = this.snapshot()
+    this.deps.onChanged?.(next)
+    return next
+  }
+
+  /** Refreshes beta status when switching into the beta channel and no open beta is cached. */
+  onChannelChanged(): void {
+    if (this.stopped || !this.deps.isCloudEnabled() || !this.deps.isSignedIn()) return
+    if (!this.deps.isBetaChannel?.()) return
+    const version = this.deps.currentVersion()
+    const cached = this.cached && this.cached.version === version ? this.cached : null
+    if (!cached || cached.status === null || cached.status.gateStatus === null) {
+      void this.getStatus(true)
+    }
+  }
+
   /** Resets cache and refreshes or clears beta state when sign-in or Local mode changes. */
   onAccountOrCloudChanged(): void {
     this.generation += 1
     this.cached = null
+    this.lastAttemptAt = null
     this.lastError = null
     this.inflight = null
     const next = this.snapshot()
@@ -369,6 +426,29 @@ export class BetaVerificationService {
     if (!this.stopped && next.cloudEnabled && next.signedIn) {
       void this.getStatus(true)
     }
+  }
+
+  private snoozedUntilFor(version: string): number | null {
+    const snooze = this.deps.appState.get().betaPromptSnooze
+    if (!snooze || snooze.version !== version) return null
+    return Math.max(1, Math.floor(snooze.untilMinutes))
+  }
+
+  private shouldRetryMissingCache(): boolean {
+    if (this.lastAttemptAt !== null) {
+      return this.now() - this.lastAttemptAt >= this.retryDelayMs
+    }
+    return this.started && this.initialTimer === null
+  }
+
+  private shouldRevalidateCache(cached: CachedBetaStatus): boolean {
+    if (isBetaVotingOpen(cached.status)) return true
+    // A newly published pre-release may not appear in release_gate for a few minutes; keep
+    // re-checking untracked versions while on the beta channel without polling finalized releases.
+    return (
+      Boolean(this.deps.isBetaChannel?.()) &&
+      (cached.status === null || cached.status.gateStatus === null)
+    )
   }
 
   private ensureCurrentVersionMinutes(): number {

@@ -2412,6 +2412,18 @@ function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
  * The cards over the account row: the web client's insecure page, agents that need sign-in, the
  * offer to turn remote access on and one update card for Kettu and the harnesses, never stacked.
  */
+const LOCAL_HIGH_PRIORITY_FLEET_PHASES = new Set([
+  'available',
+  'downloading',
+  'ready',
+  'ready_self_hold',
+  'awaiting_confirmation',
+  'waiting_idle',
+  'awaiting_host_confirmation',
+  'restarting',
+  'failed',
+])
+
 export function SidebarNotices() {
   const { signIn } = useNotices()
   const { card, items, batch } = useUpdates()
@@ -2420,20 +2432,44 @@ export function SidebarNotices() {
   const offer = useRemoteOffer()
   const idleBots = useIdleBots()
   const beta = useUpdatesStore((s) => s.beta)
+  const [betaHolding, setBetaHolding] = useState(false)
   const hasUpdateCard = Boolean(fleet || card)
   const betaEligible = !isWeb && isBetaPromptEligible(beta)
+  // Only active local downloads/restarts/confirmations or active batches supersede an eligible
+  // beta confirmation card; passive post-update notices, remote-only offers, and harness updates
+  // step aside until the user confirms, snoozes, or dismisses the beta prompt.
+  const fleetBlocksBeta = Boolean(
+    fleet &&
+    (fleet.batchActive ||
+      fleet.summary.nodes.some(
+        (node) => node.isSelf && LOCAL_HIGH_PRIORITY_FLEET_PHASES.has(node.phase),
+      )),
+  )
+  const cardBlocksBeta = Boolean(
+    card &&
+    (card.kind === 'installing' ||
+      card.kind === 'batch' ||
+      card.kind === 'waiting' ||
+      card.kind === 'failed' ||
+      (card.kind === 'one' && card.item.kind === 'app' && card.item.notice.kind !== 'updated') ||
+      (card.kind === 'several' &&
+        card.items.some((item) => item.kind === 'app' && item.notice.kind !== 'updated'))),
+  )
+  const showBetaCard = (betaEligible || betaHolding) && !fleetBlocksBeta && !cardBlocksBeta
   return (
     <>
       {insecure && <InsecureCard />}
       {signIn.length > 0 && <SignInCard agents={signIn} />}
       {offer && <RemoteOfferCard offer={offer} />}
       {idleBots.length > 0 && <IdleBotsCard bots={idleBots} />}
-      {fleet ? (
+      {showBetaCard ? (
+        <BetaVerifyCard onHoldChange={setBetaHolding} />
+      ) : fleet ? (
         <FleetSidebarCard fleet={fleet} />
       ) : card ? (
         <UpdateCardView card={card} items={items} batch={batch} />
       ) : (
-        <BetaVerifyCard />
+        <BetaVerifyCard onHoldChange={setBetaHolding} />
       )}
       <StarCard
         blocked={

@@ -347,6 +347,14 @@ export async function dismissBetaPrompt(): Promise<void> {
   }
 }
 
+export async function snoozeBetaPrompt(): Promise<void> {
+  const beta = await window.kettu.updates.snoozeBetaPrompt()
+  useUpdatesStore.setState({ beta })
+  if (isBetaVotingOpen(beta.status) && beta.status?.myVote === null) {
+    setSettingsDot(true)
+  }
+}
+
 /** Returns whether this computer is currently running a Beta build. */
 export function useIsLocalBetaBuild(): boolean {
   const beta = useUpdatesStore((s) => s.beta)
