@@ -6,7 +6,7 @@
 import path from 'node:path'
 import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
 import { harnessOf, isStartMode } from '@shared/agents'
-import { carriedLevel } from '@shared/effort'
+import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import { findSpeedOption } from '@shared/speed-option'
@@ -18,7 +18,7 @@ import {
   type SlashCommand,
 } from '@shared/thread'
 import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-model'
-import { resolveClaudeModelChoiceValue } from './claude/config'
+import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
@@ -262,6 +262,189 @@ export function resolveStartOption(
         value = carriedLevel(option, asked) ?? asked
       }
       return { option, value, mapped: true }
+    }
+  }
+
+  return null
+}
+
+const THOUGHT_LEVEL_ALIASES: ReadonlySet<string> = new Set([
+  'thought_level',
+  'effort',
+  'reasoning_effort',
+])
+
+const PRE_VALIDATE_NAMED_VALUES = 30
+
+function startOptionConflictGroup(
+  key: string,
+  knownOptions: readonly ConfigOption[],
+): string | null {
+  const match = knownOptions.find((option) => option.id === key)
+  if (match) {
+    if (match.category === 'thought_level') return 'cat:thought_level'
+    if (match.category === 'model') return 'cat:model'
+    if (match.category === 'mode') return 'cat:mode'
+    if (peerSpeedOptionId(key) !== null) return 'cat:codex_speed'
+    return null
+  }
+  if (THOUGHT_LEVEL_ALIASES.has(key)) return 'cat:thought_level'
+  if (key === 'model') return 'cat:model'
+  if (key === 'mode' || key === SYNTHETIC_MODE_ID) return 'cat:mode'
+  if (peerSpeedOptionId(key) !== null) return 'cat:codex_speed'
+  return null
+}
+
+/**
+ * Merges ordered start-option layers (lowest precedence first) while deduplicating aliases that
+ * target the same option slot (such as `effort` / `reasoning_effort` vs `thought_level`, `model`,
+ * `mode` vs `__mode`, or Codex peer speed options). Later entries always evict earlier conflicting
+ * keys and retain their relative insertion order for `startOrder`.
+ */
+export function mergeStartValues(
+  knownOptions: readonly ConfigOption[],
+  ...layers: readonly (Readonly<Record<string, string | boolean>> | null | undefined)[]
+): Record<string, string | boolean> {
+  const merged: Record<string, string | boolean> = {}
+  const keyByGroup = new Map<string, string>()
+  for (const layer of layers) {
+    if (!layer) continue
+    for (const [key, value] of Object.entries(layer)) {
+      if (value === undefined) continue
+      const group = startOptionConflictGroup(key, knownOptions)
+      if (group !== null) {
+        const previousKey = keyByGroup.get(group)
+        if (previousKey !== undefined && previousKey !== key) {
+          delete merged[previousKey]
+        }
+        keyByGroup.set(group, key)
+      }
+      delete merged[key]
+      merged[key] = value
+    }
+  }
+  return merged
+}
+
+/**
+ * Resolves `startValues` against `finalConfig` in `startOrder` and deduplicates by resolved option
+ * id (last writer wins, matching `applyStartOptions`), so ghost aliases from lower-precedence
+ * layers never trigger false `lostValues` mismatches.
+ */
+export function wantedStartOptions(
+  startValues: Readonly<Record<string, string | boolean>>,
+  finalConfig: readonly ConfigOption[],
+  fallbackConfigs: readonly (readonly ConfigOption[])[],
+  shouldSkip?: (id: string, value: string | boolean) => boolean,
+): ConfigOption[] {
+  const byId = new Map<string, ConfigOption>()
+  for (const id of startOrder(finalConfig, Object.keys(startValues))) {
+    const value = startValues[id]
+    if (value === undefined || shouldSkip?.(id, value)) continue
+    const resolved = resolveStartOption(finalConfig, id, value)
+    if (resolved) {
+      byId.delete(resolved.option.id)
+      byId.set(resolved.option.id, { ...resolved.option, value: resolved.value })
+      continue
+    }
+    let fallback: ConfigOption | undefined
+    for (const list of fallbackConfigs) {
+      fallback = list.find(
+        (option) =>
+          option.id === id &&
+          option.category !== 'thought_level' &&
+          option.category !== 'model_config',
+      )
+      if (fallback) break
+    }
+    if (fallback) {
+      byId.delete(fallback.id)
+      byId.set(fallback.id, { ...fallback, value })
+    }
+  }
+  return [...byId.values()]
+}
+
+function cachedLevelForModel(
+  agentId: AgentId,
+  cached: AgentOptions,
+  modelOpt: ConfigOption | undefined,
+  modelValue: string | null,
+): ConfigOption | undefined {
+  const generic = cached.config.find(
+    (option) => option.category === 'thought_level' && option.type === 'select',
+  )
+  if (!modelOpt) return generic
+  if (modelValue === null || modelHasNoLevels(cached.noLevels, modelValue)) return undefined
+  const direct = cached.levels[modelValue]
+  if (direct) return direct
+  if (modelValue === modelOpt.value && generic) return generic
+  const choice = modelOpt.choices?.find((item) => item.value === modelValue)
+  const peer =
+    choice?.shownAs ?? modelOpt.choices?.find((item) => item.shownAs === modelValue)?.value
+  if (peer && !modelHasNoLevels(cached.noLevels, peer)) {
+    const peerLevel = cached.levels[peer] ?? (peer === modelOpt.value ? generic : undefined)
+    if (peerLevel) return peerLevel
+  }
+  if (harnessOf(agentId) === 'claude-code') {
+    return fallbackClaudeEffortOption(choice ?? { value: modelValue, name: modelValue })
+  }
+  return undefined
+}
+
+function formatPreValidateChoices(values: readonly string[], what: string): string {
+  return values.length <= PRE_VALIDATE_NAMED_VALUES ? ` Its ${what}: ${values.join(', ')}.` : ''
+}
+
+/**
+ * Pre-validates start option values against fresh cached options before launching an agent
+ * process for a non-interactive start. Returns an error message only when a requested model or
+ * thought_level value is guaranteed to fail post-start `lostValues` validation, avoiding wasted
+ * SDK cold-starts and upstream auth bursts.
+ */
+export function preValidateStartValues(
+  agentId: AgentId,
+  agentName: string,
+  startValues: Readonly<Record<string, string | boolean>>,
+  cached: AgentOptions | null,
+): string | null {
+  if (!cached || cached.config.length === 0) return null
+  const knownOptions: ConfigOption[] = [...cached.config, ...Object.values(cached.levels)]
+  const modelOpt = cached.config.find(
+    (option) => option.category === 'model' && option.type === 'select',
+  )
+  let requestedModel: [string, string | boolean] | null = null
+  let requestedEffort: [string, string | boolean] | null = null
+  for (const [key, value] of Object.entries(startValues)) {
+    if (value === undefined) continue
+    const group = startOptionConflictGroup(key, knownOptions)
+    if (group === 'cat:model') requestedModel = [key, value]
+    else if (group === 'cat:thought_level') requestedEffort = [key, value]
+  }
+
+  let effectiveModel: string | null = typeof modelOpt?.value === 'string' ? modelOpt.value : null
+  if (requestedModel && modelOpt && (modelOpt.choices?.length ?? 0) > 0) {
+    const [modelKey, modelVal] = requestedModel
+    const resolved = resolveStartOption([modelOpt], modelKey, modelVal)
+    if (!resolved || !isValueOf(modelOpt, resolved.value)) {
+      const offered = modelOpt.choices!.map((choice) => choice.value)
+      return `${agentName} has no model ${String(modelVal)}.${formatPreValidateChoices(offered, 'models')}`
+    }
+    effectiveModel = typeof resolved.value === 'string' ? resolved.value : effectiveModel
+  }
+
+  if (requestedEffort) {
+    const [effortKey, effortVal] = requestedEffort
+    const levelOpt = cachedLevelForModel(agentId, cached, modelOpt, effectiveModel)
+    if (levelOpt && levelOpt.type === 'select' && (levelOpt.choices?.length ?? 0) > 0) {
+      const resolved = resolveStartOption([levelOpt], effortKey, effortVal, {
+        carryThoughtLevel: true,
+      })
+      if (!resolved || !isValueOf(levelOpt, resolved.value)) {
+        const offered = levelOpt.choices!.map((choice) => choice.value)
+        const whose = effectiveModel !== null ? `${agentName}'s model ${effectiveModel}` : agentName
+        return `${whose} has no effort ${String(effortVal)}.${formatPreValidateChoices(offered, 'efforts')}`
+      }
     }
   }
 

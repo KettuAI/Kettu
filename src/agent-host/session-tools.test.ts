@@ -7561,6 +7561,7 @@ function makeToolDeps(overrides: {
   dispatcher?: Partial<SessionDispatcher>
   starterRank?: SessionToolsDeps['starterRank']
   inheritanceScope?: SessionToolsDeps['inheritanceScope']
+  now?: SessionToolsDeps['now']
 }): SessionTools {
   const list = overrides.sessions
   const defaultAgents: AgentStatus[] = overrides.agents ?? [
@@ -7613,6 +7614,7 @@ function makeToolDeps(overrides: {
     ...(overrides.botIdOfSession ? { botIdOfSession: overrides.botIdOfSession } : {}),
     ...(overrides.botDispatch ? { botDispatch: overrides.botDispatch } : {}),
     ...(overrides.dispatcher ? { dispatcher: overrides.dispatcher as SessionDispatcher } : {}),
+    ...(overrides.now ? { now: overrides.now } : {}),
   } as unknown as SessionToolsDeps)
 }
 
@@ -8558,5 +8560,354 @@ describe('cross-host start_session scratch dispatch and structured error propaga
       expect(message).toContain('Office Windows')
       expect(message).not.toContain('[object Object]')
     }
+  })
+})
+
+describe('cross-host pre-start option validation and start-failure storm guard (#6624)', () => {
+  it('validates remote model and effort against remote catalog before dispatch and sends canonical effort option ids', async () => {
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'linux-ssh-1',
+      name: 'Linux SSH',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [],
+      load: null,
+    }
+    const startRemoteFromTool = vi.fn(async (params: Record<string, unknown>) => ({
+      delegationId: 'rdisp-6624',
+      summary: {
+        id: 'rem-claude-1',
+        title: 'Remote Claude',
+        agentId: params.agentId,
+        projectPath: '/srv/app',
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        bot: null,
+        description: null,
+        missing: false,
+        status: 'running',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 10,
+        updatedAt: 10,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+      },
+    }))
+    const tools = makeToolDeps({
+      sessions: [session('starter', null)],
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      dispatcher: {
+        resolveHost: async () => remoteHost,
+        resolveProject: () => ({ path: '/srv/app', name: 'app' }),
+        listRemoteAgents: async () => ({
+          agents: [
+            {
+              id: 'claude-code',
+              name: 'Claude Code',
+              harnessId: 'claude-code',
+              harnessName: 'Claude Code',
+              status: 'ready',
+              offersFullAccess: true,
+              effortOptionId: 'effort',
+              models: [
+                { id: 'opus', name: 'Opus', efforts: ['low', 'medium', 'high'] },
+                { id: 'haiku', name: 'Haiku', efforts: [] },
+              ],
+              efforts: null,
+            },
+            {
+              id: 'codex',
+              name: 'Codex',
+              harnessId: 'codex',
+              harnessName: 'Codex',
+              status: 'ready',
+              offersFullAccess: true,
+              // Omit effortOptionId to simulate an older remote daemon.
+              models: [{ id: 'gpt-5', name: 'GPT-5', efforts: ['low', 'high'] }],
+              efforts: null,
+            },
+          ],
+          roles: [],
+        }),
+        remoteStartedCandidates: () => [],
+        startRemoteFromTool,
+      } as unknown as SessionDispatcher,
+    })
+
+    // 1. Unsupported effort for opus fails locally before startRemoteFromTool (0 remote launches).
+    const badEffort = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-1',
+      project: 'app',
+      agent: 'claude-code',
+      model: 'opus',
+      effort: 'xhigh',
+      prompt: 'Test invalid remote effort',
+    })
+    expect(badEffort.isError).toBe(true)
+    expect(badEffort.structuredContent).toMatchObject({ code: 'invalid' })
+    expect((badEffort.structuredContent as { message: string }).message).toMatch(
+      /has no effort xhigh.*low, medium, high/i,
+    )
+
+    // 2. Model explicitly offering no efforts (`haiku: []`) rejects effort pre-flight.
+    const noEffort = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-1',
+      project: 'app',
+      agent: 'claude-code',
+      model: 'haiku',
+      effort: 'high',
+      prompt: 'Test haiku effort',
+    })
+    expect(noEffort.isError).toBe(true)
+    expect(noEffort.structuredContent).toMatchObject({ code: 'invalid' })
+    expect((noEffort.structuredContent as { message: string }).message).toMatch(
+      /offers no choice of effort/i,
+    )
+
+    // 3. Unknown model rejects pre-flight.
+    const badModel = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-1',
+      project: 'app',
+      agent: 'claude-code',
+      model: 'nonexistent',
+      prompt: 'Test unknown model',
+    })
+    expect(badModel.isError).toBe(true)
+    expect(badModel.structuredContent).toMatchObject({ code: 'invalid' })
+    expect((badModel.structuredContent as { message: string }).message).toMatch(
+      /has no model nonexistent.*opus, haiku/i,
+    )
+
+    // 4. Effort without model is rejected when no listed model offers it.
+    const badOmittedModelEffort = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-1',
+      project: 'app',
+      agent: 'claude-code',
+      effort: 'turbo',
+      prompt: 'Test impossible effort',
+    })
+    expect(badOmittedModelEffort.isError).toBe(true)
+    expect(badOmittedModelEffort.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(startRemoteFromTool).not.toHaveBeenCalled()
+
+    // 5. Valid Claude pick sends canonical `effort` key; older Codex daemon without effortOptionId
+    //    still receives canonical `reasoning_effort`.
+    const okClaude = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-1',
+      project: 'app',
+      agent: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      prompt: 'Run Claude task',
+    })
+    expect(okClaude.isError).toBeUndefined()
+    expect(startRemoteFromTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentId: 'claude-code',
+        options: expect.objectContaining({ model: 'opus', effort: 'high' }),
+      }),
+    )
+
+    const okCodex = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-1',
+      project: 'app',
+      agent: 'codex',
+      model: 'gpt-5',
+      effort: 'high',
+      prompt: 'Run Codex task',
+    })
+    expect(okCodex.isError).toBeUndefined()
+    expect(startRemoteFromTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentId: 'codex',
+        options: expect.objectContaining({ model: 'gpt-5', reasoning_effort: 'high' }),
+      }),
+    )
+  })
+
+  it('pauses repeated remote and local start_session retries after 3 startup failures within 2 minutes', async () => {
+    let clock = 1_000_000
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'linux-ssh-storm',
+      name: 'Linux Storm Host',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [],
+      load: null,
+    }
+    const startRemoteFromTool = vi.fn()
+    const localStart = vi.fn()
+    const tools = makeToolDeps({
+      now: () => clock,
+      sessions: [session('starter', null)],
+      agents: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          state: 'ready',
+          capabilities: {},
+        } as AgentStatus,
+      ],
+      start: localStart,
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      dispatcher: {
+        resolveHost: async () => remoteHost,
+        resolveProject: () => ({ path: '/srv/app', name: 'app' }),
+        listRemoteAgents: async () => ({
+          agents: [
+            {
+              id: 'claude-code',
+              name: 'Claude Code',
+              harnessId: 'claude-code',
+              harnessName: 'Claude Code',
+              status: 'ready',
+              offersFullAccess: true,
+              models: null,
+              efforts: null,
+            },
+          ],
+          roles: [],
+        }),
+        remoteStartedCandidates: () => [],
+        startRemoteFromTool,
+      } as unknown as SessionDispatcher,
+    })
+
+    const schemaValidator = new AjvJsonSchemaValidator()
+    const startSchema = SESSION_TOOLS.find((t) => t.name === 'start_session')!.outputSchema!
+    const validateOutput = schemaValidator.getValidator(startSchema as Record<string, unknown>)
+
+    // Pre-flight invalid_params / restricted errors do not count toward the storm threshold.
+    startRemoteFromTool.mockRejectedValueOnce(new HostError('invalid_params', 'Bad option'))
+    startRemoteFromTool.mockRejectedValueOnce(new HostError('restricted', 'Mode blocked'))
+    for (let i = 0; i < 2; i++) {
+      const res = await tools.call(caller, 'start_session', {
+        host: 'linux-ssh-storm',
+        project: 'app',
+        agent: 'claude-code',
+        prompt: `Pre-flight reject ${i}`,
+      })
+      expect(res.isError).toBe(true)
+    }
+    expect(startRemoteFromTool).toHaveBeenCalledTimes(2)
+
+    // 3 consecutive remote startup failures (`agent_error`) trip the 60s storm cooldown.
+    for (let i = 0; i < 3; i++) {
+      clock += 10_000
+      startRemoteFromTool.mockRejectedValueOnce(
+        new HostError('agent_error', 'Effort is Xhigh instead of High.', {
+          hostId: 'linux-ssh-storm',
+          hostName: 'Linux Storm Host',
+          remoteCode: 'agent_error',
+        }),
+      )
+      const res = await tools.call(caller, 'start_session', {
+        host: 'linux-ssh-storm',
+        project: 'app',
+        agent: 'claude-code',
+        prompt: `Storm attempt ${i}`,
+      })
+      expect(res.isError).toBe(true)
+      expect(res.structuredContent).toMatchObject({ code: 'failed' })
+    }
+    expect(startRemoteFromTool).toHaveBeenCalledTimes(5)
+
+    // 4th attempt during cooldown is blocked immediately without calling startRemoteFromTool.
+    clock += 5_000
+    const blocked = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-storm',
+      project: 'app',
+      agent: 'claude-code',
+      prompt: 'Blind retry 4',
+    })
+    expect(blocked.isError).toBe(true)
+    expect(validateOutput(blocked.structuredContent).valid).toBe(true)
+    expect(blocked.structuredContent).toMatchObject({
+      code: 'limit',
+      reason: 'start_failure_cooldown',
+      host_id: 'linux-ssh-storm',
+      host_name: 'Linux Storm Host',
+    })
+    expect((blocked.structuredContent as { message: string }).message).toMatch(
+      /Paused starting Claude Code on "Linux Storm Host" for 55s.*Effort is Xhigh instead of High/i,
+    )
+    expect(startRemoteFromTool).toHaveBeenCalledTimes(5)
+
+    // After the 60s cooldown expires, a retry is allowed again and success clears the record.
+    clock += 60_000
+    startRemoteFromTool.mockResolvedValueOnce({
+      delegationId: 'rdisp-ok',
+      summary: {
+        id: 'rem-ok-1',
+        title: 'Recovered',
+        agentId: 'claude-code',
+        projectPath: '/srv/app',
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        bot: null,
+        description: null,
+        missing: false,
+        status: 'running',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: clock,
+        updatedAt: clock,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+      },
+    })
+    const recovered = await tools.call(caller, 'start_session', {
+      host: 'linux-ssh-storm',
+      project: 'app',
+      agent: 'claude-code',
+      prompt: 'Retry after cooldown',
+    })
+    expect(recovered.isError).toBeUndefined()
+    expect(startRemoteFromTool).toHaveBeenCalledTimes(6)
+
+    // Local start_session applies the same 3-failure cooldown protection.
+    for (let i = 0; i < 3; i++) {
+      clock += 5_000
+      localStart.mockRejectedValueOnce(new HostError('agent_error', 'Claude SDK exited'))
+      await expect(
+        tools.call(caller, 'start_session', {
+          agent: 'claude-code',
+          prompt: `Local crash ${i}`,
+        }),
+      ).rejects.toThrow('Claude SDK exited')
+    }
+    expect(localStart).toHaveBeenCalledTimes(3)
+
+    clock += 2_000
+    const localBlocked = await tools.call(caller, 'start_session', {
+      agent: 'claude-code',
+      prompt: 'Local blind retry 4',
+    })
+    expect(localBlocked.isError).toBe(true)
+    expect(validateOutput(localBlocked.structuredContent).valid).toBe(true)
+    expect(localBlocked.structuredContent).toMatchObject({
+      code: 'limit',
+      reason: 'start_failure_cooldown',
+    })
+    expect(localStart).toHaveBeenCalledTimes(3)
   })
 })

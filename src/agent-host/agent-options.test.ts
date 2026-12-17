@@ -3,7 +3,14 @@
 
 import { describe, expect, it } from 'vitest'
 import type { ConfigOption } from '@shared/thread'
-import { agentOptionsFile, AgentOptionsStore } from './agent-options'
+import {
+  agentOptionsFile,
+  AgentOptionsStore,
+  mergeStartValues,
+  preValidateStartValues,
+  wantedStartOptions,
+} from './agent-options'
+import { lostValues } from './config-notice'
 import { tempFolder } from './testing/temp'
 
 const MODE_OPTION: ConfigOption = {
@@ -190,5 +197,164 @@ describe('AgentOptionsStore degraded Antigravity config guard (#6524)', () => {
     expect(store.get('antigravity')?.config.find((o) => o.category === 'model')?.choices).toEqual(
       fullModels.choices,
     )
+  })
+})
+
+describe('start option normalization, wanted deduplication, and pre-start validation (#6624)', () => {
+  const claudeModel: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'opus',
+    choices: [
+      { value: 'default', name: 'Default', shownAs: 'opus' },
+      { value: 'opus', name: 'Opus' },
+      { value: 'haiku', name: 'Haiku' },
+    ],
+  }
+  const claudeEffort: ConfigOption = {
+    id: 'effort',
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value: 'high',
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'Xhigh' },
+    ],
+  }
+  const claudeNarrowEffort: ConfigOption = {
+    ...claudeEffort,
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+    ],
+  }
+
+  it('deduplicates remembered option ids against explicit category aliases in mergeStartValues', () => {
+    // Remembered real id `effort` is evicted when an explicit `thought_level` overrides it.
+    expect(
+      mergeStartValues(
+        [MODE_OPTION, claudeModel, claudeEffort],
+        { model: 'opus', effort: 'high' },
+        { model: 'opus', thought_level: 'xhigh' },
+      ),
+    ).toEqual({ model: 'opus', thought_level: 'xhigh' })
+
+    // Works even with an empty cache (cold host) and in reverse (thought_level -> reasoning_effort).
+    expect(mergeStartValues([], { thought_level: 'high' }, { reasoning_effort: 'xhigh' })).toEqual({
+      reasoning_effort: 'xhigh',
+    })
+
+    // Preserves non-thought_level boolean `thinking` alongside `effort` / `thought_level`.
+    const cursorThinking: ConfigOption = {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'other',
+      type: 'boolean',
+      value: true,
+    }
+    expect(
+      mergeStartValues(
+        [claudeEffort, cursorThinking],
+        { thinking: true, effort: 'high' },
+        { thought_level: 'xhigh' },
+      ),
+    ).toEqual({ thinking: true, thought_level: 'xhigh' })
+
+    // Deduplicates mode aliases (`__mode` vs `mode`) and Codex peer speed options.
+    expect(
+      mergeStartValues(
+        [MODE_OPTION],
+        { __mode: 'default', 'fast-mode': true },
+        { mode: 'auto', 'service-tier': 'standard' },
+      ),
+    ).toEqual({ mode: 'auto', 'service-tier': 'standard' })
+  })
+
+  it('deduplicates wantedStartOptions by resolved option id so ghost aliases do not trigger lostValues', () => {
+    const finalConfig: ConfigOption[] = [
+      MODE_OPTION,
+      claudeModel,
+      { ...claudeEffort, value: 'xhigh' },
+    ]
+    const wanted = wantedStartOptions(
+      { model: 'opus', effort: 'high', thought_level: 'xhigh' },
+      finalConfig,
+      [],
+    )
+    expect(wanted.filter((option) => option.id === 'effort')).toHaveLength(1)
+    expect(wanted.find((option) => option.id === 'effort')?.value).toBe('xhigh')
+    expect(lostValues(wanted, finalConfig)).toEqual([])
+  })
+
+  it('rejects guaranteed-invalid model and uncarriable effort before launching an agent in preValidateStartValues', async () => {
+    const root = await tempFolder('kettu-prevalidate-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    store.started('claude-code', [MODE_OPTION, claudeModel, claudeNarrowEffort], '/repo', {
+      opus: claudeNarrowEffort,
+      haiku: null,
+    })
+    const cached = store.get('claude-code')
+
+    // Invalid model fails fast with offered choices.
+    expect(
+      preValidateStartValues('claude-code', 'Claude Code', { model: 'nonexistent-model' }, cached),
+    ).toMatch(/has no model nonexistent-model.*opus/i)
+
+    // Uncarriable effort (unknown or below minimum offered level) fails fast.
+    expect(
+      preValidateStartValues(
+        'claude-code',
+        'Claude Code',
+        { model: 'opus', thought_level: 'turbo' },
+        cached,
+      ),
+    ).toMatch(/has no effort turbo.*low, medium, high/i)
+    expect(
+      preValidateStartValues(
+        'claude-code',
+        'Claude Code',
+        { model: 'opus', effort: 'minimal' },
+        cached,
+      ),
+    ).toMatch(/has no effort minimal/i)
+
+    // Higher ranked effort (`xhigh`) carries down to `high` smoothly, and models without effort
+    // (`haiku` in noLevels) are non-fatal for host-level `lostValues`.
+    expect(
+      preValidateStartValues(
+        'claude-code',
+        'Claude Code',
+        { model: 'opus', thought_level: 'xhigh' },
+        cached,
+      ),
+    ).toBeNull()
+    expect(
+      preValidateStartValues(
+        'claude-code',
+        'Claude Code',
+        { model: 'haiku', thought_level: 'high' },
+        cached,
+      ),
+    ).toBeNull()
+    expect(
+      preValidateStartValues(
+        'claude-code',
+        'Claude Code',
+        { model: 'opus', effort: 'high' },
+        cached,
+      ),
+    ).toBeNull()
+    expect(
+      preValidateStartValues('claude-code', 'Claude Code', { model: 'anything' }, null),
+    ).toBeNull()
   })
 })
