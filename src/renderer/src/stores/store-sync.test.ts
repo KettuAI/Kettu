@@ -5175,4 +5175,199 @@ describe('renderer store async synchronization races', () => {
       })
     })
   })
+
+  describe('terminal password prompt source distinction (#6709)', () => {
+    it('does not auto-open or steal focus for user password prompts, only for agent-awaited prompts', async () => {
+      const termsMod = await import('./terminals')
+      const viewMod = await import('./view')
+      const dockMod = await import('../features/session/live-dock-model')
+
+      const closeTerminalPane = () => {
+        viewMod.useViewStore.setState((s) => {
+          const sidePane = { ...s.sidePane }
+          const bottomTerminalOpen = { ...s.bottomTerminalOpen }
+          delete sidePane[sessionId]
+          delete bottomTerminalOpen[sessionId]
+          return { sidePane, bottomTerminalOpen }
+        })
+      }
+
+      const sessionId = 's-pw-6709'
+      const projectPath = '/project'
+      viewMod.openSession(sessionId, projectPath)
+      closeTerminalPane()
+      termsMod.useTerminalsStore.setState({ byId: {}, focusing: null, active: {}, controls: {} })
+
+      const makeTerminalInfo = (
+        id: string,
+        overrides: Partial<import('@shared/terminal-host').TerminalInfo> = {},
+      ): import('@shared/terminal-host').TerminalInfo => ({
+        id,
+        projectPath,
+        sessionId,
+        shell: 'zsh',
+        title: 'sudo',
+        name: null,
+        namedBy: null,
+        createdAt: 1,
+        busy: true,
+        exitCode: null,
+        owner: null,
+        agentAllowed: false,
+        control: { kind: 'idle' },
+        waiting: null,
+        waitingSource: null,
+        localUrl: null,
+        ...overrides,
+      })
+
+      // 1. User-opened terminal enters password waiting -> must NOT open pane or steal focus.
+      termsMod.takeTerminalEvent({ type: 'terminal.info', info: makeTerminalInfo('t-user') })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-user', { waiting: 'password', waitingSource: 'user' }),
+      })
+      expect(viewMod.useViewStore.getState().sidePane[sessionId]).toBeUndefined()
+      expect(termsMod.useTerminalsStore.getState().focusing).toBeNull()
+
+      // Live dock must omit agent password card for user-triggered prompts.
+      const userDock = dockMod.buildDockEntries({
+        computer: null,
+        computerWaitingApp: null,
+        computerStopping: false,
+        browser: null,
+        devices: [],
+        terminals: [
+          {
+            id: 't-user',
+            name: 'sudo',
+            control: { kind: 'idle' },
+            waiting: 'password',
+            waitingSource: 'user',
+            owner: null,
+          },
+        ],
+        background: null,
+        hasAgent: true,
+      })
+      expect(userDock).toEqual([])
+
+      // Takeover with a user password prompt must stay terminal-you (P3), never terminal-password.
+      const takeoverDock = dockMod.buildDockEntries({
+        computer: null,
+        computerWaitingApp: null,
+        computerStopping: false,
+        browser: null,
+        devices: [],
+        terminals: [
+          {
+            id: 't-takeover',
+            name: 'sudo',
+            control: { kind: 'you', since: 1 },
+            waiting: 'password',
+            waitingSource: 'user',
+            owner: { agentId: 'claude-code', sessionId },
+          },
+        ],
+        background: null,
+        hasAgent: true,
+      })
+      expect(takeoverDock.map((entry) => entry.kind)).toEqual(['terminal-you'])
+
+      // 2. Reply-run terminal without agent wait also must NOT steal focus or show agent card.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-reply', {
+          owner: { agentId: 'claude-code', sessionId, fromReply: true },
+        }),
+      })
+      closeTerminalPane()
+      termsMod.useTerminalsStore.setState({ focusing: null })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-reply', {
+          owner: { agentId: 'claude-code', sessionId, fromReply: true },
+          waiting: 'password',
+          waitingSource: 'user',
+        }),
+      })
+      expect(viewMod.useViewStore.getState().sidePane[sessionId]).toBeUndefined()
+      expect(termsMod.useTerminalsStore.getState().focusing).toBeNull()
+
+      // 3. Promoting reply terminal to waitingSource: 'agent' (e.g. via terminal_wait) opens pane and focuses it once.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-reply', {
+          owner: { agentId: 'claude-code', sessionId, fromReply: true },
+          waiting: 'password',
+          waitingSource: 'agent',
+        }),
+      })
+      expect(viewMod.useViewStore.getState().sidePane[sessionId]).toBe('terminal')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('t-reply')
+
+      // 4. User-allowed terminal triggered by agent opens pane, focuses it, and shows P1 dock card even after turn ends.
+      closeTerminalPane()
+      termsMod.useTerminalsStore.setState({ focusing: null })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-allowed', {
+          owner: null,
+          agentAllowed: true,
+          control: { kind: 'agent', acting: false },
+        }),
+      })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-allowed', {
+          owner: null,
+          agentAllowed: true,
+          control: { kind: 'agent', acting: false },
+          waiting: 'password',
+          waitingSource: 'agent',
+        }),
+      })
+      expect(viewMod.useViewStore.getState().sidePane[sessionId]).toBe('terminal')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('t-allowed')
+
+      // Subsequent info update (turn ended -> control: idle) must not re-open/re-focus if user closed pane.
+      closeTerminalPane()
+      termsMod.useTerminalsStore.setState({ focusing: null })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-allowed', {
+          owner: null,
+          agentAllowed: true,
+          control: { kind: 'idle' },
+          waiting: 'password',
+          waitingSource: 'agent',
+        }),
+      })
+      expect(viewMod.useViewStore.getState().sidePane[sessionId]).toBeUndefined()
+      expect(termsMod.useTerminalsStore.getState().focusing).toBeNull()
+
+      const agentDock = dockMod.buildDockEntries({
+        computer: null,
+        computerWaitingApp: null,
+        computerStopping: false,
+        browser: null,
+        devices: [],
+        terminals: [
+          {
+            id: 't-allowed',
+            name: 'sudo',
+            control: { kind: 'idle' },
+            waiting: 'password',
+            waitingSource: 'agent',
+            owner: null,
+          },
+        ],
+        background: null,
+        hasAgent: true,
+      })
+      expect(agentDock).toMatchObject([
+        { key: 'terminal:password:t-allowed', kind: 'terminal-password', priority: 1 },
+      ])
+    })
+  })
 })
