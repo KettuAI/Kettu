@@ -2,14 +2,19 @@
 // and with what the session asks.
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { MainConfigFactory, loadConfigFromFile } from 'electron-vite'
+import { build as viteBuild, mergeConfig, type Rolldown } from 'vite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parse as parseYaml } from 'yaml'
 import { killPosixTree } from './router'
 
-const ROUTER = path.resolve('src/agent-host/session-router/router.ts')
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
+const ROUTER = path.resolve(REPO_ROOT, 'src/agent-host/session-router/router.ts')
 
 // An adapter that answers with what it was sent, its arguments and where it started; with
 // \`--help\` it prints \`AGENT_HELP\` and exits.
@@ -1775,5 +1780,199 @@ describe('sh.kettu/reuse-child guest sessions', () => {
       prompt: [{ type: 'text', text: 'still alive' }],
     })
     expect(followUp._meta.pid).toBe(hostPid)
+  })
+})
+
+async function buildRouterChunkAsMainModulePath(): Promise<{ fileName: string; code: string }> {
+  const loaded = await loadConfigFromFile(
+    { command: 'build', mode: 'test' },
+    path.join(REPO_ROOT, 'electron.vite.config.ts'),
+    REPO_ROOT,
+    'silent',
+  )
+  const mainConfig = loaded.config.main
+  if (!mainConfig) throw new Error('electron.vite.config.ts is missing main config')
+
+  const factory = new MainConfigFactory(
+    mainConfig,
+    { mode: 'test', logLevel: 'silent' },
+    { root: REPO_ROOT },
+  )
+  const cleanConfig = await factory.build(true)
+  const viteConfig = mergeConfig(cleanConfig, {
+    build: {
+      write: false,
+      watch: false,
+    },
+    plugins: [
+      {
+        name: 'test:entry-file-name',
+        outputOptions(output: Rolldown.OutputOptions) {
+          output.hashCharacters = 'hex'
+          output.entryFileNames = output.chunkFileNames
+          return output
+        },
+      },
+    ],
+    logLevel: 'silent',
+    configFile: false,
+  })
+  viteConfig.build = {
+    ...viteConfig.build,
+    rolldownOptions: {
+      ...viteConfig.build?.rolldownOptions,
+      input: ROUTER,
+    },
+  }
+
+  const built = (await viteBuild(viteConfig)) as Rolldown.RolldownOutput | Rolldown.RolldownOutput[]
+  const outputs = (Array.isArray(built) ? built[0]! : built).output
+  const entry = outputs.find((item): item is Rolldown.OutputChunk => item.type === 'chunk')
+  if (!entry) throw new Error('Router build emitted no JavaScript chunk')
+  return { fileName: entry.fileName, code: entry.code }
+}
+
+async function runRouterInitializeAndNewSession(
+  routerFile: string,
+  adapterFile: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  options: { folderPerSession?: boolean } = {},
+): Promise<{
+  exitCode: number | null
+  stderr: string
+  responses: Array<{ id?: number; result?: Record<string, unknown>; error?: unknown }>
+}> {
+  const routerArgs = [
+    routerFile,
+    ...(options.folderPerSession ? ['--folder-per-session'] : []),
+    process.execPath,
+    adapterFile,
+  ]
+  const proc = spawn(process.execPath, routerArgs, {
+    cwd,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  routers.push(proc)
+  proc.stdin?.on('error', () => {})
+
+  let stderr = ''
+  proc.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk
+  })
+
+  const responses: Array<{ id?: number; result?: Record<string, unknown>; error?: unknown }> = []
+  const waiters = new Map<
+    number,
+    (msg: { id?: number; result?: Record<string, unknown>; error?: unknown }) => void
+  >()
+  createInterface({ input: proc.stdout! }).on('line', (line) => {
+    if (!line.trim()) return
+    const msg = JSON.parse(line) as {
+      id?: number
+      result?: Record<string, unknown>
+      error?: unknown
+    }
+    responses.push(msg)
+    if (msg.id !== undefined) {
+      waiters.get(msg.id)?.(msg)
+      waiters.delete(msg.id)
+    }
+  })
+
+  const exited = new Promise<number | null>((resolve) => {
+    proc.once('exit', (code) => resolve(code))
+  })
+
+  const send = (id: number, method: string, params: unknown) =>
+    Promise.race([
+      new Promise<{ id?: number; result?: Record<string, unknown>; error?: unknown }>((resolve) => {
+        waiters.set(id, resolve)
+        proc.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      }),
+      exited.then(() => null),
+    ])
+
+  const init = await send(1, 'initialize', { protocolVersion: 1 })
+  if (init && !init.error) {
+    await send(2, 'session/new', { cwd, mcpServers: [] })
+  }
+  proc.stdin!.end()
+  const exitCode = await exited
+  return { exitCode, stderr, responses }
+}
+
+describe('bundled session router packaging and module format', () => {
+  it('configures main chunks as .cjs and unpacks router-*.cjs in electron-builder.yml', async () => {
+    const builderRaw = await readFile(path.join(REPO_ROOT, 'electron-builder.yml'), 'utf8')
+    const builder = parseYaml(builderRaw) as { asarUnpack?: string[] }
+    expect(builder.asarUnpack).toContain('out/main/chunks/router-*.cjs')
+    expect(builder.asarUnpack).not.toContain('out/main/chunks/router-*.js')
+
+    const loaded = await loadConfigFromFile(
+      { command: 'build', mode: 'production' },
+      path.join(REPO_ROOT, 'electron.vite.config.ts'),
+      REPO_ROOT,
+      'silent',
+    )
+    const output = loaded.config.main?.build?.rolldownOptions?.output
+    expect(output && !Array.isArray(output) ? output.chunkFileNames : undefined).toBe(
+      'chunks/[name]-[hash].cjs',
+    )
+  })
+
+  it('starts the bundled CJS router under an ancestor package.json with type=module', async () => {
+    const { fileName, code } = await buildRouterChunkAsMainModulePath()
+    expect(fileName).toMatch(/^chunks\/router-[0-9a-f]+\.cjs$/)
+    expect(code).toContain('exports')
+
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-esm-ancestor-')))
+    dirs.push(root)
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ type: 'module' }))
+
+    const unpackedMainDir = path.join(
+      root,
+      'AppData',
+      'Local',
+      'Programs',
+      'Kettu',
+      'resources',
+      'app.asar.unpacked',
+      'out',
+      'main',
+    )
+    const unpackedRouter = path.join(unpackedMainDir, fileName)
+    await mkdir(path.dirname(unpackedRouter), { recursive: true })
+    await writeFile(unpackedRouter, code)
+
+    const adapter = path.join(root, 'adapter.mjs')
+    await writeFile(adapter, CHILD)
+
+    // Verify both Electron-as-Node (binary per-session harnesses like agy) and plain Node.js
+    // (package per-session harnesses) execute the unpacked .cjs bundle without ESM errors.
+    for (const runAsElectronNode of [true, false]) {
+      const env: NodeJS.ProcessEnv = { ...process.env }
+      if (runAsElectronNode) env.ELECTRON_RUN_AS_NODE = '1'
+      else delete env.ELECTRON_RUN_AS_NODE
+
+      const run = await runRouterInitializeAndNewSession(unpackedRouter, adapter, root, env, {
+        folderPerSession: runAsElectronNode,
+      })
+      expect(run.stderr).toBe('')
+      expect(run.exitCode).toBe(0)
+      expect(run.responses[0]?.result).toMatchObject({ protocolVersion: 1 })
+      expect(run.responses[1]?.result).toMatchObject({ sessionId: expect.any(String) })
+    }
+
+    // Sanity check: the same CJS bundle with a .js extension reproduces the ancestor ESM crash.
+    const legacyJsRouter = unpackedRouter.replace(/\.cjs$/, '.js')
+    await writeFile(legacyJsRouter, code)
+    const legacyRun = await runRouterInitializeAndNewSession(legacyJsRouter, adapter, root, {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+    })
+    expect(legacyRun.exitCode).toBe(1)
+    expect(legacyRun.stderr).toContain('exports is not defined in ES module scope')
   })
 })

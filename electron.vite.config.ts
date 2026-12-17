@@ -78,6 +78,15 @@ export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
     plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
+    build: {
+      rolldownOptions: {
+        output: {
+          // Explicit .cjs keeps unpacked CommonJS chunks (notably the session router) immune to an
+          // ancestor package.json with "type": "module" outside app.asar.
+          chunkFileNames: 'chunks/[name]-[hash].cjs',
+        },
+      },
+    },
   },
   preload: {
     resolve: { alias: sharedAlias },
