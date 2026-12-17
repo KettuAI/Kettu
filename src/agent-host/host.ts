@@ -2551,6 +2551,7 @@ export class AgentHost {
         projectOf: (caller) => this.projects.find(caller.project)?.path ?? null,
         botOf: (caller) =>
           this.bots.botIdOfMainSession(caller.sessionId) ??
+          this.bots.botIdOfChat(caller.sessionId) ??
           this.sessions.botIdOfSession(caller.sessionId),
         requiresConfirmation: (caller) => this.sessions.isExternalBotSession(caller.sessionId),
         directGlobal: (caller) =>
@@ -4121,7 +4122,11 @@ export class AgentHost {
         this.options.send({ type: 'host:bot-remote-events', needed }),
       memoryCount: async (botId) =>
         (await this.memory.list({ layer: 'bot', botId }).catch(() => [])).length,
-      memoryIndex: (botId) => this.memory.botIndex(botId),
+      memoryIndex: (botId) =>
+        this.memory.botEnabled && !this.artifactService.isMemoryGroupDisabled()
+          ? this.memory.botIndex(botId)
+          : Promise.resolve(''),
+      globalMemoryEnabled: () => this.memory.enabled,
       fetchProject: async (projectPath) => {
         await this.git?.fetch(projectPath)
       },
@@ -5448,6 +5453,7 @@ export class AgentHost {
         JSON.stringify(prevMemTools) !== JSON.stringify(nextMemTools)
       ) {
         this.sessions.memorySwitched()
+        this.bots.markAllBotContextsDirty()
       }
     }
     this.countCommunity(previous.marketplace, next.marketplace)
@@ -6224,6 +6230,7 @@ export class AgentHost {
     facts['harnesses.installed'] = harnesses.size
     facts['archived.sessions'] = this.sessions.archivedSessionCount()
     facts['memory.enabled'] = this.memory.enabled
+    facts['memory.botEnabled'] = this.memory.botEnabled
     const memoryProviders = this.memory.providersConfig()
     facts['memory.defaultBackend'] = memoryProviders.defaultBackend
     facts['memory.layerOverrides.global'] = memoryProviders.layerOverrides?.global ?? null
@@ -11619,7 +11626,23 @@ export class AgentHost {
         memoryCall(async () => {
           const was = memory.enabled
           await memory.setEnabled(enabled)
-          if (memory.enabled !== was) sessions.memorySwitched()
+          if (memory.enabled !== was) {
+            sessions.memorySwitched()
+            this.bots.markAllBotContextsDirty()
+            void this.artifactService.notifyMemoryConfigChanged()
+            void this.ownSkillsChanged()
+          }
+        }),
+      'memory.setBotEnabled': ({ enabled }) =>
+        memoryCall(async () => {
+          const was = memory.botEnabled
+          await memory.setBotEnabled(enabled)
+          if (memory.botEnabled !== was) {
+            sessions.memorySwitched()
+            this.bots.markAllBotContextsDirty()
+            void this.artifactService.notifyMemoryConfigChanged()
+            void this.ownSkillsChanged()
+          }
         }),
       'memory.setProviders': (providers) =>
         memoryCall(async () => {

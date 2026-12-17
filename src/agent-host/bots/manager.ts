@@ -904,6 +904,8 @@ export interface BotManagerDeps {
   onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
   memoryIndex?(botId: string): Promise<string>
+  /** Whether global/project memory is enabled (omitted defaults to true). */
+  globalMemoryEnabled?(): boolean
   /** Fetches a project's remote, so a change merged there is seen as merged here. */
   fetchProject?(projectPath: string): Promise<void>
   /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */
@@ -4093,6 +4095,16 @@ export class BotManager {
       this.deps.sessions.markBotContextDirty?.(sessionId)
     }
     await this.emitBotChanged(bot)
+  }
+
+  /** Marks every open Bot chat dirty so its next turn refreshes hidden `<kettu-bot-context>`. */
+  markAllBotContextsDirty(): void {
+    if (!this.loaded) return
+    for (const bot of this.bots.values()) {
+      for (const sessionId of this.openChatSessions(bot)) {
+        this.deps.sessions.markBotContextDirty?.(sessionId)
+      }
+    }
   }
 
   private emitRequest(request: BotRequest): void {
@@ -9357,7 +9369,11 @@ export class BotManager {
       "To start work only once earlier work is done, such as a review of a change still being made, pass that work's request id as start_session's after: it waits in the queue without taking a slot, and fails if that work is not done.",
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
-      memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
+      memory
+        ? this.deps.globalMemoryEnabled?.() === false
+          ? `\n## Bot memory (layer: bot)\n${memory}`
+          : `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}`
+        : '',
       (() => {
         const seeded = chatSessionId ? this.siblingBriefs.get(chatSessionId) : undefined
         if (!seeded) return ''

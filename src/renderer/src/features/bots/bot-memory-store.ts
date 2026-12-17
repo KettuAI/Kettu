@@ -22,6 +22,8 @@ export interface BotMemoryPageMeta {
 }
 
 export interface BotMemoryHostOverview {
+  enabled: boolean
+  botEnabled: boolean
   providers: MemoryProvidersConfig
   botLayer: MemoryLayerBackendStatus
   backends: PluginMemoryBackendInfo[]
@@ -68,6 +70,8 @@ export function refreshBotMemoryOverview(home: string | null): Promise<BotMemory
   const promise = hostAt(home, 'memory.overview', undefined)
     .then((overview) => {
       const next: BotMemoryHostOverview = {
+        enabled: overview.enabled,
+        botEnabled: overview.botEnabled ?? overview.enabled,
         providers: resolveProvidersConfig(overview),
         botLayer: resolveLayerStatus(overview, 'bot'),
         backends: overview.availableBackends ?? [],

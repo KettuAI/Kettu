@@ -74,6 +74,7 @@ import type {
 import { formatEntry, newId, normalizeBody, oneLine } from './entry-file'
 import { MemoryError } from './errors'
 import {
+  botOnlyIndexText,
   defangMemoryText,
   INDEX_BYTES,
   indexText,
@@ -214,6 +215,7 @@ function providersEqual(a: MemoryProvidersConfig, b: MemoryProvidersConfig): boo
 
 export class MemoryService {
   private on = true
+  private botOn = true
   private providers: MemoryProvidersConfig = { defaultBackend: BUILTIN_MEMORY_BACKEND_ID }
   private readonly builtin: BuiltinMarkdownDriver
   private readonly listeners = new Set<(scope?: MemoryScope) => void>()
@@ -281,6 +283,7 @@ export class MemoryService {
     const payload = {
       version: SETTINGS_VERSION,
       enabled: this.on,
+      botEnabled: this.botOn,
       defaultBackend: cleanProviders.defaultBackend,
       ...(cleanProviders.layerOverrides ? { layerOverrides: cleanProviders.layerOverrides } : {}),
     }
@@ -300,6 +303,17 @@ export class MemoryService {
         throw new Error('enabled is not a boolean')
       }
       this.on = data.enabled
+      if (typeof data.botEnabled === 'boolean') {
+        this.botOn = data.botEnabled
+      } else {
+        if (data.botEnabled !== undefined) {
+          this.deps.log(
+            'warn',
+            `Invalid memory botEnabled "${String(data.botEnabled)}", defaulting to enabled (${String(data.enabled)})`,
+          )
+        }
+        this.botOn = data.enabled
+      }
       if (
         data.version === 2 ||
         data.defaultBackend !== undefined ||
@@ -350,9 +364,27 @@ export class MemoryService {
     return this.on
   }
 
+  /** Whether Bot memory (`layer: "bot"`) is enabled independently of global/project memory. */
+  get botEnabled(): boolean {
+    return this.botOn
+  }
+
+  /** Whether `layer` is currently enabled for session injection and MCP memory tools. */
+  isLayerEnabled(layer: MemoryLayer): boolean {
+    return layer === 'bot' ? this.botOn : this.on
+  }
+
   setEnabled(on: boolean): Promise<void> {
     return this.exclusive(async () => {
       this.on = on
+      await this.persistSettings()
+      this.changed()
+    })
+  }
+
+  setBotEnabled(on: boolean): Promise<void> {
+    return this.exclusive(async () => {
+      this.botOn = on
       await this.persistSettings()
       this.changed()
     })
@@ -848,7 +880,7 @@ export class MemoryService {
       .join('\n')
     const locale = this.deps.locale?.() ?? 'en'
     const backends = JSON.stringify(this.deps.plugins?.memoryBackends(locale) ?? [])
-    return `${this.on ? '1' : '0'}\u0001${JSON.stringify(this.providers)}\u0001${backends}\u0001${projects}\u0001${agents}`
+    return `${this.on ? '1' : '0'}:${this.botOn ? '1' : '0'}\u0001${JSON.stringify(this.providers)}\u0001${backends}\u0001${projects}\u0001${agents}`
   }
 
   async overview(): Promise<MemoryOverview> {
@@ -918,6 +950,7 @@ export class MemoryService {
       const importable = scan.sources.reduce((sum, source) => sum + source.entries.length, 0)
       const value: MemoryOverview = {
         enabled: this.on,
+        botEnabled: this.botOn,
         global,
         projects,
         importable,
@@ -1545,6 +1578,13 @@ export class MemoryService {
     if (!known) return true
     if (!this.isBuiltinLayer('project')) return false
     return (await this.builtin.readLayer(this.builtin.projectLayer(known))).length === 0
+  }
+
+  /** Tool guidance block for Bot sessions when global/project memory is off and Bot memory is on. */
+  botOnlyIndex(tools: boolean | MemoryToolAccess): string {
+    const route = this.resolveLayerRoute('bot')
+    const capabilities = route.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
+    return botOnlyIndexText({ tools, capabilities })
   }
 
   /** Builds the Layer 3 Bot memory index injected into the Bot's conversation; fails open on error. */

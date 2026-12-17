@@ -2835,6 +2835,15 @@ const ENTRIES = {
     part: 'host',
     kind: 'info',
   },
+  'memory.botEnabled': {
+    section: 'memory',
+    row: 'bot-enabled',
+    name: 'memory.botSwitch.name',
+    description: 'memory.botSwitch.on',
+    keywords: ['memory.keywords', 'memory.botSwitch.keywords'],
+    part: 'host',
+    kind: 'info',
+  },
   'memory.defaultBackend': {
     section: 'memory',
     row: 'providers',

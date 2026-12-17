@@ -25,6 +25,7 @@ import { MemoryError, MemoryService, projectDirName, type MemoryServiceDeps } fr
 import {
   FORGET_MEMORY_TOOL,
   LIST_MEMORIES_TOOL,
+  memoryToolsFor,
   MemoryTools,
   READ_MEMORY_TOOL,
   REMEMBER_TOOL,
@@ -257,22 +258,90 @@ describe('MemoryService store', () => {
     const memory = service()
     await memory.load()
     expect(memory.enabled).toBe(true)
+    expect(memory.botEnabled).toBe(true)
     let changes = 0
     memory.onChange(() => changes++)
     await memory.setEnabled(false)
     expect(changes).toBe(1)
+    expect(memory.enabled).toBe(false)
+    expect(memory.botEnabled).toBe(true)
     expect(JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))).toEqual({
       version: 2,
       enabled: false,
+      botEnabled: true,
       defaultBackend: 'builtin',
     })
     const again = service()
     await again.load()
     expect(again.enabled).toBe(false)
+    expect(again.botEnabled).toBe(true)
+
+    await again.setBotEnabled(false)
+    expect(again.botEnabled).toBe(false)
+    expect((await again.overview()).botEnabled).toBe(false)
+    const reloadedOff = service()
+    await reloadedOff.load()
+    expect(reloadedOff.enabled).toBe(false)
+    expect(reloadedOff.botEnabled).toBe(false)
+
     await writeFile(path.join(root, 'settings.json'), 'not json')
     const broken = service()
     await broken.load()
     expect(broken.enabled).toBe(true)
+    expect(broken.botEnabled).toBe(true)
+  })
+
+  it('inherits botEnabled from enabled when loading legacy settings.json without botEnabled', async () => {
+    await mkdir(root, { recursive: true })
+    await writeFile(
+      path.join(root, 'settings.json'),
+      JSON.stringify({ version: 2, enabled: false, defaultBackend: 'builtin' }),
+    )
+    const memory = service()
+    await memory.load()
+    expect(memory.enabled).toBe(false)
+    expect(memory.botEnabled).toBe(false)
+    expect(memory.isLayerEnabled('global')).toBe(false)
+    expect(memory.isLayerEnabled('project')).toBe(false)
+    expect(memory.isLayerEnabled('bot')).toBe(false)
+
+    await memory.setBotEnabled(true)
+    expect(memory.enabled).toBe(false)
+    expect(memory.botEnabled).toBe(true)
+    expect(memory.isLayerEnabled('global')).toBe(false)
+    expect(memory.isLayerEnabled('project')).toBe(false)
+    expect(memory.isLayerEnabled('bot')).toBe(true)
+    expect((await memory.overview()).enabled).toBe(false)
+    expect((await memory.overview()).botEnabled).toBe(true)
+  })
+
+  it('builds bot-only index instructions honoring per-tool access and layer capabilities (#6496)', () => {
+    const memory = service()
+    const full = memory.botOnlyIndex(true)
+    expect(full.startsWith('<kettu-memory>\n')).toBe(true)
+    expect(full.endsWith('\n</kettu-memory>')).toBe(true)
+    expect(full).toContain('global and project memory are turned off')
+    expect(full).toContain('layer ("bot")')
+    expect(full).toContain('Only layer "bot" is enabled in this session.')
+    expect(full).not.toContain('Project memory')
+    expect(full).not.toContain('Global memory')
+
+    const readOnly = memory.botOnlyIndex({
+      read: true,
+      list: true,
+      write: false,
+      update: false,
+      forget: false,
+    })
+    expect(readOnly).toContain('read_memory')
+    expect(readOnly).toContain('list_memories')
+    expect(readOnly).not.toContain('remember')
+    expect(readOnly).not.toContain('update_memory')
+    expect(readOnly).not.toContain('forget_memory')
+    expect(readOnly).toContain('read-only')
+
+    const noTools = memory.botOnlyIndex(false)
+    expect(noTools).toContain('read this index only')
   })
 
   it('passes the affected scope to onChange listeners for save, remove, undo, and switch changes', async () => {
@@ -990,6 +1059,7 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     const { memory } = serviceWithPlugins([store])
     await memory.load()
     expect(memory.enabled).toBe(false)
+    expect(memory.botEnabled).toBe(false)
     expect(memory.providersConfig()).toEqual({ defaultBackend: 'builtin' })
 
     await memory.setEnabled(true)
@@ -1006,6 +1076,7 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(rawSettings).toEqual({
       version: 2,
       enabled: true,
+      botEnabled: false,
       defaultBackend: 'builtin',
       layerOverrides: { global: BACKEND_A },
     })
@@ -1364,5 +1435,146 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
         }),
       ),
     ).toBe('invalid')
+  })
+})
+
+describe('MemoryTools independent Bot memory enablement (#6496)', () => {
+  const regularCaller = { sessionId: 'regular-1', project }
+  const botCaller = { sessionId: 'bot-main-1', project }
+  const externalCaller = {
+    sessionId: 'ext-1',
+    project,
+    external: { starterId: 'external:mcp', label: 'External', transport: 'http' as const },
+  }
+  const botId = 'bot-aabbcc112233'
+  const botScope: MemoryScope = { layer: 'bot', botId }
+
+  function makeTools(memory: MemoryService) {
+    const written: Parameters<MemoryToolsDeps['written']>[1][] = []
+    const proposed: Parameters<MemoryToolsDeps['proposed']>[1][] = []
+    const tools = new MemoryTools({
+      service: memory,
+      projectOf: () => project,
+      botOf: (caller) => (caller.sessionId === 'bot-main-1' ? botId : null),
+      directGlobal: () => true,
+      written: (_sessionId, write) => written.push(write),
+      proposed: (_sessionId, proposal) => {
+        proposed.push(proposal)
+        return 'added'
+      },
+      agentOf: () => AGENT,
+    })
+    return { tools, written, proposed }
+  }
+
+  it('scopes Bot memory tools strictly to layer bot when enabled is false and botEnabled is true', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Global user fact', 'User global pref'), USER)
+    await memory.save(scopeOf(), null, draft('Project fact', 'Repo note'), USER)
+    await memory.save(botScope, null, draft('Bot workflow', 'Bot rule'), USER)
+    await memory.setEnabled(false)
+    await memory.setBotEnabled(true)
+
+    const { tools, written } = makeTools(memory)
+
+    // Regular and external callers are refused completely.
+    const regularList = await tools.call(regularCaller, LIST_MEMORIES_TOOL, {})
+    expect(regularList.isError).toBe(true)
+    expect(regularList.structuredContent).toMatchObject({ code: 'off' })
+
+    const extList = await tools.call(externalCaller, LIST_MEMORIES_TOOL, {})
+    expect(extList.isError).toBe(true)
+    expect(extList.structuredContent).toMatchObject({ code: 'off' })
+
+    // Bot caller: list_memories with no layer returns ONLY Bot memory (never leaks global/project).
+    const botList = await tools.call(botCaller, LIST_MEMORIES_TOOL, {})
+    expect(botList.isError).not.toBe(true)
+    const botListText = (botList.content[0] as { text: string }).text
+    expect(botListText).toContain('Bot memory')
+    expect(botListText).toContain('Bot workflow')
+    expect(botListText).not.toContain('Project fact')
+    expect(botListText).not.toContain('Global user fact')
+
+    // Bot caller: explicit project/global calls are refused with code 'off'.
+    for (const forbiddenLayer of ['project', 'global'] as const) {
+      const listRes = await tools.call(botCaller, LIST_MEMORIES_TOOL, { layer: forbiddenLayer })
+      expect(listRes.isError).toBe(true)
+      expect(listRes.structuredContent).toMatchObject({ code: 'off' })
+
+      const saveRes = await tools.call(botCaller, REMEMBER_TOOL, {
+        layer: forbiddenLayer,
+        title: 'Nope',
+        description: 'Nope',
+        body: 'Should not save.',
+      })
+      expect(saveRes.isError).toBe(true)
+      expect(saveRes.structuredContent).toMatchObject({ code: 'off' })
+    }
+
+    // Bot caller: omitting layer in remember defaults to 'bot' even when project is registered.
+    const saved = await tools.call(botCaller, REMEMBER_TOOL, {
+      title: 'Release cadence',
+      description: 'Bump patch weekly',
+      body: 'Follow weekly patch releases.',
+    })
+    expect(saved.isError).not.toBe(true)
+    expect(written).toHaveLength(1)
+    expect(written[0]).toMatchObject({ layer: 'bot', action: 'remember' })
+
+    const savedId = written[0]!.memoryId
+    const readRes = await tools.call(botCaller, READ_MEMORY_TOOL, { layer: 'bot', id: savedId })
+    expect(readRes.isError).not.toBe(true)
+    expect((readRes.content[0] as { text: string }).text).toContain('Follow weekly patch releases.')
+
+    const updateRes = await tools.call(botCaller, UPDATE_MEMORY_TOOL, {
+      layer: 'bot',
+      id: savedId,
+      body: 'Follow bi-weekly patch releases.',
+    })
+    expect(updateRes.isError).not.toBe(true)
+
+    const forgetRes = await tools.call(botCaller, FORGET_MEMORY_TOOL, {
+      layer: 'bot',
+      id: savedId,
+    })
+    expect(forgetRes.isError).not.toBe(true)
+  })
+
+  it('refuses layer bot when enabled is true and botEnabled is false while keeping project/global', async () => {
+    const memory = service()
+    await memory.save(scopeOf(), null, draft('Project fact', 'Repo note'), USER)
+    await memory.save(botScope, null, draft('Bot workflow', 'Bot rule'), USER)
+    await memory.setEnabled(true)
+    await memory.setBotEnabled(false)
+
+    const { tools } = makeTools(memory)
+
+    const listAll = await tools.call(botCaller, LIST_MEMORIES_TOOL, {})
+    expect(listAll.isError).not.toBe(true)
+    const text = (listAll.content[0] as { text: string }).text
+    expect(text).toContain('Project fact')
+    expect(text).not.toContain('Bot workflow')
+
+    const botWrite = await tools.call(botCaller, REMEMBER_TOOL, {
+      layer: 'bot',
+      title: 'Blocked',
+      description: 'Blocked',
+      body: 'Blocked.',
+    })
+    expect(botWrite.isError).toBe(true)
+    expect(botWrite.structuredContent).toMatchObject({ code: 'off' })
+  })
+
+  it('narrows tool schemas to layer bot in bot-only mode via memoryToolsFor', () => {
+    expect(memoryToolsFor({ globalProject: false, bot: false })).toEqual([])
+    const botOnly = memoryToolsFor({ globalProject: false, bot: true })
+    expect(botOnly).toHaveLength(5)
+    for (const tool of botOnly) {
+      const layer = (tool.inputSchema.properties as Record<string, Record<string, unknown>>).layer
+      expect(layer?.enum).toEqual(['bot'])
+      if (tool.name === REMEMBER_TOOL) {
+        expect(layer?.default).toBe('bot')
+      }
+    }
   })
 })

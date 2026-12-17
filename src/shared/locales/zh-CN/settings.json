@@ -4186,7 +4186,15 @@
       "name": "使用记忆",
       "on": "打开时，每个智能体开会话都会拿到记忆，也能往里记。在 Kettu 的会话里，Harness 自己的记忆会关掉。",
       "off": "已关上：各智能体回到自己原来的记忆，由各自的 Harness 保存。",
+      "offBotOn": "已关上：普通会话回到各 Harness 自己的记忆；下方 Bot 记忆仍保持开启。",
       "keywords": "记忆 打开 关闭 自动记忆 memory auto memory"
+    },
+    "botSwitch": {
+      "name": "Bot 记忆",
+      "on": "Bot 在各对话与不同 CLI 间保留并读写自己独立的 Bot 记忆层。",
+      "onIndependent": "已独立开启：Bot 对话与工作会话仍保留 Bot 记忆层及记忆工具（仅限 bot 层），普通项目会话继续使用原生 CLI 记忆。",
+      "off": "已关上：Bot 不再读取或写入自己的 Bot 记忆层。",
+      "keywords": "bot 记忆 独立 开关 bot memory independent"
     },
     "providers": {
       "keywords": "记忆 后端 存储 路由 插件 内置 memory backend provider routing",
