@@ -4302,4 +4302,158 @@ describe('renderer store async synchronization races', () => {
       expect(sessionsMod.useSessionsStore.getState().byId['remote-1']).toEqual(remoteSummary)
     })
   })
+
+  describe('Activity view classification for waiting_background Swarm coordinators (#6671)', () => {
+    function makeActivitySummary(
+      id: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        title: id,
+        projectPath: '/workspace/app',
+        projectOwner: '/workspace/app',
+        scratch: false,
+        agentId: 'antigravity',
+        status: 'ready',
+        phase: null,
+        error: null,
+        attention: 'none',
+        permissionCount: 0,
+        origin: 'user',
+        parentId: null,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        archivedAt: null,
+        stillRunning: null,
+        lastTurn: null,
+        ...overrides,
+      } as SessionSummary
+    }
+
+    it('keeps a viewed waiting_background coordinator visible in the background bucket with or without a running worker (#6671)', async () => {
+      const sessionsMod = await import('./sessions')
+      const activityMod = await import('../features/sidebar/activity-sessions')
+
+      const project: Project = {
+        path: '/workspace/app',
+        name: 'app',
+        folders: ['/workspace/app'],
+        missing: false,
+        lastOpenedAt: 100,
+      }
+
+      // Case 1: coordinator is in waiting_background (viewed, attention='none', no lastTurn yet)
+      // while a Swarm worker is actively running.
+      const withActiveWorker: Record<string, SessionSummary> = {
+        coord: makeActivitySummary('coord', {
+          status: 'running',
+          phase: 'waiting_background',
+          attention: 'none',
+          stillRunning: { commands: 0, subagents: 1, reportsBack: true },
+        }),
+        'worker-a': makeActivitySummary('worker-a', {
+          origin: 'subagent',
+          parentId: 'coord',
+          status: 'running',
+          phase: 'working',
+        }),
+        'worker-b': makeActivitySummary('worker-b', {
+          origin: 'subagent',
+          parentId: 'coord',
+          status: 'ready',
+          phase: null,
+        }),
+      }
+      const itemsActive = activityMod.activitySessions(withActiveWorker, [project])
+      expect(itemsActive.map((item) => ({ id: item.id, bucket: item.bucket }))).toEqual([
+        { id: 'coord', bucket: 'background' },
+      ])
+      expect(activityMod.countActivityItems(withActiveWorker, {}, [project])).toMatchObject({
+        background: 1,
+        completed: 0,
+        total: 1,
+      })
+
+      // Case 2: workers briefly report idle / stillRunning === null while the coordinator turn is
+      // still open in waiting_background — must stay in 'background' without vanishing or flickering.
+      const handoffGap: Record<string, SessionSummary> = {
+        coord: makeActivitySummary('coord', {
+          status: 'running',
+          phase: 'waiting_background',
+          attention: 'none',
+          stillRunning: null,
+          lastTurn: null,
+        }),
+        'worker-a': makeActivitySummary('worker-a', {
+          origin: 'subagent',
+          parentId: 'coord',
+          status: 'ready',
+          phase: null,
+        }),
+      }
+      const gapNodes = sessionsMod.activeActivityTree(handoffGap)
+      expect(gapNodes).toHaveLength(1)
+      expect(activityMod.classifyActivityNode(gapNodes[0]!)).toMatchObject({
+        bucket: 'background',
+      })
+      const itemsGap = activityMod.activitySessions(handoffGap, [project])
+      expect(itemsGap.map((item) => ({ id: item.id, bucket: item.bucket }))).toEqual([
+        { id: 'coord', bucket: 'background' },
+      ])
+      expect(activityMod.countActivityItems(handoffGap, {}, [project])).toMatchObject({
+        background: 1,
+        completed: 0,
+        total: 1,
+      })
+
+      // Case 3: once the coordinator turn actually finishes, it transitions cleanly to 'completed'.
+      const ended: Record<string, SessionSummary> = {
+        coord: makeActivitySummary('coord', {
+          status: 'ready',
+          phase: null,
+          attention: 'none',
+          stillRunning: null,
+          lastTurn: { reason: 'end_turn', endedAt: 3_000 },
+        }),
+      }
+      const itemsEnded = activityMod.activitySessions(ended, [project])
+      expect(itemsEnded.map((item) => ({ id: item.id, bucket: item.bucket }))).toEqual([
+        { id: 'coord', bucket: 'completed' },
+      ])
+
+      // Case 4: archived waiting_background session is excluded.
+      const archivedNode = {
+        summary: makeActivitySummary('coord-archived', {
+          status: 'running',
+          phase: 'waiting_background',
+          archivedAt: 4_000,
+        }),
+        children: [],
+        subagents: [],
+        permissionCount: 0,
+        running: false,
+        own: { permissionCount: 0, running: false },
+      }
+      expect(activityMod.classifyActivityNode(archivedNode)).toBeNull()
+
+      // Case 5: non-escalated bot_work session in waiting_background stays in 'background'.
+      const botWorkWaitingNode = {
+        summary: makeActivitySummary('bot-work-bg', {
+          origin: 'bot_work',
+          status: 'running',
+          phase: 'waiting_background',
+          stillRunning: null,
+        }),
+        children: [],
+        subagents: [],
+        permissionCount: 0,
+        running: false,
+        own: { permissionCount: 0, running: false },
+      }
+      expect(activityMod.classifyActivityNode(botWorkWaitingNode)).toMatchObject({
+        bucket: 'background',
+      })
+    })
+  })
 })

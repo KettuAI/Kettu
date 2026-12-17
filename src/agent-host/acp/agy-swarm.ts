@@ -82,6 +82,8 @@ export interface AgySwarmHost {
     coordinatorSessionId: string,
   ) => AgySwarmMemberRuntime | null
   onSnapshot: (coordinatorSessionId: string, snapshot: SwarmSnapshot) => void
+  /** Invoked when a non-coordinator member's disk state transitions from waiting to working. */
+  onMemberDiskWake?: (coordinatorSessionId: string, conversationIds: readonly string[]) => void
   log?: (level: 'info' | 'warn', message: string) => void
   debounceMs?: number
   pollMs?: number
@@ -122,6 +124,8 @@ interface SessionSwarmTracker {
   rereadRequested: boolean
   lastSignature: string | null
   lastSnapshot: SwarmSnapshot | null
+  lastDiskStatesById: Map<string, SwarmMemberState>
+  lastDiskStatesByName: Map<string, SwarmMemberState>
   fallback: FallbackState
 }
 
@@ -359,6 +363,8 @@ function isWaitingOnBoard(
   memberChannels: ReadonlySet<string>,
   posts: readonly SwarmPost[],
 ): boolean {
+  const wakeMode = (nonEmptyString(raw.wake_mode) ?? '').toLowerCase()
+  if (wakeMode === 'working') return false
   const waitSince = nonNegInt(raw.wait_since)
   const latestBoardSeq = posts.length > 0 ? posts[posts.length - 1]!.seq : 0
   if (waitSince <= 0 || latestBoardSeq <= 0) return false
@@ -387,10 +393,11 @@ function resolveMemberState(
   memberChannels: ReadonlySet<string>,
   posts: readonly SwarmPost[],
   runtime: AgySwarmMemberRuntime | null,
-): { state: SwarmMemberState; quotaPaused: boolean } {
+): { state: SwarmMemberState; diskState: SwarmMemberState; quotaPaused: boolean } {
   const phase = (nonEmptyString(raw.phase) ?? '').toUpperCase()
   const desired = (nonEmptyString(raw.desired_state) ?? '').toUpperCase()
   const rawState = (nonEmptyString(raw.state) ?? '').toUpperCase()
+  const wakeMode = (nonEmptyString(raw.wake_mode) ?? '').toLowerCase()
   const killed =
     raw.killed === true ||
     runtime?.killed === true ||
@@ -404,7 +411,7 @@ function resolveMemberState(
     /QUOTA|RATE[_-]?LIMIT/.test(phase) ||
     /QUOTA|RATE[_-]?LIMIT/.test(desired)
 
-  if (killed) return { state: 'killed', quotaPaused: false }
+  if (killed) return { state: 'killed', diskState: 'killed', quotaPaused: false }
 
   const stoppedOnDisk =
     phase === 'STOPPED' ||
@@ -413,10 +420,6 @@ function resolveMemberState(
     desired === 'STOPPED' ||
     desired === 'OFFLINE' ||
     rawState === 'STOPPED'
-
-  if (runtime?.directPrompting === true) {
-    return { state: 'working', quotaPaused }
-  }
 
   const waitingOnDisk =
     quotaPaused ||
@@ -428,40 +431,54 @@ function resolveMemberState(
     rawState === 'WAITING' ||
     rawState === 'IDLE'
 
+  const waitingOnBoard = isWaitingOnBoard(raw, memberName, memberChannels, posts)
+  const workingOnDisk =
+    !stoppedOnDisk &&
+    !waitingOnDisk &&
+    !waitingOnBoard &&
+    (wakeMode === 'working' || phase === 'RUNNING' || desired === 'RUNNING' || phase === 'WORKING')
+
+  const diskState: SwarmMemberState = stoppedOnDisk
+    ? 'stopped'
+    : waitingOnDisk || waitingOnBoard
+      ? 'waiting'
+      : workingOnDisk
+        ? 'working'
+        : 'waiting'
+
+  if (runtime?.directPrompting === true) {
+    return { state: 'working', diskState, quotaPaused }
+  }
+
   // For Swarm workers (non-coordinators), explicit disk waiting/stopped status or an unanswered
-  // `swarm_wait` cursor (`wait_since`) overrides stale SQLite RUNNING status.
+  // `swarm_wait` cursor (`wait_since`) overrides stale SQLite RUNNING status, unless `wake_mode`
+  // explicitly marks the worker as `working`.
   if (role !== 'coordinator') {
-    if (stoppedOnDisk) return { state: 'stopped', quotaPaused }
-    if (waitingOnDisk || isWaitingOnBoard(raw, memberName, memberChannels, posts)) {
-      return { state: 'waiting', quotaPaused }
+    if (stoppedOnDisk) return { state: 'stopped', diskState, quotaPaused }
+    if (waitingOnDisk || waitingOnBoard) {
+      return { state: 'waiting', diskState, quotaPaused }
     }
   }
 
   if (runtime !== null) {
-    if (runtime.running) return { state: 'working', quotaPaused }
-    if (stoppedOnDisk) return { state: 'stopped', quotaPaused }
-    return { state: 'waiting', quotaPaused }
+    if (runtime.running) return { state: 'working', diskState, quotaPaused }
+    if (stoppedOnDisk) return { state: 'stopped', diskState, quotaPaused }
+    return { state: 'waiting', diskState, quotaPaused }
   }
 
-  if (stoppedOnDisk) return { state: 'stopped', quotaPaused }
-  if (waitingOnDisk || isWaitingOnBoard(raw, memberName, memberChannels, posts)) {
-    return { state: 'waiting', quotaPaused }
-  }
-
-  if (phase === 'RUNNING' || desired === 'RUNNING' || phase === 'WORKING') {
-    return { state: 'working', quotaPaused }
-  }
-  return { state: 'waiting', quotaPaused }
+  return { state: diskState, diskState, quotaPaused }
 }
 
-/**
- * 一次性只读读取磁盘 `.system_generated/swarm/` 目录并组装统一的 `SwarmSnapshot`。
- * 当目录或核心状态文件全部缺失时返回 null。
- */
-export async function readAgySwarmFromDisk(
+interface DiskSwarmReadResult {
+  snapshot: SwarmSnapshot
+  diskStatesById: Map<string, SwarmMemberState>
+  diskStatesByName: Map<string, SwarmMemberState>
+}
+
+async function readAgySwarmFromDiskWithStates(
   coordinatorSessionId: string,
   options: ReadAgySwarmOptions = {},
-): Promise<SwarmSnapshot | null> {
+): Promise<DiskSwarmReadResult | null> {
   const dir = agySwarmDir(
     coordinatorSessionId,
     options.home ?? os.homedir(),
@@ -516,6 +533,8 @@ export async function readAgySwarmFromDisk(
 
   const members: SwarmMember[] = []
   const seenNames = new Set<string>()
+  const diskStatesById = new Map<string, SwarmMemberState>()
+  const diskStatesByName = new Map<string, SwarmMemberState>()
   const rawMembersMap = asRecord(membersJson?.members)
   if (rawMembersMap) {
     for (const [name, value] of Object.entries(rawMembersMap)) {
@@ -544,7 +563,7 @@ export async function readAgySwarmFromDisk(
       const runtime = conversationId
         ? (options.memberRuntimeState?.(conversationId, coordinatorSessionId) ?? null)
         : null
-      const { state, quotaPaused } = resolveMemberState(
+      const { state, diskState, quotaPaused } = resolveMemberState(
         raw,
         role,
         name,
@@ -552,6 +571,10 @@ export async function readAgySwarmFromDisk(
         posts,
         runtime,
       )
+      if (role !== 'coordinator') {
+        diskStatesByName.set(name, diskState)
+        if (conversationId) diskStatesById.set(conversationId, diskState)
+      }
       const model =
         nonEmptyString(raw.applied_model) ??
         nonEmptyString(raw.model) ??
@@ -625,16 +648,32 @@ export async function readAgySwarmFromDisk(
   const swarmId = nonEmptyString(swarmJson?.swarm_id) ?? coordinatorSessionId
 
   return {
-    swarmId,
-    title,
-    status,
-    createdAt,
-    source: 'disk',
-    members,
-    posts,
-    channels,
-    overview,
+    snapshot: {
+      swarmId,
+      title,
+      status,
+      createdAt,
+      source: 'disk',
+      members,
+      posts,
+      channels,
+      overview,
+    },
+    diskStatesById,
+    diskStatesByName,
   }
+}
+
+/**
+ * 一次性只读读取磁盘 `.system_generated/swarm/` 目录并组装统一的 `SwarmSnapshot`。
+ * 当目录或核心状态文件全部缺失时返回 null。
+ */
+export async function readAgySwarmFromDisk(
+  coordinatorSessionId: string,
+  options: ReadAgySwarmOptions = {},
+): Promise<SwarmSnapshot | null> {
+  const result = await readAgySwarmFromDiskWithStates(coordinatorSessionId, options)
+  return result?.snapshot ?? null
 }
 
 /** 展开 `swarm(action="add")` 的目标成员名列表（支持 `tasks` 与 `n` 分片）。 */
@@ -674,6 +713,35 @@ export class AgySwarm {
   /** 返回指定根会话最近一次产出的 Swarm 快照。 */
   snapshotOf(coordinatorSessionId: string): SwarmSnapshot | null {
     return this.trackers.get(coordinatorSessionId)?.lastSnapshot ?? null
+  }
+
+  /**
+   * Returns the latest disk-derived state for a non-coordinator Swarm member (without circular
+   * runtime feedback), or null when no disk snapshot has been read yet.
+   */
+  diskMemberStateOf(
+    coordinatorSessionId: string,
+    conversationId: string,
+    memberName?: string,
+  ): SwarmMemberState | null {
+    const tracker = this.trackers.get(coordinatorSessionId)
+    if (!tracker || !tracker.hasDiskSnapshot) return null
+    if (conversationId) {
+      const byId = tracker.lastDiskStatesById.get(conversationId)
+      if (byId) return byId
+    }
+    if (memberName) {
+      const byName = tracker.lastDiskStatesByName.get(memberName)
+      if (byName) return byName
+    }
+    return null
+  }
+
+  /** Returns the latest disk-derived member states keyed by conversationId, or null when not disk-backed. */
+  diskMemberStatesOf(coordinatorSessionId: string): ReadonlyMap<string, SwarmMemberState> | null {
+    const tracker = this.trackers.get(coordinatorSessionId)
+    if (!tracker || !tracker.hasDiskSnapshot) return null
+    return tracker.lastDiskStatesById
   }
 
   /** 主动探测会话磁盘是否已有 `.system_generated/swarm/`（用于 loadSession / resumeSession）。 */
@@ -762,6 +830,8 @@ export class AgySwarm {
         rereadRequested: false,
         lastSignature: null,
         lastSnapshot: null,
+        lastDiskStatesById: new Map(),
+        lastDiskStatesByName: new Map(),
         fallback: {
           title: 'Swarm',
           createdAt: null,
@@ -896,7 +966,7 @@ export class AgySwarm {
     tracker.reading = true
     try {
       const appDataDir = this.host.appDataDirOf?.(tracker.coordinatorId) ?? DEFAULT_AGY_APP_DATA_DIR
-      const diskSnapshot = await readAgySwarmFromDisk(tracker.coordinatorId, {
+      const diskResult = await readAgySwarmFromDiskWithStates(tracker.coordinatorId, {
         home: this.host.home,
         appDataDir,
         sessionIdFor: this.host.sessionIdFor,
@@ -904,11 +974,26 @@ export class AgySwarm {
       })
       if (this.stopped || this.trackers.get(tracker.coordinatorId) !== tracker) return
 
-      if (diskSnapshot) {
+      if (diskResult) {
+        const hadDiskSnapshot = tracker.hasDiskSnapshot
+        const prevDiskStatesById = tracker.lastDiskStatesById
         tracker.active = true
         tracker.hasDiskSnapshot = true
+        tracker.lastDiskStatesById = diskResult.diskStatesById
+        tracker.lastDiskStatesByName = diskResult.diskStatesByName
         await this.ensureWatcher(tracker)
-        this.emitIfChanged(tracker, diskSnapshot)
+        this.emitIfChanged(tracker, diskResult.snapshot)
+        if (hadDiskSnapshot) {
+          const wokenIds: string[] = []
+          for (const [convId, nextDiskState] of diskResult.diskStatesById) {
+            if (nextDiskState === 'working' && prevDiskStatesById.get(convId) === 'waiting') {
+              wokenIds.push(convId)
+            }
+          }
+          if (wokenIds.length > 0) {
+            this.host.onMemberDiskWake?.(tracker.coordinatorId, wokenIds)
+          }
+        }
       } else if (!tracker.hasDiskSnapshot && tracker.fallback.dirty) {
         const fallbackSnapshot = this.buildFallbackSnapshot(tracker)
         if (fallbackSnapshot) {
