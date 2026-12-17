@@ -2113,7 +2113,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (domain === 'mcp' && itemId === '_kettu-builtin') continue
         if (domain === 'skills' && itemId === '_builtin-disabled') continue
         if (domain === 'plugins' && unavailableScopes.has('plugins')) continue
-        if (domain === 'memory' && unavailableScopes.has('memory')) continue
+        if (domain === 'memory') {
+          if (unavailableScopes.has('memory')) continue
+          if (itemId.startsWith('global:') && unavailableScopes.has('memory.global')) continue
+          if (itemId.startsWith('project:') && unavailableScopes.has('memory.project')) continue
+          if (itemId.startsWith('bot:') && unavailableScopes.has('memory.bot')) continue
+        }
         if (domain === 'tasks-board' && unavailableScopes.has('tasksBoard')) continue
         if (domain === 'secrets') {
           if (itemId.startsWith('ssh-secret:') && unavailableScopes.has('secrets.ssh')) continue
