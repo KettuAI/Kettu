@@ -2,9 +2,13 @@
 // on-demand single-session/family summary hydration, and host-aware active session refresh.
 
 import { create } from 'zustand'
-import type { ArchivedSessionsStats, SessionSummary } from '@shared/agent-host'
+import type {
+  ArchivedSessionsStats,
+  SessionSummary,
+  SessionSummaryResult,
+} from '@shared/agent-host'
 import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
-import { hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
+import { errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { loadHosts, useHostsStore } from './hosts'
 import { registerSessionsArchiveBridge, useSessionsStore } from './sessions'
@@ -164,7 +168,34 @@ export function forgetArchivedHost(hostId: string): void {
   }
 }
 
-const hydratingInFlight = new Map<string, Promise<SessionSummary | null>>()
+const HOST_OFFLINE_ERROR = Object.assign(new Error('Host is offline'), { code: 'host_offline' })
+
+/**
+ * Whether `hostId` is online without `ARCHIVED_SESSIONS_LAZY_FEATURE`, meaning its full active and
+ * archived session list was already synced via `sessions.list({})`.
+ */
+function isHostLegacyOnline(hostId: string | null): boolean {
+  if (hostId === null) {
+    if (!isWeb) return false
+    const conn = useWebHostStore.getState().host?.connection
+    return (
+      conn?.state === 'online' && conn.features?.includes(ARCHIVED_SESSIONS_LAZY_FEATURE) !== true
+    )
+  }
+  const hosts = useHostsStore.getState().status?.hosts
+  const match = hosts?.find((h) => h.id === hostId)
+  return (
+    match?.connection.state === 'online' &&
+    match.connection.features?.includes(ARCHIVED_SESSIONS_LAZY_FEATURE) !== true
+  )
+}
+
+export type SessionSummaryHydrationResult =
+  | { status: 'found'; summary: SessionSummary }
+  | { status: 'not_found' }
+  | { status: 'error'; error: string }
+
+const hydratingInFlight = new Map<string, Promise<SessionSummaryHydrationResult>>()
 const missingSummaryCache = new Map<string, number>()
 const MISSING_TTL_MS = 15_000
 
@@ -177,14 +208,15 @@ export function noteSessionPresent(sessionId: string): void {
 
 /**
  * Hydrates a single session's summary (and optionally its ancestor/descendant family) into
- * `useSessionsStore.byId` on demand. No-ops cleanly on legacy remote hosts.
+ * `useSessionsStore.byId` on demand, returning a structured outcome that distinguishes confirmed
+ * missing sessions from transient RPC or offline failures.
  */
-export function hydrateSessionSummary(
+export function hydrateSessionSummaryResult(
   sessionId: string,
   hostIdHint?: string | null,
   options?: { includeFamily?: boolean; force?: boolean },
-): Promise<SessionSummary | null> {
-  if (!sessionId) return Promise.resolve(null)
+): Promise<SessionSummaryHydrationResult> {
+  if (!sessionId) return Promise.resolve({ status: 'not_found' })
   const includeFamily = options?.includeFamily === true
   const currentById = getSessionsById()
   const existing = currentById[sessionId]
@@ -193,19 +225,21 @@ export function hydrateSessionSummary(
     !options?.force &&
     (!includeFamily || !existing.parentId || Boolean(currentById[existing.parentId]))
   ) {
-    return Promise.resolve(existing)
+    return Promise.resolve({ status: 'found', summary: existing })
   }
 
   const targetHostId = hostIdHint !== undefined ? hostIdHint : sessionHost(sessionId)
   if (!hostSupportsArchivedLazy(targetHostId)) {
-    return Promise.resolve(existing ?? null)
+    if (existing) return Promise.resolve({ status: 'found', summary: existing })
+    if (isHostLegacyOnline(targetHostId)) return Promise.resolve({ status: 'not_found' })
+    return Promise.resolve({ status: 'error', error: errorMessage(HOST_OFFLINE_ERROR) })
   }
 
   const cacheKey = `${archivedHostKey(targetHostId)}\0${sessionId}`
   if (!options?.force) {
     const missedAt = missingSummaryCache.get(cacheKey)
     if (missedAt !== undefined && Date.now() - missedAt < MISSING_TTL_MS) {
-      return Promise.resolve(null)
+      return Promise.resolve({ status: 'not_found' })
     }
   }
 
@@ -213,14 +247,21 @@ export function hydrateSessionSummary(
   const pending = hydratingInFlight.get(flightKey)
   if (pending) return pending
 
-  const run = hostAt(targetHostId, 'sessions.summary', {
-    sessionId,
-    ...(includeFamily ? { includeFamily: true } : {}),
-  })
-    .then((result) => {
+  let request: Promise<SessionSummaryResult>
+  try {
+    request = hostAt(targetHostId, 'sessions.summary', {
+      sessionId,
+      ...(includeFamily ? { includeFamily: true } : {}),
+    })
+  } catch (error) {
+    return Promise.resolve({ status: 'error', error: errorMessage(error) })
+  }
+
+  const run: Promise<SessionSummaryHydrationResult> = request
+    .then((result): SessionSummaryHydrationResult => {
       if (!result.summary) {
         missingSummaryCache.set(cacheKey, Date.now())
-        return null
+        return { status: 'not_found' }
       }
       missingSummaryCache.delete(cacheKey)
       const batch = [...(result.related ?? []), result.summary]
@@ -231,14 +272,34 @@ export function hydrateSessionSummary(
         )
       }
       useSessionsStore.getState().upsertMany(batch, { hydrated: true })
-      return result.summary
+      return { status: 'found', summary: result.summary }
     })
-    .catch(() => existing ?? null)
+    .catch((error: unknown): SessionSummaryHydrationResult => ({
+      status: 'error',
+      error: errorMessage(error),
+    }))
     .finally(() => {
       if (hydratingInFlight.get(flightKey) === run) hydratingInFlight.delete(flightKey)
     })
   hydratingInFlight.set(flightKey, run)
   return run
+}
+
+/**
+ * Hydrates a single session's summary (and optionally its ancestor/descendant family) into
+ * `useSessionsStore.byId` on demand. No-ops cleanly on legacy remote hosts.
+ */
+export function hydrateSessionSummary(
+  sessionId: string,
+  hostIdHint?: string | null,
+  options?: { includeFamily?: boolean; force?: boolean },
+): Promise<SessionSummary | null> {
+  const existing = sessionId ? getSessionsById()[sessionId] : undefined
+  return hydrateSessionSummaryResult(sessionId, hostIdHint, options).then((result) => {
+    if (result.status === 'found') return result.summary
+    if (result.status === 'error') return existing ?? null
+    return null
+  })
 }
 
 /**

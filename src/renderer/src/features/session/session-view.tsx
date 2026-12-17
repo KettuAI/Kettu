@@ -40,14 +40,16 @@ import {
   readCssTranslateX,
   type FloatingBoardInterruptedValues,
 } from '@renderer/features/board/floating-board-glide'
+import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
@@ -61,7 +63,7 @@ import {
   isProjectArchived,
   useProjectsStore,
 } from '@renderer/stores/projects'
-import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
+import { hydrateSessionSummaryResult } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -147,26 +149,84 @@ export function SessionView({
   /** Compact mode when embedded inside a secondary workbench pane (e.g. TaskInspector). */
   embedded?: boolean
 }) {
+  const { t } = useTranslation('session')
   const pane = usePane()
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const paneHostId =
     pane?.view.kind === 'session' && pane.view.sessionId === sessionId
       ? hostOfPath(pane.view.projectPath)
       : undefined
-  const [hydratedKey, setHydratedKey] = useState<string | null>(null)
-  const hydrationKey = `${paneHostId ?? ''}\0${sessionId}`
+  const targetHostId = paneHostId !== undefined ? paneHostId : sessionHost(sessionId)
+  const baseHydrationKey = `${paneHostId ?? ''}\0${sessionId}`
+  const [retry, setRetry] = useState<{ key: string; count: number }>({
+    key: baseHydrationKey,
+    count: 0,
+  })
+  const retryCount = retry.key === baseHydrationKey ? retry.count : 0
+  const hydrationKey = `${baseHydrationKey}\0${retryCount}`
+  const [hydration, setHydration] = useState<
+    { key: string; status: 'not_found' } | { key: string; status: 'error'; error: string } | null
+  >(null)
   useEffect(() => {
     if (summary) return
     let active = true
-    void hydrateSessionSummary(sessionId, paneHostId, { includeFamily: true }).finally(() => {
-      if (active) setHydratedKey(hydrationKey)
+    void hydrateSessionSummaryResult(sessionId, paneHostId, {
+      includeFamily: true,
+      force: retryCount > 0,
+    }).then((result) => {
+      if (!active) return
+      if (result.status === 'error') {
+        setHydration({ key: hydrationKey, status: 'error', error: result.error })
+      } else if (result.status === 'not_found' || !useSessionsStore.getState().byId[sessionId]) {
+        setHydration({ key: hydrationKey, status: 'not_found' })
+      } else {
+        setHydration(null)
+      }
     })
     return () => {
       active = false
     }
-  }, [summary, sessionId, paneHostId, hydrationKey])
+  }, [summary, sessionId, paneHostId, retryCount, hydrationKey])
   if (!summary) {
-    return hydratedKey === hydrationKey ? null : <ThreadSkeleton />
+    const settled = hydration?.key === hydrationKey ? hydration : null
+    if (settled?.status === 'not_found') return null
+    return (
+      <div className="ks-session flex h-full min-h-0 flex-col">
+        {header !== undefined ? (
+          header
+        ) : embedded ? null : (
+          <TopBar cornered={pane?.cornered}>
+            <span className="flex-1" />
+            <NoDrag className="kp-bar-tools">
+              <ClosePaneButton />
+            </NoDrag>
+          </TopBar>
+        )}
+        <ColumnScroller>
+          {settled?.status === 'error' ? (
+            <div
+              className={
+                embedded ? 'mx-auto w-full px-3 pt-4' : 'ks-thread__column mx-auto w-full px-8 pt-8'
+              }
+            >
+              <FailedState
+                title={t('view.couldntOpen')}
+                message={settled.error.trim() || t('view.hostSilent')}
+                onRetry={() =>
+                  setRetry((prev) => ({
+                    key: baseHydrationKey,
+                    count: prev.key === baseHydrationKey ? prev.count + 1 : 1,
+                  }))
+                }
+                report={{ hostId: targetHostId, sessionId }}
+              />
+            </div>
+          ) : (
+            <ThreadSkeleton />
+          )}
+        </ColumnScroller>
+      </div>
+    )
   }
   return (
     <SessionBody
