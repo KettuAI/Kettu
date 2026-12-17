@@ -27,7 +27,7 @@ import type {
   TimeLimitMinutes,
 } from './routines'
 
-/** 同步读取时可能因进程未就绪或单模块异常而暂时不可用的子域标识。 */
+/** Scopes temporarily or intentionally excluded from sync snapshots so missing items are never tombstoned. */
 export type SyncUnavailableScope =
   | 'plugins'
   | 'skills.custom'
@@ -35,6 +35,9 @@ export type SyncUnavailableScope =
   | 'optional.routines'
   | 'optional.modelProviders'
   | 'memory'
+  | 'memory.global'
+  | 'memory.project'
+  | 'memory.bot'
   | 'tasksBoard'
   | 'secrets.marketKeys'
   | 'secrets.ssh'
