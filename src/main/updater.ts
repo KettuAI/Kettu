@@ -59,7 +59,12 @@ import {
   writeUpdateHandoffSync,
 } from './update-handoff'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
-import { guardUpdaterHttpExecutor } from './update-http'
+import {
+  abandonUpdaterDownloadAttempt,
+  guardUpdaterHttpExecutor,
+  isCancellationError,
+  type CancellationErrorConstructor,
+} from './update-http'
 import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
 import {
   BUILT_IN_SOURCES,
@@ -415,8 +420,17 @@ export class Updater {
   private startedBy: StartedBy = 'auto'
   /** Set once electron-updater has loaded. */
   private Token: typeof CancellationToken | null = null
+  /** CancellationError constructor matching electron-updater's builder-util-runtime instance. */
+  private CancellationError: CancellationErrorConstructor | undefined
   /** While a download runs, its failures are reported once no source is left to move on to. */
   private downloadActive = false
+  /** Monotonic id for each runDownloadAttempt invocation, isolating superseded/abandoned attempts. */
+  private nextAttemptId = 0
+  private activeAttemptId: number | null = null
+  private activeAttemptCancelled = false
+  private activeUpdaterDownloadPromise: Promise<string[]> | null = null
+  private readonly abandonedDownloads = new Set<Promise<string[]>>()
+  private ignoreLateDownloadEvents = false
   /** Stops the download the user started with Update. */
   private cancellation: CancellationToken | null = null
   private shuttingDown = false
@@ -2264,7 +2278,13 @@ export class Updater {
     const token = this.cancellation
     this.cancellation = null
     this.downloadActive = false
+    this.activeAttemptId = null
+    this.activeAttemptCancelled = true
+    this.activeUpdaterDownloadPromise = null
     this.activeDownloadId++
+    if (this.loadedUpdater) {
+      abandonUpdaterDownloadAttempt(this.loadedUpdater)
+    }
     token?.cancel()
     if (this.confirmation) {
       const pending = this.confirmation
@@ -2426,14 +2446,19 @@ export class Updater {
 
   private load(): Promise<AppUpdater> {
     this.updater ??= Promise.all([loadAutoUpdater(), import('./update-provider')]).then(
-      async ([{ autoUpdater, CancellationToken, Provider }, { sourcesProvider }]) => {
+      async ([
+        { autoUpdater, CancellationToken, CancellationError, Provider },
+        { sourcesProvider },
+      ]) => {
         // Automatic downloads depend on where the app runs.
         await this.located
         this.Token = CancellationToken
+        this.CancellationError = CancellationError
         const settings = this.deps.settings()
         const current = app.getVersion()
         guardUpdaterHttpExecutor(autoUpdater, log, {
           resumeDir: join(updaterCacheDir(process.platform), DESKTOP_RESUME_DIR_NAME),
+          CancellationError,
         })
         autoUpdater.logger = {
           info: (message?: unknown) => log.info(String(message)),
@@ -2538,6 +2563,14 @@ export class Updater {
           ) {
             return
           }
+          if (
+            !this.downloadActive ||
+            this.cancellation?.cancelled ||
+            this.activeAttemptCancelled ||
+            this.activeAttemptId === null
+          ) {
+            return
+          }
           this.dispatch({ type: 'progress', percent: progress.percent })
         })
         autoUpdater.on('update-downloaded', (info) => {
@@ -2550,6 +2583,27 @@ export class Updater {
             )
             autoUpdater.autoInstallOnAppQuit = false
             void this.clearStagedPackage(autoUpdater)
+            return
+          }
+          if (this.downloadActive) {
+            if (
+              this.cancellation?.cancelled ||
+              this.activeAttemptCancelled ||
+              this.activeAttemptId === null
+            ) {
+              log.info(
+                `Ignored late update-downloaded event for ${info.version} from cancelled or superseded attempt`,
+              )
+              return
+            }
+          } else if (
+            this.ignoreLateDownloadEvents ||
+            this.abandonedDownloads.size > 0 ||
+            (this.status.state.kind === 'ready' && !this.newerThanReady(info.version))
+          ) {
+            log.info(
+              `Ignored late update-downloaded event for ${info.version} outside active download`,
+            )
             return
           }
           if (this.stagedChannel === null) {
@@ -2600,9 +2654,18 @@ export class Updater {
           ) {
             return
           }
-          if (this.checking === null && this.status.state.kind !== 'ready') {
-            log.debug(`Ignored late updater error outside active step: ${errorMessage(error)}`)
+          if (isCancellationError(error, this.CancellationError)) {
+            log.debug(`Ignored updater cancellation error: ${errorMessage(error)}`)
             return
+          }
+          if (this.checking === null) {
+            const allowReadyError =
+              this.status.state.kind === 'ready' &&
+              (this.squirrelPreparing !== null || this.restartingPhase)
+            if (!allowReadyError) {
+              log.debug(`Ignored late updater error outside active step: ${errorMessage(error)}`)
+              return
+            }
           }
           this.errorEvents++
           const message = errorMessage(error)
@@ -2727,6 +2790,8 @@ export class Updater {
   private async startDownload(version: string, startedBy: StartedBy): Promise<void> {
     if (this.downloadActive) return
     this.downloadActive = true
+    this.ignoreLateDownloadEvents = false
+    this.activeAttemptCancelled = false
     const downloadGen = this.channelGeneration
     const downloadId = ++this.activeDownloadId
     this.activeDownloadGeneration = downloadGen
@@ -2749,6 +2814,7 @@ export class Updater {
     if (replaces)
       log.info(`Downloading ${version} to replace ${replaces}, which waits for a restart`)
     this.dispatch({ type: 'download-started', version, manual: startedBy === 'user', replaces })
+    let completedSuccessfully = false
     let run: Promise<void> | null = null
     run = (async (): Promise<void> => {
       try {
@@ -2761,6 +2827,7 @@ export class Updater {
         this.applyInstallOnQuit(updater, this.deps.settings())
         if (this.mode === 'link') await this.downloadDiskImage(token)
         else await this.downloadFromSources(updater, token)
+        completedSuccessfully = true
       } catch (error) {
         if (downloadGen !== this.channelGeneration) {
           return
@@ -2777,6 +2844,11 @@ export class Updater {
         if (this.activeDownloadId === downloadId) {
           this.downloadActive = false
           this.activeDownloadGeneration = null
+          this.activeAttemptId = null
+          this.activeAttemptCancelled = false
+          if (!completedSuccessfully && this.abandonedDownloads.size > 0) {
+            this.ignoreLateDownloadEvents = true
+          }
         }
         if (this.activeDownloadPromise === run) this.activeDownloadPromise = null
         if (this.cancellation === token) this.cancellation = null
@@ -2850,6 +2922,9 @@ export class Updater {
       onRegisterLeave?: (leave: () => void) => void
     },
   ): Promise<DownloadAttemptResult> {
+    const attemptId = ++this.nextAttemptId
+    this.activeAttemptId = attemptId
+    this.activeAttemptCancelled = false
     const Token = this.Token
     const attempt = Token ? new Token(cancellation ?? undefined) : null
     let stalled = false
@@ -2876,9 +2951,25 @@ export class Updater {
       cancelGraceTimer = setTimeout(() => {
         if (settled) return
         log.warn('Updater download did not settle after cancellation; aborting wait')
+        abandonUpdaterDownloadAttempt(updater)
+        if (this.activeAttemptId === attemptId) {
+          this.activeAttemptId = null
+          this.activeAttemptCancelled = true
+        }
         const internals = updater as unknown as AppUpdaterInternals
-        if (pendingDownload && internals.downloadPromise === pendingDownload) {
-          internals.downloadPromise = null
+        if (pendingDownload) {
+          const abandonedPromise = pendingDownload
+          this.abandonedDownloads.add(abandonedPromise)
+          const onAbandonedSettle = (): void => {
+            this.abandonedDownloads.delete(abandonedPromise)
+            if (this.activeUpdaterDownloadPromise && internals.downloadPromise === null) {
+              internals.downloadPromise = this.activeUpdaterDownloadPromise
+            }
+          }
+          void abandonedPromise.then(onAbandonedSettle, onAbandonedSettle)
+          if (internals.downloadPromise === abandonedPromise) {
+            internals.downloadPromise = null
+          }
         }
         forceReject?.(reason())
       }, CANCEL_SETTLE_GRACE_MS)
@@ -2887,6 +2978,9 @@ export class Updater {
     const cancelAttempt = (reason: () => Error): void => {
       clearTimeout(stallTimer)
       stallTimer = undefined
+      if (this.activeAttemptId === attemptId) {
+        this.activeAttemptCancelled = true
+      }
       if (attempt && !attempt.cancelled && typeof attempt.cancel === 'function') {
         attempt.cancel()
       }
@@ -2904,7 +2998,13 @@ export class Updater {
     }
 
     const onProgress = (progress: ProgressInfo): void => {
-      if (settled || downloaded) return
+      if (
+        settled ||
+        downloaded ||
+        this.activeAttemptId !== attemptId ||
+        this.activeAttemptCancelled
+      )
+        return
       const { advanced, completed } = tracker.record(progress)
       if (completed) {
         if (!finalizing) {
@@ -2921,6 +3021,7 @@ export class Updater {
     }
 
     const onDownloaded = (): void => {
+      if (settled || this.activeAttemptId !== attemptId || this.activeAttemptCancelled) return
       downloaded = true
       clearTimers()
     }
@@ -2975,6 +3076,7 @@ export class Updater {
           return
         }
         pendingDownload = download
+        this.activeUpdaterDownloadPromise = download
         download.then(
           () => finishResolve(),
           (error: unknown) => finishReject(error),
@@ -2987,6 +3089,12 @@ export class Updater {
       settled = true
       forceReject = null
       this.leaveSource = null
+      if (this.activeAttemptId === attemptId) {
+        this.activeAttemptId = null
+      }
+      if (this.activeUpdaterDownloadPromise === pendingDownload) {
+        this.activeUpdaterDownloadPromise = null
+      }
       clearTimers()
       updater.off('download-progress', onProgress)
       updater.off('update-downloaded', onDownloaded)

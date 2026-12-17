@@ -114,7 +114,10 @@ vi.mock('./update-provider', () => ({
 }))
 
 vi.mock('./update-http', () => ({
+  abandonUpdaterDownloadAttempt: vi.fn(),
   guardUpdaterHttpExecutor: vi.fn(),
+  isCancellationError: (error: unknown) =>
+    error instanceof Error && error.constructor?.name === 'CancellationError',
 }))
 
 vi.mock('./events', () => ({

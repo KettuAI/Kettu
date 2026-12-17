@@ -87,6 +87,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
   'src/main/update-provider.test.ts',
+  'src/main/updater.test.ts',
   'src/remote-host/client-relay-preference.test.ts',
   'src/remote-host/relay-regions-rules.test.ts',
   'src/remote-host/start.test.ts',
