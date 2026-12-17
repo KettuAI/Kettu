@@ -19,6 +19,7 @@ import type {
   TurnUndoResult,
   TurnUndoRootSummary,
 } from '@shared/turn-undo'
+import { preserveFileMode } from './files'
 import { folderName, isAbsolutePath, pathKey } from './paths'
 
 const BINARY_PROBE_BYTES = 8_000
@@ -1170,7 +1171,7 @@ async function replaceFileAtomic(
   const handle = await open(temp, 'wx', fileMode || 0o666)
   try {
     await handle.writeFile(bytes)
-    if (fileMode) await handle.chmod(fileMode)
+    await preserveFileMode(handle, fileMode, platform)
     await handle.sync()
   } catch (error) {
     await handle.close().catch(() => {})
@@ -1225,13 +1226,14 @@ async function ensureSafeParentDirs(
 async function createFileExclusive(
   targetPath: string,
   bytes: Buffer,
+  platform: Platform,
   mode?: number,
 ): Promise<void> {
   const fileMode = mode ? mode & 0o7777 : 0o666
   const handle = await open(targetPath, 'wx', fileMode)
   try {
     await handle.writeFile(bytes)
-    if (mode && fileMode) await handle.chmod(fileMode)
+    if (mode) await preserveFileMode(handle, fileMode, platform)
     await handle.sync()
   } catch (error) {
     await handle.close().catch(() => {})
@@ -1317,7 +1319,12 @@ async function rollbackApplied(
           )
         }
       } else if (plan.action === 'delete' && plan.originalBytes !== null) {
-        await createFileExclusive(finalPath, plan.originalBytes, plan.originalMode ?? undefined)
+        await createFileExclusive(
+          finalPath,
+          plan.originalBytes,
+          platform,
+          plan.originalMode ?? undefined,
+        )
       } else if (plan.action === 'restore') {
         if (await fileMatchesBytes(finalPath, plan.writeBytes ?? Buffer.alloc(0))) {
           await unlink(finalPath).catch(() => {})
@@ -1447,7 +1454,7 @@ export async function applyTurnUndo(options: {
         )
         const finalPath = api.join(parentDir, api.basename(write.rootRelative))
         try {
-          await createFileExclusive(finalPath, write.writeBytes ?? Buffer.alloc(0))
+          await createFileExclusive(finalPath, write.writeBytes ?? Buffer.alloc(0), platform)
         } catch (error) {
           if ((error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
             for (let d = createdDirs.length - 1; d >= 0; d--) {

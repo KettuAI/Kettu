@@ -97,6 +97,8 @@ export interface FilesServiceDeps {
   trash(paths: string[]): Promise<void>
   /** Replaces the default limits, for tests. */
   limits?: Partial<FilesLimits>
+  /** Overrides temp-file fchmod during atomic replacement, for tests. */
+  chmodHandle?(handle: FileHandle, mode: number): Promise<void>
 }
 
 function byCodeUnit(a: string, b: string): number {
@@ -264,6 +266,37 @@ const versionOf = (bytes: Buffer): string => createHash('sha256').update(bytes).
 
 // Windows refuses to replace a file another program holds open; a write in place still works.
 const RENAME_REFUSED: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+// Filesystems without POSIX mode support (e.g. WSL 9P shares, DrvFS without metadata, SMB/CIFS,
+// FAT/exFAT, and some FUSE mounts) reject fchmod on a freshly written temporary file.
+const CHMOD_UNSUPPORTED: ReadonlySet<string> = new Set([
+  'EPERM',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EINVAL',
+  'ENOSYS',
+])
+
+/**
+ * Restores POSIX mode bits on an open temporary file handle where supported. Windows has no POSIX
+ * umask or permission bits and 9P/UNC redirectors reject fchmod, so it is skipped on win32; on
+ * POSIX, unsupported-filesystem errors are ignored while real I/O errors propagate.
+ */
+export async function preserveFileMode(
+  handle: { chmod(mode: number): Promise<void> },
+  mode: number,
+  platform: Platform,
+): Promise<void> {
+  if (platform === 'win32') return
+  const bits = mode & 0o7777
+  if (bits === 0) return
+  try {
+    await handle.chmod(bits)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+    if (!CHMOD_UNSUPPORTED.has(code)) throw error
+  }
+}
 
 function isBinary(bytes: Buffer): boolean {
   return bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)
@@ -1668,14 +1701,18 @@ export class FilesService {
       this.paths.dirname(real),
       `.${this.paths.basename(real)}.${randomBytes(4).toString('hex')}.kettu-tmp`,
     )
-    const handle = await open(temp, 'wx', mode & 0o7777)
+    const fileMode = mode & 0o7777
+    const handle = await open(temp, 'wx', fileMode || 0o666)
     try {
       await handle.writeFile(bytes)
       // The mode given to open is reduced by the umask.
-      await handle.chmod(mode & 0o7777)
+      const chmodTarget = this.deps.chmodHandle
+        ? { chmod: (nextMode: number) => this.deps.chmodHandle!(handle, nextMode) }
+        : handle
+      await preserveFileMode(chmodTarget, fileMode, this.deps.platform)
       await handle.sync()
     } catch (error) {
-      await handle.close()
+      await handle.close().catch(() => {})
       await unlink(temp).catch(() => {})
       throw error
     }

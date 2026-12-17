@@ -1,17 +1,20 @@
 import {
+  chmod,
   lstat,
   mkdir,
+  readdir,
   readFile,
   readlink,
   realpath,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT, isDirectoryReadError } from '@shared/files'
-import { copyName, FilesService } from './files'
+import { copyName, FilesService, preserveFileMode } from './files'
 import { createExec, type Exec } from './git/exec'
 import { tempFolder } from './testing/temp'
 
@@ -1183,4 +1186,160 @@ describe('FilesService read and write size limits', () => {
       expect(rejected[0]!.reason).toMatchObject({ code: 'conflict' })
     }
   })
+})
+
+function errno(code: string, syscall = 'fchmod'): NodeJS.ErrnoException {
+  return Object.assign(new Error(`${code}: ${syscall} failed`), { code, syscall })
+}
+
+describe('preserveFileMode', () => {
+  it('skips fchmod on win32 without calling handle.chmod', async () => {
+    let calls = 0
+    await preserveFileMode(
+      {
+        chmod: async () => {
+          calls++
+          throw errno('EPERM')
+        },
+      },
+      0o100644,
+      'win32',
+    )
+    expect(calls).toBe(0)
+  })
+
+  it('ignores unsupported-filesystem fchmod errors on POSIX', async () => {
+    for (const platform of ['linux', 'darwin'] as const) {
+      for (const code of ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL', 'ENOSYS']) {
+        const seenModes: number[] = []
+        await preserveFileMode(
+          {
+            chmod: async (mode) => {
+              seenModes.push(mode)
+              throw errno(code)
+            },
+          },
+          0o100644,
+          platform,
+        )
+        expect(seenModes).toEqual([0o644])
+      }
+    }
+  })
+
+  it('skips fchmod when mode has no permission bits', async () => {
+    let calls = 0
+    await preserveFileMode(
+      {
+        chmod: async () => {
+          calls++
+        },
+      },
+      0o100000,
+      'linux',
+    )
+    expect(calls).toBe(0)
+  })
+
+  it('rethrows non-permission I/O errors from fchmod on POSIX', async () => {
+    for (const code of ['EIO', 'ENOSPC', 'EBADF', 'EACCES']) {
+      const error = errno(code)
+      await expect(
+        preserveFileMode(
+          {
+            chmod: async () => {
+              throw error
+            },
+          },
+          0o644,
+          'linux',
+        ),
+      ).rejects.toBe(error)
+    }
+    const unexpected = new Error('unexpected chmod failure')
+    await expect(
+      preserveFileMode(
+        {
+          chmod: async () => {
+            throw unexpected
+          },
+        },
+        0o644,
+        'darwin',
+      ),
+    ).rejects.toBe(unexpected)
+  })
+})
+
+describe('FilesService write mode preservation', () => {
+  it('completes saves when fchmod throws EPERM or ENOTSUP without deleting the target or leaking temp files', async () => {
+    const { root } = await setup()
+    const target = path.join(root, 'README.md')
+    await writeFile(target, '# Initial\n')
+
+    for (const code of ['EPERM', 'ENOTSUP']) {
+      let chmodCalls = 0
+      const files = new FilesService({
+        exec: noGit,
+        platform: process.platform === 'win32' ? 'win32' : 'linux',
+        media: async () => null,
+        describeMedia: async () => null,
+        trash: async () => {},
+        chmodHandle: async () => {
+          chmodCalls++
+          throw errno(code)
+        },
+      })
+
+      const before = await files.read(root, 'README.md', true)
+      expect(before.kind).toBe('text')
+      if (before.kind !== 'text') continue
+
+      const nextText = `# Updated after ${code}\n`
+      const written = await files.write(root, 'README.md', nextText, before.version)
+      expect(written.size).toBe(Buffer.byteLength(nextText))
+      expect(await readFile(target, 'utf8')).toBe(nextText)
+      expect(await readdir(root)).toEqual(['README.md'])
+      expect(chmodCalls).toBe(process.platform === 'win32' ? 0 : 1)
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves POSIX permission bits on native filesystems when fchmod succeeds',
+    async () => {
+      const { root, files } = await setup()
+      const script = path.join(root, 'deploy.sh')
+      await writeFile(script, '#!/bin/sh\necho old\n')
+      await chmod(script, 0o755)
+
+      await files.write(root, 'deploy.sh', '#!/bin/sh\necho new\n', null)
+      expect(await readFile(script, 'utf8')).toBe('#!/bin/sh\necho new\n')
+      expect((await stat(script)).mode & 0o777).toBe(0o755)
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'rethrows non-permission fchmod errors and leaves the target intact without temp leftovers',
+    async () => {
+      const { root } = await setup()
+      const target = path.join(root, 'notes.md')
+      await writeFile(target, 'original content\n')
+
+      const ioError = errno('EIO')
+      const files = new FilesService({
+        exec: noGit,
+        platform: 'linux',
+        media: async () => null,
+        describeMedia: async () => null,
+        trash: async () => {},
+        chmodHandle: async () => {
+          throw ioError
+        },
+      })
+
+      await expect(files.write(root, 'notes.md', 'updated content\n', null)).rejects.toBe(ioError)
+      expect(await readFile(target, 'utf8')).toBe('original content\n')
+      expect(await readdir(root)).toEqual(['notes.md'])
+    },
+  )
 })
