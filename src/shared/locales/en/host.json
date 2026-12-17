@@ -852,6 +852,7 @@
     "setupStopped": "stopped",
     "keptUncommitted_one": "Kept {{repo}} (1 uncommitted change)",
     "keptUncommitted_other": "Kept {{repo}} ({{count}} uncommitted changes)",
+    "keptNested": "Kept {{repo}} (contains kept child repository)",
     "noValidRepos": "No Git repository with commits is available for a worktree",
     "tooManyRepos": "Select which repositories to include in this worktree",
     "repoNotInProject": "{{path}} is not an available Git repository in this project",

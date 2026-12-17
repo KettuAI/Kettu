@@ -843,6 +843,7 @@
     "branchGone": "分支 {{branch}} 已不存在",
     "setupStopped": "已停止",
     "keptUncommitted_other": "已保留 {{repo}}（{{count}} 处未提交更改）",
+    "keptNested": "已保留 {{repo}}（包含未清理的子仓库）",
     "noValidRepos": "没有包含提交的 Git 仓库可用于创建工作树",
     "tooManyRepos": "请先选择要加入此工作树的仓库",
     "repoNotInProject": "{{path}} 不是当前项目中可用的 Git 仓库",

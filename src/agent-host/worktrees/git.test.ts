@@ -730,6 +730,26 @@ describe('createWorktreeGit', () => {
       const broken = await worktrees.resolveLinkedWorktree(brokenDir)
       expect(broken.kind).toBe('invalid')
 
+      // Broken linked worktree of a submodule (`.../.git/modules/vendor/worktrees/...`) must be invalid.
+      const brokenSubWt = path.join(dir, 'app-worktrees', 'broken-sub-wt')
+      await mkdir(brokenSubWt, { recursive: true })
+      await writeFile(
+        path.join(brokenSubWt, '.git'),
+        `gitdir: ${path.join(project, '.git', 'modules', 'vendor', 'worktrees', 'does-not-exist')}\n`,
+      )
+      expect((await worktrees.resolveLinkedWorktree(brokenSubWt)).kind).toBe('invalid')
+
+      // Broken submodule inside a linked worktree (`.../.git/worktrees/wt/modules/vendor`) is not a linked worktree.
+      const brokenSubInWt = path.join(dir, 'app-worktrees', 'broken-sub-in-wt')
+      await mkdir(brokenSubInWt, { recursive: true })
+      await writeFile(
+        path.join(brokenSubInWt, '.git'),
+        `gitdir: ${path.join(project, '.git', 'worktrees', 'wt-1', 'modules', 'does-not-exist')}\n`,
+      )
+      expect(await worktrees.resolveLinkedWorktree(brokenSubInWt)).toEqual({
+        kind: 'not_linked_worktree',
+      })
+
       // 被手动移动脱离主仓 `git worktree list` 登记的目录。
       const origWt = path.join(dir, 'orig-wt')
       const movedWt = path.join(dir, 'moved-wt')

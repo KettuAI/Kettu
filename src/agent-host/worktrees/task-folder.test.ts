@@ -1346,4 +1346,160 @@ describe('multi-repository task-folder worktrees', () => {
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('creates, inspects, renames, recreates, extends, and removes multi-repo worktrees for a superproject with git submodules (#6393)', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-submod-wt-')))
+    try {
+      const originA = await initRepo(path.join(tmp, 'origin-a'), 'main')
+      const originB = await initRepo(path.join(tmp, 'origin-b'), 'main')
+      const superRepo = await initRepo(path.join(tmp, 'super'), 'main')
+
+      git(superRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', originA, 'sub-a')
+      git(superRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', originB, 'libs/sub-b')
+      git(superRepo, 'commit', '-q', '-m', 'add submodules')
+      // Ensure submodule.recurse=true does not collide with nested worktree creation.
+      git(superRepo, 'config', 'submodule.recurse', 'true')
+
+      const subA = await realpath(path.join(superRepo, 'sub-a'))
+      const subB = await realpath(path.join(superRepo, 'libs', 'sub-b'))
+      const wtRoot = path.join(tmp, 'worktrees')
+
+      // 1. Create a multi-repo worktree covering superproject + both submodules.
+      const record = await worktrees.create({
+        projectPath: superRepo,
+        projectRoot: superRepo,
+        projectRepositories: [superRepo, subA, subB],
+        root: wtRoot,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'submodule workflow',
+      })
+      expect(record.repositories).toHaveLength(3)
+      expect(await worktrees.isIntact!(record)).toBe(true)
+      const [wtSuper, wtA, wtB] = record.repositories!
+      expect(wtSuper!.repo).toBe(superRepo)
+      expect(wtSuper!.path).toBe(record.path)
+      expect(wtA!.repo).toBe(subA)
+      expect(wtA!.path).toBe(path.join(record.path, 'sub-a'))
+      expect(wtB!.repo).toBe(subB)
+      expect(wtB!.path).toBe(path.join(record.path, 'libs', 'sub-b'))
+      for (const entry of record.repositories!) {
+        expect(git(entry.path, 'branch', '--show-current').trim()).toBe(record.branch)
+      }
+
+      // 2. Rename all 3 repositories atomically.
+      const renamed = await worktrees.renameBranch({
+        projectPath: superRepo,
+        record,
+        template: 'kettu/{slug}',
+        slug: 'submod rename',
+      })
+      expect(renamed).toBe('kettu/submod-rename')
+      record.branch = renamed!
+      for (const entry of record.repositories!) {
+        expect(git(entry.path, 'branch', '--show-current').trim()).toBe('kettu/submod-rename')
+      }
+
+      // 3. Inspect when clean reports 0 uncommitted across superproject and submodules.
+      const cleanState = await worktrees.inspect(superRepo, record)
+      expect(cleanState.uncommitted).toBe(0)
+      expect(cleanState.merged).toBe(true)
+
+      // 4. Dirty file inside sub-a is counted once (on sub-a, not duplicated on superproject),
+      // and partial remove keeps both sub-a and its enclosing superproject while cleanly removing sub-b.
+      const dirtyFile = path.join(wtA!.path, 'wip.txt')
+      await writeFile(dirtyFile, 'work in progress\n')
+      const dirtyState = await worktrees.inspect(superRepo, record)
+      expect(dirtyState.uncommitted).toBe(1)
+      expect(dirtyState.repositories!.find((r) => r.repo === superRepo)?.uncommitted).toBe(0)
+      expect(dirtyState.repositories!.find((r) => r.repo === subA)?.uncommitted).toBe(1)
+      expect(dirtyState.repositories!.find((r) => r.repo === subB)?.uncommitted).toBe(0)
+
+      const partial = await worktrees.remove(superRepo, record, {
+        branch: 'delete',
+        expected: dirtyState,
+      })
+      expect(partial.branchDeleted).toBe(false)
+      expect(partial.kept?.map((k) => k.repo)).toEqual([subA, superRepo])
+      expect(await exists(wtA!.path)).toBe(true)
+      expect(await exists(wtSuper!.path)).toBe(true)
+      // Empty mountpoint for removed sub-b is restored so superproject stays clean of `D libs/sub-b`.
+      expect(git(wtSuper!.path, 'status', '--porcelain=v1', '--', 'libs/sub-b').trim()).toBe('')
+
+      // 5. Runtime addRepository refuses a non-empty target directory, then succeeds once empty.
+      const remainingTwo: WorktreeRecord = { ...record, repositories: [wtSuper!, wtA!] }
+      const blockingFile = path.join(wtB!.path, 'blocking.txt')
+      await writeFile(blockingFile, 'do not overwrite\n')
+      await expect(
+        worktrees.addRepository({
+          projectRoot: superRepo,
+          sessionCwd: superRepo,
+          record: remainingTwo,
+          repositoryPath: subB,
+          base: 'main',
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      await rm(blockingFile)
+
+      const readdedB = await worktrees.addRepository({
+        projectRoot: superRepo,
+        sessionCwd: superRepo,
+        record: remainingTwo,
+        repositoryPath: subB,
+        base: 'main',
+      })
+      expect(readdedB.repo).toBe(subB)
+      expect(readdedB.path).toBe(wtB!.path)
+      expect(git(readdedB.path, 'branch', '--show-current').trim()).toBe(record.branch)
+
+      // 6. Clean up dirty file, commit inside sub-a (unstaged in super), verify super still reports
+      // uncommitted === 0 while staging `git add sub-a` in super IS counted as uncommitted === 1.
+      await rm(dirtyFile)
+      const fullRecord: WorktreeRecord = { ...record, repositories: [wtSuper!, wtA!, readdedB] }
+      await commit(wtA!.path, 'feature.txt', 'submodule commit\n')
+      const afterSubCommit = await worktrees.inspect(superRepo, fullRecord)
+      expect(afterSubCommit.uncommitted).toBe(0)
+      expect(afterSubCommit.repositories!.find((r) => r.repo === superRepo)?.uncommitted).toBe(0)
+      expect(afterSubCommit.repositories!.find((r) => r.repo === subA)?.unpushed).toBe(1)
+
+      git(wtSuper!.path, 'add', 'sub-a')
+      const afterStagedPointer = await worktrees.inspect(superRepo, fullRecord)
+      expect(afterStagedPointer.repositories!.find((r) => r.repo === superRepo)?.uncommitted).toBe(
+        1,
+      )
+      git(wtSuper!.path, 'reset', 'HEAD', '--', 'sub-a')
+
+      // 7. Remove with branch: 'keep', then recreate all 3 worktrees cleanly.
+      const readyToRemove = await worktrees.inspect(superRepo, fullRecord)
+      expect(readyToRemove.uncommitted).toBe(0)
+      const keptBranches = await worktrees.remove(superRepo, fullRecord, {
+        branch: 'keep',
+        expected: readyToRemove,
+      })
+      expect(keptBranches).toEqual({ branchDeleted: false })
+      expect(await exists(fullRecord.path)).toBe(false)
+
+      await worktrees.recreate(superRepo, fullRecord, {
+        projectRoot: superRepo,
+        projectRepositories: [superRepo, subA, subB],
+      })
+      expect(await worktrees.isIntact!(fullRecord)).toBe(true)
+      expect(await exists(path.join(wtA!.path, 'feature.txt'))).toBe(true)
+
+      // 8. Final full removal (discarding the unmerged branch) cleans container and all branches.
+      const finalInspect = await worktrees.inspect(superRepo, fullRecord)
+      expect(finalInspect.uncommitted).toBe(0)
+      const removed = await worktrees.remove(superRepo, fullRecord, {
+        branch: 'discard',
+        expected: finalInspect,
+      })
+      expect(removed).toEqual({ branchDeleted: true })
+      expect(await exists(fullRecord.path)).toBe(false)
+      expect(git(superRepo, 'branch', '--list', fullRecord.branch).trim()).toBe('')
+      expect(git(subA, 'branch', '--list', fullRecord.branch).trim()).toBe('')
+      expect(git(subB, 'branch', '--list', fullRecord.branch).trim()).toBe('')
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

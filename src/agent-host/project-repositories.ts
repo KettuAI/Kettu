@@ -11,6 +11,7 @@ import type { Platform } from '@shared/platform'
 import { GIT_TIMEOUT_MS, type Exec } from './git/exec'
 import { mapLimit } from './map-limit'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey } from './paths'
+import { parseDotGitPointer, resolveGitPath } from './worktrees/git'
 
 export const MAX_DISCOVERED_REPOSITORIES = 64
 export const MAX_IGNORED_REPOSITORIES = 200
@@ -41,6 +42,7 @@ export const DEEP_DISCOVERY_IGNORED_DIRS: ReadonlySet<string> = new Set([
 ])
 const MAX_WORKSPACE_FILES = 8
 const MAX_WORKSPACE_BYTES = 256 * 1024
+const MAX_DOT_GIT_FILE_BYTES = 4096
 const PROBE_CONCURRENCY = 8
 const DEEP_PROGRESS_INTERVAL_MS = 60
 const DEEP_PROGRESS_DIR_STEP = 16
@@ -115,6 +117,143 @@ export async function isInRepository(folder: string, platform: Platform): Promis
   }
 }
 
+async function readDotGitPointerFile(folder: string, platform: Platform): Promise<string | null> {
+  const dotGit = api(platform).join(folder, '.git')
+  try {
+    const info = await stat(dotGit)
+    if (!info.isFile() || info.size === 0 || info.size > MAX_DOT_GIT_FILE_BYTES) return null
+    return parseDotGitPointer(await readFile(dotGit, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+async function readFirstLine(filePath: string): Promise<string | null> {
+  try {
+    const info = await stat(filePath)
+    if (!info.isFile() || info.size === 0 || info.size > MAX_DOT_GIT_FILE_BYTES) return null
+    const line = (await readFile(filePath, 'utf8')).replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]
+    const trimmed = line?.trim() ?? ''
+    return trimmed === '' ? null : trimmed
+  } catch {
+    return null
+  }
+}
+
+async function pathStatExists(target: string): Promise<boolean> {
+  try {
+    await stat(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Linked worktree gitdirs always contain `commondir` and `gitdir` files; submodule gitdirs do not. */
+async function isLinkedWorktreeGitDir(gitDir: string, platform: Platform): Promise<boolean> {
+  const p = api(platform)
+  return (
+    (await pathStatExists(p.join(gitDir, 'commondir'))) ||
+    (await pathStatExists(p.join(gitDir, 'gitdir')))
+  )
+}
+
+/**
+ * Finds whether `folder` lies inside a repository and resolves the existing `.git/modules` roots
+ * belonging to that enclosing repository (including its common dir when `folder` is a worktree).
+ */
+async function resolveEnclosingRepository(
+  folder: string,
+  platform: Platform,
+): Promise<{ inRepository: boolean; moduleRoots: string[] }> {
+  const p = api(platform)
+  let current = folder
+  let enclosingGitDir: string | null = null
+  let inRepository = false
+
+  for (;;) {
+    const kind = await gitEntry(current)
+    if (kind !== null) {
+      inRepository = true
+      if (kind === 'directory') {
+        enclosingGitDir = p.join(current, '.git')
+      } else {
+        const pointer = await readDotGitPointerFile(current, platform)
+        if (pointer !== null) {
+          enclosingGitDir = resolveGitPath(current, pointer, platform)
+        }
+      }
+      break
+    }
+    const parent = p.dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+
+  if (!inRepository || enclosingGitDir === null) {
+    return { inRepository, moduleRoots: [] }
+  }
+
+  const candidates = [p.join(enclosingGitDir, 'modules')]
+  const commonRaw = await readFirstLine(p.join(enclosingGitDir, 'commondir'))
+  if (commonRaw !== null) {
+    const commonDir = resolveGitPath(enclosingGitDir, commonRaw, platform)
+    candidates.push(p.join(commonDir, 'modules'))
+  }
+
+  const moduleRoots: string[] = []
+  const seen = new Set<string>()
+  for (const candidate of candidates) {
+    if (!(await defaultIsDirectory(candidate))) continue
+    const canonical = await canonicalizePath(candidate, platform, fsRealpath).catch(() =>
+      p.resolve(candidate),
+    )
+    const key = pathKey(canonical, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    moduleRoots.push(canonical)
+  }
+
+  return { inRepository, moduleRoots }
+}
+
+/**
+ * True when `folder`'s `.git` file points to a submodule gitdir owned by the enclosing repository
+ * (under its `.git/modules/`), excluding linked worktrees and external or broken pointers.
+ */
+async function isProjectSubmodule(
+  folder: string,
+  moduleRoots: readonly string[],
+  platform: Platform,
+): Promise<boolean> {
+  if (moduleRoots.length === 0) return false
+  const pointer = await readDotGitPointerFile(folder, platform)
+  if (pointer === null) return false
+  const target = resolveGitPath(folder, pointer, platform)
+  let canonicalTarget: string
+  try {
+    canonicalTarget = await canonicalizePath(target, platform, fsRealpath)
+  } catch {
+    return false
+  }
+  if (!(await defaultIsDirectory(canonicalTarget))) return false
+  if (!moduleRoots.some((root) => isInside(canonicalTarget, root, platform))) return false
+  if (!(await pathStatExists(api(platform).join(canonicalTarget, 'HEAD')))) return false
+  if (await isLinkedWorktreeGitDir(canonicalTarget, platform)) return false
+  return true
+}
+
+async function classifyFolder(
+  folder: string,
+  moduleRoots: readonly string[],
+  platform: Platform,
+): Promise<'repository' | 'skipped' | 'plain'> {
+  const kind = await gitEntry(folder)
+  if (kind === null) return 'plain'
+  if (kind === 'directory') return 'repository'
+  return (await isProjectSubmodule(folder, moduleRoots, platform)) ? 'repository' : 'skipped'
+}
+
 /** The names of the real folders in `folder`, leaving out dot folders, node_modules and links. */
 async function childFolders(folder: string): Promise<string[]> {
   try {
@@ -162,11 +301,11 @@ async function ignoredBy(
 }
 
 /**
- * Finds the repositories of a project folder. A first-level folder whose `.git` is a folder is a
- * repository; one whose `.git` is a file, a linked worktree or a submodule, follows its main
- * repository and is skipped; a plain folder is looked into one level more, for wrappers such as
- * `packages/`. When the project folder is inside a repository, what that repository ignores is left
- * out.
+ * Finds the repositories of a project folder. A first-level folder whose `.git` is a folder, or a
+ * `.git` file pointing to a submodule under the enclosing repository's `.git/modules/`, is a
+ * repository; a `.git` file for a linked worktree or an external repository is skipped; a plain
+ * folder is looked into one level more, for wrappers such as `packages/`. When the project folder
+ * is inside a repository, what that repository ignores is left out.
  */
 export async function discoverRepositories(
   projectPath: string,
@@ -174,22 +313,22 @@ export async function discoverRepositories(
 ): Promise<Discovery> {
   const p = api(options.platform)
   const limit = options.limit ?? MAX_DISCOVERED_REPOSITORIES
-  const [inRepository, top] = await Promise.all([
-    isInRepository(projectPath, options.platform),
+  const [{ inRepository, moduleRoots }, top] = await Promise.all([
+    resolveEnclosingRepository(projectPath, options.platform),
     childFolders(projectPath),
   ])
   let budget = MAX_PROBED_FOLDERS
   const first = top.slice(0, budget)
   budget -= first.length
   const firstKinds = await mapLimit(first, PROBE_CONCURRENCY, (name) =>
-    gitEntry(p.join(projectPath, name)),
+    classifyFolder(p.join(projectPath, name), moduleRoots, options.platform),
   )
   const found: string[] = []
   const plain: string[] = []
   first.forEach((name, index) => {
     const kind = firstKinds[index]
-    if (kind === 'directory') found.push(name)
-    else if (kind === null) plain.push(name)
+    if (kind === 'repository') found.push(name)
+    else if (kind === 'plain') plain.push(name)
   })
 
   const children = await mapLimit(plain, PROBE_CONCURRENCY, (name) =>
@@ -201,10 +340,10 @@ export async function discoverRepositories(
   })
   const probed = second.slice(0, Math.max(0, budget))
   const secondKinds = await mapLimit(probed, PROBE_CONCURRENCY, (relative) =>
-    gitEntry(p.join(projectPath, ...relative.split('/'))),
+    classifyFolder(p.join(projectPath, ...relative.split('/')), moduleRoots, options.platform),
   )
   probed.forEach((relative, index) => {
-    if (secondKinds[index] === 'directory') found.push(relative)
+    if (secondKinds[index] === 'repository') found.push(relative)
   })
 
   const ignored = new Set(
@@ -346,8 +485,8 @@ export async function deepDiscoverRepositories(
     }),
   )
 
-  const [inRepository, top] = await Promise.all([
-    isInRepository(projectPath, options.platform),
+  const [{ inRepository, moduleRoots }, top] = await Promise.all([
+    resolveEnclosingRepository(projectPath, options.platform),
     deepChildFolders(projectPath),
   ])
   if (isAborted()) return cancelledResult(inRepository)
@@ -375,7 +514,11 @@ export async function deepDiscoverRepositories(
     head += take
 
     const kinds = await Promise.all(
-      batch.map((node) => (isAborted() ? Promise.resolve(null) : gitEntry(node.abs))),
+      batch.map((node) =>
+        isAborted()
+          ? Promise.resolve<'repository' | 'skipped' | 'plain'>('skipped')
+          : classifyFolder(node.abs, moduleRoots, options.platform),
+      ),
     )
     if (isAborted()) return cancelledResult(inRepository)
 
@@ -384,11 +527,11 @@ export async function deepDiscoverRepositories(
       scannedDirs += 1
       if (node.depth > currentDepth) currentDepth = node.depth
       const kind = kinds[index]
-      if (kind === 'directory') {
+      if (kind === 'repository') {
         if (!ignored.has(relativeKey(node.relative, options.platform))) {
           found.push(node.relative)
         }
-      } else if (kind === null && node.depth < maxDepth) {
+      } else if (kind === 'plain' && node.depth < maxDepth) {
         expand.push(node)
       }
     })

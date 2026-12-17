@@ -678,7 +678,6 @@ export class Projects {
       }
 
       const coveredByShallow =
-        kind === 'directory' &&
         relative.split('/').length <= 2 &&
         beforeScan.discovery.repositories.some(
           (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
