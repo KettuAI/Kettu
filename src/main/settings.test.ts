@@ -2310,6 +2310,44 @@ describe('multi-computer sidebar pin placement', () => {
   })
 })
 
+describe('sidebar project sort preference', () => {
+  it('defaults to manual and keeps a stored choice on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+    await save({ version: 1, appearance: { projectSort: 'activity' } })
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('activity')
+    await save({ version: 1, appearance: { projectSort: 'manual' } })
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+    for (const bad of ['recent', true, null, {}]) {
+      await save({ version: 1, appearance: { projectSort: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { projectSort: 'activity' } })
+    expect(patch).toEqual({ appearance: { projectSort: 'activity' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.projectSort).toBe('activity')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.projectSort).toBe(
+      'activity',
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('activity')
+
+    store.update(validateSettingsPatch({ appearance: { projectSort: 'manual' } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+
+    for (const bad of ['recent', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { projectSort: bad } })).toThrow()
+    }
+  })
+})
+
 describe('window always on top', () => {
   it('defaults to false and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)

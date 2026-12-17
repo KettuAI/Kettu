@@ -18,8 +18,14 @@ import {
 } from '@shared/new-session-draft'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
-import { readProjectSortMode, type ProjectSortMode } from '@shared/project-sort'
+import {
+  isProjectSortMode,
+  readProjectSortMode,
+  reconcileProjectSortPreference,
+  type ProjectSortMode,
+} from '@shared/project-sort'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
 import {
@@ -528,6 +534,8 @@ interface Persisted {
   sidebarCollapsed: boolean
   collapsedProjects: Record<string, true>
   projectSort?: ProjectSortMode
+  /** Whether `projectSort` has been reconciled with `settings.json` (`appearance.projectSort`). */
+  projectSortSynced?: boolean
   hostFilter?: string | null
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
@@ -878,8 +886,68 @@ function remembered<T>(panels: Record<string, T>): Record<string, T> {
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let lastSavedViewJson = ''
+let projectSortSynced = saved.projectSortSynced === true
+let projectSortChangedLocally = false
+const initialSavedProjectSort = isProjectSortMode(saved.projectSort) ? saved.projectSort : undefined
+
+function serializePersistedView(state: ViewStore): string {
+  const persisted: Persisted = {
+    projectPath: state.projectPath,
+    lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
+    sidebarCollapsed: state.sidebarCollapsed,
+    collapsedProjects: state.collapsedProjects,
+    projectSort: state.projectSort,
+    ...(projectSortSynced ? { projectSortSynced: true } : {}),
+    hostFilter: state.hostFilter,
+    hostOrder: state.hostOrder,
+    botOrder: state.botOrder,
+    botDensity: state.botDensity,
+    expandedBots: state.expandedBots,
+    // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
+    expandedParents: remembered(state.expandedParents),
+    showFinishedSubagents: state.showFinishedSubagents,
+    sidePanes: remembered(state.sidePane),
+    sideLast: remembered(state.sideLast),
+    sideTabs: remembered(state.sideTabs),
+    sideOrder: remembered(state.sideOrder),
+    sideDocs: remembered(state.sideDocs),
+    sideDoc: remembered(state.sideDoc),
+    sideFile: remembered(state.sideFile),
+    terminalPlacement: state.terminalPlacement,
+    bottomTerminals: remembered(state.bottomTerminalOpen),
+    boardPlacement: state.boardPlacement,
+    newSessionBoardMode: state.newSessionBoardMode,
+    boardLastOpen: state.boardLastOpen,
+    floatingBoardOpen: remembered(state.floatingBoardOpen),
+    layout: saveLayout(state.layout),
+    artifactsDisplay: state.artifactsView,
+  }
+  return JSON.stringify(persisted)
+}
+
+/** Flushes any pending debounced view persistence to localStorage immediately. */
+export function flushPersistedView(): void {
+  if (saveTimer !== undefined) {
+    clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+  const text = serializePersistedView(useViewStore.getState())
+  if (text === lastSavedViewJson) return
+  if (writeRaw(KEY, text)) lastSavedViewJson = text
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushPersistedView)
+  window.addEventListener('beforeunload', flushPersistedView)
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPersistedView()
+  })
+}
+
 useViewStore.subscribe((state, previous) => {
-  // 仅当真正需要持久化的字段发生变化时才调度 300ms 序列化，避免悬停/面板瞬时状态反复触发 JSON.stringify。
+  // Schedule a 300ms debounced serialization only when a persisted field changed.
   if (
     state.projectPath === previous.projectPath &&
     state.main === previous.main &&
@@ -913,38 +981,8 @@ useViewStore.subscribe((state, previous) => {
   }
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
-    const persisted: Persisted = {
-      projectPath: state.projectPath,
-      lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
-      sidebarCollapsed: state.sidebarCollapsed,
-      collapsedProjects: state.collapsedProjects,
-      projectSort: state.projectSort,
-      hostFilter: state.hostFilter,
-      hostOrder: state.hostOrder,
-      botOrder: state.botOrder,
-      botDensity: state.botDensity,
-      expandedBots: state.expandedBots,
-      // 限制持久化展开的父会话数量，防止 500+ 父会话下 localStorage 体积持续膨胀。
-      expandedParents: remembered(state.expandedParents),
-      showFinishedSubagents: state.showFinishedSubagents,
-      sidePanes: remembered(state.sidePane),
-      sideLast: remembered(state.sideLast),
-      sideTabs: remembered(state.sideTabs),
-      sideOrder: remembered(state.sideOrder),
-      sideDocs: remembered(state.sideDocs),
-      sideDoc: remembered(state.sideDoc),
-      sideFile: remembered(state.sideFile),
-      terminalPlacement: state.terminalPlacement,
-      bottomTerminals: remembered(state.bottomTerminalOpen),
-      boardPlacement: state.boardPlacement,
-      newSessionBoardMode: state.newSessionBoardMode,
-      boardLastOpen: state.boardLastOpen,
-      floatingBoardOpen: remembered(state.floatingBoardOpen),
-      layout: saveLayout(state.layout),
-      artifactsDisplay: state.artifactsView,
-    }
-    // 跳过非持久化 UI 状态变化产生的重复 localStorage 写入。
-    const text = JSON.stringify(persisted)
+    saveTimer = undefined
+    const text = serializePersistedView(useViewStore.getState())
     if (text === lastSavedViewJson) return
     if (writeRaw(KEY, text)) lastSavedViewJson = text
   }, 300)
@@ -2257,8 +2295,101 @@ export function openRoutine(
 
 /** Sets how the sidebar orders each host's non-pinned projects and No project group. */
 export function setProjectSort(projectSort: ProjectSortMode): void {
-  useViewStore.setState({ projectSort })
+  const next = readProjectSortMode(projectSort)
+  projectSortSynced = true
+  projectSortChangedLocally = true
+  useViewStore.setState({ projectSort: next })
+  flushPersistedView()
+  if (typeof window !== 'undefined' && typeof window.kettu?.settings?.update === 'function') {
+    const settingsState = useSettingsStore.getState()
+    if (!settingsState.loaded || settingsState.settings.appearance.projectSort !== next) {
+      void settingsState.update({ appearance: { projectSort: next } }).catch(() => {})
+    }
+  }
 }
+
+/**
+ * Reconciles initial `settings.json` `appearance.projectSort` with cached `view:v1` state.
+ * Returns the mode to migrate to `settings.json` once for upgrades from pre-settings builds,
+ * or `null` when no settings write is needed.
+ */
+export function reconcileProjectSortWithSettings(
+  settingsSort: ProjectSortMode,
+): ProjectSortMode | null {
+  if (projectSortChangedLocally) {
+    const localMode = useViewStore.getState().projectSort
+    projectSortSynced = true
+    flushPersistedView()
+    return localMode !== settingsSort ? localMode : null
+  }
+  const decision = reconcileProjectSortPreference({
+    settingsSort: readProjectSortMode(settingsSort),
+    viewSort: initialSavedProjectSort,
+    viewSynced: projectSortSynced,
+  })
+  projectSortSynced = true
+  if (useViewStore.getState().projectSort !== decision.mode) {
+    useViewStore.setState({ projectSort: decision.mode })
+  }
+  flushPersistedView()
+  return decision.migrateToSettings ? decision.mode : null
+}
+
+/** Applies a `settings:changed` update for `appearance.projectSort` into the view store. */
+export function applyProjectSortFromSettings(settingsSort: ProjectSortMode): void {
+  const next = readProjectSortMode(settingsSort)
+  projectSortSynced = true
+  if (useViewStore.getState().projectSort !== next) {
+    useViewStore.setState({ projectSort: next })
+  }
+}
+
+/** Expands the top-level Pinned group if it is currently collapsed. */
+export function expandPinnedGroup(): void {
+  useViewStore.setState((s) => {
+    if (!s.collapsedProjects[PINNED_GROUP]) return s
+    const collapsedProjects = { ...s.collapsedProjects }
+    delete collapsedProjects[PINNED_GROUP]
+    return { collapsedProjects }
+  })
+}
+
+function syncLoadedSettings(settingsSort: ProjectSortMode): void {
+  const migrated = reconcileProjectSortWithSettings(settingsSort)
+  if (
+    migrated !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.kettu?.settings?.update === 'function'
+  ) {
+    void useSettingsStore
+      .getState()
+      .update({ appearance: { projectSort: migrated } })
+      .catch(() => {})
+  }
+}
+
+if (useSettingsStore.getState().loaded) {
+  syncLoadedSettings(useSettingsStore.getState().settings.appearance.projectSort)
+}
+
+useSettingsStore.subscribe((state, previous) => {
+  if (!previous.loaded && state.loaded) {
+    syncLoadedSettings(state.settings.appearance.projectSort)
+    return
+  }
+  if (!previous.loaded) return
+  if (
+    shouldAutoExpandPinnedGroup(
+      previous.settings.appearance.sidebarPins,
+      state.settings.appearance.sidebarPins,
+    )
+  ) {
+    expandPinnedGroup()
+  }
+  if (state.settings.appearance.projectSort !== previous.settings.appearance.projectSort) {
+    applyProjectSortFromSettings(state.settings.appearance.projectSort)
+  }
+})
 
 /** 设置侧边栏 Bot 列表的缩放密度档位。 */
 export function setBotDensity(botDensity: BotSidebarDensity): void {

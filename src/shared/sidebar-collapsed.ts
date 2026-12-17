@@ -6,6 +6,7 @@ import {
   type SessionSummary,
   type StillRunning,
 } from './agent-host'
+import { hasMultiHostHeadings, pinsUnderHostHeadings } from './sidebar-pins'
 import { hostGroupKey, noProjectGroupKey, SIDEBAR_PINNED_GROUP } from './sidebar-reveal'
 import type { TaskSummary } from './workflow'
 import { buildWorkflowStepRows } from './workflow-step-rows'
@@ -389,8 +390,8 @@ export function collectVisibleSidebarOrder<
 >(view: VisibleOrderView, sources: VisibleOrderSources<TProject, TNode, TRow>): string[] {
   const expanded = (id: string) => view.expandedParents[id] ?? false
   const hosts = view.hosts ?? [null]
-  const hasHostHeadings = (view.hosts?.length ?? 0) > 1
-  const pinsUnderHost = hasHostHeadings && !view.globalPins
+  const hasHostHeadings = hasMultiHostHeadings(view.hosts)
+  const pinsUnderHost = pinsUnderHostHeadings(view.hosts, view.globalPins)
   const pinnedGroup = sources.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
   const getNoProjectGroup = sources.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = sources.keys?.hostGroup ?? hostGroupKey

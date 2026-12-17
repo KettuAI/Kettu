@@ -13,6 +13,7 @@ import type { IdleSessionsSettings } from './idle-release'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
+import type { ProjectSortMode } from './project-sort'
 import {
   DEFAULT_NOTIFICATION_SOUND_TIMING,
   DEFAULT_NOTIFICATION_SOUNDS,
@@ -315,6 +316,7 @@ export interface SettingsFile {
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
+    projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
     thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
@@ -1125,6 +1127,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarAutoFollow: true,
     closeSidePanelWithLastTab: false,
     sidebarPins: 'byHost',
+    projectSort: 'manual',
     thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],

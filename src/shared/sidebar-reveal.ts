@@ -8,6 +8,7 @@ import {
   isProjectPinned,
   type SortableSidebarRow,
 } from './session-pin'
+import { hasMultiHostHeadings, pinsUnderHostHeadings } from './sidebar-pins'
 import type { TaskSummary } from './workflow'
 import { allTaskStepSessionIds } from './workflow-step-rows'
 
@@ -679,8 +680,8 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const getNoProjectGroup = input.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = input.keys?.hostGroup ?? hostGroupKey
   const getNoProjectKey = input.keys?.noProjectKey ?? noProjectStoreKey
-  const hasHostHeadings = (input.hosts?.length ?? 0) > 1
-  const pinsUnderHost = hasHostHeadings && !input.globalPins
+  const hasHostHeadings = hasMultiHostHeadings(input.hosts)
+  const pinsUnderHost = pinsUnderHostHeadings(input.hosts, input.globalPins)
 
   const expandCollapsedKeys: string[] = []
   const expandParentIds: string[] = []
