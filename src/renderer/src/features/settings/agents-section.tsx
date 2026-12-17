@@ -276,7 +276,8 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
     : []
   const reading = useAgentReads(status, { skipAccount: officialDisabled })
   const account = status.account?.kind === 'none' ? null : status.account
-  const limits = currentLimits(newestLimits(usePlanReadings(), status), now)
+  const planReadings = usePlanReadings()
+  const limits = officialDisabled ? [] : currentLimits(newestLimits(planReadings, status), now)
   const limitSummary = summarizeAgentPlanLimits(limits, {
     harnessId: status.harnessId,
     now,

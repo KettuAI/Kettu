@@ -39,9 +39,15 @@ import {
   agentsOn,
   forgetHostAgents,
   hostAgentChanged,
+  planReadingsOf,
   setHostAgents,
   useAgentsStore,
 } from '@renderer/stores/agents'
+import { withOfficialDisabledAgents } from '@renderer/stores/agent-providers'
+import { accountAgents, limitWays, newestLimits, resetsOf } from '@renderer/lib/plan-readings'
+import { usageCards } from '@renderer/features/usage/plan-cards'
+import { dueReads, limitsView } from '@renderer/features/tray/model'
+import type { AgentStatus } from '@shared/agent-host'
 import {
   botByHandle,
   botsHostClosed,
@@ -2585,5 +2591,125 @@ describe('fromHost and fromHostEvent fast qualification paths', () => {
       forgetHostSessions(HOST_B)
       followRemoteHosts(() => true)
     }
+  })
+})
+
+describe('plan-limit views respect officialDisabled (#6702)', () => {
+  it('hides stale official plan limits across Usage cards, tray views, readings, and older-host overlays', () => {
+    const now = Date.UTC(2026, 11, 17, 12, 0, 0)
+    const staleLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 95,
+      resetsAt: now + 3 * 60 * 60_000,
+      state: 'warning' as const,
+      observedAt: now - 14 * 60 * 60_000,
+    }
+    const baseAgent = (overrides: Partial<AgentStatus> = {}): AgentStatus =>
+      ({
+        id: 'codex',
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        isDefault: true,
+        hidden: false,
+        disabled: false,
+        registered: true,
+        apiKey: null,
+        state: 'ready',
+        version: '1.0.0',
+        package: null,
+        signIn: 'signed-in',
+        authMethods: [],
+        canLogout: true,
+        account: { kind: 'account', label: 'ChatGPT Plus', email: 'dev@example.com' },
+        limits: [staleLimit],
+        resets: { count: 1, each: null, observedAt: now - 1_000 },
+        detail: null,
+        installUrl: null,
+        progress: [],
+        launchCommand: 'codex',
+        binaryOverride: null,
+        binaryCommand: null,
+        update: null,
+        updateCheckedAt: null,
+        updateSkipped: false,
+        task: null,
+        installMethods: [],
+        cli: null,
+        configDir: null,
+        kettuServer: { runs: true, active: true },
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: true,
+          forkSession: false,
+          forkAtMessage: false,
+          steering: false,
+          reports: true,
+          context: false,
+          liveContext: false,
+          account: true,
+          mcpHttp: null,
+          prompt: null,
+        },
+        ...overrides,
+      }) as AgentStatus
+
+    const disabledCodex = baseAgent({ officialDisabled: true })
+    const activeSibling = baseAgent({
+      id: 'codex~work',
+      name: 'Codex Work',
+      officialDisabled: undefined,
+      limits: [{ ...staleLimit, usedPercent: 30, state: 'ok', observedAt: now - 60_000 }],
+    })
+
+    // 1. Even with an active sibling on the same email, disabledCodex gets no limits/resets and is excluded from cards/tray/ways.
+    const readings = planReadingsOf({
+      byId: { codex: disabledCodex, 'codex~work': activeSibling },
+      hosts: {},
+    })
+    expect(newestLimits(readings, disabledCodex)).toEqual([])
+    expect(newestLimits(readings, activeSibling).map((l) => l.usedPercent)).toEqual([30])
+    expect(resetsOf(disabledCodex, null)).toBeNull()
+    expect(accountAgents([{ hostId: null, agents: [disabledCodex] }], readings)).toEqual([])
+    expect(limitWays([{ hostId: null, agents: [disabledCodex] }], () => true).size).toBe(0)
+
+    const { cards, unreported, limitsOff } = usageCards(
+      [{ hostId: null, agents: [disabledCodex] }],
+      readings,
+      { '': ['codex'] },
+      {},
+      now,
+    )
+    expect(cards).toEqual([])
+    expect(unreported).toEqual([])
+    expect(limitsOff).toEqual([])
+
+    const trayView = limitsView([disabledCodex], [], now)
+    expect(trayView.cells).toEqual([])
+    expect(dueReads([disabledCodex], [], now).size).toBe(0)
+
+    // 2. Older remote host statuses lacking `officialDisabled` are still stripped once provider config is loaded.
+    const legacyRemoteCodex = baseAgent({ officialDisabled: undefined })
+    const providersByHost = {
+      [HOST_A]: {
+        providers: [],
+        configs: { codex: { bindings: [], officialDisabled: true } },
+        loaded: true,
+        loading: false,
+      },
+    }
+    const overlaid = withOfficialDisabledAgents([legacyRemoteCodex], providersByHost, HOST_A)
+    expect(overlaid[0]?.officialDisabled).toBe(true)
+    expect(overlaid[0]?.limits).toEqual([])
+    expect(
+      planReadingsOf(
+        { byId: {}, hosts: { [HOST_A]: { byId: { codex: legacyRemoteCodex }, order: ['codex'] } } },
+        providersByHost,
+      ).size,
+    ).toBe(0)
   })
 })

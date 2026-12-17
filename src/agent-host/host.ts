@@ -3053,7 +3053,8 @@ export class AgentHost {
       }),
       bridge: this.protocolBridge,
       log: (level, message) => this.diagnostics.log(level, message),
-      onChange: (agentId) => {
+      onChange: (agentId, config) => {
+        this.agents.officialDisabledChanged(agentId, config.officialDisabled === true)
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
         this.routines?.limitsChanged(agentId)
       },

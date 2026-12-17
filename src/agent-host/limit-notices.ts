@@ -53,6 +53,7 @@ export class LimitNotices {
    * says nothing, so starting Kettu with a window already full stays quiet.
    */
   observe(status: AgentStatus, now: number): LimitNotice[] {
+    if (status.officialDisabled === true) return []
     const notices: LimitNotice[] = []
     const account = status.account?.label || status.name
     for (const limit of status.limits) {

@@ -510,4 +510,48 @@ describe('selectPlanLimitReads (#6321)', () => {
     })
     expect([...whenOnline.keys()]).toEqual([planAccountCardKey(planAccountKey(reportingRemote)!)])
   })
+
+  it('excludes officialDisabled agents from associated profile counts and plan-limit reads (#6702)', () => {
+    const disabledCodex = makeReadAgent('codex', 'codex', {
+      officialDisabled: true,
+      account: { kind: 'account', label: 'ChatGPT Plus', email: 'shared@example.com' },
+    })
+    const activeCodex = makeReadAgent('codex~work', 'codex', {
+      account: { kind: 'account', label: 'ChatGPT Plus', email: 'shared@example.com' },
+    })
+    const soloDisabledClaude = makeReadAgent('claude-code', 'claude-code', {
+      officialDisabled: true,
+      account: { kind: 'account', label: 'Claude Pro', email: 'disabled@example.com' },
+    })
+
+    const places = collectAccountPlaces([
+      {
+        hostId: null,
+        agents: [
+          { ...disabledCodex, name: 'Codex' },
+          { ...activeCodex, name: 'Codex Work' },
+          { ...soloDisabledClaude, name: 'Claude Code' },
+        ],
+      },
+    ])
+    const sharedKey = planAccountKey(activeCodex)!
+    expect(places.get(sharedKey)).toEqual([
+      { hostId: null, agentId: 'codex~work', agentName: 'Codex Work' },
+    ])
+    expect(places.has(planAccountKey(soloDisabledClaude)!)).toBe(false)
+
+    const shownHosts: PlanLimitReadHostList[] = [
+      { hostId: null, agents: [disabledCodex, soloDisabledClaude] },
+    ]
+    const waysByKey = buildWays(shownHosts)
+    const selected = selectPlanLimitReads({
+      away: false,
+      shownHosts,
+      readings: new Map(),
+      used: { '': ['codex', 'claude-code'] },
+      waysByKey,
+      requested: EMPTY_REQUESTED_PLAN_LIMITS,
+    })
+    expect(selected.size).toBe(0)
+  })
 })

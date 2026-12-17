@@ -925,6 +925,8 @@ export interface AgentStatus {
   limitsReason?: LimitsReason
   /** Legacy flag sent by older hosts when per-agent Antigravity plan-limit reading was turned off. */
   limitsOff?: boolean
+  /** True when the agent's official/native source is disabled in Model Providers settings. */
+  officialDisabled?: boolean
   /** Its sign-in and session history are shared with the vendor's own apps (Antigravity). */
   sharesSignIn?: boolean
   /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */

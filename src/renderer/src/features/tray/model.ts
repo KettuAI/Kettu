@@ -158,7 +158,13 @@ export const LIMITS_FADE_MS = 30 * 60_000
 
 /** The agents of this computer whose accounts the panel lists. */
 function shownAgents(agents: readonly AgentStatus[]): AgentStatus[] {
-  return agents.filter((agent) => agent.registered !== false && !agent.disabled && !agent.hidden)
+  return agents.filter(
+    (agent) =>
+      agent.registered !== false &&
+      !agent.disabled &&
+      !agent.hidden &&
+      agent.officialDisabled !== true,
+  )
 }
 
 /** The ring a cell names: primary summary pool for Antigravity, else used-up last reset or fullest. */

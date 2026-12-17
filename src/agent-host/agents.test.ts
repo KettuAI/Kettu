@@ -102,6 +102,7 @@ async function createManager(options: {
   settings: () => HostSettings
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (program: string) => Promise<CliVersion>
+  isOfficialDisabled?: (agentId: AgentId) => boolean
 }) {
   const root = await tempFolder('kettu-agents-remembered-')
   const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
@@ -144,6 +145,7 @@ async function createManager(options: {
     status: (status) => emitted.push(status),
     processes: () => {},
     authCommands: () => {},
+    ...(options.isOfficialDisabled ? { isOfficialDisabled: options.isOfficialDisabled } : {}),
   })
   return { agents, program, emitted, rememberedSnapshots }
 }
@@ -5531,5 +5533,169 @@ describe('Devin cold-start model discovery (#6684)', () => {
     } finally {
       await unsupported.agents.stopAll()
     }
+  })
+})
+
+describe('AgentManager officialDisabled limit clearing (#6702)', () => {
+  it('clears cached limits, errors, resets, and persisted agents.json when official source is disabled', async () => {
+    let officialDisabled = false
+    const detect = vi.fn(async (): Promise<Detection> => ({
+      state: 'not-installed',
+      detail: 'missing',
+      reason: { kind: 'not-installed' },
+    }))
+    const { agents, emitted, rememberedSnapshots } = await createManager({
+      catalog: [CODEX],
+      settings: () => makeSettings(),
+      detect,
+      isOfficialDisabled: (agentId) => agentId === 'codex' && officialDisabled,
+    })
+
+    const staleLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 95,
+      resetsAt: 1_770_600_000_000,
+      state: 'warning' as const,
+      observedAt: 1_770_000_000_000,
+    }
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: { kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' },
+          limits: [staleLimit],
+        },
+      },
+    })
+
+    // Seed internal limitsError, resets, and balances as well to verify complete cleanup.
+    const slot = (
+      agents as unknown as {
+        slots: Map<
+          AgentId,
+          {
+            limitsReadAt: number
+            limitsError: string | null
+            limitsErrorAction: { kind: 'verify-account'; url: string } | null
+            resets: { count: number; each: null; observedAt: number } | null
+            resetsError: 'failed' | null
+            resetsReadAt: number
+            balances: { label: string; amount: number; currency: string }[]
+          }
+        >
+      }
+    ).slots.get('codex')!
+    slot.limitsReadAt = 1_770_000_000_000
+    slot.limitsError = 'rate limit poll failed'
+    slot.limitsErrorAction = { kind: 'verify-account', url: 'https://example.com/verify' }
+    slot.resets = { count: 2, each: null, observedAt: 1_770_000_000_000 }
+    slot.resetsError = 'failed'
+    slot.resetsReadAt = 1_770_000_000_000
+    slot.balances = [{ label: 'Credits', amount: 12, currency: 'USD' }]
+
+    expect(agents.status('codex').limits).toEqual([staleLimit])
+    expect(agents.limitsOf('codex')).toEqual([staleLimit])
+    expect(agents.cachedUsageLimits('codex')).toHaveLength(1)
+
+    emitted.length = 0
+    rememberedSnapshots.length = 0
+
+    // Disabling the official source clears cached official limits in memory and persisted state.
+    officialDisabled = true
+    agents.officialDisabledChanged('codex', true)
+
+    const disabledStatus = agents.status('codex')
+    expect(disabledStatus.officialDisabled).toBe(true)
+    expect(disabledStatus.limits).toEqual([])
+    expect(disabledStatus.limitsError).toBeUndefined()
+    expect(disabledStatus.limitsErrorAction).toBeUndefined()
+    expect(disabledStatus.resets).toBeUndefined()
+    expect(disabledStatus.resetsError).toBeUndefined()
+    expect(disabledStatus.balances).toBeUndefined()
+    expect(disabledStatus.account).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'user@example.com',
+    })
+
+    expect(slot.limitsReadAt).toBe(0)
+    expect(slot.limitsError).toBeNull()
+    expect(slot.limitsErrorAction).toBeNull()
+    expect(slot.resets).toBeNull()
+    expect(slot.resetsError).toBeNull()
+    expect(slot.resetsReadAt).toBe(0)
+    expect(slot.balances).toEqual([])
+
+    expect(agents.limitsOf('codex')).toEqual([])
+    expect(agents.cachedUsageLimits()).toEqual([])
+    expect(agents.cachedUsageLimits('codex')).toEqual([])
+    expect(emitted.at(-1)).toMatchObject({
+      id: 'codex',
+      officialDisabled: true,
+      limits: [],
+    })
+    expect(rememberedSnapshots.at(-1)?.agents.codex?.limits).toEqual([])
+
+    // Live limit updates and forced/background refreshes stay ignored while officialDisabled is true.
+    agents.setLimit('codex', staleLimit)
+    agents.allowLimits('codex')
+    agents.setExtraUsage('codex', true)
+    await agents.refreshLimits('codex')
+    await agents.refreshLimits('codex', { force: true })
+    expect(detect).not.toHaveBeenCalled()
+    expect(agents.status('codex').limits).toEqual([])
+    expect(agents.limitsOf('codex')).toEqual([])
+
+    // Re-enabling official source clears the flag on status and allows fresh limit recording.
+    emitted.length = 0
+    officialDisabled = false
+    agents.officialDisabledChanged('codex', false)
+    expect(agents.status('codex').officialDisabled).toBeUndefined()
+    expect(emitted.at(-1)?.officialDisabled).toBeUndefined()
+
+    agents.setLimit('codex', { ...staleLimit, usedPercent: 12 })
+    expect(agents.status('codex').limits.map((l) => l.usedPercent)).toEqual([12])
+  })
+
+  it('prunes stale persisted official limits on restore when officialDisabled is already enabled', async () => {
+    const { agents, rememberedSnapshots } = await createManager({
+      catalog: [CODEX],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      isOfficialDisabled: (agentId) => agentId === 'codex',
+    })
+
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: { kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' },
+          limits: [
+            {
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 95,
+              resetsAt: 1_770_600_000_000,
+              state: 'warning',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+      },
+    })
+
+    expect(agents.status('codex')).toMatchObject({
+      officialDisabled: true,
+      limits: [],
+      account: { kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' },
+    })
+    expect(agents.limitsOf('codex')).toEqual([])
+    expect(agents.cachedUsageLimits()).toEqual([])
+    expect(rememberedSnapshots.at(-1)?.agents.codex?.limits).toEqual([])
   })
 })

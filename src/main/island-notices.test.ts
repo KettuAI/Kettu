@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
-import { limitNoticeText } from '../agent-host/limit-notices'
+import { LimitNotices, limitNoticeText } from '../agent-host/limit-notices'
 import { setLocale } from './i18n'
 import { IslandBridge, type HelperProcess } from './island/bridge'
 import { buildNotices } from './island/notices'
@@ -227,6 +227,29 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     })
 
     expect(buildNotices(null, [makeHost([healthy])], NOW, 'used').notices).toEqual([])
+  })
+
+  it('ignores stale official plan limits when officialDisabled is true (#6702)', () => {
+    const disabledOfficial = makeAgent({
+      id: 'codex',
+      harnessId: 'codex',
+      name: 'Codex',
+      officialDisabled: true,
+      account: { kind: 'account', label: 'ChatGPT Plus', email: 'dev@example.com' },
+      limits: [
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 95,
+          resetsAt: NOW + 2 * DAY,
+          state: 'warning',
+        }),
+      ],
+    })
+
+    expect(buildNotices(null, [makeHost([disabledOfficial])], NOW, 'used').notices).toEqual([])
+    const tracker = new LimitNotices()
+    expect(tracker.observe(disabledOfficial, NOW)).toEqual([])
   })
 
   it('reports Used up when Gemini primary itself is exhausted', () => {

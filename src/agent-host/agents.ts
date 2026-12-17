@@ -1065,9 +1065,12 @@ function exitText(agent: string, info: ExitInfo): string {
 }
 
 // A signed-out account is not kept: whether it is still signed out shows once the agent runs.
-function rememberedEntry(slot: Slot): AgentsFile['agents'][AgentId] | null {
+function rememberedEntry(
+  slot: Slot,
+  officialDisabled = false,
+): AgentsFile['agents'][AgentId] | null {
   const account = slot.account?.kind === 'none' ? null : slot.account
-  const limits = [...slot.limits.values()]
+  const limits = officialDisabled ? [] : [...slot.limits.values()]
   const init = slot.initRecord
   const signIn = slot.answeredSignIn
   return account || limits.length > 0 || init || slot.apiKey || signIn
@@ -1373,8 +1376,8 @@ function rememberedCapabilities(
     : undefined
 }
 
-function rememberedJson(slot: Slot): string {
-  return JSON.stringify(rememberedEntry(slot))
+function rememberedJson(slot: Slot, officialDisabled = false): string {
+  return JSON.stringify(rememberedEntry(slot, officialDisabled))
 }
 
 function updateJson(h: Harness): string {
@@ -5715,7 +5718,13 @@ export class AgentManager {
       },
       account: (account) => this.setAccount(slot, account),
       balances: (balances) => {
-        if (throughGateway(slot) || codexWithoutChatGptAuth(slot)) return
+        if (
+          throughGateway(slot) ||
+          codexWithoutChatGptAuth(slot) ||
+          this.isOfficialDisabled(agentId)
+        ) {
+          return
+        }
         if (JSON.stringify(slot.balances) === JSON.stringify(balances)) return
         slot.balances = balances
         this.emit(slot)
@@ -5780,7 +5789,9 @@ export class AgentManager {
         ? {
             isBusy: () => this.antigravityBusy(slot),
             limitsObserved: (limits: PlanLimit[], now: number) => {
-              if (limits.length === 0 || throughGateway(slot)) return
+              if (limits.length === 0 || throughGateway(slot) || this.isOfficialDisabled(agentId)) {
+                return
+              }
               const merged = limits.map((limit) => {
                 if (limit.models && limit.models.length > 0) return limit
                 const existing = slot.limits.get(limit.window)
@@ -6158,14 +6169,67 @@ export class AgentManager {
     }
   }
 
+  private isOfficialDisabled(agentId: AgentId): boolean {
+    return this.deps.isOfficialDisabled?.(agentId) === true
+  }
+
+  private clearOfficialLimits(slot: Slot): void {
+    slot.limits.clear()
+    slot.limitsReadAt = 0
+    this.resetLimitsBackoff(slot)
+    this.clearLimitsError(slot)
+    this.clearAntigravityLimitsDeferred(slot)
+    slot.balances = []
+    if (slot.def.id === 'deepseek') {
+      slot.balance = null
+      slot.balanceReadAt = 0
+      slot.balanceRoute = null
+    }
+    if (slot.def.id === 'opencode') {
+      slot.providersReadAt = 0
+      slot.providersNextReadAt = 0
+      slot.providersError = null
+      slot.providers = slot.providers.map((provider) =>
+        provider.usage !== null ? { ...provider, usage: null } : provider,
+      )
+    }
+    if (slot.resetsRetry) {
+      clearTimeout(slot.resetsRetry)
+      slot.resetsRetry = null
+    }
+    slot.resets = null
+    slot.resetsError = null
+    slot.resetsReadAt = 0
+  }
+
+  /** Clears cached official plan limits when disabled and refreshes emitted agent status. */
+  officialDisabledChanged(agentId: AgentId, disabled: boolean): void {
+    const slot = this.slots.get(agentId)
+    if (!slot) return
+    if (disabled) {
+      this.clearOfficialLimits(slot)
+      if (
+        JSON.stringify(this.status(slot.id)) !== slot.lastStatus ||
+        rememberedJson(slot, true) !== slot.remembered
+      ) {
+        this.emit(slot)
+      }
+      return
+    }
+    if (JSON.stringify(this.status(slot.id)) !== slot.lastStatus) {
+      this.emit(slot)
+    }
+  }
+
   /** The plan limits the agent reported last, one per window. */
   limitsOf(agentId: AgentId): PlanLimit[] {
+    if (this.isOfficialDisabled(agentId)) return []
     return [...(this.slots.get(agentId)?.limits.values() ?? [])]
   }
 
   setLimit(agentId: AgentId, limit: PlanLimit): void {
     const slot = this.slots.get(agentId)
-    if (!slot || throughGateway(slot)) return
+    if (!slot || throughGateway(slot) || this.isOfficialDisabled(agentId)) return
     const before = slot.limits.get(limit.window)
     // Claude Code often reports a window without its utilization; the use `/usage` read for the
     // same period still holds. `/usage` gives the reset to the minute, the events to the second.
@@ -6190,7 +6254,7 @@ export class AgentManager {
   /** The plan accepts requests again: a window's block is over unless the window is full. */
   allowLimits(agentId: AgentId): void {
     const slot = this.slots.get(agentId)
-    if (!slot) return
+    if (!slot || this.isOfficialDisabled(agentId)) return
     let changed = false
     for (const [window, limit] of slot.limits) {
       const allowed = allowedLimit(limit)
@@ -6204,7 +6268,7 @@ export class AgentManager {
   /** Extra usage starts or stops covering the plan's used-up windows, as an event says. */
   setExtraUsage(agentId: AgentId, inUse: boolean): void {
     const slot = this.slots.get(agentId)
-    if (!slot) return
+    if (!slot || this.isOfficialDisabled(agentId)) return
     const before = [...slot.limits.values()]
     const now = Date.now()
     const after = inUse ? coverWithExtraUsage(before, now) : endExtraUsage(before, now)
@@ -6253,7 +6317,7 @@ export class AgentManager {
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
   ): Promise<void> {
     if (!this.has(agentId) || this.isDisabled(agentId)) return
-    if (!options?.force && this.deps.isOfficialDisabled?.(agentId) === true) return
+    if (this.isOfficialDisabled(agentId)) return
     const slot = this.slot(agentId)
     if (slot.def.id === 'opencode') return this.refreshProviders(slot, options?.force === true)
     if (slot.def.id === 'deepseek') return this.refreshBalance(slot, options?.force === true)
@@ -6344,12 +6408,14 @@ export class AgentManager {
       .then(() => this.limitedRead(slot, this.readLimits(slot, force, probesPlan)))
       .then(
         () => {
+          if (this.isOfficialDisabled(slot.id)) return
           if (!slot.limitsDeferred && !slot.limitsUnsupported) {
             this.resetLimitsBackoff(slot)
             this.limitsReadEnded(slot, null)
           }
         },
         (error: unknown) => {
+          if (this.isOfficialDisabled(slot.id)) return
           this.noteLimitsFailure(slot, error)
           this.limitsReadEnded(slot, agentError(error).message, limitsErrorActionOf(error))
           throw error
@@ -6420,6 +6486,7 @@ export class AgentManager {
     error: string | null,
     action: LimitsErrorAction | null = null,
   ): void {
+    if (this.isOfficialDisabled(slot.id)) return
     const nextAction = error ? action : null
     if (slot.limitsError === error && sameLimitsErrorAction(slot.limitsErrorAction, nextAction)) {
       return
@@ -6761,6 +6828,7 @@ export class AgentManager {
     } catch (error) {
       throw this.limitsError(slot, error)
     }
+    if (this.isOfficialDisabled(slot.id)) return
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
@@ -6818,6 +6886,7 @@ export class AgentManager {
   private async resetsRead(slot: Slot, retried: boolean): Promise<void> {
     if (slot.resetsRetry) clearTimeout(slot.resetsRetry)
     slot.resetsRetry = null
+    if (this.isOfficialDisabled(slot.id)) return
     const place = this.codexPlace(slot)
     let resets = place ? slot.resets : null
     let error: ResetsError | null = null
@@ -6839,6 +6908,7 @@ export class AgentManager {
         this.deps.diagnostics.log('warn', `${slot.name}: the reset credits read failed: ${message}`)
       }
     }
+    if (this.isOfficialDisabled(slot.id)) return
     // The expiries are tried again sooner than the next regular read, once.
     if (!retried && !this.stopped && (error === 'details' || error === 'failed')) {
       slot.resetsRetry = setTimeout(() => {
@@ -8391,6 +8461,7 @@ export class AgentManager {
     now: number,
     options?: { skipOptionsRefresh?: boolean },
   ): void {
+    if (this.isOfficialDisabled(slot.id)) return
     const wasRequired = slot.signIn === 'required'
     const beforeAccount = slot.account
     const beforeLimits = [...slot.limits.values()]
@@ -9107,7 +9178,8 @@ export class AgentManager {
             limitsBefore.length > 0 &&
             beforeEmail !== null &&
             slot.agyEmail === beforeEmail &&
-            !throughGateway(slot)
+            !throughGateway(slot) &&
+            !this.isOfficialDisabled(slot.id)
           ) {
             slot.limits = new Map(limitsBefore.map((item) => [item.window, item]))
             this.emit(slot)
@@ -10255,11 +10327,14 @@ export class AgentManager {
       const slot = this.slots.get(agentId)
       if (!slot || !entry) continue
       slot.account = entry.account
-      // Drop persisted limits for harnesses that do not read plan limits, and any window an
-      // earlier run kept under one of Claude Code's other names.
-      const keptRaw = this.hasLimits(agentId)
-        ? entry.limits.filter((limit) => planWindow(limit.window) === limit.window)
-        : []
+      // Drop persisted limits for harnesses that do not read plan limits, agents whose official
+      // source is disabled, and any window an earlier run kept under one of Claude Code's other
+      // names.
+      const officialDisabled = this.isOfficialDisabled(agentId)
+      const keptRaw =
+        !officialDisabled && this.hasLimits(agentId)
+          ? entry.limits.filter((limit) => planWindow(limit.window) === limit.window)
+          : []
       const kept = slot.def.id === 'codex' ? pruneStaleCodexSpendLimits(keptRaw) : keptRaw
       if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
@@ -10271,7 +10346,7 @@ export class AgentManager {
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true
       slot.answeredSignIn = entry.signIn ?? null
-      slot.remembered = rememberedJson(slot)
+      slot.remembered = rememberedJson(slot, officialDisabled)
       if (slot.def.id === 'antigravity') this.decideSignIn(slot)
       this.emit(slot)
     }
@@ -10779,8 +10854,10 @@ export class AgentManager {
         }
         return accounts === provider.accounts ? provider : { ...provider, accounts }
       })
+      const officialDisabled = this.isOfficialDisabled(slot.id)
       slot.providers = providers.map((provider) => ({
         ...provider,
+        ...(officialDisabled ? { usage: null } : {}),
         loginCommand: formatCommand(
           {
             command: display.command,
@@ -10794,13 +10871,20 @@ export class AgentManager {
       slot.providersError = null
       const now = Date.now()
       slot.providersReadAt = now
-      const hasUsageError = providers.some((provider) => provider.usage?.state === 'error')
+      const hasUsageError =
+        !officialDisabled && providers.some((provider) => provider.usage?.state === 'error')
       slot.providersNextReadAt = hasUsageError ? 0 : now + this.timings.limitsMs
       slot.limits.clear()
-      for (const provider of providers) {
-        for (const limit of provider.usage?.limits ?? []) {
-          const window = `${provider.id}:${limit.window}`
-          slot.limits.set(window, { ...limit, window, label: `${provider.name} · ${limit.label}` })
+      if (!officialDisabled) {
+        for (const provider of providers) {
+          for (const limit of provider.usage?.limits ?? []) {
+            const window = `${provider.id}:${limit.window}`
+            slot.limits.set(window, {
+              ...limit,
+              window,
+              label: `${provider.name} · ${limit.label}`,
+            })
+          }
         }
       }
       const connected = providers
@@ -10841,7 +10925,9 @@ export class AgentManager {
    * own page or a terminal.
    */
   private async readBalance(slot: Slot): Promise<void> {
+    if (this.isOfficialDisabled(slot.id)) return
     await this.detectAll()
+    if (this.isOfficialDisabled(slot.id)) return
     const env = { ...this.deps.env.agentEnv(slot.id), DSH_HOME: this.dshFolder(slot) }
     const route = await readDshProvider(env)
     // A route that is gone is left to the next session: only dsh's model list tells whether
@@ -10864,6 +10950,7 @@ export class AgentManager {
       const token = await readDshAccountToken(env)
       if (token) read = await readAccountBalance({ token, now, fetch: agentNet })
     }
+    if (this.isOfficialDisabled(slot.id)) return
     const previous = slot.balanceRoute === route ? slot.balance : null
     // A failed read keeps the last balance of the same route, marked as old by its time; an
     // expired sign-in keeps none, since only signing in again shows it.
@@ -11994,6 +12081,7 @@ export class AgentManager {
   status(agentId: AgentId): AgentStatus {
     const slot = this.slot(agentId)
     const { h } = slot
+    const officialDisabled = this.isOfficialDisabled(slot.id)
     // Signed in with an API key or a cloud project, an Antigravity agent has no plan to read.
     const consoleSignIn =
       slot.def.id === 'antigravity' &&
@@ -12431,14 +12519,19 @@ export class AgentManager {
       account: slot.account,
       ...(slot.def.id === 'opencode'
         ? {
-            providers: slot.providers,
-            providersError: slot.providersError,
+            providers: officialDisabled
+              ? slot.providers.map((provider) =>
+                  provider.usage !== null ? { ...provider, usage: null } : provider,
+                )
+              : slot.providers,
+            providersError: officialDisabled ? null : slot.providersError,
           }
         : {}),
       ...(slot.def.id === 'pi' ? { modelProviders: slot.modelProviders } : {}),
-      ...(slot.def.id === 'deepseek' ? { balance: slot.balance } : {}),
-      ...(slot.balances.length ? { balances: slot.balances } : {}),
+      ...(slot.def.id === 'deepseek' ? { balance: officialDisabled ? null : slot.balance } : {}),
+      ...(!officialDisabled && slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
+      ...(officialDisabled ? { officialDisabled: true } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
       ...(slot.def.id === 'antigravity' && isolation ? { isolation } : {}),
       ...(slot.def.sharesSignIn &&
@@ -12454,13 +12547,13 @@ export class AgentManager {
             },
           }
         : {}),
-      limits: [...slot.limits.values()],
-      ...(slot.limitsError ? { limitsError: slot.limitsError } : {}),
-      ...(slot.limitsError && slot.limitsErrorAction
+      limits: officialDisabled ? [] : [...slot.limits.values()],
+      ...(!officialDisabled && slot.limitsError ? { limitsError: slot.limitsError } : {}),
+      ...(!officialDisabled && slot.limitsError && slot.limitsErrorAction
         ? { limitsErrorAction: slot.limitsErrorAction }
         : {}),
-      ...(slot.resets ? { resets: slot.resets } : {}),
-      ...(slot.resetsError ? { resetsError: slot.resetsError } : {}),
+      ...(!officialDisabled && slot.resets ? { resets: slot.resets } : {}),
+      ...(!officialDisabled && slot.resetsError ? { resetsError: slot.resetsError } : {}),
       detail: slot.detail ?? h.adapterNote,
       reason:
         unavailable(slot.state) && detection?.state !== 'available' ? detection?.reason : null,
@@ -12606,13 +12699,14 @@ export class AgentManager {
 
     if (agentId !== undefined) {
       const slot = this.slots.get(agentId)
-      if (!slot) return []
+      if (!slot || this.isOfficialDisabled(slot.id)) return []
       if (!this.has(slot.id) && slot.limits.size === 0) return []
       return [build(slot)]
     }
 
     const snapshots: CachedAgentUsageSnapshot[] = []
     for (const slot of this.slots.values()) {
+      if (this.isOfficialDisabled(slot.id)) continue
       const registered = this.has(slot.id)
       const hasCached = slot.limits.size > 0
       const hasSignedInAccount =
@@ -12776,7 +12870,7 @@ export class AgentManager {
         agent.lastStatus = json
         this.deps.status(status)
       }
-      const remembered = rememberedJson(agent)
+      const remembered = rememberedJson(agent, this.isOfficialDisabled(agent.id))
       if (remembered !== agent.remembered) {
         agent.remembered = remembered
         this.remember()
@@ -12842,7 +12936,7 @@ export class AgentManager {
     if (!this.deps.remember) return
     const agents: AgentsFile['agents'] = {}
     for (const [agentId, slot] of this.slots) {
-      const entry = rememberedEntry(slot)
+      const entry = rememberedEntry(slot, this.isOfficialDisabled(agentId))
       if (entry) agents[agentId] = entry
     }
     this.deps.remember({ version: 1, agents })
