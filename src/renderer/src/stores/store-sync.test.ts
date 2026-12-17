@@ -2541,6 +2541,354 @@ describe('renderer store async synchronization races', () => {
     })
   })
 
+  describe('file tabbar batch close conflict & autosave failure handling (#6483)', () => {
+    it('focuses and prompts conflicted dirty tabs instead of silently skipping them', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      let conflictDisk = makeTextContent('conflict.ts', 'v0', 'v0')
+      const writes: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'conflict.ts') return Promise.resolve(conflictDisk)
+          return Promise.resolve(makeTextContent(params?.path ?? 'x', 'clean', 'v0'))
+        }
+        if (method === 'files.write') {
+          writes.push(params?.path ?? '')
+          return Promise.resolve({ version: 'v1', size: 5 })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      for (const path of ['clean.ts', 'conflict.ts', 'keep.ts']) {
+        viewMod.openFileTab(panel, { kind: 'file', id: path })
+        filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      }
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path: 'conflict.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'local edit' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'conflict.ts', true)
+
+      conflictDisk = makeTextContent('conflict.ts', 'disk edit', 'v2')
+      filesMod.readAgain(project, 'conflict.ts')
+      await flushMicrotasks()
+      expect(
+        filesMod.useFilesStore.getState().open[project]?.find((f) => f.path === 'conflict.ts')
+          ?.changedOnDisk,
+      ).toBe(true)
+
+      viewMod.selectFileTab(panel, 'file:keep.ts')
+      const result = await filesMod.closeFileTabsBatch(panel, project, ['clean.ts', 'conflict.ts'])
+
+      expect(writes).toEqual([])
+      expect(result).toEqual({
+        closed: ['clean.ts'],
+        blocked: [{ path: 'conflict.ts', reason: 'conflict', error: null }],
+        focused: 'conflict.ts',
+        prompted: 'conflict.ts',
+      })
+      expect(viewMod.useViewStore.getState().sideDocs[panel]?.map((t) => t.id)).toEqual([
+        'conflict.ts',
+        'keep.ts',
+      ])
+      expect(viewMod.useViewStore.getState().sideFile[panel]).toBe('file:conflict.ts')
+      expect(filesMod.useFilesStore.getState().pending).toEqual({
+        projectPath: project,
+        panel,
+        path: 'conflict.ts',
+      })
+      expect(filesMod.getBuffer(project, 'conflict.ts')?.state.sliceDoc()).toBe('local edit')
+    })
+
+    it('surfaces autoSaveFile failures and chains confirmation across multiple blocked tabs', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      let conflictDisk = makeTextContent('race-conflict.ts', 'v0', 'v0')
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'race-conflict.ts') return Promise.resolve(conflictDisk)
+          return Promise.resolve(makeTextContent(params?.path ?? 'x', 'v0', 'v0'))
+        }
+        if (method === 'files.write') {
+          if (params?.path === 'ok.ts') return Promise.resolve({ version: 'v1', size: 6 })
+          if (params?.path === 'fail.ts') return Promise.reject(new Error('disk full'))
+          if (params?.path === 'race-conflict.ts') {
+            conflictDisk = makeTextContent('race-conflict.ts', 'external', 'v2')
+            return Promise.reject(Object.assign(new Error('conflict'), { code: 'conflict' }))
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      for (const path of ['clean.ts', 'ok.ts', 'fail.ts', 'race-conflict.ts', 'keep.ts']) {
+        viewMod.openFileTab(panel, { kind: 'file', id: path })
+        filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      }
+      await flushMicrotasks()
+
+      for (const path of ['ok.ts', 'fail.ts', 'race-conflict.ts']) {
+        filesMod.putBuffer(project, {
+          path,
+          version: 'v0',
+          base: EditorState.create({ doc: 'v0' }).doc,
+          state: EditorState.create({ doc: `edit-${path}` }),
+          scroll: null,
+          jumped: 0,
+        })
+        filesMod.setDirty(project, path, true)
+      }
+
+      viewMod.selectFileTab(panel, 'file:keep.ts')
+      const result = await filesMod.closeFileTabsBatch(panel, project, [
+        'clean.ts',
+        'ok.ts',
+        'fail.ts',
+        'race-conflict.ts',
+      ])
+
+      expect(result.closed).toEqual(['clean.ts', 'ok.ts'])
+      expect(result.blocked).toEqual([
+        { path: 'fail.ts', reason: 'save-failed', error: 'disk full' },
+        { path: 'race-conflict.ts', reason: 'conflict', error: null },
+      ])
+      expect(result.focused).toBe('fail.ts')
+      expect(result.prompted).toBe('fail.ts')
+      expect(viewMod.useViewStore.getState().sideFile[panel]).toBe('file:fail.ts')
+      expect(filesMod.useFilesStore.getState().pending).toEqual({
+        projectPath: project,
+        panel,
+        path: 'fail.ts',
+      })
+      expect(filesMod.useFilesStore.getState().pendingQueue).toEqual([
+        { projectPath: project, panel, path: 'race-conflict.ts' },
+      ])
+
+      // Discarding the first blocked tab advances focus + prompt to the second blocked tab.
+      const discarded = await filesMod.answerPending('discard')
+      expect(discarded).toEqual({ projectPath: project, panel, path: 'fail.ts' })
+      filesMod.closeFileTab(panel, project, discarded!.path)
+      expect(viewMod.useViewStore.getState().sideFile[panel]).toBe('file:race-conflict.ts')
+      expect(filesMod.useFilesStore.getState().pending).toEqual({
+        projectPath: project,
+        panel,
+        path: 'race-conflict.ts',
+      })
+      expect(filesMod.useFilesStore.getState().pendingQueue).toEqual([])
+
+      // Cancelling dismisses the prompt and leaves the conflicted tab focused for resolution.
+      expect(await filesMod.answerPending('cancel')).toBeNull()
+      expect(filesMod.useFilesStore.getState().pending).toBeNull()
+      expect(viewMod.useViewStore.getState().sideFile[panel]).toBe('file:race-conflict.ts')
+      expect(viewMod.useViewStore.getState().sideDocs[panel]?.map((t) => t.id)).toEqual([
+        'race-conflict.ts',
+        'keep.ts',
+      ])
+    })
+
+    it('stops the pending queue when retrying save fails and advances when save succeeds', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      let allowWrite = false
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'x', 'v0', 'v0'))
+        }
+        if (method === 'files.write') {
+          if (!allowWrite) return Promise.reject(new Error('permission denied'))
+          return Promise.resolve({ version: 'v1', size: 5 })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      for (const path of ['a.ts', 'b.ts', 'keep.ts']) {
+        viewMod.openFileTab(panel, { kind: 'file', id: path })
+        filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      }
+      await flushMicrotasks()
+
+      for (const path of ['a.ts', 'b.ts']) {
+        filesMod.putBuffer(project, {
+          path,
+          version: 'v0',
+          base: EditorState.create({ doc: 'v0' }).doc,
+          state: EditorState.create({ doc: 'edits' }),
+          scroll: null,
+          jumped: 0,
+        })
+        filesMod.setDirty(project, path, true)
+      }
+
+      await filesMod.closeFileTabsBatch(panel, project, ['a.ts', 'b.ts'])
+      expect(filesMod.useFilesStore.getState().pending?.path).toBe('a.ts')
+      expect(filesMod.useFilesStore.getState().pendingQueue.map((item) => item.path)).toEqual([
+        'b.ts',
+      ])
+
+      // Save still fails -> stays on a.ts and clears the queue so the user sees its error bar.
+      expect(await filesMod.answerPending('save')).toBeNull()
+      expect(filesMod.useFilesStore.getState().pending).toBeNull()
+      expect(filesMod.useFilesStore.getState().pendingQueue).toEqual([])
+      expect(viewMod.useViewStore.getState().sideFile[panel]).toBe('file:a.ts')
+
+      // Trigger again, then allow write before confirming Save -> closes a.ts and advances to b.ts.
+      await filesMod.closeFileTabsBatch(panel, project, ['a.ts', 'b.ts'])
+      allowWrite = true
+      const saved = await filesMod.answerPending('save')
+      expect(saved).toEqual({ projectPath: project, panel, path: 'a.ts' })
+      filesMod.closeFileTab(panel, project, saved!.path)
+      expect(filesMod.useFilesStore.getState().pending).toEqual({
+        projectPath: project,
+        panel,
+        path: 'b.ts',
+      })
+      expect(viewMod.useViewStore.getState().sideFile[panel]).toBe('file:b.ts')
+    })
+
+    it('closes elsewhere-held conflicted tabs and ignores tabs closed while autosave is in flight', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panelA = 's1'
+      const panelB = 's2'
+      const write = deferred<{ version: string; size: number }>()
+      let sharedDisk = makeTextContent('shared.ts', 'v0', 'v0')
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'shared.ts') return Promise.resolve(sharedDisk)
+          return Promise.resolve(makeTextContent(params?.path ?? 'x', 'v0', 'v0'))
+        }
+        if (method === 'files.write') return write.promise
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panelA, project)
+      filesMod.notePanel(panelB, project)
+      viewMod.openFileTab(panelA, { kind: 'file', id: 'shared.ts' })
+      viewMod.openFileTab(panelB, { kind: 'file', id: 'shared.ts' })
+      viewMod.openFileTab(panelA, { kind: 'file', id: 'vanished.ts' })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'shared.ts', preview: false })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'vanished.ts', preview: false })
+      await flushMicrotasks()
+
+      for (const path of ['shared.ts', 'vanished.ts']) {
+        filesMod.putBuffer(project, {
+          path,
+          version: 'v0',
+          base: EditorState.create({ doc: 'v0' }).doc,
+          state: EditorState.create({ doc: `dirty-${path}` }),
+          scroll: null,
+          jumped: 0,
+        })
+        filesMod.setDirty(project, path, true)
+      }
+
+      sharedDisk = makeTextContent('shared.ts', 'disk', 'v2')
+      filesMod.readAgain(project, 'shared.ts')
+      await flushMicrotasks()
+
+      const batchPromise = filesMod.closeFileTabsBatch(panelA, project, [
+        'shared.ts',
+        'vanished.ts',
+      ])
+      // Close vanished.ts manually before its in-flight autosave rejects.
+      filesMod.closeFileTab(panelA, project, 'vanished.ts')
+      write.reject(new Error('network lost'))
+
+      const result = await batchPromise
+      expect(result).toEqual({
+        closed: ['shared.ts'],
+        blocked: [],
+        focused: null,
+        prompted: null,
+      })
+      // shared.ts stays open in panelB with its dirty buffer intact.
+      expect(viewMod.useViewStore.getState().sideDocs[panelB]?.map((t) => t.id)).toEqual([
+        'shared.ts',
+      ])
+      expect(filesMod.getBuffer(project, 'shared.ts')?.state.sliceDoc()).toBe('dirty-shared.ts')
+      expect(filesMod.useFilesStore.getState().pending).toBeNull()
+    })
+
+    it('appends to pendingQueue without clobbering an already-open confirmation dialog', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      let secondDisk = makeTextContent('second.ts', 'v0', 'v0')
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'second.ts') return Promise.resolve(secondDisk)
+          return Promise.resolve(makeTextContent(params?.path ?? 'x', 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      for (const path of ['first.ts', 'second.ts']) {
+        viewMod.openFileTab(panel, { kind: 'file', id: path })
+        filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      }
+      await flushMicrotasks()
+
+      for (const path of ['first.ts', 'second.ts']) {
+        filesMod.putBuffer(project, {
+          path,
+          version: 'v0',
+          base: EditorState.create({ doc: 'v0' }).doc,
+          state: EditorState.create({ doc: `dirty-${path}` }),
+          scroll: null,
+          jumped: 0,
+        })
+        filesMod.setDirty(project, path, true)
+      }
+
+      secondDisk = makeTextContent('second.ts', 'disk', 'v2')
+      filesMod.readAgain(project, 'second.ts')
+      await flushMicrotasks()
+
+      viewMod.selectFileTab(panel, 'file:first.ts')
+      expect(filesMod.asksBeforeClose(panel, project, 'first.ts')).toBe(true)
+
+      const result = await filesMod.closeFileTabsBatch(panel, project, ['second.ts'])
+      expect(result).toEqual({
+        closed: [],
+        blocked: [{ path: 'second.ts', reason: 'conflict', error: null }],
+        focused: null,
+        prompted: null,
+      })
+      expect(filesMod.useFilesStore.getState().pending?.path).toBe('first.ts')
+      expect(filesMod.useFilesStore.getState().pendingQueue).toEqual([
+        { projectPath: project, panel, path: 'second.ts' },
+      ])
+      expect(viewMod.useViewStore.getState().sideFile[panel]).toBe('file:first.ts')
+    })
+  })
+
   describe('terminals reattach liveness & xterm WebGL disposal (#6484)', () => {
     it('skips stale replay callbacks if a terminal disappears, goes stale, or changes sink during attach', async () => {
       const termsMod = await import('./terminals')
