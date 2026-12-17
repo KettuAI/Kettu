@@ -230,6 +230,82 @@ export class AgentProviderManager {
     return null
   }
 
+  /**
+   * Synchronously resolves a bound provider for an explicit bare `modelId`, preferring
+   * `preferredProviderId` before scanning other usable bindings. Returns `null` when synchronous
+   * lookup is unavailable or no bound provider lists `modelId` with a usable route.
+   */
+  resolveBoundProviderForModelSync(
+    agentId: AgentId,
+    modelId: string,
+    preferredProviderId?: string | null,
+  ): { providerId: string; model: string } | null {
+    const trimmed = modelId.trim()
+    if (!trimmed) return null
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return null
+    const config = this.getConfig(agentId)
+    if (config.bindings.length === 0) return null
+    const getSync = this.port.getProviderSync
+    if (!getSync) return null
+
+    const matchBinding = (
+      binding: AgentProviderBinding,
+      requireEnabled: boolean,
+    ): { providerId: string; model: string } | null => {
+      const provider = getSync(binding.providerId)
+      if (!provider) return null
+      const prefix = `${managedProviderKey(binding.providerId)}/`
+      const candidateId = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
+      if (!candidateId) return null
+      const modelMeta = provider.models.find(
+        (m) => m.id === candidateId && (!requireEnabled || (m.enabled && !m.missingUpstream)),
+      )
+      if (!modelMeta) return null
+      if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
+        return null
+      }
+      return { providerId: binding.providerId, model: candidateId }
+    }
+
+    const preferred = preferredProviderId
+      ? config.bindings.find((b) => b.providerId === preferredProviderId)
+      : undefined
+    const others = preferred
+      ? config.bindings.filter((b) => b.providerId !== preferred.providerId)
+      : config.bindings
+
+    for (const requireEnabled of [true, false]) {
+      if (preferred) {
+        const hit = matchBinding(preferred, requireEnabled)
+        if (hit) return hit
+      }
+      for (const binding of others) {
+        const hit = matchBinding(binding, requireEnabled)
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+
+  /**
+   * Whether a bound provider accepts an unlisted bare model ID directly (when it defines no model
+   * catalog yet with a usable route, or when synchronous provider lookup is unavailable).
+   */
+  canPassThroughBareModelSync(agentId: AgentId, providerId: string): boolean {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return false
+    const config = this.getConfig(agentId)
+    const binding = config.bindings.find((b) => b.providerId === providerId)
+    if (!binding) return false
+    const getSync = this.port.getProviderSync
+    if (!getSync) return true
+    const provider = getSync(providerId)
+    if (!provider) return false
+    if (provider.models.length > 0) return false
+    return resolveProviderRoute(harnessId, provider, binding, null).kind !== 'unavailable'
+  }
+
   private resolveBindingDefaultModel(
     provider: ModelProvider,
     binding: Pick<AgentProviderBinding, 'mainModel'>,
