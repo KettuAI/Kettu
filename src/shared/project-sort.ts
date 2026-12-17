@@ -16,6 +16,25 @@ export function readProjectSortMode(value: unknown): ProjectSortMode {
 }
 
 /**
+ * Reconciles the durable `settings.json` project sort preference (`appearance.projectSort`) with
+ * the renderer's cached `view:v1` state on startup:
+ * - Upgrades that had `view:v1.projectSort === 'activity'` before `appearance.projectSort` existed
+ *   (`viewSynced === false`) preserve `'activity'` and request a one-time migration to settings.
+ * - Once synced (or when settings already specify a non-default mode, or localStorage was cleared),
+ *   `settings.json` is the source of truth.
+ */
+export function reconcileProjectSortPreference(params: {
+  settingsSort: ProjectSortMode
+  viewSort: ProjectSortMode | undefined
+  viewSynced: boolean
+}): { mode: ProjectSortMode; migrateToSettings: boolean } {
+  if (!params.viewSynced && params.settingsSort === 'manual' && params.viewSort === 'activity') {
+    return { mode: 'activity', migrateToSettings: true }
+  }
+  return { mode: params.settingsSort, migrateToSettings: false }
+}
+
+/**
  * Aggregated activity metrics for a project, No project group, or named project group.
  * Live attention and running flags derive purely from visible (non-archived, non-globally-pinned)
  * sessions and tasks, while `latestActivityAt` preserves real activity timestamps from archived

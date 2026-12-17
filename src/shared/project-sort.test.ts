@@ -10,6 +10,7 @@ import {
   orderHostSidebarItems,
   projectActivityTier,
   readProjectSortMode,
+  reconcileProjectSortPreference,
   summarizeProjectActivity,
   type ProjectActivityMetrics,
   type ProjectActivitySessionNode,
@@ -79,6 +80,49 @@ describe('project sort mode validation', () => {
     expect(readProjectSortMode('invalid')).toBe('manual')
     expect(readProjectSortMode(null)).toBe('manual')
     expect(readProjectSortMode(undefined)).toBe('manual')
+  })
+
+  it('reconciles durable settings preference with legacy localStorage state cleanly', () => {
+    // First upgrade from a build that only saved activity sort in localStorage migrates once.
+    expect(
+      reconcileProjectSortPreference({
+        settingsSort: 'manual',
+        viewSort: 'activity',
+        viewSynced: false,
+      }),
+    ).toEqual({ mode: 'activity', migrateToSettings: true })
+
+    // Once synced, settings.json is authoritative even if localStorage holds a stale mode.
+    expect(
+      reconcileProjectSortPreference({
+        settingsSort: 'manual',
+        viewSort: 'activity',
+        viewSynced: true,
+      }),
+    ).toEqual({ mode: 'manual', migrateToSettings: false })
+    expect(
+      reconcileProjectSortPreference({
+        settingsSort: 'activity',
+        viewSort: 'manual',
+        viewSynced: true,
+      }),
+    ).toEqual({ mode: 'activity', migrateToSettings: false })
+
+    // Fresh or cleared localStorage restores the persisted settings.json preference directly.
+    expect(
+      reconcileProjectSortPreference({
+        settingsSort: 'activity',
+        viewSort: undefined,
+        viewSynced: false,
+      }),
+    ).toEqual({ mode: 'activity', migrateToSettings: false })
+    expect(
+      reconcileProjectSortPreference({
+        settingsSort: 'manual',
+        viewSort: undefined,
+        viewSynced: false,
+      }),
+    ).toEqual({ mode: 'manual', migrateToSettings: false })
   })
 })
 

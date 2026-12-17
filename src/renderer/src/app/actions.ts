@@ -160,6 +160,7 @@ import {
   clearSubmittedNewSessionDraft,
   closeLayoutSession,
   closeSplitPane,
+  expandPinnedGroup,
   handDraftBrowserPanel,
   newSessionAt,
   newSessionNoProjectPanel,
@@ -882,6 +883,9 @@ export async function pinSession(
     'sessions.pin',
     pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
   )
+  if (pinned && scope !== 'project') {
+    expandPinnedGroup()
+  }
 }
 
 /**
