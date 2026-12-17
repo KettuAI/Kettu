@@ -322,6 +322,8 @@ export interface TestHostOptions {
   pluginHost?: boolean
   /** Optional mock OS system proxy resolver for proxy-fallback integration tests. */
   resolveSystemProxy?: HostOptions['resolveSystemProxy']
+  /** Whether the test host models a desktop app with its own local main browser. */
+  hasMainBrowser?: boolean
   /** The limits on the sessions agents start, the defaults unless given. */
   startedSessions?: HostSettings['startedSessions']
   /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
@@ -412,6 +414,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       downloadService: false,
     },
     baseEnv: { ...process.env, ...options.agentEnv },
+    ...(options.hasMainBrowser !== undefined ? { hasMainBrowser: options.hasMainBrowser } : {}),
     ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
     send: (message) => {
       sent.push(structuredClone(message))
