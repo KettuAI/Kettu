@@ -1,4 +1,4 @@
-// Pure unified aggregator for Bot "Needs you" pending items and safe dismissible extraction (#4325).
+// Pure unified aggregator for active Bot "Needs you" items requiring user action.
 
 import type { SessionSummary } from '@shared/agent-host'
 import { botDeliveryWaits } from '@shared/bot-delivery'
@@ -15,12 +15,10 @@ import {
 } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
 
-/** Category of an item contributing to a Bot's unified "Needs you" list. */
+/** Category of an active item contributing to a Bot's unified "Needs you" list. */
 export type BotNeedsYouKind =
   | 'request_waiting_user'
   | 'request_delivery'
-  | 'request_approval_timeout'
-  | 'request_failed'
   | 'channel_reply'
   | 'channel_group'
   | 'grant_ask'
@@ -31,7 +29,6 @@ export interface BotNeedsYouRequestWaitingItem {
   key: string
   kind: 'request_waiting_user'
   at: number
-  dismissible: false
   requestId: string
   request: BotRequest
   sessionId: string | null
@@ -41,27 +38,6 @@ export interface BotNeedsYouRequestDeliveryItem {
   key: string
   kind: 'request_delivery'
   at: number
-  dismissible: false
-  requestId: string
-  request: BotRequest
-  sessionId: string | null
-}
-
-export interface BotNeedsYouRequestTimeoutItem {
-  key: string
-  kind: 'request_approval_timeout'
-  at: number
-  dismissible: true
-  requestId: string
-  request: BotRequest
-  sessionId: string | null
-}
-
-export interface BotNeedsYouRequestFailedItem {
-  key: string
-  kind: 'request_failed'
-  at: number
-  dismissible: true
   requestId: string
   request: BotRequest
   sessionId: string | null
@@ -71,7 +47,6 @@ export interface BotNeedsYouChannelReplyItem {
   key: string
   kind: 'channel_reply'
   at: number
-  dismissible: false
   reply: BotChannelReplyWait
   channel: BotChannelView | undefined
   chatId: string
@@ -82,7 +57,6 @@ export interface BotNeedsYouChannelGroupItem {
   key: string
   kind: 'channel_group'
   at: number
-  dismissible: false
   channel: BotChannelView
   group: BotChannelGroupView
 }
@@ -91,7 +65,6 @@ export interface BotNeedsYouGrantAskItem {
   key: string
   kind: 'grant_ask'
   at: number
-  dismissible: false
   ask: BotGrantAsk
   request: BotRequest | undefined
   sessionId: string
@@ -101,7 +74,6 @@ export interface BotNeedsYouChatWaitingItem {
   key: string
   kind: 'chat_waiting'
   at: number
-  dismissible: false
   chat: BotChat
   sessionId: string
   summary: SessionSummary
@@ -112,15 +84,12 @@ export interface BotNeedsYouWorkflowItem {
   key: string
   kind: 'workflow_needs_you'
   at: number
-  dismissible: false
   task: TaskSummary
 }
 
 export type BotNeedsYouItem =
   | BotNeedsYouRequestWaitingItem
   | BotNeedsYouRequestDeliveryItem
-  | BotNeedsYouRequestTimeoutItem
-  | BotNeedsYouRequestFailedItem
   | BotNeedsYouChannelReplyItem
   | BotNeedsYouChannelGroupItem
   | BotNeedsYouGrantAskItem
@@ -133,56 +102,26 @@ export interface AggregateBotNeedsYouInput {
   channels?: readonly BotChannelView[]
   sessionsById?: Readonly<Record<string, SessionSummary | undefined>>
   workflowTasks?: readonly TaskSummary[]
-  now: number
 }
 
 export interface BotNeedsYouAggregation {
-  /** All items contributing to Needs you: actionable items first, dismissible reminders after. */
+  /** Active items requiring user input or decision, oldest first. */
   items: BotNeedsYouItem[]
-  /** Strictly the request IDs safe to dismiss in bulk (`failed` & `approval_timeout` only). */
-  dismissibleRequestIds: string[]
-  /** Active items requiring an explicit user decision (never bulk-dismissed). */
-  actionableCount: number
-  /** Count of dismissible reminder items (`failed` & `approval_timeout`). */
-  dismissibleCount: number
   /** Total unified Needs you item count. */
   total: number
 }
 
-function sameLocalDay(a: number, b: number): boolean {
-  const da = new Date(a)
-  const db = new Date(b)
-  return (
-    da.getFullYear() === db.getFullYear() &&
-    da.getMonth() === db.getMonth() &&
-    da.getDate() === db.getDate()
-  )
-}
-
-/** Whether a BotRequest is an active (unarchived, non-superseded) dismissible Needs-you reminder. */
-export function isDismissibleNeedsYouRequest(request: BotRequest, now: number): boolean {
-  if (request.archivedAt !== null || request.supersededBy) return false
-  if (request.status === 'approval_timeout') return true
-  if (request.status === 'failed' && sameLocalDay(request.endedAt ?? request.updatedAt, now)) {
-    return true
-  }
-  return false
-}
-
 /**
- * Aggregates every source that contributes to a Bot's `needsYouCount` (plus Bot-owned workflows
- * waiting for user input) into one ordered list with explicit safe-dismissible metadata.
+ * Aggregates every active source that requires user input or decision for a Bot (matching
+ * `BotManager.toView().needsYouCount`, plus Bot-owned workflows waiting for user input).
  *
- * Safety invariant: `dismissible` is ONLY true for unarchived, non-superseded `failed` (today)
- * and `approval_timeout` requests. Active approvals, questions, delivery choices, grant asks,
- * channel replies/groups, waiting chats, and waiting workflows are NEVER marked dismissible.
+ * Historical `failed` and `approval_timeout` requests are excluded so they stay in the Not done
+ * dock without driving timezone-dependent or stale Needs-you indicators.
  */
 export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeedsYouAggregation {
-  const { bot, requests, channels = [], sessionsById = {}, workflowTasks = [], now } = input
+  const { bot, requests, channels = [], sessionsById = {}, workflowTasks = [] } = input
 
-  const actionable: BotNeedsYouItem[] = []
-  const dismissible: BotNeedsYouItem[] = []
-  const dismissibleRequestIds: string[] = []
+  const items: BotNeedsYouItem[] = []
 
   // Track which chat sessions already have explicit escalated/grant items so we don't duplicate
   // a generic "chat waiting" row when every pending card on that chat is already itemized.
@@ -201,11 +140,10 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
     if (req.archivedAt !== null || req.supersededBy) continue
 
     if (req.status === 'waiting_user') {
-      actionable.push({
+      items.push({
         key: `req:waiting:${req.id}`,
         kind: 'request_waiting_user',
         at: req.waitingUserSince ?? req.askedAt ?? req.createdAt,
-        dismissible: false,
         requestId: req.id,
         request: req,
         sessionId: req.sessionId,
@@ -215,53 +153,23 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
     }
 
     if (req.status === 'delivered' && botDeliveryWaits(req.delivery)) {
-      actionable.push({
+      items.push({
         key: `req:delivery:${req.id}`,
         kind: 'request_delivery',
         at: req.endedAt ?? req.updatedAt,
-        dismissible: false,
         requestId: req.id,
         request: req,
         sessionId: req.sessionId,
       })
-      continue
-    }
-
-    if (req.status === 'approval_timeout') {
-      dismissible.push({
-        key: `req:timeout:${req.id}`,
-        kind: 'request_approval_timeout',
-        at: req.releasedAt ?? req.endedAt ?? req.updatedAt,
-        dismissible: true,
-        requestId: req.id,
-        request: req,
-        sessionId: req.sessionId,
-      })
-      dismissibleRequestIds.push(req.id)
-      continue
-    }
-
-    if (req.status === 'failed' && sameLocalDay(req.endedAt ?? req.updatedAt, now)) {
-      dismissible.push({
-        key: `req:failed:${req.id}`,
-        kind: 'request_failed',
-        at: req.endedAt ?? req.updatedAt,
-        dismissible: true,
-        requestId: req.id,
-        request: req,
-        sessionId: req.sessionId,
-      })
-      dismissibleRequestIds.push(req.id)
     }
   }
 
   // Pending target / SSH access approval cards.
   for (const ask of bot.grantAsks ?? []) {
-    actionable.push({
+    items.push({
       key: `grant:${ask.entryId}`,
       kind: 'grant_ask',
       at: ask.expiresAt,
-      dismissible: false,
       ask,
       request: requestBySessionId.get(ask.sessionId),
       sessionId: ask.sessionId,
@@ -272,11 +180,10 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
   // Pending external channel replies awaiting owner review.
   const channelByKey = new Map(channels.map((ch) => [ch.channelKey, ch]))
   for (const reply of bot.channelReplies ?? []) {
-    actionable.push({
+    items.push({
       key: `channel-reply:${reply.id}`,
       kind: 'channel_reply',
       at: reply.createdAt,
-      dismissible: false,
       reply,
       channel: channelByKey.get(reply.channelKey),
       chatId: reply.chatId,
@@ -289,11 +196,10 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
     const groups = botChannelConnection(channel, bot.id)?.groups ?? []
     for (const group of groups) {
       if (group.state !== 'asking') continue
-      actionable.push({
+      items.push({
         key: `channel-group:${channel.channelKey}:${group.chatId}`,
         kind: 'channel_group',
         at: group.ask?.at ?? group.at,
-        dismissible: false,
         channel,
         group,
       })
@@ -303,11 +209,10 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
   // Bot-owned running Workflow tasks currently waiting on user input.
   for (const task of workflowTasks) {
     if (task.archivedAt || task.status !== 'running' || !task.needsYou) continue
-    actionable.push({
+    items.push({
       key: `workflow:${task.id}`,
       kind: 'workflow_needs_you',
       at: task.updatedAt || task.createdAt,
-      dismissible: false,
       task,
     })
   }
@@ -327,11 +232,10 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
     const effectiveWaitCount = permCount > 0 ? permCount : 1
     if (alreadyItemized >= effectiveWaitCount) continue
 
-    actionable.push({
+    items.push({
       key: `chat:${chat.id}`,
       kind: 'chat_waiting',
       at: summary.updatedAt || chat.updatedAt,
-      dismissible: false,
       chat,
       sessionId: chat.sessionId,
       summary,
@@ -339,25 +243,11 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
     })
   }
 
-  // Actionable items oldest-first (matching existing Waiting for you queue); dismissible items newest-first.
-  actionable.sort((a, b) => a.at - b.at)
-  dismissible.sort((a, b) => b.at - a.at)
+  // Oldest first, matching the Waiting for you queue order.
+  items.sort((a, b) => a.at - b.at)
 
-  const items = [...actionable, ...dismissible]
   return {
     items,
-    dismissibleRequestIds,
-    actionableCount: actionable.length,
-    dismissibleCount: dismissible.length,
     total: items.length,
   }
-}
-
-/** Extracts ONLY request IDs safe for bulk "Clear dismissible" archiving. */
-export function collectDismissibleRequestIds(items: readonly BotNeedsYouItem[]): string[] {
-  const ids: string[] = []
-  for (const item of items) {
-    if (item.dismissible) ids.push(item.requestId)
-  }
-  return ids
 }

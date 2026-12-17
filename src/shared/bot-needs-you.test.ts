@@ -2,11 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
-import {
-  aggregateBotNeedsYou,
-  collectDismissibleRequestIds,
-  isDismissibleNeedsYouRequest,
-} from './bot-needs-you'
+import { aggregateBotNeedsYou } from './bot-needs-you'
 
 const NOW = new Date(2026, 11, 9, 14, 0, 0).getTime()
 const YESTERDAY = new Date(2026, 11, 8, 22, 0, 0).getTime()
@@ -188,8 +184,8 @@ function makeTask(id: string, overrides: Partial<TaskSummary> = {}): TaskSummary
   } as unknown as TaskSummary
 }
 
-describe('aggregateBotNeedsYou (#4325)', () => {
-  it('aggregates every Needs you source and strictly marks only failed & approval_timeout as dismissible', () => {
+describe('aggregateBotNeedsYou', () => {
+  it('aggregates active actionable Needs you sources and excludes failed and approval_timeout requests', () => {
     const bot = makeBot({
       channelReplies: [
         {
@@ -260,20 +256,17 @@ describe('aggregateBotNeedsYou (#4325)', () => {
           reportedAt: NOW - 15_000,
         },
       }),
-      makeRequest('archived-failed', {
-        status: 'failed',
-        endedAt: NOW - 5_000,
+      makeRequest('archived-waiting', {
+        status: 'waiting_user',
         archivedAt: NOW - 1_000,
       }),
-      makeRequest('superseded-failed', {
-        status: 'failed',
-        endedAt: NOW - 5_000,
+      makeRequest('superseded-waiting', {
+        status: 'waiting_user',
         supersededBy: 'retry-2',
       }),
       makeRequest('other-bot-req', {
         botId: 'bot-2',
-        status: 'failed',
-        endedAt: NOW - 5_000,
+        status: 'waiting_user',
       }),
     ]
 
@@ -307,35 +300,25 @@ describe('aggregateBotNeedsYou (#4325)', () => {
       channels,
       sessionsById,
       workflowTasks,
-      now: NOW,
     })
 
     const kinds = result.items.map((item) => item.kind)
-    expect(kinds).toContain('request_waiting_user')
-    expect(kinds).toContain('request_delivery')
-    expect(kinds).toContain('grant_ask')
-    expect(kinds).toContain('channel_reply')
-    expect(kinds).toContain('channel_group')
-    expect(kinds).toContain('chat_waiting')
-    expect(kinds).toContain('workflow_needs_you')
-    expect(kinds).toContain('request_approval_timeout')
-    expect(kinds).toContain('request_failed')
+    expect(kinds).toEqual([
+      'request_waiting_user',
+      'channel_reply',
+      'request_delivery',
+      'channel_group',
+      'chat_waiting',
+      'workflow_needs_you',
+      'grant_ask',
+    ])
 
-    // Excluded items: failed-yesterday, delivery-merged, archived-failed, superseded-failed,
+    // Excluded items: failed-today, failed-yesterday, timeout-1, delivery-merged, archived/superseded,
     // other-bot-req, joined group, archived chat, running/done workflows.
-    expect(result.total).toBe(9)
-    expect(result.actionableCount).toBe(7)
-    expect(result.dismissibleCount).toBe(2)
-
-    // Safety guarantee: ONLY failed-today and timeout-1 are dismissible.
-    expect(result.dismissibleRequestIds.sort()).toEqual(['failed-today', 'timeout-1'])
-    expect(collectDismissibleRequestIds(result.items).sort()).toEqual(['failed-today', 'timeout-1'])
-
-    // Actionable items always appear before dismissible reminders.
-    const firstDismissibleIdx = result.items.findIndex((i) => i.dismissible)
-    expect(firstDismissibleIdx).toBe(result.actionableCount)
-    expect(result.items.slice(0, firstDismissibleIdx).every((i) => !i.dismissible)).toBe(true)
-    expect(result.items.slice(firstDismissibleIdx).every((i) => i.dismissible)).toBe(true)
+    expect(result.total).toBe(7)
+    for (let i = 1; i < result.items.length; i++) {
+      expect(result.items[i]!.at).toBeGreaterThanOrEqual(result.items[i - 1]!.at)
+    }
   })
 
   it('avoids duplicating chat_waiting when a chat only waits on an itemized grant_ask or escalated request', () => {
@@ -369,7 +352,7 @@ describe('aggregateBotNeedsYou (#4325)', () => {
       }),
     ]
 
-    const result = aggregateBotNeedsYou({ bot, requests, sessionsById, now: NOW })
+    const result = aggregateBotNeedsYou({ bot, requests, sessionsById })
 
     // chat-main-sess has permissionCount=1 covered by grant-main -> no duplicate chat_waiting.
     expect(
@@ -383,36 +366,39 @@ describe('aggregateBotNeedsYou (#4325)', () => {
     expect(chat2?.kind === 'chat_waiting' ? chat2.waitingCount : 0).toBe(1)
   })
 
-  it('validates isDismissibleNeedsYouRequest boundary conditions', () => {
-    expect(
-      isDismissibleNeedsYouRequest(makeRequest('a', { status: 'failed', endedAt: NOW }), NOW),
-    ).toBe(true)
-    expect(
-      isDismissibleNeedsYouRequest(
-        makeRequest('b', { status: 'approval_timeout', endedAt: YESTERDAY }),
-        NOW,
-      ),
-    ).toBe(true)
-    expect(
-      isDismissibleNeedsYouRequest(
-        makeRequest('c', { status: 'failed', endedAt: YESTERDAY, updatedAt: YESTERDAY }),
-        NOW,
-      ),
-    ).toBe(false)
-    expect(isDismissibleNeedsYouRequest(makeRequest('d', { status: 'waiting_user' }), NOW)).toBe(
-      false,
-    )
-    expect(
-      isDismissibleNeedsYouRequest(
-        makeRequest('e', { status: 'failed', endedAt: NOW, archivedAt: NOW }),
-        NOW,
-      ),
-    ).toBe(false)
-    expect(
-      isDismissibleNeedsYouRequest(
-        makeRequest('f', { status: 'failed', endedAt: NOW, supersededBy: 'next' }),
-        NOW,
-      ),
-    ).toBe(false)
+  it('returns empty Needs you when only failed or approval_timeout requests exist without open chat cards', () => {
+    const bot = makeBot()
+    const requests = [
+      makeRequest('failed-1', { status: 'failed', endedAt: NOW - 1_000 }),
+      makeRequest('timeout-1', {
+        status: 'approval_timeout',
+        releasedAt: NOW - 2_000,
+        escalatedSessionId: 'chat-main-sess',
+      }),
+    ]
+    const sessionsById: Record<string, SessionSummary> = {
+      'chat-main-sess': makeSummary('chat-main-sess', {
+        status: 'ready',
+        permissionCount: 0,
+      }),
+    }
+
+    const withoutOpenCard = aggregateBotNeedsYou({ bot, requests, sessionsById })
+    expect(withoutOpenCard.items).toEqual([])
+    expect(withoutOpenCard.total).toBe(0)
+
+    // If the timed-out card is still open in the chat, chat_waiting keeps that live card reachable.
+    const withOpenCard = aggregateBotNeedsYou({
+      bot,
+      requests,
+      sessionsById: {
+        'chat-main-sess': makeSummary('chat-main-sess', {
+          status: 'awaiting_permission',
+          permissionCount: 1,
+        }),
+      },
+    })
+    expect(withOpenCard.items.map((item) => item.kind)).toEqual(['chat_waiting'])
+    expect(withOpenCard.total).toBe(1)
   })
 })
