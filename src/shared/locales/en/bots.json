@@ -143,6 +143,7 @@
     "barLevelPast": "Ran at {{level}}",
     "barWatchOnlyHint": "Managed by {{bot}} — you can only watch here, while the badge shows {{bot}}'s execution permission for this session.",
     "goToApproval": "Review approval",
+    "moreActions": "More actions",
     "tellBot": "Tell {{bot}}",
     "waitingInBot": "Waiting for you in {{bot}}",
     "waitingBotHandles": "{{bot}} is handling this request",

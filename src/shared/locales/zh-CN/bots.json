@@ -143,6 +143,7 @@
     "barLevelPast": "本次权限：{{level}}",
     "barWatchOnlyHint": "此会话由 {{bot}} 托管，你在这里仅可查看、不能直接输入；标签显示的是 {{bot}} 本次实际拥有的执行权限。",
     "goToApproval": "前往审批",
+    "moreActions": "更多操作",
     "tellBot": "告诉 {{bot}}",
     "waitingInBot": "在 {{bot}} 里等你处理",
     "waitingBotHandles": "{{bot}} 正在处理这个请求",
