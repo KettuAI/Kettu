@@ -3752,4 +3752,206 @@ describe('renderer store async synchronization races', () => {
       ).toEqual([wtRepoA, wtRoot, wtRepoB])
     })
   })
+
+  describe('archived session summary hydration outcomes (#6485)', () => {
+    function makeHydratedSummary(
+      id: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: '/proj-a',
+        scratch: false,
+        title: `Session ${id}`,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: 200,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    it('distinguishes RPC failure from confirmed missing sessions, does not poison miss cache, and recovers on retry', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const sessionsMod = await import('./sessions')
+
+      const parent = makeHydratedSummary('parent-1')
+      const child = makeHydratedSummary('child-1', { parentId: 'parent-1' })
+      const pendingError = deferred<{
+        summary: SessionSummary | null
+        related?: SessionSummary[]
+      }>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.summary') {
+          calls++
+          if (calls === 1) return pendingError.promise
+          return Promise.resolve({ summary: child, related: [parent] })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Two concurrent callers share the in-flight RPC: detailed caller sees the error while legacy caller gets null.
+      const detailedPromise = archivedMod.hydrateSessionSummaryResult('child-1', null, {
+        includeFamily: true,
+      })
+      const legacyPromise = archivedMod.hydrateSessionSummary('child-1', null, {
+        includeFamily: true,
+      })
+      expect(calls).toBe(1)
+
+      pendingError.reject(new Error('agent host timed out'))
+      expect(await detailedPromise).toEqual({
+        status: 'error',
+        error: 'agent host timed out',
+      })
+      expect(await legacyPromise).toBeNull()
+      expect(sessionsMod.useSessionsStore.getState().byId['child-1']).toBeUndefined()
+
+      // Failed RPC must not populate the negative miss cache; retry immediately hits the host and recovers.
+      const recovered = await archivedMod.hydrateSessionSummaryResult('child-1', null, {
+        includeFamily: true,
+        force: true,
+      })
+      expect(calls).toBe(2)
+      expect(recovered).toEqual({ status: 'found', summary: child })
+      expect(sessionsMod.useSessionsStore.getState().byId['child-1']).toEqual(child)
+      expect(sessionsMod.useSessionsStore.getState().byId['parent-1']).toEqual(parent)
+    })
+
+    it('returns not_found for confirmed missing sessions and caches misses unless forced', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const sessionsMod = await import('./sessions')
+
+      const restored = makeHydratedSummary('gone-1')
+      let calls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.summary') {
+          calls++
+          if (calls === 1) return Promise.resolve({ summary: null })
+          return Promise.resolve({ summary: restored })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      expect(
+        await archivedMod.hydrateSessionSummaryResult('gone-1', null, { includeFamily: true }),
+      ).toEqual({ status: 'not_found' })
+      expect(calls).toBe(1)
+
+      // Negative cache serves subsequent non-forced lookups without extra RPCs.
+      expect(
+        await archivedMod.hydrateSessionSummaryResult('gone-1', null, { includeFamily: true }),
+      ).toEqual({ status: 'not_found' })
+      expect(calls).toBe(1)
+
+      // Forced retry bypasses the miss cache and hydrates once present.
+      expect(
+        await archivedMod.hydrateSessionSummaryResult('gone-1', null, {
+          includeFamily: true,
+          force: true,
+        }),
+      ).toEqual({ status: 'found', summary: restored })
+      expect(calls).toBe(2)
+      expect(sessionsMod.useSessionsStore.getState().byId['gone-1']).toEqual(restored)
+    })
+
+    it('distinguishes offline remote hosts from legacy online hosts without archived-sessions-lazy', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+
+      const remoteSummary = makeHydratedSummary('remote-1', {
+        projectPath: 'kettu-host:host-lazy:/proj',
+      })
+      let calls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.summary') {
+          calls++
+          return Promise.resolve({ summary: remoteSummary })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-legacy',
+              name: 'Legacy Box',
+              platform: 'linux',
+              connection: { state: 'online', relay: 'self' },
+            },
+            {
+              id: 'host-lazy',
+              name: 'Lazy Box',
+              platform: 'linux',
+              connection: { state: 'offline' },
+            },
+          ],
+        } as never,
+      })
+
+      // Legacy online host already sent all sessions in sessions.list -> confirmed not_found without RPC.
+      expect(
+        await archivedMod.hydrateSessionSummaryResult('missing-legacy', 'host-legacy', {
+          includeFamily: true,
+        }),
+      ).toEqual({ status: 'not_found' })
+      expect(calls).toBe(0)
+
+      // Offline host cannot be confirmed missing -> error result so SessionView renders retry fallback.
+      const offlineResult = await archivedMod.hydrateSessionSummaryResult('remote-1', 'host-lazy', {
+        includeFamily: true,
+      })
+      expect(offlineResult.status).toBe('error')
+      expect(calls).toBe(0)
+
+      // Once the host reconnects with lazy archived support, retry succeeds and hydrates the summary.
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-lazy',
+              name: 'Lazy Box',
+              platform: 'linux',
+              connection: {
+                state: 'online',
+                relay: 'self',
+                features: ['archived-sessions-lazy'],
+              },
+            },
+          ],
+        } as never,
+      })
+
+      expect(
+        await archivedMod.hydrateSessionSummaryResult('remote-1', 'host-lazy', {
+          includeFamily: true,
+          force: true,
+        }),
+      ).toEqual({ status: 'found', summary: remoteSummary })
+      expect(calls).toBe(1)
+      expect(sessionsMod.useSessionsStore.getState().byId['remote-1']).toEqual(remoteSummary)
+    })
+  })
 })
