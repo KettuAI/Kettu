@@ -22,6 +22,7 @@ import {
   type BrowserBounds,
   type BrowserConsoleError,
   type BrowserConsoleErrorsEvent,
+  type BrowserDevToolsFreezeResult,
   type BrowserDevToolsMode,
   type BrowserElementAnnotatedEvent,
   type BrowserFindOptions,
@@ -215,6 +216,8 @@ interface Tab {
   sizing: Promise<void> | null
   /** Active frame-subscription listeners shared by thaw warmup and hidden-view screenshots. */
   frameSubscribers: Set<() => void>
+  /** Active frame-subscription listeners used by docked DevTools thaw warmup. */
+  devtoolsFrameSubscribers: Set<() => void>
   /** Whether element annotation mode is active on this tab. */
   annotating: boolean
   /** Random token validating CDP binding messages from the active annotation overlay. */
@@ -237,6 +240,8 @@ interface Tab {
   devtoolsWindow: BrowserWindow | null
   /** Window that currently mounts `devtoolsView` as a child view. */
   devtoolsHostWindow: BrowserWindow | null
+  /** Whether `devtoolsView` is currently marked visible on its host window. */
+  devtoolsShown: boolean
   /** Recent console errors and uncaught exceptions captured over CDP. */
   consoleErrors: BrowserConsoleError[]
   /** Monotonic id counter for console errors captured on this tab. */
@@ -269,6 +274,7 @@ function abortReason(signal?: AbortSignal): unknown {
 
 /** What a page's view shows now, or null when it cannot be read in time. */
 function stillOf(contents: WebContents): Promise<Electron.NativeImage | null> {
+  if (typeof contents.capturePage !== 'function') return Promise.resolve(null)
   return new Promise((resolve) => {
     let settled = false
     const finish = (image: Electron.NativeImage | null): void => {
@@ -305,6 +311,14 @@ interface Browser {
   agent: ControlAgent | null
   /** True when this browser belongs to a read-only Bot work session. */
   readOnly: boolean
+  /** Monotonic counter canceling stale async freeze/thaw flows on the docked DevTools view. */
+  devtoolsFreezeOp: number
+  /** Whether the docked DevTools view is hidden behind a renderer overlay still. */
+  devtoolsFrozen: boolean
+  /** Latest captured still of the docked DevTools view for immediate reuse on re-freeze. */
+  devtoolsFrozenStill: string | null
+  /** Aborts an in-flight docked DevTools thaw warmup or paint confirmation. */
+  abortDevToolsThaw: (() => void) | null
   /** Reported frame of the docked DevTools body slot below the page, or null when closed/detached. */
   devtoolsBounds: BrowserBounds | null
 }
@@ -636,6 +650,7 @@ export class BrowserViews {
       if (other !== browser && other.shown) {
         other.shown = false
         other.frozen = false
+        other.devtoolsFrozen = false
         this.cancelFreeze(other)
         this.syncThrottling(other)
         this.disableBrowserAnnotate(other)
@@ -644,6 +659,7 @@ export class BrowserViews {
     }
     browser.shown = true
     browser.frozen = false
+    browser.devtoolsFrozen = false
     this.cancelFreeze(browser)
     this.syncThrottling(browser)
     this.present(browser)
@@ -657,6 +673,7 @@ export class BrowserViews {
     if (!browser) return
     browser.shown = false
     browser.frozen = false
+    browser.devtoolsFrozen = false
     this.cancelFreeze(browser)
     this.syncThrottling(browser)
     this.disableBrowserAnnotate(browser)
@@ -676,9 +693,10 @@ export class BrowserViews {
           (tab) => tab.hostWindow === window || tab.devtoolsHostWindow === window,
         ) || this.visibleWindow() === window
       if (!attached) continue
-      if (browser.shown || browser.frozen) {
+      if (browser.shown || browser.frozen || browser.devtoolsFrozen) {
         browser.shown = false
         browser.frozen = false
+        browser.devtoolsFrozen = false
         this.cancelFreeze(browser)
         this.syncThrottling(browser)
         this.disableBrowserAnnotate(browser)
@@ -698,6 +716,7 @@ export class BrowserViews {
     if (browser) {
       browser.shown = false
       browser.frozen = false
+      browser.devtoolsFrozen = false
       this.cancelFreeze(browser)
       this.syncThrottling(browser)
       this.disableBrowserAnnotate(browser)
@@ -716,6 +735,7 @@ export class BrowserViews {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
     browser.frozen = false
+    browser.devtoolsFrozen = false
     this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser, false)
     for (const tab of this.tabsOf(browser)) this.dropTab(tab)
@@ -1184,6 +1204,9 @@ export class BrowserViews {
       }
       browser.shown = false
       browser.framed = false
+      browser.frozen = false
+      browser.devtoolsFrozen = false
+      this.cancelFreeze(browser)
       browser.devtoolsBounds = null
       this.setVisible(tab, false)
     }
@@ -1204,6 +1227,9 @@ export class BrowserViews {
       if (keptInHidden) {
         browser.shown = false
         browser.framed = false
+        browser.frozen = false
+        browser.devtoolsFrozen = false
+        this.cancelFreeze(browser)
         browser.devtoolsBounds = null
         for (const tab of this.tabsOf(browser)) {
           if (tab.view && tab.hostWindow === closedWindow) this.destroy(tab)
@@ -1747,6 +1773,9 @@ export class BrowserViews {
     }
     tab.devtoolsWindow = popup
     tab.devtoolsMode = 'detached'
+    browser.devtoolsFrozen = false
+    this.cancelDevToolsFreeze(browser)
+    this.syncThrottling(browser)
     this.fitDevToolsInWindow(dtView, popup)
     this.setDevToolsVisible(tab, true)
     if (!hadView) this.attachDevToolsContents(contents, dtView)
@@ -1789,6 +1818,9 @@ export class BrowserViews {
     if (!browser) return
     if (bounds === null) {
       browser.devtoolsBounds = null
+      browser.devtoolsFrozen = false
+      this.cancelDevToolsFreeze(browser)
+      this.syncThrottling(browser)
       for (const tab of this.tabsOf(browser)) {
         if (tab.devtoolsMode === 'docked') this.setDevToolsVisible(tab, false)
       }
@@ -2001,6 +2033,140 @@ export class BrowserViews {
       return
     }
 
+    await this.thawContentsView({
+      contents,
+      subscribers: tab.frameSubscribers,
+      isCurrent: () => browser.freezeOp === op,
+      getAbort: () => browser.abortThaw,
+      setAbort: (abort) => {
+        browser.abortThaw = abort
+      },
+      reveal: () => {
+        browser.frozen = false
+        browser.frozenStill = null
+        this.syncThrottling(browser)
+        this.syncHostFocus(this.visibleWindow())
+        this.preservingHostFocus(this.visibleWindow(), () => {
+          this.present(browser)
+          this.syncOverlay()
+        })
+      },
+      skipPaintWait: () => tab.loading,
+    })
+  }
+
+  /**
+   * Captures the docked DevTools view and hides it behind a renderer still while an overlay covers
+   * the dock slot. Returns null when DevTools is not docked or the capture is superseded.
+   */
+  async freezeDevTools(sessionId: string): Promise<BrowserDevToolsFreezeResult | null> {
+    const browser = this.browsers.get(sessionId)
+    const tab = browser ? this.selectedTab(browser) : null
+    const dtContents = this.devtoolsContentsOf(tab)
+    if (
+      !browser ||
+      !browser.shown ||
+      !browser.framed ||
+      browser.devtoolsBounds === null ||
+      !tab ||
+      tab.devtoolsMode !== 'docked' ||
+      !tab.devtoolsView ||
+      !dtContents ||
+      dtContents.isCrashed()
+    ) {
+      return null
+    }
+    if (browser.devtoolsFrozen) {
+      browser.devtoolsFreezeOp += 1
+      this.abortPendingDevToolsThaw(browser)
+      return { still: browser.devtoolsFrozenStill }
+    }
+    const op = ++browser.devtoolsFreezeOp
+    this.abortPendingDevToolsThaw(browser)
+    const image = await stillOf(dtContents)
+    const isStale = (): boolean =>
+      browser.devtoolsFreezeOp !== op ||
+      !browser.shown ||
+      !browser.framed ||
+      browser.devtoolsBounds === null ||
+      this.selectedTab(browser) !== tab ||
+      tab.devtoolsMode !== 'docked' ||
+      this.devtoolsContentsOf(tab) !== dtContents
+    if (isStale()) return null
+    const still = image && !image.isEmpty() ? await encodeNativeImageToDataUrl(image) : null
+    if (isStale()) return null
+    browser.devtoolsFrozen = true
+    browser.devtoolsFrozenStill = still
+    this.syncThrottling(browser)
+    this.present(browser)
+    return { still }
+  }
+
+  /** Warms up and restores a frozen docked DevTools view so the renderer can clear its still without flashing. */
+  async thawDevTools(sessionId: string): Promise<void> {
+    const browser = this.browsers.get(sessionId)
+    if (!browser) return
+    const op = ++browser.devtoolsFreezeOp
+    this.abortPendingDevToolsThaw(browser)
+    if (!browser.devtoolsFrozen) {
+      browser.devtoolsFrozenStill = null
+      this.syncThrottling(browser)
+      return
+    }
+    const tab = this.selectedTab(browser)
+    const dtContents = this.devtoolsContentsOf(tab)
+    const shouldWarm =
+      browser.shown &&
+      browser.framed &&
+      browser.devtoolsBounds !== null &&
+      tab?.devtoolsMode === 'docked' &&
+      tab.devtoolsView != null &&
+      dtContents !== null &&
+      !dtContents.isCrashed()
+
+    if (!shouldWarm) {
+      browser.devtoolsFrozen = false
+      browser.devtoolsFrozenStill = null
+      this.syncThrottling(browser)
+      this.present(browser)
+      return
+    }
+
+    await this.thawContentsView({
+      contents: dtContents,
+      subscribers: tab.devtoolsFrameSubscribers,
+      isCurrent: () => browser.devtoolsFreezeOp === op,
+      getAbort: () => browser.abortDevToolsThaw,
+      setAbort: (abort) => {
+        browser.abortDevToolsThaw = abort
+      },
+      reveal: () => {
+        browser.devtoolsFrozen = false
+        browser.devtoolsFrozenStill = null
+        this.syncThrottling(browser)
+        this.syncHostFocus(this.visibleWindow())
+        this.preservingHostFocus(this.visibleWindow(), () => {
+          this.present(browser)
+        })
+      },
+    })
+  }
+
+  /**
+   * Shared warmup and reveal handoff for thawing either a page view or a docked DevTools view:
+   * warms the hidden GPU surface under the renderer still, reveals the view, then waits one
+   * animation frame before resolving so the renderer can remove its still without blanking.
+   */
+  private async thawContentsView(opts: {
+    contents: WebContents
+    subscribers: Set<() => void>
+    isCurrent: () => boolean
+    getAbort: () => (() => void) | null
+    setAbort: (abort: (() => void) | null) => void
+    reveal: () => void
+    skipPaintWait?: () => boolean
+  }): Promise<void> {
+    const { contents, subscribers, isCurrent, getAbort, setAbort, reveal, skipPaintWait } = opts
     let releaseFrames: (() => void) | null = null
     const endSubscription = (): void => {
       const release = releaseFrames
@@ -2017,16 +2183,16 @@ export class BrowserViews {
           if (settled) return
           settled = true
           clearTimeout(timer)
-          if (browser.abortThaw === finish) browser.abortThaw = null
+          if (getAbort() === finish) setAbort(null)
           resolve()
         }
         const timer = setTimeout(finish, THAW_FRAME_TIMEOUT_MS)
-        browser.abortThaw = finish
+        setAbort(finish)
 
         let hasSignal = false
-        releaseFrames = this.subscribeFrames(tab, finish)
+        releaseFrames = this.subscribeContentsFrames(contents, subscribers, finish)
         if (releaseFrames) hasSignal = true
-        this.invalidateTab(tab)
+        this.invalidateContents(contents)
         // Static pages may not emit a new frame immediately; sample 1x1 to confirm surface readiness.
         if (typeof contents.capturePage === 'function') {
           hasSignal = true
@@ -2041,27 +2207,19 @@ export class BrowserViews {
       })
 
       // Abort reveal if freeze / hide / close / tab switch intervened during warmup.
-      if (browser.freezeOp !== op) return
+      if (!isCurrent()) return
 
       // Show the view before releasing the frame subscription so the GPU surface hands off cleanly.
-      browser.frozen = false
-      browser.frozenStill = null
-      this.syncThrottling(browser)
-      this.syncHostFocus(this.visibleWindow())
-      this.preservingHostFocus(this.visibleWindow(), () => {
-        this.present(browser)
-        this.syncOverlay()
-      })
+      reveal()
     } finally {
       endSubscription()
     }
 
-    // 视图可见后再等待页面提交一帧绘制（受短超时保护），确保原生画面已上屏后渲染进程才撤掉 .kp-view__still。
     if (
-      browser.freezeOp === op &&
+      isCurrent() &&
       !contents.isDestroyed() &&
       !contents.isCrashed() &&
-      !tab.loading &&
+      !(skipPaintWait?.() ?? false) &&
       !(typeof contents.isLoading === 'function' && contents.isLoading()) &&
       typeof contents.executeJavaScript === 'function'
     ) {
@@ -2071,11 +2229,11 @@ export class BrowserViews {
           if (settled) return
           settled = true
           clearTimeout(timer)
-          if (browser.abortThaw === finish) browser.abortThaw = null
+          if (getAbort() === finish) setAbort(null)
           resolve()
         }
         const timer = setTimeout(finish, THAW_PAINT_TIMEOUT_MS)
-        browser.abortThaw = finish
+        setAbort(finish)
         void contents
           .executeJavaScript('new Promise((r) => requestAnimationFrame(() => r(true)))', false)
           .then(
@@ -2094,6 +2252,7 @@ export class BrowserViews {
   /** Tears down a session's browser completely and notifies listeners that it ended and was removed. */
   private removeBrowser(sessionId: string, browser: Browser, notifyState: boolean): void {
     browser.frozen = false
+    browser.devtoolsFrozen = false
     this.cancelFreeze(browser)
     for (const tab of this.tabsOf(browser)) this.dropTab(tab)
     browser.strip.clear()
@@ -2189,6 +2348,10 @@ export class BrowserViews {
         abortThaw: null,
         agent: null,
         readOnly: false,
+        devtoolsFreezeOp: 0,
+        devtoolsFrozen: false,
+        devtoolsFrozenStill: null,
+        abortDevToolsThaw: null,
         devtoolsBounds: null,
       }
       this.browsers.set(sessionId, browser)
@@ -2203,11 +2366,26 @@ export class BrowserViews {
     abort?.()
   }
 
+  /** Aborts any pending docked DevTools thaw callback without advancing `devtoolsFreezeOp`. */
+  private abortPendingDevToolsThaw(browser: Browser): void {
+    const abort = browser.abortDevToolsThaw
+    browser.abortDevToolsThaw = null
+    abort?.()
+  }
+
+  /** Cancels in-flight docked DevTools freeze/thaw flows and clears any cached DevTools still. */
+  private cancelDevToolsFreeze(browser: Browser): void {
+    browser.devtoolsFreezeOp += 1
+    browser.devtoolsFrozenStill = null
+    this.abortPendingDevToolsThaw(browser)
+  }
+
   /** 递增操作序号并终止当前会话在途的异步冻结/解冻流程，同时清理缓存的静态截图。 */
   private cancelFreeze(browser: Browser): void {
     browser.freezeOp += 1
     browser.frozenStill = null
     this.abortPendingThaw(browser)
+    this.cancelDevToolsFreeze(browser)
   }
 
   /** 统一同步会话内各标签的后台节流：Agent 驱动态或当前显示标签处于临时覆盖冻结时保持非节流。 */
@@ -2218,6 +2396,8 @@ export class BrowserViews {
     for (const tab of this.tabsOf(browser)) {
       const keepWarm = driving || (browser.shown && browser.frozen && tab.id === selectedId)
       this.contentsOf(tab)?.setBackgroundThrottling(!keepWarm)
+      const keepDevToolsWarm = browser.shown && browser.devtoolsFrozen && tab.id === selectedId
+      this.devtoolsContentsOf(tab)?.setBackgroundThrottling(!keepDevToolsWarm)
     }
   }
 
@@ -2242,6 +2422,11 @@ export class BrowserViews {
 
   private contentsOf(tab: Tab | null | undefined): WebContents | null {
     const contents = tab?.view?.webContents
+    return contents && !contents.isDestroyed() ? contents : null
+  }
+
+  private devtoolsContentsOf(tab: Tab | null | undefined): WebContents | null {
+    const contents = tab?.devtoolsView?.webContents
     return contents && !contents.isDestroyed() ? contents : null
   }
 
@@ -2276,6 +2461,7 @@ export class BrowserViews {
       told: null,
       sizing: null,
       frameSubscribers: new Set(),
+      devtoolsFrameSubscribers: new Set(),
       annotating: false,
       annotateToken: null,
       annotateContextId: null,
@@ -2287,6 +2473,7 @@ export class BrowserViews {
       devtoolsView: null,
       devtoolsWindow: null,
       devtoolsHostWindow: null,
+      devtoolsShown: false,
       consoleErrors: [],
       consoleErrorSeq: 0,
       consoleErrorFlushTimer: null,
@@ -2317,39 +2504,49 @@ export class BrowserViews {
           deferBrowser: browser,
         })
       : null
-    const visible = browser.shown && !browser.frozen && browser.framed
+    const paneVisible = browser.shown && browser.framed
     this.syncHostFocus(window)
     this.preservingHostFocus(window, () => {
       const tabs = this.tabsOf(browser)
-      let shownTab: Tab | null = null
-      // 先隐藏所有失活标签页并刷新其离开视野的时间戳，确保随后重载左侧已释放标签时，
-      // 刚切走的当前页在 LRU 与空闲计时中均按最新离开时刻计算、不会被误释放。
+      let shownPageTab: Tab | null = null
+      let shownDevToolsTab: Tab | null = null
+      // Hide inactive tabs first so their leave timestamps update before reloading a released tab.
       for (const tab of tabs) {
         const host = tab.hostWindow ?? window
-        const hostFullscreen = Boolean(host && this.htmlFullscreenWindows.has(host))
-        const on = visible && !hostFullscreen && tab.id === selected
-        if (on) {
-          shownTab = tab
-          continue
+        const dtHost = tab.devtoolsHostWindow ?? host
+        const pageFullscreen = Boolean(host && this.htmlFullscreenWindows.has(host))
+        const dtFullscreen = Boolean(dtHost && this.htmlFullscreenWindows.has(dtHost))
+        const isSelected = paneVisible && tab.id === selected
+        const pageOn = isSelected && !pageFullscreen && !browser.frozen
+        const dtOn =
+          isSelected &&
+          !dtFullscreen &&
+          !browser.devtoolsFrozen &&
+          tab.devtoolsMode === 'docked' &&
+          browser.devtoolsBounds !== null
+        if (pageOn) {
+          shownPageTab = tab
+        } else {
+          this.setVisible(tab, false)
         }
-        this.setVisible(tab, false)
-        if (tab.devtoolsMode === 'docked') {
+        if (dtOn) {
+          shownDevToolsTab = tab
+        } else if (tab.devtoolsMode === 'docked') {
           this.setDevToolsVisible(tab, false)
         }
       }
-      if (shownTab) {
-        shownTab.lastShown = Date.now()
-        if (shownTab.released && !shownTab.view && shownTab.lastUrl) {
-          this.open(shownTab, shownTab.lastUrl)
-        } else {
-          this.place(shownTab)
-          this.setVisible(shownTab, true)
+      if (shownPageTab) {
+        shownPageTab.lastShown = Date.now()
+        if (shownPageTab.released && !shownPageTab.view && shownPageTab.lastUrl) {
+          this.open(shownPageTab, shownPageTab.lastUrl)
+        } else if (!shownPageTab.shown) {
+          this.place(shownPageTab)
+          this.setVisible(shownPageTab, true)
         }
-        if (shownTab.devtoolsMode === 'docked') {
-          const dtOn = browser.devtoolsBounds !== null
-          if (dtOn) this.placeDevTools(shownTab)
-          this.setDevToolsVisible(shownTab, dtOn)
-        }
+      }
+      if (shownDevToolsTab && !shownDevToolsTab.devtoolsShown) {
+        this.placeDevTools(shownDevToolsTab)
+        this.setDevToolsVisible(shownDevToolsTab, true)
       }
     })
     if (movedSessions && movedSessions.size > 0) {
@@ -2848,14 +3045,56 @@ export class BrowserViews {
     return true
   }
 
-  /** Requests a repaint from Chromium's compositor when supported by the tab's webContents. */
-  private invalidateTab(tab: Tab): void {
-    const contents = this.contentsOf(tab)
+  /** Requests a repaint from Chromium's compositor when supported by `contents`. */
+  private invalidateContents(contents: WebContents | null): void {
     if (!contents || typeof contents.invalidate !== 'function') return
     try {
       contents.invalidate()
     } catch {
       // Ignore views that do not support explicit invalidation or are tearing down.
+    }
+  }
+
+  /** Requests a repaint from Chromium's compositor when supported by the tab's webContents. */
+  private invalidateTab(tab: Tab): void {
+    this.invalidateContents(this.contentsOf(tab))
+  }
+
+  /**
+   * Acquires a reference-counted frame subscription on `contents` so concurrent warmups and
+   * screenshots share one `beginFrameSubscription` without clobbering each other.
+   */
+  private subscribeContentsFrames(
+    contents: WebContents | null,
+    subscribers: Set<() => void>,
+    onFrame?: () => void,
+  ): (() => void) | null {
+    if (!contents || typeof contents.beginFrameSubscription !== 'function') return null
+    const listener = onFrame ?? (() => {})
+    const first = subscribers.size === 0
+    subscribers.add(listener)
+    if (first) {
+      try {
+        contents.beginFrameSubscription(true, () => {
+          for (const subscriber of [...subscribers]) subscriber()
+        })
+      } catch {
+        subscribers.delete(listener)
+        return null
+      }
+    }
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      subscribers.delete(listener)
+      if (subscribers.size === 0 && !contents.isDestroyed()) {
+        try {
+          contents.endFrameSubscription()
+        } catch {
+          // Ignore teardown errors when the view is already destroyed or unsubscribed.
+        }
+      }
     }
   }
 
@@ -2865,34 +3104,7 @@ export class BrowserViews {
    * Returns a release callback, or null when the tab cannot subscribe.
    */
   private subscribeFrames(tab: Tab, onFrame?: () => void): (() => void) | null {
-    const contents = this.contentsOf(tab)
-    if (!contents || typeof contents.beginFrameSubscription !== 'function') return null
-    const listener = onFrame ?? (() => {})
-    const first = tab.frameSubscribers.size === 0
-    tab.frameSubscribers.add(listener)
-    if (first) {
-      try {
-        contents.beginFrameSubscription(true, () => {
-          for (const subscriber of [...tab.frameSubscribers]) subscriber()
-        })
-      } catch {
-        tab.frameSubscribers.delete(listener)
-        return null
-      }
-    }
-    let active = true
-    return () => {
-      if (!active) return
-      active = false
-      tab.frameSubscribers.delete(listener)
-      if (tab.frameSubscribers.size === 0 && !contents.isDestroyed()) {
-        try {
-          contents.endFrameSubscription()
-        } catch {
-          // Ignore teardown errors when the view is already destroyed or unsubscribed.
-        }
-      }
-    }
+    return this.subscribeContentsFrames(this.contentsOf(tab), tab.frameSubscribers, onFrame)
   }
 
   /**
@@ -3612,11 +3824,16 @@ export class BrowserViews {
 
   private isDevToolsShown(tab: Tab): boolean {
     const browser = this.browsers.get(tab.sessionId)
+    const hostWindow = tab.devtoolsHostWindow ?? tab.hostWindow ?? this.visibleWindow()
     return (
       !!browser &&
+      browser.shown &&
+      browser.framed &&
+      !browser.devtoolsFrozen &&
+      !(hostWindow && this.htmlFullscreenWindows.has(hostWindow)) &&
+      browser.strip.selected === tab.id &&
       tab.devtoolsMode === 'docked' &&
-      browser.devtoolsBounds !== null &&
-      this.isShown(tab)
+      browser.devtoolsBounds !== null
     )
   }
 
@@ -3631,7 +3848,11 @@ export class BrowserViews {
 
   private setDevToolsVisible(tab: Tab, visible: boolean): void {
     const dtView = tab.devtoolsView
-    if (!dtView) return
+    if (!dtView) {
+      tab.devtoolsShown = false
+      return
+    }
+    tab.devtoolsShown = visible
     const hostWindow = tab.devtoolsHostWindow
     const keepHostFocus = tab.devtoolsMode === 'docked' && this.isHostRendererFocused(hostWindow)
     const wasFocused = !visible && this.isContentsFocused(dtView.webContents)
@@ -3667,6 +3888,13 @@ export class BrowserViews {
       const host = tab.devtoolsHostWindow
       tab.devtoolsView = null
       tab.devtoolsHostWindow = null
+      tab.devtoolsShown = false
+      tab.devtoolsFrameSubscribers.clear()
+      const browser = this.browsers.get(tab.sessionId)
+      if (browser && browser.strip.selected === tab.id) {
+        browser.devtoolsFrozen = false
+        this.cancelDevToolsFreeze(browser)
+      }
       if (host && !host.isDestroyed()) host.contentView.removeChildView(dtView)
       this.closeDetachedDevToolsWindow(tab)
       if (tab.devtoolsMode !== 'closed') {
@@ -3680,6 +3908,7 @@ export class BrowserViews {
   private mountDevToolsView(tab: Tab, dtView: WebContentsView, hostWindow: BrowserWindow): void {
     tab.devtoolsView = dtView
     tab.devtoolsHostWindow = hostWindow
+    tab.devtoolsShown = false
     this.preservingHostFocus(hostWindow, () => {
       hostWindow.contentView.addChildView(dtView)
     })
@@ -3691,6 +3920,7 @@ export class BrowserViews {
     const previous = tab.devtoolsHostWindow
     if (previous && !previous.isDestroyed()) previous.contentView.removeChildView(dtView)
     tab.devtoolsHostWindow = targetWindow
+    tab.devtoolsShown = false
     targetWindow.contentView.addChildView(dtView)
   }
 
@@ -3774,6 +4004,13 @@ export class BrowserViews {
     const dtHost = tab.devtoolsHostWindow
     tab.devtoolsView = null
     tab.devtoolsHostWindow = null
+    tab.devtoolsShown = false
+    tab.devtoolsFrameSubscribers.clear()
+    const browser = this.browsers.get(tab.sessionId)
+    if (browser && browser.strip.selected === tab.id) {
+      browser.devtoolsFrozen = false
+      this.cancelDevToolsFreeze(browser)
+    }
     if (dtView) {
       const keepHostFocus =
         dtHost !== null && dtHost === this.visibleWindow() && this.isHostRendererFocused(dtHost)
