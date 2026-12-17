@@ -9055,7 +9055,7 @@ export class AgentManager {
     if (detection?.state !== 'available' || !detection.spec) {
       return { fingerprint: null, stale: false }
     }
-    const program = slot.def.launch.kind === 'binary' ? binaryProgramOf(slot.def, detection) : null
+    const program = binaryProgramOf(slot.def, detection)
     const adapter = detection.adapter
     const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
     const storedHasVersion =
@@ -9148,10 +9148,7 @@ export class AgentManager {
         await slot.h.binaryVersionAsked
       }
       const detection = slot.h.detection
-      const program =
-        slot.def.launch.kind === 'binary' && detection?.state === 'available'
-          ? binaryProgramOf(slot.def, detection)
-          : null
+      const program = detection?.state === 'available' ? binaryProgramOf(slot.def, detection) : null
       const adapter = detection?.state === 'available' ? detection.adapter : null
       const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
       const version =
@@ -10482,6 +10479,17 @@ export class AgentManager {
             )
           })
         }
+        if (
+          slot.def.id === 'codebuddy' &&
+          slot.signIn !== 'required' &&
+          !slot.optionsRun &&
+          runtime.connection.unpromptedSessions &&
+          (afterSignIn ||
+            !this.hooks.optionsKnown(agentId) ||
+            (await this.hasStaleConfigOptions(agentId)))
+        ) {
+          this.scheduleOptionsRefresh(slot)
+        }
       }
     } catch (error) {
       // Still signed out: the notice stays, and opening the page is not an error.
@@ -11038,6 +11046,9 @@ export class AgentManager {
           `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
         )
       })
+    }
+    if (slot.def.id === 'codebuddy' && !slot.optionsRun && runtime.connection.unpromptedSessions) {
+      this.scheduleOptionsRefresh(slot)
     }
   }
 

@@ -6,6 +6,16 @@ import type { AgentId } from '@shared/thread'
 import type { AgentInit, SessionOptions } from '../connection'
 import { compareVersions } from '../versions'
 import { JUNIE_USAGE_VERSION } from '../vendor-usage/junie'
+import { SESSION_FLAG_META } from './agy-access'
+
+/** CodeBuddy CLI flag that keeps hidden probe sessions in memory without writing `.jsonl` files. */
+export const CODEBUDDY_NO_PERSIST_FLAG = '--no-session-persistence'
+
+/** Whether the session router advertised `flag` in `initialize._meta` after checking `--help`. */
+export function offersSessionFlag(meta: unknown, flag: string): boolean {
+  if (typeof meta !== 'object' || meta === null) return false
+  return (meta as Record<string, unknown>)[SESSION_FLAG_META] === flag
+}
 
 /**
  * How a hidden session is removed so that none of the agent's history keeps it: `session/delete`,
@@ -33,6 +43,10 @@ const REMOVALS: Partial<Record<AgentId, Removal>> = {
   // agy 1.5.19+ 在 close 退出 worker 后调用 `agy conversations clean --yes <id>` 静默清理；
   // 1.5.9–1.5.18 在运行时自动降级为 `close-unprompted`（仅允许打开未提问会话）。
   antigravity: 'close-and-clean',
+  // CodeBuddy writes session transcripts on `session/new` unless launched with
+  // `--no-session-persistence`; unprompted option probes pass that flag through the session router
+  // and close the session child immediately afterwards.
+  codebuddy: 'close-unprompted',
   // The fake agent removes a session as claude-agent-acp 0.94 did, which its tests keep.
   'fake-agent': 'delete-again',
 }
@@ -78,6 +92,7 @@ export function hiddenRemoval(
   agentId: AgentId | undefined,
   capabilities: Pick<AgentInit['capabilities'], 'closeSession' | 'deleteSession'>,
   version: string | null = null,
+  meta?: unknown,
 ): Removal | null {
   const harness = agentId ? harnessOf(agentId) : undefined
   const removal = harness ? REMOVALS[harness] : undefined
@@ -86,6 +101,7 @@ export function hiddenRemoval(
   if (checked !== undefined && version !== checked) return null
   const since = REMOVALS_SINCE[harness]
   if (since !== undefined && (version === null || compareVersions(version, since) < 0)) return null
+  if (harness === 'codebuddy' && !offersSessionFlag(meta, CODEBUDDY_NO_PERSIST_FLAG)) return null
   const { closeSession, deleteSession } = capabilities
   const closes =
     removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean'

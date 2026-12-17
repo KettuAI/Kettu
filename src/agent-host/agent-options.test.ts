@@ -198,6 +198,50 @@ describe('AgentOptionsStore degraded Antigravity config guard (#6524)', () => {
       fullModels.choices,
     )
   })
+
+  it('preserves cached CodeBuddy models against degraded model-less started() and opened() updates (#6241)', async () => {
+    const root = await tempFolder('kettu-codebuddy-options-')
+    let changedCalls = 0
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {
+        changedCalls++
+      },
+    })
+
+    const codebuddyModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'default-model',
+      choices: [
+        { value: 'default-model', name: 'Auto' },
+        { value: 'fast-model', name: 'Fast' },
+      ],
+    }
+    const emptyModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: '',
+      choices: [],
+    }
+
+    store.started('codebuddy', [MODE_OPTION, codebuddyModels], '/repo')
+    const callsAfterSeed = changedCalls
+
+    expect(store.started('codebuddy', [MODE_OPTION, emptyModels], '/repo')).toEqual([])
+    expect(store.started('codebuddy', [MODE_OPTION], '/repo')).toEqual([])
+    store.opened('codebuddy', [MODE_OPTION, emptyModels])
+    store.opened('codebuddy', [MODE_OPTION])
+
+    expect(changedCalls).toBe(callsAfterSeed)
+    expect(store.get('codebuddy')?.config.find((o) => o.category === 'model')?.choices).toEqual(
+      codebuddyModels.choices,
+    )
+  })
 })
 
 describe('start option normalization, wanted deduplication, and pre-start validation (#6624)', () => {

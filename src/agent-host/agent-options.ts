@@ -685,6 +685,14 @@ export class AgentOptionsStore {
     ) {
       return []
     }
+    if (
+      harnessOf(agentId) === 'codebuddy' &&
+      current &&
+      hasModelOption(current.config) &&
+      !hasModelOption(config)
+    ) {
+      return []
+    }
     const remembered = { ...current?.remembered }
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]
@@ -755,6 +763,13 @@ export class AgentOptionsStore {
         (hasEmptyAgyModelTable(config, { requireModelOption: true }) ||
           !hasModelOption(config) ||
           isSuspiciousAgyModelShrink(current.config, config))
+      ) {
+        return
+      }
+      if (
+        harnessOf(agentId) === 'codebuddy' &&
+        hasModelOption(current.config) &&
+        !hasModelOption(config)
       ) {
         return
       }
