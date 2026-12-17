@@ -28,6 +28,7 @@ import {
   isLoopbackUrl,
   splitGeminiEndpoint,
   type ModelProvider,
+  type ModelReasoningLevel,
   type ProviderAuthKind,
   type ProviderModel,
   type ProviderProtocol,
@@ -122,6 +123,7 @@ export interface DshProviderLaunchModel {
   contextWindow?: number
   maxTokens?: number
   input?: ('text' | 'image')[]
+  reasoningEfforts?: readonly string[]
 }
 
 /** DeepSeek Harness (`dsh --profile sdk`) 单会话静态模型服务商直连配置。 */
@@ -675,6 +677,8 @@ export function buildSessionProviderLaunch(
         name?: string
         contextWindow?: number | null
         maxOutputTokens?: number | null
+        reasoning?: boolean
+        reasoningLevels?: readonly ModelReasoningLevel[]
       }): void => {
         const trimmedId = entry.id.trim()
         if (!trimmedId || seen.has(trimmedId)) return
@@ -686,6 +690,7 @@ export function buildSessionProviderLaunch(
           entry.maxOutputTokens > 0
             ? entry.maxOutputTokens
             : undefined
+        const reasoningEfforts = providerModelEffortLevels('deepseek', entry)
         dshModels.push({
           id: trimmedId,
           name: entry.name?.trim() || trimmedId,
@@ -694,6 +699,7 @@ export function buildSessionProviderLaunch(
             : {}),
           ...(maxTokens !== undefined ? { maxTokens } : {}),
           input: ['text', 'image'],
+          ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
         })
       }
       for (const m of listed) {
@@ -753,6 +759,7 @@ export function buildSessionProviderLaunch(
       return {
         env: {},
         dshProvider,
+        effortLevels,
       }
     }
 
