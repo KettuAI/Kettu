@@ -558,6 +558,8 @@ export type Detection =
        * in place of what Kettu installs, the one picked in Settings included.
        */
       cli?: InstalledCli
+      /** True when `cli` is a custom launcher/wrapper rather than the harness's own CLI binary. */
+      cliCustomLauncher?: true
       /**
        * Kettu's own install of a registry release that a start runs: a release archive and its
        * folder, or a uvx package's version, which uv keeps. Absent when the user's program runs.
@@ -571,6 +573,8 @@ export type Detection =
       reason: HarnessReason
       /** The user's CLI when one was found that cannot run, such as one too old. */
       cli?: InstalledCli
+      /** True when `cli` is a custom launcher/wrapper rather than the harness's own CLI binary. */
+      cliCustomLauncher?: true
       unused?: UnusedProgram
     }
 
@@ -924,7 +928,14 @@ function checkUserCli(
   const problem = cliProblem(def, cli, installed)
   // A program the environment names is the user's choice, and runs whatever its version.
   if (problem && !installed.variable) {
-    return { missing: { state: 'not-installed', ...problem, cli: installed } }
+    return {
+      missing: {
+        state: 'not-installed',
+        ...problem,
+        cli: installed,
+        ...(found.customLauncher ? { cliCustomLauncher: true as const } : {}),
+      },
+    }
   }
   return { found: { ...found, installed } }
 }
@@ -1278,6 +1289,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
               : null,
         },
         ...(cli ? { cli: cli.installed } : {}),
+        ...(cli?.customLauncher ? { cliCustomLauncher: true as const } : {}),
       }
     }
     case 'binary': {
@@ -1295,11 +1307,13 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           return {
             ...routedDetection(command, { ...launch, args }, ctx, cliDisplay, runEnv),
             cli: installed,
+            ...(result.found.customLauncher ? { cliCustomLauncher: true as const } : {}),
           }
         }
         return {
           ...binaryDetection(command, args, ctx.platform, cliDisplay, runEnv),
           cli: installed,
+          ...(result.found.customLauncher ? { cliCustomLauncher: true as const } : {}),
         }
       }
       if (ctx.binaryOverride) {

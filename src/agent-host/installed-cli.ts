@@ -110,16 +110,110 @@ export interface AdapterCli {
   minimum?(dir: string, adapterPackage: string, files: CliFiles): Promise<string | null>
   /** The oldest version that runs, for a harness that runs the CLI itself. */
   oldest?: string
+  /** Optional harness-specific version probe strategy for custom launchers/wrappers. */
+  versionProbe?: CliProbeStrategy
 }
 
 const PRERELEASE_TEXT = String.raw`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
 const BUILD_TEXT = String.raw`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
 const VERSION_TEXT = String.raw`\d+\.\d+\.\d+${PRERELEASE_TEXT}?${BUILD_TEXT}?`
 const FIRST_VERSION = new RegExp(String.raw`\b[vV]?(${VERSION_TEXT})`)
+const CLAUDE_CODE_VERSION_LINE = new RegExp(
+  String.raw`^[vV]?(${VERSION_TEXT})\s*\(Claude Code\)$`,
+  'i',
+)
 
 /** The first `x.y.z` in what `--version` printed, with or without a leading `v`/`V`. */
 export function parseCliVersion(output: string): string | null {
   return FIRST_VERSION.exec(output)?.[1] ?? null
+}
+
+/**
+ * Parses official Claude Code `--version` output (`<semver> (Claude Code)`). Returns null for
+ * third-party wrapper/launcher outputs such as bare `1.9.0` so detection can verify the underlying
+ * Claude Code version instead of mistaking the launcher version for Claude Code.
+ */
+export function parseClaudeCodeVersion(output: string): string | null {
+  for (const raw of output.split(/\r?\n/)) {
+    const match = CLAUDE_CODE_VERSION_LINE.exec(raw.trim())
+    if (match?.[1]) return match[1]
+  }
+  return null
+}
+
+export const CLAUDE_INIT_REQUEST_ID = 'kettu-version-probe'
+export const CLAUDE_INIT_PROBE_ARGS = [
+  '--output-format',
+  'stream-json',
+  '--verbose',
+  '--input-format',
+  'stream-json',
+  '--setting-sources=',
+  '--strict-mcp-config',
+  '--no-session-persistence',
+] as const
+
+const CLAUDE_INIT_REQUEST = `${JSON.stringify({
+  type: 'control_request',
+  request_id: CLAUDE_INIT_REQUEST_ID,
+  request: { subtype: 'initialize' },
+})}\n`
+
+export type ClaudeInitProbeMessage =
+  { kind: 'version'; version: string } | { kind: 'error'; reason: string }
+
+/** Parses one NDJSON line from Claude Code's stream-json initialize handshake. */
+export function parseClaudeInitLine(line: string): ClaudeInitProbeMessage | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('{')) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object') return null
+  const msg = parsed as Record<string, unknown>
+  if (msg.type === 'control_response' && msg.response && typeof msg.response === 'object') {
+    const response = msg.response as Record<string, unknown>
+    if (typeof response.request_id === 'string' && response.request_id !== CLAUDE_INIT_REQUEST_ID) {
+      return null
+    }
+    if (
+      response.subtype === 'success' &&
+      response.response &&
+      typeof response.response === 'object'
+    ) {
+      const body = response.response as Record<string, unknown>
+      if (typeof body.claude_code_version === 'string') {
+        const version = parseCliVersion(body.claude_code_version)
+        if (version) return { kind: 'version', version }
+      }
+      return { kind: 'error', reason: '' }
+    }
+    if (response.subtype === 'error') {
+      const reason = typeof response.error === 'string' ? response.error.trim() : ''
+      return { kind: 'error', reason }
+    }
+  }
+  if (
+    msg.type === 'system' &&
+    msg.subtype === 'init' &&
+    typeof msg.claude_code_version === 'string'
+  ) {
+    const version = parseCliVersion(msg.claude_code_version)
+    if (version) return { kind: 'version', version }
+  }
+  return null
+}
+
+/** Parses Claude Code's runtime version from buffered stream-json stdout. */
+export function parseClaudeInitVersion(output: string): string | null {
+  for (const line of output.split(/\r?\n/)) {
+    const parsed = parseClaudeInitLine(line)
+    if (parsed?.kind === 'version') return parsed.version
+  }
+  return null
 }
 
 const RUNTIME_BIN_RE = /^(?:node|bun)(?:\.exe)?$/i
@@ -210,6 +304,7 @@ export const CLAUDE_CLI: AdapterCli = {
   pinsVersion: false,
   requiresNativeWindowsBinary: true,
   oldest: '2.1.50',
+  versionProbe: 'claude-code',
   installedAt: (env, platform) => {
     if (platform !== 'win32') {
       const home = getEnv(env, 'HOME', platform) ?? os.homedir()
@@ -386,9 +481,41 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
   }
 }
 
-export type CliVersion = { version: string } | { error: string }
+export type CliProbeStrategy = 'claude-code'
+
+export interface CliProbeOptions {
+  strategy?: CliProbeStrategy
+}
+
+export type CliVersion =
+  | {
+      version: string
+      /**
+       * True when `<program> --version` did not identify as the harness's own CLI and the real
+       * version came from a runtime/subcommand fallback (e.g. a custom launcher/proxy).
+       */
+      customLauncher?: true
+    }
+  | { error: string }
 /** Asks `<program> <words> --version`; `words` name the script a runner such as Node.js runs. */
-export type CliProbe = (program: string, env: Env, words?: readonly string[]) => Promise<CliVersion>
+export type CliProbe = (
+  program: string,
+  env: Env,
+  words?: readonly string[],
+  options?: CliProbeOptions,
+) => Promise<CliVersion>
+
+type TransientFailure = 'timeout' | 'start' | 'signal' | null
+
+function transientOf(result: ProgramRun): TransientFailure {
+  return result.timedOut
+    ? 'timeout'
+    : result.error
+      ? 'start'
+      : result.signal || result.aborted
+        ? 'signal'
+        : null
+}
 
 export interface CliVersionsOptions {
   platform: Platform
@@ -416,12 +543,18 @@ export class CliVersions {
     this.answers.clear()
   }
 
-  async probe(program: string, env: Env, words: readonly string[] = []): Promise<CliVersion> {
+  async probe(
+    program: string,
+    env: Env,
+    words: readonly string[] = [],
+    options?: CliProbeOptions,
+  ): Promise<CliVersion> {
     // A script changes, not the runner that runs it.
     const file = words.at(-1) ?? program
     const info = await (this.options.stat ?? ((file) => stat(file).catch(() => null)))(file)
     if (!info) return { error: t('agent.program.fileNotFound', { file }) }
-    const key = [program, ...words, info.size, info.mtimeMs].join('\0')
+    const strategy = options?.strategy
+    const key = [strategy ?? '', program, ...words, info.size, info.mtimeMs].join('\0')
     let answer = this.answers.get(key)
     if (!answer) {
       const checkDesktopApp =
@@ -432,9 +565,13 @@ export class CliVersions {
         if (words.length === 0 && (await checkDesktopApp(program))) {
           return { error: t('agent.program.desktopApp', { file: program }) }
         }
-        const first = await this.ask(program, words, env)
+        const askOnce = () =>
+          strategy === 'claude-code'
+            ? this.askClaude(program, words, env)
+            : this.ask(program, words, env)
+        const first = await askOnce()
         if (!first.transient) return first.answer
-        const second = await this.ask(program, words, env)
+        const second = await askOnce()
         const kept = !second.transient || second.transient === first.transient
         if (!kept && this.answers.get(key) === asked) this.answers.delete(key)
         return second.answer
@@ -450,7 +587,7 @@ export class CliVersions {
     program: string,
     words: readonly string[],
     env: Env,
-  ): Promise<{ answer: CliVersion; transient: 'timeout' | 'start' | 'signal' | null }> {
+  ): Promise<{ answer: CliVersion; transient: TransientFailure }> {
     const timeoutMs = this.options.timeoutMs ?? 10_000
     const name = path.basename(words.at(-1) ?? program).replace(/\.(?:exe|com)$/i, '')
     const result = await (this.options.run ?? runProgram)({
@@ -462,17 +599,148 @@ export class CliVersions {
       timeoutMs,
     })
     const failure = programFailure(name, result, timeoutMs)
-    const transient = result.timedOut
-      ? 'timeout'
-      : result.error
-        ? 'start'
-        : result.signal || result.aborted
-          ? 'signal'
-          : null
+    const transient = transientOf(result)
     if (failure) return { answer: { error: failure }, transient }
     const version = parseCliVersion(result.stdout)
     const answer = version ? { version } : { error: t('agent.program.noVersion', { name }) }
     return { answer, transient: null }
+  }
+
+  /**
+   * Resolves a Claude Code executable's version. Official Claude Code prints `<ver> (Claude Code)`
+   * directly on `--version` (fast path). Custom launchers/proxies print their own version or reject
+   * `--version`, so we fall back to Claude Code's stream-json `initialize` handshake (matching the
+   * Agent SDK) and then `cli --version` (only accepting official `(Claude Code)` output).
+   */
+  private async askClaude(
+    program: string,
+    words: readonly string[],
+    env: Env,
+  ): Promise<{ answer: CliVersion; transient: TransientFailure }> {
+    const timeoutMs = this.options.timeoutMs ?? 10_000
+    const name = path.basename(words.at(-1) ?? program).replace(/\.(?:exe|com)$/i, '')
+    const run = this.options.run ?? runProgram
+    const flagResult = await run({
+      program,
+      args: [...words, '--version'],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+    })
+    const flagFailure = programFailure(name, flagResult, timeoutMs)
+    const flagTransient = transientOf(flagResult)
+    if (flagTransient) return { answer: { error: flagFailure! }, transient: flagTransient }
+    if (!flagFailure) {
+      const direct = parseClaudeCodeVersion(flagResult.stdout)
+      if (direct) return { answer: { version: direct }, transient: null }
+    }
+
+    const init = await this.askClaudeInit(program, words, env, name, timeoutMs)
+    if (init.version) {
+      return { answer: { version: init.version, customLauncher: true }, transient: null }
+    }
+
+    if (!init.startError) {
+      const cliResult = await run({
+        program,
+        args: [...words, 'cli', '--version'],
+        cwd: os.homedir(),
+        env,
+        platform: this.options.platform,
+        timeoutMs,
+      })
+      if (!programFailure(name, cliResult, timeoutMs)) {
+        const forwarded = parseClaudeCodeVersion(cliResult.stdout)
+        if (forwarded) {
+          return { answer: { version: forwarded, customLauncher: true }, transient: null }
+        }
+      }
+    }
+
+    const reason = init.error ?? flagFailure ?? t('agent.program.noVersion', { name })
+    return { answer: { error: reason }, transient: init.transient }
+  }
+
+  /**
+   * Performs a minimal Claude Code stream-json `initialize` handshake with settings, hooks, MCP
+   * servers, and session persistence disabled, terminating the child as soon as `claude_code_version`
+   * arrives.
+   */
+  private async askClaudeInit(
+    program: string,
+    words: readonly string[],
+    env: Env,
+    name: string,
+    timeoutMs: number,
+  ): Promise<{
+    version: string | null
+    error: string | null
+    transient: TransientFailure
+    startError: boolean
+  }> {
+    const run = this.options.run ?? runProgram
+    const abort = new AbortController()
+    let pending = ''
+    let detected: string | null = null
+    let initError: string | null = null
+    let selfAborted = false
+    const inspectLine = (line: string): void => {
+      if (detected || selfAborted) return
+      const parsed = parseClaudeInitLine(line)
+      if (!parsed) return
+      if (parsed.kind === 'version') {
+        detected = parsed.version
+        selfAborted = true
+        abort.abort()
+      } else {
+        initError = parsed.reason || null
+        selfAborted = true
+        abort.abort()
+      }
+    }
+    const result = await run({
+      program,
+      args: [...words, ...CLAUDE_INIT_PROBE_ARGS],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+      signal: abort.signal,
+      input: CLAUDE_INIT_REQUEST,
+      keepStdinOpen: true,
+      onStdout: (chunk) => {
+        pending += chunk
+        const lines = pending.split('\n')
+        pending = lines.pop() ?? ''
+        for (const line of lines) inspectLine(line)
+      },
+    })
+    if (!detected && pending) inspectLine(pending)
+    if (!detected && result.stdout) {
+      for (const line of result.stdout.split(/\r?\n/)) {
+        const parsed = parseClaudeInitLine(line)
+        if (parsed?.kind === 'version') {
+          detected = parsed.version
+          break
+        }
+        if (parsed?.kind === 'error' && parsed.reason) {
+          initError ??= parsed.reason
+        }
+      }
+    }
+    if (detected) {
+      return { version: detected, error: null, transient: null, startError: false }
+    }
+    if (selfAborted) {
+      return { version: null, error: initError, transient: null, startError: false }
+    }
+    return {
+      version: null,
+      error: initError ?? programFailure(name, result, timeoutMs),
+      transient: transientOf(result),
+      startError: Boolean(result.error),
+    }
   }
 }
 
@@ -484,6 +752,11 @@ export interface FoundCli {
   runner?: string
   /** Extra runtime arguments passed to `runner` before the CLI script path. */
   runnerArgs?: string[]
+  /**
+   * True when the executable is a custom launcher/wrapper whose `--version` did not identify as the
+   * harness's own CLI, so harness self-update commands must not be run against it.
+   */
+  customLauncher?: true
 }
 
 export interface FindCliContext {
@@ -508,6 +781,23 @@ function answered(
     return { ...found, version: null, problem: { kind: 'failed', reason: answer.error } }
   }
   return { ...found, version: answer?.version ?? null, problem: null }
+}
+
+function isCustomLauncher(answer: CliVersion | null): boolean {
+  return !!answer && !('error' in answer) && answer.customLauncher === true
+}
+
+function probeForCli(
+  cli: AdapterCli,
+  ctx: Pick<FindCliContext, 'probe'>,
+  program: string,
+  env: Env,
+  words?: readonly string[],
+): Promise<CliVersion> {
+  if (cli.versionProbe) {
+    return ctx.probe(program, env, words, { strategy: cli.versionProbe })
+  }
+  return words ? ctx.probe(program, env, words) : ctx.probe(program, env)
 }
 
 const SCRIPT_EXT_RE = /\.(?:cjs|mjs|js)$/i
@@ -565,19 +855,29 @@ export async function findInstalledCli(
         const env = { ...ctx.env, ...resolved.env }
         const runnerArgs = resolved.runnerArgs?.length ? resolved.runnerArgs : undefined
         const answer = resolved.runner
-          ? await ctx.probe(resolved.runner, env, [...(runnerArgs ?? []), resolved.path])
-          : await ctx.probe(resolved.path, env)
+          ? await probeForCli(cli, ctx, resolved.runner, env, [
+              ...(runnerArgs ?? []),
+              resolved.path,
+            ])
+          : await probeForCli(cli, ctx, resolved.path, env)
         return {
           installed: answered({ path: resolved.path, variable: cli.variable }, answer),
           env: resolved.env,
           ...(resolved.runner ? { runner: resolved.runner } : {}),
           ...(runnerArgs ? { runnerArgs } : {}),
+          ...(isCustomLauncher(answer) ? { customLauncher: true as const } : {}),
         }
       }
     }
     // A `.cmd` would need a shell to ask; the adapter still runs it as it likes.
-    const answer = needsShell(named, ctx.platform) ? null : await ctx.probe(named, ctx.env)
-    return { installed: answered({ path: named, variable: cli.variable }, answer), env: {} }
+    const answer = needsShell(named, ctx.platform)
+      ? null
+      : await probeForCli(cli, ctx, named, ctx.env)
+    return {
+      installed: answered({ path: named, variable: cli.variable }, answer),
+      env: {},
+      ...(isCustomLauncher(answer) ? { customLauncher: true as const } : {}),
+    }
   }
   const chosen = ctx.binaryOverride
   if (chosen) {
@@ -657,14 +957,15 @@ async function askCli(
   }
   const env = { ...ctx.env, ...resolved.env }
   const answer = runner
-    ? await ctx.probe(runner, env, [...(runnerArgs ?? []), resolved.path])
-    : await ctx.probe(resolved.path, env)
+    ? await probeForCli(cli, ctx, runner, env, [...(runnerArgs ?? []), resolved.path])
+    : await probeForCli(cli, ctx, resolved.path, env)
   return {
     found: {
       installed: answered({ path: resolved.path, variable: null }, answer),
       env: resolved.env,
       ...(runner ? { runner } : {}),
       ...(runnerArgs ? { runnerArgs } : {}),
+      ...(isCustomLauncher(answer) ? { customLauncher: true as const } : {}),
     },
     desktopApp: false,
   }

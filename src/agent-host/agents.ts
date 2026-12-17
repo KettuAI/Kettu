@@ -351,6 +351,7 @@ import {
   CliVersions,
   shimTarget as cmdShimTarget,
   type CliProbe,
+  type CliProbeOptions,
   type CliVersion,
 } from './installed-cli'
 import {
@@ -1694,7 +1695,8 @@ export class AgentManager {
         manifestRule: this.rule(h),
         isExecutable,
         ...(this.deps.isDesktopApp ? { isDesktopApp: this.deps.isDesktopApp } : {}),
-        probeCli: (program, cliEnv, words) => this.askVersion(program, cliEnv, words),
+        probeCli: (program, cliEnv, words, options) =>
+          this.askVersion(program, cliEnv, words, options),
       })
       const adapter = detection.state === 'available' ? detection.adapter : null
       const running = adapter?.current ?? adapter?.fallback
@@ -1791,6 +1793,7 @@ export class AgentManager {
     env: Env,
   ): Promise<{ method: ProgramMethod | null; global: GlobalInstall | null }> {
     const none = { method: null, global: null }
+    if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
@@ -1837,10 +1840,15 @@ export class AgentManager {
   }
 
   /** A program's `--version` answer: the test's probe, or the cache the CLIs are asked through. */
-  private askVersion(program: string, env: Env, words?: readonly string[]): Promise<CliVersion> {
+  private askVersion(
+    program: string,
+    env: Env,
+    words?: readonly string[],
+    options?: CliProbeOptions,
+  ): Promise<CliVersion> {
     return this.deps.probeCli
-      ? this.deps.probeCli(program, env, words)
-      : this.cliVersions.probe(program, env, words)
+      ? this.deps.probeCli(program, env, words, options)
+      : this.cliVersions.probe(program, env, words, options)
   }
 
   /**
@@ -4610,6 +4618,8 @@ export class AgentManager {
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
   private async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
+    // Custom launchers/wrappers must never be offered the harness's own self-update command.
+    if (h.detection?.cliCustomLauncher) return null
     const mine = this.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }
@@ -12287,7 +12297,14 @@ export class AgentManager {
       return
     }
     const mine = this.userProgram(h)
-    const key = [version, h.cliMethod, h.cliGlobal?.dir, mine?.path, h.cliChannel].join('\0')
+    const key = [
+      version,
+      h.cliMethod,
+      h.cliGlobal?.dir,
+      mine?.path,
+      h.cliChannel,
+      h.detection?.cliCustomLauncher ? '1' : '0',
+    ].join('\0')
     if (this.cliCommandKeys.get(h) === key) return
     this.cliCommandKeys.set(h, key)
     const plan = await this.cliUpdatePlan(h).catch(() => null)

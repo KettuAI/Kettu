@@ -1,5 +1,8 @@
+import { chmod, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Locale } from '@shared/locale'
+import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { ZCODE } from './agents/zcode'
@@ -8,12 +11,20 @@ import { currentLocale, setLocale } from './i18n'
 import {
   AGY_CLI,
   CLAUDE_CLI,
+  CLAUDE_INIT_PROBE_ARGS,
+  CLAUDE_INIT_REQUEST_ID,
   CODEX_CLI,
+  CliVersions,
   ZCODE_CLI,
   findInstalledCli,
   packageCli,
+  parseClaudeCodeVersion,
+  parseClaudeInitLine,
+  parseClaudeInitVersion,
   type CliFiles,
 } from './installed-cli'
+import { TextRing } from './ring'
+import { tempFolder } from './testing/temp'
 import { zcodeKeyringImportArg } from './zcode/desktop-cli'
 
 const NPM_CLAUDE_CMD = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\claude.cmd'
@@ -465,5 +476,370 @@ describe('ZCode Desktop bundled CLI runnerArgs threading', () => {
       program: helperPath,
       words: [expectedImportArg, cliPath],
     })
+  })
+})
+
+function makeProgramRun(overrides: Partial<ProgramRun> = {}): ProgramRun {
+  const output = new TextRing(4096)
+  if (overrides.stdout) output.push(overrides.stdout)
+  return {
+    code: 0,
+    signal: null,
+    timedOut: false,
+    aborted: false,
+    output,
+    stdout: '',
+    ...overrides,
+  }
+}
+
+function claudeInitResponse(version?: string, requestId: string = CLAUDE_INIT_REQUEST_ID): string {
+  return `${JSON.stringify({
+    type: 'control_response',
+    response: {
+      subtype: 'success',
+      request_id: requestId,
+      response: {
+        commands: [],
+        models: [],
+        ...(version !== undefined ? { claude_code_version: version } : {}),
+      },
+    },
+  })}\n`
+}
+
+describe('Claude Code custom launcher version detection (#6311)', () => {
+  it('distinguishes official Claude Code --version lines from custom launcher outputs', () => {
+    expect(parseClaudeCodeVersion('2.1.348 (Claude Code)\n')).toBe('2.1.348')
+    expect(parseClaudeCodeVersion('v2.1.50-rc.1 (Claude Code)\r\n')).toBe('2.1.50-rc.1')
+    expect(parseClaudeCodeVersion('notice\n2.1.40 (Claude Code)\n')).toBe('2.1.40')
+
+    expect(parseClaudeCodeVersion('1.9.0\n')).toBeNull()
+    expect(parseClaudeCodeVersion('launcher 1.9.0\n')).toBeNull()
+    expect(parseClaudeCodeVersion('launcher 1.9.0 (Claude Code wrapper)\n')).toBeNull()
+    expect(parseClaudeCodeVersion('Claude Code Proxy 3.0.0\n')).toBeNull()
+    expect(parseClaudeCodeVersion('git version 2.47.0\n')).toBeNull()
+  })
+
+  it('parses claude_code_version from control_response and system/init stream-json lines', () => {
+    expect(parseClaudeInitLine('[proxy] listening on 127.0.0.1:8080')).toBeNull()
+    expect(parseClaudeInitLine(claudeInitResponse('2.1.348'))).toEqual({
+      kind: 'version',
+      version: '2.1.348',
+    })
+    expect(parseClaudeInitLine(claudeInitResponse('2.1.348', 'other-request'))).toBeNull()
+    expect(parseClaudeInitLine(claudeInitResponse())).toEqual({ kind: 'error', reason: '' })
+    expect(
+      parseClaudeInitLine(
+        JSON.stringify({
+          type: 'control_response',
+          response: {
+            subtype: 'error',
+            request_id: CLAUDE_INIT_REQUEST_ID,
+            error: 'backend failed',
+          },
+        }),
+      ),
+    ).toEqual({ kind: 'error', reason: 'backend failed' })
+    expect(
+      parseClaudeInitLine(
+        JSON.stringify({ type: 'system', subtype: 'init', claude_code_version: '2.1.60' }),
+      ),
+    ).toEqual({ kind: 'version', version: '2.1.60' })
+    expect(parseClaudeInitVersion(`[launcher] ready\r\n${claudeInitResponse('2.1.348')}`)).toBe(
+      '2.1.348',
+    )
+  })
+
+  it('uses the fast --version path for official Claude Code (both current and too-old)', async () => {
+    const claudeExe = 'C:\\Users\\alice\\.local\\bin\\claude.exe'
+    const calls: string[][] = []
+    let stdout = '2.1.348 (Claude Code)\n'
+    const versions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 100, mtimeMs: 1 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        calls.push([...options.args])
+        return makeProgramRun({ stdout })
+      },
+    })
+
+    const ok = await detectAgent(
+      CLAUDE_CODE,
+      winDetectContext(
+        { [claudeExe]: 'MZ' },
+        {
+          binaryOverride: claudeExe,
+          probeCli: (program, env, words, options) => versions.probe(program, env, words, options),
+        },
+      ),
+    )
+    expect(ok.state).toBe('available')
+    if (ok.state === 'available') {
+      expect(ok.cli).toEqual({ path: claudeExe, version: '2.1.348', variable: null, problem: null })
+      expect(ok.cliCustomLauncher).toBeUndefined()
+    }
+    expect(calls).toEqual([['--version']])
+
+    versions.clear()
+    calls.length = 0
+    stdout = '2.1.40 (Claude Code)\n'
+
+    const tooOld = await detectAgent(
+      CLAUDE_CODE,
+      winDetectContext(
+        { [claudeExe]: 'MZ' },
+        {
+          binaryOverride: claudeExe,
+          probeCli: (program, env, words, options) => versions.probe(program, env, words, options),
+        },
+      ),
+    )
+    expect(tooOld.state).toBe('not-installed')
+    if (tooOld.state !== 'available') {
+      expect(tooOld.reason).toEqual({ kind: 'too-old', minimum: '2.1.50', installed: '2.1.40' })
+      expect(tooOld.cli).toEqual({
+        path: claudeExe,
+        version: '2.1.40',
+        variable: null,
+        problem: { kind: 'too-old', minimum: '2.1.50' },
+      })
+      expect(tooOld.cliCustomLauncher).toBeUndefined()
+    }
+    expect(calls).toEqual([['--version']])
+  })
+
+  it('resolves the real Claude Code version via initialize handshake when a custom launcher prints a low wrapper version', async () => {
+    const launcherExe = 'C:\\Tools\\custom-launcher.exe'
+    const seenCalls: Array<{ args: readonly string[]; keepStdinOpen?: boolean; input?: string }> =
+      []
+    const versions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 200, mtimeMs: 2 }),
+      isDesktopApp: async () => false,
+      run: async (options: ProgramOptions) => {
+        seenCalls.push({
+          args: options.args,
+          keepStdinOpen: options.keepStdinOpen,
+          input: options.input,
+        })
+        if (options.args[0] === '--version') {
+          return makeProgramRun({ stdout: '1.9.0\n' })
+        }
+        expect(options.args).toEqual([...CLAUDE_INIT_PROBE_ARGS])
+        expect(options.keepStdinOpen).toBe(true)
+        // Simulate banner text and chunked JSON arriving across multiple stdout reads.
+        const payload = `[launcher] starting proxy\r\n${claudeInitResponse('2.1.348')}`
+        const mid = Math.floor(payload.length / 2)
+        options.onStdout?.(payload.slice(0, mid))
+        expect(options.signal?.aborted).toBe(false)
+        options.onStdout?.(payload.slice(mid))
+        expect(options.signal?.aborted).toBe(true)
+        return makeProgramRun({ code: null, aborted: true, stdout: payload })
+      },
+    })
+
+    const detected = await detectAgent(
+      CLAUDE_CODE,
+      winDetectContext(
+        { [launcherExe]: 'MZ' },
+        {
+          env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
+          binaryOverride: launcherExe,
+          probeCli: (program, env, words, options) => versions.probe(program, env, words, options),
+        },
+      ),
+    )
+
+    expect(detected.state).toBe('available')
+    if (detected.state === 'available') {
+      expect(detected.cli).toEqual({
+        path: launcherExe,
+        version: '2.1.348',
+        variable: null,
+        problem: null,
+      })
+      expect(detected.cliCustomLauncher).toBe(true)
+    }
+    expect(seenCalls.map((call) => call.args)).toEqual([['--version'], [...CLAUDE_INIT_PROBE_ARGS]])
+  })
+
+  it('still blocks a custom launcher as too-old when the real Claude Code behind it is below 2.1.50 (even if the wrapper version is higher)', async () => {
+    const launcherExe = 'C:\\Tools\\custom-launcher.exe'
+    for (const wrapperVersion of ['1.9.0', '5.0.0']) {
+      const versions = new CliVersions({
+        platform: 'win32',
+        stat: async () => ({ size: 300, mtimeMs: 3 }),
+        isDesktopApp: async () => false,
+        run: async (options) => {
+          if (options.args[0] === '--version') {
+            return makeProgramRun({ stdout: `${wrapperVersion}\n` })
+          }
+          return makeProgramRun({ stdout: claudeInitResponse('2.1.40') })
+        },
+      })
+
+      const detected = await detectAgent(
+        CLAUDE_CODE,
+        winDetectContext(
+          { [launcherExe]: 'MZ' },
+          {
+            binaryOverride: launcherExe,
+            probeCli: (program, env, words, options) =>
+              versions.probe(program, env, words, options),
+          },
+        ),
+      )
+
+      expect(detected.state).toBe('not-installed')
+      if (detected.state !== 'available') {
+        expect(detected.reason).toEqual({
+          kind: 'too-old',
+          minimum: '2.1.50',
+          installed: '2.1.40',
+        })
+        expect(detected.cli).toEqual({
+          path: launcherExe,
+          version: '2.1.40',
+          variable: null,
+          problem: { kind: 'too-old', minimum: '2.1.50' },
+        })
+        expect(detected.cliCustomLauncher).toBe(true)
+      }
+    }
+  })
+
+  it('falls back to cli --version when initialize handshake fails or omits claude_code_version, requiring official Claude Code output', async () => {
+    const launcherExe = 'C:\\Tools\\custom-launcher.exe'
+
+    // 1. Handshake omits claude_code_version, `cli --version` returns official 2.1.348 -> accepted.
+    const okVersions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 400, mtimeMs: 4 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        if (options.args[0] === '--version') return makeProgramRun({ code: 1 })
+        if (options.args[0] === 'cli' && options.args[1] === '--version') {
+          return makeProgramRun({ stdout: '2.1.348 (Claude Code)\n' })
+        }
+        options.onStdout?.(claudeInitResponse())
+        return makeProgramRun({ code: null, aborted: true, stdout: claudeInitResponse() })
+      },
+    })
+    const ok = await okVersions.probe(launcherExe, {}, [], { strategy: 'claude-code' })
+    expect(ok).toEqual({ version: '2.1.348', customLauncher: true })
+
+    // 2. Handshake fails, `cli --version` returns official 2.1.40 -> detected as 2.1.40 (blocked as too-old).
+    const oldVersions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 401, mtimeMs: 4 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        if (options.args[0] === '--version') return makeProgramRun({ stdout: '1.9.0\n' })
+        if (options.args[0] === 'cli' && options.args[1] === '--version') {
+          return makeProgramRun({ stdout: '2.1.40 (Claude Code)\n' })
+        }
+        return makeProgramRun({ code: 1, stdout: '' })
+      },
+    })
+    const old = await detectAgent(
+      CLAUDE_CODE,
+      winDetectContext(
+        { [launcherExe]: 'MZ' },
+        {
+          binaryOverride: launcherExe,
+          probeCli: (program, env, words, options) =>
+            oldVersions.probe(program, env, words, options),
+        },
+      ),
+    )
+    expect(old.state).toBe('not-installed')
+    if (old.state !== 'available') {
+      expect(old.reason).toEqual({ kind: 'too-old', minimum: '2.1.50', installed: '2.1.40' })
+      expect(old.cliCustomLauncher).toBe(true)
+    }
+
+    // 3. Unrelated binary (`git version 2.47.0`) fails handshake and ignores `cli` -> rejected instead of falsely passing.
+    const unrelatedVersions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 402, mtimeMs: 4 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        if (options.args[0] === '--version')
+          return makeProgramRun({ stdout: 'git version 2.47.0\n' })
+        if (options.args[0] === 'cli') return makeProgramRun({ stdout: 'git version 2.47.0\n' })
+        const out = new TextRing(1024)
+        out.push("error: unknown option '--output-format'\n")
+        return makeProgramRun({ code: 129, output: out })
+      },
+    })
+    const unrelated = await unrelatedVersions.probe(launcherExe, {}, [], {
+      strategy: 'claude-code',
+    })
+    expect('error' in unrelated).toBe(true)
+    if ('error' in unrelated) {
+      expect(unrelated.error).toContain('unknown option')
+    }
+  })
+
+  it('retries once on transient initialize timeout and terminates a real streaming launcher cleanly', async () => {
+    const launcher = 'C:\\Tools\\custom-launcher.exe'
+    let initAttempts = 0
+    const versions = new CliVersions({
+      platform: 'win32',
+      stat: async () => ({ size: 500, mtimeMs: 5 }),
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        if (options.args[0] === '--version') return makeProgramRun({ stdout: '1.9.0\n' })
+        if (options.args[0] === 'cli') return makeProgramRun({ code: 1 })
+        initAttempts += 1
+        if (initAttempts === 1) {
+          return makeProgramRun({ code: null, timedOut: true })
+        }
+        return makeProgramRun({ stdout: claudeInitResponse('2.1.348') })
+      },
+    })
+
+    const retried = await versions.probe(launcher, {}, [], { strategy: 'claude-code' })
+    expect(retried).toEqual({ version: '2.1.348', customLauncher: true })
+    expect(initAttempts).toBe(2)
+
+    if (process.platform === 'win32') return
+    const dir = await tempFolder('kettu-claude-launcher-probe-')
+    const script = path.join(dir, 'custom-launcher')
+    const wrapperSource = [
+      `#!${process.execPath}`,
+      'const args = process.argv.slice(2);',
+      "if (args[0] === '--version') { console.log('1.9.0'); process.exit(0); }",
+      "let buf = '';",
+      "process.stdin.setEncoding('utf8').on('data', (chunk) => {",
+      '  buf += chunk;',
+      "  if (!buf.includes('\\n')) return;",
+      '  const req = JSON.parse(buf.trim());',
+      '  process.stdout.write(JSON.stringify({',
+      "    type: 'control_response',",
+      '    response: {',
+      "      subtype: 'success',",
+      '      request_id: req.request_id,',
+      "      response: { claude_code_version: '2.1.348' },",
+      '    },',
+      "  }) + '\\n');",
+      '});',
+      // Stay alive until the probe aborts/closes stdin so we verify clean early termination.
+      'setInterval(() => {}, 60000);',
+    ].join('\n')
+    await writeFile(script, `${wrapperSource}\n`, 'utf8')
+    await chmod(script, 0o755)
+
+    const realVersions = new CliVersions({
+      platform: process.platform === 'darwin' ? 'darwin' : 'linux',
+      timeoutMs: 5_000,
+      isDesktopApp: async () => false,
+    })
+    const probed = await realVersions.probe(script, { PATH: process.env.PATH }, [], {
+      strategy: 'claude-code',
+    })
+    expect(probed).toEqual({ version: '2.1.348', customLauncher: true })
   })
 })
