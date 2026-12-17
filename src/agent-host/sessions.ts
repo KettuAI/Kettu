@@ -3294,6 +3294,13 @@ export class SessionManager {
   >()
   /** Monotonic per-session counter bumped on explicit title mutations to prevent stale AI overwrites. */
   private readonly titleMutationSeq = new Map<string, number>()
+  /** Serialized, coalesced upstream title sync runners per session id. */
+  private readonly upstreamTitleSyncs = new Map<
+    string,
+    { pending: string | null; running: Promise<void> }
+  >()
+  /** Last upstream title synced for each session's active thread, for initial-bind deduplication. */
+  private readonly lastSyncedUpstreamTitles = new Map<string, string>()
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
   private readonly seqs = new Map<string, number>()
   private readonly listed = new Map<
@@ -20082,6 +20089,7 @@ export class SessionManager {
     }
     this.update(live, { status: 'ready' })
     this.save(live)
+    this.syncInitialUpstreamTitle(live)
     if (!live.record.provider) this.deps.agents.signedIn(agentId)
     this.touch(live.id)
     const first = live.first
@@ -23525,6 +23533,7 @@ export class SessionManager {
             error: null,
           })
           this.save(live)
+          this.syncInitialUpstreamTitle(live, { includeAgent: true })
           if (oldAcpSessionId && oldAcpSessionId !== setup.sessionId) {
             await this.removeUnlisted(live.id, runtime, oldAcpSessionId)
           }
@@ -26077,6 +26086,7 @@ export class SessionManager {
       provider: live.record.provider ? { ...live.record.provider } : null,
     })
     this.save(live)
+    this.syncInitialUpstreamTitle(live, { includeAgent: true })
     return {
       config: setup.config,
       ...(setup.modelProvider ? { modelProvider: setup.modelProvider } : {}),
@@ -29805,6 +29815,9 @@ export class SessionManager {
     }
     if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
+    if (canUpdateTitle && nextTitle && nextTitle !== currentTitle) {
+      this.syncUpstreamTitle(sessionId, nextTitle)
+    }
   }
 
   /** Uses the same title writer for a requirement and falls back to its source session. */
@@ -29945,6 +29958,7 @@ export class SessionManager {
     }
     if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
+    if (fallback) this.syncUpstreamTitle(sessionId, fallback)
   }
 
   private hostTitleLanguage(): string {
@@ -30219,6 +30233,7 @@ export class SessionManager {
       currentRecord.title = cleaned
       this.saveRecord(sessionId)
     }
+    this.syncUpstreamTitle(sessionId, cleaned)
     return {
       title: cleaned,
       ...(fallback
@@ -30252,6 +30267,7 @@ export class SessionManager {
     if (record.origin === 'bot_main') {
       this.notifyBotChatTitle(live.id, title, 'auto')
     }
+    this.syncUpstreamTitle(live.id, title)
   }
 
   /**
@@ -30639,6 +30655,9 @@ export class SessionManager {
         }
         this.persist(live)
         this.touch(live.id)
+        if (!connection.isClosed && title !== null) {
+          this.syncUpstreamTitle(live.id, title, { dedupe: true })
+        }
         return this.summary(live.id)
       } catch (error) {
         if (!this.records.has(forkId)) {
@@ -40157,9 +40176,11 @@ export class SessionManager {
 
   // Closing, deleting and importing.
 
-  /** A title of the user's own, kept in the index only, since ACP has no rename. */
+  /** Sets or clears the user's custom title and syncs it upstream where supported. */
   rename(sessionId: string, title: string | null): void {
     const record = this.recordOf(sessionId)
+    const hadCustomTitle = record.customTitle !== undefined
+    const previousTaskTitle = record.origin === 'task' ? record.title : null
     this.bumpTitleMutation(sessionId)
     const value = title?.trim().replace(/\s+/g, ' ') || null
     if (value === null) delete record.customTitle
@@ -40201,6 +40222,12 @@ export class SessionManager {
     this.touch(sessionId)
     if (record.origin === 'task' && record.task) {
       this.deps.task?.current?.stepRenamed?.(sessionId, value)
+    }
+    if (value !== null) {
+      this.syncUpstreamTitle(sessionId, value)
+    } else if (hadCustomTitle || (record.origin === 'task' && record.title !== previousTaskTitle)) {
+      const restored = effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+      if (restored) this.syncUpstreamTitle(sessionId, restored)
     }
   }
 
@@ -40982,10 +41009,12 @@ export class SessionManager {
       this.update(live, { title: value })
       this.persist(live)
       this.touch(sessionId)
+      this.syncUpstreamTitle(sessionId, value)
       return
     }
     record.title = value
     this.saveRecord(sessionId)
+    this.syncUpstreamTitle(sessionId, value)
   }
 
   /** Archives the session when its running turn ends, however it ends; at once when none runs. */
@@ -44788,6 +44817,192 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Returns a Kettu-owned title to push when a session binds to a fresh upstream thread, skipping
+   * temporary first-message fallback placeholders (`titleSource === undefined`).
+   */
+  private initialUpstreamTitle(
+    record: SessionRecord,
+    live?: Live,
+    options?: { includeAgent?: boolean },
+  ): string | null {
+    if (record.customTitle !== undefined) return record.customTitle
+    const hasOwnedTitle =
+      record.titleSource === 'written' ||
+      record.titleSource === 'given' ||
+      (options?.includeAgent === true && record.titleSource === 'agent')
+    if (!hasOwnedTitle) return null
+    return effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
+  }
+
+  private syncInitialUpstreamTitle(live: Live, options?: { includeAgent?: boolean }): void {
+    const title = this.initialUpstreamTitle(live.record, live, options)
+    if (title) this.syncUpstreamTitle(live.id, title, { dedupe: true })
+  }
+
+  private upstreamTitleTargets(
+    record: SessionRecord,
+  ): { agentId: AgentId; acpSessionId: string }[] {
+    const owned = [
+      { agentId: record.agentId, acpSessionId: record.acpSessionId },
+      ...(record.earlier ?? []),
+    ]
+    const seen = new Set<string>()
+    const targets: { agentId: AgentId; acpSessionId: string }[] = []
+    for (const owner of owned) {
+      if (owner.acpSessionId === '') continue
+      if (!this.deps.agents.has(owner.agentId) || this.deps.agents.isDisabled?.(owner.agentId)) {
+        continue
+      }
+      const runtime = this.deps.agents.runtime(owner.agentId)
+      if (runtime) {
+        if (
+          !runtime.init.capabilities.renameSession ||
+          typeof runtime.connection.renameSession !== 'function'
+        ) {
+          continue
+        }
+      } else if (
+        harnessOf(owner.agentId) !== 'codex' ||
+        typeof this.deps.agents.ensureReady !== 'function'
+      ) {
+        continue
+      }
+      const key = `${owner.agentId}\0${owner.acpSessionId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      targets.push({ agentId: owner.agentId, acpSessionId: owner.acpSessionId })
+    }
+    return targets
+  }
+
+  /**
+   * Best-effort, per-session serialized sync of Kettu session titles back to upstream agents that
+   * declare `capabilities.renameSession` (such as Codex `thread/name/set`).
+   */
+  private syncUpstreamTitle(
+    sessionId: string,
+    title: string,
+    options?: { dedupe?: boolean },
+  ): void {
+    if (this.stopped) return
+    const normalized = title.trim().replace(/\s+/g, ' ')
+    if (!normalized) return
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || record.origin === 'subagent' || live?.prepared || this.isArchived(record)) {
+      return
+    }
+    if (this.upstreamTitleTargets(record).length === 0) return
+    if (options?.dedupe) {
+      const key = `${record.agentId}\0${record.acpSessionId}\0${normalized}`
+      if (this.lastSyncedUpstreamTitles.get(sessionId) === key) return
+    }
+    const existing = this.upstreamTitleSyncs.get(sessionId)
+    if (existing) {
+      existing.pending = normalized
+      return
+    }
+    const state: { pending: string | null; running: Promise<void> } = {
+      pending: normalized,
+      running: Promise.resolve(),
+    }
+    state.running = this.runUpstreamTitleSync(sessionId, state).finally(() => {
+      if (this.upstreamTitleSyncs.get(sessionId) === state) {
+        this.upstreamTitleSyncs.delete(sessionId)
+      }
+    })
+    this.upstreamTitleSyncs.set(sessionId, state)
+  }
+
+  private async runUpstreamTitleSync(
+    sessionId: string,
+    state: { pending: string | null; running: Promise<void> },
+  ): Promise<void> {
+    while (state.pending !== null && !this.stopped) {
+      const nextTitle = state.pending
+      state.pending = null
+      const live = this.live.get(sessionId)
+      const record = live?.record ?? this.records.get(sessionId)
+      if (
+        !record ||
+        record.origin === 'subagent' ||
+        live?.prepared ||
+        this.isArchived(record) ||
+        this.isTeardownPending(sessionId)
+      ) {
+        return
+      }
+      const targets = this.upstreamTitleTargets(record)
+      if (targets.length === 0) return
+      for (const target of targets) {
+        if (this.stopped || state.pending !== null) break
+        let runtime = this.deps.agents.runtime(target.agentId)
+        if (
+          !runtime &&
+          harnessOf(target.agentId) === 'codex' &&
+          typeof this.deps.agents.ensureReady === 'function'
+        ) {
+          try {
+            runtime = await this.deps.agents.ensureReady(target.agentId)
+          } catch (error) {
+            this.deps.diagnostics.log(
+              'warn',
+              `session/rename sync skipped for ${sessionId}: ${(error as Error).message}`,
+            )
+            continue
+          }
+        }
+        if (this.stopped || state.pending !== null) break
+        const currentLive = this.live.get(sessionId)
+        const currentRecord = currentLive?.record ?? this.records.get(sessionId)
+        if (
+          !currentRecord ||
+          currentRecord.origin === 'subagent' ||
+          currentLive?.prepared ||
+          this.isArchived(currentRecord) ||
+          this.isTeardownPending(sessionId)
+        ) {
+          return
+        }
+        const stillOwned =
+          (currentRecord.agentId === target.agentId &&
+            currentRecord.acpSessionId === target.acpSessionId) ||
+          (currentRecord.earlier?.some(
+            (owner) =>
+              owner.agentId === target.agentId && owner.acpSessionId === target.acpSessionId,
+          ) ??
+            false)
+        if (!stillOwned) continue
+        if (
+          !runtime?.init.capabilities.renameSession ||
+          typeof runtime.connection.renameSession !== 'function' ||
+          runtime.connection.isClosed
+        ) {
+          continue
+        }
+        try {
+          await runtime.connection.renameSession(target.acpSessionId, nextTitle)
+          if (
+            target.agentId === currentRecord.agentId &&
+            target.acpSessionId === currentRecord.acpSessionId
+          ) {
+            this.lastSyncedUpstreamTitles.set(
+              sessionId,
+              `${target.agentId}\0${target.acpSessionId}\0${nextTitle}`,
+            )
+          }
+        } catch (error) {
+          if (error instanceof AgentRequestError && unknownSession(error)) continue
+          this.deps.diagnostics.log(
+            'warn',
+            `session/rename sync failed for ${sessionId}: ${(error as Error).message}`,
+          )
+        }
+      }
+    }
+  }
+
   async delete(sessionId: string): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
@@ -44939,6 +45154,9 @@ export class SessionManager {
     this.pullRequestsTold.delete(sessionId)
     this.regeneratingTitles.delete(sessionId)
     this.titleMutationSeq.delete(sessionId)
+    const pendingTitleSync = this.upstreamTitleSyncs.get(sessionId)
+    if (pendingTitleSync) pendingTitleSync.pending = null
+    this.lastSyncedUpstreamTitles.delete(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
@@ -46469,6 +46687,7 @@ export class SessionManager {
     this.updateAutoResumeQueue.length = 0
     this.updateAutoResuming.clear()
     this.updateAutoResumeLaunching.clear()
+    for (const sync of this.upstreamTitleSyncs.values()) sync.pending = null
     this.stopped = true
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。

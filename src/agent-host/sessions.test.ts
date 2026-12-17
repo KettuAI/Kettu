@@ -41845,3 +41845,396 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     sessions.shutdown()
   })
 })
+
+describe('Codex session title sync (#6246)', () => {
+  it('syncs auto-generated, UI-renamed, restored, regenerated, agent-renamed, explicit, and forked titles via thread/name/set', async () => {
+    const server = new FakeAppServer()
+    server.on('thread/name/set', (params) => {
+      const threadId = params.threadId as string
+      const name = params.name as string
+      setTimeout(() => server.notify('thread/name/updated', { threadId, threadName: name }), 0)
+      return {}
+    })
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const codexRuntime = { agentId: 'codex' as const, init, connection }
+    let releaseAutoTitle!: (title: string) => void
+    let writeCount = 0
+    const collectTitle = vi.fn(async () => {
+      writeCount += 1
+      const title =
+        writeCount === 1
+          ? await new Promise<string>((resolve) => {
+              releaseAutoTitle = resolve
+            })
+          : 'Regenerated AI Title'
+      return [JSON.stringify({ '0': title })]
+    })
+    let hiddenSeq = 0
+    const piInit = {
+      name: 'Pi',
+      version: '1.0.0',
+      capabilities: {
+        loadSession: false,
+        listSessions: false,
+        resumeSession: false,
+        closeSession: false,
+        deleteSession: false,
+        forkSession: false,
+        forkAtMessage: false,
+        ownTitles: null,
+        logout: false,
+        steering: false,
+        mcpHttp: false,
+        mcpSse: false,
+        mcpStdio: false,
+        prompt: { image: false, audio: false, embeddedContext: false },
+      },
+      authMethods: [],
+      raw: {},
+    }
+    const piRuntime: AgentRuntime = {
+      agentId: 'pi',
+      kettu: false,
+      init: piInit,
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        hiddenSessions: true,
+        unpromptedSessions: true,
+        close: () => {},
+        initialize: async () => piInit,
+        authenticate: async () => {},
+        logout: async () => {},
+        newSession: async () => ({
+          sessionId: `hidden-${++hiddenSeq}`,
+          config: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              value: 'magpie/GPT-6-Luna',
+              choices: [{ value: 'magpie/GPT-6-Luna', name: 'GPT-6-Luna' }],
+            },
+          ],
+        }),
+        loadSession: async () => ({ config: [] }),
+        resumeSession: async () => ({ config: [] }),
+        forkSession: async () => ({ sessionId: 'unused', config: [] }),
+        closeSession: async () => {},
+        deleteSession: async () => {},
+        listSessions: async () => ({ sessions: [], nextCursor: null }),
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+        rootOf: (id) => id,
+        prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+        collect: collectTitle,
+        steer: async () => 'promptRequired',
+        cancel: async () => {},
+        setMode: async () => {},
+        setConfigOption: async () => [],
+        removeHidden: async () => {},
+      },
+    }
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          settings: {
+            sessionTitles: true,
+            locale: 'en',
+            lightModel: { mode: 'pinned', agentId: 'pi', model: 'magpie/GPT-6-Luna' },
+          },
+          agents: {
+            ids: () => ['codex', 'pi'] as AgentId[],
+            has: (id: AgentId) => id === 'codex' || id === 'pi',
+            name: (id: AgentId) => (id === 'codex' ? 'Codex' : 'Pi'),
+            isDisabled: () => false,
+            signedIn: () => {},
+            status: (id: AgentId) => ({
+              capabilities: id === 'codex' ? init.capabilities : piInit.capabilities,
+              limits: [],
+            }),
+            runtime: (id: AgentId) => (id === 'codex' ? codexRuntime : piRuntime),
+            ensureReady: async (id: AgentId) => (id === 'codex' ? codexRuntime : piRuntime),
+          },
+        },
+      )
+      await sessions.load()
+
+      // 1. Creating a user session with a prompt sets only the temporary first-message fallback;
+      //    no thread/name/set is sent until Kettu's auto-generated title resolves.
+      const created = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Investigate OAuth token refresh race in workers' }],
+      })
+      const opened = await sessions.open(created.id)
+      const threadId = opened.session.acpSessionId!
+      expect(threadId).toBeTruthy()
+      await vi.waitFor(() => expect(collectTitle).toHaveBeenCalledTimes(1))
+      expect(server.sent('thread/name/set')).toEqual([])
+
+      releaseAutoTitle('Fix OAuth Refresh Race')
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set')).toEqual([
+          { threadId, name: 'Fix OAuth Refresh Race' },
+        ]),
+      )
+      expect(sessions.summary(created.id).title).toBe('Fix OAuth Refresh Race')
+
+      // Finish the first turn so fork/regenerate run cleanly.
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      server.notify('turn/started', { threadId, turn: codexTurn('turn-1') })
+      server.notify('turn/completed', { threadId, turn: codexTurn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 2. UI rename syncs to Codex; clearing customTitle restores the underlying auto title.
+      sessions.rename(created.id, 'UI Renamed Session')
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set')).toContainEqual({
+          threadId,
+          name: 'UI Renamed Session',
+        }),
+      )
+      sessions.rename(created.id, null)
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set').at(-1)).toEqual({
+          threadId,
+          name: 'Fix OAuth Refresh Race',
+        }),
+      )
+
+      // 3. Regenerating the session title syncs back to Codex.
+      const regenerated = await sessions.regenerateTitle(created.id, 'en')
+      expect(regenerated).toEqual({ title: 'Regenerated AI Title' })
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set').at(-1)).toEqual({
+          threadId,
+          name: 'Regenerated AI Title',
+        }),
+      )
+
+      // 4. Agent-given rename syncs back to Codex.
+      sessions.renameByAgent(created.id, 'Agent Given Title')
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set').at(-1)).toEqual({
+          threadId,
+          name: 'Agent Given Title',
+        }),
+      )
+
+      // 5. Forking a titled Codex session syncs the forked title to the new Codex thread.
+      const forked = await sessions.fork(created.id)
+      const forkedOpened = await sessions.open(forked.id)
+      const forkedThreadId = forkedOpened.session.acpSessionId!
+      expect(forkedThreadId).toBeTruthy()
+      expect(forkedThreadId).not.toBe(threadId)
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set')).toContainEqual({
+          threadId: forkedThreadId,
+          name: forked.title,
+        }),
+      )
+
+      // 6. Creating a Codex session with an explicit initial title syncs it once bound.
+      const explicit = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        title: 'Explicit Session Title',
+      })
+      const explicitOpened = await sessions.open(explicit.id)
+      const explicitThreadId = explicitOpened.session.acpSessionId!
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set')).toContainEqual({
+          threadId: explicitThreadId,
+          name: 'Explicit Session Title',
+        }),
+      )
+
+      sessions.shutdown()
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('wakes idle Codex on unloaded rename, coalesces rapid renames in order, skips archived/subagent sessions, and keeps local title on upstream error', async () => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'codex' as const, init, connection }
+    let liveRuntime: typeof runtime | null = null
+    let ensureReadyCalls = 0
+    let ensureReadyError: Error | null = null
+    const warnings: string[] = []
+    try {
+      const store = sessionsFile(dir, log)
+      store.save({
+        version: 1,
+        sessions: [
+          {
+            id: 'codex-idle-1',
+            agentId: 'codex',
+            acpSessionId: 'thread-idle-1',
+            projectPath: '/repo',
+            title: 'Original Auto Title',
+            titleSource: 'written',
+            createdAt: 1,
+            updatedAt: 2,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+          },
+          {
+            id: 'codex-empty-1',
+            agentId: 'codex',
+            acpSessionId: 'thread-empty-1',
+            projectPath: '/repo',
+            title: null,
+            customTitle: 'Temporary Name',
+            createdAt: 3,
+            updatedAt: 4,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+          },
+          {
+            id: 'codex-archived-1',
+            agentId: 'codex',
+            acpSessionId: 'thread-archived-1',
+            projectPath: '/repo',
+            title: 'Archived Title',
+            createdAt: 5,
+            updatedAt: 6,
+            lastViewedAt: null,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+            archivedAt: 100,
+          },
+          {
+            id: 'codex-subagent-1',
+            agentId: 'codex',
+            acpSessionId: 'thread-subagent-1',
+            projectPath: '/repo',
+            title: 'Worker',
+            createdAt: 7,
+            updatedAt: 8,
+            lastViewedAt: null,
+            parentId: 'codex-idle-1',
+            origin: 'subagent',
+            description: null,
+            branch: null,
+          },
+        ],
+      })
+      await store.flush()
+
+      const diag = new Diagnostics()
+      const origLog = diag.log.bind(diag)
+      diag.log = (level, message) => {
+        if (level === 'warn') warnings.push(message)
+        origLog(level, message)
+      }
+      const { sessions } = manager(
+        {},
+        {
+          diagnostics: diag,
+          agents: {
+            has: () => true,
+            name: () => 'Codex',
+            isDisabled: () => false,
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => liveRuntime,
+            ensureReady: async () => {
+              ensureReadyCalls += 1
+              if (ensureReadyError) throw ensureReadyError
+              liveRuntime = runtime
+              return runtime
+            },
+          },
+        },
+      )
+      await sessions.load()
+
+      // 1. Archived and subagent sessions never wake Codex or emit thread/name/set.
+      sessions.rename('codex-archived-1', 'Archived Rename')
+      sessions.rename('codex-subagent-1', 'Subagent Rename')
+      // Clearing customTitle with no underlying title also skips thread/name/set.
+      sessions.rename('codex-empty-1', null)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(ensureReadyCalls).toBe(0)
+      expect(server.sent('thread/name/set')).toEqual([])
+
+      // 2. Rapid renames on an unloaded active Codex session wake Codex once and coalesce
+      //    so the latest title is always the final thread/name/set delivered.
+      let releaseFirstRpc!: () => void
+      let firstRpcStarted = false
+      server.on('thread/name/set', () => {
+        if (!firstRpcStarted) {
+          firstRpcStarted = true
+          return new Promise<Record<string, never>>((resolve) => {
+            releaseFirstRpc = () => resolve({})
+          })
+        }
+        return {}
+      })
+
+      sessions.rename('codex-idle-1', 'Draft One')
+      await vi.waitFor(() => expect(firstRpcStarted).toBe(true))
+      sessions.rename('codex-idle-1', 'Draft Two')
+      sessions.rename('codex-idle-1', 'Final Title')
+      releaseFirstRpc()
+
+      await vi.waitFor(() =>
+        expect(server.sent('thread/name/set')).toEqual([
+          { threadId: 'thread-idle-1', name: 'Draft One' },
+          { threadId: 'thread-idle-1', name: 'Final Title' },
+        ]),
+      )
+      expect(ensureReadyCalls).toBe(1)
+      expect(sessions.summary('codex-idle-1').title).toBe('Final Title')
+
+      // 3. Upstream RPC failure logs a warning without losing Kettu's local rename.
+      server.on('thread/name/set', () => {
+        throw new FakeRpcError(-32600, 'thread thread-idle-1 already has an active writer')
+      })
+      sessions.rename('codex-idle-1', 'Kept Locally Despite Lock')
+      await vi.waitFor(() =>
+        expect(warnings.some((line) => line.includes('session/rename sync failed'))).toBe(true),
+      )
+      expect(sessions.summary('codex-idle-1').title).toBe('Kept Locally Despite Lock')
+
+      // 4. ensureReady failure when Codex is idle logs a warning without failing rename.
+      liveRuntime = null
+      ensureReadyError = new HostError('agent_unavailable', 'Codex offline')
+      sessions.rename('codex-idle-1', 'Kept Locally While Offline')
+      await vi.waitFor(() =>
+        expect(warnings.some((line) => line.includes('session/rename sync skipped'))).toBe(true),
+      )
+      expect(sessions.summary('codex-idle-1').title).toBe('Kept Locally While Offline')
+
+      sessions.shutdown()
+    } finally {
+      connection.close()
+    }
+  })
+})
