@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest'
+import enComposer from './locales/en/composer.json'
+import enSession from './locales/en/session.json'
+import zhComposer from './locales/zh-CN/composer.json'
+import zhSession from './locales/zh-CN/session.json'
 import {
+  filterAddSectionsForAttachmentPolicy,
+  isAttachmentAddAction,
   lastVisibleComposerAttachment,
+  resolveComposerPasteAction,
   resolveEmptyBackspaceAttachment,
   resolveRemoteFileAttachmentPath,
   resolveRemoteFolderAttachmentPath,
+  resolveVisibleAttachmentHiddenKeys,
   type BackspaceAttachmentKey,
   type KeyedAttachment,
 } from './composer-attachments'
@@ -327,5 +335,190 @@ describe('resolveRemoteFileAttachmentPath', () => {
       ok: false,
       reason: 'host_mismatch',
     })
+  })
+})
+
+describe('workflow text-only attachment policy (#6716)', () => {
+  it('identifies attachment-creating plus menu actions and preserves non-attachment actions', () => {
+    for (const id of ['files', 'remote-files', 'folder', 'screenshot']) {
+      expect(isAttachmentAddAction(id)).toBe(true)
+    }
+    for (const id of [
+      'artifact',
+      'mention',
+      'commands',
+      'delegate',
+      'cross-host-delegate',
+      'side-chat',
+    ]) {
+      expect(isAttachmentAddAction(id)).toBe(false)
+    }
+  })
+
+  it('hides attachment rows and drops empty sections when attachments are disabled', () => {
+    const sections = [
+      {
+        rows: [
+          { id: 'files', label: 'Add files' },
+          { id: 'remote-files', label: 'Select remote files' },
+          { id: 'folder', label: 'Add folder' },
+          { id: 'artifact', label: 'Attach artifact' },
+          { id: 'screenshot', label: 'Screenshot' },
+        ],
+      },
+      {
+        rows: [
+          { id: 'mention', label: 'Mention a file' },
+          { id: 'commands', label: 'Commands' },
+        ],
+      },
+    ]
+
+    expect(filterAddSectionsForAttachmentPolicy(sections, false)).toEqual(sections)
+    expect(filterAddSectionsForAttachmentPolicy(sections, true)).toEqual([
+      {
+        rows: [{ id: 'artifact', label: 'Attach artifact' }],
+      },
+      {
+        rows: [
+          { id: 'mention', label: 'Mention a file' },
+          { id: 'commands', label: 'Commands' },
+        ],
+      },
+    ])
+
+    const attachmentOnly = [
+      {
+        rows: [
+          { id: 'files', label: 'Add files' },
+          { id: 'folder', label: 'Add folder' },
+        ],
+      },
+      {
+        rows: [{ id: 'mention', label: 'Mention a file' }],
+      },
+    ]
+    expect(filterAddSectionsForAttachmentPolicy(attachmentOnly, true)).toEqual([
+      { rows: [{ id: 'mention', label: 'Mention a file' }] },
+    ])
+  })
+
+  it('routes paste events for normal vs text-only workflow mode', () => {
+    // Normal mode preserves disk file, image, quote, and long-text attachment handling.
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: false,
+        hasDiskFiles: true,
+        hasNonImageFiles: true,
+      }),
+    ).toBe('attach-disk-files')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: false,
+        hasPastedImages: true,
+      }),
+    ).toBe('attach-images')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: false,
+        hasClipboardQuotes: true,
+        hasLongText: true,
+      }),
+    ).toBe('insert-quotes')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: false,
+        hasLongText: true,
+      }),
+    ).toBe('attach-long-text')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: false,
+      }),
+    ).toBe('allow-text')
+
+    // Text-only workflow mode rejects files and images without blocking plain text or long text.
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: true,
+        hasDiskFiles: true,
+      }),
+    ).toBe('reject-attachments')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: true,
+        hasNonImageFiles: true,
+      }),
+    ).toBe('reject-attachments')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: true,
+        hasPastedImages: true,
+      }),
+    ).toBe('reject-attachments')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: true,
+        hasMultipleFiles: true,
+      }),
+    ).toBe('reject-attachments')
+    // Long plain text stays text instead of converting into a blocked pasted-text attachment.
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: true,
+        hasLongText: true,
+      }),
+    ).toBe('allow-text')
+    // Spreadsheet copy (1 synthetic image + tabbed/multiline text -> hasPastedImages false) stays text.
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: true,
+        hasMultipleFiles: false,
+        hasNonImageFiles: false,
+        hasPastedImages: false,
+      }),
+    ).toBe('allow-text')
+    expect(
+      resolveComposerPasteAction({
+        attachmentsDisabled: true,
+        hasClipboardQuotes: true,
+      }),
+    ).toBe('insert-quotes')
+  })
+
+  it('reveals carried-over inline-chip attachments in text-only mode so users can remove them', () => {
+    const hidden = new Set(['a1'])
+    const items: TestAttachment[] = [{ key: 'a1', name: 'README.md' }]
+
+    expect(resolveVisibleAttachmentHiddenKeys(hidden, false)).toBe(hidden)
+    expect(resolveVisibleAttachmentHiddenKeys(hidden, true)).toBeUndefined()
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        attachments: items,
+        hidden: resolveVisibleAttachmentHiddenKeys(hidden, false),
+      }),
+    ).toBeNull()
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        attachments: items,
+        hidden: resolveVisibleAttachmentHiddenKeys(hidden, true),
+      }),
+    ).toEqual({ key: 'a1', name: 'README.md' })
+  })
+
+  it('defines text-only workflow attachment copy in both en and zh-CN locales', () => {
+    expect(enComposer.attachments.addTextOnly.trim().length).toBeGreaterThan(0)
+    expect(zhComposer.attachments.addTextOnly.trim().length).toBeGreaterThan(0)
+    expect(enSession.newSession.workflow.attachmentsDisabled.trim().length).toBeGreaterThan(0)
+    expect(zhSession.newSession.workflow.attachmentsDisabled.trim().length).toBeGreaterThan(0)
   })
 })

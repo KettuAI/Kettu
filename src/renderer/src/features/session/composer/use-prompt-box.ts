@@ -9,12 +9,14 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { resolveComposerPasteAction } from '@shared/composer-attachments'
 import type { SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { mentionedSkills } from '@shared/slash'
 import { putBackDraft } from '@renderer/app/actions'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
+import { toast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -195,6 +197,8 @@ export function usePromptBox({
   noProject = false,
   hostId,
   disabled,
+  attachmentsDisabled = false,
+  attachmentsDisabledReason,
   onActivity,
 }: {
   draft: string
@@ -209,6 +213,10 @@ export function usePromptBox({
   /** The host the message goes to, null for this computer; a host without a project has one too. */
   hostId: string | null
   disabled: boolean
+  /** True when this composer mode takes text only and disallows adding draft attachments. */
+  attachmentsDisabled?: boolean
+  /** Warning shown when the user tries to attach via shortcut, paste, or drop while disabled. */
+  attachmentsDisabledReason?: string
   /** Typing, attaching or focusing the box, as New session's prepared session watches for. */
   onActivity?: () => void
 }) {
@@ -298,7 +306,22 @@ export function usePromptBox({
     setRemoteFilePickerOpen(false)
   }, [hostId])
 
+  const [prevAttachmentsDisabled, setPrevAttachmentsDisabled] = useState(attachmentsDisabled)
+  if (prevAttachmentsDisabled !== attachmentsDisabled) {
+    setPrevAttachmentsDisabled(attachmentsDisabled)
+    if (attachmentsDisabled) {
+      setRemoteFolderPickerOpen(false)
+      setRemoteFilePickerOpen(false)
+    }
+  }
+
   useEffect(() => () => flushDraft(draft), [draft])
+
+  const notifyAttachmentsDisabled = useStableCallback(() => {
+    if (attachmentsDisabledReason) {
+      toast(attachmentsDisabledReason, undefined, { tone: 'warning' })
+    }
+  })
 
   const limitError = useStableCallback((left: number) =>
     setError(left > 0 ? t('attachments.limit') : null),
@@ -317,6 +340,10 @@ export function usePromptBox({
         : true
   const openRemoteFolderPicker = useStableCallback(() => {
     if (disabled) return
+    if (attachmentsDisabled) {
+      notifyAttachmentsDisabled()
+      return
+    }
     if (full) {
       setError(t('attachments.limit'))
       return
@@ -332,6 +359,10 @@ export function usePromptBox({
   })
   const openRemoteFilePicker = useStableCallback(() => {
     if (disabled) return
+    if (attachmentsDisabled) {
+      notifyAttachmentsDisabled()
+      return
+    }
     if (full) {
       setError(t('attachments.limit'))
       return
@@ -356,6 +387,10 @@ export function usePromptBox({
   })
   const pick = useStableCallback((kind: 'files' | 'folder') => {
     if (disabled || picking.current) return
+    if (attachmentsDisabled) {
+      notifyAttachmentsDisabled()
+      return
+    }
     if (kind === 'folder' && (remote || isWeb)) {
       openRemoteFolderPicker()
       return
@@ -382,6 +417,10 @@ export function usePromptBox({
   const browserId = resolvedSidePanel
   const screenshot = useStableCallback(() => {
     if (disabled || !browserId || capturing.current) return
+    if (attachmentsDisabled) {
+      notifyAttachmentsDisabled()
+      return
+    }
     if (full) {
       setError(t('attachments.limit'))
       return
@@ -399,6 +438,10 @@ export function usePromptBox({
     if (event.kind === 'add-attachments' && focused.current) pick('files')
     if (event.kind === 'open-add-menu' && focused.current) setAddRequest((n) => n + 1)
     if (event.kind === 'drop-attachments' && event.draft === draft && !disabled) {
+      if (attachmentsDisabled) {
+        notifyAttachmentsDisabled()
+        return
+      }
       onActivity?.()
       attachFiles(draft, event.files, hostId).then(limitError, (e: unknown) =>
         setError(errorMessage(e)),
@@ -646,32 +689,54 @@ export function usePromptBox({
   const onPaste = useStableCallback((event: ClipboardEvent): boolean => {
     const data = event.clipboardData
     if (!data) return false
-    const files = attachPastedFiles(draft, data, hostId)
-    if (files) {
-      event.preventDefault()
-      onActivity?.()
-      files.then(limitError, (e: unknown) => setError(errorMessage(e)))
-      return true
-    }
+    const clipboardFiles = [...data.files]
+    // Skip desktop clipboard file grants when attachments are disallowed in text-only mode.
+    const diskFiles = attachmentsDisabled ? null : attachPastedFiles(draft, data, hostId)
     // Read clipboard text at most once when checking both image-with-table pastes and long text pastes.
     let cachedPlainText: string | undefined
     const readPlainText = (): string => {
       if (cachedPlainText === undefined) cachedPlainText = data.getData('text/plain')
       return cachedPlainText
     }
-    const hasImageFile = [...data.files].some((file) => file.type.startsWith('image/'))
-    const images = hasImageFile ? pastedImages(data, readPlainText()) : []
-    if (images.length === 0) {
-      const clipboardQuotes = decodeClipboardQuotes(data.getData(CLIPBOARD_QUOTES_MIME))
-      if (clipboardQuotes) {
+    const hasImageFile = clipboardFiles.some((file) => file.type.startsWith('image/'))
+    const hasNonImageFiles = clipboardFiles.some((file) => !file.type.startsWith('image/'))
+    const images = diskFiles === null && hasImageFile ? pastedImages(data, readPlainText()) : []
+    const clipboardQuotes =
+      diskFiles === null && images.length === 0
+        ? decodeClipboardQuotes(data.getData(CLIPBOARD_QUOTES_MIME))
+        : null
+    const long =
+      diskFiles === null && images.length === 0 && !clipboardQuotes
+        ? pastedText(data, readPlainText())
+        : null
+    const action = resolveComposerPasteAction({
+      attachmentsDisabled,
+      hasDiskFiles: diskFiles !== null,
+      hasMultipleFiles: clipboardFiles.length > 1,
+      hasNonImageFiles,
+      hasPastedImages: images.length > 0,
+      hasClipboardQuotes: clipboardQuotes !== null,
+      hasLongText: long !== null,
+    })
+    switch (action) {
+      case 'attach-disk-files':
+        event.preventDefault()
+        onActivity?.()
+        diskFiles!.then(limitError, (e: unknown) => setError(errorMessage(e)))
+        return true
+      case 'reject-attachments':
+        event.preventDefault()
+        notifyAttachmentsDisabled()
+        return true
+      case 'insert-quotes': {
         event.preventDefault()
         onActivity?.()
         const current = editor.current?.text() ?? source.text
         const inserted = importDraftQuotes(
           draft,
           current,
-          clipboardQuotes.raw,
-          clipboardQuotes.quotes,
+          clipboardQuotes!.raw,
+          clipboardQuotes!.quotes,
         )
         if (editor.current) {
           editor.current.insert(inserted)
@@ -686,15 +751,19 @@ export function usePromptBox({
         }
         return true
       }
+      case 'attach-images':
+        event.preventDefault()
+        onActivity?.()
+        limitError(attachImages(draft, images, hostId))
+        return true
+      case 'attach-long-text':
+        event.preventDefault()
+        onActivity?.()
+        limitError(attachPastedText(draft, long!, hostId))
+        return true
+      case 'allow-text':
+        return false
     }
-    const long = images.length === 0 ? pastedText(data, readPlainText()) : null
-    if (images.length === 0 && long === null) return false
-    event.preventDefault()
-    onActivity?.()
-    limitError(
-      long === null ? attachImages(draft, images, hostId) : attachPastedText(draft, long, hostId),
-    )
-    return true
   })
 
   /** Puts a pasted text back in the box at the caret, in place of its tile. */
@@ -741,6 +810,7 @@ export function usePromptBox({
       artifactProjectPath: resolvedArtifactProjectPath,
       noProject,
       disabled,
+      attachmentsDisabled,
       source,
       attachments,
       artifacts,
@@ -792,6 +862,7 @@ export function usePromptBox({
       resolvedArtifactProjectPath,
       noProject,
       disabled,
+      attachmentsDisabled,
       source,
       attachments,
       artifacts,

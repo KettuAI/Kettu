@@ -378,6 +378,7 @@
     "announceAdded": "{{name}} attached",
     "announceRemoved": "{{name}} removed",
     "add": "Add files, photos or a folder",
+    "addTextOnly": "Add to prompt",
     "addFiles": "Add files or photos…",
     "uploadFromThisComputer": "Upload from this computer…",
     "addFilesFromHost": "Select files from {{host}}…",
