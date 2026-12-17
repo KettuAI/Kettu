@@ -1401,6 +1401,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
     value.stepIndex >= 1
       ? { stepIndex: value.stepIndex }
       : {}),
+    ...(isString(value.stepName) && value.stepName.trim() ? { stepName: value.stepName } : {}),
     ...(isString(value.stepPrefix) && value.stepPrefix.trim()
       ? { stepPrefix: value.stepPrefix }
       : {}),

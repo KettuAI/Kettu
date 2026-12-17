@@ -48,6 +48,10 @@ import {
   type TaskSummary,
   type TaskView,
 } from '@shared/workflow'
+import {
+  isWorkflowStepSystemPromptTitle,
+  workflowStepFallbackTitle,
+} from '@shared/workflow-step-title'
 import type { SessionSummary } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { carriedEffort } from '@shared/effort'
@@ -1188,6 +1192,7 @@ export class TaskEngine implements TaskSessionHooks {
       stepId: round.stepId,
       roundId: round.id,
       stepIndex: normalizedIdx,
+      ...(step?.name.trim() ? { stepName: step.name.trim() } : {}),
       stepPrefix: step ? stepPrefixOf(task.workflow, step.id, task.language) : round.stepId,
       round: round.n,
       workflowShortName: workflowShortName(task.workflow, task.language),
@@ -1196,6 +1201,19 @@ export class TaskEngine implements TaskSessionHooks {
       generatedTitle: round.generatedTitle ?? null,
       ...(round.titleLocked ? { titleLocked: true } : {}),
     }
+  }
+
+  /** Human-readable fallback title for a workflow step session from task/workflow and step name. */
+  private stepFallbackTitle(task: TaskRecord, round: RoundRecord): string | null {
+    const step = stepOf(task.workflow, round.stepId)
+    return workflowStepFallbackTitle({
+      taskTitle: task.title,
+      workflowName: task.workflowName,
+      workflowShortName: workflowShortName(task.workflow, task.language),
+      stepName: step?.name ?? null,
+      stepPrefix: step ? stepPrefixOf(task.workflow, step.id, task.language) : round.stepId,
+      stepId: round.stepId,
+    })
   }
 
   /** How long the workflow's tasks that ended done took: their count and the middle one. */
@@ -2733,7 +2751,7 @@ export class TaskEngine implements TaskSessionHooks {
           ...(stepPermission ? { permission: { ...stepPermission } } : {}),
           prompt: stepPrompt(task, round, where),
           fallbackPrompt: localStructuredStepPrompt(task, round, where),
-          title: round.generatedTitle ?? null,
+          title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
           task: this.buildStepTaskRef(task, round),
           ...(step.role === undefined ? {} : { role: step.role }),
         })
@@ -3969,7 +3987,7 @@ export class TaskEngine implements TaskSessionHooks {
               options,
               ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
               prompt: [{ type: 'text', text: remoteStepPrompt(task, round, where) }],
-              title: `${task.title} · ${step.name}`,
+              title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
               ...(step.role === undefined ? {} : { role: step.role }),
               remoteStartedBy: {
                 hostId: remote.selfHostId(),
@@ -6745,10 +6763,12 @@ export class TaskEngine implements TaskSessionHooks {
         ...(task.language ? { language: task.language } : {}),
       })
       .then((generated) => {
-        const clean = generated
-          ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
-          .trim()
-          .slice(0, 60)
+        const rawClean =
+          generated
+            ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
+            .trim()
+            .slice(0, 60) || null
+        const clean = rawClean && !isWorkflowStepSystemPromptTitle(rawClean) ? rawClean : null
         if (!clean || this.closed) return
         return this.locked(() => {
           const found = this.roundOf(taskId, roundId)

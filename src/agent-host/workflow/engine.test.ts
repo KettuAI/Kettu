@@ -7891,8 +7891,9 @@ steps:
     expect(h.created[0]).toMatchObject({
       agentId: 'claude-code',
       options: { model: 'opus' },
-      title: null,
+      title: 'Implement v2 workflow schema · Plan',
       task: {
+        stepName: 'Plan',
         stepPrefix: '01 Plan',
         workflowShortName: 'Two',
         taskTitle: 'Implement v2 workflow schema',
@@ -8304,6 +8305,103 @@ steps:
       done: { label: 'Resolved', outcome: 'Task completed' },
     })
     expect(inbox.get(explicitDeliverable.id)?.status).toBe('open')
+
+    h.engine.close()
+  })
+
+  it('falls back step session titles to task/workflow and step name when auto-titling fails or returns raw system prompt (#6823)', async () => {
+    const FLOW = `format: 2
+name: Release Flow
+short_name: Release
+steps:
+  - id: plan
+    name: Plan Release
+    prefix: "01 Plan"
+    mode: collab
+    prompt: Plan the release.
+    next: verify
+  - id: verify
+    name: Verify Build
+    mode: auto
+    prompt: Verify the build.
+    next: done
+`
+    let stepTitleCall = 0
+    const h = await harness({
+      workflows: { release: FLOW },
+      titleTask: async () => null,
+      titleStep: async () => {
+        stepTitleCall++
+        if (stepTitleCall === 1) {
+          throw new Error('its reply holds no JSON object of titles')
+        }
+        return 'You are doing one step of a task that Kettu runs through the'
+      },
+    })
+
+    // 1. Task with explicit title falls back to task and step name.
+    const started = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.release!,
+      title: 'Ship v0.1.83',
+      text: 'Prepare release notes and verify build.',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      stepModel: { mode: 'follow' },
+    })
+    await h.settle()
+    expect(h.created[0]).toMatchObject({
+      title: 'Ship v0.1.83 · Plan Release',
+      task: {
+        stepName: 'Plan Release',
+        stepPrefix: '01 Plan',
+        taskTitle: 'Ship v0.1.83',
+      },
+    })
+    expect(h.created[0]!.title).not.toContain('You are doing one step')
+
+    // When titleStep throws invalid-JSON error, generatedTitle stays unset and no raw prompt leaks.
+    const planSession = h.sessionOf(started.id, 'plan')
+    h.engine.turnEnded(planSession, {
+      byUser: false,
+      output: 'Collected candidate commits and release checklist for review.',
+    })
+    await h.settle()
+    expect(stepTitleCall).toBe(1)
+    expect(h.engine.get(started.id).rounds[0]?.generatedTitle).toBeUndefined()
+
+    // Moving to step 2 when titleStep echoes raw system prompt also rejects it cleanly.
+    await h.engine.completeStep(started.id, { stepId: 'plan' })
+    await h.settle()
+    expect(h.created[1]).toMatchObject({
+      title: 'Ship v0.1.83 · Verify Build',
+      task: {
+        stepName: 'Verify Build',
+        stepPrefix: '02 Verify Build',
+        taskTitle: 'Ship v0.1.83',
+      },
+    })
+    const verifySession = h.sessionOf(started.id, 'verify')
+    await h.engine.report(verifySession, done)
+    await h.settle()
+    expect(stepTitleCall).toBe(2)
+    expect(h.engine.get(started.id).rounds[1]?.generatedTitle).toBeUndefined()
+
+    // 2. When a suggested task has no distinct title and falls back to the workflow name, step title uses workflow and step name.
+    const wfFallback = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: h.workflowIds.release!,
+        text: 'Prepare release notes',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        stepModel: { mode: 'follow' },
+      },
+      { sessionId: 'source-session-1' },
+    )
+    await h.settle()
+    expect(wfFallback.title).toBe('Release Flow')
+    expect(h.created[2]?.title).toBe('Release Flow · Plan Release')
 
     h.engine.close()
   })
