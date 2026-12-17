@@ -237,7 +237,9 @@ function hasCustomSet(lines: readonly string[]): boolean {
  * 2. 若未命中且不含自定义 SET 环境赋值，再识别 Yarn Classic / Scoop 等通过绝对路径透传 `%*` 的转发脚本。
  */
 export function shimTarget(text: string, shim: string): string | null {
-  const quoted = [...text.matchAll(/"%~?dp0%?\\([^"%]+)"/g)].map((match) => match[1] ?? '')
+  const quoted = [...text.matchAll(/"%~?dp0%?[\\/]*([^"%\\/][^"%]*)"/gi)].map(
+    (match) => match[1] ?? '',
+  )
   const relativeTarget = quoted
     .filter((file) => !RUNTIME_BIN_RE.test(path.win32.basename(file)))
     .at(-1)
@@ -334,16 +336,31 @@ export const CODEX_CLI: AdapterCli = {
   oldest: '0.166.0',
   installedAt: (env, platform) => {
     if (platform !== 'win32') return [localBin(env, platform, 'codex')]
+    const paths: string[] = []
     const local = getEnv(env, 'LOCALAPPDATA', platform)
-    return local ? [path.win32.join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex')] : []
+    if (local) {
+      paths.push(path.win32.join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex'))
+    }
+    const codexHome = getEnv(env, 'CODEX_HOME', platform)?.trim()
+    const profile = getEnv(env, 'USERPROFILE', platform)
+    const standaloneBase = codexHome || (profile ? path.win32.join(profile, '.codex') : null)
+    if (standaloneBase) {
+      paths.push(
+        path.win32.join(standaloneBase, 'packages', 'standalone', 'current', 'bin', 'codex'),
+        path.win32.join(standaloneBase, 'packages', 'standalone', 'current', 'codex'),
+      )
+    }
+    return paths
   },
   resolve: async (found, platform, files) => {
-    const file = await startable(found, platform, files)
+    const file =
+      platform === 'win32' && /\.js$/i.test(found) ? found : await startable(found, platform, files)
     if (!file) return null
     // npm's codex.js only finds the platform's binary and starts it, so Kettu runs that.
     const real = await files.realpath(file).catch(() => file)
     const p = platform === 'win32' ? path.win32 : path.posix
-    if (real.split(/[\\/]/).slice(-4).join('/') === '@openai/codex/bin/codex.js') {
+    const tail = real.split(/[\\/]/).slice(-4).join('/')
+    if ((platform === 'win32' ? tail.toLowerCase() : tail) === '@openai/codex/bin/codex.js') {
       const root = p.dirname(p.dirname(real))
       const binary = await codexBinary(root, platform, null, files.isFile)
       if (binary) return { path: binary, env: npmCodexEnv(root) }

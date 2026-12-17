@@ -265,10 +265,11 @@ import {
 import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
-  globalInstallOf,
   installedFolder,
   installMethodOf,
   installPlans,
+  isAppManagedBinaryPath,
+  packageGlobalInstallOf,
   selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
@@ -724,6 +725,11 @@ class Harness {
   cliMethod: ProgramMethod | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
+  /**
+   * True when the user's CLI lives inside an enclosing desktop app or store package (such as
+   * Windows `WindowsApps` or a macOS `.app/Contents/` bundle) that owns its updates.
+   */
+  cliExternallyManaged = false
   /** A binary agent's version, from its own `--version`, until it starts and reports its own. */
   binaryVersion: string | null = null
   /** The program `binaryVersion` was read from, so an answer for another one is dropped. */
@@ -1675,9 +1681,14 @@ export class AgentManager {
     let effective: Detection
     let installedCli: string | null = null
     let plans: InstallPlan[]
-    let route: { method: ProgramMethod | null; global: GlobalInstall | null } = {
+    let route: {
+      method: ProgramMethod | null
+      global: GlobalInstall | null
+      externallyManaged: boolean
+    } = {
       method: null,
       global: null,
+      externallyManaged: false,
     }
     if (uninstalled) {
       // Never probe or execute binaries for an uninstalled harness, even if a stale binaryPath
@@ -1742,6 +1753,7 @@ export class AgentManager {
     h.installPlans = plans
     h.cliMethod = route.method
     h.cliGlobal = route.global
+    h.cliExternallyManaged = route.externallyManaged
     // A binary agent's own version is asked in the background, so detection never waits for it.
     // A routed program's launch command is the runtime the router runs on, not the program.
     const program =
@@ -1808,8 +1820,12 @@ export class AgentManager {
     h: Harness,
     detection: Detection,
     env: Env,
-  ): Promise<{ method: ProgramMethod | null; global: GlobalInstall | null }> {
-    const none = { method: null, global: null }
+  ): Promise<{
+    method: ProgramMethod | null
+    global: GlobalInstall | null
+    externallyManaged: boolean
+  }> {
+    const none = { method: null, global: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
@@ -1828,8 +1844,12 @@ export class AgentManager {
         ...(xdgDataHome ? { xdgDataHome } : {}),
       })
       if (!method) return null
-      const global = installs.npm ? globalInstallOf(file, installs.npm, platform) : null
-      return { method, global: global?.manager === method ? global : null }
+      const global = packageGlobalInstallOf(installs, file, platform)
+      return {
+        method,
+        global: global?.manager === method ? global : null,
+        externallyManaged: false,
+      }
     }
     // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
     // package-manager method instead of falling into a script fallback folder.
@@ -1841,10 +1861,21 @@ export class AgentManager {
     const real = await realpath(found).catch(() => found)
     const direct = routeOf(real)
     if (direct) return direct
-    if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
-      return { method: 'npm', global: null }
+    const managedRoot =
+      detection.state === 'available'
+        ? detection.spec?.env?.CODEX_MANAGED_PACKAGE_ROOT?.trim() || null
+        : null
+    if (managedRoot) {
+      const p = platform === 'win32' ? path.win32 : path.posix
+      const fromRoot = routeOf(p.join(managedRoot, 'package.json'))
+      if (fromRoot) return fromRoot
     }
-    return none
+    if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
+      return { method: 'npm', global: null, externallyManaged: false }
+    }
+    const externallyManaged =
+      isAppManagedBinaryPath(found, platform) || isAppManagedBinaryPath(real, platform)
+    return { method: null, global: null, externallyManaged }
   }
 
   /**
@@ -3823,6 +3854,9 @@ export class AgentManager {
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
     if (h.cliMethod === 'winget') return null
+    // Binaries bundled inside a store/desktop app package (such as WindowsApps or macOS `.app`)
+    // are updated by that app rather than through Kettu or standalone self-update.
+    if (h.cliExternallyManaged) return null
     const httpUrls =
       installs?.versionCheck?.urls(this.deps.platform, process.arch, resolvedChannel) ?? []
     const httpSource =
@@ -4549,7 +4583,15 @@ export class AgentManager {
     this.assertNoInstall(h)
     const { platform, diagnostics } = this.deps
     const timeoutMs = this.timings.installMs
+    const wasAvailable = h.detection?.state === 'available'
     const versionBefore = this.userProgram(h)?.version ?? null
+    const verifyAfterUpdate = (): void => {
+      if (wasAvailable && h.detection?.state !== 'available') {
+        throw new Error(
+          h.detection?.detail ?? t('agent.binaryInstall.incomplete', { agent: h.def.name }),
+        )
+      }
+    }
     const settleCliUpdate = (): void => {
       const versionAfter = this.userProgram(h)?.version ?? null
       const remaining = this.cliUpdateVersion(h)
@@ -4579,6 +4621,10 @@ export class AgentManager {
         'update',
         plan.command,
         async (signal, onOutput) => {
+          if (platform === 'win32') {
+            await this.stopRunningForWindowsCliUpdate(h)
+            if (signal.aborted) return
+          }
           diagnostics.event(h.def.id, 'update', plan.command)
           await (this.deps.installManifestBinary ?? installManifestBinary)({
             name: h.def.name,
@@ -4592,6 +4638,7 @@ export class AgentManager {
             onOutput,
           })
           await this.refreshHarnesses([h], true)
+          verifyAfterUpdate()
           settleCliUpdate()
         },
         (message) => t('agent.updateFailed', { agent: h.def.name, message }),
@@ -4605,6 +4652,10 @@ export class AgentManager {
       'update',
       plan.command,
       async (signal, onOutput) => {
+        if (platform === 'win32') {
+          await this.stopRunningForWindowsCliUpdate(h)
+          if (signal.aborted) return
+        }
         diagnostics.event(h.def.id, 'update', plan.command)
         const result = await (this.deps.runProgram ?? runProgram)({
           program: run.program,
@@ -4620,6 +4671,7 @@ export class AgentManager {
         const failure = programFailure(name, result, timeoutMs)
         if (failure) throw new Error(failure)
         await this.refreshHarnesses([h], true)
+        verifyAfterUpdate()
         settleCliUpdate()
         const update = this.updateOf(h)
         if (update && h.def.cli && !this.stopped && !this.targeted(h)) {
@@ -4633,10 +4685,46 @@ export class AgentManager {
     if (this.targeted(h)) void this.autoUpdate(h)
   }
 
+  /**
+   * Windows locks running `.exe` images and loaded DLLs, so updating a CLI in place (especially
+   * via `npm install -g`, which deletes unlocked sibling binaries and silently drops locked
+   * optional platform packages) while Kettu holds its process open corrupts the install. Release
+   * idle/prepared sessions and stop any running processes for `h` first; refuse while active
+   * sessions still hold the process.
+   */
+  private async stopRunningForWindowsCliUpdate(h: Harness): Promise<void> {
+    const agents = this.agentsOf(h)
+    const hasRunning = agents.some((slot) =>
+      Boolean(slot.launched || slot.starting || this.givenUpRuns(slot)),
+    )
+    if (!hasRunning) return
+    const busyCountOf = (slot: Slot): number =>
+      (this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id)
+    if (agents.some((slot) => busyCountOf(slot) > 0)) {
+      throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
+    }
+    for (const slot of agents) {
+      if (this.hooks.liveSessions(slot.id) > 0) {
+        await this.hooks.accountChanged(slot.id)
+      }
+      if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+        await this.hooks.dropPrepared(slot.id)
+      }
+    }
+    if (this.liveSessionsOf(h) > 0) {
+      throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
+    }
+    await this.stopAutoUpdate(h)
+    await Promise.all(agents.map((slot) => this.stopProcess(slot)))
+    if (agents.some((slot) => this.givenUpRuns(slot))) {
+      throw new HostError('busy', t('agent.stillRunning', { agent: h.def.name }))
+    }
+  }
+
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
   private async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
-    // Custom launchers/wrappers must never be offered the harness's own self-update command.
-    if (h.detection?.cliCustomLauncher) return null
+    // Custom launchers/wrappers and store/desktop-app-bundled CLIs must never run CLI self-updates.
+    if (h.detection?.cliCustomLauncher || h.cliExternallyManaged) return null
     const mine = this.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }
@@ -5273,7 +5361,11 @@ export class AgentManager {
    * as by a program picked in Settings, or the update it was for is no longer offered.
    */
   private taskSettled(h: Harness): boolean {
-    if (h.task?.kind === 'update') return this.updateOf(h) === null && !this.cliUpdateVersion(h)
+    if (h.task?.kind === 'update') {
+      return (
+        h.detection?.state === 'available' && this.updateOf(h) === null && !this.cliUpdateVersion(h)
+      )
+    }
     const adapter = h.detection?.state === 'available' ? h.detection.adapter : null
     return h.detection?.state === 'available' && (!adapter || !!adapter.current)
   }
@@ -12589,6 +12681,7 @@ export class AgentManager {
       version,
       h.cliMethod,
       h.cliGlobal?.dir,
+      h.cliExternallyManaged ? '1' : '0',
       mine?.path,
       h.cliChannel,
       h.detection?.cliCustomLauncher ? '1' : '0',

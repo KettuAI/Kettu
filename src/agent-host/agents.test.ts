@@ -4402,3 +4402,388 @@ describe('Claude Code custom launcher detection and update guard (#6311)', () =>
     }
   })
 })
+
+describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection (#6413)', () => {
+  function makeWinCodexEnv(home: string, npmPath: string | null) {
+    const nodeRuntime = { command: 'C:\\Program Files\\nodejs\\node.exe', env: {} }
+    return {
+      nodeRuntime,
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: { PATH: '', USERPROFILE: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath,
+          nodePath: nodeRuntime.command,
+        }),
+      }),
+    }
+  }
+
+  function makeFakeCodexDriver() {
+    return {
+      'codex-app-server': {
+        kind: 'process' as const,
+        connect: () =>
+          ({
+            initialize: async (): Promise<AgentInit> => ({
+              name: 'codex',
+              version: '0.177.0',
+              authMethods: [],
+              raw: {},
+              capabilities: {
+                loadSession: true,
+                listSessions: true,
+                resumeSession: true,
+                closeSession: false,
+                deleteSession: false,
+                forkSession: false,
+                forkAtMessage: false,
+                ownTitles: null,
+                logout: false,
+                steering: false,
+                mcpHttp: false,
+                mcpSse: false,
+                mcpStdio: false,
+                prompt: { image: false, audio: false, embeddedContext: false },
+              },
+            }),
+            close: () => {},
+          }) as unknown as AgentConnection,
+      },
+    }
+  }
+
+  it('marks WindowsApps MSIX Codex as externally managed and never runs codex.exe update', async () => {
+    const root = await tempFolder('kettu-win-codex-msix-')
+    const winAppsCodex =
+      'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1212.5370.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe'
+    const home = 'C:\\Users\\alice'
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const { nodeRuntime, env } = makeWinCodexEnv(home, 'C:\\Program Files\\nodejs\\npm.cmd')
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () =>
+        makeSettings({
+          agents: { codex: { enabled: true, binaryPath: winAppsCodex } },
+        }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(winAppsCodex, ['app-server']),
+        cli: { path: winAppsCodex, version: '0.178.0', variable: null, problem: null },
+      }),
+      fetchLatest: async () => ({ adapterVersion: '0.179.0', cliVersion: null }),
+      fetchProgramLatest: async () => '0.179.0',
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(1024),
+          stdout: '',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      agents.restoreUpdates({
+        version: 1,
+        agents: {
+          codex: {
+            latest: null,
+            cli: '0.179.0',
+            checkedAt: Date.now(),
+            attemptedAt: Date.now(),
+          },
+        },
+      })
+      await agents.checkUpdates()
+
+      const status = agents.status('codex')
+      expect(status.cli?.method).toBeNull()
+      expect(status.cli?.checkable).toBe(false)
+      expect(status.cli?.update).toBeNull()
+      expect(status.cli?.newerVersion).toBeNull()
+      await expect(agents.updateCli('codex')).rejects.toThrow()
+      expect(ranPrograms).toEqual([])
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it('stops an idle running Windows Codex process before npm update and classifies hoisted npm installs', async () => {
+    const root = await tempFolder('kettu-win-codex-npm-stop-')
+    const home = 'C:\\Users\\alice'
+    const npmPrefix = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+    const npmPath = 'C:\\Program Files\\nodejs\\npm.cmd'
+    const hoistedCodexExe = `${npmPrefix}\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe`
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const { nodeRuntime, env } = makeWinCodexEnv(home, npmPath)
+    const events: string[] = []
+    let currentVersion = '0.177.0'
+    let liveCount = 1
+    let processStopped = false
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          return {
+            pid: 4242,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return processStopped
+            },
+            stop: async () => {
+              processStopped = true
+              events.push('stop-codex')
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              processStopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+        },
+      },
+      drivers: makeFakeCodexDriver(),
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(hoistedCodexExe, ['app-server']),
+        cli: { path: hoistedCodexExe, version: currentVersion, variable: null, problem: null },
+      }),
+      fetchLatest: async () => ({ adapterVersion: '0.178.0', cliVersion: null }),
+      runProgram: async (run) => {
+        events.push(`run:${run.program}:${run.args.join(' ')}`)
+        expect(processStopped).toBe(true)
+        currentVersion = '0.178.0'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(1024),
+          stdout: 'updated\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => liveCount,
+      busySessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {
+        events.push('release-idle-sessions')
+        liveCount = 0
+      },
+      optionsKnown: () => false,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.list()
+      expect(agents.status('codex').cli?.method).toBe('npm')
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('codex').cli?.update).toEqual({
+          version: '0.178.0',
+          command: `npm install -g --prefix ${npmPrefix} '@openai/codex@latest'`,
+        })
+      })
+
+      await agents.ensureReady('codex')
+      expect(processStopped).toBe(false)
+
+      await agents.updateCli('codex')
+      expect(events[0]).toBe('release-idle-sessions')
+      expect(events[1]).toBe('stop-codex')
+      expect(events[2]).toContain(npmPath)
+      expect(events[2]).toContain('@openai/codex@latest')
+      expect(agents.status('codex').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it('refuses Windows CLI update while an active busy session holds codex.exe and fails loudly if npm breaks the binary', async () => {
+    const root = await tempFolder('kettu-win-codex-busy-')
+    const home = 'C:\\Users\\alice'
+    const npmPrefix = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+    const npmPath = 'C:\\Program Files\\nodejs\\npm.cmd'
+    const codexCmd = `${npmPrefix}\\codex.cmd`
+    const codexExe = `${npmPrefix}\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe`
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const { nodeRuntime, env } = makeWinCodexEnv(home, npmPath)
+    let busyCount = 1
+    let processStopped = false
+    let brokenAfterUpdate = false
+    let runCalls = 0
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          return {
+            pid: 4243,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return processStopped
+            },
+            stop: async () => {
+              processStopped = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              processStopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+        },
+      },
+      drivers: makeFakeCodexDriver(),
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () =>
+        brokenAfterUpdate
+          ? {
+              state: 'not-installed',
+              detail: `Codex found ${codexCmd}, a Windows script shim`,
+              reason: { kind: 'cannot-run', why: 'windows-shim' },
+              cli: {
+                path: codexCmd,
+                version: null,
+                variable: null,
+                problem: { kind: 'unsupported', reason: 'windows-shim' },
+              },
+            }
+          : {
+              ...availableBinaryDetection(codexExe, ['app-server']),
+              cli: { path: codexExe, version: '0.177.0', variable: null, problem: null },
+            },
+      fetchLatest: async () => ({ adapterVersion: '0.178.0', cliVersion: null }),
+      runProgram: async () => {
+        runCalls += 1
+        // Simulate npm exiting 0 after silently failing to restore optional @openai/codex-win32-x64.
+        brokenAfterUpdate = true
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(1024),
+          stdout: '',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => busyCount,
+      busySessions: () => busyCount,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: () => false,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.list()
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('codex').cli?.update?.version).toBe('0.178.0')
+      })
+      await agents.ensureReady('codex')
+
+      // Busy session holds codex.exe -> update is refused before touching disk.
+      await expect(agents.updateCli('codex')).rejects.toThrow()
+      expect(runCalls).toBe(0)
+      expect(processStopped).toBe(false)
+
+      // Once idle, update stops codex.exe first; if npm still leaves a broken shim behind,
+      // updateCli fails loudly instead of silently reporting success.
+      busyCount = 0
+      await expect(agents.updateCli('codex')).rejects.toThrow(/Windows script shim/)
+      expect(processStopped).toBe(true)
+      expect(runCalls).toBe(1)
+      expect(agents.status('codex').task?.state).toBe('failed')
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+})
