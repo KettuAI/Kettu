@@ -10,7 +10,8 @@
 import dns from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
-import { BlockList, isIP, type LookupFunction } from 'node:net'
+import { isIP, type LookupFunction } from 'node:net'
+import { classifyHost, isPublicIpAddress, type ClassifiedHost } from '@shared/network-host'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_DOWNLOAD_TIMEOUT_MS } from '@shared/plugin-host'
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
@@ -56,17 +57,6 @@ const FORBIDDEN_HEADERS = new Set([
 ])
 // As the manifest writes a domain: lowercase labels and a letters-only last one.
 const HOST_NAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
-// Reserved and local-only host suffixes that never name a public internet service, so a plugin
-// cannot reach local or internal hosts even when a proxy resolves names for it.
-const PRIVATE_HOST_SUFFIXES = [
-  'localhost',
-  'local',
-  'internal',
-  'localdomain',
-  'home.arpa',
-  'in-addr.arpa',
-  'ip6.arpa',
-] as const
 
 const DIRECT_UNREACHABLE_CODES = new Set([
   'ENOTFOUND',
@@ -129,58 +119,27 @@ export interface HttpsTransportOptions {
   allowHttp?: boolean
 }
 
-// 198.18/15 is left out: proxy tools in fake-IP mode answer every name from it and route what
-// follows, so blocking it would cut off every user of one.
-const PRIVATE = new BlockList()
-for (const [network, bits] of [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.0.0.0', 24],
-  ['192.168.0.0', 16],
-  ['224.0.0.0', 4],
-  ['240.0.0.0', 4],
-] as const) {
-  PRIVATE.addSubnet(network, bits, 'ipv4')
-}
-for (const [network, bits] of [
-  ['::', 96],
-  ['64:ff9b::', 96],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['ff00::', 8],
-] as const) {
-  PRIVATE.addSubnet(network, bits, 'ipv6')
-}
-
+// 198.18/15 stays public in `isPublicIpAddress`: proxy tools in fake-IP mode answer every name
+// from it and route what follows, so blocking it would cut off every user of one.
 /** Whether an address is outside this computer and its private networks, so a plugin may reach it. */
 export function isPublicAddress(address: string): boolean {
-  const family = isIP(address)
-  if (family === 0) return false
-  return !PRIVATE.check(address, family === 4 ? 'ipv4' : 'ipv6')
+  return isIP(address) !== 0 && isPublicIpAddress(address)
 }
 
-function normalizeHost(hostname: string): string {
-  return hostname
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.$/, '')
-    .toLowerCase()
+function isPublicClassifiedHost(classified: ClassifiedHost): boolean {
+  if (classified.hasZone || classified.nonStandardIpv4Embedding) return false
+  return classified.kind === 'public' || classified.kind === 'hostname'
 }
 
 /**
- * Whether a host name itself may be reached by a plugin: neither a loopback/private IP literal
- * nor a reserved local/internal name. Direct connections also filter resolved addresses through
- * `publicLookup`; proxied connections rely on this check because the proxy resolves the name.
+ * Whether a host name itself may be reached by a plugin or public fetch: neither a loopback,
+ * private, or special-use IP literal nor a reserved, local, or internal DNS name (such as
+ * `.test`, `.local`, `.internal`, `.home.arpa`, `.invalid`, or single-label intranet hosts).
+ * Direct connections also filter resolved addresses through `publicLookup`; proxied connections
+ * rely on this check because the proxy resolves the name.
  */
 export function isPublicHost(hostname: string): boolean {
-  const host = normalizeHost(hostname)
-  if (host === '') return false
-  const address = host.split('%', 1)[0]!
-  if (isIP(address) !== 0) return isPublicAddress(address)
-  return !PRIVATE_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
+  return isPublicClassifiedHost(classifyHost(hostname))
 }
 
 type Resolve = (
@@ -192,6 +151,13 @@ type Resolve = (
 /** A lookup that resolves as usual and then keeps only the public addresses, or fails. */
 export function publicLookup(resolve: Resolve = dns.lookup): LookupFunction {
   return (hostname, options, callback) => {
+    if (!isPublicHost(hostname)) {
+      const refused = new Error(
+        `${hostname} resolves to an address on this computer or a private network`,
+      ) as NodeJS.ErrnoException
+      refused.code = 'EACCES'
+      return callback(refused, '', 0)
+    }
     resolve(hostname, { ...options, all: true }, (error, addresses) => {
       if (error) return callback(error, '', 0)
       const allowed = addresses.filter((item) => isPublicAddress(item.address))
@@ -302,17 +268,20 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
   const platform = options.platform ?? (process.platform as Platform)
   const lookup = options.lookup ?? publicLookup()
   return async (request) => {
-    // Node.js skips `lookup` when connecting directly to an IP literal, so reject non-public IP
-    // literals up front regardless of proxy settings.
-    const hostAddress = normalizeHost(request.url.hostname).split('%', 1)[0]!
-    if (isIP(hostAddress) !== 0 && !isPublicAddress(hostAddress)) {
+    // Node.js skips `lookup` when connecting directly to an IP literal, and private/reserved DNS
+    // names never belong on public fetches regardless of proxy settings.
+    const classifiedHost = classifyHost(request.url.hostname)
+    if (
+      (classifiedHost.canonicalIp !== null || classifiedHost.kind !== 'loopback') &&
+      !isPublicClassifiedHost(classifiedHost)
+    ) {
       throw new Error(`${request.url.hostname} is on this computer or a private network`)
     }
     if (request.signal.aborted) {
       throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
     }
     const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
-    if (resolvedProxy.url && !isPublicHost(request.url.hostname)) {
+    if (resolvedProxy.url && !isPublicClassifiedHost(classifiedHost)) {
       throw new Error(`${request.url.hostname} is on this computer or a private network`)
     }
     if (request.signal.aborted) {
@@ -534,15 +503,18 @@ export function createBinaryHttpsTransport(
     if (!isHttps && !(allowHttp && request.url.protocol === 'http:')) {
       throw new Error(`Protocol ${request.url.protocol} is not allowed`)
     }
-    const hostAddress = normalizeHost(request.url.hostname).split('%', 1)[0]!
-    if (isIP(hostAddress) !== 0 && !isPublicAddress(hostAddress)) {
+    const classifiedHost = classifyHost(request.url.hostname)
+    if (
+      (classifiedHost.canonicalIp !== null || classifiedHost.kind !== 'loopback') &&
+      !isPublicClassifiedHost(classifiedHost)
+    ) {
       throw new Error(`${request.url.hostname} is on this computer or a private network`)
     }
     if (request.signal.aborted) {
       throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
     }
     const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
-    if (resolvedProxy.url && !isPublicHost(request.url.hostname)) {
+    if (resolvedProxy.url && !isPublicClassifiedHost(classifiedHost)) {
       throw new Error(`${request.url.hostname} is on this computer or a private network`)
     }
     if (request.signal.aborted) {

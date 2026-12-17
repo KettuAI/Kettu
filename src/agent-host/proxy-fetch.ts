@@ -27,6 +27,8 @@ export interface ProxyFetchOptions {
   resolveSystemProxy?: SystemProxyResolver
   /** Optional DNS lookup function applied to direct (non-proxied) connections. */
   lookup?: LookupFunction
+  /** Optional validator called on each followed redirect target before dispatching the next hop. */
+  validateRedirect?: (url: URL) => void
 }
 
 const MAX_REDIRECTS = 20
@@ -140,6 +142,7 @@ export function proxyFetch(
     const redirectMode = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow')
     if (
       !options.lookup &&
+      !options.validateRedirect &&
       !initialProxy.url &&
       (redirectMode !== 'follow' || !hasOriginBoundHeaders(input, init))
     ) {
@@ -152,6 +155,7 @@ export function proxyFetch(
       initialProxy,
       options.resolveSystemProxy,
       options.lookup,
+      options.validateRedirect,
     )
   }) as Fetch
 }
@@ -163,6 +167,7 @@ async function send(
   initialProxy: ResolvedProxy,
   resolveSystemProxy?: SystemProxyResolver,
   lookup?: LookupFunction,
+  validateRedirect?: (url: URL) => void,
 ): Promise<Response> {
   const { signal } = request
   signal.throwIfAborted()
@@ -220,6 +225,7 @@ async function send(
     if (!next || (next.protocol !== 'https:' && next.protocol !== 'http:')) {
       throw new TypeError(`The redirect to ${location.slice(0, 200)} is not an http(s) address`)
     }
+    validateRedirect?.(next)
     if (
       ((status === 301 || status === 302) && method === 'POST') ||
       (status === 303 && method !== 'GET' && method !== 'HEAD')

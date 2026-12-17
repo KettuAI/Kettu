@@ -529,7 +529,7 @@ describe('plugin-mentions', () => {
 
 describe('plugin-network-proxy', () => {
   const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
-  const TARGET_HOST = 'api.proxy-only.invalid'
+  const TARGET_HOST = 'api.proxy-only.example'
 
   const SCRIPT = `
   kettu.on('action.run', async ({ action }) => {
@@ -538,6 +538,7 @@ describe('plugin-network-proxy', () => {
       undeclared: 'https://evil.example.net/v1/ping',
       loopback: 'https://127.0.0.1/admin',
       internal: 'https://metadata.google.internal/computeMetadata/v1/',
+      reserved: 'https://service.test/private',
     }
     try {
       const res = await kettu.call('network.fetch', urls[action])
@@ -562,12 +563,17 @@ describe('plugin-network-proxy', () => {
             format: 1,
             script: './sh.kettu/main.js',
             api: 1,
-            permissions: [`network:${TARGET_HOST}`, 'network:metadata.google.internal'],
+            permissions: [
+              `network:${TARGET_HOST}`,
+              'network:metadata.google.internal',
+              'network:service.test',
+            ],
             actions: [
               { id: 'allowed', title: { en: 'Allowed' } },
               { id: 'undeclared', title: { en: 'Undeclared' } },
               { id: 'loopback', title: { en: 'Loopback' } },
               { id: 'internal', title: { en: 'Internal' } },
+              { id: 'reserved', title: { en: 'Reserved' } },
             ],
           },
         },
@@ -676,8 +682,8 @@ describe('plugin-network-proxy', () => {
       expect(envProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
       expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])
 
-      // 3. Undeclared domains, loopback IPs, and internal hosts never reach the proxy.
-      for (const actionId of ['undeclared', 'loopback', 'internal']) {
+      // 3. Undeclared domains, loopback IPs, internal, and reserved .test hosts never reach the proxy.
+      for (const actionId of ['undeclared', 'loopback', 'internal', 'reserved']) {
         expect(await runError(actionId), actionId).toBeTruthy()
       }
       expect(customProxy.tunnels).toEqual([`${TARGET_HOST}:443`])

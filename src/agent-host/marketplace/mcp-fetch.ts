@@ -85,6 +85,7 @@ export function createPublicFetch(options: PublicFetchOptions = {}): Fetch {
     {
       ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
       lookup: options.lookup ?? publicLookup(),
+      validateRedirect: (url) => assertMcpUrl(url, false, 'MCP endpoint'),
     },
   )
   return (async (input: Parameters<Fetch>[0], init?: RequestInit) => {

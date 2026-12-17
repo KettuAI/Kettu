@@ -339,4 +339,26 @@ describe('a fetch through the proxy', () => {
     stripCrossOriginHeaders(headers)
     expect([...headers.keys()]).toEqual(['accept'])
   })
+
+  it('rejects disallowed redirect targets through validateRedirect before issuing the next hop', async () => {
+    const via = await proxy((seen, res) => {
+      if (seen.url === 'http://public.example/start') {
+        res.writeHead(302, { location: 'https://service.test/private' })
+        return res.end()
+      }
+      res.end('should-not-reach')
+    })
+    const fetcher = proxyFetch(() => ({ HTTP_PROXY: via.url, HTTPS_PROXY: via.url }), 'darwin', {
+      validateRedirect: (url) => {
+        if (url.hostname.endsWith('.test')) {
+          throw new Error(`Blocked redirect target: ${url.hostname}`)
+        }
+      },
+    })
+    await expect(fetcher('http://public.example/start')).rejects.toThrow(
+      'Blocked redirect target: service.test',
+    )
+    expect(via.seen).toHaveLength(1)
+    expect(via.tunnels).toEqual([])
+  })
 })
