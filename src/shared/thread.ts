@@ -3423,10 +3423,31 @@ export function isLatestLimitContinueNotice(
   return latestErrorNotice(state)?.id === entryId
 }
 
+/** Whether `entry` represents real agent output or work (excluding empty streaming placeholders). */
+function isAgentOutputEntry(entry: ThreadEntry): boolean {
+  switch (entry.kind) {
+    case 'agent':
+      return entry.markdown.trim() !== '' || entry.attachments.length > 0
+    case 'thought':
+      return entry.markdown.trim() !== ''
+    case 'tool':
+    case 'plan':
+    case 'subagent':
+    case 'session_started':
+    case 'artifact':
+    case 'genui':
+      return true
+    default:
+      return false
+  }
+}
+
 /**
- * Whether a failed turn's opening user prompt had already settled on an earlier `turn_end` before
- * this failure (for example, a background wakeup resumed work after `waitingBackground` and then
- * failed). Retrying such a segment should continue in place instead of resending the stale prompt.
+ * Whether a failed turn's opening user prompt had already produced real agent output and settled
+ * on an earlier `turn_end` before this failure (for example, a background wakeup resumed work
+ * after `waitingBackground` and then failed). Retrying such a segment should continue in place
+ * instead of resending the stale prompt, whereas a zero-output `turn_end` must still resend the
+ * original user prompt and attachments.
  */
 export function failedAfterTurnEnd(
   state: Pick<ThreadState, 'order' | 'byId'>,
@@ -3435,8 +3456,15 @@ export function failedAfterTurnEnd(
   const start = state.order.indexOf(turn.prompt.id)
   const end = state.order.indexOf(turn.notice.id)
   if (start < 0 || end <= start) return false
+  let hasOutput = false
   for (let i = start + 1; i < end; i++) {
-    if (state.byId[state.order[i]!]?.kind === 'turn_end') return true
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'turn_end') {
+      if (hasOutput) return true
+      continue
+    }
+    if (isAgentOutputEntry(entry)) hasOutput = true
   }
   return false
 }

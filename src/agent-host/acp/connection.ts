@@ -5338,9 +5338,10 @@ export class AcpConnection implements AgentConnection {
       if (outcome === 'injected') {
         this.agyTurnNotice.delete(sessionId)
         this.agyNotFoundRetry.get(sessionId)?.noteProgress()
-        this.agyWait?.onSteered(sessionId, before)
+        const isCompact = sentCompact(prompt)
+        this.agyWait?.onSteered(sessionId, before, { compact: isCompact })
         const state = this.agySuggestions.get(sessionId)
-        if (sentCompact(prompt)) {
+        if (isCompact) {
           this.agyPendingCompact.add(sessionId)
           if (state) state.isCompact = true
         } else {

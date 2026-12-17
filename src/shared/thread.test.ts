@@ -1410,6 +1410,101 @@ describe('retryableTurn', () => {
     expect(failedAfterTurnEnd(wakeupTurn, wakeupFailed)).toBe(true)
   })
 
+  it('requires real agent output before turn_end in failedAfterTurnEnd (#6778)', () => {
+    const turnEnd: ThreadEntry = {
+      kind: 'turn_end',
+      id: 'e:5',
+      stopReason: 'end_turn',
+      durationMs: 14_943,
+    }
+    const infoNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:2',
+      severity: 'info',
+      title: 'Reconnected',
+    }
+    const gitEvent: ThreadEntry = {
+      kind: 'git',
+      id: 'e:3',
+      event: 'branch',
+      branch: 'dev',
+    }
+    const emptyAgent: ThreadEntry = {
+      kind: 'agent',
+      id: 'm:empty',
+      markdown: '   ',
+      attachments: [],
+      streaming: false,
+    }
+    const emptyThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'th:empty',
+      markdown: '',
+      streaming: false,
+    }
+    const realThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'th:1',
+      markdown: 'Checking build output',
+      streaming: false,
+    }
+    const realTool: ThreadEntry = {
+      kind: 'tool',
+      id: 't:1',
+      title: 'Run tests',
+      toolKind: 'execute',
+      status: 'completed',
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+    }
+    const agentWithAttachment: ThreadEntry = {
+      kind: 'agent',
+      id: 'm:att',
+      markdown: '',
+      attachments: [{ kind: 'image', mimeType: 'image/png', blob: 'blob-1' }],
+      streaming: false,
+    }
+
+    // Zero-output empty turn_end must return false so Retry resends the original prompt & attachments.
+    const emptyTurn = state([user, turnEnd, failed])
+    expect(failedAfterTurnEnd(emptyTurn, retryableTurn(emptyTurn)!)).toBe(false)
+
+    // Non-output entries or blank placeholders before turn_end still return false.
+    const nonOutputTurn = state([
+      user,
+      infoNotice,
+      gitEvent,
+      emptyAgent,
+      emptyThought,
+      turnEnd,
+      failed,
+    ])
+    expect(failedAfterTurnEnd(nonOutputTurn, retryableTurn(nonOutputTurn)!)).toBe(false)
+
+    // Output appearing only AFTER an empty turn_end does not validate that earlier empty turn_end.
+    const outputAfterEmptyTurn = state([user, turnEnd, realThought, failed])
+    expect(failedAfterTurnEnd(outputAfterEmptyTurn, retryableTurn(outputAfterEmptyTurn)!)).toBe(
+      false,
+    )
+
+    // Real thought, tool, or attachment-bearing agent output before turn_end returns true.
+    const thoughtSettled = state([user, realThought, turnEnd, failed])
+    expect(failedAfterTurnEnd(thoughtSettled, retryableTurn(thoughtSettled)!)).toBe(true)
+
+    const toolSettled = state([user, realTool, turnEnd, failed])
+    expect(failedAfterTurnEnd(toolSettled, retryableTurn(toolSettled)!)).toBe(true)
+
+    const attachmentSettled = state([user, agentWithAttachment, turnEnd, failed])
+    expect(failedAfterTurnEnd(attachmentSettled, retryableTurn(attachmentSettled)!)).toBe(true)
+
+    // An empty turn_end followed by real output and a second settled turn_end returns true.
+    const secondTurnEnd: ThreadEntry = { ...turnEnd, id: 'e:7' }
+    const laterSettled = state([user, turnEnd, done, secondTurnEnd, failed])
+    expect(failedAfterTurnEnd(laterSettled, retryableTurn(laterSettled)!)).toBe(true)
+  })
+
   it('精准定位末尾可见条目并匹配同报错限额失败 notice（跳过隐藏条目，隔离非同报错与专用卡）', () => {
     const limitError = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
     const limitFailed: ThreadEntry = {

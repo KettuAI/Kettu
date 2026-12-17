@@ -22768,9 +22768,9 @@ export class SessionManager {
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
       delete live.record.cancelledLimit
       if (failedAfterTurnEnd(live.thread, failed)) {
-        this.clearReturnedForRetry(sessionId, failed.prompt.content)
         // The opening user prompt already settled before a background wakeup failed; resume in
-        // place instead of resending a stale prompt from an earlier turn segment.
+        // place instead of resending a stale prompt from an earlier turn segment. Because the
+        // original prompt is not resent here, preserve any returned composer draft and attachments.
         this.sendPrompt(
           live,
           [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
@@ -22814,7 +22814,6 @@ export class SessionManager {
       live.used = true
       // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
       delete live.record.cancelledLimit
-      this.clearReturnedForRetry(sessionId)
       this.sendPrompt(
         live,
         [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
@@ -22996,8 +22995,8 @@ export class SessionManager {
         if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
-        this.clearReturnedForRetry(sessionId, failed.prompt.content)
         if (hadNoAgentOutput && !failedAfterEnd) {
+          this.clearReturnedForRetry(sessionId, failed.prompt.content)
           this.startTurn(
             live,
             failed.prompt.content,
@@ -23029,7 +23028,6 @@ export class SessionManager {
         if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
-        this.clearReturnedForRetry(sessionId)
         this.sendPrompt(
           live,
           [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
@@ -23050,8 +23048,8 @@ export class SessionManager {
         if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
-        this.clearReturnedForRetry(sessionId, prevFailure.content)
         if (hadNoAgentOutput) {
+          this.clearReturnedForRetry(sessionId, prevFailure.content)
           this.startTurn(
             live,
             prevFailure.content,
@@ -31795,7 +31793,7 @@ export class SessionManager {
 
   /** Closes the active reply segment with an `end_turn` marker before idling on background work. */
   private emitWaitingTurnEnd(live: Live, turn: Turn, now: number): void {
-    if (turn.settledByWait) return
+    if (turn.settledByWait || !turn.hadOutput) return
     turn.settledByWait = true
     const id = this.nextId(live)
     turn.waitingTurnEndId = id
@@ -31896,7 +31894,7 @@ export class SessionManager {
       const hadSegmentOutput = turn?.hadOutput === true
       const hadAutoCompact = turn?.autoCompact !== undefined
       if (turn) {
-        this.emitWaitingTurnEnd(live, turn, now)
+        if (hadSegmentOutput) this.emitWaitingTurnEnd(live, turn, now)
         if (turn.autoCompact) turn.autoCompact = undefined
       }
       this.update(live, {

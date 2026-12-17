@@ -789,4 +789,106 @@ describe('AgyBackgroundWait', () => {
     expect(tracker.isWaiting('s-1')).toBe(false)
     tracker.stop()
   })
+
+  it('does not enter waiting on zero-output usage_update without a fresh tool-less PLANNER_RESPONSE (#6777)', async () => {
+    vi.useFakeTimers()
+
+    // Case 1: Reconnect / new turn receives changed usage_update > 0 with zero output while
+    // transcript.jsonl still ends on the previous turn's stale PLANNER_RESPONSE DONE.
+    // Even if usage_update arrives before refreshBaseline finishes, stale tail must be rejected.
+    const eventsStale: boolean[] = []
+    let releaseBaseline!: () => void
+    let readCount = 0
+    const staleTail: AgyTranscriptTail = {
+      stepIndex: 50,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      hasToolCalls: false,
+    }
+    const staleTracker = new AgyBackgroundWait({
+      tailReader: async () => {
+        readCount++
+        if (readCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseBaseline = resolve
+          })
+        }
+        return staleTail
+      },
+      settleMs: 100,
+      retryDelaysMs: [100, 200],
+      onWaitingChange: (_id, waiting) => eventsStale.push(waiting),
+    })
+
+    staleTracker.onPromptStart('s-reconnect', null)
+    // usage_update arrives immediately while baseline read is still in flight.
+    staleTracker.onUpdate('s-reconnect', usageUpdate(300_589), false)
+    releaseBaseline()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(eventsStale).toEqual([])
+    expect(staleTracker.isWaiting('s-reconnect')).toBe(false)
+    staleTracker.stop()
+
+    // Case 2: Fresh USER_INPUT on disk (even with active background tasks) must not settle
+    // on a zero-output usage_update before any step activity occurs in this turn.
+    const eventsUserInput: boolean[] = []
+    let tail: AgyTranscriptTail = {
+      stepIndex: 10,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      hasToolCalls: false,
+    }
+    const userInputTracker = new AgyBackgroundWait({
+      tailReader: async () => tail,
+      hasActiveBackground: () => true,
+      settleMs: 100,
+      retryDelaysMs: [100, 200],
+      onWaitingChange: (_id, waiting) => eventsUserInput.push(waiting),
+    })
+
+    userInputTracker.onPromptStart('s-bg-new-turn', 290_000)
+    await vi.advanceTimersByTimeAsync(0)
+    tail = { stepIndex: 11, type: 'USER_INPUT', status: 'DONE', hasToolCalls: false }
+    userInputTracker.onUpdate('s-bg-new-turn', usageUpdate(308_127), false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(eventsUserInput).toEqual([])
+
+    // Once real output streams and a fresh tool-less PLANNER_RESPONSE DONE flushes, waiting works.
+    userInputTracker.onUpdate('s-bg-new-turn', msgChunk('Background job continues.'), false)
+    tail = { stepIndex: 12, type: 'PLANNER_RESPONSE', status: 'DONE', hasToolCalls: false }
+    userInputTracker.onUpdate('s-bg-new-turn', usageUpdate(309_000), false)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(eventsUserInput).toEqual([true])
+
+    // Steering a normal follow-up resets step activity, so a zero-output usage_update on the
+    // steered segment still requires a fresh PLANNER_RESPONSE on disk.
+    const gen = userInputTracker.generationOf('s-bg-new-turn')
+    userInputTracker.onSteered('s-bg-new-turn', gen)
+    await vi.advanceTimersByTimeAsync(0)
+    userInputTracker.onUpdate('s-bg-new-turn', usageUpdate(310_000), false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(eventsUserInput).toEqual([true, false])
+    userInputTracker.stop()
+
+    // Case 3: Without a tailReader, a zero-output usage_update with no step activity never enters
+    // waiting, while a steered `/compact` (compact: true) still settles cleanly on usage_update.
+    const eventsNoDisk: boolean[] = []
+    const noDiskTracker = new AgyBackgroundWait({
+      tailReader: null,
+      settleMs: 100,
+      onWaitingChange: (_id, waiting) => eventsNoDisk.push(waiting),
+    })
+
+    noDiskTracker.onPromptStart('s-nodisk', 1_000)
+    noDiskTracker.onUpdate('s-nodisk', usageUpdate(300_589), false)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(eventsNoDisk).toEqual([])
+
+    const genCompact = noDiskTracker.generationOf('s-nodisk')
+    noDiskTracker.onSteered('s-nodisk', genCompact, { compact: true })
+    noDiskTracker.onUpdate('s-nodisk', usageUpdate(31_366), false)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(eventsNoDisk).toEqual([true])
+    noDiskTracker.stop()
+  })
 })
