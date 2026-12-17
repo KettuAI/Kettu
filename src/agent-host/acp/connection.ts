@@ -48,6 +48,7 @@ import {
   type AgentInit,
   type AuthMethodInfo,
   type CollectedTurn,
+  type CollectOptions,
   type ConnectionHooks,
   type ForkPoint,
   type ListedSession,
@@ -4704,19 +4705,31 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const messages: { id: string | null; text: string }[] = []
     this.pending.delete(sessionId)
     const collector: HiddenCollector = {
       onUpdate: (update) => {
+        if (
+          update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk' ||
+          update.sessionUpdate === 'plan'
+        ) {
+          options?.onActivity?.()
+        }
         if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return
         const id = update.messageId ?? null
         const last = messages.at(-1)

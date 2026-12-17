@@ -425,6 +425,8 @@ export interface WorkflowPlanPrefs {
 }
 
 export interface WorkflowPlanParams {
+  /** Optional client token so an abandoned or superseded planning request can be cancelled. */
+  planId?: string
   prompt: string
   currentYaml?: string
   history?: WorkflowPlanHistoryItem[]

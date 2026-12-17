@@ -30,6 +30,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type CollectedTurn,
+  type CollectOptions,
   type ConnectionHooks,
   type ForkPoint,
   type ListedSession,
@@ -429,6 +430,8 @@ interface Session {
   events: Promise<void>
   /** The text of each reply, for a session Kettu prompts for itself. */
   collected: string[] | null
+  /** Activity callback for an in-flight `collect` turn. */
+  collectActivity: (() => void) | null
 }
 
 type Deferred = (ctx: MapperContext) => MapperOutput | null
@@ -820,6 +823,7 @@ export class PiConnection implements AgentConnection {
       pendingInspectRefresh: new Set(),
       events: Promise.resolve(),
       collected: null,
+      collectActivity: null,
     }
     session.mapper = this.createSessionMapper(session)
     return session
@@ -2353,13 +2357,18 @@ export class PiConnection implements AgentConnection {
     return turn.started || session.turn !== turn || state?.isStreaming === true
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const session = this.requireSession(sessionId)
     if (session.turn || session.busy || session.switching || session.pendingPrompt) {
@@ -2405,6 +2414,7 @@ export class PiConnection implements AgentConnection {
     const coldStartMs = hadWarmProc ? 0 : (proc.coldStartMs ?? 0)
     const texts: string[] = []
     session.collected = texts
+    session.collectActivity = options?.onActivity ?? null
     const { message, images } =
       typeof prompt === 'string' ? { message: prompt, images: [] } : promptMessage(prompt)
     if (session.pendingPrompt === pending) session.pendingPrompt = null
@@ -2413,6 +2423,7 @@ export class PiConnection implements AgentConnection {
       result = await this.run(session, proc, message, images)
     } finally {
       session.collected = null
+      session.collectActivity = null
     }
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
     const model =
@@ -2654,8 +2665,10 @@ export class PiConnection implements AgentConnection {
         break
       case 'message_start':
         this.noteUserRef(session, proc, event.message)
+        if (event.message.role === 'assistant') session.collectActivity?.()
         break
       case 'message_update': {
+        session.collectActivity?.()
         const call = event.assistantMessageEvent.toolCall
         if (event.assistantMessageEvent.type === 'toolcall_end' && call) {
           this.noteBefore(session, proc, call.id, call.name, call.arguments)
@@ -2664,6 +2677,7 @@ export class PiConnection implements AgentConnection {
       }
       case 'message_end':
         this.noteUserRef(session, proc, event.message)
+        if (event.message.role === 'assistant') session.collectActivity?.()
         if (this.replied(session, proc, event.message)) return
         break
       case 'tool_execution_start':

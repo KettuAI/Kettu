@@ -25,6 +25,7 @@ import {
   type AgentInit,
   type AuthMethodInfo,
   type CollectedTurn,
+  type CollectOptions,
   type FolderHooks,
   type ForkPoint,
   type ListedSession,
@@ -286,6 +287,8 @@ interface Turn {
   texts: string[] | null
   /** The agent's text as it streams, for `answer`. */
   onText: ((text: string) => void) | null
+  /** Reports incremental output or reasoning activity during `collect`. */
+  onActivity: (() => void) | null
   /** Claude Code started it between Kettu's turns, so its end goes to the host as an effect. */
   byAgent: boolean
 }
@@ -402,6 +405,7 @@ function newTurn(
     failure: null,
     texts,
     onText: null,
+    onActivity: null,
     byAgent: false,
   }
 }
@@ -1926,6 +1930,7 @@ export class ClaudeConnection implements AgentConnection {
           .join('')
         if (text) {
           turn?.texts?.push(text)
+          turn?.onActivity?.()
           this.noteTitle(session, text)
         }
       }
@@ -1942,6 +1947,15 @@ export class ClaudeConnection implements AgentConnection {
       const top = !stream.parent_tool_use_id && !stream.agent_id
       if (!turn && top && event.type === 'message_start' && !session.options.hidden) {
         turn = this.agentTurn(session)
+      }
+      if (
+        turn?.onActivity &&
+        top &&
+        (event.type === 'message_start' ||
+          event.type === 'content_block_start' ||
+          event.type === 'content_block_delta')
+      ) {
+        turn.onActivity()
       }
       if (
         turn?.onText &&
@@ -2618,18 +2632,24 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const session = await this.ready(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
+    if (session.turn && options?.onActivity) session.turn.onActivity = options.onActivity
     this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
     const result = await turn
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
