@@ -17,6 +17,7 @@ import {
   TITLE_CHARS,
   startLimit,
   toolAgentStatus,
+  type StartCandidate,
   type ToolDelivery,
   type ToolSession,
 } from '../session-tools'
@@ -143,7 +144,16 @@ function reserveStartSlot(
 ): { commit(sessionId: string): void; release(): void } {
   const starter = pluginStarter(pluginId)
   const existing = deps.startedBy(starter)
-  const limit = startLimit(starter, existing, { working: PLUGIN_WORKING_LIMIT })
+  const recorded = recentStarts.get(pluginId) ?? []
+  const inFlight: StartCandidate[] = []
+  for (const entry of recorded) {
+    if (entry.id === null) {
+      inFlight.push({ status: 'starting', startedBy: starter, archived: false })
+    }
+  }
+  const workingCandidates: readonly StartCandidate[] =
+    inFlight.length > 0 ? [...existing, ...inFlight] : existing
+  const limit = startLimit(starter, workingCandidates, { working: PLUGIN_WORKING_LIMIT })
   if (limit?.kind === 'working') {
     throw new Error(
       `This plugin has ${limit.limit} sessions working, the most at once. ` +
@@ -153,9 +163,7 @@ function reserveStartSlot(
 
   const now = deps.now()
   const cutoff = now - PLUGIN_DAILY_START_WINDOW_MS
-  const entries = (recentStarts.get(pluginId) ?? []).filter(
-    (entry) => entry.id === null || entry.at > cutoff,
-  )
+  const entries = recorded.filter((entry) => entry.id === null || entry.at > cutoff)
   const recentIds = new Set(
     existing
       .filter((session) => session.startedBy === starter && session.createdAt > cutoff)
@@ -167,7 +175,8 @@ function reserveStartSlot(
   }
   const dailyTotal = recentIds.size + extraCount
   if (dailyTotal >= PLUGIN_DAILY_START_LIMIT) {
-    recentStarts.set(pluginId, entries)
+    if (entries.length > 0) recentStarts.set(pluginId, entries)
+    else recentStarts.delete(pluginId)
     throw new Error(
       `This plugin has started ${PLUGIN_DAILY_START_LIMIT} sessions in the last 24 hours, the daily limit. ` +
         'Try again later.',
