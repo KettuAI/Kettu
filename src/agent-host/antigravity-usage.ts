@@ -11,12 +11,18 @@ import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import {
   AGY_FILE_TOKEN_ENV,
+  AGY_LEGACY_UNIFIED_SESSION_FILENAME,
+  AGY_TOKEN_FILENAME,
+  AGY_UNIFIED_SESSION_FILENAME,
+  AGY_UNIFIED_TOKEN_FILENAME,
   antigravityTokenFile,
+  antigravityUnifiedTokenFile,
   antigravityUsageProbeHome,
   isAgyExplicitAuthRejection,
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
   writeAgyTokenFile,
+  type AgyTokenFileName,
 } from './antigravity-token'
 import { AgentRequestError } from './connection'
 import { findCommand, getEnv, isExecutableFile, type Env } from './find-command'
@@ -26,7 +32,6 @@ import { withHome } from './shell-env'
 import type { VendorUsage } from './vendor-usage/common'
 import {
   ANTIGRAVITY_USAGE_SUBCOMMAND_VERSION,
-  antigravityAuthStateFile,
   parseAntigravityUsage,
   replyError,
 } from './vendor-usage/antigravity'
@@ -512,10 +517,23 @@ async function runUsageInvocation(
 }
 
 /**
+ * Optional config and auth-state files synced from `ownHome` into `.kettu-usage-probe` so
+ * isolated `agy usage --json` probes honor Enterprise/GCP project settings and onboarding state.
+ */
+const ISOLATED_PROBE_OPTIONAL_FILES: readonly (readonly string[])[] = [
+  ['.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'],
+  ['.gemini', 'antigravity-cli', 'cache', 'onboarding.json'],
+  ['.gemini', 'antigravity-cli', 'settings.json'],
+  ['.gemini', 'settings.json'],
+]
+
+/**
  * 为独立文件 Token 账号准备不含 `conversations/` 的隔离探针 HOME 目录：
- * - 执行前同步当前 OAuth Token 文件与认证状态，确保不触碰活跃会话目录；
- * - 执行结束后若 `agy` 刷新了 OAuth Token 且原账号未被切换，则原子回写原文件；
- * - 无论成功或失败均立刻清理临时 Token 副本，避免长期留存多余凭证文件。
+ * - 执行前同步当前 OAuth Token 文件（优先包含 `antigravity-oauth-token-unified`，兼容旧版
+ *   `antigravity-oauth-token`）、Enterprise/GCP 配置（`settings.json`、`cache/onboarding.json`）
+ *   与认证状态，确保不触碰活跃会话目录；
+ * - 执行结束后若 `agy` 刷新了 OAuth Token 且原账号未被切换，则原子回写对应原文件；
+ * - 无论成功或失败均立刻清理临时 Token 及会话副本，避免长期留存多余凭证文件。
  */
 async function withIsolatedProbeHome<T>(
   deps: AntigravityUsageDeps,
@@ -526,46 +544,86 @@ async function withIsolatedProbeHome<T>(
   if (!ownHome) return runWithEnv(baseEnv)
 
   const p = deps.platform === 'win32' ? path.win32 : path.posix
-  const sourceTokenPath = antigravityTokenFile(ownHome, deps.platform)
-  let originalToken: string
-  try {
-    originalToken = await readFile(sourceTokenPath, 'utf8')
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      throw new AgentRequestError(
-        'auth_required',
-        t('agent.antigravitySignedOut', { agent: deps.name }),
-        null,
-        { antigravityAuth: 'confirmed' },
-      )
-    }
-    throw new Error(
-      t('agent.antigravityLimitsFailed', {
-        agent: deps.name,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-      { cause: error },
-    )
-  }
-
   const probeHome = antigravityUsageProbeHome(ownHome, deps.platform)
   const probeCliDir = p.join(probeHome, '.gemini', 'antigravity-cli')
-  const probeTokenPath = antigravityTokenFile(probeHome, deps.platform)
-  const sourceAuthState = antigravityAuthStateFile(ownHome)
-  const probeAuthState = antigravityAuthStateFile(probeHome)
+  const tokenCandidates: ReadonlyArray<{
+    filename: AgyTokenFileName
+    sourcePath: string
+    probePath: string
+  }> = [
+    {
+      filename: AGY_UNIFIED_TOKEN_FILENAME,
+      sourcePath: antigravityUnifiedTokenFile(ownHome, deps.platform),
+      probePath: antigravityUnifiedTokenFile(probeHome, deps.platform),
+    },
+    {
+      filename: AGY_TOKEN_FILENAME,
+      sourcePath: antigravityTokenFile(ownHome, deps.platform),
+      probePath: antigravityTokenFile(probeHome, deps.platform),
+    },
+  ]
+
+  const copiedTokens: Array<{
+    filename: AgyTokenFileName
+    sourcePath: string
+    probePath: string
+    original: string
+  }> = []
+  let readFailure: unknown = null
+
+  for (const candidate of tokenCandidates) {
+    try {
+      const original = await readFile(candidate.sourcePath, 'utf8')
+      copiedTokens.push({ ...candidate, original })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue
+      readFailure ??= error
+    }
+  }
+
+  if (copiedTokens.length === 0) {
+    if (readFailure !== null) {
+      throw new Error(
+        t('agent.antigravityLimitsFailed', {
+          agent: deps.name,
+          error: readFailure instanceof Error ? readFailure.message : String(readFailure),
+        }),
+        { cause: readFailure },
+      )
+    }
+    throw new AgentRequestError(
+      'auth_required',
+      t('agent.antigravitySignedOut', { agent: deps.name }),
+      null,
+      { antigravityAuth: 'confirmed' },
+    )
+  }
 
   await mkdir(probeCliDir, { recursive: true, mode: 0o700 })
   // 清理任何意外残留的 conversations 目录，彻底杜绝上游启动恢复逻辑干扰在线会话。
   await rm(p.join(probeCliDir, 'conversations'), { recursive: true, force: true }).catch(() => {})
-  await writeFile(probeTokenPath, originalToken, { encoding: 'utf8', mode: 0o600 })
 
-  const authStateText = await readFile(sourceAuthState, 'utf8').catch(() => null)
-  if (authStateText !== null) {
-    await mkdir(p.dirname(probeAuthState), { recursive: true, mode: 0o700 })
-    await writeFile(probeAuthState, authStateText, { encoding: 'utf8', mode: 0o600 })
-  } else {
-    await rm(probeAuthState, { force: true }).catch(() => {})
+  const copiedByFile = new Map(copiedTokens.map((entry) => [entry.filename, entry]))
+  for (const candidate of tokenCandidates) {
+    const copied = copiedByFile.get(candidate.filename)
+    if (copied) {
+      await writeFile(candidate.probePath, copied.original, { encoding: 'utf8', mode: 0o600 })
+    } else {
+      await rm(candidate.probePath, { force: true }).catch(() => {})
+    }
+  }
+
+  for (const segments of ISOLATED_PROBE_OPTIONAL_FILES) {
+    const sourcePath = p.join(ownHome, ...segments)
+    const probePath = p.join(probeHome, ...segments)
+    const text = await readFile(sourcePath, 'utf8').catch(() => null)
+    if (text !== null) {
+      await mkdir(p.dirname(probePath), { recursive: true, mode: 0o700 })
+      await writeFile(probePath, text, { encoding: 'utf8', mode: 0o600 })
+    } else {
+      await rm(probePath, { force: true }).catch(() => {})
+    }
   }
 
   const probeEnv = withForcedFileTokenEnv(
@@ -575,12 +633,28 @@ async function withIsolatedProbeHome<T>(
   try {
     return await runWithEnv(probeEnv)
   } finally {
-    const updatedToken = await readFile(probeTokenPath, 'utf8').catch(() => null)
-    await rm(probeTokenPath, { force: true }).catch(() => {})
-    if (updatedToken !== null && updatedToken !== originalToken) {
-      const currentSource = await readFile(sourceTokenPath, 'utf8').catch(() => null)
-      if (currentSource === originalToken) {
-        await writeAgyTokenFile(ownHome, updatedToken, deps.platform).catch(() => {})
+    const updatedTokens = await Promise.all(
+      copiedTokens.map(async (entry) => ({
+        entry,
+        updated: await readFile(entry.probePath, 'utf8').catch(() => null),
+      })),
+    )
+    await Promise.all([
+      ...tokenCandidates.map((candidate) =>
+        rm(candidate.probePath, { force: true }).catch(() => {}),
+      ),
+      rm(p.join(probeCliDir, AGY_UNIFIED_SESSION_FILENAME), { force: true }).catch(() => {}),
+      rm(p.join(probeCliDir, AGY_LEGACY_UNIFIED_SESSION_FILENAME), { force: true }).catch(() => {}),
+      rm(p.join(probeHome, '.gemini', AGY_LEGACY_UNIFIED_SESSION_FILENAME), { force: true }).catch(
+        () => {},
+      ),
+    ])
+    for (const { entry, updated } of updatedTokens) {
+      if (updated !== null && updated !== entry.original) {
+        const currentSource = await readFile(entry.sourcePath, 'utf8').catch(() => null)
+        if (currentSource === entry.original) {
+          await writeAgyTokenFile(ownHome, updated, deps.platform, entry.filename).catch(() => {})
+        }
       }
     }
   }
