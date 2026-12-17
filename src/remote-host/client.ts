@@ -464,6 +464,8 @@ export interface HostClientOptions {
   now?: () => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
+  /** How long a dropped resumable session stays held before closing; RESUME_MS unless a test shortens it. */
+  resumeMs?: number
   /** A host's ranked relay regions changed: it said its regions, or this computer timed its own. */
   regionsChanged?(hostId: string): void
   /** How often the network interfaces are read for a change; null reads them never. */
@@ -1791,7 +1793,7 @@ class HostLink {
 
   private welcomed(session: HostSession, welcome: Welcome, askedResume: boolean): void {
     const { hosts, now } = this.client.options
-    const resumed = askedResume && welcome.resumed !== undefined
+    const resumed = askedResume && this.resumeToken !== null && welcome.resumed !== undefined
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
     // A new session: main's port for the last one goes, and with it what was in flight.
@@ -2189,11 +2191,12 @@ class HostLink {
     if (kept) {
       // Counted from the first drop, which a promotion or a move after it does not put off.
       if (!this.keptTimer) {
-        this.keptUntil = Date.now() + RESUME_MS
+        const resumeMs = this.client.options.resumeMs ?? RESUME_MS
+        this.keptUntil = Date.now() + resumeMs
         this.keptTimer = setTimeout(() => {
           this.keptTimer = null
           this.expireKept()
-        }, RESUME_MS)
+        }, resumeMs)
       }
       // The connection a move left, or the standby, takes the session over at once.
       const aside = this.aside?.open ? this.aside : this.standby?.standby ? this.standby : null
@@ -2376,10 +2379,18 @@ class HostLink {
     this.client.options.hostPortClosed?.(this.id)
   }
 
-  /** Gives up the session the host kept once it would keep it no longer, between tries. */
+  /** Gives up the session the host kept once it would keep it no longer. */
   private expireKept(): void {
-    if (this.resumeToken === null || this.session || this.trying) return
-    if (Date.now() >= this.keptUntil) this.lose()
+    if (this.resumeToken === null || this.session) return
+    if (Date.now() < this.keptUntil) return
+    const wasTrying = this.trying !== null
+    this.lose()
+    if (wasTrying) {
+      // Drop the stale-resume dial so the host cannot resume a session whose state we discarded,
+      // then reconnect fresh without a resume token.
+      this.cancel()
+      void this.connect()
+    }
   }
 
   private failed(relay?: RelayProblem): void {

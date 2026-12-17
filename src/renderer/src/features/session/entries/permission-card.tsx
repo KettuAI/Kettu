@@ -34,6 +34,7 @@ import {
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
@@ -363,13 +364,21 @@ export function PermissionEntry({
     risk: (risk) => t(`permission.card.${risk}`),
     allow: (s) => (
       <>
-        <Icon icon={Tick02Icon} size={14} />
+        {answering !== null && answering === answers.allows[s]?.id ? (
+          <Spinner aria-hidden role={undefined} aria-label={undefined} className="size-3.5" />
+        ) : (
+          <Icon icon={Tick02Icon} size={14} />
+        )}
         {allowWords(s)}
       </>
     ),
     deny: answers.deny ? (
       <>
-        <Icon icon={Cancel01Icon} size={14} />
+        {answering === answers.deny.id ? (
+          <Spinner aria-hidden role={undefined} aria-label={undefined} className="size-3.5" />
+        ) : (
+          <Icon icon={Cancel01Icon} size={14} />
+        )}
         {t('permission.card.deny')}
       </>
     ) : (
@@ -521,6 +530,14 @@ export function PermissionEntry({
                 title={option.description}
                 onClick={() => void respond(option)}
               >
+                {answering === option.id && (
+                  <Spinner
+                    aria-hidden
+                    role={undefined}
+                    aria-label={undefined}
+                    className="size-3.5"
+                  />
+                )}
                 {option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
                   ? t('permission.card.allowBotMcp')
                   : option.id === KETTU_ALLOW_SESSION_OPTION_ID
@@ -537,7 +554,16 @@ export function PermissionEntry({
                 title={allowNote(s)}
                 onClick={() => void respond(answers.allows[s])}
               >
-                <Icon icon={TickDouble02Icon} size={14} />
+                {answering !== null && answering === answers.allows[s]?.id ? (
+                  <Spinner
+                    aria-hidden
+                    role={undefined}
+                    aria-label={undefined}
+                    className="size-3.5"
+                  />
+                ) : (
+                  <Icon icon={TickDouble02Icon} size={14} />
+                )}
                 {allowWords(s)}
               </button>
             ))}
